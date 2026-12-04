@@ -54,7 +54,8 @@
 
 - Updates from GitHub releases: opt-in checks, an Ed25519-signed manifest, a built-in key, and rollback. Tested against
   a local host. The key is in place from v0.0.1-alpha.18. A real update with restart, alpha.28 to alpha.29, worked on
-  Windows; macOS and Linux have not had one yet.
+  Windows; macOS and Linux have not had one yet. A release with a wrong-key signature or a tampered archive is refused
+  in tests, the running program is kept, and the reason is shown, including on the startup check.
 - macOS releases are signed and notarized from v0.0.1-alpha.15. Fetching the ticket failed on one CI machine in two
   runs, cause unknown, and rerunning the job on a fresh machine passed.
 
