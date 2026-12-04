@@ -61,6 +61,8 @@ pub struct PaneInfo {
 /// What the server can see of the window. Implementations report every pane,
 /// and access is enforced here so one place decides.
 pub trait Host: Send + Sync {
+    /// Adds an entry to the record of what the agent did. The default keeps none.
+    fn note(&self, _entry: Value) {}
     fn panes(&self) -> Vec<PaneInfo>;
     fn read_screen(&self, id: u64, scrollback: usize) -> Option<String>;
     fn queue_input(&self, id: u64, data: Vec<u8>);
@@ -149,6 +151,7 @@ fn call_tool(host: &dyn Host, params: &Value) -> Value {
     const NO_ACCESS: &str = "No such session, or the user has not granted access to it.";
     match params.get("name").and_then(Value::as_str) {
         Some("list_sessions") => {
+            host.note(json!({ "event": "list_sessions" }));
             let list: Vec<Value> = host
                 .panes()
                 .into_iter()
@@ -174,6 +177,7 @@ fn call_tool(host: &dyn Host, params: &Value) -> Value {
                 return tool_error("session is required");
             };
             if visible(host, id).is_none() {
+                host.note(json!({ "event": "read_screen", "session": id, "refused": "no access" }));
                 return tool_error(NO_ACCESS);
             }
             let lines = arguments
@@ -193,20 +197,32 @@ fn call_tool(host: &dyn Host, params: &Value) -> Value {
             let Some(text) = arguments.get("text").and_then(Value::as_str) else {
                 return tool_error("text is required");
             };
+            let refuse = |reason: &str, message: &str| {
+                host.note(json!({
+                    "event": "send_text", "session": id, "bytes": text.len(), "refused": reason,
+                }));
+                tool_error(message)
+            };
             let Some(pane) = visible(host, id) else {
-                return tool_error(NO_ACCESS);
+                return refuse("no access", NO_ACCESS);
             };
             if !matches!(pane.access, Access::Control | Access::Ask) {
-                return tool_error("The user granted read access only for this session.");
+                return refuse(
+                    "read only",
+                    "The user granted read access only for this session.",
+                );
             }
             if pane.waiting_for_user {
-                return tool_error("This session is waiting on a question for the user.");
+                return refuse(
+                    "waiting",
+                    "This session is waiting on a question for the user.",
+                );
             }
             if !pane.connected {
-                return tool_error("This session is not connected.");
+                return refuse("not connected", "This session is not connected.");
             }
             if text.len() > MAX_INPUT {
-                return tool_error("text is too long");
+                return refuse("too long", "text is too long");
             }
             let text = sanitize_input(text);
             if pane.access == Access::Ask {
@@ -225,6 +241,9 @@ fn call_tool(host: &dyn Host, params: &Value) -> Value {
             tool_text(format!("Sent {sent} bytes."))
         }
         Some("get_proposal") => {
+            host.note(json!({
+                "event": "get_proposal", "proposal": arguments.get("proposal"),
+            }));
             let status = arguments
                 .get("proposal")
                 .and_then(Value::as_u64)
