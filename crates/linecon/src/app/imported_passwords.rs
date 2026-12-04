@@ -69,7 +69,10 @@ impl App {
         if self.vault.lock().unwrap().is_locked() {
             if !self.imported_passwords.asked_to_unlock {
                 self.imported_passwords.asked_to_unlock = true;
-                self.unlock = Some(Unlock::default());
+                self.unlock = Some(Unlock::because(
+                    "The imported sessions came with passwords to save.",
+                    "Skip keeps them out, and those sessions will ask for the password.",
+                ));
             } else if self.unlock.is_none() {
                 let dropped = self.imported_passwords.ready.len();
                 self.imported_passwords.ready.clear();

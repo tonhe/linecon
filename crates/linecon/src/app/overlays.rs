@@ -12,6 +12,9 @@ pub(super) struct PaletteItem {
 pub(super) struct Unlock {
     pub(super) passphrase: Zeroizing<String>,
     pub(super) error: Option<String>,
+    /// Why the question appeared, and what Skip does. Empty falls back to a general line.
+    pub(super) why: String,
+    pub(super) skip_note: String,
     pub(super) then_open: Option<Id>,
     /// A password waiting to be stored once the vault is open.
     pub(super) then_save: Option<(Id, Zeroizing<String>, Option<PaneId>)>,
@@ -21,6 +24,29 @@ pub(super) struct Unlock {
             Result<linecon_config::secrets::EncryptedFile, linecon_config::secrets::SecretError>,
         >,
     >,
+}
+
+/// What the unlock prompt says when opening the saved passwords fails.
+pub(crate) fn unlock_error_text(e: &linecon_config::secrets::SecretError) -> String {
+    use linecon_config::secrets::SecretError;
+    match e {
+        SecretError::BadPassphrase => "That passphrase is not right. Try again.".to_string(),
+        SecretError::Corrupt(_) => {
+            "The saved passwords file is damaged, so it cannot be opened.".to_string()
+        }
+        SecretError::Io(e) => format!("Could not read the saved passwords file: {e}."),
+        SecretError::Unavailable(why) => format!("Saved passwords are not available: {why}."),
+    }
+}
+
+impl Unlock {
+    pub(super) fn because(why: impl Into<String>, skip_note: impl Into<String>) -> Self {
+        Self {
+            why: why.into(),
+            skip_note: skip_note.into(),
+            ..Default::default()
+        }
+    }
 }
 
 impl App {
@@ -388,7 +414,7 @@ impl App {
                     cancel = true;
                 }
                 Ok(Err(e)) => {
-                    unlock.error = Some(e.to_string());
+                    unlock.error = Some(unlock_error_text(&e));
                     unlock.passphrase.clear();
                     unlock.opening = None;
                 }
@@ -410,12 +436,20 @@ impl App {
                 Frame::popup(ui.style()).fill(chrome.raised).inner_margin(Margin::same(14)).show(ui, |ui| {
                     ui.set_width(380.0);
                     let heading = if is_new { "Choose a passphrase" } else { "Unlock saved passwords" };
-                    let label = ui.label(RichText::new(heading).size(15.0)).id;
+                    ui.label(RichText::new(heading).size(15.0));
                     if is_new {
                         ui.label(RichText::new(
                             "Saved passwords are encrypted with this. It cannot be recovered if forgotten.",
                         ).color(chrome.muted));
+                    } else {
+                        let why = if unlock.why.is_empty() {
+                            "Saved passwords are locked until you enter the passphrase."
+                        } else {
+                            unlock.why.as_str()
+                        };
+                        ui.label(RichText::new(why).color(chrome.muted));
                     }
+                    let label = ui.label("Passphrase").id;
                     let edit = TextEdit::singleline(&mut *unlock.passphrase)
                         .password(true)
                         .id(egui::Id::unique("linecon-unlock-input"))
@@ -432,13 +466,20 @@ impl App {
                             ui.spinner();
                             ui.label(RichText::new("Unlocking…").color(chrome.muted));
                         } else {
-                            submit = ui.button("Unlock").clicked()
-                                || ui.input(|i| i.key_pressed(Key::Enter));
+                            let filled = !unlock.passphrase.is_empty();
+                            submit = ui.add_enabled(filled, egui::Button::new("Unlock")).clicked()
+                                || (filled && ui.input(|i| i.key_pressed(Key::Enter)));
                         }
                         cancel = cancel
                             || ui.button("Skip").clicked()
                             || ui.input(|i| i.key_pressed(Key::Escape));
                     });
+                    let skip_note = if unlock.skip_note.is_empty() {
+                        "Skip leaves saved passwords locked."
+                    } else {
+                        unlock.skip_note.as_str()
+                    };
+                    ui.label(RichText::new(skip_note).color(chrome.muted));
                 });
             });
         if submit && !working && !unlock.passphrase.is_empty() {
