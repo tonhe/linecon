@@ -659,8 +659,15 @@ const MAX_XML_DEPTH: usize = 128;
 /// is cut, as every session under it holds its own copy.
 const MAX_XML_TEXT: usize = 512;
 
+/// The most text in one session's folder path. Folders nested past it add no further level.
+const MAX_XML_FOLDER_PATH: usize = 512;
+
 fn cut_text(text: &str) -> String {
-    let mut end = text.len().min(MAX_XML_TEXT);
+    cut_to(text, MAX_XML_TEXT)
+}
+
+fn cut_to(text: &str, limit: usize) -> String {
+    let mut end = text.len().min(limit);
     while !text.is_char_boundary(end) {
         end -= 1;
     }
@@ -685,9 +692,17 @@ fn walk_securecrt_xml(
             None => own_strings.contains_key("Protocol Name"),
         };
         if !is_session {
-            folders.push(name.to_string());
+            let used: usize = folders.iter().map(String::len).sum();
+            let room = MAX_XML_FOLDER_PATH.saturating_sub(used);
+            let kept = cut_to(name, room);
+            let level = !kept.is_empty();
+            if level {
+                folders.push(kept);
+            }
             walk_securecrt_xml(key, folders, credentials, result);
-            folders.pop();
+            if level {
+                folders.pop();
+            }
             continue;
         }
         let (mut strings, numbers) = securecrt_xml_settings(key);
@@ -1849,6 +1864,34 @@ host = "other.example"
             "a {} byte file made the import hold {held} bytes of text",
             xml.len()
         );
+    }
+
+    #[test]
+    fn nested_securecrt_xml_folders_are_not_copied_per_session() {
+        let depth = 120;
+        let name = "n".repeat(512);
+        let mut xml = String::from("<VanDyke version=\"3.0\"><key name=\"Sessions\">");
+        for _ in 0..depth {
+            xml.push_str(&format!("<key name=\"{name}\">"));
+        }
+        xml.push_str(&crt_xml_sessions(10_000, ""));
+        xml.push_str(&"</key>".repeat(depth));
+        xml.push_str("</key></VanDyke>");
+        let result = import_text("nest.xml", xml.as_bytes()).unwrap().unwrap();
+        assert_eq!(result.sessions.len(), 10_000);
+        let held = text_held(&result);
+        assert!(
+            held <= 8 * xml.len(),
+            "a {} byte file made the import hold {held} bytes of text",
+            xml.len()
+        );
+    }
+
+    #[test]
+    fn ssh_config_host_names_match_without_regard_to_case() {
+        let r = parse_ssh_config("Host sw1\n  User ops\nHost SW1\n  HostName 192.0.2.1\n");
+        assert_eq!(r.sessions.len(), 2);
+        assert!(r.sessions.iter().all(|s| s.username == "ops"));
     }
 
     #[test]
