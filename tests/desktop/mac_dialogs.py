@@ -134,6 +134,16 @@ class Window:
                  'return {(count of windows), (name of every window), (count of UI elements), (name of every UI element)}' % self.pid],
                 capture_output=True, text=True)
             print(f"INFO  window overview: {info.stdout.strip()[:300]} {info.stderr.strip()[:300]}", flush=True)
+            for what in (
+                "(count of UI elements of window 1), (name of every UI element of window 1)",
+                "(value of attribute \"AXChildren\" of window 1)",
+                "(name of every attribute of window 1)",
+                "(count of UI elements of (UI element 1 of window 1))",
+            ):
+                probe = subprocess.run(
+                    ["osascript", "-e", 'tell application "System Events" to tell (first process whose unix id is %d) to '
+                     'return {%s}' % (self.pid, what)], capture_output=True, text=True)
+                print(f"INFO  probe {what[:40]}: {probe.stdout.strip()[:300]} {probe.stderr.strip()[:200]}", flush=True)
         for line in r.stdout.split("\n"):
             parts = line.split("\t")
             if len(parts) < 5:
