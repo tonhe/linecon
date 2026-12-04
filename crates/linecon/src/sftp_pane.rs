@@ -560,6 +560,9 @@ struct TreeItem {
 /// that is not a plain file name refuses the whole download.
 fn plan_children(dest: &Path, entries: &[DirEntry]) -> io::Result<Vec<TreeItem>> {
     let mut items = Vec::new();
+    // Compared without case: on Windows and macOS "A" and "a" are one file, and numbering
+    // them everywhere keeps the result the same on every system.
+    let mut taken = std::collections::HashSet::new();
     for entry in entries {
         let mode = entry.attrs.permissions.map(|p| p & 0o170000);
         let is_dir = mode == Some(0o040000);
@@ -573,6 +576,7 @@ fn plan_children(dest: &Path, entries: &[DirEntry]) -> io::Result<Vec<TreeItem>>
                 format!("Refused an unsafe file name: {}", entry.name),
             ));
         };
+        let local = numbered_unless_taken(&local, &mut taken);
         items.push(TreeItem {
             remote_name: entry.name.clone(),
             local: dest.join(local),
@@ -580,6 +584,21 @@ fn plan_children(dest: &Path, entries: &[DirEntry]) -> io::Result<Vec<TreeItem>>
         });
     }
     Ok(items)
+}
+
+/// `name`, or `name (1)`, `name (2)` and so on, the way `unused_path` numbers, for the first
+/// one whose lower-case form is not in `taken`. The chosen name is added to `taken`.
+fn numbered_unless_taken(name: &str, taken: &mut std::collections::HashSet<String>) -> String {
+    let (stem, extension) = match name.rsplit_once('.') {
+        Some((stem, extension)) if !stem.is_empty() => (stem, format!(".{extension}")),
+        _ => (name, String::new()),
+    };
+    let chosen = std::iter::once(name.to_string())
+        .chain((1..).map(|n| format!("{stem} ({n}){extension}")))
+        .find(|candidate| !taken.contains(&candidate.to_lowercase()))
+        .expect("an unused name exists");
+    taken.insert(chosen.to_lowercase());
+    chosen
 }
 
 fn upload(
@@ -641,6 +660,35 @@ mod tests {
         }
         let items = plan_children(dest, &[entry("ok.txt", 0o100644)]).unwrap();
         assert_eq!(items[0].local, dest.join("ok.txt"));
+    }
+
+    #[test]
+    fn names_that_differ_only_by_case_do_not_overwrite_each_other() {
+        let dest = Path::new("/d");
+        let items = plan_children(
+            dest,
+            &[
+                entry("Notes.txt", 0o100644),
+                entry("notes.TXT", 0o100644),
+                entry("NOTES.txt", 0o100644),
+                entry("Docs", 0o040755),
+                entry("docs", 0o040755),
+                entry("notes (1).txt", 0o100644),
+            ],
+        )
+        .unwrap();
+        let locals: Vec<_> = items.iter().map(|i| i.local.clone()).collect();
+        assert_eq!(
+            locals,
+            vec![
+                dest.join("Notes.txt"),
+                dest.join("notes (1).TXT"),
+                dest.join("NOTES (2).txt"),
+                dest.join("Docs"),
+                dest.join("docs (1)"),
+                dest.join("notes (1) (1).txt"),
+            ]
+        );
     }
 
     #[test]
