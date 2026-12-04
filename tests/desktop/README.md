@@ -26,7 +26,7 @@ free loopback port with a throwaway host key and a throwaway local account made 
 | Host-key card: Cancel, Connect once, Trust and remember | automated | by hand |
 | Password prompt: cancel logs nothing in, typed password logs in | automated | by hand |
 | Drag select, double-click a word, click elsewhere clears | automated | by hand |
-| Paste, multi-line paste warning | by hand | by hand |
+| Paste, multi-line paste warning | yes (Shift+Insert, card answered) | by hand |
 | Update offer | by hand (covered by the headless UI tests) | by hand |
 
 Results are judged by exact clipboard contents, screen reader names and the server's own log of

@@ -1,7 +1,7 @@
 """Real pointer and clipboard checks in the real window on Windows.
 
 Covers a refused connection (the error is read by its screen reader text), and mouse selection:
-drag, double-click a word, and clearing. Results are judged by exact clipboard contents.
+drag, double-click a word, clearing, and paste (Shift+Insert, with the multi-line warning). Results are judged by exact clipboard contents.
 The terminal cell grid is found by comparing screenshots, so no position is hard coded.
 
 Usage: python windows_dialogs.py path\\to\\linecon.exe [screenshot.png]
@@ -34,6 +34,14 @@ BLOCK = ["alpha beta gamma", "delta epsilon"]
 
 def set_clipboard(text):
     subprocess.run(["powershell", "-NoProfile", "-Command", f"Set-Clipboard -Value '{text}'"], check=True)
+
+
+def set_clipboard_text(text):
+    """Sets the clipboard to any text, line breaks included, passed on stdin so nothing is quoted."""
+    subprocess.run(
+        ["powershell", "-NoProfile", "-Command", "Set-Clipboard -Value ([Console]::In.ReadToEnd())"],
+        input=text, text=True, check=True,
+    )
 
 
 def get_clipboard():
@@ -218,6 +226,37 @@ def ssh_checks(window, device, sshd, user):
     device.record("a remembered host key shows no card", not again)
 
 
+def paste_checks(window, device):
+    """Shift+Insert pastes the exact bytes; a multi-line paste asks first and follows the answer."""
+    one = "show version"
+    set_clipboard_text(one)
+    device.check("Shift+Insert pastes a single line as is", lambda: keyboard.send_keys("+{INSERT}", pause=0.05), one.encode())
+
+    many = "conf t\nno ip route"
+    set_clipboard_text(many)
+    device.take()
+    keyboard.send_keys("+{INSERT}", pause=0.05)
+    hit = wait_text(window, "Paste 2 lines?")
+    device.record("a multi-line paste asks first", bool(hit), f": {hit[:1]}")
+    if not hit:
+        screenshot("press-paste-card-missing.png")
+        return
+    time.sleep(1)
+    device.record("nothing is sent while the paste card is open", device.take() == b"")
+    press(window, "Cancel")
+    device.record("the paste card closes on Cancel", wait_gone(window, "Paste 2 lines?"))
+    time.sleep(1)
+    device.record("cancelling a multi-line paste sends nothing", device.take() == b"")
+
+    keyboard.send_keys("+{INSERT}", pause=0.05)
+    hit = wait_text(window, "Paste 2 lines?")
+    device.record("the paste card shows again", bool(hit))
+    if not hit:
+        return
+    # The sidebar has a Paste button too, so a lookup by name is ambiguous: answer with Enter.
+    device.check("answering Paste sends the lines with carriage returns", lambda: keyboard.send_keys("{ENTER}", pause=0.05), b"conf t\rno ip route")
+
+
 def grid(window, device, shot):
     """Finds the terminal's first cell and the cell size, from what the device prints."""
     rect = window.rectangle()
@@ -259,6 +298,17 @@ def cell_x(g, col, frac):
 
 def cell_y(g, row):
     return int(g["y"] + (row + 0.5) * g["ch"])
+
+
+def leftovers(device, home, sshd, user, made_user):
+    """After cleanup nothing of this run is left: portable folder, sshd, throwaway account."""
+    time.sleep(1)
+    device.record("the portable settings folder is removed", not os.path.exists(home))
+    if sshd.proc is not None:
+        device.record("the local sshd has exited", sshd.proc.poll() is not None)
+    if made_user:
+        gone = subprocess.run(["net", "user", user], capture_output=True).returncode != 0
+        device.record("the throwaway account is removed", gone)
 
 
 def main():
@@ -344,6 +394,7 @@ def main():
         time.sleep(1)
         got = get_clipboard()
         device.record("clicking elsewhere clears the selection", got == SENTINEL, f": clipboard {got!r}")
+        paste_checks(window, device)
         device.record("the local sshd and throwaway account are available", sshd.proc is not None and made_user)
         if sshd.proc is not None and made_user:
             ssh_checks(window, device, sshd, user)
@@ -354,7 +405,13 @@ def main():
         if made_user:
             subprocess.run(["net", "user", user, "/delete"], capture_output=True)
         app.kill()
-        shutil.rmtree(home, ignore_errors=True)
+        # Windows keeps the files of a just-killed program locked for a moment.
+        for _ in range(20):
+            shutil.rmtree(home, ignore_errors=True)
+            if not os.path.exists(home):
+                break
+            time.sleep(0.5)
+    leftovers(device, home, sshd, user, made_user)
     return device.report()
 
 
