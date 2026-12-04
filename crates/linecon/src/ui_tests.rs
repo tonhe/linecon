@@ -3286,6 +3286,47 @@ fn the_window_comes_back_as_it_was_left_without_connecting() {
 }
 
 #[test]
+fn a_second_new_folder_takes_a_name_no_row_beside_it_has() {
+    let mut app = App::new(location());
+    let first = app.new_folder_for_test();
+    app.finish_rename_for_test(first, "New folder");
+    let second = app.new_folder_for_test();
+    app.finish_rename_for_test(second, "New folder 2");
+    let third = app.new_folder_for_test();
+    let name = |app: &App, id| {
+        app.config_for_test()
+            .find(id)
+            .map(|n| n.name().to_string())
+            .unwrap()
+    };
+    assert_eq!(name(&app, first), "New folder");
+    assert_eq!(name(&app, second), "New folder 2");
+    assert_eq!(name(&app, third), "New folder 3");
+}
+
+#[test]
+fn a_rename_to_a_name_beside_it_is_refused_and_the_box_stays_open() {
+    let mut app = App::new(location());
+    let lab = app.config.add_folder(None, "lab").unwrap();
+    let site = app.config.add_folder(None, "site").unwrap();
+    // The same name in another folder is fine.
+    let inner = app.config.add_folder(Some(site), "inner").unwrap();
+    app.start_rename_for_test(site);
+    app.finish_rename_for_test(site, "lab");
+    assert!(app.renaming_for_test(), "the box must stay open");
+    assert_eq!(app.config_for_test().find(site).unwrap().name(), "site");
+    assert_eq!(
+        app.info_for_test().map(String::as_str),
+        Some("lab is already used here")
+    );
+    // Keeping its own name is not a clash.
+    app.finish_rename_for_test(lab, "lab");
+    assert!(app.config_for_test().find(lab).is_some());
+    app.finish_rename_for_test(inner, "lab");
+    assert_eq!(app.config_for_test().find(inner).unwrap().name(), "lab");
+}
+
+#[test]
 fn a_damaged_window_state_is_ignored() {
     let place = location();
     std::fs::create_dir_all(&place.dir).unwrap();

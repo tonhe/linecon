@@ -301,6 +301,41 @@ impl Config {
         Some(id)
     }
 
+    /// `base` if no row in `parent` has that name, otherwise `base 2`, `base 3` and so on.
+    pub fn free_name(&self, parent: Option<Id>, base: &str) -> String {
+        let siblings: &[Node] = match parent {
+            None => &self.nodes,
+            Some(id) => match self.find(id) {
+                Some(Node::Folder(f)) => &f.children,
+                _ => &[],
+            },
+        };
+        let taken = |name: &str| siblings.iter().any(|n| n.name() == name);
+        let mut name = base.to_string();
+        let mut n = 2;
+        while taken(&name) {
+            name = format!("{base} {n}");
+            n += 1;
+        }
+        name
+    }
+
+    /// Whether a row other than `id`, in the same folder, already has this name.
+    /// Sessions and folders share one list, so both count.
+    pub fn name_taken_beside(&self, id: Id, name: &str) -> bool {
+        let Some(parent) = self.parent_of(id) else {
+            return false;
+        };
+        let siblings: &[Node] = match parent {
+            None => &self.nodes,
+            Some(p) => match self.find(p) {
+                Some(Node::Folder(f)) => &f.children,
+                _ => &[],
+            },
+        };
+        siblings.iter().any(|n| n.id() != id && n.name() == name)
+    }
+
     /// Adds a session, returning its id, or `None` if the parent is not a folder.
     pub fn add_session(&mut self, parent: Option<Id>, name: &str, target: Target) -> Option<Id> {
         self.children_mut(parent)?;

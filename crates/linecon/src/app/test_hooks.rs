@@ -247,6 +247,32 @@ impl App {
         self.agent_log_file()
     }
 
+    /// "New folder" at the top level, as the sidebar "+" menu does it; the new folder's id.
+    pub fn new_folder_for_test(&mut self) -> Id {
+        self.apply_tree_action(
+            &egui::Context::default(),
+            sidebar::TreeAction::NewFolder(None),
+        );
+        self.renaming.as_ref().map(|(id, _)| *id).unwrap()
+    }
+
+    /// Press Enter in the sidebar's rename box with `name` typed.
+    pub fn finish_rename_for_test(&mut self, id: Id, name: &str) {
+        self.apply_tree_action(
+            &egui::Context::default(),
+            sidebar::TreeAction::FinishRename(id, name.to_string()),
+        );
+    }
+
+    pub fn start_rename_for_test(&mut self, id: Id) {
+        let name = self.config.find(id).map(|n| n.name().to_string());
+        self.renaming = name.map(|n| (id, n));
+    }
+
+    pub fn info_for_test(&self) -> Option<&String> {
+        self.info.as_ref()
+    }
+
     pub fn renaming_for_test(&self) -> bool {
         self.renaming.is_some()
     }
