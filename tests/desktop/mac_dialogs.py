@@ -429,6 +429,8 @@ def main():
     user = "lcdlg" + secrets.token_hex(2)
     made_user = False
     try:
+        # Letters and digits only: System Events types them without any shift or layout doubt.
+        sshd.password = secrets.token_hex(6)
         r_ok, why = make_user(user, sshd.password)
         made_user = r_ok
         print(f"INFO  throwaway account {'made' if made_user else 'not made: ' + why}", flush=True)
