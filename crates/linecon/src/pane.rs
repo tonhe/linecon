@@ -138,6 +138,8 @@ pub struct PaneShared {
     log_wanted: AtomicBool,
     /// The file written to most recently, still there after the log stops.
     last_log: Mutex<Option<PathBuf>>,
+    /// A log that could not start or stopped on a write error, for the window to show once.
+    log_problem: Mutex<Option<String>>,
 }
 
 impl PaneShared {
@@ -161,6 +163,7 @@ impl PaneShared {
             log: Mutex::new(None),
             log_wanted: AtomicBool::new(log_wanted),
             last_log: Mutex::new(None),
+            log_problem: Mutex::new(None),
         }
     }
 
@@ -184,6 +187,9 @@ impl PaneShared {
         let Some(open) = log.as_mut() else { return };
         if let Err(e) = open.write(data) {
             eprintln!("session log stopped: {e}");
+            *self.log_problem.lock().unwrap() = Some(format!(
+                "The session log stopped, and nothing more is being saved: {e}"
+            ));
             *log = None;
             return;
         }
@@ -431,6 +437,11 @@ impl Pane {
         self.shared.close_log();
     }
 
+    /// Why the log could not start or stopped, once.
+    pub fn take_log_problem(&self) -> Option<String> {
+        self.shared.log_problem.lock().unwrap().take()
+    }
+
     pub fn is_logging(&self) -> bool {
         self.shared.log.lock().unwrap().is_some()
     }
@@ -588,6 +599,8 @@ fn pump(session: Arc<Session>, shared: Arc<PaneShared>, spec: PaneSpec, repaint:
     if spec.log.is_some() {
         if let Err(e) = shared.open_log(spec.log.as_ref()) {
             eprintln!("could not start the session log: {e}");
+            *shared.log_problem.lock().unwrap() = Some(format!("Could not start the log: {e}"));
+            repaint();
         }
     }
     let mut weak_reason = None;

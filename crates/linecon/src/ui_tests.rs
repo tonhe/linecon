@@ -3986,7 +3986,6 @@ fn logging_starts_and_stops_on_an_open_tab() {
 /// GUI has no terminal for a line on stderr, and the user would believe the session was
 /// being kept.
 #[test]
-#[ignore = "a log that cannot start at connect is only reported on stderr"]
 fn a_log_that_cannot_start_at_connect_is_reported() {
     use std::io::Write;
     let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
