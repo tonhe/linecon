@@ -4545,3 +4545,50 @@ fn a_drag_selects_from_the_press_point() {
     let text = pane.shared.core.lock().unwrap().term.selection_to_string();
     assert_eq!(text.as_deref(), Some("beta"));
 }
+
+fn open_focus_app() -> (App, Id, &'static str) {
+    let mut app = App::new(location());
+    let id = app
+        .config
+        .add_session(None, "focus-sw1", target("127.0.0.1"))
+        .unwrap();
+    (app, id, "focus-sw1")
+}
+
+#[test]
+fn enter_on_a_sidebar_row_puts_the_keyboard_in_the_new_terminal() {
+    let (app, _, name) = open_focus_app();
+    let mut h = harness(app);
+    h.run();
+    h.get_by_label(name).click();
+    h.run();
+    h.key_press(egui::Key::Enter);
+    h.run_steps(4);
+    assert_eq!(h.state().tab_count_for_test(), 1);
+    assert!(h.state().keyboard_on_terminal_for_test(&h.ctx));
+}
+
+// Double click, the context menu and the session editor all end in the same call.
+#[test]
+fn opening_from_the_menu_with_a_row_focused_puts_the_keyboard_in_the_new_terminal() {
+    let (app, id, name) = open_focus_app();
+    let mut h = harness(app);
+    h.run();
+    h.get_by_label(name).click();
+    h.run();
+    h.state_mut().open_saved_for_test(id);
+    h.run_steps(4);
+    assert_eq!(h.state().tab_count_for_test(), 1);
+    assert!(h.state().keyboard_on_terminal_for_test(&h.ctx));
+}
+
+#[test]
+fn selecting_a_sidebar_row_keeps_the_keyboard_in_the_sidebar() {
+    let (app, _, name) = open_focus_app();
+    let mut h = harness(app);
+    h.run();
+    h.get_by_label(name).click();
+    h.run_steps(4);
+    assert_eq!(h.state().tab_count_for_test(), 0);
+    assert!(!h.state().keyboard_on_terminal_for_test(&h.ctx));
+}

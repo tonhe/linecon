@@ -214,6 +214,12 @@ impl App {
         self.open_saved(id);
     }
 
+    /// True when egui's keyboard focus is on the focused pane's terminal.
+    pub fn keyboard_on_terminal_for_test(&self, ctx: &egui::Context) -> bool {
+        self.focused_pane()
+            .is_some_and(|id| ctx.memory(|m| m.has_focus(terminal_id(id))))
+    }
+
     pub fn open_manager_for_test(&mut self) {
         self.manager_open = true;
     }

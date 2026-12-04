@@ -263,6 +263,8 @@ pub struct App {
     update_key: Option<[u8; 32]>,
     /// Where the keyboard was when the last frame ended.
     focus_last_frame: Option<egui::Id>,
+    /// A session was just opened: the keyboard goes to its terminal as soon as no prompt wants it.
+    claim_keyboard: bool,
     imported_passwords: ImportedPasswords,
     update_state: UpdateState,
     update_rx: Option<std::sync::mpsc::Receiver<UpdateEvent>>,
@@ -554,6 +556,7 @@ impl App {
                 !cfg!(test) && update::Version::parse(linecon_engine::VERSION).is_some()
             }),
             focus_last_frame: None,
+            claim_keyboard: false,
             imported_passwords: ImportedPasswords::default(),
             update_state: UpdateState::Idle,
             update_rx: None,
@@ -902,6 +905,7 @@ impl App {
             focused: id,
         });
         self.active_tab = self.tabs.len() - 1;
+        self.claim_keyboard = true;
     }
 
     fn open_saved(&mut self, id: Id) {

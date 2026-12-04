@@ -134,6 +134,16 @@ impl App {
                 .into_iter()
                 .any(|key| i.key_pressed(key))
         });
+        // A session just opened. Whatever widget opened it (a sidebar row, a menu, the editor)
+        // gives up the keyboard, unless a prompt came first: that keeps it until it closes.
+        if self.claim_keyboard && is_focused_pane && !overlay_open && !has_pending {
+            self.claim_keyboard = false;
+            if let Some(held) = ctx.memory(|m| m.focused()) {
+                if held != terminal_id(id) {
+                    ctx.memory_mut(|m| m.surrender_focus(held));
+                }
+            }
+        }
         let focused = is_focused_pane
             && !overlay_open
             && !has_pending
