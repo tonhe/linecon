@@ -103,6 +103,16 @@ def wait_text(window, needle, timeout=20):
     return []
 
 
+def wait_gone(window, needle, timeout=15):
+    """Waits until no element's text contains the needle. False on timeout."""
+    end = time.time() + timeout
+    while time.time() < end:
+        if not [t for t in texts(window) if needle.lower() in t.lower()]:
+            return True
+        time.sleep(0.3)
+    return False
+
+
 def press(window, title, timeout=20, shot=None):
     """Waits for the button to exist and be enabled, then clicks it.
 
@@ -142,14 +152,15 @@ def ssh_checks(window, device, sshd, user):
         print("INFO  window texts:", texts(window)[:60], flush=True)
         return
     press(window, "Cancel")
-    time.sleep(2)
+    # The card is gone and the tab says the session ended: the choice was taken.
+    ended = wait_text(window, "Session ended")
+    device.record("cancelling the host key card ends the session", bool(ended))
     device.record("cancelling the host key card logs nothing in", accepted(sshd) == 0)
-    print("INFO  after Cancel:", texts(window)[10:50], flush=True)
     keyboard.send_keys("^+w", pause=0.05)
-    time.sleep(1)
-    print("INFO  after close:", texts(window)[10:50], flush=True)
+    wait_gone(window, "Session ended")
 
-    # Connect once: the next connection asks again, so nothing was stored.
+    # Connect once: the next connection asks again, so nothing was stored, and it goes on
+    # to the password prompt, which proves the choice was taken.
     connect(window, url)
     hit = wait_text(window, "Unknown host key")
     device.record("the card shows again before connect once", bool(hit))
@@ -158,28 +169,38 @@ def ssh_checks(window, device, sshd, user):
         screenshot("press-card-missing.png")
         return
     press(window, "Connect once")
-    time.sleep(3)
-    print("INFO  after Connect once:", texts(window)[:40], flush=True)
+    prompt = wait_text(window, "password")
+    device.record("connect once goes on to the password prompt", bool(prompt), f": {prompt[:1]}")
     keyboard.send_keys("^+w", pause=0.05)
-    time.sleep(1)
+    wait_gone(window, "password")
     connect(window, url)
     hit = wait_text(window, "Unknown host key")
     device.record("connect once stores no key", bool(hit), f": {hit[:1]}")
     if not hit:
         return
 
-    # Trust and remember, then the password prompt: type the throwaway password.
+    # Trust and remember, then the password prompt: cancel it, then type the throwaway password.
     press(window, "Trust and remember")
-    time.sleep(3)
-    print("INFO  password prompt texts:", texts(window)[:40], flush=True)
+    prompt = wait_text(window, "password")
+    device.record("trust and remember goes on to the password prompt", bool(prompt), f": {prompt[:1]}")
+    if not prompt:
+        print("INFO  texts at failure:", texts(window)[:80], flush=True)
+        screenshot("press-prompt-missing.png")
+        return
     before = accepted(sshd)
     keyboard.send_keys("{ESC}", pause=0.05)
-    time.sleep(2)
+    ended = wait_text(window, "Session ended")
+    device.record("cancelling the password prompt ends the session", bool(ended))
     device.record("cancelling the password prompt logs nothing in", accepted(sshd) == before)
     keyboard.send_keys("^+w", pause=0.05)
-    time.sleep(1)
+    wait_gone(window, "Session ended")
     connect(window, url)
-    time.sleep(3)
+    prompt = wait_text(window, "password")
+    device.record("the password prompt shows before typing", bool(prompt), f": {prompt[:1]}")
+    if not prompt:
+        print("INFO  texts at failure:", texts(window)[:80], flush=True)
+        screenshot("press-prompt-missing.png")
+        return
     keyboard.send_keys(sshd.password + "{ENTER}", pause=0.03)
     end = time.time() + 20
     while time.time() < end and accepted(sshd) == before:
@@ -188,9 +209,11 @@ def ssh_checks(window, device, sshd, user):
     keyboard.send_keys("^+w", pause=0.05)
     time.sleep(1)
 
-    # The key was remembered: no card this time.
+    # The key was remembered: no card, and the connection did get past host key checking
+    # (the password prompt shows).
     connect(window, url)
-    time.sleep(4)
+    prompt = wait_text(window, "password")
+    device.record("a remembered host key goes straight to the password prompt", bool(prompt), f": {prompt[:1]}")
     again = [t for t in texts(window) if "unknown host key" in t.lower()]
     device.record("a remembered host key shows no card", not again)
 
