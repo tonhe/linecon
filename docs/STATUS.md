@@ -20,6 +20,9 @@
   The sidebar opens sessions in the main window; the palette, quick connect, the session manager
   and the macOS menu bar act on the window in front. Sessions open in any window are offered
   again next start, all in the main window.
+- Move a tab into another open window: right-click the tab, the Window menu or the palette, and
+  pick the window by name. An extra window left with no tabs closes; the main window stays open.
+  Not yet in the macOS menu bar. Tested headlessly only.
 
 - Saved identities: username, key file, agent and password, inherited through folders. Passwords
   use the OS store, or a passphrase-encrypted file in portable mode, and are answered once.
