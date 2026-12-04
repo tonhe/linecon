@@ -3274,8 +3274,10 @@ fn the_window_comes_back_as_it_was_left_without_connecting() {
     let mut h = harness(app);
     h.run();
     h.get_by_label("Open lab-sw1 and lab-sw2 again").click();
-    h.run();
-    h.run();
+    // The two tabs start connecting, and how soon each attempt fails depends on the machine,
+    // so the window may not settle in a fixed number of frames. A few frames are enough for
+    // what is checked here.
+    h.run_steps(6);
     assert_eq!(h.state().tab_count_for_test(), 2, "one tab per session");
     assert!(
         h.query_by_label("Open lab-sw1 and lab-sw2 again").is_none(),
