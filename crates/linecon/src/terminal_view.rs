@@ -34,6 +34,64 @@ pub struct Search {
     pub regex: bool,
     /// Capital letters must match capital letters.
     pub match_case: bool,
+    /// Where the bar was drawn and where the current match is, last frame.
+    pub bar: Option<Rect>,
+    pub match_rect: Option<Rect>,
+}
+
+/// Room kept between the search bar and the pane's edges.
+const BAR_MARGIN: f32 = 8.0;
+const BAR_WIDTH: f32 = 308.0;
+const BAR_HEIGHT: f32 = 38.0;
+
+/// Where the search bar goes in a pane: the top right corner, as wide as fits inside the
+/// pane, and the bottom right instead when the current match is under it.
+pub fn search_bar_rect(pane: Rect, current: Option<Rect>) -> Rect {
+    let width = BAR_WIDTH.min((pane.width() - 2.0 * BAR_MARGIN).max(0.0));
+    let at = |top: f32| {
+        Rect::from_min_size(
+            pos2(pane.right() - BAR_MARGIN - width, top),
+            vec2(width, BAR_HEIGHT),
+        )
+    };
+    let top = at(pane.top() + BAR_MARGIN);
+    match current {
+        Some(m) if m.intersects(top.expand(2.0)) => at(pane.bottom() - BAR_MARGIN - BAR_HEIGHT),
+        _ => top,
+    }
+}
+
+/// Screen rectangle of the current match's first line, if it is on screen.
+pub fn match_rect(
+    pane: &Pane,
+    rect: Rect,
+    font_size: f32,
+    ui: &Ui,
+    search: &Search,
+) -> Option<Rect> {
+    let (start, end) = search.current?;
+    let cell = cell_size(ui, &mono_font(font_size, false, false));
+    let core = pane.shared.core.lock().unwrap();
+    let row = start.line.0 + core.term.grid().display_offset() as i32;
+    if row < 0 || row >= core.term.screen_lines() as i32 {
+        return None;
+    }
+    let last = if end.line == start.line {
+        end.column.0
+    } else {
+        core.term.last_column().0
+    };
+    let origin = pos2(rect.left() + PADDING, rect.top() + PADDING);
+    Some(Rect::from_min_max(
+        pos2(
+            origin.x + start.column.0 as f32 * cell.x,
+            origin.y + row as f32 * cell.y,
+        ),
+        pos2(
+            origin.x + (last + 1) as f32 * cell.x,
+            origin.y + (row + 1) as f32 * cell.y,
+        ),
+    ))
 }
 
 /// The pattern the search engine is given for the typed text. It is escaped unless the

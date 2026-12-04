@@ -330,6 +330,34 @@ impl App {
         self.panes.get_mut(&id).unwrap().search.open = true;
     }
 
+    /// Writes output into the focused pane as if the device had sent it.
+    pub fn feed_focused_for_test(&mut self, output: &[u8]) {
+        let id = self.focused_pane().unwrap();
+        self.panes[&id]
+            .pane
+            .shared
+            .core
+            .lock()
+            .unwrap()
+            .feed(output);
+    }
+
+    /// Opens the search with some text, for the layout tests.
+    pub fn search_for_test(&mut self, query: &str) {
+        let id = self.focused_pane().unwrap();
+        let entry = self.panes.get_mut(&id).unwrap();
+        entry.search.open = true;
+        entry.search.query = query.into();
+        entry.search.current = None;
+        crate::terminal_view::search_step(&entry.pane, &mut entry.search, false);
+    }
+
+    /// The focused pane's search bar and current match, as last drawn.
+    pub fn search_rects_for_test(&self) -> (Option<egui::Rect>, Option<egui::Rect>) {
+        let search = &self.panes[&self.focused_pane().unwrap()].search;
+        (search.bar, search.match_rect)
+    }
+
     pub fn search_open_for_test(&self) -> bool {
         self.panes[&self.focused_pane().unwrap()].search.open
     }
