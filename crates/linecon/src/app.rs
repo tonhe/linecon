@@ -253,6 +253,11 @@ pub struct App {
     _instance_lock: Option<std::fs::File>,
     /// Another window owns the settings, so this one cannot save.
     held_elsewhere: bool,
+    /// The other window has closed and this one holds the lock, but it still has edits that
+    /// reading the file again would drop, so it waits to be told.
+    reload_waiting: bool,
+    /// What happened when this window took over, shown in the top notice until dismissed.
+    takeover_note: Option<String>,
     last_lock_try: Instant,
     vault: Arc<Mutex<Vault>>,
     agent_view: Arc<AgentView>,
@@ -552,6 +557,8 @@ impl App {
             saver: saver::Saver::default(),
             _instance_lock: instance_lock.flatten(),
             held_elsewhere,
+            reload_waiting: false,
+            takeover_note: None,
             last_lock_try: Instant::now(),
             error: known_hosts_error,
             info: None,
@@ -659,17 +666,27 @@ impl App {
             return;
         };
         self._instance_lock = lock;
+        // With edits here, nothing is dropped until the person says so.
+        if self.dirty {
+            self.reload_waiting = true;
+        } else {
+            self.reload_settings();
+        }
+    }
+
+    /// The other window may have saved since this one started, so the file is read again.
+    /// Edits made here while it could not save are not kept, as keeping them would erase
+    /// what the other window saved.
+    pub(super) fn reload_settings(&mut self) {
         self.held_elsewhere = false;
-        // The other window may have saved since this one started, so the file is read again.
-        // Edits made here while it could not save are not kept, as keeping them would erase
-        // what the other window saved.
+        self.reload_waiting = false;
         let had_edits = self.dirty;
         match linecon_config::load(&self.location.config_file()) {
             Ok(config) => {
                 self.config = config;
                 self.dirty = false;
                 self.inspector = None;
-                self.info = Some(if had_edits {
+                self.takeover_note = Some(if had_edits {
                     "The other window has closed. Settings were read again from the file, and \
                      changes made here before this were not saved."
                         .to_string()
@@ -1387,7 +1404,7 @@ impl App {
                 )
                 .show(ui, |ui| self.menu_bar(ui));
         }
-        if self.held_elsewhere {
+        if self.held_elsewhere && !self.reload_waiting {
             if self.last_lock_try.elapsed() >= LOCK_RECHECK {
                 self.retake_lock(false);
             }

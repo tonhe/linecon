@@ -4714,10 +4714,42 @@ fn a_second_window_takes_over_when_the_first_closes() {
     drop(first);
     h.get_by_label("Try again").click();
     h.run_steps(3);
+    // With edits here, nothing is dropped until the person asks.
     assert!(h.query_by_label("Try again").is_none());
+    h.get_by_label_contains("Changes made here are not saved");
+    assert!(h
+        .state()
+        .config_has_folder_for_test("lost in the second window"));
+    h.get_by_label("Reload settings").click();
+    h.run_steps(3);
+    assert!(h.query_by_label("Reload settings").is_none());
+    assert!(!h
+        .state()
+        .config_has_folder_for_test("lost in the second window"));
     h.state_mut().mark_dirty_for_test();
     h.state_mut().save_for_test();
     let saved = std::fs::read_to_string(shared.config_file()).unwrap();
     assert!(saved.contains("from the first window"));
     assert!(!saved.contains("lost in the second window"));
+}
+
+/// With nothing edited, the second window takes over on its own, and says so even with the
+/// sidebar hidden.
+#[test]
+fn a_second_window_without_edits_takes_over_and_says_so() {
+    let shared = location();
+    let first = App::new(shared.clone());
+    let mut second = App::new(shared);
+    second.hide_sidebar_for_test();
+    let mut h = harness(second);
+    h.run_steps(2);
+    drop(first);
+    h.get_by_label("Try again").click();
+    h.run_steps(3);
+    h.get_by_label_contains("The other window has closed");
+    h.get_by_label("Dismiss").click();
+    h.run_steps(2);
+    assert!(h
+        .query_by_label_contains("The other window has closed")
+        .is_none());
 }

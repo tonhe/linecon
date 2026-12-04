@@ -126,7 +126,7 @@ inherited settings come along, usernames and key paths only if you ask, and pass
 
 Only one window can save the settings. A second window shows a notice across the top, can still open saved sessions, and
 checks every few seconds (or on "Try again") whether the first has closed. When it takes over, it reads the settings
-file again and drops any changes made while it could not save.
+file again. If it has changes made while it could not save, it waits for "Reload settings" before dropping them.
 
 ## Agent access
 
