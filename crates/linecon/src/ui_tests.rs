@@ -4592,3 +4592,23 @@ fn selecting_a_sidebar_row_keeps_the_keyboard_in_the_sidebar() {
     assert_eq!(h.state().tab_count_for_test(), 0);
     assert!(!h.state().keyboard_on_terminal_for_test(&h.ctx));
 }
+
+// A tab closed before its prompt is answered must not leave a claim that takes the keyboard
+// from wherever the user is later.
+#[test]
+fn closing_a_tab_before_it_gets_the_keyboard_leaves_no_claim() {
+    let (app, id, name) = open_focus_app();
+    let mut h = harness(app);
+    h.run();
+    h.state_mut().open_saved_for_test(id);
+    h.state_mut().close_tab_for_test(0);
+    h.run();
+    assert_eq!(h.state().tab_count_for_test(), 0);
+    h.get_by_label(name).click();
+    h.run();
+    h.state_mut().add_demo_tab("demo", None, b"hi");
+    h.run_steps(4);
+    // The sidebar row still holds the keyboard: nothing claimed it for the new terminal.
+    assert!(h.ctx.memory(|m| m.focused()).is_some());
+    assert!(!h.state().keyboard_on_terminal_for_test(&h.ctx));
+}

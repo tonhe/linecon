@@ -264,7 +264,7 @@ pub struct App {
     /// Where the keyboard was when the last frame ended.
     focus_last_frame: Option<egui::Id>,
     /// A session was just opened: the keyboard goes to its terminal as soon as no prompt wants it.
-    claim_keyboard: bool,
+    claim_keyboard: Option<PaneId>,
     imported_passwords: ImportedPasswords,
     update_state: UpdateState,
     update_rx: Option<std::sync::mpsc::Receiver<UpdateEvent>>,
@@ -556,7 +556,7 @@ impl App {
                 !cfg!(test) && update::Version::parse(linecon_engine::VERSION).is_some()
             }),
             focus_last_frame: None,
-            claim_keyboard: false,
+            claim_keyboard: None,
             imported_passwords: ImportedPasswords::default(),
             update_state: UpdateState::Idle,
             update_rx: None,
@@ -905,7 +905,7 @@ impl App {
             focused: id,
         });
         self.active_tab = self.tabs.len() - 1;
-        self.claim_keyboard = true;
+        self.claim_keyboard = Some(id);
     }
 
     fn open_saved(&mut self, id: Id) {
@@ -945,6 +945,9 @@ impl App {
 
     fn close_pane(&mut self, id: PaneId) {
         self.panes.remove(&id);
+        if self.claim_keyboard == Some(id) {
+            self.claim_keyboard = None;
+        }
         let mut empty = None;
         for (index, tab) in self.tabs.iter_mut().enumerate() {
             let mut panes = Vec::new();
