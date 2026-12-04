@@ -4895,3 +4895,42 @@ fn the_log_folder_check_runs_in_the_background_once_per_path() {
     ask("/a/c");
     assert_eq!(runs.load(Ordering::SeqCst), 2);
 }
+
+#[test]
+fn the_host_key_card_fits_a_small_window() {
+    let mut s = sample();
+    s.app.add_demo_tab("core-sw1", Some(s.core_sw), b"");
+    s.app.demo_pending(Pending::HostKey(HostKeyPrompt {
+        key_type: "ssh-ed25519".into(),
+        key: "0x10001,0xabc".into(),
+        port: 22,
+        description: "The host key is not cached for this server:\n  10.20.0.2 (port 22)\n\
+             You have no guarantee that the server is the computer you think it is.\n\
+             The server's ed25519 key fingerprint is:\n  ssh-ed25519 255 SHA256:Qm1t9V0mB2Xk7eQe1n3Y"
+            .into(),
+        known_types: vec!["ssh-rsa".into()],
+        changed: true,
+    }));
+    let size = egui::vec2(560.0, 380.0);
+    let mut h = Harness::builder()
+        .with_size(size)
+        .with_pixels_per_point(2.0)
+        .with_max_steps(8)
+        .build_ui_state(|ui, app: &mut App| app.show(ui), s.app);
+    h.run_steps(3);
+    let screen = egui::Rect::from_min_size(egui::Pos2::ZERO, size);
+    for name in ["Trust and remember", "Connect once", "Cancel"] {
+        let rect = h.get_by_label(name).rect();
+        assert!(
+            screen.contains_rect(rect),
+            "{name} is outside the window: {rect:?}"
+        );
+    }
+    let fingerprint = h
+        .get_by_label_contains("SHA256:Qm1t9V0mB2Xk7eQe1n3Y")
+        .rect();
+    assert!(
+        screen.contains_rect(fingerprint),
+        "the fingerprint is outside the window: {fingerprint:?}"
+    );
+}

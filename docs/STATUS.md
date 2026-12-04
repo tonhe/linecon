@@ -66,6 +66,7 @@
 - A paste containing Ctrl+Z or Ctrl+O now asks for confirmation, like one with a line ending.
 - Dragging to select text starts at the point where the button went down, so a word pressed at its first letter is copied whole.
 - A font size or keepalive interval read from a file is held to the range the settings window offers (font 8 to 40, keepalive 0 to 3600 seconds), so an out-of-range value no longer crashes the window or stops keepalives.
+- The host key question fits a small window: the fingerprint comes first, the text scrolls, and the three buttons wrap instead of running off the card.
 
 ## In progress
 - Fixes from real use on macOS.

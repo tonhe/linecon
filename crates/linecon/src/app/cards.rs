@@ -25,7 +25,7 @@ pub(super) fn host_key_buttons(
     terminal: Option<egui::Id>,
 ) -> Option<HostKeyVerdict> {
     let mut answer = None;
-    ui.horizontal(|ui| {
+    ui.horizontal_wrapped(|ui| {
         let trust = ui.button("Trust and remember");
         if trust.clicked() {
             answer = Some(HostKeyVerdict::AcceptAndStore);
@@ -276,21 +276,13 @@ impl App {
                     (Some(Pending::HostKey(key)), _) => {
                         let (heading, color) = host_key_heading(key, chrome);
                         ui.label(RichText::new(heading).color(color).size(15.0));
-                        if !key.known_types.is_empty() {
-                            ui.label(
-                                RichText::new(format!(
-                                    "You have trusted its {} key before, and it is now offering \
-                                     {}. Only continue if you know why this changed: this is \
-                                     also what someone intercepting the connection would do.",
-                                    key.known_types.join(", "),
-                                    key.key_type
-                                ))
-                                .color(chrome.muted),
-                            );
-                        }
                         ui.add_space(4.0);
+                        // The fingerprint comes first and the answers stay in view: only the text
+                        // scrolls, so a small window never pushes a button off the card.
+                        let room = (ui.available_height() - 80.0).clamp(40.0, 260.0);
                         egui::ScrollArea::vertical()
-                            .max_height(180.0)
+                            .max_height(room)
+                            .auto_shrink([false, true])
                             .show(ui, |ui| {
                                 ui.label(
                                     RichText::new(&key.description)
@@ -298,6 +290,20 @@ impl App {
                                         .size(12.0)
                                         .color(chrome.muted),
                                 );
+                                if !key.known_types.is_empty() {
+                                    ui.add_space(6.0);
+                                    ui.label(
+                                        RichText::new(format!(
+                                            "You have trusted its {} key before, and it is now \
+                                             offering {}. Only continue if you know why this \
+                                             changed: this is also what someone intercepting the \
+                                             connection would do.",
+                                            key.known_types.join(", "),
+                                            key.key_type
+                                        ))
+                                        .color(chrome.muted),
+                                    );
+                                }
                             });
                         ui.add_space(8.0);
                         if let Some(verdict) = host_key_buttons(ui, key, Some(terminal_id(id))) {
