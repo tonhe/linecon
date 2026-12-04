@@ -4673,3 +4673,65 @@ fn a_fast_double_click_on_a_row_puts_the_keyboard_in_the_new_terminal() {
     assert_eq!(h.state().tab_count_for_test(), 1);
     assert!(h.state().keyboard_on_terminal_for_test(&h.ctx));
 }
+
+/// A login used by sessions, with a saved password, and the settings open on its entry.
+fn app_with_used_login() -> (App, Id) {
+    let mut app = App::new(location());
+    app.use_vault(Box::<MemoryStore>::default());
+    let ops = app.config.add_identity("ops", "netops");
+    app.config.identity_mut(ops).unwrap().has_password = true;
+    let folder = app.config.add_folder(None, "site").unwrap();
+    app.config.overrides_mut(folder).unwrap().identity = Some(ops);
+    for name in ["sw1", "sw2"] {
+        let s = app
+            .config
+            .add_session(Some(folder), name, target("10.0.0.1"))
+            .unwrap();
+        app.config.overrides_mut(s).unwrap().identity = Some(ops);
+    }
+    app.inspect_root_for_test();
+    (app, ops)
+}
+
+#[test]
+fn deleting_a_used_login_asks_and_names_what_is_affected() {
+    let (app, ops) = app_with_used_login();
+    let mut h = harness(app);
+    h.run_steps(3);
+    h.get_by_label("ops").click();
+    h.run_steps(3);
+    h.get_by_label("Delete login").scroll_to_me();
+    h.run_steps(3);
+    h.get_by_label("Delete login").click();
+    h.run_steps(3);
+    h.get_by_label_contains("2 sessions and 1 folder use it");
+    assert!(
+        h.state().config.identity(ops).is_some(),
+        "nothing is removed before the answer"
+    );
+    h.get_by_label("Cancel").click();
+    h.run_steps(3);
+    assert!(h.state().config.identity(ops).is_some());
+    h.get_by_label("Delete login").scroll_to_me();
+    h.run_steps(3);
+    h.get_by_label("Delete login").click();
+    h.run_steps(3);
+    h.get_by_label("Delete").click();
+    h.run_steps(3);
+    assert!(h.state().config.identity(ops).is_none());
+}
+
+#[test]
+fn a_login_nothing_uses_is_deleted_without_asking() {
+    let mut app = App::new(location());
+    app.use_vault(Box::<MemoryStore>::default());
+    let spare = app.config.add_identity("spare", "x");
+    app.inspect_root_for_test();
+    let mut h = harness(app);
+    h.run_steps(3);
+    h.get_by_label("spare").click();
+    h.run_steps(3);
+    h.get_by_label("Delete login").click();
+    h.run_steps(3);
+    assert!(h.state().config.identity(spare).is_none());
+}
