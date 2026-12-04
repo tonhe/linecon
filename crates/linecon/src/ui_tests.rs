@@ -5526,10 +5526,7 @@ fn tab_window_names_tell_apart() {
     h.run_steps(2);
     assert_eq!(
         moves_listed(&h),
-        [
-            "Move tab to window: core",
-            "Move tab to window: core (2)"
-        ]
+        ["Move tab to window: core", "Move tab to window: core (2)"]
     );
     // From window 2, the other two.
     h.state_mut().bring_to_front_for_test(2);
