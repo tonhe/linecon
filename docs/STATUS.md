@@ -25,6 +25,7 @@
 
 - Imports from ~/.ssh/config, PuTTY and KiTTY (registry, .reg, portable files) and SecureCRT, by palette
   or by dropping files on the window. SecureCRT passwords go to the secret store, and other tools' stored passwords are not imported. Snippets with folder scope.
+  A file dropped on the window is refused over 32 MB, as File > Import does, and is read once.
 
 - The legacy toggle now reaches SSH-1-only devices by itself. Auto-reconnect retries real drops only.
 

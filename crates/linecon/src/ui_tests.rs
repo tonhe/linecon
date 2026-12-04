@@ -3863,9 +3863,8 @@ fn logging_settings_are_all_there() {
 }
 
 #[test]
-#[ignore = "a dropped file is read whole, with no size limit, before it is refused"]
 fn a_dropped_file_over_the_import_limit_is_refused_unread() {
-    let dir = std::env::temp_dir().join(format!("linecon-drop-{}", std::process::id()));
+    let dir = std::env::temp_dir().join(format!("linecon-drop-size-{}", std::process::id()));
     std::fs::create_dir_all(&dir).unwrap();
     let path = dir.join("huge.toml");
     // It starts like a session bundle, so only its size can turn it away.

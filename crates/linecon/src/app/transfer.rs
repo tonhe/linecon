@@ -127,22 +127,24 @@ impl App {
                 }
                 continue;
             }
-            let text = std::fs::read(&path)
-                .ok()
-                .map(|d| linecon_config::import::decode_text(&d));
-            if let Some(text) = text
-                .as_deref()
-                .filter(|t| linecon_config::import::is_bundle(t))
-            {
-                self.import_bundle(text);
-                continue;
-            }
-            let snippets = std::fs::read(&path).ok().and_then(|data| {
-                linecon_config::import::parse_snippets(&linecon_config::import::decode_text(&data))
-            });
-            if let Some(snippets) = snippets {
-                self.import_snippets(snippets);
-                continue;
+            // A folder goes to import_path. A file is read once, within the import limit.
+            if path.is_file() {
+                let data = match linecon_config::import::read_limited(&path) {
+                    Ok(data) => data,
+                    Err(e) => {
+                        self.error = Some(e.to_string());
+                        continue;
+                    }
+                };
+                let text = linecon_config::import::decode_text(&data);
+                if linecon_config::import::is_bundle(&text) {
+                    self.import_bundle(&text);
+                    continue;
+                }
+                if let Some(snippets) = linecon_config::import::parse_snippets(&text) {
+                    self.import_snippets(snippets);
+                    continue;
+                }
             }
             match linecon_config::import::import_path(&path) {
                 Ok(Some(result)) => self.finish_import(result),
