@@ -35,7 +35,7 @@ class LocalSshd:
     def __init__(self):
         self.dir = tempfile.mkdtemp(prefix="linecon-sshd-")
         self.port = free_port()
-        self.password = secrets.token_urlsafe(12) + "aA1!"
+        self.password = secrets.token_hex(4) + "aA1!"
         self.proc = None
         self.log = os.path.join(self.dir, "sshd.log")
 

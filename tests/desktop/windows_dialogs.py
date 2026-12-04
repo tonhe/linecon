@@ -278,6 +278,7 @@ def main():
         time.sleep(1)
         got = get_clipboard()
         device.record("clicking elsewhere clears the selection", got == SENTINEL, f": clipboard {got!r}")
+        device.record("the local sshd and throwaway account are available", sshd.proc is not None and made_user)
         if sshd.proc is not None and made_user:
             ssh_checks(window, device, sshd, user)
         if shot:
