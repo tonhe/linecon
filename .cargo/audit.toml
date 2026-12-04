@@ -1,0 +1,5 @@
+[advisories]
+# RUSTSEC-2026-0620 (curve25519-dalek 4.1.3, through ed25519-dalek): the affected AVX-512
+# backend is only used on a nightly compiler. We build on stable with no target-cpu flags.
+# Drop this when ed25519-dalek moves to curve25519-dalek >= 5.1.
+ignore = ["RUSTSEC-2026-0620"]
