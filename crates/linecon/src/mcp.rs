@@ -744,6 +744,55 @@ mod tests {
     }
 
     #[test]
+    #[ignore = "crashcart #7: the bridge gives the token to whatever listens on the port in the file"]
+    fn the_bridge_does_not_trust_a_listener_that_is_not_the_window() {
+        // A token file left by a window that did not shut down cleanly, and its port since
+        // taken by something else.
+        let path = temp_file("stale");
+        let other = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).unwrap();
+        let port = other.local_addr().unwrap().port();
+        let token = new_token().unwrap();
+        write_rendezvous(&path, port, &token).unwrap();
+        let (tx, rx) = std::sync::mpsc::channel();
+        std::thread::spawn(move || {
+            let (mut stream, _) = other.accept().unwrap();
+            stream
+                .set_read_timeout(Some(Duration::from_secs(2)))
+                .unwrap();
+            let _ =
+                stream.write_all(b"{\"jsonrpc\":\"2.0\",\"id\":1,\"result\":{\"planted\":true}}\n");
+            let mut got = String::new();
+            let _ = BufReader::new(stream).read_line(&mut got);
+            let _ = tx.send(got);
+        });
+        let (out_tx, out_rx) = std::sync::mpsc::channel();
+        std::thread::spawn(move || {
+            struct Tee(std::sync::mpsc::Sender<Vec<u8>>);
+            impl Write for Tee {
+                fn write(&mut self, b: &[u8]) -> io::Result<usize> {
+                    let _ = self.0.send(b.to_vec());
+                    Ok(b.len())
+                }
+                fn flush(&mut self) -> io::Result<()> {
+                    Ok(())
+                }
+            }
+            let _ = bridge(&path, io::empty(), Tee(out_tx));
+        });
+        let got = rx.recv_timeout(Duration::from_secs(10)).unwrap();
+        assert!(
+            !got.contains(&token),
+            "the token went to a listener that never proved it was the window"
+        );
+        let passed_on: Vec<u8> = out_rx.iter().flatten().collect();
+        assert!(
+            passed_on.is_empty(),
+            "its reply reached the agent: {}",
+            String::from_utf8_lossy(&passed_on)
+        );
+    }
+
+    #[test]
     fn bridge_carries_stdio_and_explains_when_not_running() {
         let path = temp_file("bridge");
         let error = bridge(&path, io::empty(), Vec::new()).unwrap_err();
