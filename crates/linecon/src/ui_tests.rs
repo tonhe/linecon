@@ -3398,6 +3398,23 @@ fn the_close_pane_command_asks_for_a_connected_session_and_can_be_turned_off() {
 }
 
 #[test]
+fn the_close_question_can_be_turned_back_on_in_settings() {
+    let mut app = App::new(location());
+    app.config.skip_close_confirm = true;
+    app.inspect_root_for_test();
+    let mut h = harness(app);
+    h.run_steps(3);
+    h.get_by_label("Ask before closing connected sessions")
+        .click();
+    h.run_steps(3);
+    assert!(!h.state().config.skip_close_confirm);
+    h.get_by_label("Ask before closing connected sessions")
+        .click();
+    h.run_steps(3);
+    assert!(h.state().config.skip_close_confirm);
+}
+
+#[test]
 fn quitting_asks_only_while_sessions_are_connected() {
     let mut h = harness(connected_pair());
     h.run_steps(3);
