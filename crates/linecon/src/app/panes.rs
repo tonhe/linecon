@@ -395,6 +395,7 @@ impl App {
                         grab,
                         last_pos: None,
                         target: DropTarget::Nothing,
+                        pinned: None,
                     });
                 }
                 if response.drag_stopped()
@@ -468,83 +469,123 @@ impl App {
         }
     }
 
-    /// Shows where a dragged tab will land, and moves it there when it is let go. Let go
-    /// outside its window, it opens in a new one there.
+    /// Shows where a dragged tab will land, and moves it there when it is let go. Let go over
+    /// another window, it joins that window's row; elsewhere outside its window, it opens in
+    /// a new one there.
     fn tab_drop(&mut self, ui: &mut Ui, chrome: &Chrome, places: &[Rect], dropped: bool) {
-        if self.tab_drag.is_none() {
+        let current = self.current;
+        self.windows[current].row = places.to_vec();
+        let Some(drag) = self.tab_drag else {
             return;
-        }
+        };
         if ui.input_mut(|i| i.consume_key(Modifiers::NONE, Key::Escape)) {
             self.tab_drag = None;
             return;
         }
-        // A release this window did not see, say outside it, still ends the drag.
-        let dropped = dropped || !ui.input(|i| i.pointer.any_down());
-        let can_leave = self.tear_off_problem(self.current).is_none();
-        let area = self.window().last_rect;
-        let screen = ui.input(|i| i.viewport().inner_rect);
-        let pointer = ui.ctx().pointer_latest_pos();
-        let Some(drag) = self.tab_drag.as_mut() else {
+        if drag.window != current {
+            // Another window's tab: this window only shows where it would land.
+            if let DropTarget::Row { window, slot } = drag.target {
+                if window == current {
+                    drop_marker(ui, chrome, places, slot);
+                }
+            }
             return;
+        }
+        let dropped = match drag.pinned {
+            Some(released) => released,
+            // A release this window did not see, say outside it, still ends the drag.
+            None => dropped || !ui.input(|i| i.pointer.any_down()),
         };
         let from = drag.tab;
-        if pointer.is_some() {
-            drag.last_pos = pointer;
+        let mut last_pos = drag.last_pos;
+        if let Some(pointer) = ui.ctx().pointer_latest_pos() {
+            last_pos = Some(pointer);
         }
-        let row = places
-            .iter()
-            .fold(Rect::NOTHING, |row, place| row.union(*place))
-            .expand(8.0);
-        drag.target = match drag.last_pos {
-            Some(pos)
-                if row.y_range().contains(pos.y)
-                    && area.is_none_or(|a| a.x_range().contains(pos.x)) =>
-            {
-                match drop_slot(places, pos.x) {
-                    // Either edge of the tab itself puts it back where it was.
-                    Some(slot) if slot != from && slot != from + 1 => DropTarget::Row {
-                        window: drag.window,
-                        slot,
-                    },
-                    _ => DropTarget::Nothing,
-                }
-            }
-            Some(pos) if can_leave && area.is_some_and(|a| !a.contains(pos)) => {
-                DropTarget::NewWindow {
-                    at: screen.map(|s| s.min + (pos - drag.grab).to_vec2()),
-                }
-            }
-            _ => DropTarget::Nothing,
+        let target = match drag.pinned {
+            Some(_) => drag.target,
+            None => self.drop_target(&drag, last_pos, places),
         };
-        let target = drag.target;
-        let window = drag.window;
+        if let Some(live) = self.tab_drag.as_mut() {
+            live.last_pos = last_pos;
+            live.target = target;
+        }
         if dropped {
             self.tab_drag = None;
             match target {
-                DropTarget::Row { window, slot } if window == self.current => {
+                DropTarget::Row { window, slot } if window == current => {
                     // Removing the tab first shifts every place after it down by one.
                     let to = if slot > from { slot - 1 } else { slot };
                     self.move_tab(from, to);
                 }
-                DropTarget::NewWindow { at } if window == self.current => {
-                    self.tear_off(window, from, at);
+                DropTarget::Row { window, slot } => {
+                    self.move_tab_to_window(current, from, window, slot);
                 }
-                _ => {}
+                DropTarget::NewWindow { at } => {
+                    self.tear_off(current, from, at);
+                }
+                DropTarget::Nothing => {}
             }
             return;
         }
         ui.ctx().set_cursor_icon(egui::CursorIcon::Grabbing);
-        let DropTarget::Row { slot, .. } = target else {
-            return;
+        if let DropTarget::Row { window, slot } = target {
+            if window == current {
+                drop_marker(ui, chrome, places, slot);
+            }
+        }
+    }
+
+    /// Where a tab dragged out of the current window would land with the pointer at `pos`,
+    /// in that window's points.
+    fn drop_target(&self, drag: &TabDrag, pos: Option<egui::Pos2>, places: &[Rect]) -> DropTarget {
+        let Some(pos) = pos else {
+            return DropTarget::Nothing;
         };
-        let gap = ui.spacing().item_spacing.x / 2.0;
-        let x = match places.get(slot) {
-            Some(place) => place.left() - gap,
-            None => places[places.len() - 1].right() + gap,
-        };
-        let bar = places[0].y_range();
-        ui.painter()
-            .vline(x, bar, egui::Stroke::new(2.0, chrome.accent));
+        let current = self.current;
+        let area = self.window().last_rect;
+        let row = places
+            .iter()
+            .fold(Rect::NOTHING, |row, place| row.union(*place))
+            .expand(8.0);
+        if row.y_range().contains(pos.y) && area.is_none_or(|a| a.x_range().contains(pos.x)) {
+            return match drop_slot(places, pos.x) {
+                // Either edge of the tab itself puts it back where it was.
+                Some(slot) if slot != drag.tab && slot != drag.tab + 1 => DropTarget::Row {
+                    window: current,
+                    slot,
+                },
+                _ => DropTarget::Nothing,
+            };
+        }
+        if area.is_none_or(|a| a.contains(pos)) {
+            return DropTarget::Nothing;
+        }
+        // On screen, where every window's place is known.
+        let point = self.window().screen.map(|s| s.min + pos.to_vec2());
+        // Over another window: into its row where the pointer is, or the end of it.
+        if let (Some(point), Some(Some(window))) =
+            (point, point.and_then(|p| self.window_under(current, p)))
+        {
+            let target = &self.windows[window];
+            let local = point - target.screen.map_or(egui::Vec2::ZERO, |s| s.min.to_vec2());
+            let row = target
+                .row
+                .iter()
+                .fold(Rect::NOTHING, |row, place| row.union(*place))
+                .expand(8.0);
+            let slot = if row.y_range().contains(local.y) {
+                drop_slot(&target.row, local.x).unwrap_or(target.tabs.len())
+            } else {
+                target.tabs.len()
+            };
+            return DropTarget::Row { window, slot };
+        }
+        if self.tear_off_problem(current).is_some() {
+            return DropTarget::Nothing;
+        }
+        DropTarget::NewWindow {
+            at: point.map(|p| p - drag.grab),
+        }
     }
 
     pub(super) fn empty_state(&mut self, ui: &mut Ui, rect: Rect, chrome: &Chrome) {
@@ -613,6 +654,20 @@ impl App {
             }
         }
     }
+}
+
+/// The line between two tabs where a dragged tab would go in.
+fn drop_marker(ui: &Ui, chrome: &Chrome, places: &[Rect], slot: usize) {
+    let (Some(first), Some(last)) = (places.first(), places.last()) else {
+        return;
+    };
+    let gap = ui.spacing().item_spacing.x / 2.0;
+    let x = match places.get(slot) {
+        Some(place) => place.left() - gap,
+        None => last.right() + gap,
+    };
+    ui.painter()
+        .vline(x, first.y_range(), egui::Stroke::new(2.0, chrome.accent));
 }
 
 /// Where along the tab bar a tab dropped at `x` goes: before the first tab whose middle is

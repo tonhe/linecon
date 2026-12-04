@@ -557,6 +557,39 @@ impl App {
         self.tab_drag.is_some()
     }
 
+    /// A tab of window `src` held over window `dst`'s row at `slot`, as the pointer would
+    /// put it there. It stays there until `release_tab_drag_for_test`.
+    pub fn drag_tab_onto_row_for_test(&mut self, src: usize, tab: usize, dst: usize, slot: usize) {
+        self.tab_drag = Some(super::TabDrag {
+            window: src,
+            tab,
+            grab: egui::Vec2::ZERO,
+            last_pos: None,
+            target: super::DropTarget::Row { window: dst, slot },
+            pinned: Some(false),
+        });
+    }
+
+    /// Lets go of the tab held by `drag_tab_onto_row_for_test`.
+    pub fn release_tab_drag_for_test(&mut self) {
+        if let Some(drag) = self.tab_drag.as_mut() {
+            drag.pinned = Some(true);
+        }
+    }
+
+    /// Sets where each window is on screen, as the windows would report it.
+    pub fn set_window_screens_for_test(&mut self, screens: Vec<Option<egui::Rect>>) {
+        for (window, screen) in self.windows.iter_mut().zip(screens) {
+            window.screen = screen;
+        }
+    }
+
+    /// The window other than `source` under `point` on screen, `Some(None)` for none, or
+    /// `None` when window positions are not known.
+    pub fn window_under_for_test(&self, source: usize, point: egui::Pos2) -> Option<Option<usize>> {
+        self.window_under(source, point)
+    }
+
     pub fn tab_count(&self) -> usize {
         self.tabs().len()
     }

@@ -23,6 +23,11 @@ pub(super) struct TabWindow {
     pub(super) wants_focus: bool,
     /// Where its contents were last drawn, in its own points.
     pub(super) last_rect: Option<Rect>,
+    /// Where it is on screen, in points, when the platform says. Never known on Wayland, nor
+    /// for a window drawn inside the main one.
+    pub(super) screen: Option<Rect>,
+    /// Each tab's place on its tab row when last drawn, in its own points. Empty with no row.
+    pub(super) row: Vec<Rect>,
 }
 
 impl TabWindow {
@@ -37,6 +42,8 @@ impl TabWindow {
             size: DEFAULT_SIZE,
             wants_focus: false,
             last_rect: None,
+            screen: None,
+            row: Vec::new(),
         }
     }
 
@@ -61,6 +68,9 @@ pub(super) struct TabDrag {
     pub(super) last_pos: Option<Pos2>,
     /// Where it would land if let go now.
     pub(super) target: DropTarget,
+    /// Set by tests, which have no screen positions: the target stays as set, and the tab is
+    /// let go when this turns `Some(true)`. `None` for a real drag.
+    pub(super) pinned: Option<bool>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -272,6 +282,23 @@ impl App {
             .collect()
     }
 
+    /// The window other than `source` under `point` on screen, `Some(None)` for none. Where
+    /// windows overlap, the one in front most recently. `None` when any window's place is not
+    /// known, as then a window that looks free may be covered by one that is not counted.
+    pub(super) fn window_under(&self, source: usize, point: Pos2) -> Option<Option<usize>> {
+        let mut under: Option<usize> = None;
+        for (index, window) in self.windows.iter().enumerate() {
+            let screen = window.screen?;
+            if index != source
+                && screen.contains(point)
+                && under.is_none_or(|u| window.front_seen > self.windows[u].front_seen)
+            {
+                under = Some(index);
+            }
+        }
+        Some(under)
+    }
+
     /// Closes extra windows left with no tabs. The main window always stays.
     pub(super) fn drop_empty_windows(&mut self) {
         let before = self.windows.len();
@@ -333,6 +360,9 @@ impl App {
                         .inner_margin(Margin::same(12)),
                 )
                 .show(ui, |ui| self.files_panel(ui, chrome));
+        }
+        if !tab_row {
+            self.window_mut().row.clear();
         }
         if tab_row {
             Panel::top("tabs")
@@ -410,6 +440,11 @@ impl App {
             ui.set_min_size(ui.available_size());
         }
         self.windows[index].last_rect = Some(ui.max_rect());
+        self.windows[index].screen = if embedded {
+            None
+        } else {
+            ui.input(|i| i.viewport().inner_rect)
+        };
         if (!embedded && focus_gained(&ctx)) || pressed_in(ui) {
             self.bring_to_front(index);
         }

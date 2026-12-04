@@ -5563,3 +5563,146 @@ fn tab_window_menu_row_moves_to_window() {
     );
     assert_eq!(h.state().front_window_for_test(), 1);
 }
+
+/// A tab let go over another window's tab row goes in at that place, active, and that window
+/// comes to the front. Screen positions do not exist here, so the hook sets the target.
+#[test]
+fn tab_window_drop_on_other_row() {
+    let mut h = harness(three_tabs());
+    h.run_steps(3);
+    tear_off_by_menu(&mut h, "charlie");
+    let moved = h.state().window_panes_for_test(0)[0].clone();
+    h.state_mut().drag_tab_onto_row_for_test(0, 0, 1, 0);
+    h.run_steps(2);
+    assert!(h.state().tab_dragging_for_test());
+    h.state_mut().release_tab_drag_for_test();
+    h.run_steps(3);
+    assert_eq!(
+        h.state().window_tabs_for_test(),
+        [vec!["bravo"], vec!["alpha", "charlie"]]
+    );
+    assert_eq!(h.state().window_panes_for_test(1)[0], moved);
+    assert_eq!(h.state().front_window_for_test(), 1);
+    assert_eq!(h.state().tab_title_for_test().as_deref(), Some("alpha"));
+    assert!(!h.state().tab_dragging_for_test());
+}
+
+/// A lone tab dragged back onto the main window's row: the main window shows its row while
+/// the drag is live, even with one tab, and the emptied window closes.
+#[test]
+fn tab_window_drag_back_to_main() {
+    let mut h = harness(two_tabs());
+    h.run_steps(3);
+    tear_off_by_menu(&mut h, "bravo");
+    h.state_mut().bring_to_front_for_test(0);
+    h.run_steps(2);
+    assert_eq!(h.query_all_by_label("alpha").count(), 0);
+    h.state_mut().drag_tab_onto_row_for_test(1, 0, 0, 0);
+    h.run_steps(2);
+    assert_eq!(h.query_all_by_label("alpha").count(), 1);
+    h.state_mut().release_tab_drag_for_test();
+    h.run_steps(3);
+    assert_eq!(h.state().window_tabs_for_test(), [vec!["bravo", "alpha"]]);
+    assert_eq!(h.state().front_window_for_test(), 0);
+}
+
+/// Where window positions are not known, as on Wayland, a tab let go outside its window opens
+/// a new one, even with another window open to merge into.
+#[test]
+fn tab_window_no_positions_opens_new() {
+    let mut h = harness(three_tabs());
+    h.run_steps(3);
+    tear_off_by_menu(&mut h, "charlie");
+    assert_eq!(
+        h.state()
+            .window_under_for_test(0, egui::pos2(600.0, 2000.0)),
+        None
+    );
+    drag_tab_to(&mut h, "bravo", egui::pos2(600.0, 2000.0));
+    assert_eq!(
+        h.state().window_tabs_for_test(),
+        [vec!["alpha"], vec!["charlie"], vec!["bravo"]]
+    );
+}
+
+/// The window under the pointer, from each window's place on screen: the one in front most
+/// recently where they overlap, never the source.
+#[test]
+fn tab_window_hit_test_picks_window_in_front() {
+    let mut h = harness(three_tabs());
+    h.run_steps(3);
+    tear_off_by_menu(&mut h, "charlie");
+    tear_off_by_menu(&mut h, "bravo");
+    let rect = |x: f32, y: f32| {
+        Some(egui::Rect::from_min_size(
+            egui::pos2(x, y),
+            egui::vec2(400.0, 300.0),
+        ))
+    };
+    // Main window at the top left; windows 1 and 2 overlap at (700, 300) to (800, 400).
+    h.state_mut().set_window_screens_for_test(vec![
+        rect(0.0, 0.0),
+        rect(400.0, 100.0),
+        rect(700.0, 300.0),
+    ]);
+    h.state_mut().bring_to_front_for_test(1);
+    assert_eq!(
+        h.state().window_under_for_test(0, egui::pos2(750.0, 50.0)),
+        Some(None)
+    );
+    assert_eq!(
+        h.state().window_under_for_test(0, egui::pos2(500.0, 150.0)),
+        Some(Some(1))
+    );
+    assert_eq!(
+        h.state().window_under_for_test(0, egui::pos2(750.0, 350.0)),
+        Some(Some(1))
+    );
+    h.state_mut().bring_to_front_for_test(2);
+    assert_eq!(
+        h.state().window_under_for_test(0, egui::pos2(750.0, 350.0)),
+        Some(Some(2))
+    );
+    // The source window is never the target, even under the pointer.
+    assert_eq!(
+        h.state().window_under_for_test(2, egui::pos2(750.0, 350.0)),
+        Some(Some(1))
+    );
+    // One window's place unknown: no merging at all.
+    h.state_mut()
+        .set_window_screens_for_test(vec![rect(0.0, 0.0), None, rect(700.0, 300.0)]);
+    assert_eq!(
+        h.state().window_under_for_test(0, egui::pos2(750.0, 350.0)),
+        None
+    );
+}
+
+/// The target window closing during a drag cancels it, and so does the source window.
+#[test]
+fn tab_window_target_closes_mid_drag() {
+    let mut h = harness(three_tabs());
+    h.run_steps(3);
+    tear_off_by_menu(&mut h, "charlie");
+    h.state_mut().drag_tab_onto_row_for_test(0, 0, 1, 0);
+    h.run_steps(2);
+    let ctx = h.ctx.clone();
+    h.state_mut().bring_to_front_for_test(1);
+    h.state_mut()
+        .choose_native_menu_for_test(&ctx, 0, crate::app::Command::ClosePane);
+    h.run_steps(3);
+    assert!(!h.state().tab_dragging_for_test());
+    h.state_mut().release_tab_drag_for_test();
+    h.run_steps(3);
+    assert_eq!(h.state().window_tabs_for_test(), [vec!["alpha", "bravo"]]);
+
+    // Now the source: bravo goes out, and its window closes while bravo is dragged.
+    tear_off_by_menu(&mut h, "bravo");
+    h.state_mut().drag_tab_onto_row_for_test(1, 0, 0, 0);
+    h.run_steps(2);
+    h.state_mut().bring_to_front_for_test(1);
+    h.state_mut()
+        .choose_native_menu_for_test(&ctx, 0, crate::app::Command::ClosePane);
+    h.run_steps(3);
+    assert!(!h.state().tab_dragging_for_test());
+    assert_eq!(h.state().window_tabs_for_test(), [vec!["alpha"]]);
+}
