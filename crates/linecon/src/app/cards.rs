@@ -79,6 +79,7 @@ pub(super) enum CardAction {
     Cancel,
     HostKey(HostKeyVerdict),
     Reconnect,
+    StopRetrying,
     Close,
     EnableLegacy,
 }
@@ -326,6 +327,11 @@ impl App {
                                 if ui.button("Reconnect").clicked() {
                                     action = CardAction::Reconnect;
                                 }
+                                if entry.pane.reconnect_at.is_some()
+                                    && ui.button("Stop retrying").clicked()
+                                {
+                                    action = CardAction::StopRetrying;
+                                }
                                 if ui.button("Close").clicked() {
                                     action = CardAction::Close;
                                 }
@@ -367,6 +373,7 @@ impl App {
             }
             CardAction::HostKey(verdict) => entry.pane.answer_hostkey(verdict),
             CardAction::Reconnect => entry.pane.connect(),
+            CardAction::StopRetrying => entry.pane.stop_retrying(),
             // Not now: this runs while the layout is being drawn.
             CardAction::Close => self.closing.push(id),
             CardAction::EnableLegacy => {

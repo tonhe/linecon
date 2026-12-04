@@ -30,6 +30,7 @@
   A file dropped on the window is refused over 32 MB unread, as File > Import does.
 
 - The legacy toggle now reaches SSH-1-only devices by itself. Auto-reconnect retries real drops only.
+- While a session counts down to reconnect, "Stop retrying" on the card ends the countdown and leaves the tab and its scrollback open. Reconnect turns retrying back on for that tab.
 
 - Serial port discovery and console presets. Algorithm order chosen by the user is what PuTTY negotiates.
 
