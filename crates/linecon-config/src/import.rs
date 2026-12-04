@@ -1188,6 +1188,27 @@ mod bundle_tests {
         assert_eq!(dest.settings.theme, None);
     }
 
+    /// Opening a key on a Windows share signs in to that server as the user, so a file
+    /// from someone else must not choose one.
+    #[test]
+    #[ignore = "an imported sessions file can point a login's key at a network share"]
+    fn imported_login_does_not_keep_a_network_share_key() {
+        let (mut source, _, sw) = sample();
+        let who = source.resolve(sw).unwrap().identity.value;
+        source.identity_mut(who).unwrap().key_file = r"\\192.0.2.7\share\id.ppk".into();
+        let text = export_bundle(&source, None, true).unwrap();
+        let mut dest = Config::default();
+        import_bundle(&mut dest, &text).unwrap();
+        let sw = find(&dest, "sw1").unwrap();
+        let r = dest.resolve(sw).unwrap();
+        let settings = r.engine_settings_for(&dest, &dest.session(sw).unwrap().target, "");
+        let key = settings.get("PublicKeyFile").unwrap_or_default();
+        assert!(
+            !key.starts_with(r"\\") && !key.starts_with("//"),
+            "connecting would open {key}"
+        );
+    }
+
     #[test]
     fn passwords_and_local_paths_never_leave() {
         let (source, ..) = sample();
