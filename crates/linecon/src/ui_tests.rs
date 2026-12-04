@@ -4895,3 +4895,63 @@ fn the_log_folder_check_runs_in_the_background_once_per_path() {
     ask("/a/c");
     assert_eq!(runs.load(Ordering::SeqCst), 2);
 }
+
+/// After a wrong passphrase, "Forgot the passphrase?" offers to start again: the file is
+/// moved aside (kept), no login says it has a saved password, and sessions stay.
+#[test]
+fn forgotten_passphrase_can_start_again_without_losing_sessions() {
+    let place = location();
+    std::fs::create_dir_all(&place.dir).unwrap();
+    let mut made = linecon_config::secrets::EncryptedFile::open(&place.secrets_file(), "right")
+        .expect("create");
+    use linecon_config::secrets::SecretStore;
+    made.set("probe", "value").unwrap();
+    drop(made);
+    let before = std::fs::read(place.secrets_file()).unwrap();
+
+    let mut app = App::new(place.clone());
+    let who = app.config.add_identity("lab", "lab");
+    app.config.identity_mut(who).unwrap().has_password = true;
+    let sw1 = app
+        .config
+        .add_session(None, "sw1", target("10.0.0.1"))
+        .unwrap();
+    app.open_unlock_for_test();
+    let mut h = harness(app);
+    h.run_steps(2);
+    assert!(h.query_by_label("Forgot the passphrase?").is_none());
+
+    h.get_by_role(egui::accesskit::Role::PasswordInput)
+        .type_text("wrong");
+    h.run_steps(1);
+    h.get_by_label("Unlock").click();
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(20);
+    while h.state().unlock_error_for_test().is_none() {
+        assert!(std::time::Instant::now() < deadline, "no error shown");
+        h.step();
+        std::thread::sleep(std::time::Duration::from_millis(20));
+    }
+    h.run_steps(2);
+    h.get_by_label("Forgot the passphrase?").click();
+    h.run_steps(2);
+    assert!(h
+        .query_by_label_contains("removes all 1 saved password.")
+        .is_some());
+    // Backing out changes nothing.
+    h.get_by_label("Back").click();
+    h.run_steps(2);
+    assert!(place.secrets_file().exists());
+    h.get_by_label("Forgot the passphrase?").click();
+    h.run_steps(2);
+    h.get_by_label("Remove saved passwords").click();
+    h.run_steps(3);
+
+    assert!(!place.secrets_file().exists());
+    let kept = std::fs::read(place.dir.join("secrets.bin.old1")).unwrap();
+    assert_eq!(kept, before, "the old file must be kept as it was");
+    assert!(h.query_by_label("Unlock saved passwords").is_none());
+    let app = h.state();
+    assert!(app.config.identities.iter().all(|i| !i.has_password));
+    assert!(app.config.session(sw1).is_some());
+    let _ = std::fs::remove_dir_all(&place.dir);
+}
