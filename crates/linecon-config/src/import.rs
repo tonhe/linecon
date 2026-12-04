@@ -1471,6 +1471,34 @@ mod tests {
         );
     }
 
+    /// Adding the sessions of one import takes time in step with their number.
+    #[test]
+    #[ignore = "adding imported sessions searches the whole tree for each one"]
+    fn a_large_import_is_added_without_stalling() {
+        let result = ImportResult {
+            source: "SecureCRT".to_string(),
+            sessions: (0..100_000)
+                .map(|i| Imported {
+                    name: format!("sw{i}"),
+                    target: Target {
+                        host: "sw.example".to_string(),
+                        ..Default::default()
+                    },
+                    ..Default::default()
+                })
+                .collect(),
+            ..Default::default()
+        };
+        let mut config = Config::default();
+        let start = std::time::Instant::now();
+        apply(&mut config, &result).unwrap();
+        let took = start.elapsed();
+        assert!(
+            took < std::time::Duration::from_secs(2),
+            "adding 100000 sessions took {took:?}"
+        );
+    }
+
     #[test]
     fn a_pathological_pattern_does_not_stall() {
         let pattern = format!("{}b", "*a".repeat(40));
