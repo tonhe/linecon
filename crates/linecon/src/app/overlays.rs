@@ -505,7 +505,8 @@ impl App {
             [a, b, rest @ ..] => format!("{a}, {b} and {} more are", rest.len()),
             [] => String::new(),
         };
-        let question = format!("{list} already here. Import them again?");
+        let again = if names.len() == 1 { "it" } else { "them" };
+        let question = format!("{list} already here. Import {again} again?");
         // Read first: the modal takes Escape for itself.
         let cancel_key = ctx.input(|i| i.key_pressed(Key::Escape));
         let mut decision = None;

@@ -4930,6 +4930,9 @@ fn importing_a_file_again_asks_and_can_skip_what_is_here() {
     app.import_for_test(&file);
     let mut h = harness(app);
     h.run_steps(3);
+    assert!(h
+        .query_by_label("sw7 and sw8 are already here. Import them again?")
+        .is_some());
     assert!(h.query_by_label("Skip existing").is_some());
     assert!(h.query_by_label("Import as copies").is_some());
     assert!(h.query_by_label("Cancel").is_some());
@@ -4953,6 +4956,9 @@ fn importing_a_file_again_can_cancel_or_make_copies() {
     app.import_for_test(&file);
     let mut h = harness(app);
     h.run_steps(3);
+    assert!(h
+        .query_by_label("sw7 is already here. Import it again?")
+        .is_some());
     h.get_by_label("Cancel").click();
     h.run_steps(3);
     assert_eq!(import_folders(h.state()).len(), 1);
