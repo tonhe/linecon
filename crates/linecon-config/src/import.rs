@@ -37,7 +37,19 @@ pub struct ImportResult {
 /// A path on a network share. On Windows, opening one signs in to its server as the user, so
 /// a file from someone else must not choose one.
 pub fn is_share_path(path: &str) -> bool {
-    path.starts_with("\\\\") || path.starts_with("//")
+    let b = path.as_bytes();
+    let slash = |c: u8| c == b'\\' || c == b'/';
+    if b.len() < 2 || !slash(b[0]) || !slash(b[1]) {
+        return false;
+    }
+    // `\\.\COM10` is a serial port above COM9, a device and not a share.
+    let rest = &b[2..];
+    let is_com = rest.len() > 5
+        && rest[0] == b'.'
+        && slash(rest[1])
+        && rest[2..5].eq_ignore_ascii_case(b"COM")
+        && rest[5..].iter().all(u8::is_ascii_digit);
+    !is_com
 }
 
 impl ImportResult {
@@ -1470,6 +1482,32 @@ Match host never\n    User matched\n";
         apply(&mut config, &serial).unwrap();
         let sw = find_session(&config, "console");
         assert!(sw.target.line.is_empty());
+    }
+
+    #[test]
+    fn share_paths_cover_mixed_slashes_but_not_com_ports() {
+        for p in [
+            r"\/srv/share",
+            r"/\srv\share",
+            r"\\.\UNC\h\s",
+            r"\\?\UNC\h\s",
+            r"\\.\pipe\x",
+            r"\\.\COM",
+            r"\\.\COM1x",
+        ] {
+            assert!(is_share_path(p), "{p}");
+        }
+        for p in [
+            r"\\.\COM10",
+            "//./COM3",
+            r"\/./com12",
+            "COM1",
+            "/dev/ttyS0",
+            r"C:\k",
+            "",
+        ] {
+            assert!(!is_share_path(p), "{p}");
+        }
     }
 
     fn find_session<'a>(config: &'a Config, name: &str) -> &'a crate::SessionEntry {
