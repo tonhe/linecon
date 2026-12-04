@@ -4017,9 +4017,25 @@ fn a_log_that_cannot_start_at_connect_is_reported() {
         "the log cannot be written under a file"
     );
     assert!(
-        h.query_by_label_contains("Could not start the log")
+        h.query_by_label_contains("could not start the log")
             .is_some(),
         "the session is not being logged and nothing in the window says so"
+    );
+    assert!(
+        h.query_by_label_contains("not-a-folder").is_some(),
+        "the message does not say where the log was meant to go"
+    );
+    assert!(
+        h.query_by_label_contains("127.0.0.1").is_some(),
+        "the message does not name the session"
+    );
+    // With the sidebar hidden the message must still be on screen.
+    h.state_mut().hide_sidebar_for_test();
+    h.run_steps(3);
+    assert!(
+        h.query_by_label_contains("could not start the log")
+            .is_some(),
+        "hiding the sidebar hid the only place the problem was shown"
     );
 }
 

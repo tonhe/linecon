@@ -188,7 +188,8 @@ impl PaneShared {
         if let Err(e) = open.write(data) {
             eprintln!("session log stopped: {e}");
             *self.log_problem.lock().unwrap() = Some(format!(
-                "The session log stopped, and nothing more is being saved: {e}"
+                "the log stopped and nothing more is being saved ({}): {e}",
+                open.path().display()
             ));
             *log = None;
             return;
@@ -599,7 +600,11 @@ fn pump(session: Arc<Session>, shared: Arc<PaneShared>, spec: PaneSpec, repaint:
     if spec.log.is_some() {
         if let Err(e) = shared.open_log(spec.log.as_ref()) {
             eprintln!("could not start the session log: {e}");
-            *shared.log_problem.lock().unwrap() = Some(format!("Could not start the log: {e}"));
+            let place = spec.log.as_ref().map(|o| o.dir.display().to_string());
+            *shared.log_problem.lock().unwrap() = Some(format!(
+                "could not start the log in {}: {e}",
+                place.unwrap_or_default()
+            ));
             repaint();
         }
     }

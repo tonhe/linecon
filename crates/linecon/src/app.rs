@@ -1332,7 +1332,7 @@ impl App {
         for entry in self.panes.values_mut() {
             entry.pane.tick_reconnect();
             if let Some(problem) = entry.pane.take_log_problem() {
-                self.error = Some(problem);
+                self.error = Some(format!("{}: {problem}", entry.pane.spec.name));
             }
             if entry.pane.reconnect_at.is_some() {
                 ctx.request_repaint_after(Duration::from_millis(500));
@@ -1350,8 +1350,8 @@ impl App {
                 .show(ui, |ui| self.menu_bar(ui));
         }
         let use_sidebar = !self.config.use_session_manager;
-        if !use_sidebar && self.has_status_messages() {
-            // These normally live in the sidebar, and must not go unseen.
+        if !(use_sidebar && self.sidebar_open) && self.has_status_messages() {
+            // These normally live in the sidebar, and must not go unseen when it is not showing.
             Panel::bottom("status")
                 .frame(
                     Frame::new()
