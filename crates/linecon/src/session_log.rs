@@ -648,4 +648,40 @@ mod tests {
         assert_eq!(safe_name("../.."), "_____");
         assert_eq!(safe_name(""), "session");
     }
+
+    /// What the window shows for the same bytes.
+    fn on_screen(input: &[u8]) -> String {
+        let mut core =
+            crate::terminal::TermCore::new(crate::terminal::TermSize { cols: 80, rows: 24 }, 100);
+        core.feed(input);
+        core.text_with_scrollback(100)
+    }
+
+    #[test]
+    #[ignore = "fails until a string sequence ends the way the terminal ends it"]
+    fn a_title_sequence_with_no_end_does_not_hide_the_rest_of_the_log() {
+        // A title that never gets its BEL, then a colour reset, then ordinary output.
+        let input = b"\x1b]0;sw1\x1b[0mshow run\r\nhostname sw1\r\n";
+        let screen = on_screen(input);
+        assert!(screen.contains("show run"), "the window shows it: {screen}");
+        let lines = clean(&[input]);
+        assert!(
+            lines.iter().any(|l| l.contains("show run")),
+            "the log lost what the window showed: {lines:?}"
+        );
+    }
+
+    #[test]
+    #[ignore = "fails until a string sequence ends the way the terminal ends it"]
+    fn a_cancelled_string_sequence_does_not_hide_the_rest_of_the_log() {
+        // CAN ends any sequence in a terminal.
+        let input = b"\x1bPjunk\x18show run\r\nhostname sw1\r\n";
+        let screen = on_screen(input);
+        assert!(screen.contains("show run"), "the window shows it: {screen}");
+        let lines = clean(&[input]);
+        assert!(
+            lines.iter().any(|l| l.contains("show run")),
+            "the log lost what the window showed: {lines:?}"
+        );
+    }
 }
