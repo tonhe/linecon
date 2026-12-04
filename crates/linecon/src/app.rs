@@ -1055,11 +1055,17 @@ impl App {
                 uses_password && r.identity(&self.config).is_some_and(|i| i.has_password)
             });
         if needs_vault && self.vault.lock().unwrap().is_locked() {
-            let name = self.config.session(id).map(|s| s.name.clone()).unwrap_or_default();
+            let name = self
+                .config
+                .session(id)
+                .map(|s| s.name.clone())
+                .unwrap_or_default();
             self.unlock = Some(Unlock {
                 then_open: Some(id),
                 ..Unlock::because(
-                    format!("{name} signs in with a saved password, and saved passwords are locked."),
+                    format!(
+                        "{name} signs in with a saved password, and saved passwords are locked."
+                    ),
                     "Skip opens the session and asks for the password there.",
                 )
             });

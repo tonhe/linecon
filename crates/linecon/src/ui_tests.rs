@@ -5033,12 +5033,19 @@ fn the_unlock_prompt_says_why_it_appeared_and_what_skip_does() {
     app.open_saved_for_test(ssh);
     let mut h = harness(app);
     h.run_steps(2);
-    assert!(h.query_by_label_contains("sw1 signs in").is_some(), "no reason shown");
     assert!(
-        h.query_by_label_contains("Skip opens the session").is_some(),
+        h.query_by_label_contains("sw1 signs in").is_some(),
+        "no reason shown"
+    );
+    assert!(
+        h.query_by_label_contains("Skip opens the session")
+            .is_some(),
         "Skip is not explained"
     );
-    assert!(h.query_by_label("Passphrase").is_some(), "field has no label");
+    assert!(
+        h.query_by_label("Passphrase").is_some(),
+        "field has no label"
+    );
 }
 
 #[test]
@@ -5049,7 +5056,8 @@ fn unlock_is_disabled_until_something_is_typed() {
     let mut h = harness(app);
     h.run_steps(2);
     assert!(h.get_by_label("Unlock").accesskit_node().is_disabled());
-    h.get_by_role(egui::accesskit::Role::PasswordInput).type_text("x");
+    h.get_by_role(egui::accesskit::Role::PasswordInput)
+        .type_text("x");
     h.run_steps(1);
     assert!(!h.get_by_label("Unlock").accesskit_node().is_disabled());
 }
