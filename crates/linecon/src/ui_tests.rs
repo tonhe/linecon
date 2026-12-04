@@ -5415,3 +5415,37 @@ fn tab_window_reopen_lists_every_window() {
         assert_eq!(h.state().remembered_sessions_for_test(), [first, second]);
     }
 }
+
+/// Closing the main window ends the program for every window at once (FR-007): nothing is
+/// asked, and no window drops its tabs before the exit save.
+#[test]
+fn tab_window_main_close_asks_once() {
+    let mut app = two_tabs();
+    let mut t = target("127.0.0.1");
+    t.port = Some(silent_device());
+    let session = app.config.add_session(None, "focus-sw1", t).unwrap();
+    let mut h = harness(app);
+    h.run_steps(3);
+    tear_off_by_menu(&mut h, "bravo");
+    click_tab(&mut h, "bravo");
+    h.state_mut().open_connection_finder_with("focus-sw1");
+    h.run_steps(3);
+    h.key_press(egui::Key::Enter);
+    h.run_steps(3);
+    assert_eq!(h.state().front_window_for_test(), 1);
+
+    // The main window's close request: every tab is still there for the exit save.
+    h.input_mut()
+        .viewports
+        .entry(egui::ViewportId::ROOT)
+        .or_default()
+        .events
+        .push(egui::ViewportEvent::Close);
+    h.run_steps(2);
+    assert_eq!(
+        h.state().window_tabs_for_test(),
+        [vec!["alpha"], vec!["bravo", "focus-sw1"]]
+    );
+    assert_eq!(h.state().remembered_sessions_for_test(), [session]);
+    assert!(!h.state().palette_open_for_test());
+}
