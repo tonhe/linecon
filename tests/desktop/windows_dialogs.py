@@ -300,6 +300,17 @@ def cell_y(g, row):
     return int(g["y"] + (row + 0.5) * g["ch"])
 
 
+def leftovers(device, home, sshd, user, made_user):
+    """After cleanup nothing of this run is left: portable folder, sshd, throwaway account."""
+    time.sleep(1)
+    device.record("the portable settings folder is removed", not os.path.exists(home))
+    if sshd.proc is not None:
+        device.record("the local sshd has exited", sshd.proc.poll() is not None)
+    if made_user:
+        gone = subprocess.run(["net", "user", user], capture_output=True).returncode != 0
+        device.record("the throwaway account is removed", gone)
+
+
 def main():
     source = os.path.abspath(sys.argv[1])
     shot = os.path.abspath(sys.argv[2]) if len(sys.argv) > 2 else None
@@ -397,6 +408,7 @@ def main():
             subprocess.run(["net", "user", user, "/delete"], capture_output=True)
         app.kill()
         shutil.rmtree(home, ignore_errors=True)
+    leftovers(device, home, sshd, user, made_user)
     return device.report()
 
 
