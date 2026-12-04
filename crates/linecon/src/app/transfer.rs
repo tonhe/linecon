@@ -23,12 +23,16 @@ impl App {
                 self.dirty = true;
                 self.error = None;
                 self.info = Some(format!(
-                    "Imported {} sessions and {} logins. Passwords do not travel.{}",
+                    "Imported {} sessions and {} logins. Passwords do not travel.{}{}",
                     result.sessions,
                     result.new_logins,
                     match result.removed_forwards {
                         0 => String::new(),
                         n => format!(" {n} port forwards were left out: add any you want."),
+                    },
+                    match result.removed_log_settings {
+                        0 => String::new(),
+                        n => format!(" {n} log settings were left out: set your own."),
                     }
                 ));
             }

@@ -141,9 +141,10 @@ pub fn log_path(options: &LogOptions, at: OffsetDateTime) -> PathBuf {
     for part in &parts {
         path.push(part);
     }
+    // Only a log or a text file: a name from a shared file must not become a program.
     let has_extension = path.extension().is_some_and(|e| {
         let e = e.to_string_lossy();
-        (1..=4).contains(&e.len()) && e.chars().all(|c| c.is_ascii_alphanumeric())
+        e.eq_ignore_ascii_case("log") || e.eq_ignore_ascii_case("txt")
     });
     if !has_extension {
         let name = path
@@ -652,7 +653,6 @@ mod tests {
     /// A session file from someone else names the log, and what the device prints fills it.
     /// "Open Current Log" then hands that file to the system, which runs programs.
     #[test]
-    #[ignore = "fails until a log can only be named as a log"]
     fn a_session_file_cannot_name_the_log_as_a_program() {
         for extension in [
             "cmd", "bat", "exe", "com", "scr", "vbs", "js", "hta", "lnk", "ps1",

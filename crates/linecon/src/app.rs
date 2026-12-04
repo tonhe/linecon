@@ -734,7 +734,8 @@ impl App {
         })
     }
 
-    /// Opens a file or folder with whatever the system opens it with.
+    /// Opens a folder with the file manager, or shows a file in its folder. A file is
+    /// never handed to the system to open, since that would run it if it is a program.
     fn reveal(&mut self, path: &std::path::Path) {
         #[cfg(test)]
         {
@@ -749,8 +750,19 @@ impl App {
             } else {
                 "xdg-open"
             };
-            let started = std::process::Command::new(program)
-                .arg(path)
+            let mut command = std::process::Command::new(program);
+            if path.is_file() {
+                if cfg!(windows) {
+                    command.arg(format!("/select,{}", path.display()));
+                } else if cfg!(target_os = "macos") {
+                    command.arg("-R").arg(path);
+                } else {
+                    command.arg(path.parent().unwrap_or(path));
+                }
+            } else {
+                command.arg(path);
+            }
+            let started = command
                 .stdin(std::process::Stdio::null())
                 .stdout(std::process::Stdio::null())
                 .stderr(std::process::Stdio::null())
