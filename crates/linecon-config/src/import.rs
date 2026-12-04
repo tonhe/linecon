@@ -75,10 +75,18 @@ pub fn apply_with_passwords(
     config: &mut Config,
     result: &ImportResult,
 ) -> Option<(Id, Vec<PendingPassword<Id>>)> {
-    let root = config.add_folder(None, &format!("Imported from {}", result.source))?;
+    // The new tree is built apart and attached once, so adding a session never searches
+    // the whole config.
+    let root = config.fresh_id();
+    let mut top = crate::Folder {
+        id: root,
+        name: format!("Imported from {}", result.source),
+        ..Default::default()
+    };
     // Sessions with no login of their own stop here, short of any saved one above.
-    config.overrides_mut(root)?.identity = Some(0);
-    let mut folders: HashMap<Vec<String>, Id> = HashMap::new();
+    top.settings.identity = Some(0);
+    // Where each folder sits beneath the new one, as child positions.
+    let mut folders: HashMap<Vec<String>, Vec<usize>> = HashMap::new();
     let mut identities: HashMap<(String, String, String), Id> = HashMap::new();
     let mut passwords = Vec::new();
     for (index, session) in result.sessions.iter().enumerate() {
@@ -90,20 +98,27 @@ pub fn apply_with_passwords(
             session.target.line.clear();
         }
         let session = &session;
-        let mut parent = root;
+        let mut at: Vec<usize> = Vec::new();
         let mut path = Vec::new();
         for folder in &session.folders {
             path.push(folder.clone());
-            parent = match folders.get(&path) {
-                Some(id) => *id,
+            at = match folders.get(&path) {
+                Some(found) => found.clone(),
                 None => {
-                    let id = config.add_folder(Some(parent), folder)?;
-                    folders.insert(path.clone(), id);
-                    id
+                    let id = config.fresh_id();
+                    let children = &mut children_at(&mut top, &at).children;
+                    children.push(Node::Folder(crate::Folder {
+                        id,
+                        name: folder.clone(),
+                        ..Default::default()
+                    }));
+                    at.push(children.len() - 1);
+                    folders.insert(path.clone(), at.clone());
+                    at
                 }
             };
         }
-        let id = config.add_session(Some(parent), &session.name, session.target.clone())?;
+        let id = config.fresh_id();
         // A saved password stays with its one session, as sending it to a different device
         // would give it away. A credential is shared because its owner chose that.
         let scope = if !session.credential.is_empty() {
@@ -146,17 +161,40 @@ pub fn apply_with_passwords(
             }
             Some(identity)
         };
-        let overrides = config.overrides_mut(id)?;
-        overrides.identity = identity;
+        let mut settings = Overrides {
+            identity,
+            serial_baud: session.baud,
+            ..Default::default()
+        };
         if !session.jump_host.is_empty() {
-            overrides.jump_host = Some(session.jump_host.clone());
+            settings.jump_host = Some(session.jump_host.clone());
         }
         if session.legacy {
-            overrides.legacy_algorithms = Some(true);
+            settings.legacy_algorithms = Some(true);
         }
-        overrides.serial_baud = session.baud;
+        children_at(&mut top, &at)
+            .children
+            .push(Node::Session(crate::SessionEntry {
+                id,
+                name: session.name.clone(),
+                target: session.target.clone(),
+                settings,
+            }));
     }
+    config.nodes.push(Node::Folder(top));
     Some((root, passwords))
+}
+
+/// The folder at a path of child positions beneath `top`.
+fn children_at<'a>(top: &'a mut crate::Folder, at: &[usize]) -> &'a mut crate::Folder {
+    let mut folder = top;
+    for &i in at {
+        folder = match &mut folder.children[i] {
+            Node::Folder(f) => f,
+            Node::Session(_) => unreachable!("a path of folders"),
+        };
+    }
+    folder
 }
 
 // ---------------------------------------------------------------- ssh config
@@ -1473,7 +1511,6 @@ mod tests {
 
     /// Adding the sessions of one import takes time in step with their number.
     #[test]
-    #[ignore = "adding imported sessions searches the whole tree for each one"]
     fn a_large_import_is_added_without_stalling() {
         let result = ImportResult {
             source: "SecureCRT".to_string(),
