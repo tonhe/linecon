@@ -206,6 +206,38 @@ mod tests {
         assert_eq!(core.feed(b"\x1b]52;c;d3JpdGUgZXJhc2U=\x07").clipboard, None);
     }
 
+    /// A device may ask the screen to hold still while it redraws, for a moment only.
+    #[test]
+    #[ignore = "the hold never times out, so the screen stays frozen"]
+    fn a_device_cannot_hold_the_screen_still_for_long() {
+        let mut t = core();
+        t.feed(b"\x1b[?2026h");
+        t.feed(b"router# ");
+        // Well past the 150 ms a hold is allowed.
+        std::thread::sleep(std::time::Duration::from_millis(400));
+        t.feed(b"show run");
+        assert!(
+            t.visible_lines()[0].contains("router# show run"),
+            "the screen is still held: {:?}",
+            t.visible_lines()
+        );
+    }
+
+    /// A link that dropped during a hold must not leave the next connection invisible.
+    #[test]
+    #[ignore = "a hold survives the reset between connections"]
+    fn a_hold_does_not_outlive_its_connection() {
+        let mut t = core();
+        t.feed(b"\x1b[?2026h");
+        t.reset_modes();
+        t.feed(b"login: ");
+        assert!(
+            t.visible_lines().iter().any(|l| l.contains("login:")),
+            "the new connection's text is not shown: {:?}",
+            t.visible_lines()
+        );
+    }
+
     #[test]
     fn reset_leaves_modes_from_the_last_connection() {
         let mut core = TermCore::new(TermSize { cols: 80, rows: 24 }, 100);
