@@ -8,6 +8,7 @@ mod resolve;
 pub mod secrets;
 pub mod securecrt_crypto;
 mod store;
+pub mod system_tool;
 
 pub use model::*;
 pub use paths::{ConfigLocation, Mode, PORTABLE_MARKER};
