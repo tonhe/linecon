@@ -316,9 +316,7 @@ def main():
 
         set_clipboard(SENTINEL)
         y0 = cell_y(g, 0)
-        # The terminal anchors a drag where the pointer is once egui sees it move
-        # (about 6 px after the press, linecon #92), so press a little left of the word.
-        x_from, x_to = cell_x(g, 5, 0.3), cell_x(g, 9, 0.75)
+        x_from, x_to = cell_x(g, 6, 0.3), cell_x(g, 9, 0.75)
         mouse.move(coords=(x_from, y0))
         time.sleep(0.3)
         mouse.press(coords=(x_from, y0))
