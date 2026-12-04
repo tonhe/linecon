@@ -139,11 +139,7 @@ pub(super) fn menu_columns(updates: bool) -> Vec<MenuColumn> {
                 Some(Chord::Command("O")),
                 Command::SessionManager,
             ),
-            item(
-                "Toggle Sidebar",
-                Some(Chord::Command("B")),
-                Command::ToggleSidebar,
-            ),
+            item("Sidebar", Some(Chord::Command("B")), Command::ToggleSidebar),
             item(
                 "Focus Sidebar",
                 Some(Chord::Command("L")),
@@ -246,11 +242,17 @@ impl App {
         }
     }
 
-    /// Whether a menu item carries a mark: the place the sessions are shown.
+    /// Whether a menu item carries a mark: where the sessions are shown, whether the sidebar is
+    /// open, whether the focused session is being logged.
     pub(super) fn menu_checked(&self, command: &Command) -> bool {
         match command {
             Command::ShowSessionsInSidebar => !self.config.use_session_manager,
             Command::ShowSessionsInWindow => self.config.use_session_manager,
+            Command::ToggleSidebar => self.sidebar_open && !self.config.use_session_manager,
+            Command::ToggleLogging => self
+                .focused_pane()
+                .and_then(|id| self.panes.get(&id))
+                .is_some_and(|e| e.pane.is_logging()),
             _ => false,
         }
     }

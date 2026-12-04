@@ -99,6 +99,27 @@ fn sample() -> Sample {
     Sample { app, core_sw }
 }
 
+/// Toggled and disabled state of the one menu item whose label starts with
+/// `start` (labels carry the shortcut after the name).
+fn menu_item_state(h: &Harness<'_, App>, start: &str) -> (bool, bool) {
+    use egui_kittest::kittest::{NodeT, Queryable};
+    let mut found = h.query_all_by_label_contains(start).filter(|n| {
+        n.accesskit_node()
+            .label()
+            .is_some_and(|l| l.starts_with(start))
+    });
+    let n = found.next().expect("no menu item with that label");
+    assert!(
+        found.next().is_none(),
+        "two menu items start with {start:?}"
+    );
+    let node = n.accesskit_node();
+    (
+        node.toggled() == Some(egui::accesskit::Toggled::True),
+        node.is_disabled(),
+    )
+}
+
 fn harness(app: App) -> Harness<'static, App> {
     Harness::builder()
         .with_size(egui::vec2(1180.0, 720.0))
@@ -4697,10 +4718,7 @@ fn the_view_menu_shows_and_follows_where_sessions_live() {
         side.accesskit_node().toggled(),
         Some(egui::accesskit::Toggled::True)
     );
-    assert!(h
-        .get_by_label_contains("Toggle Sidebar")
-        .accesskit_node()
-        .is_disabled());
+    assert!(menu_item_state(&h, "Sidebar ").1);
     assert!(h
         .get_by_label_contains("Focus Sidebar")
         .accesskit_node()
@@ -4713,10 +4731,7 @@ fn the_view_menu_shows_and_follows_where_sessions_live() {
     h.run_steps(3);
     h.get_by_label("View").click();
     h.run_steps(3);
-    assert!(!h
-        .get_by_label_contains("Toggle Sidebar")
-        .accesskit_node()
-        .is_disabled());
+    assert!(!menu_item_state(&h, "Sidebar ").1);
     assert!(!h
         .get_by_label_contains("Focus Sidebar")
         .accesskit_node()
@@ -4784,4 +4799,62 @@ fn session_menu_items_are_greyed_without_a_session() {
     h.run_steps(3);
     assert!(!disabled(&h, "Search Scrollback"));
     assert!(disabled(&h, "File Browser"), "the demo session is not SSH");
+}
+
+/// On and off items carry a mark while they are on.
+#[test]
+fn on_off_menu_items_show_their_state() {
+    if cfg!(target_os = "macos") {
+        return; // native there
+    }
+    use crate::app::Command;
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let port = listener.local_addr().unwrap().port();
+    let (tx, rx) = std::sync::mpsc::channel::<Vec<u8>>();
+    std::thread::spawn(move || {
+        use std::io::Write;
+        let (mut stream, _) = listener.accept().unwrap();
+        while let Ok(data) = rx.recv() {
+            if stream.write_all(&data).is_err() {
+                break;
+            }
+        }
+    });
+    let mut app = App::new(location());
+    app.config.settings.log_name = Some("%H/test-%P".into());
+    let mut h = harness(app);
+    h.run_steps(3);
+    h.state_mut()
+        .quick_open_unlogged(&format!("raw://127.0.0.1:{port}"));
+    tx.send(b"hello\r\n".to_vec()).unwrap();
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(20);
+    while !h.state().focused_screen_contains("hello") {
+        assert!(std::time::Instant::now() < deadline, "never showed hello");
+        h.step();
+        std::thread::sleep(std::time::Duration::from_millis(20));
+    }
+    let on = |h: &Harness<'_, App>, label: &str| menu_item_state(h, label).0;
+    h.get_by_label("View").click();
+    h.run_steps(3);
+    assert!(on(&h, "Sidebar "), "the sidebar starts open");
+    h.key_press(egui::Key::Escape);
+    let ctx = h.ctx.clone();
+    h.state_mut()
+        .run_command_for_test(&ctx, Command::ToggleSidebar);
+    h.run_steps(3);
+    h.get_by_label("View").click();
+    h.run_steps(3);
+    assert!(!on(&h, "Sidebar "), "closed now");
+    h.key_press(egui::Key::Escape);
+    h.run_steps(3);
+    h.get_by_label("Session").click();
+    h.run_steps(3);
+    assert!(!on(&h, "Log Session"), "not logging yet");
+    h.key_press(egui::Key::Escape);
+    h.state_mut()
+        .run_command_for_test(&ctx, Command::ToggleLogging);
+    h.run_steps(3);
+    h.get_by_label("Session").click();
+    h.run_steps(3);
+    assert!(on(&h, "Log Session"), "logging now");
 }
