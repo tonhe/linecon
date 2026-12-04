@@ -176,6 +176,18 @@ impl App {
         (entry.pane.is_logging(), entry.pane.log_file())
     }
 
+    pub fn folder_pick_asked_for_test(&self) -> bool {
+        self.folder_pick_asked
+    }
+
+    pub fn set_root_log_dir_for_test(&mut self, dir: &str) {
+        self.set_log_dir(InspectTarget::Root, dir.to_string());
+    }
+
+    pub fn root_log_dir_for_test(&self) -> Option<String> {
+        self.config.settings.log_dir.clone()
+    }
+
     pub fn revealed_for_test(&self) -> Option<std::path::PathBuf> {
         self.revealed.clone()
     }
@@ -480,4 +492,8 @@ impl App {
         let id = self.focused_pane().unwrap();
         self.close_pane(id);
     }
+}
+
+pub fn log_folder_problem_for_test(dir: &std::path::Path) -> Option<String> {
+    super::inspector::log_folder_problem(dir)
 }

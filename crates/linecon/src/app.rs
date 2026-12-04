@@ -49,6 +49,8 @@ mod saver;
 mod sidebar;
 #[cfg(test)]
 mod test_hooks;
+#[cfg(test)]
+pub use test_hooks::log_folder_problem_for_test;
 
 use agent::*;
 use cards::*;
@@ -338,6 +340,10 @@ pub struct App {
     /// What was last opened with the system, in tests, where nothing is.
     #[cfg(test)]
     revealed: Option<std::path::PathBuf>,
+    /// A folder chooser that is open: where its answer goes, and the channel it answers on.
+    folder_pick: Option<(InspectTarget, std::sync::mpsc::Receiver<std::path::PathBuf>)>,
+    #[cfg(test)]
+    folder_pick_asked: bool,
     /// An agent's proposal being changed before it is approved, and the text so far.
     proposal_edit: Option<(u64, String)>,
 }
@@ -612,6 +618,9 @@ impl App {
             copied_rows: None,
             #[cfg(test)]
             revealed: None,
+            folder_pick: None,
+            #[cfg(test)]
+            folder_pick_asked: false,
             proposal_edit: None,
             vault,
             agent_view: Arc::default(),
@@ -757,6 +766,76 @@ impl App {
                 root.log_dir.value.into()
             }
         })
+    }
+
+    /// Opens the system's folder chooser for the log folder of `target`. It runs on its own
+    /// thread so the window keeps drawing; `take_picked_log_folder` collects the answer.
+    fn browse_log_folder(
+        &mut self,
+        ctx: &egui::Context,
+        target: InspectTarget,
+        resolved: &linecon_config::Resolved,
+    ) {
+        if self.folder_pick.is_some() {
+            return;
+        }
+        #[cfg(test)]
+        {
+            let _ = (ctx, resolved);
+            self.folder_pick_asked = true;
+            let _ = target;
+        }
+        #[cfg(not(test))]
+        {
+            let start = if resolved.log_dir.value.is_empty() {
+                self.location.logs_dir()
+            } else {
+                resolved.log_dir.value.clone().into()
+            };
+            let (tx, rx) = std::sync::mpsc::channel();
+            let ctx = ctx.clone();
+            std::thread::spawn(move || {
+                let mut dialog = rfd::FileDialog::new().set_title("Log folder");
+                if start.is_dir() {
+                    dialog = dialog.set_directory(&start);
+                }
+                if let Some(path) = dialog.pick_folder() {
+                    let _ = tx.send(path);
+                }
+                ctx.request_repaint();
+            });
+            self.folder_pick = Some((target, rx));
+        }
+    }
+
+    /// Stores the folder the chooser returned, if it has returned one.
+    fn take_picked_log_folder(&mut self, ctx: &egui::Context) {
+        let Some((target, rx)) = &self.folder_pick else {
+            return;
+        };
+        let target = *target;
+        match rx.try_recv() {
+            Ok(path) => {
+                self.folder_pick = None;
+                self.set_log_dir(target, path.display().to_string());
+            }
+            Err(std::sync::mpsc::TryRecvError::Disconnected) => self.folder_pick = None,
+            Err(std::sync::mpsc::TryRecvError::Empty) => {
+                ctx.request_repaint_after(std::time::Duration::from_millis(200));
+            }
+        }
+    }
+
+    /// Sets the log folder of the root settings or of one session or folder.
+    fn set_log_dir(&mut self, target: InspectTarget, dir: String) {
+        let o = match target {
+            InspectTarget::Root => Some(&mut self.config.settings),
+            InspectTarget::Node(id) => self.config.overrides_mut(id),
+        };
+        if let Some(o) = o {
+            o.log_dir = Some(dir);
+            self.dirty = true;
+        }
     }
 
     /// Opens a file or folder with whatever the system opens it with.
