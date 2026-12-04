@@ -480,4 +480,23 @@ impl App {
         let id = self.focused_pane().unwrap();
         self.close_pane(id);
     }
+
+    /// Sets every pane live, as if each session were connected.
+    pub fn set_all_live_for_test(&mut self) {
+        for entry in self.panes.values() {
+            *entry.pane.shared.status.lock().unwrap() = Status::Live;
+        }
+    }
+
+    pub fn close_ask_pending_for_test(&self) -> bool {
+        self.close_ask.is_some()
+    }
+
+    pub fn quitting_for_test(&self) -> bool {
+        self.quitting
+    }
+
+    pub fn quit_for_test(&mut self) {
+        self.ask_to_close(&egui::Context::default(), CloseAsk::Quit);
+    }
 }

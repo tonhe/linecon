@@ -3311,6 +3311,9 @@ fn a_tabs_close_button_closes_all_of_its_splits() {
         .expect("a close button")
         .click();
     h.run_steps(3);
+    // The demo sessions count as connected, so the close is asked about first.
+    h.get_by_label("Close").click();
+    h.run_steps(3);
     assert_eq!(h.state().tab_count(), 1);
     assert_eq!(
         h.state().pane_count(),
@@ -3318,6 +3321,122 @@ fn a_tabs_close_button_closes_all_of_its_splits() {
         "both halves of the split are gone"
     );
     assert_eq!(h.state().tab_title_for_test().as_deref(), Some("edge-rtr1"));
+}
+
+/// Two connected sessions in one tab, and a second tab.
+fn connected_pair() -> App {
+    let mut app = App::new(location());
+    app.add_demo_tab("core-sw1", None, b"");
+    app.split_demo(b"");
+    app.add_demo_tab("edge-rtr1", None, b"");
+    app.set_all_live_for_test();
+    app.set_active_tab_for_test(0);
+    app
+}
+
+#[test]
+fn closing_a_tab_with_connected_sessions_asks_first() {
+    let mut h = harness(connected_pair());
+    h.run_steps(3);
+    h.get_all_by_label("×").next().unwrap().click();
+    h.run_steps(3);
+    assert!(h
+        .query_by_label("Close this tab? 2 sessions are connected.")
+        .is_some());
+    assert_eq!(h.state().tab_count(), 2, "nothing closes before the answer");
+    h.get_by_label("Cancel").click();
+    h.run_steps(3);
+    assert_eq!(h.state().tab_count(), 2);
+    assert_eq!(h.state().pane_count(), 3);
+    h.get_all_by_label("×").next().unwrap().click();
+    h.run_steps(3);
+    h.get_by_label("Close").click();
+    h.run_steps(3);
+    assert_eq!(h.state().tab_count(), 1);
+    assert_eq!(h.state().pane_count(), 1);
+}
+
+#[test]
+fn a_session_that_has_ended_closes_without_asking() {
+    let mut app = App::new(location());
+    app.add_demo_tab("core-sw1", None, b"");
+    app.set_focused_live_for_test(false);
+    app.add_demo_tab("edge-rtr1", None, b"");
+    app.set_active_tab_for_test(0);
+    let mut h = harness(app);
+    h.run_steps(3);
+    h.get_all_by_label("×").next().unwrap().click();
+    h.run_steps(3);
+    assert_eq!(h.state().tab_count(), 1);
+    assert!(!h.state().close_ask_pending_for_test());
+}
+
+#[test]
+fn the_close_pane_command_asks_for_a_connected_session_and_can_be_turned_off() {
+    let mut app = App::new(location());
+    app.add_demo_tab("core-sw1", None, b"");
+    app.set_all_live_for_test();
+    let mut h = harness(app);
+    h.run_steps(3);
+    h.state_mut()
+        .run_command_for_test(&egui::Context::default(), crate::app::Command::ClosePane);
+    h.run_steps(3);
+    assert!(h
+        .query_by_label("Close core-sw1? The session is connected.")
+        .is_some());
+    h.get_by_label("Don't ask again").click();
+    h.get_by_label("Close").click();
+    h.run_steps(3);
+    assert_eq!(h.state().tab_count(), 0);
+    assert!(h.state().config.skip_close_confirm);
+    h.state_mut().add_demo_tab("core-sw2", None, b"");
+    h.state_mut().set_all_live_for_test();
+    h.state_mut()
+        .run_command_for_test(&egui::Context::default(), crate::app::Command::ClosePane);
+    h.run_steps(3);
+    assert_eq!(h.state().tab_count(), 0, "closed without a question");
+}
+
+#[test]
+fn quitting_asks_only_while_sessions_are_connected() {
+    let mut h = harness(connected_pair());
+    h.run_steps(3);
+    h.state_mut().quit_for_test();
+    h.run_steps(3);
+    assert!(h
+        .query_by_label("Quit linecon0? 3 sessions are connected.")
+        .is_some());
+    assert!(!h.state().quitting_for_test());
+    h.get_by_label("Cancel").click();
+    h.run_steps(3);
+    assert!(!h.state().close_ask_pending_for_test());
+    assert!(!h.state().quitting_for_test());
+    h.state_mut().quit_for_test();
+    h.run_steps(3);
+    h.get_by_label("Quit").click();
+    h.run_steps(3);
+    assert!(h.state().quitting_for_test());
+
+    let mut idle = App::new(location());
+    idle.add_demo_tab("core-sw1", None, b"");
+    idle.set_focused_live_for_test(false);
+    idle.quit_for_test();
+    assert!(idle.quitting_for_test(), "nothing connected: quits at once");
+}
+
+#[test]
+fn the_window_close_button_asks_while_sessions_are_connected() {
+    let mut h = harness(connected_pair());
+    h.run_steps(2);
+    h.input_mut()
+        .viewports
+        .entry(egui::ViewportId::ROOT)
+        .or_default()
+        .events
+        .push(egui::ViewportEvent::Close);
+    h.run_steps(3);
+    assert!(h.state().close_ask_pending_for_test());
+    assert!(!h.state().quitting_for_test());
 }
 
 #[test]

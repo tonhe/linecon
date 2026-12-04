@@ -389,8 +389,9 @@ impl App {
             if let Some(tab) = self.tabs.get(index) {
                 tab.layout.panes(&mut panes);
             }
-            for id in panes {
-                self.close_pane(id);
+            if let Some(first) = panes.first() {
+                let ctx = ui.ctx().clone();
+                self.ask_to_close(&ctx, CloseAsk::Tab(*first));
             }
         }
     }

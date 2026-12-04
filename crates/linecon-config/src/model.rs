@@ -239,6 +239,9 @@ pub struct Config {
     /// Browse sessions in the session manager, with no sidebar at all.
     #[serde(skip_serializing_if = "std::ops::Not::not")]
     pub use_session_manager: bool,
+    /// Close a tab, pane or the whole window without asking, even with sessions connected.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub skip_close_confirm: bool,
     /// Remember the key of a host seen for the first time without asking. A key that differs
     /// from a remembered one always asks.
     #[serde(skip_serializing_if = "std::ops::Not::not")]
@@ -261,6 +264,7 @@ impl Default for Config {
             mcp_enabled: false,
             update_checks: None,
             use_session_manager: false,
+            skip_close_confirm: false,
             trust_new_host_keys: false,
             settings: Overrides::default(),
             next_id: 1,
