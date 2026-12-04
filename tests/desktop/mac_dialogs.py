@@ -394,6 +394,10 @@ def run_command(cmd):
 
 def make_user(user, password):
     r = run_command(["sudo", "-n", "sysadminctl", "-addUser", user, "-password", password])
+    if r.returncode == 0:
+        # A new account can count as expired to PAM until its policies are cleared.
+        p = run_command(["sudo", "-n", "pwpolicy", "-u", user, "-clearaccountpolicies"])
+        print(f"INFO  account policies cleared: {p.returncode == 0} {(p.stdout + p.stderr).strip()[:150]}", flush=True)
     return r.returncode == 0, r.stdout + r.stderr
 
 
