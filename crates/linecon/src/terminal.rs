@@ -274,6 +274,29 @@ mod tests {
         assert_eq!(core.feed(b"\x1b]52;c;d3JpdGUgZXJhc2U=\x07").clipboard, None);
     }
 
+    /// "Repeat the last character" costs no more than filling the screen, whatever
+    /// count the device asks for.
+    #[test]
+    #[ignore = "a repeat count of 65535 is carried out in full, 8 bytes for 65535 characters"]
+    fn a_repeat_count_is_limited_to_the_screen() {
+        let time = |count: usize| {
+            let mut t = TermCore::new(TermSize { cols: 80, rows: 24 }, 1000);
+            t.feed(b"a");
+            let data = format!("\x1b[{count}b").repeat(256);
+            let start = std::time::Instant::now();
+            t.feed(data.as_bytes());
+            start.elapsed()
+        };
+        // Warm up, then compare a screenful with the largest count.
+        time(80 * 24);
+        let screen = time(80 * 24);
+        let most = time(65535);
+        assert!(
+            most < screen * 8,
+            "256 repeats of 65535 took {most:?}, 256 repeats of one screen took {screen:?}"
+        );
+    }
+
     /// A device may ask the screen to hold still while it redraws, for a moment only.
     #[test]
     fn a_device_cannot_hold_the_screen_still_for_long() {
