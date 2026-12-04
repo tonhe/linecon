@@ -149,8 +149,9 @@ impl TermCore {
     }
 
     /// Ends a hold on the screen that has run past its time limit. A device asks for a hold
-    /// while it redraws; one that never ends it must not freeze the screen.
-    pub fn release_overdue_hold(&mut self) {
+    /// while it redraws; one that never ends it must not freeze the screen. True if a hold
+    /// was ended, so the screen needs drawing again.
+    pub fn release_overdue_hold(&mut self) -> bool {
         let overdue = self
             .parser
             .sync_timeout()
@@ -159,6 +160,7 @@ impl TermCore {
         if overdue {
             self.parser.stop_sync(&mut self.term);
         }
+        overdue
     }
 
     pub fn feed(&mut self, data: &[u8]) -> TermOutput {
@@ -407,6 +409,19 @@ mod tests {
         // An escape and a backslash end one as well.
         t.feed(b"\x1b]0;x\x1b\\more");
         assert!(t.visible_lines()[0].contains("okmore"));
+    }
+
+    #[test]
+    fn releasing_an_overdue_hold_says_so() {
+        let mut t = core();
+        assert!(!t.release_overdue_hold());
+        t.feed(b"\x1b[?2026h");
+        t.feed(b"held");
+        assert!(!t.release_overdue_hold());
+        std::thread::sleep(std::time::Duration::from_millis(400));
+        assert!(t.release_overdue_hold());
+        assert!(t.visible_lines()[0].contains("held"));
+        assert!(!t.release_overdue_hold());
     }
 
     #[test]

@@ -591,7 +591,10 @@ fn pump(session: Arc<Session>, shared: Arc<PaneShared>, spec: PaneSpec, repaint:
             Ok(event) => event,
             Err(RecvError::Timeout) => {
                 // A quiet device must not leave the screen held.
-                shared.core.lock().unwrap().release_overdue_hold();
+                let released = shared.core.lock().unwrap().release_overdue_hold();
+                if released {
+                    repaint();
+                }
                 continue;
             }
             Err(RecvError::Disconnected) => break,
