@@ -50,7 +50,7 @@ pub fn list_ports() -> Vec<String> {
 fn scan() -> Vec<String> {
     use std::os::windows::process::CommandExt;
     const CREATE_NO_WINDOW: u32 = 0x0800_0000;
-    std::process::Command::new("reg")
+    std::process::Command::new(linecon_config::system_tool::windows_program("reg", true))
         .args(["query", r"HKLM\HARDWARE\DEVICEMAP\SERIALCOMM"])
         .creation_flags(CREATE_NO_WINDOW)
         .output()

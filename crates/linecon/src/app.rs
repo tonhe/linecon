@@ -768,11 +768,11 @@ impl App {
         #[cfg(not(test))]
         {
             let program = if cfg!(windows) {
-                "explorer"
+                linecon_config::system_tool::windows_program("explorer", false)
             } else if cfg!(target_os = "macos") {
-                "open"
+                "open".to_string()
             } else {
-                "xdg-open"
+                "xdg-open".to_string()
             };
             let started = std::process::Command::new(program)
                 .arg(path)
