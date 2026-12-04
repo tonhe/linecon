@@ -3862,6 +3862,42 @@ fn logging_settings_are_all_there() {
     screenshot(&mut h, "settings-logging");
 }
 
+#[test]
+fn a_dropped_file_over_the_import_limit_is_refused_unread() {
+    let dir = std::env::temp_dir().join(format!("linecon-drop-size-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let path = dir.join("huge.toml");
+    // It starts like a session bundle, so only its size can turn it away.
+    let mut text = String::from("format = \"linecon-sessions-1\"\n");
+    let line = format!("# {}\n", "x".repeat(1021));
+    while text.len() as u64 <= linecon_config::import::MAX_IMPORT_FILE {
+        text.push_str(&line);
+    }
+    std::fs::write(&path, text).unwrap();
+
+    let mut h = harness(App::new(location()));
+    h.run();
+    h.input_mut()
+        .dropped_files
+        .push(std::sync::Arc::new(Dropped(path)));
+    h.run();
+    let refused = h.query_by_label_contains("larger than 32 MB").is_some();
+    let _ = std::fs::remove_dir_all(&dir);
+    assert!(refused, "the oversized file was read instead of refused");
+}
+
+#[derive(Debug)]
+struct Dropped(std::path::PathBuf);
+
+impl egui::DroppedFile for Dropped {
+    fn path(&self) -> &std::path::Path {
+        &self.0
+    }
+    fn bytes(&self) -> Result<Vec<u8>, String> {
+        std::fs::read(&self.0).map_err(|e| e.to_string())
+    }
+}
+
 /// The passphrase typed to convert an OpenSSH key opens that key and nothing else. A server
 /// that refuses the key and asks for a password must not be handed it.
 #[test]
