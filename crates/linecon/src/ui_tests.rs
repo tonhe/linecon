@@ -4745,6 +4745,29 @@ fn a_log_folder_without_write_permission_is_reported() {
         .contains("cannot be written to"));
 }
 
+/// Open reveals a folder only. If the typed path names a file, it is not handed to the
+/// system's default handler.
+#[test]
+fn the_open_button_never_opens_a_file() {
+    let dir = std::env::temp_dir().join(format!("linecon-open-file-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    let file = dir.join("plain.txt");
+    std::fs::write(&file, b"x").unwrap();
+    let mut app = App::new(location());
+    app.inspect_root_for_test();
+    app.set_root_log_dir_for_test(file.to_str().unwrap());
+    let mut h = harness(app);
+    h.run_steps(3);
+    h.get_by_label("Logging").click();
+    h.run_steps(3);
+    h.get_by_label("Open").click();
+    h.run_steps(3);
+    let revealed = h.state().revealed_for_test();
+    let _ = std::fs::remove_dir_all(&dir);
+    assert_eq!(revealed, None, "a file must not be opened");
+}
+
 /// The folder check touches the disk, so it runs off the UI thread and once per path.
 #[test]
 fn the_log_folder_check_runs_in_the_background_once_per_path() {

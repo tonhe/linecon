@@ -1093,7 +1093,13 @@ impl App {
                     dir.into()
                 };
                 let _ = std::fs::create_dir_all(&dir);
-                self.reveal(&dir);
+                // Only a folder is shown: a typed path that names a file would otherwise
+                // be opened by whatever program handles that kind of file.
+                if dir.is_dir() {
+                    self.reveal(&dir);
+                } else {
+                    self.info = Some(format!("{} is not a folder.", dir.display()));
+                }
             }
             None => {}
         }
