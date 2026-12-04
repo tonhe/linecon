@@ -683,7 +683,9 @@ mod tests {
         let mut open = b"\x1b[".to_vec();
         open.extend(std::iter::repeat_n(b'1', 100_000));
         open.extend_from_slice(b"Cx\r\n");
-        assert!(clean(&[&open]).iter().all(|l| l.chars().count() <= MAX_LINE + 1));
+        assert!(clean(&[&open])
+            .iter()
+            .all(|l| l.chars().count() <= MAX_LINE + 1));
     }
 
     #[test]
