@@ -228,6 +228,22 @@ impl App {
                 Stroke::new(2.0, chrome.danger),
                 StrokeKind::Inside,
             );
+            // Colour alone is not enough: say it, and keep the keyboard pane marked.
+            ui.painter().text(
+                rect.left_bottom() + vec2(10.0, -8.0),
+                Align2::LEFT_BOTTOM,
+                "broadcast",
+                FontId::proportional(12.0),
+                chrome.danger,
+            );
+            if multiple && is_focused_pane {
+                ui.painter().rect_stroke(
+                    rect.shrink(2.0),
+                    CornerRadius::ZERO,
+                    Stroke::new(1.0, chrome.accent),
+                    StrokeKind::Inside,
+                );
+            }
         } else if multiple && is_focused_pane {
             ui.painter().rect_stroke(
                 rect,
@@ -317,6 +333,11 @@ impl App {
                     }
                     None => (String::new(), Status::Connecting),
                 };
+                let mut tab_panes = Vec::new();
+                self.tabs[index].layout.panes(&mut tab_panes);
+                let tab_broadcasts = tab_panes
+                    .iter()
+                    .any(|p| self.panes.get(p).is_some_and(|e| e.broadcast));
                 let selected = index == self.active_tab && !self.picking_new_tab;
                 let short: String = title.chars().take(24).collect();
                 let dot = match status {
@@ -339,6 +360,9 @@ impl App {
                             ui.painter().circle_filled(rect.center(), 3.5, dot);
                             let color = if selected { chrome.text } else { chrome.muted };
                             ui.label(RichText::new(short).color(color));
+                            if tab_broadcasts {
+                                ui.label(RichText::new("broadcast").small().color(chrome.danger));
+                            }
                         });
                     })
                     .response
@@ -361,6 +385,22 @@ impl App {
                 }
                 if response.clicked_by(egui::PointerButton::Middle) {
                     close = Some(index);
+                }
+            }
+            let broadcasting = self.panes.values().filter(|e| e.broadcast).count();
+            if broadcasting > 0 {
+                let word = if broadcasting == 1 { "pane" } else { "panes" };
+                if ui
+                    .add(egui::Button::new(
+                        RichText::new(format!("Broadcasting to {broadcasting} {word}"))
+                            .color(chrome.danger),
+                    ))
+                    .on_hover_text("Click to turn broadcast off everywhere")
+                    .clicked()
+                {
+                    for entry in self.panes.values_mut() {
+                        entry.broadcast = false;
+                    }
                 }
             }
             if self.picking_new_tab {
