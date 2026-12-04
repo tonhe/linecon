@@ -85,7 +85,12 @@ def wait_text(window, needle, timeout=20):
 
 
 def press(window, title):
-    window.child_window(title=title, control_type="Button").click_input()
+    try:
+        window.child_window(title=title, control_type="Button").click_input()
+    except Exception:
+        names = [(e.friendly_class_name(), e.window_text()) for e in window.descendants() if e.window_text()]
+        print(f"INFO  no button {title!r}; elements: {names[:60]}", flush=True)
+        raise
 
 
 def accepted(sshd):
