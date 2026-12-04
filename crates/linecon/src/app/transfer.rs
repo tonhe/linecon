@@ -22,15 +22,20 @@ impl App {
                 self.selected_node = Some(result.folder);
                 self.dirty = true;
                 self.error = None;
-                self.info = Some(format!(
-                    "Imported {} sessions and {} logins. Passwords do not travel.{}",
-                    result.sessions,
-                    result.new_logins,
-                    match result.removed_forwards {
+                self.info = Some(
+                    format!(
+                        "Imported {} sessions and {} logins. Passwords do not travel.{}",
+                        result.sessions,
+                        result.new_logins,
+                        match result.removed_forwards {
+                            0 => String::new(),
+                            n => format!(" {n} port forwards were left out: add any you want."),
+                        },
+                    ) + &match result.removed_share_paths {
                         0 => String::new(),
-                        n => format!(" {n} port forwards were left out: add any you want."),
-                    }
-                ));
+                        n => format!(" {n} paths on a network share were left out."),
+                    },
+                );
             }
             Err(e) => self.error = Some(format!("Could not import: {e}")),
         }
@@ -78,6 +83,7 @@ impl App {
             return;
         }
         let count = result.sessions.len();
+        let shares = result.share_paths();
         if let Some((folder, passwords)) =
             linecon_config::import::apply_with_passwords(&mut self.config, &result)
         {
@@ -89,7 +95,14 @@ impl App {
             0 => String::new(),
             n => format!(", {n} skipped"),
         };
-        self.info = Some(format!("Imported {count} from {}{skipped}", result.source));
+        let shares = match shares {
+            0 => String::new(),
+            n => format!(". {n} paths on a network share were left out"),
+        };
+        self.info = Some(format!(
+            "Imported {count} from {}{skipped}{shares}",
+            result.source
+        ));
         self.error = None;
     }
 
@@ -127,22 +140,24 @@ impl App {
                 }
                 continue;
             }
-            let text = std::fs::read(&path)
-                .ok()
-                .map(|d| linecon_config::import::decode_text(&d));
-            if let Some(text) = text
-                .as_deref()
-                .filter(|t| linecon_config::import::is_bundle(t))
-            {
-                self.import_bundle(text);
-                continue;
-            }
-            let snippets = std::fs::read(&path).ok().and_then(|data| {
-                linecon_config::import::parse_snippets(&linecon_config::import::decode_text(&data))
-            });
-            if let Some(snippets) = snippets {
-                self.import_snippets(snippets);
-                continue;
+            // A folder goes to import_path. A file is read within the import limit first.
+            if path.is_file() {
+                let data = match linecon_config::import::read_limited(&path) {
+                    Ok(data) => data,
+                    Err(e) => {
+                        self.error = Some(e.to_string());
+                        continue;
+                    }
+                };
+                let text = linecon_config::import::decode_text(&data);
+                if linecon_config::import::is_bundle(&text) {
+                    self.import_bundle(&text);
+                    continue;
+                }
+                if let Some(snippets) = linecon_config::import::parse_snippets(&text) {
+                    self.import_snippets(snippets);
+                    continue;
+                }
             }
             match linecon_config::import::import_path(&path) {
                 Ok(Some(result)) => self.finish_import(result),

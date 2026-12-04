@@ -34,6 +34,36 @@ pub struct ImportResult {
     pub skipped: usize,
 }
 
+/// A path on a network share. On Windows, opening one signs in to its server as the user, so
+/// a file from someone else must not choose one.
+pub fn is_share_path(path: &str) -> bool {
+    let b = path.as_bytes();
+    let slash = |c: u8| c == b'\\' || c == b'/';
+    if b.len() < 2 || !slash(b[0]) || !slash(b[1]) {
+        return false;
+    }
+    // `\\.\COM10` is a serial port above COM9, a device and not a share.
+    let rest = &b[2..];
+    let is_com = rest.len() > 5
+        && rest[0] == b'.'
+        && slash(rest[1])
+        && rest[2..5].eq_ignore_ascii_case(b"COM")
+        && rest[5..].iter().all(u8::is_ascii_digit);
+    !is_com
+}
+
+impl ImportResult {
+    /// Key files and serial lines that are network share paths, which an import leaves out.
+    pub fn share_paths(&self) -> usize {
+        self.sessions
+            .iter()
+            .map(|s| {
+                usize::from(is_share_path(&s.key_file)) + usize::from(is_share_path(&s.target.line))
+            })
+            .sum()
+    }
+}
+
 /// Adds sessions under a new folder and returns its id. Existing entries are
 /// untouched, so importing twice gives two folders rather than altered sessions.
 pub fn apply(config: &mut Config, result: &ImportResult) -> Option<Id> {
@@ -52,6 +82,14 @@ pub fn apply_with_passwords(
     let mut identities: HashMap<(String, String, String), Id> = HashMap::new();
     let mut passwords = Vec::new();
     for (index, session) in result.sessions.iter().enumerate() {
+        let mut session = session.clone();
+        if is_share_path(&session.key_file) {
+            session.key_file.clear();
+        }
+        if is_share_path(&session.target.line) {
+            session.target.line.clear();
+        }
+        let session = &session;
         let mut parent = root;
         let mut path = Vec::new();
         for folder in &session.folders {
@@ -161,11 +199,35 @@ pub fn parse_ssh_config(text: &str) -> ImportResult {
     }
     let is_pattern = |n: &str| n.contains(['*', '?', '!']);
     // OpenSSH takes the first value it sees, so look through blocks in file order.
+    // Plain host names are indexed, so a lookup only tests the blocks that hold a pattern
+    // or no name at all, and the blocks that name this host.
+    let mut by_name: HashMap<String, Vec<usize>> = HashMap::new();
+    let mut generic = Vec::new();
+    for (i, block) in blocks.iter().enumerate() {
+        if block.names.is_empty() || block.names.iter().any(|n| is_pattern(n)) {
+            generic.push(i);
+        }
+        for name in block.names.iter().filter(|n| !is_pattern(n)) {
+            by_name
+                .entry(name.to_ascii_lowercase())
+                .or_default()
+                .push(i);
+        }
+    }
     let lookup = |alias: &str, key: &str| -> Option<String> {
-        blocks
-            .iter()
-            .filter(|b| b.names.is_empty() || b.names.iter().any(|n| glob_match(n, alias)))
-            .flat_map(|b| b.options.iter())
+        let mut found: Vec<usize> = by_name
+            .get(&alias.to_ascii_lowercase())
+            .cloned()
+            .unwrap_or_default();
+        found.extend(generic.iter().copied().filter(|&i| {
+            let b = &blocks[i];
+            b.names.is_empty() || b.names.iter().any(|n| glob_match(n, alias))
+        }));
+        found.sort_unstable();
+        found.dedup();
+        found
+            .into_iter()
+            .flat_map(|i| blocks[i].options.iter())
             .find(|(k, _)| k == key)
             .map(|(_, v)| v.clone())
     };
@@ -200,13 +262,12 @@ pub fn parse_ssh_config(text: &str) -> ImportResult {
         source: "SSH config".to_string(),
         ..Default::default()
     };
-    let mut seen = Vec::new();
+    let mut seen = std::collections::HashSet::new();
     for block in &blocks {
         for alias in block.names.iter().filter(|n| !is_pattern(n)) {
-            if seen.contains(alias) {
+            if !seen.insert(alias.clone()) {
                 continue;
             }
-            seen.push(alias.clone());
             let port = match lookup(alias, "port") {
                 Some(port) => match port.parse() {
                     Ok(port) => Some(port),
@@ -590,6 +651,12 @@ struct SecureCrtCredential {
 fn parse_securecrt_xml(text: &str) -> Result<ImportResult, String> {
     let document = roxmltree::Document::parse(text)
         .map_err(|e| format!("this SecureCRT export could not be read: {e}"))?;
+    if document
+        .descendants()
+        .any(|n| n.ancestors().take(MAX_XML_DEPTH + 1).count() > MAX_XML_DEPTH)
+    {
+        return Err("this SecureCRT export is nested too deeply to read".to_string());
+    }
     let mut result = ImportResult {
         source: "SecureCRT".to_string(),
         ..Default::default()
@@ -601,7 +668,7 @@ fn parse_securecrt_xml(text: &str) -> Result<ImportResult, String> {
         for key in section.children().filter(|n| n.has_tag_name("key")) {
             let (strings, _) = securecrt_xml_settings(key);
             credentials.insert(
-                key.attribute("name").unwrap_or_default().to_string(),
+                cut_text(key.attribute("name").unwrap_or_default()),
                 SecureCrtCredential {
                     username: strings.get("Username").cloned(),
                     key_file: strings
@@ -614,7 +681,7 @@ fn parse_securecrt_xml(text: &str) -> Result<ImportResult, String> {
         }
     }
     if let Some(sessions) = named("Sessions") {
-        walk_securecrt_xml(sessions, &[], &credentials, &mut result);
+        walk_securecrt_xml(sessions, &mut Vec::new(), &credentials, &mut result);
     }
     if result.sessions.is_empty() && result.skipped == 0 {
         return Err("this SecureCRT export has no sessions in it".to_string());
@@ -622,14 +689,38 @@ fn parse_securecrt_xml(text: &str) -> Result<ImportResult, String> {
     Ok(result)
 }
 
+/// Elements nested deeper than this are nobody's real export. The walk calls itself once
+/// per level, and the import runs on the window's thread, which has a small stack.
+const MAX_XML_DEPTH: usize = 128;
+
+/// The longest folder name, session name or setting value an XML import keeps. A longer one
+/// is cut, as every session under it holds its own copy.
+const MAX_XML_TEXT: usize = 512;
+
+/// The most text in one session's folder path. Folders nested past it add no further level.
+const MAX_XML_FOLDER_PATH: usize = 512;
+
+fn cut_text(text: &str) -> String {
+    cut_to(text, MAX_XML_TEXT)
+}
+
+fn cut_to(text: &str, limit: usize) -> String {
+    let mut end = text.len().min(limit);
+    while !text.is_char_boundary(end) {
+        end -= 1;
+    }
+    text[..end].to_string()
+}
+
 fn walk_securecrt_xml(
     node: roxmltree::Node,
-    folders: &[String],
+    folders: &mut Vec<String>,
     credentials: &HashMap<String, SecureCrtCredential>,
     result: &mut ImportResult,
 ) {
     for key in node.children().filter(|n| n.has_tag_name("key")) {
-        let name = key.attribute("name").unwrap_or_default();
+        let name = cut_text(key.attribute("name").unwrap_or_default());
+        let name = name.as_str();
         if name == "__FolderData__" || (folders.is_empty() && name == "Default") {
             continue;
         }
@@ -639,9 +730,17 @@ fn walk_securecrt_xml(
             None => own_strings.contains_key("Protocol Name"),
         };
         if !is_session {
-            let mut nested = folders.to_vec();
-            nested.push(name.to_string());
-            walk_securecrt_xml(key, &nested, credentials, result);
+            let used: usize = folders.iter().map(String::len).sum();
+            let room = MAX_XML_FOLDER_PATH.saturating_sub(used);
+            let kept = cut_to(name, room);
+            let level = !kept.is_empty();
+            if level {
+                folders.push(kept);
+            }
+            walk_securecrt_xml(key, folders, credentials, result);
+            if level {
+                folders.pop();
+            }
             continue;
         }
         let (mut strings, numbers) = securecrt_xml_settings(key);
@@ -682,7 +781,7 @@ fn securecrt_xml_own_settings(
         };
         let value = setting.text().unwrap_or_default().trim();
         if setting.has_tag_name("string") {
-            strings.insert(name.to_string(), value.to_string());
+            strings.insert(cut_text(name), cut_text(value));
         } else if setting.has_tag_name("dword") {
             if let Ok(number) = value.parse() {
                 numbers.insert(name.to_string(), number);
@@ -966,6 +1065,8 @@ pub struct BundleImport {
     pub new_logins: usize,
     /// Port forwards the file asked for, which were left out.
     pub removed_forwards: usize,
+    /// Key files and serial lines on a network share, which were left out.
+    pub removed_share_paths: usize,
 }
 
 /// Adds a bundle under a new folder, with fresh ids. Nothing existing changes, and
@@ -984,6 +1085,13 @@ pub fn import_bundle(config: &mut Config, text: &str) -> Result<BundleImport, St
     }
     let mut logins = HashMap::new();
     let mut new_logins = 0;
+    let mut removed_share_paths = 0;
+    for identity in &mut bundle.identities {
+        if is_share_path(&identity.key_file) {
+            identity.key_file.clear();
+            removed_share_paths += 1;
+        }
+    }
     for identity in &bundle.identities {
         let existing = config
             .identities
@@ -1030,8 +1138,12 @@ pub fn import_bundle(config: &mut Config, text: &str) -> Result<BundleImport, St
     walk_nodes(&mut bundle.nodes, &mut |node| {
         remap(node_settings(node));
         strip(node_settings(node));
-        if matches!(node, Node::Session(_)) {
+        if let Node::Session(s) = node {
             sessions += 1;
+            if is_share_path(&s.target.line) {
+                s.target.line.clear();
+                removed_share_paths += 1;
+            }
         }
         fresh.push(());
     });
@@ -1058,6 +1170,7 @@ pub fn import_bundle(config: &mut Config, text: &str) -> Result<BundleImport, St
         sessions,
         new_logins,
         removed_forwards,
+        removed_share_paths,
     })
 }
 
@@ -1186,6 +1299,26 @@ mod bundle_tests {
         assert_eq!(dest.snippets_for(Some(sw))[0].name, "everywhere");
         // The destination's own global settings are untouched.
         assert_eq!(dest.settings.theme, None);
+    }
+
+    /// Opening a key on a Windows share signs in to that server as the user, so a file
+    /// from someone else must not choose one.
+    #[test]
+    fn imported_login_does_not_keep_a_network_share_key() {
+        let (mut source, _, sw) = sample();
+        let who = source.resolve(sw).unwrap().identity.value;
+        source.identity_mut(who).unwrap().key_file = r"\\192.0.2.7\share\id.ppk".into();
+        let text = export_bundle(&source, None, true).unwrap();
+        let mut dest = Config::default();
+        import_bundle(&mut dest, &text).unwrap();
+        let sw = find(&dest, "sw1").unwrap();
+        let r = dest.resolve(sw).unwrap();
+        let settings = r.engine_settings_for(&dest, &dest.session(sw).unwrap().target, "");
+        let key = settings.get("PublicKeyFile").unwrap_or_default();
+        assert!(
+            !key.starts_with(r"\\") && !key.starts_with("//"),
+            "connecting would open {key}"
+        );
     }
 
     #[test]
@@ -1325,6 +1458,20 @@ mod tests {
     }
 
     #[test]
+    fn a_long_ssh_config_does_not_stall() {
+        let text: String = (0..5000).map(|i| format!("Host h{i}\n")).collect();
+        let start = std::time::Instant::now();
+        let result = parse_ssh_config(&text);
+        let took = start.elapsed();
+        assert_eq!(result.sessions.len(), 5000);
+        assert!(
+            took < std::time::Duration::from_secs(2),
+            "5000 hosts in a {} byte file took {took:?}",
+            text.len()
+        );
+    }
+
+    #[test]
     fn a_pathological_pattern_does_not_stall() {
         let pattern = format!("{}b", "*a".repeat(40));
         let text = "a".repeat(200);
@@ -1383,6 +1530,71 @@ Host sw1 sw1-alias\n    HostName=10.0.0.1\n    IdentityFile \"~/.ssh/net key\"\n
 Host bad\n    Port nonsense\n\n\
 Host *.lab\n    User labuser\n\n\
 Match host never\n    User matched\n";
+
+    /// A file from someone else must not pick a key or serial path on a network share.
+    #[test]
+    fn a_network_share_key_or_serial_line_is_left_out() {
+        let r = parse_ssh_config(
+            "Host a\n  HostName 192.0.2.1\n  IdentityFile //192.0.2.7/share/id\n\
+             Host b\n  HostName 192.0.2.2\n  IdentityFile \"\\\\192.0.2.7\\share\\id\"\n",
+        );
+        assert_eq!(r.share_paths(), 2);
+        let mut config = Config::default();
+        apply(&mut config, &r).unwrap();
+        assert!(config.identities.iter().all(|i| i.key_file.is_empty()));
+
+        let mut serial = ImportResult::default();
+        serial.sessions.push(Imported {
+            name: "console".into(),
+            target: Target {
+                line: r"\\192.0.2.7\share\com".into(),
+                ..Default::default()
+            },
+            ..Default::default()
+        });
+        assert_eq!(serial.share_paths(), 1);
+        let mut config = Config::default();
+        apply(&mut config, &serial).unwrap();
+        let sw = find_session(&config, "console");
+        assert!(sw.target.line.is_empty());
+    }
+
+    #[test]
+    fn share_paths_cover_mixed_slashes_but_not_com_ports() {
+        for p in [
+            r"\/srv/share",
+            r"/\srv\share",
+            r"\\.\UNC\h\s",
+            r"\\?\UNC\h\s",
+            r"\\.\pipe\x",
+            r"\\.\COM",
+            r"\\.\COM1x",
+        ] {
+            assert!(is_share_path(p), "{p}");
+        }
+        for p in [
+            r"\\.\COM10",
+            "//./COM3",
+            r"\/./com12",
+            "COM1",
+            "/dev/ttyS0",
+            r"C:\k",
+            "",
+        ] {
+            assert!(!is_share_path(p), "{p}");
+        }
+    }
+
+    fn find_session<'a>(config: &'a Config, name: &str) -> &'a crate::SessionEntry {
+        fn walk<'a>(nodes: &'a [Node], name: &str) -> Option<&'a crate::SessionEntry> {
+            nodes.iter().find_map(|n| match n {
+                Node::Session(s) if s.name == name => Some(s),
+                Node::Folder(f) => walk(&f.children, name),
+                _ => None,
+            })
+        }
+        walk(&config.nodes, name).expect("session")
+    }
 
     #[test]
     fn ssh_config() {
@@ -1722,6 +1934,103 @@ host = "other.example"
         assert_eq!(owners, [a, b, e], "each login is decrypted once");
     }
 
+    /// Bytes of text an import result holds, counting each buffer once.
+    fn text_held(result: &ImportResult) -> usize {
+        let mut seen = std::collections::HashSet::new();
+        let mut total = 0;
+        for session in &result.sessions {
+            let fields = [
+                &session.name,
+                &session.username,
+                &session.key_file,
+                &session.encrypted_password,
+                &session.credential,
+            ];
+            for text in session.folders.iter().chain(fields) {
+                if seen.insert(text.as_ptr()) {
+                    total += text.len();
+                }
+            }
+        }
+        total
+    }
+
+    fn crt_xml_sessions(count: usize, extra: &str) -> String {
+        (0..count)
+            .map(|i| {
+                format!(
+                    "<key name=\"s{i}\"><dword name=\"Is Session\">1</dword>\
+                     <string name=\"Hostname\">h</string>{extra}</key>"
+                )
+            })
+            .collect()
+    }
+
+    #[test]
+    fn a_securecrt_xml_folder_name_is_not_copied_per_session() {
+        let folder = "f".repeat(64 * 1024);
+        let xml = format!(
+            "<VanDyke version=\"3.0\"><key name=\"Sessions\"><key name=\"{folder}\">{}</key>\
+             </key></VanDyke>",
+            crt_xml_sessions(2000, "")
+        );
+        let result = import_text("name.xml", xml.as_bytes()).unwrap().unwrap();
+        assert_eq!(result.sessions.len(), 2000);
+        let held = text_held(&result);
+        assert!(
+            held <= 8 * xml.len(),
+            "a {} byte file made the import hold {held} bytes of text",
+            xml.len()
+        );
+    }
+
+    #[test]
+    fn a_securecrt_xml_credential_is_not_copied_per_session() {
+        let long = "u".repeat(64 * 1024);
+        let xml = format!(
+            "<VanDyke version=\"3.0\"><key name=\"Credentials\"><key name=\"c\">\
+             <string name=\"Username\">{long}</string></key></key>\
+             <key name=\"Sessions\">{}</key></VanDyke>",
+            crt_xml_sessions(2000, "<string name=\"Credential Title\">c</string>")
+        );
+        let result = import_text("login.xml", xml.as_bytes()).unwrap().unwrap();
+        assert_eq!(result.sessions.len(), 2000);
+        let held = text_held(&result);
+        assert!(
+            held <= 8 * xml.len(),
+            "a {} byte file made the import hold {held} bytes of text",
+            xml.len()
+        );
+    }
+
+    #[test]
+    fn nested_securecrt_xml_folders_are_not_copied_per_session() {
+        let depth = 120;
+        let name = "n".repeat(512);
+        let mut xml = String::from("<VanDyke version=\"3.0\"><key name=\"Sessions\">");
+        for _ in 0..depth {
+            xml.push_str(&format!("<key name=\"{name}\">"));
+        }
+        xml.push_str(&crt_xml_sessions(10_000, ""));
+        xml.push_str(&"</key>".repeat(depth));
+        xml.push_str("</key></VanDyke>");
+        let result = import_text("nest.xml", xml.as_bytes()).unwrap().unwrap();
+        assert_eq!(result.sessions.len(), 10_000);
+        let held = text_held(&result);
+        assert!(
+            held <= 8 * xml.len(),
+            "a {} byte file made the import hold {held} bytes of text",
+            xml.len()
+        );
+    }
+
+    #[test]
+    fn ssh_config_host_names_match_without_regard_to_case() {
+        let r = parse_ssh_config("Host sw1\n  User ops\nHost SW1\n  HostName 192.0.2.1\n");
+        assert_eq!(r.sessions.len(), 2);
+        assert!(r.sessions.iter().all(|s| s.username == "ops"));
+    }
+
     #[test]
     fn securecrt_xml_problems_are_explained() {
         let empty = "<VanDyke version=\"3.0\"><key name=\"Global Options\"/></VanDyke>";
@@ -1840,5 +2149,29 @@ host = "other.example"
             .unwrap()
             .identity(&config)
             .is_none());
+    }
+
+    /// Folders nested this deep are nobody's real export, but the file is small and the
+    /// import runs on the window's thread, which has a 1 MiB stack on Windows.
+    #[test]
+    fn securecrt_xml_nesting_does_not_overflow_the_stack() {
+        let depth = 5000;
+        let mut xml = String::from("<VanDyke version=\"3.0\"><key name=\"Sessions\">");
+        xml.push_str(&"<key>".repeat(depth));
+        xml.push_str("<key name=\"sw1\"><dword name=\"Is Session\">1</dword>");
+        xml.push_str("<string name=\"Hostname\">10.0.0.1</string></key>");
+        xml.push_str(&"</key>".repeat(depth));
+        xml.push_str("</key></VanDyke>");
+        assert!(xml.len() < 100_000);
+        let outcome = std::thread::Builder::new()
+            .stack_size(1024 * 1024)
+            .spawn(move || {
+                import_text("deep.xml", xml.as_bytes()).map(|r| r.map_or(0, |r| r.sessions.len()))
+            })
+            .unwrap()
+            .join()
+            .expect("the import panicked");
+        // Refusing the file is as good as reading it.
+        assert!(matches!(outcome, Ok(1) | Err(_)), "{outcome:?}");
     }
 }
