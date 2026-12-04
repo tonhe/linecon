@@ -1617,6 +1617,35 @@ fn an_update_that_cannot_install_offers_only_the_download_page() {
     h.get_by_label("Open download page");
 }
 
+/// A release that fails its signature check is refused, and the person is told why,
+/// whether they asked for the check or it ran at startup.
+#[test]
+fn a_refused_signature_is_explained_on_a_manual_and_an_automatic_check() {
+    for manual in [true, false] {
+        let mut h = harness(app_with_updates(Some(false)));
+        let error = crate::update::tests::error_for_a_wrong_key_release();
+        h.state_mut()
+            .finish_update_check_for_test(manual, Err(error));
+        h.run_steps(3);
+        h.get_by_label_contains("signature is not valid");
+        assert!(
+            h.query_by_label("Update").is_none(),
+            "an update was offered"
+        );
+    }
+}
+
+#[test]
+fn a_refused_download_is_explained_and_no_restart_is_offered() {
+    let mut h = harness(app_with_updates(Some(false)));
+    let error = crate::update::tests::error_for_a_tampered_archive();
+    h.state_mut().finish_update_install_for_test(Err(error));
+    h.run_steps(3);
+    h.get_by_label_contains("nothing was installed");
+    assert!(h.query_by_label("Restart now").is_none());
+    assert!(h.query_by_label_contains("is ready").is_none());
+}
+
 #[test]
 fn restarting_says_how_many_sessions_it_closes() {
     let mut h = harness(app_with_updates(Some(false)));

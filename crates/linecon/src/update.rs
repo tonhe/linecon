@@ -159,6 +159,12 @@ pub fn verified_manifest(
     })
 }
 
+/// True when a check failed because the release was not trustworthy, as opposed to the
+/// network being out of reach. Only the first is worth interrupting someone for.
+pub fn is_refusal(error: &str) -> bool {
+    error.starts_with("the update signature")
+}
+
 /// A newer release this program could move to.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Offer {
@@ -561,7 +567,7 @@ pub fn restart(exe: &Path) -> io::Result<()> {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     /// The real program can only be started from a window, so this starts the shell instead,
     /// which exits at once with nothing to read.
     #[cfg(windows)]
@@ -760,6 +766,28 @@ mod tests {
 
     fn fake_exe() -> &'static Path {
         Path::new("/opt/linecon")
+    }
+
+    /// What a check says about a release signed with some other key.
+    pub(crate) fn error_for_a_wrong_key_release() -> String {
+        let data = b"x".to_vec();
+        let (asset_name, _) = this_platform(fake_exe()).unwrap();
+        let hash = encode_hex(&Sha256::digest(&data));
+        let text = manifest("0.0.2", &[(&asset_name, &hash)]);
+        let other = SigningKey::from_bytes(&[9; 32]);
+        let signature = other.sign(text.as_bytes()).to_bytes().to_vec();
+        let (api, _) = serve_release("0.0.2", false, data, None, Some(signature));
+        check(&api, &key(), "0.0.1", fake_exe()).unwrap_err()
+    }
+
+    /// What an install says about an archive that is not the signed one.
+    pub(crate) fn error_for_a_tampered_archive() -> String {
+        let signed = encode_hex(&Sha256::digest(b"genuine"));
+        let (api, _) = serve_release("0.0.2", false, b"tampered".to_vec(), Some(signed), None);
+        let offer = check(&api, &key(), "0.0.1", fake_exe())
+            .unwrap()
+            .expect("an offer");
+        install(&offer, fake_exe()).unwrap_err()
     }
 
     #[test]
@@ -969,6 +997,51 @@ mod tests {
             assert!(install(&offer, &exe).unwrap_err().contains("checksum"));
             assert_eq!(run_version(&exe), "linecon 0.0.1");
             assert!(!old_path(&exe).exists());
+        }
+
+        /// Nothing about the install folder changes when an update is refused.
+        fn assert_untouched(exe: &Path) {
+            assert_eq!(run_version(exe), "linecon 0.0.1");
+            let names: Vec<_> = fs::read_dir(exe.parent().unwrap())
+                .unwrap()
+                .flatten()
+                .map(|e| e.file_name())
+                .collect();
+            assert_eq!(names.len(), 1, "left behind: {names:?}");
+        }
+
+        /// A release signed with some other key, even a real one, is refused at the check,
+        /// so there is no offer to install and nothing is downloaded.
+        #[test]
+        fn a_release_signed_with_the_wrong_key_is_refused_and_nothing_changes() {
+            let exe = installed("wrongkey", "0.0.1");
+            let data = tarball(&[("linecon", &script("0.0.2"))]);
+            let (asset_name, _) = this_platform(&exe).unwrap();
+            let hash = encode_hex(&Sha256::digest(&data));
+            let text = manifest("0.0.2", &[(&asset_name, &hash)]);
+            let other = ed25519_dalek::SigningKey::from_bytes(&[9; 32]);
+            let signature = other.sign(text.as_bytes()).to_bytes().to_vec();
+            let (api, _) = serve_release("0.0.2", false, data, None, Some(signature));
+            let error = check(&api, &key(), "0.0.1", &exe).unwrap_err();
+            assert!(error.contains("signature is not valid"), "{error}");
+            assert_untouched(&exe);
+        }
+
+        /// The manifest and its signature are genuine, but the archive is not the one that
+        /// was signed. Installing refuses it before anything is written.
+        #[test]
+        fn a_tampered_archive_is_refused_and_nothing_changes() {
+            let exe = installed("tampered", "0.0.1");
+            let genuine = tarball(&[("linecon", &script("0.0.2"))]);
+            let signed_hash = encode_hex(&Sha256::digest(&genuine));
+            let tampered = tarball(&[("linecon", &script("6.6.6"))]);
+            let (api, _) = serve_release("0.0.2", false, tampered, Some(signed_hash), None);
+            let offer = check(&api, &key(), "0.0.1", &exe)
+                .unwrap()
+                .expect("an offer");
+            let error = install(&offer, &exe).unwrap_err();
+            assert!(error.contains("signed checksum"), "{error}");
+            assert_untouched(&exe);
         }
 
         #[test]

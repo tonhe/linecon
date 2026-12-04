@@ -91,9 +91,14 @@ impl App {
                 }
                 // A startup check stays quiet: being offline is not the user's problem.
                 Ok(None) => {}
-                Err(e) if manual => {
+                // A release that fails its signature is never quiet, though.
+                Err(e) if manual || update::is_refusal(&e) => {
                     self.info = None;
-                    self.error = Some(e);
+                    self.error = Some(if update::is_refusal(&e) {
+                        format!("An update was refused and nothing was changed: {e}.")
+                    } else {
+                        e
+                    });
                 }
                 Err(_) => {}
             },
