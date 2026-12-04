@@ -271,12 +271,8 @@ impl App {
                             }
                             Some(entry) => {
                                 let checked = self.menu_checked(&entry.command);
-                                let mut button = egui::Button::selectable(checked, entry.label);
-                                if let Some(chord) = entry.shortcut {
-                                    button = button.shortcut_text(chord.text());
-                                }
                                 let enabled = self.menu_enabled(&entry.command);
-                                if ui.add_enabled(enabled, button).clicked() {
+                                if check_row(ui, entry, checked, enabled).clicked() {
                                     chosen = Some(entry.command.clone());
                                     ui.close();
                                 }
@@ -357,6 +353,56 @@ impl App {
             self.about_open = false;
         }
     }
+}
+
+/// One menu item. Every item leaves a gutter on the left so the labels line
+/// up; an item that is on gets a check mark there. A filled row never means
+/// "on" (it is only the hover highlight).
+fn check_row(ui: &mut Ui, entry: &MenuEntry, checked: bool, enabled: bool) -> egui::Response {
+    let salt = egui::IdSalt::new("menu-check-gutter");
+    let side = ui.text_style_height(&egui::TextStyle::Button);
+    let mut label = entry.label.to_string();
+    let mut button = egui::Button::new((
+        egui::Atom::custom(salt, egui::vec2(side, side)),
+        entry.label,
+    ));
+    if let Some(chord) = entry.shortcut {
+        button = button.shortcut_text(chord.text());
+        label = format!("{label} {}", chord.text());
+    }
+    let shown = ui.add_enabled_ui(enabled, |ui| button.atom_ui(ui)).inner;
+    if checked {
+        if let Some(rect) = shown.rect(salt) {
+            let color = if enabled {
+                ui.visuals().strong_text_color()
+            } else {
+                ui.visuals().weak_text_color()
+            };
+            paint_check(ui, rect, color);
+        }
+    }
+    shown.response.widget_info(|| {
+        egui::WidgetInfo::selected(egui::Role::Button, enabled, checked, label.clone())
+    });
+    shown.response
+}
+
+/// A check mark drawn from two strokes, so it needs no font glyph.
+fn paint_check(ui: &Ui, rect: egui::Rect, color: egui::Color32) {
+    let c = rect.center();
+    let u = rect.height() * 0.28;
+    let stroke = egui::Stroke::new(1.6, color);
+    ui.painter().line_segment(
+        [c + egui::vec2(-u, 0.0), c + egui::vec2(-u * 0.35, u * 0.7)],
+        stroke,
+    );
+    ui.painter().line_segment(
+        [
+            c + egui::vec2(-u * 0.35, u * 0.7),
+            c + egui::vec2(u, -u * 0.8),
+        ],
+        stroke,
+    );
 }
 
 #[cfg(test)]

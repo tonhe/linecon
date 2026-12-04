@@ -4858,3 +4858,55 @@ fn on_off_menu_items_show_their_state() {
     h.run_steps(3);
     assert!(on(&h, "Log Session"), "logging now");
 }
+
+/// An item that is on gets a check mark in the left gutter, and its row is
+/// not filled: a filled row never means "on". Both rows' text lines up.
+#[test]
+fn a_checked_menu_item_has_a_check_and_no_filled_row() {
+    use egui_kittest::kittest::{NodeT, Queryable};
+    if cfg!(target_os = "macos") {
+        return; // native there
+    }
+    let mut h = harness(App::new(location()));
+    h.run_steps(3);
+    h.get_by_label("View").click();
+    h.run_steps(3);
+    // Only look at the pointer-free state, so no row is hovered.
+    h.input_mut().events.push(egui::Event::PointerGone);
+    h.run_steps(2);
+    let rect_of = |h: &Harness<'_, App>, label: &str| {
+        let mut found = h.query_all_by_label_contains(label).filter(|n| {
+            n.accesskit_node()
+                .label()
+                .is_some_and(|l| l.starts_with(label))
+        });
+        found.next().expect("no such item").rect()
+    };
+    let on = rect_of(&h, "Sessions in Sidebar");
+    let off = rect_of(&h, "Sessions in Separate Window");
+    assert!(menu_item_state(&h, "Sessions in Sidebar").0);
+    assert!(!menu_item_state(&h, "Sessions in Separate Window").0);
+    assert_eq!(on.left(), off.left(), "rows start at the same place");
+
+    let image = h.render().expect("render");
+    let ppp = 2.0;
+    let px = |x: f32, y: f32| *image.get_pixel((x * ppp) as u32, (y * ppp) as u32);
+    // Row background: just inside the right edge, where there is no text.
+    let fill = |r: egui::Rect| px(r.right() - 3.0, r.center().y);
+    assert_eq!(fill(on), fill(off), "the checked row is not filled");
+    // The gutter holds the check only on the checked row.
+    let gutter_ink = |r: egui::Rect| {
+        let bg = fill(r);
+        let mut n = 0;
+        for dx in 0..16 {
+            for dy in -8..8 {
+                if px(r.left() + 4.0 + dx as f32, r.center().y + dy as f32) != bg {
+                    n += 1;
+                }
+            }
+        }
+        n
+    };
+    assert!(gutter_ink(on) > 0, "no check mark in the gutter");
+    assert_eq!(gutter_ink(off), 0, "the unchecked row has a mark");
+}
