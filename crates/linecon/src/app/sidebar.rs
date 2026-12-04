@@ -132,8 +132,12 @@ pub(super) fn tree_rows(
             let mut child = ui.new_child(UiBuilder::new().max_rect(edit_rect));
             let name = &mut renaming.as_mut().unwrap().1;
             let response = child.add(TextEdit::singleline(name).desired_width(edit_rect.width()));
+            // Read before asking for focus, which clears it. Only the box's own Enter counts:
+            // the one that opened it (from the "+" menu) is still down this frame, and would
+            // end the rename at once.
+            let enter_in_box = response.lost_focus() && child.input(|i| i.key_pressed(Key::Enter));
             response.request_focus();
-            if child.input(|i| i.key_pressed(Key::Enter)) {
+            if enter_in_box {
                 actions.push(TreeAction::FinishRename(id, name.clone()));
             } else if child.input(|i| i.key_pressed(Key::Escape)) {
                 *renaming = None;
@@ -383,6 +387,9 @@ impl App {
                 .hint_text("user@host:port")
                 .desired_width(f32::INFINITY),
         );
+        if std::mem::take(&mut self.focus_sidebar) {
+            response.request_focus();
+        }
         // The placeholder is not read out, so the box needs a name of its own.
         ui.ctx()
             .accesskit_node_builder(response.id, |node| node.set_label("Quick connect"));

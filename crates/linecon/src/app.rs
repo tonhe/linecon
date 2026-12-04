@@ -162,6 +162,8 @@ pub(crate) enum Command {
     Copy,
     Paste,
     ToggleSidebar,
+    /// Hands the keyboard to the sidebar, which the terminal otherwise keeps for itself.
+    FocusSidebar,
     ToggleBroadcast,
     BroadcastAll,
     SendBreak,
@@ -272,6 +274,8 @@ pub struct App {
     panes: HashMap<PaneId, PaneEntry>,
     next_pane: PaneId,
     sidebar_open: bool,
+    /// Set by Focus Sidebar; the sidebar takes the keyboard on its next frame.
+    focus_sidebar: bool,
     /// Saved sessions open last time, offered on the empty window until taken up.
     reopen_offer: Vec<Id>,
     /// Those still to open, after the offer was taken.
@@ -560,6 +564,7 @@ impl App {
             panes: HashMap::new(),
             next_pane: 1,
             sidebar_open: true,
+            focus_sidebar: false,
             reopen_offer: Vec::new(),
             reopening: Vec::new(),
             quick_connect: String::new(),
@@ -1003,6 +1008,12 @@ impl App {
                     self.sidebar_open = !self.sidebar_open;
                 }
             }
+            Command::FocusSidebar => {
+                if !self.config.use_session_manager {
+                    self.sidebar_open = true;
+                    self.focus_sidebar = true;
+                }
+            }
             Command::CheckForUpdates => self.start_update_check(true),
             Command::ToggleUpdateChecks => {
                 let on = self.config.update_checks != Some(true);
@@ -1086,8 +1097,7 @@ impl App {
                 }
             }
             Command::Paste => {
-                ctx.data_mut(|d| d.insert_temp(egui::Id::unique("linecon-paste-requested"), true));
-                ctx.send_viewport_cmd(egui::ViewportCommand::RequestPaste);
+                terminal_view::request_paste(ctx);
             }
             Command::OpenUrl(url) => ctx.open_url(egui::OpenUrl::new_tab(url)),
             Command::About => self.about_open = true,

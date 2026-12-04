@@ -430,14 +430,40 @@ fn visible_rows<T: alacritty_terminal::event::EventListener>(
         .collect()
 }
 
+/// How long a paste request waits for the clipboard's answer.
+const PASTE_REQUEST_WINDOW: f64 = 2.0;
+
+/// Asks the window for the clipboard. The answer arrives as a paste event, maybe a frame or
+/// two later, so the request is remembered until it does, to tell it from Ctrl+V.
+pub fn request_paste(ctx: &egui::Context) {
+    let now = ctx.input(|i| i.time);
+    ctx.data_mut(|d| d.insert_temp(egui::Id::unique("linecon-paste-requested"), now));
+    ctx.send_viewport_cmd(egui::ViewportCommand::RequestPaste);
+}
+
+/// Whether a paste event in this frame answers a request of ours. The request is used up by
+/// the answer, and lapses if none comes (an empty clipboard sends nothing).
+fn take_paste_request(ctx: &egui::Context, events: &[UiEvent]) -> bool {
+    let id = egui::Id::unique("linecon-paste-requested");
+    let now = ctx.input(|i| i.time);
+    let Some(asked) = ctx.data(|d| d.get_temp::<f64>(id)) else {
+        return false;
+    };
+    let answered = events
+        .iter()
+        .any(|e| matches!(e, UiEvent::Paste(_) | UiEvent::PasteImage(_)));
+    let live = now - asked <= PASTE_REQUEST_WINDOW;
+    if answered || !live {
+        ctx.data_mut(|d| d.remove_temp::<f64>(id));
+    }
+    answered && live
+}
+
 fn handle_keyboard(ui: &mut Ui, pane: &Pane, output: &mut ViewOutput) {
     let mode = pane.shared.core.lock().unwrap().mode();
     let events = ui.ctx().input(|i| i.events.clone());
     let current_mods = ui.ctx().input(|i| i.modifiers);
-    let paste_requested = ui.ctx().data_mut(|d| {
-        d.remove_temp::<bool>(egui::Id::unique("linecon-paste-requested"))
-            .unwrap_or(false)
-    });
+    let paste_requested = take_paste_request(ui.ctx(), &events);
     let mut out = Vec::new();
     // egui also hands over the letter of an Alt+letter as text, after the key. It is kept
     // across frames, in case the two arrive in different ones.
@@ -603,12 +629,17 @@ fn handle_mouse(
     };
     let col = (((pos.x - origin.x) / cell.x).floor().max(0.0) as usize).min(size.cols - 1);
     let row = (((pos.y - origin.y) / cell.y).floor().max(0.0) as usize).min(size.rows - 1);
-    let side = if (pos.x - origin.x) % cell.x > cell.x / 2.0 {
-        Side::Right
-    } else {
-        Side::Left
+    let cell_at = |at: egui::Pos2| {
+        let col = (((at.x - origin.x) / cell.x).floor().max(0.0) as usize).min(size.cols - 1);
+        let row = (((at.y - origin.y) / cell.y).floor().max(0.0) as usize).min(size.rows - 1);
+        let side = if (at.x - origin.x) % cell.x > cell.x / 2.0 {
+            Side::Right
+        } else {
+            Side::Left
+        };
+        (Point::new(Line(row as i32 - offset), Column(col)), side)
     };
-    let point = Point::new(Line(row as i32 - offset), Column(col));
+    let (point, side) = cell_at(pos);
 
     // Shift always means local selection, even when an application took the mouse.
     let reporting = mode.intersects(TermMode::MOUSE_MODE) && !mods.shift;
@@ -689,9 +720,17 @@ fn handle_mouse(
         return;
     }
     if response.drag_started_by(PointerButton::Primary) {
-        *anchor = Some(point);
-        pane.shared.core.lock().unwrap().term.selection =
-            Some(Selection::new(SelectionType::Simple, point, side));
+        // A drag is only recognised a few pixels after the press, so the selection starts
+        // where the button went down, not where the pointer is by then.
+        let (press_point, press_side) = ctx
+            .input(|i| i.pointer.press_origin())
+            .map_or((point, side), cell_at);
+        *anchor = Some(press_point);
+        pane.shared.core.lock().unwrap().term.selection = Some(Selection::new(
+            SelectionType::Simple,
+            press_point,
+            press_side,
+        ));
     } else if response.dragged_by(PointerButton::Primary) && anchor.is_some() {
         if let Some(selection) = pane.shared.core.lock().unwrap().term.selection.as_mut() {
             selection.update(point, side);
@@ -706,8 +745,7 @@ fn handle_mouse(
         // Right-click pastes, as in PuTTY, which is what people arrive here expecting.
         // It can land on a pane that is not focused yet, so that pane takes focus.
         ctx.memory_mut(|m| m.request_focus(response.id));
-        ctx.data_mut(|d| d.insert_temp(egui::Id::unique("linecon-paste-requested"), true));
-        ctx.send_viewport_cmd(egui::ViewportCommand::RequestPaste);
+        request_paste(&ctx);
     }
 }
 

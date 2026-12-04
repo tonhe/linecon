@@ -11,6 +11,14 @@ use chacha20poly1305::aead::{Aead, KeyInit};
 use chacha20poly1305::{ChaCha20Poly1305, Key, Nonce};
 use zeroize::{Zeroize, Zeroizing};
 
+fn cipher_key(bytes: &[u8]) -> Result<Key, SecretError> {
+    Key::try_from(bytes).map_err(|_| SecretError::Corrupt("key length"))
+}
+
+fn cipher_nonce(bytes: &[u8]) -> Result<Nonce, SecretError> {
+    Nonce::try_from(bytes).map_err(|_| SecretError::Corrupt("nonce length"))
+}
+
 #[derive(Debug)]
 pub enum SecretError {
     Io(std::io::Error),
@@ -125,10 +133,10 @@ impl EncryptedFile {
         salt.copy_from_slice(&data[m + 12..m + 12 + SALT_LEN]);
         let nonce = &data[m + 12 + SALT_LEN..HEADER_LEN];
         let key = derive_key(passphrase, &salt, cost)?;
-        let cipher = ChaCha20Poly1305::new(Key::from_slice(key.as_ref()));
+        let cipher = ChaCha20Poly1305::new(&cipher_key(key.as_ref())?);
         let plain = cipher
             .decrypt(
-                Nonce::from_slice(nonce),
+                &cipher_nonce(nonce)?,
                 chacha20poly1305::aead::Payload {
                     msg: &data[HEADER_LEN..],
                     aad: &data[..HEADER_LEN],
@@ -160,10 +168,10 @@ impl EncryptedFile {
         out.extend_from_slice(&self.cost.parallelism.to_le_bytes());
         out.extend_from_slice(&self.salt);
         out.extend_from_slice(&nonce);
-        let cipher = ChaCha20Poly1305::new(Key::from_slice(self.key.as_ref()));
+        let cipher = ChaCha20Poly1305::new(&cipher_key(self.key.as_ref())?);
         let sealed = cipher
             .encrypt(
-                Nonce::from_slice(&nonce),
+                &cipher_nonce(&nonce)?,
                 chacha20poly1305::aead::Payload {
                     msg: plain.as_bytes(),
                     aad: &out,

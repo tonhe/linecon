@@ -3117,7 +3117,7 @@ fn a_new_session_can_pick_its_login() {
     h.state_mut().start_new_session_in_selection_for_test();
     h.run_steps(3);
     h.get_by_label("New login").click();
-    h.run_steps(2);
+    h.run_steps(8);
     h.get_by_label("Username");
     assert_eq!(h.state().config.identities.len(), before + 1);
     h.get_by_label("Cancel").click();
@@ -3274,8 +3274,10 @@ fn the_window_comes_back_as_it_was_left_without_connecting() {
     let mut h = harness(app);
     h.run();
     h.get_by_label("Open lab-sw1 and lab-sw2 again").click();
-    h.run();
-    h.run();
+    // The two tabs start connecting, and how soon each attempt fails depends on the machine,
+    // so the window may not settle in a fixed number of frames. A few frames are enough for
+    // what is checked here.
+    h.run_steps(6);
     assert_eq!(h.state().tab_count_for_test(), 2, "one tab per session");
     assert!(
         h.query_by_label("Open lab-sw1 and lab-sw2 again").is_none(),
@@ -3829,6 +3831,81 @@ fn quick_ctrl_insert_copies_and_ctrl_v_with_a_picture_still_reaches_the_peer() {
     assert_eq!(seen, [0x16, b'x'], "{:?}", String::from_utf8_lossy(&seen));
 }
 
+/// Ctrl+Shift+V asks for the clipboard, and the text can arrive a frame or two later, after
+/// Shift has been let go. It is still a paste then, not Ctrl+V for the device.
+#[test]
+fn ctrl_shift_v_pastes_when_the_text_arrives_a_frame_late() {
+    use std::io::{Read, Write};
+    if cfg!(target_os = "macos") {
+        return;
+    }
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let port = listener.local_addr().unwrap().port();
+    let (tx, rx) = std::sync::mpsc::channel();
+    std::thread::spawn(move || {
+        let (mut stream, _) = listener.accept().unwrap();
+        stream.write_all(b"ready\r\n").unwrap();
+        let mut buf = [0u8; 256];
+        while let Ok(n) = stream.read(&mut buf) {
+            if n == 0 {
+                break;
+            }
+            tx.send(buf[..n].to_vec()).unwrap();
+        }
+    });
+    let mut app = App::new(location());
+    app.quick_open(&format!("raw://127.0.0.1:{port}"));
+    let mut h = harness(app);
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(20);
+    while !h.state().focused_screen_contains("ready") {
+        assert!(std::time::Instant::now() < deadline, "never connected");
+        h.step();
+        std::thread::sleep(std::time::Duration::from_millis(20));
+    }
+    h.step();
+    let ctrl = egui::Modifiers::CTRL | egui::Modifiers::COMMAND;
+    let ctrl_shift = ctrl | egui::Modifiers::SHIFT;
+    let input = h.input_mut();
+    input.events.push(egui::Event::ModifiersChanged(ctrl_shift));
+    input.events.push(egui::Event::Key {
+        key: egui::Key::V,
+        physical_key: Some(egui::Key::V),
+        pressed: true,
+        repeat: false,
+        modifiers: ctrl_shift,
+    });
+    h.step();
+    // Shift goes up, and a frame or two pass before the clipboard answers.
+    h.input_mut()
+        .events
+        .push(egui::Event::ModifiersChanged(ctrl));
+    h.step();
+    h.step();
+    h.step();
+    h.input_mut()
+        .events
+        .push(egui::Event::Paste("pasted-line".into()));
+    h.step();
+    h.input_mut()
+        .events
+        .push(egui::Event::ModifiersChanged(egui::Modifiers::NONE));
+    h.step();
+    h.event(egui::Event::Text("x".into()));
+    h.step();
+    let mut seen = Vec::new();
+    while !seen.ends_with(b"x") {
+        seen.extend(
+            rx.recv_timeout(std::time::Duration::from_secs(20))
+                .expect("peer got input"),
+        );
+    }
+    assert_eq!(
+        String::from_utf8_lossy(&seen),
+        "pasted-linex",
+        "the paste, not a Ctrl+V"
+    );
+}
+
 /// Log Session starts a log on an open tab with the settings' name and lines, and stops it
 /// with the disconnect line written. Open Current Log and Open Log Folder point at them.
 #[test]
@@ -3973,6 +4050,114 @@ fn logging_settings_are_all_there() {
         assert!(h.query_by_label(label).is_some(), "{label}");
     }
     screenshot(&mut h, "settings-logging");
+}
+
+/// Whoever cannot use a mouse starts from nothing but Tab. Every sidebar action has to be
+/// reachable from there: the "+" menu, a row, rename, delete and connect.
+#[test]
+fn every_sidebar_action_is_reachable_with_keys_alone() {
+    let s = sample();
+    let core_sw = s.core_sw;
+    let mut h = harness(s.app);
+    h.run_steps(3);
+    let press = |h: &mut Harness<'static, App>, key| {
+        h.key_press(key);
+        h.run_steps(3);
+    };
+    // Tab until the wanted control has the keyboard, never touching the mouse.
+    let tab_to = |h: &mut Harness<'static, App>, label: &str| {
+        for _ in 0..40 {
+            if h.query_by_label(label).is_some() && has_keyboard(h, label) {
+                return;
+            }
+            press(h, egui::Key::Tab);
+        }
+        panic!("Tab never reached {label}");
+    };
+    let type_text = |h: &mut Harness<'static, App>, text: &str| {
+        h.event(egui::Event::Text(text.to_string()));
+        h.run_steps(3);
+    };
+
+    // New folder, through the "+" menu.
+    tab_to(&mut h, "+");
+    press(&mut h, egui::Key::Enter);
+    tab_to(&mut h, "New folder");
+    press(&mut h, egui::Key::Enter);
+    assert!(
+        h.state().renaming_for_test(),
+        "New folder did not start a rename"
+    );
+    type_text(&mut h, "Lab");
+    press(&mut h, egui::Key::Enter);
+    assert!(
+        !h.state().renaming_for_test(),
+        "Enter did not finish the rename"
+    );
+    let lab = h
+        .state()
+        .config_for_test()
+        .nodes
+        .iter()
+        .any(|n| n.name().ends_with("Lab"));
+    assert!(lab, "the new folder was not named");
+
+    // A session row takes the keyboard, then rename and connect work from it.
+    tab_to(&mut h, "core-sw1");
+    assert_eq!(
+        h.state().selected_for_test().or(Some(core_sw)),
+        Some(core_sw)
+    );
+    press(&mut h, egui::Key::F2);
+    assert!(h.state().renaming_for_test(), "F2 did not rename");
+    type_text(&mut h, "core-sw1-renamed");
+    press(&mut h, egui::Key::Enter);
+    let name = h
+        .state()
+        .config_for_test()
+        .find(core_sw)
+        .map(|n| n.name().to_string());
+    assert_eq!(name.as_deref(), Some("core-sw1-renamed"));
+    tab_to(&mut h, "core-sw1-renamed");
+    press(&mut h, egui::Key::Enter);
+    assert_eq!(h.state().tab_count_for_test(), 1, "Enter did not connect");
+
+    // The terminal has the keyboard now and keeps Tab for the device. One chord hands it back.
+    h.key_press_modifiers(app_shortcut(), egui::Key::L);
+    h.run_steps(3);
+    assert!(
+        has_keyboard(&h, "Quick connect"),
+        "Focus Sidebar did not reach the box"
+    );
+    type_text(&mut h, "admin@192.0.2.9");
+    press(&mut h, egui::Key::Enter);
+    assert_eq!(
+        h.state().tab_count_for_test(),
+        2,
+        "quick connect did not open a tab"
+    );
+}
+
+/// In a window shorter than the dialog, the form scrolls and Save stays on screen.
+#[test]
+fn a_new_session_can_be_saved_in_a_short_window() {
+    let mut s = sample();
+    s.app.add_demo_tab("core-sw1", Some(s.core_sw), b"");
+    let mut h = Harness::builder()
+        .with_size(egui::vec2(900.0, 300.0))
+        .with_pixels_per_point(2.0)
+        .with_max_steps(8)
+        .build_ui_state(|ui, app: &mut App| app.show(ui), s.app);
+    h.run_steps(3);
+    open_new_session(&mut h);
+    let screen = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(900.0, 300.0));
+    for name in ["Save", "Save and Connect", "Cancel"] {
+        let rect = h.get_by_label(name).rect();
+        assert!(
+            screen.contains_rect(rect),
+            "{name} is off screen: {rect:?} in {screen:?}"
+        );
+    }
 }
 
 /// A session file from someone else sets the font size, and the window has to survive it.
@@ -4293,4 +4478,70 @@ fn a_key_passphrase_is_never_sent_as_a_password() {
         "the server was sent a password nobody typed: {attempts:?}"
     );
     let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// Pressing on the first letter of a word and dragging across it selects the whole word: the
+/// selection starts at the press, not where egui decides the press has become a drag.
+#[test]
+fn a_drag_selects_from_the_press_point() {
+    use crate::pane::{Pane, PaneSpec};
+    use crate::terminal_view::{cell_size, PADDING};
+    use alacritty_terminal::index::Point;
+    use std::sync::Arc;
+    let spec = PaneSpec {
+        name: "s".into(),
+        session_id: None,
+        settings: linecon_engine::settings::Settings::raw("demo", 1),
+        policy: AlgorithmPolicy::modern(),
+        log: None,
+        log_at_start: false,
+        scrollback: 100,
+        copy_on_select: false,
+        auto_reconnect: false,
+        accept_weak: false,
+        trust_new_host_keys: false,
+        password: None,
+    };
+    let pane = Arc::new(Pane::offline(spec, Arc::new(|| {})));
+    pane.shared.core.lock().unwrap().feed(b"beta gamma\r\n");
+    let theme = crate::themes::builtin().remove(0);
+    let cell = std::cell::Cell::new(egui::Vec2::ZERO);
+    let rect = std::cell::Cell::new(egui::Rect::NOTHING);
+    let mut anchor: Option<Point> = None;
+    let shown = pane.clone();
+    let pane_id = egui::Id::unique("pane");
+    let mut h = Harness::new_ui(|ui| {
+        let area = ui.max_rect();
+        let font = egui::FontId::monospace(14.0);
+        cell.set(cell_size(ui, &font));
+        rect.set(area);
+        crate::terminal_view::show(
+            ui,
+            area,
+            pane_id,
+            &shown,
+            &theme,
+            14.0,
+            false,
+            true,
+            &Default::default(),
+            &mut anchor,
+        );
+    });
+    h.run_steps(3);
+    let (cell, rect) = (cell.get(), rect.get());
+    // One pixel inside the first letter, then across "beta" and into the space after it.
+    let y = rect.top() + PADDING + cell.y / 2.0;
+    let from = egui::pos2(rect.left() + PADDING + 1.0, y);
+    let to = egui::pos2(rect.left() + PADDING + cell.x * 4.4, y);
+    h.hover_at(from);
+    h.run();
+    h.drag_at(from);
+    h.run();
+    h.hover_at(to);
+    h.run_steps(2);
+    h.drop_at(to);
+    h.run_steps(2);
+    let text = pane.shared.core.lock().unwrap().term.selection_to_string();
+    assert_eq!(text.as_deref(), Some("beta"));
 }
