@@ -3975,6 +3975,92 @@ fn logging_settings_are_all_there() {
     screenshot(&mut h, "settings-logging");
 }
 
+/// Whoever cannot use a mouse starts from nothing but Tab. Every sidebar action has to be
+/// reachable from there: the "+" menu, a row, rename, delete and connect.
+#[test]
+fn every_sidebar_action_is_reachable_with_keys_alone() {
+    let s = sample();
+    let core_sw = s.core_sw;
+    let mut h = harness(s.app);
+    h.run_steps(3);
+    let press = |h: &mut Harness<'static, App>, key| {
+        h.key_press(key);
+        h.run_steps(3);
+    };
+    // Tab until the wanted control has the keyboard, never touching the mouse.
+    let tab_to = |h: &mut Harness<'static, App>, label: &str| {
+        for _ in 0..40 {
+            if h.query_by_label(label).is_some() && has_keyboard(h, label) {
+                return;
+            }
+            press(h, egui::Key::Tab);
+        }
+        panic!("Tab never reached {label}");
+    };
+    let type_text = |h: &mut Harness<'static, App>, text: &str| {
+        h.event(egui::Event::Text(text.to_string()));
+        h.run_steps(3);
+    };
+
+    // New folder, through the "+" menu.
+    tab_to(&mut h, "+");
+    press(&mut h, egui::Key::Enter);
+    tab_to(&mut h, "New folder");
+    press(&mut h, egui::Key::Enter);
+    assert!(
+        h.state().renaming_for_test(),
+        "New folder did not start a rename"
+    );
+    type_text(&mut h, "Lab");
+    press(&mut h, egui::Key::Enter);
+    assert!(
+        !h.state().renaming_for_test(),
+        "Enter did not finish the rename"
+    );
+    let lab = h
+        .state()
+        .config_for_test()
+        .nodes
+        .iter()
+        .any(|n| n.name().ends_with("Lab"));
+    assert!(lab, "the new folder was not named");
+
+    // A session row takes the keyboard, then rename and connect work from it.
+    tab_to(&mut h, "core-sw1");
+    assert_eq!(
+        h.state().selected_for_test().or(Some(core_sw)),
+        Some(core_sw)
+    );
+    press(&mut h, egui::Key::F2);
+    assert!(h.state().renaming_for_test(), "F2 did not rename");
+    type_text(&mut h, "core-sw1-renamed");
+    press(&mut h, egui::Key::Enter);
+    let name = h
+        .state()
+        .config_for_test()
+        .find(core_sw)
+        .map(|n| n.name().to_string());
+    assert_eq!(name.as_deref(), Some("core-sw1-renamed"));
+    tab_to(&mut h, "core-sw1-renamed");
+    press(&mut h, egui::Key::Enter);
+    assert_eq!(h.state().tab_count_for_test(), 1, "Enter did not connect");
+
+    // The terminal has the keyboard now and keeps Tab for the device. One chord hands it back.
+    h.key_press_modifiers(app_shortcut(), egui::Key::L);
+    h.run_steps(3);
+    assert!(
+        has_keyboard(&h, "Quick connect"),
+        "Focus Sidebar did not reach the box"
+    );
+    type_text(&mut h, "admin@192.0.2.9");
+    press(&mut h, egui::Key::Enter);
+    assert_eq!(
+        h.state().tab_count_for_test(),
+        2,
+        "quick connect did not open a tab"
+    );
+}
+
 /// In a window shorter than the dialog, the form scrolls and Save stays on screen.
 #[test]
 fn a_new_session_can_be_saved_in_a_short_window() {

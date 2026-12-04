@@ -77,6 +77,7 @@ for good, which removes the sidebar altogether.
 | Ctrl+Shift+O | Session manager |
 | Ctrl+Shift+P | Command palette |
 | Ctrl+Shift+B | Hide or show the sidebar |
+| Ctrl+Shift+L | Move the keyboard to the sidebar (Tab and the arrow keys work from there) |
 | Ctrl+Shift+I | Settings for this session |
 | Ctrl+Shift+S | File browser |
 | Ctrl+Shift+D / E | Split right / down |

@@ -48,6 +48,7 @@ impl App {
             );
         } else {
             add("Toggle sidebar", &shortcut("B"), Command::ToggleSidebar);
+            add("Focus sidebar", &shortcut("L"), Command::FocusSidebar);
             add(
                 "Use the session manager instead of the sidebar",
                 "removes the sidebar",
