@@ -17,6 +17,9 @@
   logs, broadcast, search, auto-reconnect. Tested headlessly only.
 - Move a tab to a new window: right-click the tab, the Window menu, the palette, or drag the tab out of its
   window. The tab keeps its connection and splits. Needs the GPU window. Tested headlessly only.
+  The sidebar opens sessions in the main window; the palette, quick connect, the session manager
+  and the macOS menu bar act on the window in front. Sessions open in any window are offered
+  again next start, all in the main window.
 
 - Saved identities: username, key file, agent and password, inherited through folders. Passwords
   use the OS store, or a passphrase-encrypted file in portable mode, and are answered once.
