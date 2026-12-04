@@ -320,7 +320,9 @@ def ssh_checks(window, device, sshd, user):
         print("INFO  texts at failure:", window.texts()[:80], flush=True)
         screenshot("press-prompt-missing.png")
         return
-    typed(sshd.password)
+    for ch in sshd.password:
+        typed(ch)
+        time.sleep(0.15)
     code(RETURN)
     end = time.time() + 20
     while time.time() < end and accepted(sshd) == before:
@@ -433,6 +435,9 @@ def main():
         sshd.password = secrets.token_hex(6)
         r_ok, why = make_user(user, sshd.password)
         made_user = r_ok
+        if r_ok:
+            auth = run_command(["dscl", ".", "-authonly", user, sshd.password])
+            print(f"INFO  the account takes its password: {auth.returncode == 0} {auth.stderr.strip()[:100]}", flush=True)
         print(f"INFO  throwaway account {'made' if made_user else 'not made: ' + why}", flush=True)
         if made_user:
             start_sshd(sshd)
