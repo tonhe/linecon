@@ -3659,7 +3659,6 @@ fn a_proposal_can_be_changed_before_it_is_sent_and_every_call_is_logged() {
 /// The approval box shows about ten lines. A proposal longer than that must not be sent on
 /// a click made before the rest of it has been on screen.
 #[test]
-#[ignore = "a proposal that does not fit the approval box is sent without the rest being shown"]
 fn a_proposal_too_long_to_show_is_not_sent_on_the_first_click() {
     use serde_json::json;
     let (mut h, host, id) = live_agent_pane();
@@ -3681,6 +3680,23 @@ fn a_proposal_too_long_to_show_is_not_sent_on_the_first_click() {
         agent_call(host.as_ref(), "get_proposal", json!({ "proposal": 1 })).1,
         "sent",
         "sent with most of the text never shown"
+    );
+    // Once the end has been scrolled into view, it can be approved.
+    let over = h.get_by_label_contains("reload").rect().left_top() + egui::vec2(20.0, 20.0);
+    h.hover_at(over);
+    h.event(egui::Event::MouseWheel {
+        unit: egui::MouseWheelUnit::Point,
+        delta: egui::vec2(0.0, -2000.0),
+        phase: egui::TouchPhase::Move,
+        source: egui::MouseWheelSource::Unknown,
+        modifiers: Default::default(),
+    });
+    h.run_steps(3);
+    h.get_by_label("Approve").click();
+    h.run_steps(3);
+    assert_eq!(
+        agent_call(host.as_ref(), "get_proposal", json!({ "proposal": 1 })).1,
+        "sent"
     );
 }
 
