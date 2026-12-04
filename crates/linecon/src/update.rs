@@ -1140,4 +1140,76 @@ pub(crate) mod tests {
         assert_eq!(bundle_of(Path::new("/usr/local/bin/linecon")), None);
         assert_eq!(bundle_of(Path::new("/opt/Contents/MacOS/linecon")), None);
     }
+
+    /// Needs the network and an older release's binary: set LINECON_OLD_RELEASE to its path and
+    /// run with `--ignored`. Updates a copy of it from the real GitHub release, with the built-in
+    /// key, and checks the swap left the new version in place and the old one beside it.
+    #[test]
+    #[ignore = "needs the network and LINECON_OLD_RELEASE"]
+    fn a_real_release_updates_an_older_copy_in_place() {
+        let old = std::env::var("LINECON_OLD_RELEASE").expect("LINECON_OLD_RELEASE");
+        let old_version =
+            String::from_utf8(Command::new(&old).arg("--version").output().unwrap().stdout)
+                .unwrap();
+        let old_version = old_version.split_whitespace().nth(1).unwrap().to_string();
+        let dir = std::env::temp_dir().join(format!("linecon-real-{}", std::process::id()));
+        fs::create_dir_all(&dir).unwrap();
+        let exe = dir.join("linecon");
+        fs::copy(&old, &exe).unwrap();
+        let key = public_key().expect("built-in key");
+        let offer = check(API, &key, &old_version, &exe)
+            .unwrap()
+            .expect("a newer release than the old copy");
+        install(&offer, &exe).unwrap();
+        let shown = |p: &Path| {
+            String::from_utf8(Command::new(p).arg("--version").output().unwrap().stdout).unwrap()
+        };
+        assert!(shown(&exe).contains(&offer.version), "{}", shown(&exe));
+        assert!(shown(&old_path(&exe)).contains(&old_version));
+        assert!(!dir.join("linecon.new").exists());
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    /// Same setup as above. The real release, checked with a key that did not sign it, must be
+    /// refused, and a real download whose checksum does not match must install nothing.
+    #[test]
+    #[ignore = "needs the network and LINECON_OLD_RELEASE"]
+    fn a_real_release_is_refused_with_the_wrong_key_or_a_wrong_checksum() {
+        let old = std::env::var("LINECON_OLD_RELEASE").expect("LINECON_OLD_RELEASE");
+        let version = |p: &Path| {
+            let out = Command::new(p).arg("--version").output().unwrap().stdout;
+            String::from_utf8(out).unwrap()
+        };
+        let old_version = version(Path::new(&old))
+            .split_whitespace()
+            .nth(1)
+            .unwrap()
+            .to_string();
+        let dir = std::env::temp_dir().join(format!("linecon-refuse-{}", std::process::id()));
+        fs::create_dir_all(&dir).unwrap();
+        let exe = dir.join("linecon");
+        fs::copy(&old, &exe).unwrap();
+        let before = fs::read(&exe).unwrap();
+
+        let mut wrong = public_key().expect("built-in key");
+        wrong[0] ^= 1;
+        let refused = check(API, &wrong, &old_version, &exe);
+        assert!(
+            refused.is_err(),
+            "a wrong key must refuse the release: {refused:?}"
+        );
+
+        let key = public_key().unwrap();
+        let mut offer = check(API, &key, &old_version, &exe)
+            .unwrap()
+            .expect("newer release");
+        offer.sha256 = "0".repeat(64);
+        let err = install(&offer, &exe).unwrap_err();
+        assert!(err.contains("checksum"), "{err}");
+
+        assert_eq!(fs::read(&exe).unwrap(), before);
+        assert!(!old_path(&exe).exists());
+        assert!(!dir.join("linecon.new").exists());
+        let _ = fs::remove_dir_all(&dir);
+    }
 }
