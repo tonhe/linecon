@@ -1841,4 +1841,29 @@ host = "other.example"
             .identity(&config)
             .is_none());
     }
+
+    /// Folders nested this deep are nobody's real export, but the file is small and the
+    /// import runs on the window's thread, which has a 1 MiB stack on Windows.
+    #[test]
+    #[ignore = "a SecureCRT export with deeply nested keys overflows the stack"]
+    fn securecrt_xml_nesting_does_not_overflow_the_stack() {
+        let depth = 5000;
+        let mut xml = String::from("<VanDyke version=\"3.0\"><key name=\"Sessions\">");
+        xml.push_str(&"<key>".repeat(depth));
+        xml.push_str("<key name=\"sw1\"><dword name=\"Is Session\">1</dword>");
+        xml.push_str("<string name=\"Hostname\">10.0.0.1</string></key>");
+        xml.push_str(&"</key>".repeat(depth));
+        xml.push_str("</key></VanDyke>");
+        assert!(xml.len() < 100_000);
+        let outcome = std::thread::Builder::new()
+            .stack_size(1024 * 1024)
+            .spawn(move || {
+                import_text("deep.xml", xml.as_bytes()).map(|r| r.map_or(0, |r| r.sessions.len()))
+            })
+            .unwrap()
+            .join()
+            .expect("the import panicked");
+        // Refusing the file is as good as reading it.
+        assert!(matches!(outcome, Ok(1) | Err(_)), "{outcome:?}");
+    }
 }
