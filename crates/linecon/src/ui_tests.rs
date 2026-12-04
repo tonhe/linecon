@@ -3905,3 +3905,166 @@ fn logging_settings_are_all_there() {
     }
     screenshot(&mut h, "settings-logging");
 }
+
+/// The passphrase typed to convert an OpenSSH key opens that key and nothing else. A server
+/// that refuses the key and asks for a password must not be handed it.
+#[test]
+fn a_key_passphrase_is_never_sent_as_a_password() {
+    use crate::pane::{Pane, PaneSpec};
+    use linecon_engine::HostKeyVerdict;
+    use std::process::Command;
+    use std::sync::Arc;
+    use std::time::{Duration, Instant};
+
+    let dir = std::env::temp_dir().join(format!("linecon-key-pass-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    let key = dir.join("id");
+    let made = Command::new("ssh-keygen")
+        .args(["-q", "-t", "ed25519", "-N", "sesame", "-f"])
+        .arg(&key)
+        .status();
+    if !made.is_ok_and(|s| s.success()) {
+        eprintln!("SKIPPED: no ssh-keygen");
+        return;
+    }
+    crate::openssh_keys::set_cache_dir(
+        std::env::temp_dir().join(format!("linecon-key-cache-{}", std::process::id())),
+    );
+
+    let docker = |args: &[&str]| -> Option<String> {
+        let out = Command::new("docker").args(args).output().ok()?;
+        out.status.success().then(|| {
+            format!(
+                "{}{}",
+                String::from_utf8_lossy(&out.stdout),
+                String::from_utf8_lossy(&out.stderr)
+            )
+            .trim()
+            .to_string()
+        })
+    };
+    let context = concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/../../tests/docker/legacy-sshd"
+    );
+    let name = format!("linecon-key-pass-{}", std::process::id());
+    let started = docker(&["build", "-q", "-t", "linecon-legacy-sshd", context]).and_then(|_| {
+        docker(&[
+            "run",
+            "-d",
+            "--rm",
+            "--name",
+            &name,
+            "-P",
+            "linecon-legacy-sshd",
+            // In the foreground, so what the server saw can be read back.
+            "/usr/sbin/sshd",
+            "-D",
+            "-e",
+            "-f",
+            "/etc/ssh/sshd-group1-3des.conf",
+        ])
+    });
+    if started.is_none() {
+        assert!(
+            std::env::var_os("LINECON_REQUIRE_DOCKER").is_none(),
+            "Docker is required here"
+        );
+        eprintln!("SKIPPED: no container runtime");
+        return;
+    }
+    struct Stop<'a>(&'a str);
+    impl Drop for Stop<'_> {
+        fn drop(&mut self) {
+            let _ = Command::new("docker").args(["rm", "-f", self.0]).output();
+        }
+    }
+    let _stop = Stop(&name);
+    let port: u16 = Command::new("docker")
+        .args(["port", &name, "2201"])
+        .output()
+        .ok()
+        .and_then(|out| {
+            String::from_utf8_lossy(&out.stdout)
+                .lines()
+                .next()?
+                .rsplit(':')
+                .next()?
+                .trim()
+                .parse()
+                .ok()
+        })
+        .expect("the container's port");
+    std::thread::sleep(Duration::from_secs(1));
+
+    // The key is not one the server knows, so it refuses it and offers a password instead.
+    let mut config = linecon_config::Config::default();
+    let who = config.add_identity("lab", "lab");
+    config.settings.identity = Some(who);
+    config.settings.legacy_algorithms = Some(true);
+    let target = Target {
+        host: "127.0.0.1".into(),
+        port: Some(port),
+        ..Default::default()
+    };
+    let resolved = config.resolve_root();
+    let mut settings = resolved.engine_settings_for(&config, &target, "");
+    settings.set("PublicKeyFile", key.display().to_string());
+    settings.set("TryAgent", 0);
+    let spec = PaneSpec {
+        name: "lab".into(),
+        session_id: None,
+        settings,
+        policy: resolved.algorithm_policy(),
+        log: None,
+        log_at_start: false,
+        scrollback: 1000,
+        copy_on_select: true,
+        auto_reconnect: false,
+        accept_weak: true,
+        trust_new_host_keys: false,
+        password: None,
+    };
+    let mut pane = Pane::new(spec, Arc::new(|| {}));
+
+    let mut converted = false;
+    let deadline = Instant::now() + Duration::from_secs(30);
+    loop {
+        assert!(
+            Instant::now() < deadline,
+            "never asked for the password: {:?}",
+            pane.status()
+        );
+        pane.tick_reconnect();
+        let pending = pane.shared.pending.lock().unwrap().clone();
+        match pending {
+            Some(Pending::HostKey(_)) => pane.answer_hostkey(HostKeyVerdict::AcceptOnce),
+            Some(Pending::Prompt(p)) if p.fields[0].text.starts_with("Passphrase for") => {
+                assert!(!converted, "asked for the passphrase twice: {p:?}");
+                converted = true;
+                pane.answer_prompt(&["sesame"]);
+            }
+            Some(Pending::Prompt(p)) => {
+                assert!(p.fields[0].text.contains("password"), "{p:?}");
+                break;
+            }
+            None => {}
+        }
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    assert!(converted, "the key was never converted");
+
+    // The user has typed no password yet, so the server has seen no attempt at one.
+    std::thread::sleep(Duration::from_millis(500));
+    let seen = docker(&["logs", &name]).unwrap_or_default();
+    let attempts: Vec<&str> = seen
+        .lines()
+        .filter(|line| line.contains("Failed password"))
+        .collect();
+    assert!(
+        attempts.is_empty(),
+        "the server was sent a password nobody typed: {attempts:?}"
+    );
+    let _ = std::fs::remove_dir_all(&dir);
+}
