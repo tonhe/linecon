@@ -421,13 +421,21 @@ fn terminal_id(pane: PaneId) -> egui::Id {
     egui::Id::unique(("linecon-terminal", pane))
 }
 
-/// Parses `[proto://][user@]host[:port]` and bare serial devices.
-/// A native menu's title, and each item's label, keys and index into its list of commands.
-#[cfg(target_os = "macos")]
-pub type NativeMenu = (&'static str, Vec<Option<(String, Option<String>, usize)>>);
+/// One native menu item: its label, its keys, its index into the list of commands, and
+/// whether it can carry a check mark. Only the macOS menu bar reads them all.
+#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+pub struct NativeItem {
+    pub label: String,
+    pub keys: Option<String>,
+    pub index: usize,
+    pub check: bool,
+}
+
+/// A native menu's title and its items. `None` is a separator.
+pub type NativeMenu = (&'static str, Vec<Option<NativeItem>>);
 
 /// The menus, for the native menu bar to show.
-#[cfg(target_os = "macos")]
+#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
 pub fn native_menu_items(updates: bool) -> Vec<NativeMenu> {
     let mut chosen = crate::native_menu::COMMANDS.lock().unwrap();
     chosen.clear();
@@ -447,12 +455,14 @@ pub fn native_menu_items(updates: bool) -> Vec<NativeMenu> {
                             }
                             _ => entry.label.to_string(),
                         };
+                        let check = menus::menu_checkable(&entry.command);
                         chosen.push(entry.command);
-                        (
+                        NativeItem {
                             label,
-                            shown.map(|chord| chord.accelerator()),
-                            chosen.len() - 1,
-                        )
+                            keys: shown.map(|chord| chord.accelerator()),
+                            index: chosen.len() - 1,
+                            check,
+                        }
                     })
                 })
                 .collect();
@@ -1499,6 +1509,7 @@ impl App {
         self.poll_updates();
         self.update_overlay(&ctx, &chrome);
         self.save_after_pause(&ctx);
+        self.refresh_native_menu();
     }
 }
 

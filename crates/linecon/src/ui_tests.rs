@@ -4931,3 +4931,92 @@ fn a_checked_menu_item_has_a_check_and_no_filled_row() {
     assert_eq!(marks(off), 0, "the unchecked row has a mark");
     assert!(marks(on) >= 2, "no check mark in the gutter");
 }
+
+/// Every item of the native menus, in order.
+fn native_items() -> Vec<crate::app::NativeItem> {
+    crate::app::native_menu_items(true)
+        .into_iter()
+        .flat_map(|(_, items)| items)
+        .flatten()
+        .collect()
+}
+
+/// The macOS menu makes check items of exactly those the window's menus can mark, so a mark
+/// shown in one shows in the other.
+#[test]
+fn native_menu_makes_check_items_of_the_items_that_carry_a_mark() {
+    let items = native_items();
+    let check = |label: &str| {
+        items
+            .iter()
+            .find(|item| item.label == label)
+            .unwrap_or_else(|| panic!("no native item {label:?}"))
+            .check
+    };
+    for label in [
+        "Log Session",
+        "Sidebar",
+        "Sessions in Sidebar",
+        "Sessions in Separate Window",
+    ] {
+        assert!(check(label), "{label} should be a check item");
+    }
+    for label in ["Send Break", "Reconnect", "New Tab", "Session Manager"] {
+        assert!(!check(label), "{label} should be a plain item");
+    }
+}
+
+/// The macOS menu greys and marks its items from the same answers as the window's menus.
+#[test]
+fn native_menu_state_follows_the_app() {
+    use crate::app::Command;
+    // Building the items lists their commands, the same list each time.
+    let items = native_items();
+    let all = crate::native_menu::COMMANDS.lock().unwrap().clone();
+    assert_eq!(all.len(), items.len());
+    // Nothing the app marks may land on an item that cannot show a mark.
+    let marks_fit = |app: &App| {
+        for (command, item) in all.iter().zip(&items) {
+            let state = app.native_item_state(command);
+            assert!(
+                item.check || !state.checked,
+                "{} is marked but plain",
+                item.label
+            );
+        }
+    };
+
+    let mut app = App::new(location());
+    let state = |app: &App, command: Command| app.native_item_state(&command);
+    assert!(!state(&app, Command::SendBreak).enabled, "no session yet");
+    assert!(
+        !state(&app, Command::ToggleLogging).enabled,
+        "no session yet"
+    );
+    assert!(state(&app, Command::NewTab).enabled);
+    assert!(
+        state(&app, Command::ToggleSidebar).checked,
+        "the sidebar starts open"
+    );
+    assert!(state(&app, Command::ShowSessionsInSidebar).checked);
+    assert!(!state(&app, Command::ShowSessionsInWindow).checked);
+    marks_fit(&app);
+
+    app.add_demo_tab("lab", None, b"hello");
+    assert!(state(&app, Command::SendBreak).enabled, "a session is open");
+    assert!(
+        state(&app, Command::ToggleLogging).enabled,
+        "a session is open"
+    );
+    marks_fit(&app);
+
+    app.config.use_session_manager = true;
+    assert!(
+        !state(&app, Command::ToggleSidebar).enabled,
+        "sessions are in the window"
+    );
+    assert!(!state(&app, Command::ToggleSidebar).checked);
+    assert!(state(&app, Command::ShowSessionsInWindow).checked);
+    assert!(!state(&app, Command::ShowSessionsInSidebar).checked);
+    marks_fit(&app);
+}

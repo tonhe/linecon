@@ -83,6 +83,18 @@ fn item(label: &'static str, shortcut: Option<Chord>, command: Command) -> Optio
     })
 }
 
+/// Whether an item can carry a mark, so the native menu makes it a check item. Every
+/// command `App::menu_checked` can mark has to be here.
+pub(super) fn menu_checkable(command: &Command) -> bool {
+    matches!(
+        command,
+        Command::ShowSessionsInSidebar
+            | Command::ShowSessionsInWindow
+            | Command::ToggleSidebar
+            | Command::ToggleLogging
+    )
+}
+
 /// Everything the menus offer. `None` is a separator.
 pub(super) fn menu_columns(updates: bool) -> Vec<MenuColumn> {
     let mut app = vec![item("About linecon0", None, Command::About)];
@@ -286,6 +298,19 @@ impl App {
             let ctx = ui.ctx().clone();
             self.run_command(&ctx, command);
         }
+    }
+
+    /// How a native menu item should look now, from the same answers the window's menus use.
+    pub(crate) fn native_item_state(&self, command: &Command) -> crate::native_menu::ItemState {
+        crate::native_menu::ItemState {
+            enabled: self.menu_enabled(command),
+            checked: self.menu_checked(command),
+        }
+    }
+
+    /// Brings the native menus up to date with this frame's state.
+    pub(super) fn refresh_native_menu(&self) {
+        crate::native_menu::refresh(|command| self.native_item_state(command));
     }
 
     /// Runs whatever was chosen from the native menus since the last frame.
