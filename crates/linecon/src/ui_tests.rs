@@ -3864,7 +3864,6 @@ fn logging_settings_are_all_there() {
 
 /// A session file from someone else sets the font size, and the window has to survive it.
 #[test]
-#[ignore = "fails until a font size from a file is held to the range the settings offer"]
 fn a_session_file_with_an_absurd_font_size_still_draws() {
     for size in [65535, 4000, 0] {
         let mut app = App::new(location());

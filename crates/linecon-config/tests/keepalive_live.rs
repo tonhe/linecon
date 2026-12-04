@@ -125,7 +125,6 @@ fn read_until(session: &Session, needle: &str) {
 /// The settings window allows 0 to 3600 seconds. A session file or config.toml can
 /// carry any number, and an idle session must stay idle whatever it says.
 #[test]
-#[ignore = "fails until the keepalive interval from a file is limited to what the settings window allows"]
 fn an_absurd_keepalive_from_a_file_leaves_an_idle_session_quiet() {
     let Some(server) = start_server() else {
         assert!(
