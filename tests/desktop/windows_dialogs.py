@@ -1,0 +1,364 @@
+"""Real pointer and clipboard checks in the real window on Windows.
+
+Covers a refused connection (the error is read by its screen reader text), and mouse selection:
+drag, double-click a word, and clearing. Results are judged by exact clipboard contents.
+The terminal cell grid is found by comparing screenshots, so no position is hard coded.
+
+Usage: python windows_dialogs.py path\\to\\linecon.exe [screenshot.png]
+Needs: pip install pywinauto pillow
+"""
+import ctypes
+import os
+import secrets
+import shutil
+import socket
+import subprocess
+import sys
+import tempfile
+import time
+
+try:
+    ctypes.windll.shcore.SetProcessDpiAwareness(2)
+except Exception:
+    pass
+
+from PIL import Image, ImageChops, ImageGrab
+from pywinauto import Application, keyboard, mouse
+
+from fake_device import FakeDevice
+import local_sshd
+
+SENTINEL = "stale-clipboard-value"
+BLOCK = ["alpha beta gamma", "delta epsilon"]
+
+
+def set_clipboard(text):
+    subprocess.run(["powershell", "-NoProfile", "-Command", f"Set-Clipboard -Value '{text}'"], check=True)
+
+
+def get_clipboard():
+    out = subprocess.run(
+        ["powershell", "-NoProfile", "-Command", "Get-Clipboard -Raw"], capture_output=True, text=True
+    ).stdout
+    return out.rstrip("\r\n")
+
+
+def screenshot(path):
+    ImageGrab.grab(all_screens=True).save(path)
+
+
+def closed_port():
+    s = socket.socket()
+    s.bind(("127.0.0.1", 0))
+    port = s.getsockname()[1]
+    s.close()
+    return port
+
+
+def texts(window):
+    names = []
+    for e in window.descendants():
+        try:
+            t = e.window_text()
+        except Exception:
+            continue
+        if t:
+            names.append(t)
+    return names
+
+
+def connect(window, url, timeout=15):
+    """Types a URL into Quick connect once the box really has keyboard focus.
+
+    After a tab closes the box can lose focus for a moment, and an Enter sent too early
+    opens nothing. Click until the accessibility tree says the box is focused, then type.
+    On timeout, dump the control tree and a screenshot and fail.
+    """
+    quick = window.child_window(title="Quick connect", control_type="Edit")
+    quick.wait("visible", timeout=30)
+    end = time.time() + timeout
+    while time.time() < end:
+        quick.click_input()
+        time.sleep(0.3)
+        try:
+            if quick.wrapper_object().has_keyboard_focus():
+                keyboard.send_keys(url + "{ENTER}", pause=0.03)
+                return
+        except Exception:
+            pass
+        time.sleep(0.5)
+    names = [(e.friendly_class_name(), e.window_text()) for e in window.descendants() if e.window_text()]
+    print(f"INFO  Quick connect never took focus in {timeout}s; elements: {names[:80]}", flush=True)
+    screenshot("press-quick-connect-unfocused.png")
+    raise RuntimeError("Quick connect never took keyboard focus")
+
+
+def wait_text(window, needle, timeout=20):
+    end = time.time() + timeout
+    while time.time() < end:
+        hits = [t for t in texts(window) if needle.lower() in t.lower()]
+        if hits:
+            return hits
+        time.sleep(0.5)
+    return []
+
+
+def wait_gone(window, needle, timeout=15):
+    """Waits until no element's text contains the needle. False on timeout."""
+    end = time.time() + timeout
+    while time.time() < end:
+        if not [t for t in texts(window) if needle.lower() in t.lower()]:
+            return True
+        time.sleep(0.3)
+    return False
+
+
+def press(window, title, timeout=20, shot=None):
+    """Waits for the button to exist and be enabled, then clicks it.
+
+    The card text can appear a moment before its buttons reach the accessibility tree,
+    so wait on the button itself. On failure, dump the control tree and a screenshot.
+    """
+    button = window.child_window(title=title, control_type="Button")
+    end = time.time() + timeout
+    last = None
+    while time.time() < end:
+        try:
+            if button.exists() and button.is_enabled() and button.is_visible():
+                button.click_input()
+                return
+        except Exception as e:
+            last = e
+        time.sleep(0.3)
+    names = [(e.friendly_class_name(), e.window_text()) for e in window.descendants() if e.window_text()]
+    print(f"INFO  no button {title!r} after {timeout}s ({last}); elements: {names[:80]}", flush=True)
+    screenshot(shot or f"press-{title.replace(' ', '-')}-failed.png")
+    raise RuntimeError(f"button {title!r} never became available")
+
+
+def accepted(sshd):
+    return sshd.output().count("Accepted password")
+
+
+def ssh_checks(window, device, sshd, user):
+    """Host-key card and password prompt against the local sshd."""
+    url = f"ssh://{user}@127.0.0.1:{sshd.port}"
+
+    # Cancel on the card stops the connection: the server never sees a login.
+    connect(window, url)
+    hit = wait_text(window, "Unknown host key")
+    device.record("an unknown host key shows its card", bool(hit), f": {hit[:1]}")
+    if not hit:
+        print("INFO  window texts:", texts(window)[:60], flush=True)
+        return
+    press(window, "Cancel")
+    # The card is gone and the tab says the session ended: the choice was taken.
+    ended = wait_text(window, "Session ended")
+    device.record("cancelling the host key card ends the session", bool(ended))
+    device.record("cancelling the host key card logs nothing in", accepted(sshd) == 0)
+    keyboard.send_keys("^+w", pause=0.05)
+    wait_gone(window, "Session ended")
+
+    # Connect once: the next connection asks again, so nothing was stored, and it goes on
+    # to the password prompt, which proves the choice was taken.
+    connect(window, url)
+    hit = wait_text(window, "Unknown host key")
+    device.record("the card shows again before connect once", bool(hit))
+    if not hit:
+        print("INFO  texts at failure:", texts(window)[:80], flush=True)
+        screenshot("press-card-missing.png")
+        return
+    press(window, "Connect once")
+    prompt = wait_text(window, "password")
+    device.record("connect once goes on to the password prompt", bool(prompt), f": {prompt[:1]}")
+    keyboard.send_keys("^+w", pause=0.05)
+    wait_gone(window, "password")
+    connect(window, url)
+    hit = wait_text(window, "Unknown host key")
+    device.record("connect once stores no key", bool(hit), f": {hit[:1]}")
+    if not hit:
+        return
+
+    # Trust and remember, then the password prompt: cancel it, then type the throwaway password.
+    press(window, "Trust and remember")
+    prompt = wait_text(window, "password")
+    device.record("trust and remember goes on to the password prompt", bool(prompt), f": {prompt[:1]}")
+    if not prompt:
+        print("INFO  texts at failure:", texts(window)[:80], flush=True)
+        screenshot("press-prompt-missing.png")
+        return
+    before = accepted(sshd)
+    keyboard.send_keys("{ESC}", pause=0.05)
+    ended = wait_text(window, "Session ended")
+    device.record("cancelling the password prompt ends the session", bool(ended))
+    device.record("cancelling the password prompt logs nothing in", accepted(sshd) == before)
+    keyboard.send_keys("^+w", pause=0.05)
+    wait_gone(window, "Session ended")
+    connect(window, url)
+    prompt = wait_text(window, "password")
+    device.record("the password prompt shows before typing", bool(prompt), f": {prompt[:1]}")
+    if not prompt:
+        print("INFO  texts at failure:", texts(window)[:80], flush=True)
+        screenshot("press-prompt-missing.png")
+        return
+    keyboard.send_keys(sshd.password + "{ENTER}", pause=0.03)
+    end = time.time() + 20
+    while time.time() < end and accepted(sshd) == before:
+        time.sleep(0.5)
+    device.record("the typed password logs in", accepted(sshd) > before)
+    keyboard.send_keys("^+w", pause=0.05)
+    time.sleep(1)
+
+    # The key was remembered: no card, and the connection did get past host key checking
+    # (the password prompt shows).
+    connect(window, url)
+    prompt = wait_text(window, "password")
+    device.record("a remembered host key goes straight to the password prompt", bool(prompt), f": {prompt[:1]}")
+    again = [t for t in texts(window) if "unknown host key" in t.lower()]
+    device.record("a remembered host key shows no card", not again)
+
+
+def grid(window, device, shot):
+    """Finds the terminal's first cell and the cell size, from what the device prints."""
+    rect = window.rectangle()
+    box = (rect.left, rect.top, rect.right, rect.bottom)
+    before = ImageGrab.grab(bbox=box).convert("RGB")
+    device.send(b"\x1b[2J\x1b[H" + b"MMMMMMMMMMMMMMMMMMMM\r\nMMMMMMMMMMMMMMMMMMMM\r\n")
+    time.sleep(2)
+    after = ImageGrab.grab(bbox=box).convert("RGB")
+    diff = ImageChops.difference(before, after).convert("L").point(lambda v: 255 if v > 40 else 0)
+    w, h = diff.size
+    px = diff.load()
+    bands, start = [], None
+    for y in range(h):
+        row = [x for x in range(w) if px[x, y]]
+        if row and start is None:
+            start, lo, hi = y, min(row), max(row)
+        elif row:
+            lo, hi = min(lo, min(row)), max(hi, max(row))
+        elif start is not None:
+            bands.append((start, y - 1, lo, hi))
+            start = None
+    if start is not None:
+        bands.append((start, h - 1, lo, hi))
+    widest = max((b[3] - b[2] for b in bands), default=0)
+    wide = [b for b in bands if b[3] - b[2] >= 0.7 * widest]
+    print(f"grid: {len(bands)} bands, {len(wide)} wide, widest {widest}px", flush=True)
+    if len(wide) < 2 or widest < 40:
+        return None
+    first, second = wide[0], wide[1]
+    cw = (first[3] - first[2] + 1) / 20.0
+    ch = second[0] - first[0]
+    # Glyph bounds sit inside the cell, so the cell starts a little before the ink.
+    return {"x": rect.left + first[2], "y": rect.top + first[0], "cw": cw, "ch": ch}
+
+
+def cell_x(g, col, frac):
+    return int(g["x"] + (col + frac) * g["cw"])
+
+
+def cell_y(g, row):
+    return int(g["y"] + (row + 0.5) * g["ch"])
+
+
+def main():
+    source = os.path.abspath(sys.argv[1])
+    shot = os.path.abspath(sys.argv[2]) if len(sys.argv) > 2 else None
+    home = tempfile.mkdtemp(prefix="linecon-dialogs-")
+    exe = os.path.join(home, "linecon.exe")
+    shutil.copy(source, exe)
+    open(os.path.join(home, "linecon.portable"), "w").close()
+
+    def evidence(name):
+        if shot:
+            screenshot(shot)
+
+    device = FakeDevice(banner=b"", on_fail=evidence)
+    sshd = local_sshd.LocalSshd()
+    user = "lcdlg" + secrets.token_hex(2)
+    made_user = False
+    try:
+        sshd.start()
+        print(f"INFO  unprivileged sshd runs here on port {sshd.port}", flush=True)
+        r = subprocess.run(["net", "user", user, sshd.password, "/add"], capture_output=True, text=True)
+        made_user = r.returncode == 0
+        print(f"INFO  throwaway account {'made' if made_user else 'not made: ' + r.stdout + r.stderr}", flush=True)
+    except Exception as e:
+        print(f"INFO  unprivileged sshd does not run here: {e}", flush=True)
+
+    app = Application(backend="uia").start(exe, timeout=30, wait_for_idle=False)
+    try:
+        window = app.window(title="linecon0")
+        window.wait("visible ready", timeout=60)
+        window.set_focus()
+
+        # A connection to a closed port shows its error, readable by a screen reader.
+        connect(window, f"raw://127.0.0.1:{closed_port()}")
+        time.sleep(4)
+        found = [t for t in texts(window) if "refus" in t.lower()]
+        device.record("a refused connection shows its reason", bool(found), f": {found[:1]}")
+        if not found:
+            print("INFO  window texts:", texts(window)[:60], flush=True)
+        keyboard.send_keys("^+w", pause=0.05)
+        time.sleep(1)
+
+        # Mouse selection against a known block of text.
+        connect(window, f"raw://127.0.0.1:{device.port}")
+        if not device.connected.wait(20):
+            device.record("the raw session connects", False)
+            return device.report()
+        time.sleep(2)
+        g = grid(window, device, shot)
+        if not device.record("the terminal cell grid is found", g is not None, f": {g}"):
+            return device.report()
+        device.send(b"\x1b[2J\x1b[H" + "\r\n".join(BLOCK).encode() + b"\r\n")
+        time.sleep(2)
+
+        set_clipboard(SENTINEL)
+        y0 = cell_y(g, 0)
+        # The terminal anchors a drag where the pointer is once egui sees it move
+        # (about 6 px after the press, linecon #92), so press a little left of the word.
+        x_from, x_to = cell_x(g, 5, 0.3), cell_x(g, 9, 0.75)
+        mouse.move(coords=(x_from, y0))
+        time.sleep(0.3)
+        mouse.press(coords=(x_from, y0))
+        time.sleep(0.3)
+        steps = 12
+        for i in range(1, steps + 1):
+            mouse.move(coords=(int(x_from + (x_to - x_from) * i / steps), y0))
+            time.sleep(0.08)
+        time.sleep(0.3)
+        mouse.release(coords=(x_to, y0))
+        time.sleep(1)
+        got = get_clipboard()
+        device.record("dragging over a word copies exactly that word", got == "beta", f": clipboard {got!r}")
+
+        set_clipboard(SENTINEL)
+        mouse.double_click(coords=(cell_x(g, 14, 0.5), cell_y(g, 0)))
+        time.sleep(1)
+        got = get_clipboard()
+        device.record("double-clicking a word copies that word", got == "gamma", f": clipboard {got!r}")
+
+        set_clipboard(SENTINEL)
+        mouse.click(coords=(cell_x(g, 3, 0.5), cell_y(g, 1)))
+        time.sleep(1)
+        keyboard.send_keys("^{INSERT}", pause=0.05)
+        time.sleep(1)
+        got = get_clipboard()
+        device.record("clicking elsewhere clears the selection", got == SENTINEL, f": clipboard {got!r}")
+        device.record("the local sshd and throwaway account are available", sshd.proc is not None and made_user)
+        if sshd.proc is not None and made_user:
+            ssh_checks(window, device, sshd, user)
+        if shot:
+            screenshot(shot)
+    finally:
+        sshd.stop()
+        if made_user:
+            subprocess.run(["net", "user", user, "/delete"], capture_output=True)
+        app.kill()
+        shutil.rmtree(home, ignore_errors=True)
+    return device.report()
+
+
+if __name__ == "__main__":
+    sys.exit(main())

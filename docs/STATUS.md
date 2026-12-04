@@ -72,7 +72,7 @@
 - Windows signing: the SignPath Foundation declined for now, wanting more public visibility. See #5.
 
 ## Known gaps
-- Dialogs, mouse selection and drag on Windows and macOS are checked by hand; only keys are automated there.
+- On Windows, CI drives the host-key card, the password prompt, a refused connection, drag select, double-click and clearing a selection with real input (`tests/desktop/windows_dialogs.py`). On macOS those are still checked by hand, and the update offer is not automated on either. Drag anchors about 6 px late (#92).
 - OpenSSH private keys are converted once for PuTTY, kept beside the settings. Keys PuTTY cannot import, such as hardware-backed
   ones, still need an agent.
 - PuTTY does not read ~/.ssh/config. Use the import command.
