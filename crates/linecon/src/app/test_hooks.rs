@@ -220,6 +220,13 @@ impl App {
             .is_some_and(|id| ctx.memory(|m| m.has_focus(terminal_id(id))))
     }
 
+    /// True once the focused pane's session has ended.
+    pub fn focused_pane_closed_for_test(&self) -> bool {
+        self.focused_pane()
+            .and_then(|id| self.panes.get(&id))
+            .is_some_and(|e| matches!(e.pane.status(), crate::pane::Status::Closed { .. }))
+    }
+
     pub fn open_manager_for_test(&mut self) {
         self.manager_open = true;
     }
