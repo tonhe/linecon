@@ -3865,7 +3865,6 @@ fn logging_settings_are_all_there() {
 /// The passphrase typed to convert an OpenSSH key opens that key and nothing else. A server
 /// that refuses the key and asks for a password must not be handed it.
 #[test]
-#[ignore = "fails until the key passphrase is only given to the key's own prompt"]
 fn a_key_passphrase_is_never_sent_as_a_password() {
     use crate::pane::{Pane, PaneSpec};
     use linecon_engine::HostKeyVerdict;
