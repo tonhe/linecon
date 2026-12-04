@@ -441,27 +441,33 @@ impl App {
                             .size(12.0),
                         );
                         ui.add_space(4.0);
-                        let mut area = egui::ScrollArea::vertical().max_height(160.0);
+                        let mut area = egui::ScrollArea::vertical()
+                            .max_height(160.0)
+                            .auto_shrink([false, true]);
                         if std::mem::take(&mut self.proposal_scroll_end) {
                             area = area.vertical_scroll_offset(1.0e7);
                         }
-                        let scrolled = area.show(ui, |ui| match &mut self.proposal_edit {
-                            Some((_, text)) => {
-                                ui.add(
-                                    TextEdit::multiline(text)
-                                        .font(egui::TextStyle::Monospace)
-                                        .desired_width(f32::INFINITY)
-                                        .desired_rows(3),
-                                );
-                            }
-                            None => {
-                                ui.label(
-                                    RichText::new(crate::mcp::display_input(&proposal.text))
-                                        .monospace()
-                                        .size(12.0),
-                                );
-                            }
+                        let scope = ui.scope(|ui| {
+                            area.show(ui, |ui| match &mut self.proposal_edit {
+                                Some((_, text)) => {
+                                    ui.add(
+                                        TextEdit::multiline(text)
+                                            .font(egui::TextStyle::Monospace)
+                                            .desired_width(f32::INFINITY)
+                                            .desired_rows(3),
+                                    );
+                                }
+                                None => {
+                                    ui.label(
+                                        RichText::new(crate::mcp::display_input(&proposal.text))
+                                            .monospace()
+                                            .size(12.0),
+                                    );
+                                }
+                            })
                         });
+                        let scrolled = scope.inner;
+                        self.proposal_area = scope.response.rect;
                         // Approving needs the whole text to have been on screen.
                         let visible = scrolled.inner_rect.height();
                         let end_in_view = scrolled.content_size.y <= visible + 1.0

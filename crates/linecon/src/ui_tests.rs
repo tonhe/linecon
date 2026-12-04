@@ -3700,6 +3700,41 @@ fn a_proposal_too_long_to_show_is_not_sent_on_the_first_click() {
     );
 }
 
+/// The text of a proposal is shown in an area as wide as the card, so its scroll bar sits at the
+/// card's edge in the reading view as well as the editing view.
+#[test]
+fn the_proposal_scroll_area_fills_the_card_width() {
+    use serde_json::json;
+    let (mut h, host, id) = live_agent_pane();
+    let text = (0..80)
+        .map(|i| format!("interface Gi1/0/{i}"))
+        .collect::<Vec<_>>()
+        .join("\n");
+    let (error, answer) = agent_call(
+        host.as_ref(),
+        "send_text",
+        json!({ "session": id, "text": text }),
+    );
+    assert!(!error, "{answer}");
+    h.run_steps(3);
+    let card = h.get_by_label("Approve").rect().left();
+    let right_edge = card + 460.0;
+    eprintln!(
+        "DBG {card} {:?} {:?}",
+        h.state().proposal_area_for_test(),
+        h.get_by_label_contains("Gi1/0/7").rect()
+    );
+    let area = h.state().proposal_area_for_test();
+    assert!(
+        right_edge - area.right() < 20.0,
+        "scroll area {area:?} does not reach the card edge {right_edge}"
+    );
+    h.get_by_label("Edit text").click();
+    h.run_steps(3);
+    let edit = h.state().proposal_area_for_test();
+    assert!(right_edge - edit.right() < 20.0, "{edit:?}");
+}
+
 /// Editing a long proposal: the warning names the button that is off, the count follows the
 /// edited text, and switching to the edit view after reading to the end keeps the end in view.
 #[test]
