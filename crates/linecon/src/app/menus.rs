@@ -280,9 +280,20 @@ impl App {
 
     /// Runs whatever was chosen from the native menus since the last frame.
     pub(super) fn poll_native_menu(&mut self, ctx: &egui::Context) {
-        for command in crate::native_menu::take_chosen() {
+        self.run_menu_commands(ctx, crate::native_menu::take_chosen());
+    }
+
+    /// The native menu bar belongs to no window, so what it runs acts on the one in front.
+    pub(super) fn run_menu_commands(&mut self, ctx: &egui::Context, commands: Vec<Command>) {
+        if commands.is_empty() {
+            return;
+        }
+        let drawn = self.current;
+        self.current = self.front();
+        for command in commands {
             self.run_command(ctx, command);
         }
+        self.current = drawn.min(self.windows.len() - 1);
     }
 
     pub(super) fn about_overlay(&mut self, ctx: &egui::Context, chrome: &Chrome) {

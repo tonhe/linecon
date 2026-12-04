@@ -529,6 +529,18 @@ impl App {
         self.front()
     }
 
+    /// As if `command` were chosen from the native menu bar while `drawn` is being drawn.
+    pub fn choose_native_menu_for_test(
+        &mut self,
+        ctx: &egui::Context,
+        drawn: usize,
+        command: Command,
+    ) {
+        self.current = drawn;
+        self.run_menu_commands(ctx, vec![command]);
+        self.current = self.front();
+    }
+
     pub fn bring_to_front_for_test(&mut self, window: usize) {
         self.bring_to_front(window);
     }

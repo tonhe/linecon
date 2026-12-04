@@ -5354,3 +5354,27 @@ fn tab_window_session_manager_opens_in_window_in_front() {
     );
     assert!(!h.state().manager_open_for_test());
 }
+
+/// The native menu bar acts on the window in front, whichever window is being drawn when the
+/// choice arrives (T024).
+#[test]
+fn tab_window_native_menu_acts_on_window_in_front() {
+    let mut h = two_windows_and_a_session();
+    click_tab(&mut h, "bravo");
+    h.state_mut().open_connection_finder_with("focus-sw1");
+    h.run_steps(3);
+    h.key_press(egui::Key::Enter);
+    h.run_steps(3);
+    assert_eq!(
+        h.state().window_tabs_for_test(),
+        [vec!["alpha"], vec!["bravo", "focus-sw1"]]
+    );
+    let ctx = h.ctx.clone();
+    h.state_mut()
+        .choose_native_menu_for_test(&ctx, 0, crate::app::Command::MoveTabToNewWindow);
+    h.run_steps(3);
+    assert_eq!(
+        h.state().window_tabs_for_test(),
+        [vec!["alpha"], vec!["bravo"], vec!["focus-sw1"]]
+    );
+}
