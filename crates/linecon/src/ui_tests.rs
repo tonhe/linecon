@@ -5449,3 +5449,120 @@ fn tab_window_main_close_asks_once() {
     assert_eq!(h.state().remembered_sessions_for_test(), [session]);
     assert!(!h.state().palette_open_for_test());
 }
+
+/// A torn-off tab goes back with `Move Tab to Window` ▸ `main window`: it joins the end of
+/// the main window's row, active, with the same panes, and the empty window closes.
+#[test]
+fn tab_window_move_to_main_closes_empty() {
+    let mut h = harness(two_tabs());
+    h.run_steps(3);
+    tear_off_by_menu(&mut h, "bravo");
+    let moved = h.state().window_panes_for_test(1)[0].clone();
+    h.get_by_label("bravo").click_secondary();
+    h.run_steps(2);
+    h.get_by_label("Move Tab to Window").hover();
+    h.run_steps(2);
+    h.get_by_label("main window").click();
+    h.run_steps(3);
+    assert_eq!(h.state().window_tabs_for_test(), [vec!["alpha", "bravo"]]);
+    assert_eq!(h.state().window_panes_for_test(0)[1], moved);
+    assert_eq!(h.state().front_window_for_test(), 0);
+    assert_eq!(h.state().tab_title_for_test().as_deref(), Some("bravo"));
+}
+
+/// Moving the main window's last tab away leaves the main window open, empty.
+#[test]
+fn tab_window_main_window_never_closes() {
+    let mut h = harness(two_tabs());
+    h.run_steps(3);
+    tear_off_by_menu(&mut h, "bravo");
+    h.state_mut().bring_to_front_for_test(0);
+    h.run_steps(2);
+    h.state_mut().open_palette("Move tab to window: bravo");
+    h.run_steps(2);
+    h.key_press(egui::Key::Enter);
+    h.run_steps(3);
+    assert_eq!(
+        h.state().window_tabs_for_test(),
+        [vec![], vec!["bravo", "alpha"]]
+    );
+    assert_eq!(h.state().front_window_for_test(), 1);
+}
+
+fn moves_listed(h: &Harness<'static, App>) -> Vec<String> {
+    h.state()
+        .palette_labels_for_test()
+        .into_iter()
+        .filter(|l| l.starts_with("Move tab to window"))
+        .collect()
+}
+
+/// Windows are named so the user can tell them apart: `main window`, then the active tab's
+/// title, with ` (2)` on a second window of the same title.
+#[test]
+fn tab_window_names_tell_apart() {
+    let mut app = App::new(location());
+    app.add_demo_tab("alpha", None, b"AAAA");
+    app.add_demo_tab("core", None, b"1111");
+    app.add_demo_tab("core", None, b"2222");
+    let mut h = harness(app);
+    h.run_steps(3);
+    // Two tabs share a name, so tear them off from the menu bar route, one at a time.
+    let ctx = h.ctx.clone();
+    for _ in 0..2 {
+        h.state_mut().bring_to_front_for_test(0);
+        h.run_steps(2);
+        h.state_mut()
+            .choose_native_menu_for_test(&ctx, 0, crate::app::Command::MoveTabToNewWindow);
+        h.run_steps(3);
+    }
+    assert_eq!(
+        h.state().window_tabs_for_test(),
+        [vec!["alpha"], vec!["core"], vec!["core"]]
+    );
+    h.state_mut().bring_to_front_for_test(0);
+    h.run_steps(2);
+    h.state_mut().open_palette("Move tab to window");
+    h.run_steps(2);
+    assert_eq!(
+        moves_listed(&h),
+        [
+            "Move tab to window: core",
+            "Move tab to window: core (2)"
+        ]
+    );
+    // From window 2, the other two.
+    h.state_mut().bring_to_front_for_test(2);
+    h.run_steps(2);
+    h.state_mut().open_palette("Move tab to window");
+    h.run_steps(2);
+    assert_eq!(
+        moves_listed(&h),
+        [
+            "Move tab to window: main window",
+            "Move tab to window: core"
+        ]
+    );
+}
+
+/// The menu row's Window menu lists the other windows too.
+#[test]
+fn tab_window_menu_row_moves_to_window() {
+    let mut h = harness(three_tabs());
+    h.run_steps(3);
+    tear_off_by_menu(&mut h, "charlie");
+    h.state_mut().bring_to_front_for_test(0);
+    h.run_steps(2);
+    h.get_by_label("Window").click();
+    h.run_steps(2);
+    h.get_by_label("Move Tab to Window").hover();
+    h.run_steps(2);
+    h.get_by_role_and_label(egui::accesskit::Role::Button, "charlie")
+        .click();
+    h.run_steps(3);
+    assert_eq!(
+        h.state().window_tabs_for_test(),
+        [vec!["alpha"], vec!["charlie", "bravo"]]
+    );
+    assert_eq!(h.state().front_window_for_test(), 1);
+}
