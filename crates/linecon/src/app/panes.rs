@@ -329,7 +329,7 @@ impl App {
         };
         // Tabs give up characters before the row has to scroll.
         let per_tab = (ui.available_width() - 90.0) / tabs.len().max(1) as f32;
-        let max_chars = (((per_tab - 70.0) / 7.0) as usize).clamp(8, 24);
+        let max_chars = (((per_tab - 70.0) / 7.0) as usize).clamp(14, 24);
         let active_changed = {
             let id = egui::Id::unique("linecon-tab-bar-active");
             let seen = ui.data_mut(|d| d.get_temp::<usize>(id));
@@ -359,35 +359,58 @@ impl App {
                     new_tab = true;
                 }
                 if !tabs.is_empty() {
-                    let list = ui
-                        .add(
-                            egui::Button::new("↓")
-                                .frame(false)
-                                .min_size(vec2(24.0, 24.0)),
-                        )
-                        .on_hover_text("All tabs");
-                    // Named for screen readers and tests, since the glyph says nothing.
+                    let (rect, list) = ui.allocate_exact_size(vec2(24.0, 24.0), Sense::click());
+                    let list = list.on_hover_text("All tabs");
+                    // A small down triangle, like a combo box has.
+                    let color = if list.hovered() {
+                        chrome.text
+                    } else {
+                        chrome.muted
+                    };
+                    let c = rect.center();
+                    ui.painter().add(egui::Shape::convex_polygon(
+                        vec![
+                            c + vec2(-4.5, -2.5),
+                            c + vec2(4.5, -2.5),
+                            c + vec2(0.0, 3.0),
+                        ],
+                        color,
+                        egui::Stroke::NONE,
+                    ));
+                    // Named for screen readers and tests, since the shape says nothing.
                     list.widget_info(|| {
                         egui::WidgetInfo::labeled(egui::Role::Button, true, "All tabs")
                     });
+                    let screen_height = ui.ctx().content_rect().height();
                     egui::Popup::menu(&list).show(|ui| {
-                        for (index, (title, status)) in tabs.iter().enumerate() {
-                            let state = match status {
-                                Status::Live => "connected",
-                                Status::Connecting => "connecting",
-                                Status::Closed { .. } => "closed",
-                            };
-                            let text = RichText::new(format!("{title}  ({state})"));
-                            let text = if index == self.active_tab {
-                                text.strong()
-                            } else {
-                                text
-                            };
-                            if ui.button(text).clicked() {
-                                choose = Some(index);
-                                ui.close();
-                            }
-                        }
+                        // Taller than the window would put rows out of reach.
+                        egui::ScrollArea::vertical()
+                            .max_height((screen_height - 80.0).max(120.0))
+                            .show(ui, |ui| {
+                                for (index, (title, status)) in tabs.iter().enumerate() {
+                                    ui.horizontal(|ui| {
+                                        let (dot_rect, _) =
+                                            ui.allocate_exact_size(vec2(8.0, 8.0), Sense::hover());
+                                        ui.painter().circle_filled(
+                                            dot_rect.center(),
+                                            3.5,
+                                            dot_for(status),
+                                        );
+                                        // Connected is the usual case, so only the others are named.
+                                        let text = match status {
+                                            Status::Live => title.clone(),
+                                            Status::Connecting => format!("{title} (connecting)"),
+                                            Status::Closed { .. } => format!("{title} (closed)"),
+                                        };
+                                        let row =
+                                            ui.selectable_label(index == self.active_tab, text);
+                                        if row.clicked() {
+                                            choose = Some(index);
+                                            ui.close();
+                                        }
+                                    });
+                                }
+                            });
                     });
                 }
                 ui.with_layout(egui::Layout::left_to_right(egui::Align::Center), |ui| {
@@ -399,7 +422,13 @@ impl App {
                                 for (index, (title, status)) in tabs.iter().enumerate() {
                                     let selected =
                                         index == self.active_tab && !self.picking_new_tab;
-                                    let short: String = title.chars().take(max_chars).collect();
+                                    let short = if title.chars().count() > max_chars {
+                                        let head: String =
+                                            title.chars().take(max_chars - 1).collect();
+                                        format!("{head}…")
+                                    } else {
+                                        title.clone()
+                                    };
                                     let dot = dot_for(status);
                                     let fill = if selected {
                                         chrome.raised
@@ -426,22 +455,24 @@ impl App {
                                             });
                                         })
                                         .response
-                                        .interact(Sense::click());
+                                        .interact(Sense::click())
+                                        .on_hover_text(title);
                                     if response.clicked() {
                                         choose = Some(index);
                                     }
+                                    let close_button = ui.add(
+                                        egui::Button::new("×")
+                                            .frame(false)
+                                            .min_size(vec2(24.0, 24.0)),
+                                    );
+                                    // The title and its close button come into view together.
                                     if index == self.active_tab && active_changed {
-                                        response.scroll_to_me(None);
+                                        ui.scroll_to_rect(
+                                            response.rect.union(close_button.rect),
+                                            None,
+                                        );
                                     }
-                                    if ui
-                                        .add(
-                                            egui::Button::new("×")
-                                                .frame(false)
-                                                .min_size(vec2(24.0, 24.0)),
-                                        )
-                                        .on_hover_text("Close this tab")
-                                        .clicked()
-                                    {
+                                    if close_button.on_hover_text("Close this tab").clicked() {
                                         close = Some(index);
                                     }
                                     if response.clicked_by(egui::PointerButton::Middle) {

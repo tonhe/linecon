@@ -3346,13 +3346,23 @@ fn many_tabs_keep_the_new_tab_button_and_a_list_of_all_of_them() {
     for n in 0..14 {
         let name = format!("core-switch-{n:02}.example.net");
         assert!(
-            h.query_by_label_contains(&name).is_some(),
+            h.get_all_by_label_contains(&name).next().is_some(),
             "{name} is not in the list"
         );
     }
-    h.get_by_label_contains("core-switch-13.example.net")
+    // The list row is below the tab row, so it is the lowest match.
+    h.get_all_by_label_contains("core-switch-13.example.net")
+        .max_by(|a, b| a.rect().min.y.total_cmp(&b.rect().min.y))
+        .expect("a row for the last tab")
+        .scroll_to_me();
+    h.run_steps(3);
+    // The list is capped to the window and scrolls, so the last row needed bringing into view.
+    h.get_all_by_label_contains("core-switch-13.example.net")
+        .max_by(|a, b| a.rect().min.y.total_cmp(&b.rect().min.y))
+        .unwrap()
         .click();
     h.run_steps(3);
+    h.run_steps(5);
     assert_eq!(h.state().active_tab_for_test(), 13);
 }
 
