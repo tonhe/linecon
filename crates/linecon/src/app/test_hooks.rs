@@ -271,6 +271,14 @@ impl App {
         self.unlock.as_ref().and_then(|u| u.error.clone())
     }
 
+    pub fn unlock_vault_for_test(&mut self, passphrase: &str) {
+        self.vault.lock().unwrap().unlock(passphrase).unwrap();
+    }
+
+    pub fn palette_labels_for_test(&self) -> Vec<String> {
+        self.palette_items().into_iter().map(|i| i.label).collect()
+    }
+
     pub fn vault_locked_for_test(&self) -> bool {
         self.vault.lock().unwrap().is_locked()
     }

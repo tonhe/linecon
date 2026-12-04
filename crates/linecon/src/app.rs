@@ -203,6 +203,8 @@ pub(crate) enum Command {
     OpenPalette,
     OpenUrl(&'static str),
     About,
+    /// Forget the opened saved passwords, so the next one needed asks again.
+    LockPasswords,
     Quit,
     SessionManager,
     ToggleSessionManagerPreference,
@@ -1236,6 +1238,7 @@ impl App {
             }
             Command::OpenUrl(url) => ctx.open_url(egui::OpenUrl::new_tab(url)),
             Command::About => self.about_open = true,
+            Command::LockPasswords => {}
             Command::SessionManager => self.manager_open = !self.manager_open,
             Command::ToggleSessionManagerPreference => {
                 self.config.use_session_manager = !self.config.use_session_manager;

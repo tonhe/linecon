@@ -4943,3 +4943,28 @@ fn a_second_window_takes_over_when_the_first_closes() {
     assert!(saved.contains("from the first window"));
     assert!(!saved.contains("lost in the second window"));
 }
+
+#[test]
+fn saved_passwords_can_be_locked_again_without_quitting() {
+    let (mut app, ssh, ..) = locked_app_with_sessions();
+    assert!(
+        !app.palette_labels_for_test().iter().any(|l| l == "Lock saved passwords"),
+        "offered while already locked"
+    );
+    app.unlock_vault_for_test("right");
+    assert!(!app.vault_locked_for_test());
+    assert!(app.palette_labels_for_test().iter().any(|l| l == "Lock saved passwords"));
+    let ctx = egui::Context::default();
+    app.run_command_for_test(&ctx, crate::app::Command::LockPasswords);
+    assert!(app.vault_locked_for_test());
+    assert!(!app.palette_labels_for_test().iter().any(|l| l == "Lock saved passwords"));
+    app.open_saved_for_test(ssh);
+    assert!(app.unlock_open_for_test(), "the next session did not ask again");
+}
+
+#[test]
+fn a_system_keychain_vault_is_never_locked_by_the_command() {
+    let mut app = App::new(location());
+    app.use_vault(Box::new(MemoryStore::default()));
+    assert!(!app.palette_labels_for_test().iter().any(|l| l == "Lock saved passwords"));
+}
