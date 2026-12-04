@@ -90,4 +90,5 @@
 - Importers are tested against samples written from the formats, not exports from real installs.
 - MCP is tested with its own client code and has not been run against a real MCP client.
 - Saved passwords are not used through a jump host, because the prompt may be the jump host's.
+- A password prompt that comes back says why in the warning colour: the saved password was refused, or the one just typed was. After a refused saved password, "Update the saved password" starts ticked and replaces it once the device accepts the new one.
 - A sign-in prompt that asks for a username and a password together is answered from the saved login. Any other question in it still goes to the person.

@@ -58,7 +58,7 @@ pub(super) fn entry_policy(
         .map(|e| e.pane.spec.policy.clone())
         .unwrap_or_else(linecon_engine::algorithms::AlgorithmPolicy::legacy)
 }
-pub(super) use crate::pane::{is_password_field, is_username_field};
+pub(super) use crate::pane::{is_password_field, is_username_field, Refusal};
 
 pub(super) enum CardAction {
     None,
@@ -75,6 +75,7 @@ pub(super) fn prompt_card(
     prompt: &linecon_engine::Prompt,
     answers: &mut Vec<String>,
     remember: Option<&mut bool>,
+    refusal: Refusal,
     terminal: egui::Id,
     chrome: &Chrome,
 ) -> CardAction {
@@ -92,6 +93,18 @@ pub(super) fn prompt_card(
                 .color(chrome.muted)
                 .size(12.0),
         );
+    }
+    match refusal {
+        Refusal::None => {}
+        Refusal::Saved => {
+            ui.label(
+                RichText::new("The saved password was refused. Type the current one.")
+                    .color(chrome.warning),
+            );
+        }
+        Refusal::Typed => {
+            ui.label(RichText::new("That password was refused. Try again.").color(chrome.warning));
+        }
     }
     ui.add_space(4.0);
     let mut submit = false;
@@ -117,7 +130,12 @@ pub(super) fn prompt_card(
     }
     if let Some(remember) = remember {
         ui.add_space(2.0);
-        ui.checkbox(remember, "Remember this login").on_hover_text(
+        let label = if refusal == Refusal::Saved {
+            "Update the saved password"
+        } else {
+            "Remember this login"
+        };
+        ui.checkbox(remember, label).on_hover_text(
             "Saved only if the device accepts it. Passwords go in the secure store.",
         );
     }
@@ -218,6 +236,7 @@ impl App {
             return;
         };
         let pending = entry.pane.shared.pending.lock().unwrap().clone();
+        let refusal = *entry.pane.shared.refusal.lock().unwrap();
         let status = entry.pane.status();
         let failure = entry.pane.shared.failure.lock().unwrap().clone();
 
@@ -250,12 +269,21 @@ impl App {
                                 .fields
                                 .iter()
                                 .any(|f| is_password_field(f) || is_username_field(f));
+                        // After a refused saved password the box starts ticked, once, so the
+                        // right one replaces it. Unticking it keeps the old one.
+                        if refusal != entry.ticked_for {
+                            entry.ticked_for = refusal;
+                            if offer && refusal == Refusal::Saved {
+                                entry.remember_login = true;
+                            }
+                        }
                         let remember = offer.then_some(&mut entry.remember_login);
                         action = prompt_card(
                             ui,
                             prompt,
                             &mut entry.answers,
                             remember,
+                            refusal,
                             terminal_id(id),
                             chrome,
                         );
@@ -345,11 +373,13 @@ impl App {
                 }
                 let answers: Vec<&str> = entry.answers.iter().map(String::as_str).collect();
                 entry.pane.answer_prompt(&answers);
+                entry.ticked_for = Refusal::None;
                 // Secrets do not linger in UI state.
                 entry.answers.clear();
             }
             CardAction::Cancel => {
                 entry.pane.cancel_prompt();
+                entry.ticked_for = Refusal::None;
                 entry.answers.clear();
             }
             CardAction::HostKey(verdict) => entry.pane.answer_hostkey(verdict),

@@ -27,7 +27,7 @@ use zeroize::Zeroizing;
 
 use crate::keys;
 use crate::mcp::{Access, Host, McpServer, PaneInfo};
-use crate::pane::{Pane, PaneSpec, Pending, Repaint, Status};
+use crate::pane::{Pane, PaneSpec, Pending, Refusal, Repaint, Status};
 use crate::sftp_pane::{Question, SftpPane};
 use crate::style::{self, Chrome};
 use crate::terminal_view::{self, Search};
@@ -141,6 +141,8 @@ struct PaneEntry {
     quick: bool,
     /// "Remember this login" is ticked on the prompt card.
     remember_login: bool,
+    /// The refusal the tick box was last set for, so it is set once per refused prompt.
+    ticked_for: Refusal,
     /// What to save if the device accepts it.
     pending_login: Option<PendingLogin>,
 }
@@ -895,6 +897,7 @@ impl App {
             agent_was_live: false,
             quick: false,
             remember_login: false,
+            ticked_for: Refusal::None,
             pending_login: None,
         };
         self.panes.insert(id, entry);
