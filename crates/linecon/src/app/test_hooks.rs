@@ -541,6 +541,10 @@ impl App {
         self.current = self.front();
     }
 
+    pub fn remembered_sessions_for_test(&self) -> Vec<Id> {
+        self.remembered_now().open_sessions
+    }
+
     pub fn bring_to_front_for_test(&mut self, window: usize) {
         self.bring_to_front(window);
     }

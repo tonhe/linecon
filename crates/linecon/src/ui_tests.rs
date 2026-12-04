@@ -5378,3 +5378,40 @@ fn tab_window_native_menu_acts_on_window_in_front() {
         [vec!["alpha"], vec!["bravo"], vec!["focus-sw1"]]
     );
 }
+
+/// The sessions to offer next time come from every window, main window first, in the same
+/// file format as before (FR-016).
+#[test]
+fn tab_window_reopen_lists_every_window() {
+    let mut app = two_tabs();
+    let mut t = target("127.0.0.1");
+    t.port = Some(silent_device());
+    let first = app
+        .config
+        .add_session(None, "focus-sw1", t.clone())
+        .unwrap();
+    let second = app.config.add_session(None, "focus-sw2", t).unwrap();
+    let mut h = harness(app);
+    h.run_steps(3);
+    tear_off_by_menu(&mut h, "bravo");
+    // Window 1 gets focus-sw2, the main window focus-sw1.
+    click_tab(&mut h, "bravo");
+    h.state_mut().open_connection_finder_with("focus-sw2");
+    h.run_steps(3);
+    h.key_press(egui::Key::Enter);
+    h.run_steps(3);
+    h.get_by_label("focus-sw1").click();
+    h.run_steps(2);
+    h.key_press(egui::Key::Enter);
+    h.run_steps(3);
+    assert_eq!(
+        h.state().window_tabs_for_test(),
+        [vec!["alpha", "focus-sw1"], vec!["bravo", "focus-sw2"]]
+    );
+    // Whichever window is in front.
+    for front in [0, 1] {
+        h.state_mut().bring_to_front_for_test(front);
+        h.run_steps(2);
+        assert_eq!(h.state().remembered_sessions_for_test(), [first, second]);
+    }
+}
