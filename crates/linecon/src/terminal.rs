@@ -256,7 +256,11 @@ mod tests {
         bytes.extend(std::iter::repeat_n(b'a', 1 << 20));
         bytes.push(7);
         let title = t.feed(&bytes).title.expect("a title");
-        assert!(title.len() <= 4096, "a title of {} bytes was kept", title.len());
+        assert!(
+            title.len() <= 4096,
+            "a title of {} bytes was kept",
+            title.len()
+        );
     }
 
     #[test]
