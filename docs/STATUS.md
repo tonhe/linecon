@@ -57,6 +57,7 @@
   Windows; macOS and Linux have not had one yet.
 - macOS releases are signed and notarized from v0.0.1-alpha.15. Fetching the ticket failed on one CI machine in two
   runs, cause unknown, and rerunning the job on a fresh machine passed.
+- The New session dialog scrolls in a short window, so Save and Cancel stay on screen.
 
 ## In progress
 - Fixes from real use on macOS.

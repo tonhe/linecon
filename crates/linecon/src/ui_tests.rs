@@ -3048,7 +3048,7 @@ fn a_new_session_can_pick_its_login() {
     h.state_mut().start_new_session_in_selection_for_test();
     h.run_steps(3);
     h.get_by_label("New login").click();
-    h.run_steps(2);
+    h.run_steps(8);
     h.get_by_label("Username");
     assert_eq!(h.state().config.identities.len(), before + 1);
     h.get_by_label("Cancel").click();
@@ -3860,4 +3860,26 @@ fn logging_settings_are_all_there() {
     }
     assert!(h.query_by_label("Each day").is_some());
     screenshot(&mut h, "settings-logging");
+}
+
+/// In a window shorter than the dialog, the form scrolls and Save stays on screen.
+#[test]
+fn a_new_session_can_be_saved_in_a_short_window() {
+    let mut s = sample();
+    s.app.add_demo_tab("core-sw1", Some(s.core_sw), b"");
+    let mut h = Harness::builder()
+        .with_size(egui::vec2(900.0, 300.0))
+        .with_pixels_per_point(2.0)
+        .with_max_steps(8)
+        .build_ui_state(|ui, app: &mut App| app.show(ui), s.app);
+    h.run_steps(3);
+    open_new_session(&mut h);
+    let screen = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(900.0, 300.0));
+    for name in ["Save", "Save and Connect", "Cancel"] {
+        let rect = h.get_by_label(name).rect();
+        assert!(
+            screen.contains_rect(rect),
+            "{name} is off screen: {rect:?} in {screen:?}"
+        );
+    }
 }

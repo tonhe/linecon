@@ -960,31 +960,39 @@ impl App {
             .memory(|m| m.focused())
             .is_some_and(|id| TextEdit::load_state(ctx, id).is_some());
         let enter = in_a_field && !list_open && ctx.input(|i| i.key_pressed(Key::Enter));
+        let screen_height = ctx.content_rect().height();
         egui::Modal::new(egui::Id::unique("linecon-new-session")).show(ctx, |ui| {
             ui.set_width(420.0);
             ui.label(RichText::new("New session").size(16.0));
             ui.add_space(6.0);
-            target_editor(ui, &mut draft.name, &mut draft.target, name_id, chrome);
-            let saved_in = draft
-                .parent
-                .and_then(|id| folders.iter().find(|(f, _)| *f == id))
-                .map_or("Top level", |(_, path)| path.as_str())
-                .to_string();
-            let folder_label = ui
-                .label(RichText::new("Folder").size(12.0).color(chrome.muted))
-                .id;
-            let combo = egui::ComboBox::from_id_salt("new-session-folder")
-                .selected_text(saved_in)
-                .width(ui.available_width() - 8.0)
-                .show_ui(ui, |ui| {
-                    ui.selectable_value(&mut draft.parent, None, "Top level");
-                    for (id, path) in &folders {
-                        ui.selectable_value(&mut draft.parent, Some(*id), path);
-                    }
+            // The form scrolls in a short window; the buttons below stay on screen.
+            let form_height = (screen_height - 220.0).max(80.0);
+            egui::ScrollArea::vertical()
+                .max_height(form_height)
+                .auto_shrink([false, true])
+                .show(ui, |ui| {
+                    target_editor(ui, &mut draft.name, &mut draft.target, name_id, chrome);
+                    let saved_in = draft
+                        .parent
+                        .and_then(|id| folders.iter().find(|(f, _)| *f == id))
+                        .map_or("Top level", |(_, path)| path.as_str())
+                        .to_string();
+                    let folder_label = ui
+                        .label(RichText::new("Folder").size(12.0).color(chrome.muted))
+                        .id;
+                    let combo = egui::ComboBox::from_id_salt("new-session-folder")
+                        .selected_text(saved_in)
+                        .width(ui.available_width() - 8.0)
+                        .show_ui(ui, |ui| {
+                            ui.selectable_value(&mut draft.parent, None, "Top level");
+                            for (id, path) in &folders {
+                                ui.selectable_value(&mut draft.parent, Some(*id), path);
+                            }
+                        });
+                    combo.response.labelled_by(folder_label);
+                    ui.add_space(4.0);
+                    self.new_session_login(ui, draft, chrome);
                 });
-            combo.response.labelled_by(folder_label);
-            ui.add_space(4.0);
-            self.new_session_login(ui, draft, chrome);
             ui.add_space(12.0);
             let ready = match draft.target.protocol {
                 Protocol::Serial => !draft.target.line.trim().is_empty(),
