@@ -2006,6 +2006,46 @@ fn a_second_window_cannot_overwrite_the_settings() {
     assert!(saved.contains("from the third window"));
 }
 
+/// A window that starts just after another one closed must own the settings, even while
+/// other threads are starting programs: a forked child briefly holds a copy of the closed
+/// window's lock file, and the lock is not free until the copy is gone.
+#[test]
+fn the_next_window_owns_the_settings_while_other_threads_fork() {
+    use std::sync::atomic::{AtomicBool, Ordering};
+    let stop = std::sync::Arc::new(AtomicBool::new(false));
+    let forkers: Vec<_> = (0..4)
+        .map(|_| {
+            let stop = stop.clone();
+            std::thread::spawn(move || {
+                while !stop.load(Ordering::Relaxed) {
+                    let _ = std::process::Command::new("true").status();
+                }
+            })
+        })
+        .collect();
+    let mut failed = 0;
+    for round in 0..100 {
+        let shared = location();
+        drop(App::new(shared.clone()));
+        let mut next = App::new(shared.clone());
+        next.config.add_folder(None, &format!("round {round}"));
+        next.mark_dirty_for_test();
+        next.save_for_test();
+        let saved = std::fs::read_to_string(shared.config_file()).unwrap_or_default();
+        if !saved.contains(&format!("round {round}")) {
+            failed += 1;
+        }
+    }
+    stop.store(true, Ordering::Relaxed);
+    for f in forkers {
+        f.join().unwrap();
+    }
+    assert_eq!(
+        failed, 0,
+        "{failed} of 100 windows did not own the settings"
+    );
+}
+
 /// One failure must not lose every later edit.
 #[test]
 fn a_failed_save_is_tried_again() {
