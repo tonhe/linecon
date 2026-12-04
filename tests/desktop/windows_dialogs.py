@@ -67,11 +67,30 @@ def texts(window):
     return names
 
 
-def connect(window, url):
+def connect(window, url, timeout=15):
+    """Types a URL into Quick connect once the box really has keyboard focus.
+
+    After a tab closes the box can lose focus for a moment, and an Enter sent too early
+    opens nothing. Click until the accessibility tree says the box is focused, then type.
+    On timeout, dump the control tree and a screenshot and fail.
+    """
     quick = window.child_window(title="Quick connect", control_type="Edit")
     quick.wait("visible", timeout=30)
-    quick.click_input()
-    keyboard.send_keys(url + "{ENTER}", pause=0.03)
+    end = time.time() + timeout
+    while time.time() < end:
+        quick.click_input()
+        time.sleep(0.3)
+        try:
+            if quick.wrapper_object().has_keyboard_focus():
+                keyboard.send_keys(url + "{ENTER}", pause=0.03)
+                return
+        except Exception:
+            pass
+        time.sleep(0.5)
+    names = [(e.friendly_class_name(), e.window_text()) for e in window.descendants() if e.window_text()]
+    print(f"INFO  Quick connect never took focus in {timeout}s; elements: {names[:80]}", flush=True)
+    screenshot("press-quick-connect-unfocused.png")
+    raise RuntimeError("Quick connect never took keyboard focus")
 
 
 def wait_text(window, needle, timeout=20):
@@ -82,22 +101,6 @@ def wait_text(window, needle, timeout=20):
             return hits
         time.sleep(0.5)
     return []
-
-
-def connect_expecting(window, url, needle, first=12, second=20):
-    """Quick connect, and retry once if the expected text never shows.
-
-    After a tab closes, the first Enter can land before the box takes focus again
-    (the box is left empty and no tab opens), so confirm by the result and try again.
-    """
-    connect(window, url)
-    hit = wait_text(window, needle, first)
-    if hit:
-        return hit
-    print(f"INFO  {needle!r} did not show after the first connect; retrying", flush=True)
-    time.sleep(1)
-    connect(window, url)
-    return wait_text(window, needle, second)
 
 
 def press(window, title, timeout=20, shot=None):
@@ -147,7 +150,8 @@ def ssh_checks(window, device, sshd, user):
     print("INFO  after close:", texts(window)[10:50], flush=True)
 
     # Connect once: the next connection asks again, so nothing was stored.
-    hit = connect_expecting(window, url, "Unknown host key")
+    connect(window, url)
+    hit = wait_text(window, "Unknown host key")
     device.record("the card shows again before connect once", bool(hit))
     if not hit:
         print("INFO  texts at failure:", texts(window)[:80], flush=True)
@@ -158,7 +162,8 @@ def ssh_checks(window, device, sshd, user):
     print("INFO  after Connect once:", texts(window)[:40], flush=True)
     keyboard.send_keys("^+w", pause=0.05)
     time.sleep(1)
-    hit = connect_expecting(window, url, "Unknown host key")
+    connect(window, url)
+    hit = wait_text(window, "Unknown host key")
     device.record("connect once stores no key", bool(hit), f": {hit[:1]}")
     if not hit:
         return
