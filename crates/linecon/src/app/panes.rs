@@ -307,7 +307,9 @@ impl App {
         let mut places: Vec<Rect> = Vec::with_capacity(self.tabs().len());
         let mut dropped = false;
         let mut tear = None;
+        let mut move_to = None;
         let current = self.current;
+        let targets = self.move_targets(current);
         let problem = self.tear_off_problem(current);
         if self
             .tab_drag
@@ -372,6 +374,16 @@ impl App {
                         tear = Some(index);
                         ui.close();
                     }
+                    if !targets.is_empty() {
+                        ui.menu_button("Move Tab to Window", |ui| {
+                            for (key, name) in &targets {
+                                if ui.button(name).clicked() {
+                                    move_to = Some((index, *key));
+                                    ui.close();
+                                }
+                            }
+                        });
+                    }
                 });
                 if response.drag_started() {
                     let grab = ui
@@ -435,6 +447,12 @@ impl App {
         self.tab_drop(ui, chrome, &places, dropped);
         if let Some(index) = tear {
             self.tear_off(current, index, None);
+        }
+        if let Some((index, key)) = move_to {
+            if let Some(dst) = self.windows.iter().position(|w| w.key == key) {
+                let slot = self.windows[dst].tabs.len();
+                self.move_tab_to_window(current, index, dst, slot);
+            }
         }
         // The rest of this window is still to be drawn.
         self.current = current;

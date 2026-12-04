@@ -203,6 +203,75 @@ impl App {
         Some(index)
     }
 
+    /// Moves a tab, panes and all, into another open window at `slot` of its row, where it
+    /// becomes the active tab and its window comes to the front. An extra window left empty
+    /// closes at the end of the frame; the main window stays open, empty. Returns whether the
+    /// tab moved.
+    pub(super) fn move_tab_to_window(
+        &mut self,
+        src: usize,
+        tab: usize,
+        dst: usize,
+        slot: usize,
+    ) -> bool {
+        if src == dst
+            || dst >= self.windows.len()
+            || self.windows.get(src).is_none_or(|w| tab >= w.tabs.len())
+        {
+            return false;
+        }
+        let source = &mut self.windows[src];
+        let moved = source.tabs.remove(tab);
+        if source.active_tab > tab || source.active_tab >= source.tabs.len() {
+            source.active_tab = source.active_tab.saturating_sub(1);
+        }
+        let target = &mut self.windows[dst];
+        let slot = slot.min(target.tabs.len());
+        target.tabs.insert(slot, moved);
+        target.active_tab = slot;
+        target.picking_new_tab = false;
+        target.wants_focus = true;
+        self.bring_to_front(dst);
+        self.current = dst;
+        true
+    }
+
+    /// What each window is called in the menus that move a tab to it: `main window` for the
+    /// main one, else its active tab's name, with ` (2)` and on for later windows of the same
+    /// name.
+    pub(super) fn window_names(&self) -> Vec<String> {
+        let mut names: Vec<String> = Vec::with_capacity(self.windows.len());
+        for (index, window) in self.windows.iter().enumerate() {
+            let base = if index == 0 {
+                "main window".to_owned()
+            } else {
+                window
+                    .tabs
+                    .get(window.active_tab)
+                    .map(|tab| self.tab_title(tab))
+                    .unwrap_or_default()
+            };
+            let mut name = base.clone();
+            let mut count = 1;
+            while names.contains(&name) {
+                count += 1;
+                name = format!("{base} ({count})");
+            }
+            names.push(name);
+        }
+        names
+    }
+
+    /// The windows a tab of `window` can move to, by key and name, in window order.
+    pub(super) fn move_targets(&self, window: usize) -> Vec<(u64, String)> {
+        self.window_names()
+            .into_iter()
+            .enumerate()
+            .filter(|(index, _)| *index != window)
+            .map(|(index, name)| (self.windows[index].key, name))
+            .collect()
+    }
+
     /// Closes extra windows left with no tabs. The main window always stays.
     pub(super) fn drop_empty_windows(&mut self) {
         let before = self.windows.len();

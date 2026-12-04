@@ -165,6 +165,8 @@ pub(crate) enum Command {
     MoveTabLeft,
     MoveTabRight,
     MoveTabToNewWindow,
+    /// Moves the active tab to the open window with this key.
+    MoveTabToWindow(u64),
     NextPane,
     PreviousPane,
     Copy,
@@ -1129,6 +1131,12 @@ impl App {
             }
             Command::MoveTabToNewWindow => {
                 self.tear_off(self.current, self.active_tab(), None);
+            }
+            Command::MoveTabToWindow(key) => {
+                if let Some(dst) = self.windows.iter().position(|w| w.key == key) {
+                    let slot = self.windows[dst].tabs.len();
+                    self.move_tab_to_window(self.current, self.active_tab(), dst, slot);
+                }
             }
             // There is nothing to toggle when the session manager replaces it.
             Command::ToggleSidebar => {

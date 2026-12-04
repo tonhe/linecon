@@ -48,6 +48,15 @@ impl App {
         if self.tear_off_problem(self.current).is_none() {
             add("Move tab to new window", "", Command::MoveTabToNewWindow);
         }
+        if !self.tabs().is_empty() {
+            for (key, name) in self.move_targets(self.current) {
+                add(
+                    &format!("Move tab to window: {name}"),
+                    "",
+                    Command::MoveTabToWindow(key),
+                );
+            }
+        }
         add("Session manager", &shortcut("O"), Command::SessionManager);
         if self.config.use_session_manager {
             add(

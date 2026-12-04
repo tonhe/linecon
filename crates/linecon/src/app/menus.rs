@@ -242,6 +242,11 @@ impl App {
         let mut chosen = None;
         let columns = menu_columns(self.update_key.is_some());
         let tear_off_problem = self.tear_off_problem(self.current);
+        let targets = if self.tabs().is_empty() {
+            Vec::new()
+        } else {
+            self.move_targets(self.current)
+        };
         ui.horizontal_centered(|ui| {
             for (title, entries) in &columns {
                 ui.menu_button(*title, |ui| {
@@ -268,6 +273,16 @@ impl App {
                                 }
                             }
                         }
+                    }
+                    if *title == "Window" && !targets.is_empty() {
+                        ui.menu_button("Move Tab to Window", |ui| {
+                            for (key, name) in &targets {
+                                if ui.button(name).clicked() {
+                                    chosen = Some(Command::MoveTabToWindow(*key));
+                                    ui.close();
+                                }
+                            }
+                        });
                     }
                 });
             }
