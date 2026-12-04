@@ -164,6 +164,9 @@ const MAX_LINE: usize = 4096;
 /// More than a cursor move or a colour needs; the rest of a longer sequence is dropped.
 const MAX_PARAMS: usize = 64;
 
+/// The longest string sequence (a title, say) skipped before the text after it is kept.
+const MAX_STRING: usize = 4096;
+
 /// Turns terminal output into the text it shows: escape sequences go, a carriage return
 /// goes back to the start of the line, backspace steps back, and erasing to the end of the
 /// line erases. A pager's `--More--` and its rubbing out leave nothing behind.
@@ -173,6 +176,7 @@ struct Cleaner {
     col: usize,
     state: EscState,
     params: String,
+    string_len: usize,
     utf8: Vec<u8>,
 }
 
@@ -195,15 +199,7 @@ impl Cleaner {
         for &b in data {
             match self.state {
                 EscState::Esc => {
-                    self.state = match b {
-                        b'[' => {
-                            self.params.clear();
-                            EscState::Csi
-                        }
-                        b']' | b'P' | b'X' | b'^' | b'_' => EscState::Str,
-                        0x20..=0x2f => EscState::Intermediate,
-                        _ => EscState::Text,
-                    };
+                    self.state = self.after_esc(b);
                     continue;
                 }
                 EscState::Intermediate => {
@@ -224,18 +220,22 @@ impl Cleaner {
                     continue;
                 }
                 EscState::Str => {
+                    self.string_len += 1;
                     match b {
-                        0x07 => self.state = EscState::Text,
+                        0x07 | 0x18 | 0x1a => self.state = EscState::Text,
                         0x1b => self.state = EscState::StrEsc,
+                        _ if self.string_len > MAX_STRING => self.state = EscState::Text,
                         _ => {}
                     }
                     continue;
                 }
                 EscState::StrEsc => {
+                    // `ESC \` ends the string. Any other ESC starts a new sequence, as in
+                    // the terminal.
                     self.state = if b == b'\\' {
                         EscState::Text
                     } else {
-                        EscState::Str
+                        self.after_esc(b)
                     };
                     continue;
                 }
@@ -286,6 +286,22 @@ impl Cleaner {
             self.line.push(c);
         }
         self.col += 1;
+    }
+
+    /// The state after ESC and `b`.
+    fn after_esc(&mut self, b: u8) -> EscState {
+        match b {
+            b'[' => {
+                self.params.clear();
+                EscState::Csi
+            }
+            b']' | b'P' | b'X' | b'^' | b'_' => {
+                self.string_len = 0;
+                EscState::Str
+            }
+            0x20..=0x2f => EscState::Intermediate,
+            _ => EscState::Text,
+        }
     }
 
     fn csi(&mut self, final_byte: u8) {
@@ -690,10 +706,54 @@ mod tests {
     }
 
     #[test]
+    fn a_string_sequence_is_dropped_but_not_forever() {
+        let lines = clean(&[b"\x1b]0;title\x07a\r\n\x1b]0;t\x1b\\b\r\n"]);
+        assert_eq!(lines, ["a", "b"]);
+        let mut long = b"\x1b]0;".to_vec();
+        long.extend(std::iter::repeat_n(b'x', 100_000));
+        long.extend_from_slice(b"\r\nshow run\r\n");
+        assert!(clean(&[&long]).iter().any(|l| l.contains("show run")));
+    }
+
+    #[test]
     fn safe_names() {
         assert_eq!(safe_name("a b/c:d"), "a_b_c_d");
         assert_eq!(safe_name("../.."), "_____");
         assert_eq!(safe_name(""), "session");
+    }
+
+    /// What the window shows for the same bytes.
+    fn on_screen(input: &[u8]) -> String {
+        let mut core =
+            crate::terminal::TermCore::new(crate::terminal::TermSize { cols: 80, rows: 24 }, 100);
+        core.feed(input);
+        core.text_with_scrollback(100)
+    }
+
+    #[test]
+    fn a_title_sequence_with_no_end_does_not_hide_the_rest_of_the_log() {
+        // A title that never gets its BEL, then a colour reset, then ordinary output.
+        let input = b"\x1b]0;sw1\x1b[0mshow run\r\nhostname sw1\r\n";
+        let screen = on_screen(input);
+        assert!(screen.contains("show run"), "the window shows it: {screen}");
+        let lines = clean(&[input]);
+        assert!(
+            lines.iter().any(|l| l.contains("show run")),
+            "the log lost what the window showed: {lines:?}"
+        );
+    }
+
+    #[test]
+    fn a_cancelled_string_sequence_does_not_hide_the_rest_of_the_log() {
+        // CAN ends any sequence in a terminal.
+        let input = b"\x1bPjunk\x18show run\r\nhostname sw1\r\n";
+        let screen = on_screen(input);
+        assert!(screen.contains("show run"), "the window shows it: {screen}");
+        let lines = clean(&[input]);
+        assert!(
+            lines.iter().any(|l| l.contains("show run")),
+            "the log lost what the window showed: {lines:?}"
+        );
     }
 
     /// An imported log name never ends in a program extension.
