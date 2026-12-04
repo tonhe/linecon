@@ -63,6 +63,17 @@ fn visible_rows(nodes: &[Node], parent: Option<Id>, out: &mut Vec<(Id, Option<Id
 }
 
 #[allow(clippy::too_many_arguments)]
+/// Where the "···" settings button sits in a row.
+fn settings_button_rect(row: Rect) -> Rect {
+    Rect::from_center_size(row.right_center() - vec2(16.0, 0.0), vec2(34.0, 24.0))
+}
+
+/// Where a session's protocol tag ends (it is right-aligned there). The button's
+/// width is always kept free, so the tag does not move when the button appears.
+fn tag_anchor(row: Rect) -> egui::Pos2 {
+    pos2(settings_button_rect(row).left() - 4.0, row.center().y)
+}
+
 pub(super) fn tree_rows(
     ui: &mut Ui,
     nodes: &[Node],
@@ -163,7 +174,7 @@ pub(super) fn tree_rows(
                     Protocol::Raw => "raw",
                 };
                 ui.painter().text(
-                    rect.right_center() - vec2(6.0, 0.0),
+                    tag_anchor(rect),
                     Align2::RIGHT_CENTER,
                     tag,
                     FontId::proportional(11.0),
@@ -216,8 +227,7 @@ pub(super) fn tree_rows(
 
         // Settings should not be something you have to know to right-click for.
         if response.hovered() || selected == Some(id) {
-            let button =
-                Rect::from_center_size(rect.right_center() - vec2(16.0, 0.0), vec2(34.0, 24.0));
+            let button = settings_button_rect(rect);
             let mut child = ui.new_child(UiBuilder::new().max_rect(button));
             let dots = egui::Button::new("···").wrap_mode(egui::TextWrapMode::Extend);
             if child.add(dots).on_hover_text("Settings").clicked() {
@@ -830,5 +840,19 @@ impl App {
             self.scroll_to_node = Some(target);
             ctx.memory_mut(|m| m.request_focus(row_id(base, target)));
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_protocol_tag_stays_clear_of_the_settings_button() {
+        let row = Rect::from_min_size(pos2(0.0, 0.0), vec2(240.0, 26.0));
+        assert!(
+            tag_anchor(row).x <= settings_button_rect(row).left(),
+            "the tag is drawn under the button"
+        );
     }
 }
