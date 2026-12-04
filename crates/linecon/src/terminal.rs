@@ -126,7 +126,8 @@ impl StringLimit {
                     }
                     // Parameters, and controls that act in the middle of a sequence.
                     0x00..=0x1f | 0x30..=0x3f => held.push(b),
-                    b'b' => {
+                    // A private marker makes it some other sequence, not a repeat.
+                    b'b' if !held.iter().any(|c| matches!(c, 0x3c..=0x3f)) => {
                         // The first parameter is the count; no digits means the default.
                         let digits = held
                             .iter()
@@ -371,14 +372,23 @@ mod tests {
         assert_eq!(row(&t), "x  y    ");
     }
 
-    /// A control character in the middle of the count does not get past the limit.
+    /// A control character in the middle of the count does not get past the limit, and
+    /// stays where it was.
     #[test]
     fn a_repeat_count_split_by_a_control_is_limited_too() {
-        let mut t = TermCore::new(TermSize { cols: 80, rows: 24 }, 1000);
-        t.feed(b"a");
-        let start = std::time::Instant::now();
-        t.feed(&b"\x1b[6\x005535b".repeat(256));
-        assert!(start.elapsed() < std::time::Duration::from_secs(2));
+        let mut out = Vec::new();
+        StringLimit::default().filter(b"\x1b[6\x005535b", 1920, &mut out);
+        assert_eq!(out, b"\x1b[\x001920b");
+    }
+
+    /// A sequence with a private marker is not a repeat, so it goes through as it came.
+    #[test]
+    fn a_private_sequence_ending_in_b_is_left_alone() {
+        for seq in [&b"\x1b[?3b"[..], b"\x1b[>b", b"\x1b[<5b", b"\x1b[=70000b"] {
+            let mut out = Vec::new();
+            StringLimit::default().filter(seq, 1920, &mut out);
+            assert_eq!(out, seq);
+        }
     }
 
     /// A device may ask the screen to hold still while it redraws, for a moment only.
