@@ -326,6 +326,9 @@ def ssh_checks(window, device, sshd, user):
     while time.time() < end and accepted(sshd) == before:
         time.sleep(0.5)
     device.record("the typed password logs in", accepted(sshd) > before)
+    if accepted(sshd) <= before:
+        print("INFO  sshd log tail:", sshd.output().strip().splitlines()[-12:], flush=True)
+        print("INFO  texts after typing:", window.texts()[:60], flush=True)
     close_tab()
 
     # The key was remembered: no card, and the connection goes on to the password prompt.
@@ -444,8 +447,7 @@ def main():
 
         # A connection to a closed port shows its error, readable by a screen reader.
         connect(f"raw://127.0.0.1:{closed_port()}")
-        time.sleep(4)
-        found = [t for t in window.texts() if "refus" in t.lower()]
+        found = window.wait_text("refus")
         device.record("a refused connection shows its reason", bool(found), f": {found[:1]}")
         if not found:
             print("INFO  window texts:", window.texts()[:60], flush=True)
