@@ -407,7 +407,12 @@ def main():
         if made_user:
             subprocess.run(["net", "user", user, "/delete"], capture_output=True)
         app.kill()
-        shutil.rmtree(home, ignore_errors=True)
+        # Windows keeps the files of a just-killed program locked for a moment.
+        for _ in range(20):
+            shutil.rmtree(home, ignore_errors=True)
+            if not os.path.exists(home):
+                break
+            time.sleep(0.5)
     leftovers(device, home, sshd, user, made_user)
     return device.report()
 
