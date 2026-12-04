@@ -2469,6 +2469,35 @@ fn the_session_manager_lists_searches_and_edits() {
     assert!(!h.state().manager_open_for_test());
 }
 
+/// Hovering a session row says where it connects, in the sidebar and in the manager.
+#[test]
+fn hovering_a_session_row_shows_its_address() {
+    let mut s = sample();
+    let ops = s.app.config.add_identity("ops", "netadmin");
+    // Set on a folder above the session, so it has to be inherited.
+    let dc = s.app.config.nodes[0].id();
+    s.app.config.overrides_mut(dc).unwrap().identity = Some(ops);
+    let mut h = harness(s.app);
+    h.run_steps(2);
+    h.get_by_label("console-server").hover();
+    h.run_steps(8);
+    h.get_by_label("172.16.4.9:2003");
+    h.get_by_label("core-sw1").hover();
+    h.run_steps(8);
+    h.get_by_label("netadmin@10.20.0.2");
+    h.get_by_label("Bench console").hover();
+    h.run_steps(8);
+    h.get_by_label("/dev/ttyUSB0 9600");
+
+    h.key_press_modifiers(app_shortcut(), egui::Key::O);
+    h.run_steps(3);
+    assert!(h.state().manager_open_for_test());
+    // The sidebar still has its own row; the manager's is the later one.
+    h.get_all_by_label("core-sw2").last().unwrap().hover();
+    h.run_steps(8);
+    h.get_by_label("netadmin@10.20.0.3");
+}
+
 /// Choosing the manager means no sidebar at all, not a hidden one.
 #[test]
 fn choosing_the_session_manager_removes_the_sidebar_and_stays() {
