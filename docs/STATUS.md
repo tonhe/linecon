@@ -25,6 +25,7 @@
 
 - Imports from ~/.ssh/config, PuTTY and KiTTY (registry, .reg, portable files) and SecureCRT, by palette
   or by dropping files on the window. SecureCRT passwords go to the secret store, and other tools' stored passwords are not imported. Snippets with folder scope.
+  A SecureCRT XML export nested more than 128 levels deep is refused, names and settings longer than 512 bytes are cut, and a long ssh config imports in linear time.
 
 - The legacy toggle now reaches SSH-1-only devices by itself. Auto-reconnect retries real drops only.
 

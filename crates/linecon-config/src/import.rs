@@ -161,11 +161,35 @@ pub fn parse_ssh_config(text: &str) -> ImportResult {
     }
     let is_pattern = |n: &str| n.contains(['*', '?', '!']);
     // OpenSSH takes the first value it sees, so look through blocks in file order.
+    // Plain host names are indexed, so a lookup only tests the blocks that hold a pattern
+    // or no name at all, and the blocks that name this host.
+    let mut by_name: HashMap<String, Vec<usize>> = HashMap::new();
+    let mut generic = Vec::new();
+    for (i, block) in blocks.iter().enumerate() {
+        if block.names.is_empty() || block.names.iter().any(|n| is_pattern(n)) {
+            generic.push(i);
+        }
+        for name in block.names.iter().filter(|n| !is_pattern(n)) {
+            by_name
+                .entry(name.to_ascii_lowercase())
+                .or_default()
+                .push(i);
+        }
+    }
     let lookup = |alias: &str, key: &str| -> Option<String> {
-        blocks
-            .iter()
-            .filter(|b| b.names.is_empty() || b.names.iter().any(|n| glob_match(n, alias)))
-            .flat_map(|b| b.options.iter())
+        let mut found: Vec<usize> = by_name
+            .get(&alias.to_ascii_lowercase())
+            .cloned()
+            .unwrap_or_default();
+        found.extend(generic.iter().copied().filter(|&i| {
+            let b = &blocks[i];
+            b.names.is_empty() || b.names.iter().any(|n| glob_match(n, alias))
+        }));
+        found.sort_unstable();
+        found.dedup();
+        found
+            .into_iter()
+            .flat_map(|i| blocks[i].options.iter())
             .find(|(k, _)| k == key)
             .map(|(_, v)| v.clone())
     };
@@ -200,13 +224,12 @@ pub fn parse_ssh_config(text: &str) -> ImportResult {
         source: "SSH config".to_string(),
         ..Default::default()
     };
-    let mut seen = Vec::new();
+    let mut seen = std::collections::HashSet::new();
     for block in &blocks {
         for alias in block.names.iter().filter(|n| !is_pattern(n)) {
-            if seen.contains(alias) {
+            if !seen.insert(alias.clone()) {
                 continue;
             }
-            seen.push(alias.clone());
             let port = match lookup(alias, "port") {
                 Some(port) => match port.parse() {
                     Ok(port) => Some(port),
@@ -590,6 +613,12 @@ struct SecureCrtCredential {
 fn parse_securecrt_xml(text: &str) -> Result<ImportResult, String> {
     let document = roxmltree::Document::parse(text)
         .map_err(|e| format!("this SecureCRT export could not be read: {e}"))?;
+    if document
+        .descendants()
+        .any(|n| n.ancestors().take(MAX_XML_DEPTH + 1).count() > MAX_XML_DEPTH)
+    {
+        return Err("this SecureCRT export is nested too deeply to read".to_string());
+    }
     let mut result = ImportResult {
         source: "SecureCRT".to_string(),
         ..Default::default()
@@ -601,7 +630,7 @@ fn parse_securecrt_xml(text: &str) -> Result<ImportResult, String> {
         for key in section.children().filter(|n| n.has_tag_name("key")) {
             let (strings, _) = securecrt_xml_settings(key);
             credentials.insert(
-                key.attribute("name").unwrap_or_default().to_string(),
+                cut_text(key.attribute("name").unwrap_or_default()),
                 SecureCrtCredential {
                     username: strings.get("Username").cloned(),
                     key_file: strings
@@ -614,7 +643,7 @@ fn parse_securecrt_xml(text: &str) -> Result<ImportResult, String> {
         }
     }
     if let Some(sessions) = named("Sessions") {
-        walk_securecrt_xml(sessions, &[], &credentials, &mut result);
+        walk_securecrt_xml(sessions, &mut Vec::new(), &credentials, &mut result);
     }
     if result.sessions.is_empty() && result.skipped == 0 {
         return Err("this SecureCRT export has no sessions in it".to_string());
@@ -622,14 +651,31 @@ fn parse_securecrt_xml(text: &str) -> Result<ImportResult, String> {
     Ok(result)
 }
 
+/// Elements nested deeper than this are nobody's real export. The walk calls itself once
+/// per level, and the import runs on the window's thread, which has a small stack.
+const MAX_XML_DEPTH: usize = 128;
+
+/// The longest folder name, session name or setting value an XML import keeps. A longer one
+/// is cut, as every session under it holds its own copy.
+const MAX_XML_TEXT: usize = 512;
+
+fn cut_text(text: &str) -> String {
+    let mut end = text.len().min(MAX_XML_TEXT);
+    while !text.is_char_boundary(end) {
+        end -= 1;
+    }
+    text[..end].to_string()
+}
+
 fn walk_securecrt_xml(
     node: roxmltree::Node,
-    folders: &[String],
+    folders: &mut Vec<String>,
     credentials: &HashMap<String, SecureCrtCredential>,
     result: &mut ImportResult,
 ) {
     for key in node.children().filter(|n| n.has_tag_name("key")) {
-        let name = key.attribute("name").unwrap_or_default();
+        let name = cut_text(key.attribute("name").unwrap_or_default());
+        let name = name.as_str();
         if name == "__FolderData__" || (folders.is_empty() && name == "Default") {
             continue;
         }
@@ -639,9 +685,9 @@ fn walk_securecrt_xml(
             None => own_strings.contains_key("Protocol Name"),
         };
         if !is_session {
-            let mut nested = folders.to_vec();
-            nested.push(name.to_string());
-            walk_securecrt_xml(key, &nested, credentials, result);
+            folders.push(name.to_string());
+            walk_securecrt_xml(key, folders, credentials, result);
+            folders.pop();
             continue;
         }
         let (mut strings, numbers) = securecrt_xml_settings(key);
@@ -682,7 +728,7 @@ fn securecrt_xml_own_settings(
         };
         let value = setting.text().unwrap_or_default().trim();
         if setting.has_tag_name("string") {
-            strings.insert(name.to_string(), value.to_string());
+            strings.insert(cut_text(name), cut_text(value));
         } else if setting.has_tag_name("dword") {
             if let Ok(number) = value.parse() {
                 numbers.insert(name.to_string(), number);
@@ -1325,7 +1371,6 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "crashcart #17: import time grows with the square of the host count"]
     fn a_long_ssh_config_does_not_stall() {
         let text: String = (0..5000).map(|i| format!("Host h{i}\n")).collect();
         let start = std::time::Instant::now();
@@ -1770,7 +1815,6 @@ host = "other.example"
     }
 
     #[test]
-    #[ignore = "crashcart #16: a long folder name is copied into every session under it"]
     fn a_securecrt_xml_folder_name_is_not_copied_per_session() {
         let folder = "f".repeat(64 * 1024);
         let xml = format!(
@@ -1789,7 +1833,6 @@ host = "other.example"
     }
 
     #[test]
-    #[ignore = "crashcart #16: a long credential is copied into every session that names it"]
     fn a_securecrt_xml_credential_is_not_copied_per_session() {
         let long = "u".repeat(64 * 1024);
         let xml = format!(
@@ -1931,7 +1974,6 @@ host = "other.example"
     /// Folders nested this deep are nobody's real export, but the file is small and the
     /// import runs on the window's thread, which has a 1 MiB stack on Windows.
     #[test]
-    #[ignore = "a SecureCRT export with deeply nested keys overflows the stack"]
     fn securecrt_xml_nesting_does_not_overflow_the_stack() {
         let depth = 5000;
         let mut xml = String::from("<VanDyke version=\"3.0\"><key name=\"Sessions\">");
