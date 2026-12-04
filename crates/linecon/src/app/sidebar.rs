@@ -420,12 +420,7 @@ impl App {
 
     /// Errors and what just happened.
     pub(super) fn status_messages(&self, ui: &mut Ui, chrome: &Chrome) {
-        for message in self
-            .config_error
-            .iter()
-            .chain(self.save_error.iter())
-            .chain(self.error.iter())
-        {
+        for message in self.error.iter() {
             ui.add_space(4.0);
             ui.label(RichText::new(message).color(chrome.danger).small());
         }
@@ -436,10 +431,35 @@ impl App {
     }
 
     pub(super) fn has_status_messages(&self) -> bool {
-        self.config_error.is_some()
-            || self.save_error.is_some()
-            || self.error.is_some()
-            || self.info.is_some()
+        self.error.is_some() || self.info.is_some()
+    }
+
+    pub(super) fn has_settings_notice(&self) -> bool {
+        self.held_elsewhere || self.config_error.is_some() || self.save_error.is_some()
+    }
+
+    /// Why changes are not being saved. It sits across the top of the window, so it is seen
+    /// with the sidebar hidden too.
+    pub(super) fn settings_notice(&mut self, ui: &mut Ui, chrome: &Chrome) {
+        let mut try_again = false;
+        if self.held_elsewhere {
+            ui.horizontal_wrapped(|ui| {
+                ui.label(
+                    RichText::new(
+                        "Another linecon0 window has these settings open, so changes made here \
+                         will not be saved. Saved sessions can still be opened.",
+                    )
+                    .color(chrome.danger),
+                );
+                try_again = ui.button("Try again").clicked();
+            });
+        }
+        for message in self.config_error.iter().chain(self.save_error.iter()) {
+            ui.label(RichText::new(message).color(chrome.danger));
+        }
+        if try_again {
+            self.retake_lock(true);
+        }
     }
 
     /// The folders and sessions, wherever they are being shown.

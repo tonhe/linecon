@@ -244,6 +244,8 @@ pub(super) fn settings_rows(
     o: &mut Overrides,
     theme_names: &[String],
     section: SettingsSection,
+    default_log_dir: &str,
+    folder_action: &mut Option<LogFolderAction>,
     chrome: &Chrome,
 ) -> bool {
     let mut changed = false;
@@ -251,7 +253,7 @@ pub(super) fn settings_rows(
         changed |= terminal_rows(ui, r, o, theme_names, chrome);
     }
     if section == SettingsSection::Logging {
-        changed |= logging_rows(ui, r, o, chrome);
+        changed |= logging_rows(ui, r, o, default_log_dir, folder_action, chrome);
     }
     if section == SettingsSection::Ssh {
         changed |= ssh_rows(ui, r, o, chrome);
@@ -356,7 +358,169 @@ fn text_row(
     changed
 }
 
-fn logging_rows(ui: &mut Ui, r: &Resolved, o: &mut Overrides, chrome: &Chrome) -> bool {
+/// What a click beside the log folder field asks for.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum LogFolderAction {
+    Browse,
+    Open,
+}
+
+/// Why a log folder will not work, if it will not. A folder that does not exist yet is fine:
+/// it is created when the first log starts.
+pub(super) fn log_folder_problem(dir: &std::path::Path) -> Option<String> {
+    let mut at = dir;
+    loop {
+        match std::fs::metadata(at) {
+            Ok(meta) if !meta.is_dir() => {
+                return Some(format!("{} is not a folder.", at.display()));
+            }
+            Ok(_) => {
+                return if can_write_here(at) {
+                    None
+                } else {
+                    Some(format!("{} cannot be written to.", at.display()))
+                };
+            }
+            Err(_) => match at.parent() {
+                Some(up) if !up.as_os_str().is_empty() => at = up,
+                _ => return None,
+            },
+        }
+    }
+}
+
+/// Whether a file can be made in `dir`: tried for real, since permission bits, ACLs and
+/// read-only mounts all decide, and the probe file is removed again.
+fn can_write_here(dir: &std::path::Path) -> bool {
+    let probe = dir.join(format!(".linecon-write-check-{}", std::process::id()));
+    match std::fs::OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .open(&probe)
+    {
+        Ok(_) => {
+            let _ = std::fs::remove_file(&probe);
+            true
+        }
+        Err(e) => {
+            e.kind() != std::io::ErrorKind::PermissionDenied
+                && e.kind() != std::io::ErrorKind::ReadOnlyFilesystem
+        }
+    }
+}
+
+/// What the background folder check has found so far.
+#[derive(Default)]
+struct ProbeShared {
+    running: bool,
+    done: Option<(String, Option<String>)>,
+}
+
+/// The folder check of one row: the shared slot the worker fills, and the last answer.
+#[derive(Clone, Default)]
+struct Probe {
+    shared: std::sync::Arc<std::sync::Mutex<ProbeShared>>,
+    answered: Option<(String, f64, Option<String>)>,
+}
+
+/// The answer of `check` for `shown`, run on a background thread. Checking touches the disk,
+/// and a network path or a dead drive can take seconds to answer, so the window never waits
+/// for it: until the answer arrives the last one is shown. One check runs at a time and the
+/// next one asks about the newest path only. An answer is asked for again after ten seconds.
+pub(super) fn cached_log_folder_problem(
+    ctx: &egui::Context,
+    id: egui::Id,
+    shown: &str,
+    check: impl Fn(&std::path::Path) -> Option<String> + Send + 'static,
+) -> Option<String> {
+    let now = ctx.input(|i| i.time);
+    let mut probe = ctx.data(|d| d.get_temp::<Probe>(id)).unwrap_or_default();
+    let spawn = {
+        let mut shared = probe.shared.lock().unwrap();
+        if let Some((path, result)) = shared.done.take() {
+            probe.answered = Some((path, now, result));
+        }
+        let fresh = probe
+            .answered
+            .as_ref()
+            .is_some_and(|(path, at, _)| path == shown && now - at < 10.0);
+        let spawn = !fresh && !shared.running;
+        shared.running |= spawn;
+        spawn
+    };
+    if spawn {
+        let shared = probe.shared.clone();
+        let ctx = ctx.clone();
+        let path = shown.to_string();
+        std::thread::spawn(move || {
+            let result = check(std::path::Path::new(&path));
+            let mut shared = shared.lock().unwrap();
+            shared.running = false;
+            shared.done = Some((path, result));
+            drop(shared);
+            ctx.request_repaint();
+        });
+    }
+    ctx.request_repaint_after(std::time::Duration::from_secs(10));
+    let result = probe.answered.as_ref().and_then(|(_, _, r)| r.clone());
+    ctx.data_mut(|d| d.insert_temp(id, probe));
+    result
+}
+
+/// The log folder row: the path in use, a chooser and a way to open it.
+fn log_folder_row(
+    ui: &mut Ui,
+    r: &Resolved,
+    o: &mut Overrides,
+    default_dir: &str,
+    action: &mut Option<LogFolderAction>,
+    chrome: &Chrome,
+) -> bool {
+    let mut changed = false;
+    let header = row_header(ui, "Log folder", &r.log_dir, o.log_dir.is_some(), chrome);
+    if header.clear {
+        o.log_dir = None;
+        changed = true;
+    }
+    let mut text = o.log_dir.clone().unwrap_or_else(|| r.log_dir.value.clone());
+    if ui
+        .add(
+            TextEdit::singleline(&mut text)
+                .hint_text(default_dir)
+                .desired_width(ui.available_width()),
+        )
+        .labelled_by(header.label)
+        .changed()
+    {
+        o.log_dir = Some(text.clone());
+        changed = true;
+    }
+    ui.horizontal(|ui| {
+        if ui.button("Browse...").clicked() {
+            *action = Some(LogFolderAction::Browse);
+        }
+        if ui.button("Open").clicked() {
+            *action = Some(LogFolderAction::Open);
+        }
+    });
+    let shown = if text.is_empty() { default_dir } else { &text };
+    // The whole path, wrapped, so a long one is never cut off by the field.
+    ui.add(egui::Label::new(RichText::new(shown).size(12.0).weak()).wrap());
+    let id = egui::Id::unique("linecon-log-folder-problem");
+    if let Some(problem) = cached_log_folder_problem(ui.ctx(), id, shown, log_folder_problem) {
+        ui.label(RichText::new(problem).size(12.0).color(chrome.danger));
+    }
+    changed
+}
+
+fn logging_rows(
+    ui: &mut Ui,
+    r: &Resolved,
+    o: &mut Overrides,
+    default_dir: &str,
+    action: &mut Option<LogFolderAction>,
+    chrome: &Chrome,
+) -> bool {
     let mut changed = false;
     toggle_row!(ui, "Session logging", r.logging, o.logging, chrome, changed);
     ui.label(
@@ -367,14 +531,7 @@ fn logging_rows(ui: &mut Ui, r: &Resolved, o: &mut Overrides, chrome: &Chrome) -
         .size(12.0)
         .color(chrome.muted),
     );
-    changed |= text_row(
-        ui,
-        "Log folder",
-        &r.log_dir,
-        &mut o.log_dir,
-        "Next to the config",
-        chrome,
-    );
+    changed |= log_folder_row(ui, r, o, default_dir, action, chrome);
     changed |= text_row(
         ui,
         "File name",
@@ -857,6 +1014,8 @@ impl App {
         let name_id = egui::Id::unique("linecon-settings-name");
         let mut connect = None;
         let mut changed = false;
+        let default_log_dir = self.location.logs_dir().display().to_string();
+        let mut folder_action = None;
         // The footer stays put while what is above it scrolls.
         const FOOTER: f32 = 42.0;
         egui::ScrollArea::vertical()
@@ -922,11 +1081,47 @@ impl App {
                         InspectTarget::Node(id) => self.config.overrides_mut(id),
                     };
                     if let Some(overrides) = overrides {
-                        changed |=
-                            settings_rows(ui, &resolved, overrides, &theme_names, section, chrome);
+                        changed |= settings_rows(
+                            ui,
+                            &resolved,
+                            overrides,
+                            &theme_names,
+                            section,
+                            &default_log_dir,
+                            &mut folder_action,
+                            chrome,
+                        );
                     }
                 }
             });
+        match folder_action {
+            Some(LogFolderAction::Browse) => self.browse_log_folder(ui.ctx(), target, &resolved),
+            Some(LogFolderAction::Open) => {
+                let own = match target {
+                    InspectTarget::Root => self.config.settings.log_dir.clone(),
+                    InspectTarget::Node(id) => self
+                        .config
+                        .overrides_mut(id)
+                        .and_then(|o| o.log_dir.clone()),
+                };
+                let dir = own.unwrap_or(resolved.log_dir.value.clone());
+                let dir = if dir.is_empty() {
+                    self.location.logs_dir()
+                } else {
+                    dir.into()
+                };
+                let _ = std::fs::create_dir_all(&dir);
+                // Only a folder is shown: a typed path that names a file would otherwise
+                // be opened by whatever program handles that kind of file.
+                if dir.is_dir() {
+                    self.reveal(&dir);
+                } else {
+                    self.info = Some(format!("{} is not a folder.", dir.display()));
+                }
+            }
+            None => {}
+        }
+        self.take_picked_log_folder(ui.ctx());
         if self.settings_wants_focus {
             self.settings_wants_focus = false;
             if is_session && section == SettingsSection::General {
@@ -944,7 +1139,7 @@ impl App {
                 }
             }
             ui.with_layout(UiLayout::right_to_left(Align::Center), |ui| {
-                let status = if self.save_error.is_some() {
+                let status = if self.save_error.is_some() || !self.can_save() {
                     RichText::new("Not saved").color(chrome.danger)
                 } else if self.saving() {
                     RichText::new("Saving…").color(chrome.muted)
@@ -1081,7 +1276,7 @@ impl App {
                     self.reveal_in_tree(id);
                     self.dirty = true;
                     self.save_if_needed();
-                    if self.save_error.is_none() {
+                    if self.save_error.is_none() && self.can_save() {
                         let place = draft
                             .parent
                             .and_then(|id| folders.iter().find(|(f, _)| *f == id))
