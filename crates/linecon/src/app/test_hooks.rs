@@ -151,6 +151,21 @@ impl App {
         *shared.failure.lock().unwrap() = Some(failure);
     }
 
+    /// Closes the focused pane with the engine's reason for failing to open.
+    pub fn demo_closed_reason(&mut self, reason: &str) {
+        let id = self.focused_pane().unwrap();
+        *self.panes[&id].pane.shared.status.lock().unwrap() = Status::Closed {
+            reason: Some(reason.into()),
+        };
+    }
+
+    /// The device the focused pane will open.
+    pub fn focused_serial_line_for_test(&self) -> Option<String> {
+        let id = self.focused_pane()?;
+        let line = self.panes[&id].pane.spec.settings.get("SerialLine");
+        line.map(str::to_string)
+    }
+
     pub fn demo_pending(&mut self, pending: Pending) {
         let id = self.focused_pane().unwrap();
         *self.panes[&id].pane.shared.pending.lock().unwrap() = Some(pending);
