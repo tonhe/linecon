@@ -781,4 +781,37 @@ mod tests {
             "the first part of the line was lost: {reply:?}"
         );
     }
+
+    #[test]
+    #[ignore = "fails until the token deadline also covers a line that never ends"]
+    fn a_trickle_without_a_token_does_not_keep_the_listener_busy() {
+        let (_server, port, token) = started("trickle");
+        let done = Arc::new(AtomicBool::new(false));
+        for _ in 0..MAX_CONNECTIONS {
+            let done = done.clone();
+            std::thread::spawn(move || {
+                let Ok(mut idle) = TcpStream::connect((Ipv4Addr::LOCALHOST, port)) else {
+                    return;
+                };
+                while !done.load(Ordering::SeqCst) && idle.write_all(b"x").is_ok() {
+                    std::thread::sleep(Duration::from_millis(200));
+                }
+            });
+        }
+        std::thread::sleep(AUTH_TIMEOUT + Duration::from_secs(2));
+        let mut client = TcpStream::connect((Ipv4Addr::LOCALHOST, port)).unwrap();
+        client
+            .set_read_timeout(Some(Duration::from_secs(5)))
+            .unwrap();
+        client
+            .write_all(format!("{token}\n{PING}").as_bytes())
+            .unwrap();
+        let mut reply = String::new();
+        let _ = BufReader::new(client).read_line(&mut reply);
+        done.store(true, Ordering::SeqCst);
+        assert!(
+            reply.contains("\"result\""),
+            "connections with no token still hold every slot: {reply:?}"
+        );
+    }
 }
