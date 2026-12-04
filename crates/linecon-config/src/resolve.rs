@@ -104,6 +104,8 @@ inheritable! {
 pub const FONT_SIZE_RANGE: std::ops::RangeInclusive<u16> = 8..=40;
 /// The range the settings window offers for the keepalive, in seconds.
 pub const KEEPALIVE_RANGE: std::ops::RangeInclusive<u32> = 0..=3600;
+/// The range the settings window offers for the scrollback, in lines.
+pub const SCROLLBACK_RANGE: std::ops::RangeInclusive<u32> = 1000..=1_000_000;
 
 impl Resolved {
     /// Hold values that came from a file to the ranges the settings window offers, so a
@@ -115,6 +117,7 @@ impl Resolved {
             .value
             .clamp(*FONT_SIZE_RANGE.start(), *FONT_SIZE_RANGE.end());
         self.keepalive_secs.value = self.keepalive_secs.value.min(*KEEPALIVE_RANGE.end());
+        self.scrollback_lines.value = self.scrollback_lines.value.min(*SCROLLBACK_RANGE.end());
         self
     }
 }
@@ -302,6 +305,19 @@ mod tests {
             core,
             sw,
         }
+    }
+
+    /// The settings window offers up to a million lines of scrollback. A hand-edited
+    /// or shared file gets no more than that.
+    #[test]
+    fn a_scrollback_size_from_a_file_is_held_to_the_offered_range() {
+        let mut t = tree();
+        t.config.settings.scrollback_lines = Some(u32::MAX);
+        assert!(t.config.resolve_root().scrollback_lines.value <= 1_000_000);
+        t.config.settings.scrollback_lines = None;
+        t.config.overrides_mut(t.sw).unwrap().scrollback_lines = Some(u32::MAX);
+        let resolved = t.config.resolve(t.sw).unwrap();
+        assert!(resolved.scrollback_lines.value <= 1_000_000);
     }
 
     #[test]
