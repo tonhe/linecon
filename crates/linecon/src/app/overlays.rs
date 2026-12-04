@@ -65,7 +65,11 @@ impl App {
 
     fn do_close(&mut self, ctx: &egui::Context, ask: CloseAsk) {
         match ask {
-            CloseAsk::Quit => self.finish_leaving(ctx, Leave::Quit),
+            CloseAsk::Quit => {
+                if self.can_leave(Leave::Quit) {
+                    self.finish_leaving(ctx, Leave::Quit);
+                }
+            }
             CloseAsk::Pane(id) => self.close_pane(id),
             CloseAsk::Tab(_) => {
                 for id in self.panes_for(ask) {
