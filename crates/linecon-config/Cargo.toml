@@ -11,14 +11,14 @@ aes = "0.9"
 argon2 = "0.5"
 blowfish = { version = "0.9", features = ["bcrypt"] }
 cbc = "0.2"
-chacha20poly1305 = "0.10"
+chacha20poly1305 = "0.11"
 directories = "6"
-getrandom = "0.3"
+getrandom = "0.4"
 linecon-engine = { path = "../linecon-engine" }
 roxmltree = "0.21"
 serde = { version = "1", features = ["derive"] }
 sha2 = "0.11"
-toml = "0.9"
+toml = "1.1"
 zeroize = "1"
 
 # Pure Rust on Linux: linking libdbus would break the portable binary.

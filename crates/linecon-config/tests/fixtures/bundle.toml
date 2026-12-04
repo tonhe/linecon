@@ -1,0 +1,60 @@
+format = "linecon-sessions-1"
+
+[settings]
+theme = "Nord"
+
+[[snippets]]
+name = "everywhere"
+text = '''
+show ver
+"quoted" \ and unicode é'''
+
+[[identities]]
+id = 1
+name = "ops"
+username = "netops"
+key_file = "/keys/a.ppk"
+use_agent = false
+
+[[nodes]]
+kind = "folder"
+id = 2
+name = "Site"
+collapsed = false
+
+[nodes.settings]
+identity = 1
+legacy_algorithms = true
+
+[[nodes.children]]
+kind = "folder"
+id = 3
+name = "Core"
+collapsed = false
+
+[nodes.children.settings]
+font_size = 18
+
+[[nodes.children.children]]
+kind = "session"
+id = 4
+name = "sw1"
+
+[nodes.children.children.target]
+protocol = "ssh"
+host = "10.0.0.1"
+port = 2222
+
+[nodes.children.children.settings]
+
+[[nodes]]
+kind = "session"
+id = 5
+name = "lab router"
+
+[nodes.target]
+protocol = "ssh"
+host = "192.0.2.7"
+port = 2222
+
+[nodes.settings]
