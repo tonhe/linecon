@@ -251,6 +251,10 @@ impl App {
         self.renaming.is_some()
     }
 
+    pub fn marked_for_test(&self) -> Vec<Id> {
+        self.marked.clone()
+    }
+
     pub fn selected_for_test(&self) -> Option<Id> {
         self.selected_node
     }
