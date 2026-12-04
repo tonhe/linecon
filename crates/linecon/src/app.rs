@@ -342,6 +342,8 @@ pub struct App {
     proposal_edit: Option<(u64, String)>,
     /// The proposal whose text has been scrolled to the end, so it can be approved.
     proposal_end_seen: Option<u64>,
+    /// The proposal the box showed last frame, and when that one first appeared.
+    proposal_shown: Option<(u64, std::time::Instant)>,
 }
 
 const AUTHOR: &str = "Tony Mattke";
@@ -616,6 +618,7 @@ impl App {
             revealed: None,
             proposal_edit: None,
             proposal_end_seen: None,
+            proposal_shown: None,
             vault,
             agent_view: Arc::default(),
             agent_server: None,

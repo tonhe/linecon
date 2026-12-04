@@ -3700,6 +3700,42 @@ fn a_proposal_too_long_to_show_is_not_sent_on_the_first_click() {
     );
 }
 
+/// A click meant for one proposal must not approve the next one that takes its place.
+#[test]
+fn a_proposal_that_takes_the_place_of_another_is_not_approved_by_a_quick_click() {
+    use serde_json::json;
+    let (mut h, host, id) = live_agent_pane();
+    for text in ["show clock\n", "reload\n"] {
+        let (error, answer) = agent_call(
+            host.as_ref(),
+            "send_text",
+            json!({ "session": id, "text": text }),
+        );
+        assert!(!error, "{answer}");
+    }
+    h.run_steps(3);
+    std::thread::sleep(std::time::Duration::from_millis(600));
+    h.run_steps(2);
+    h.get_by_label("Approve").click();
+    h.run_steps(1);
+    // The second proposal is in the box now, under the same pointer.
+    h.get_by_label("Approve").click();
+    h.run_steps(2);
+    assert_ne!(
+        agent_call(host.as_ref(), "get_proposal", json!({ "proposal": 2 })).1,
+        "sent",
+        "the second proposal was approved by the click meant for the first"
+    );
+    std::thread::sleep(std::time::Duration::from_millis(600));
+    h.run_steps(3);
+    h.get_by_label("Approve").click();
+    h.run_steps(3);
+    assert_eq!(
+        agent_call(host.as_ref(), "get_proposal", json!({ "proposal": 2 })).1,
+        "sent"
+    );
+}
+
 /// Every control a screen reader can land on says what it is. Walks the accessibility tree
 /// of the main screens and fails on any button, field or choice with no name.
 #[test]
