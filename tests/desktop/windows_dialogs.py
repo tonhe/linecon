@@ -125,14 +125,18 @@ def ssh_checks(window, device, sshd, user):
     press(window, "Cancel")
     time.sleep(2)
     device.record("cancelling the host key card logs nothing in", accepted(sshd) == 0)
+    print("INFO  after Cancel:", texts(window)[10:50], flush=True)
     keyboard.send_keys("^+w", pause=0.05)
     time.sleep(1)
+    print("INFO  after close:", texts(window)[10:50], flush=True)
 
     # Connect once: the next connection asks again, so nothing was stored.
     connect(window, url)
     hit = wait_text(window, "Unknown host key")
     device.record("the card shows again before connect once", bool(hit))
     if not hit:
+        print("INFO  texts at failure:", texts(window)[:80], flush=True)
+        screenshot("press-card-missing.png")
         return
     press(window, "Connect once")
     time.sleep(3)
