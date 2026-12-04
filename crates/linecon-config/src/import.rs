@@ -34,6 +34,24 @@ pub struct ImportResult {
     pub skipped: usize,
 }
 
+/// A path on a network share. On Windows, opening one signs in to its server as the user, so
+/// a file from someone else must not choose one.
+pub fn is_share_path(path: &str) -> bool {
+    path.starts_with("\\\\") || path.starts_with("//")
+}
+
+impl ImportResult {
+    /// Key files and serial lines that are network share paths, which an import leaves out.
+    pub fn share_paths(&self) -> usize {
+        self.sessions
+            .iter()
+            .map(|s| {
+                usize::from(is_share_path(&s.key_file)) + usize::from(is_share_path(&s.target.line))
+            })
+            .sum()
+    }
+}
+
 /// Adds sessions under a new folder and returns its id. Existing entries are
 /// untouched, so importing twice gives two folders rather than altered sessions.
 pub fn apply(config: &mut Config, result: &ImportResult) -> Option<Id> {
@@ -52,6 +70,14 @@ pub fn apply_with_passwords(
     let mut identities: HashMap<(String, String, String), Id> = HashMap::new();
     let mut passwords = Vec::new();
     for (index, session) in result.sessions.iter().enumerate() {
+        let mut session = session.clone();
+        if is_share_path(&session.key_file) {
+            session.key_file.clear();
+        }
+        if is_share_path(&session.target.line) {
+            session.target.line.clear();
+        }
+        let session = &session;
         let mut parent = root;
         let mut path = Vec::new();
         for folder in &session.folders {
@@ -966,6 +992,8 @@ pub struct BundleImport {
     pub new_logins: usize,
     /// Port forwards the file asked for, which were left out.
     pub removed_forwards: usize,
+    /// Key files and serial lines on a network share, which were left out.
+    pub removed_share_paths: usize,
 }
 
 /// Adds a bundle under a new folder, with fresh ids. Nothing existing changes, and
@@ -984,6 +1012,13 @@ pub fn import_bundle(config: &mut Config, text: &str) -> Result<BundleImport, St
     }
     let mut logins = HashMap::new();
     let mut new_logins = 0;
+    let mut removed_share_paths = 0;
+    for identity in &mut bundle.identities {
+        if is_share_path(&identity.key_file) {
+            identity.key_file.clear();
+            removed_share_paths += 1;
+        }
+    }
     for identity in &bundle.identities {
         let existing = config
             .identities
@@ -1030,8 +1065,12 @@ pub fn import_bundle(config: &mut Config, text: &str) -> Result<BundleImport, St
     walk_nodes(&mut bundle.nodes, &mut |node| {
         remap(node_settings(node));
         strip(node_settings(node));
-        if matches!(node, Node::Session(_)) {
+        if let Node::Session(s) = node {
             sessions += 1;
+            if is_share_path(&s.target.line) {
+                s.target.line.clear();
+                removed_share_paths += 1;
+            }
         }
         fresh.push(());
     });
@@ -1058,6 +1097,7 @@ pub fn import_bundle(config: &mut Config, text: &str) -> Result<BundleImport, St
         sessions,
         new_logins,
         removed_forwards,
+        removed_share_paths,
     })
 }
 
@@ -1191,7 +1231,6 @@ mod bundle_tests {
     /// Opening a key on a Windows share signs in to that server as the user, so a file
     /// from someone else must not choose one.
     #[test]
-    #[ignore = "an imported sessions file can point a login's key at a network share"]
     fn imported_login_does_not_keep_a_network_share_key() {
         let (mut source, _, sw) = sample();
         let who = source.resolve(sw).unwrap().identity.value;
@@ -1404,6 +1443,45 @@ Host sw1 sw1-alias\n    HostName=10.0.0.1\n    IdentityFile \"~/.ssh/net key\"\n
 Host bad\n    Port nonsense\n\n\
 Host *.lab\n    User labuser\n\n\
 Match host never\n    User matched\n";
+
+    /// A file from someone else must not pick a key or serial path on a network share.
+    #[test]
+    fn a_network_share_key_or_serial_line_is_left_out() {
+        let r = parse_ssh_config(
+            "Host a\n  HostName 192.0.2.1\n  IdentityFile //192.0.2.7/share/id\n\
+             Host b\n  HostName 192.0.2.2\n  IdentityFile \"\\\\192.0.2.7\\share\\id\"\n",
+        );
+        assert_eq!(r.share_paths(), 2);
+        let mut config = Config::default();
+        apply(&mut config, &r).unwrap();
+        assert!(config.identities.iter().all(|i| i.key_file.is_empty()));
+
+        let mut serial = ImportResult::default();
+        serial.sessions.push(Imported {
+            name: "console".into(),
+            target: Target {
+                line: r"\\192.0.2.7\share\com".into(),
+                ..Default::default()
+            },
+            ..Default::default()
+        });
+        assert_eq!(serial.share_paths(), 1);
+        let mut config = Config::default();
+        apply(&mut config, &serial).unwrap();
+        let sw = find_session(&config, "console");
+        assert!(sw.target.line.is_empty());
+    }
+
+    fn find_session<'a>(config: &'a Config, name: &str) -> &'a crate::SessionEntry {
+        fn walk<'a>(nodes: &'a [Node], name: &str) -> Option<&'a crate::SessionEntry> {
+            nodes.iter().find_map(|n| match n {
+                Node::Session(s) if s.name == name => Some(s),
+                Node::Folder(f) => walk(&f.children, name),
+                _ => None,
+            })
+        }
+        walk(&config.nodes, name).expect("session")
+    }
 
     #[test]
     fn ssh_config() {
