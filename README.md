@@ -88,6 +88,11 @@ for good, which removes the sidebar altogether.
 | Ctrl+Shift+PageUp / PageDown | Move the tab left / right (or drag the tab) |
 | Alt+arrows | Move between panes |
 
+Tabs can have windows of their own. Drag a tab out of its row, or right-click it and pick Move Tab to New Window,
+and it opens in a new window with its connection still running. Drag it onto another window's tab row to move it there,
+or onto the edge of a pane to split that pane with it. Where window positions are not known, as on Wayland, dragging a
+tab out always opens a new window; Move Tab to Window in the tab's menu moves it to another.
+
 Drop sessions from another tool on the window to import them: a SecureCRT XML export or Sessions folder, PuTTY or
 KiTTY `.reg` files and portable sessions, or an OpenSSH config. Folders are kept. SecureCRT passwords are decrypted
 into your OS secret store, asking for its configuration passphrase if you set one. Other tools' saved passwords are left
