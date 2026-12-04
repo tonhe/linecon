@@ -486,8 +486,31 @@ impl App {
                 retry_config = ui.button("Try again").clicked();
             });
         }
-        if let Some(message) = &self.save_error {
-            ui.label(RichText::new(message).color(chrome.danger));
+        let mut try_now = false;
+        if self.save_error.is_some() {
+            let since = self.unsaved_since.as_ref().map_or(String::new(), |t| {
+                format!(" If you quit now, changes since {t} are lost.")
+            });
+            ui.horizontal_wrapped(|ui| {
+                ui.label(
+                    RichText::new(format!(
+                        "Your changes are not saved yet. linecon0 can't write its settings file \
+                         and will keep trying.{since}"
+                    ))
+                    .color(chrome.danger),
+                );
+                try_now = ui.button("Try now").clicked();
+                show_folder |= ui.button("Show in folder").clicked();
+            });
+            ui.label(
+                RichText::new(format!(
+                    "{}. {}",
+                    capitalized(&self.save_failure_reason().unwrap_or_default()),
+                    self.save_failure_detail()
+                ))
+                .color(chrome.muted)
+                .small(),
+            );
         }
         if let Some(note) = self.takeover_note.clone() {
             ui.horizontal_wrapped(|ui| {
@@ -503,11 +526,19 @@ impl App {
         if try_again {
             self.retake_lock(true);
         }
+        if try_now {
+            self.save_now_or_retry();
+        }
+        if show_folder && self.save_error.is_some() {
+            if let Some(dir) = self.location.config_file().parent() {
+                self.reveal(&dir.to_path_buf());
+            }
+        }
         if let Some(problem) = self.config_error.clone() {
             if open_file {
                 self.reveal(&problem.path);
             }
-            if show_folder {
+            if show_folder && self.save_error.is_none() {
                 if let Some(dir) = problem.path.parent() {
                     self.reveal(dir);
                 }
@@ -887,4 +918,11 @@ impl App {
             ctx.memory_mut(|m| m.request_focus(row_id(base, target)));
         }
     }
+}
+
+fn capitalized(text: &str) -> String {
+    let mut chars = text.chars();
+    chars
+        .next()
+        .map_or_else(String::new, |c| c.to_uppercase().chain(chars).collect())
 }

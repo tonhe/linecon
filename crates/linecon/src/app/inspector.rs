@@ -1121,14 +1121,30 @@ impl App {
                 }
             }
             ui.with_layout(UiLayout::right_to_left(Align::Center), |ui| {
-                let status = if self.save_error.is_some() || !self.can_save() {
-                    RichText::new("Not saved").color(chrome.danger)
+                let mut hover = None;
+                let status = if let Some(reason) = self.save_failure_reason() {
+                    hover = Some(self.save_failure_detail());
+                    if ui.button("Try now").clicked() {
+                        self.save_now_or_retry();
+                    }
+                    RichText::new(format!("Not saved: {reason}. Trying again."))
+                        .color(chrome.danger)
+                } else if !self.can_save() {
+                    RichText::new(if self.held_elsewhere {
+                        "Not saved: another window has the settings"
+                    } else {
+                        "Not saved: the settings file could not be read"
+                    })
+                    .color(chrome.danger)
                 } else if self.saving() {
                     RichText::new("Saving…").color(chrome.muted)
                 } else {
                     RichText::new("Changes are saved").color(chrome.muted)
                 };
-                ui.label(status.size(12.0));
+                let label = ui.label(status.size(12.0));
+                if let Some(text) = hover {
+                    label.on_hover_text(text);
+                }
             });
         });
         if let Some(id) = connect {

@@ -133,6 +133,10 @@ If the settings file has a mistake in it, linecon0 says so across the top instea
 The file name, line and column are shown with the parser's message. The sessions are still in the file, and nothing is
 saved until it is fixed. "Open file" and "Show in folder" help with the repair, and "Try again" reads it again.
 
+If the settings cannot be written (a full disk, a read-only folder), a notice across the top says the changes are not
+saved, since when, and why, and linecon0 keeps trying every few seconds. "Try now" tries at once and "Show in folder"
+opens the folder. The footer of the settings panel gives the same reason, and "Changes saved." appears once it works.
+
 ## Agent access
 
 linecon0 can act as an [MCP](https://modelcontextprotocol.io) server so an AI agent can work in sessions you

@@ -4913,7 +4913,7 @@ fn a_second_window_says_plainly_that_it_cannot_save() {
     h.state_mut().inspect_root_for_test();
     h.run_steps(3);
     assert!(h.query_by_label("Changes are saved").is_none());
-    h.get_by_label("Not saved");
+    h.get_by_label("Not saved: another window has the settings");
 }
 
 /// Once the other window has closed, the second one takes over and reads the file again.
@@ -5023,4 +5023,73 @@ fn try_again_reads_a_repaired_settings_file() {
     assert!(h.state().config_has_folder_for_test("back"));
     // And saving works again.
     assert!(h.state().can_save_for_test());
+}
+
+/// A settings folder that cannot be written to, as a read-only disk or share would be.
+#[cfg(unix)]
+fn read_only_settings() -> (ConfigLocation, std::path::PathBuf) {
+    use std::os::unix::fs::PermissionsExt;
+    let place = location();
+    std::fs::create_dir_all(&place.dir).unwrap();
+    std::fs::set_permissions(&place.dir, std::fs::Permissions::from_mode(0o555)).unwrap();
+    let dir = place.dir.clone();
+    (place, dir)
+}
+
+#[cfg(unix)]
+fn writable_again(dir: &std::path::Path) {
+    use std::os::unix::fs::PermissionsExt;
+    std::fs::set_permissions(dir, std::fs::Permissions::from_mode(0o755)).unwrap();
+}
+
+/// Not a few small red lines under the quick connect field: a notice that says what is at
+/// stake, with the way to try again.
+#[cfg(unix)]
+#[test]
+fn a_failed_save_says_what_is_at_stake_and_can_be_tried_now() {
+    let (place, dir) = read_only_settings();
+    let mut app = App::new(place.clone());
+    app.config.add_folder(None, "new");
+    app.mark_dirty_for_test();
+    app.save_for_test();
+    let mut h = harness(app);
+    h.run_steps(3);
+    h.get_by_label_contains("Your changes are not saved yet");
+    h.get_by_label_contains("If you quit now, changes since");
+    h.get_by_label_contains("The settings file or its folder is read-only");
+    h.get_by_label("Show in folder").click();
+    h.run_steps(2);
+    assert_eq!(h.state().revealed_for_test(), Some(dir.clone()));
+    // Fixed, and tried at once rather than at the next retry.
+    writable_again(&dir);
+    h.get_by_label("Try now").click();
+    h.run_steps(3);
+    h.state_mut().save_for_test();
+    h.run_steps(3);
+    h.get_by_label("Changes saved.");
+    assert!(h.query_by_label_contains("not saved yet").is_none());
+    assert!(std::fs::read_to_string(place.config_file())
+        .unwrap()
+        .contains("new"));
+}
+
+/// The settings panel's footer gives the reason too, and the same way out.
+#[cfg(unix)]
+#[test]
+fn the_settings_footer_says_why_it_is_not_saved() {
+    let (place, dir) = read_only_settings();
+    let mut app = App::new(place);
+    app.hide_sidebar_for_test();
+    app.inspect_root_for_test();
+    app.mark_dirty_for_test();
+    app.save_for_test();
+    let mut h = harness(app);
+    h.run_steps(3);
+    h.get_by_label("Not saved: the settings file or its folder is read-only. Trying again.");
+    assert_eq!(
+        h.query_all_by_label("Try now").count(),
+        2,
+        "notice and footer"
+    );
+    writable_again(&dir);
 }

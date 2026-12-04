@@ -304,10 +304,7 @@ impl App {
     pub fn save_for_test(&mut self) {
         self.save_if_needed();
         match self.saver.wait(std::time::Duration::from_secs(10)) {
-            Some(Ok(())) => {
-                self.save_error = None;
-                self.last_failed_save = None;
-            }
+            Some(Ok(())) => self.save_recovered(),
             Some(Err(e)) => self.save_failed(e),
             None => {}
         }
