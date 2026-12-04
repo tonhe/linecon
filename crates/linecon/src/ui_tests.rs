@@ -4673,3 +4673,126 @@ fn a_fast_double_click_on_a_row_puts_the_keyboard_in_the_new_terminal() {
     assert_eq!(h.state().tab_count_for_test(), 1);
     assert!(h.state().keyboard_on_terminal_for_test(&h.ctx));
 }
+
+/// The Logging section has a Browse button for the log folder and an Open button for the
+/// folder in use.
+#[test]
+fn log_folder_has_browse_and_open_buttons() {
+    let mut app = App::new(location());
+    app.inspect_root_for_test();
+    let mut h = harness(app);
+    h.run_steps(3);
+    h.get_by_label("Logging").click();
+    h.run_steps(3);
+    h.get_by_label("Browse...").click();
+    h.run_steps(3);
+    assert!(h.state().folder_pick_asked_for_test());
+    h.get_by_label("Open").click();
+    h.run_steps(3);
+    let folder = h
+        .state()
+        .revealed_for_test()
+        .expect("Open shows the folder");
+    assert!(folder.ends_with("logs"), "{folder:?}");
+    assert!(
+        folder.is_dir(),
+        "the folder is made so there is something to open"
+    );
+}
+
+/// A folder chosen in the chooser lands in the field.
+#[test]
+fn a_chosen_log_folder_is_kept() {
+    let mut app = App::new(location());
+    app.set_root_log_dir_for_test("/somewhere/logs");
+    assert_eq!(
+        app.root_log_dir_for_test().as_deref(),
+        Some("/somewhere/logs")
+    );
+}
+
+/// A log folder that is a file, or that cannot be written, is reported under the field.
+#[test]
+fn a_log_folder_that_is_a_file_is_reported() {
+    let dir = std::env::temp_dir().join(format!("linecon-logdir-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let file = dir.join("plain.txt");
+    std::fs::write(&file, b"x").unwrap();
+    let problem = crate::app::log_folder_problem_for_test(&file).expect("a file is no folder");
+    assert!(problem.contains("not a folder"), "{problem}");
+    assert!(crate::app::log_folder_problem_for_test(&dir.join("new/deeper")).is_none());
+    assert!(crate::app::log_folder_problem_for_test(&dir).is_none());
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// A folder the user cannot write to is reported, whatever its read-only flag says: the check
+/// writes and removes a probe file (mode 577 has write bits set, yet the owner cannot write). A new folder under it cannot be made either.
+#[cfg(unix)]
+#[test]
+fn a_log_folder_without_write_permission_is_reported() {
+    use std::os::unix::fs::PermissionsExt;
+    let dir = std::env::temp_dir().join(format!("linecon-logdir-perm-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(0o577)).unwrap();
+    let here = crate::app::log_folder_problem_for_test(&dir);
+    let below = crate::app::log_folder_problem_for_test(&dir.join("new/deeper"));
+    std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(0o755)).unwrap();
+    let _ = std::fs::remove_dir_all(&dir);
+    assert!(here.expect("not writable").contains("cannot be written to"));
+    assert!(below
+        .expect("not writable")
+        .contains("cannot be written to"));
+}
+
+/// Open reveals a folder only. If the typed path names a file, it is not handed to the
+/// system's default handler.
+#[test]
+fn the_open_button_never_opens_a_file() {
+    let dir = std::env::temp_dir().join(format!("linecon-open-file-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    let file = dir.join("plain.txt");
+    std::fs::write(&file, b"x").unwrap();
+    let mut app = App::new(location());
+    app.inspect_root_for_test();
+    app.set_root_log_dir_for_test(file.to_str().unwrap());
+    let mut h = harness(app);
+    h.run_steps(3);
+    h.get_by_label("Logging").click();
+    h.run_steps(3);
+    h.get_by_label("Open").click();
+    h.run_steps(3);
+    let revealed = h.state().revealed_for_test();
+    let _ = std::fs::remove_dir_all(&dir);
+    assert_eq!(revealed, None, "a file must not be opened");
+}
+
+/// The folder check touches the disk, so it runs off the UI thread and once per path.
+#[test]
+fn the_log_folder_check_runs_in_the_background_once_per_path() {
+    use std::sync::{atomic::AtomicUsize, atomic::Ordering, Arc};
+    let ctx = egui::Context::default();
+    let runs = Arc::new(AtomicUsize::new(0));
+    let ask = |path: &str| {
+        for _ in 0..500 {
+            if let Some(answer) = crate::app::cached_log_folder_problem_for_test(&ctx, path, &runs)
+            {
+                if answer.ends_with(path) {
+                    return answer;
+                }
+            }
+            std::thread::sleep(std::time::Duration::from_millis(10));
+        }
+        panic!("no answer for {path}");
+    };
+    // The first frame has no answer yet: the window did not wait.
+    assert!(crate::app::cached_log_folder_problem_for_test(&ctx, "/a/b", &runs).is_none());
+    ask("/a/b");
+    for _ in 0..5 {
+        crate::app::cached_log_folder_problem_for_test(&ctx, "/a/b", &runs);
+    }
+    assert_eq!(runs.load(Ordering::SeqCst), 1);
+    ask("/a/c");
+    assert_eq!(runs.load(Ordering::SeqCst), 2);
+}
