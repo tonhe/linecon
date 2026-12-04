@@ -286,6 +286,17 @@ mod tests {
         assert!(mode.contains(TermMode::SGR_MOUSE));
     }
 
+    /// The terminal library cannot hold a double-width character in a single column: it
+    /// panics when one arrives, and resizing a screen that already shows one never returns.
+    /// The window never asks for one column today, but nothing here stops the next caller.
+    #[test]
+    #[ignore = "a one-column size is accepted"]
+    fn resize_refuses_a_single_column() {
+        let mut t = core();
+        t.resize(TermSize { cols: 1, rows: 4 });
+        assert_eq!(t.size(), TermSize { cols: 20, rows: 4 });
+    }
+
     #[test]
     fn resize_ignores_nonsense() {
         let mut t = core();
