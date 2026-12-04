@@ -591,7 +591,7 @@ impl App {
             manager_pick: 0,
             manager_enter: false,
             new_session: None,
-            settings_section: inspector::SettingsSection::General,
+            settings_section: inspector::SettingsSection::Connection,
             settings_wants_focus: false,
             scroll_to_node: None,
             manager_position: None,
@@ -1135,7 +1135,6 @@ impl App {
             Command::SessionSettings => {
                 let scope = self.snippet_scope();
                 self.inspector = Some(scope.map_or(InspectTarget::Root, InspectTarget::Node));
-                self.settings_section = inspector::SettingsSection::General;
                 self.settings_wants_focus = true;
             }
             Command::ExportSnippets => self.export_snippets(),

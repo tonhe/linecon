@@ -61,16 +61,31 @@ fn protocol_choice(ui: &mut Ui, current: &mut Protocol) -> bool {
     changed
 }
 
-/// The parts of the settings panel, so most of it fits without scrolling.
+/// The parts of the settings sheet, listed down its left side.
 #[derive(Clone, Copy, PartialEq, Eq, Debug, Default)]
 pub(super) enum SettingsSection {
     #[default]
-    General,
+    Connection,
     Terminal,
     Logging,
     Ssh,
     Serial,
     Snippets,
+    Logins,
+}
+
+impl SettingsSection {
+    pub(super) fn label(self) -> &'static str {
+        match self {
+            SettingsSection::Connection => "Connection",
+            SettingsSection::Terminal => "Terminal",
+            SettingsSection::Logging => "Logging",
+            SettingsSection::Ssh => "SSH",
+            SettingsSection::Serial => "Serial",
+            SettingsSection::Snippets => "Snippets",
+            SettingsSection::Logins => "Logins",
+        }
+    }
 }
 
 pub(super) fn target_editor(
@@ -786,30 +801,25 @@ enum NewSessionOutcome {
 }
 
 impl App {
-    /// The sections the editor offers for this target.
-    pub(super) fn settings_sections(
-        &self,
-        target: InspectTarget,
-        is_session: bool,
-    ) -> Vec<(SettingsSection, &'static str)> {
-        let serial = match target {
-            InspectTarget::Node(id) => self
-                .config
-                .session(id)
-                .is_some_and(|s| s.target.protocol == Protocol::Serial),
-            InspectTarget::Root => false,
+    /// The sections the sheet offers for this target, in order: a session has Serial only
+    /// when it is a serial session, folders and global settings add Snippets, and only
+    /// global settings has Logins.
+    pub(super) fn sections_for(&self, target: InspectTarget) -> Vec<SettingsSection> {
+        use SettingsSection::*;
+        let session = match target {
+            InspectTarget::Node(id) => self.config.session(id),
+            InspectTarget::Root => None,
         };
-        let mut sections = vec![
-            (SettingsSection::General, "General"),
-            (SettingsSection::Terminal, "Terminal"),
-            (SettingsSection::Logging, "Logging"),
-            (SettingsSection::Ssh, "SSH"),
-        ];
-        if !is_session || serial {
-            sections.push((SettingsSection::Serial, "Serial"));
-        }
-        if !is_session {
-            sections.push((SettingsSection::Snippets, "Snippets"));
+        let mut sections = vec![Connection, Terminal, Logging, Ssh];
+        match session {
+            Some(s) if s.target.protocol == Protocol::Serial => sections.push(Serial),
+            Some(_) => {}
+            None => {
+                sections.extend([Serial, Snippets]);
+                if target == InspectTarget::Root {
+                    sections.push(Logins);
+                }
+            }
         }
         sections
     }
@@ -829,7 +839,7 @@ impl App {
         let section = self.settings_section;
         let theme_names: Vec<String> = self.themes.iter().map(|t| t.name.clone()).collect();
         let mut changed = false;
-        if section == SettingsSection::General {
+        if section == SettingsSection::Connection {
             if let (InspectTarget::Node(id), true) = (target, is_session) {
                 if let Some(Node::Session(session)) = self.config.find_mut(id) {
                     changed |=
@@ -855,8 +865,9 @@ impl App {
                     )
                     .color(chrome.muted),
                 );
-                self.identities_section(ui, chrome);
             }
+        } else if section == SettingsSection::Logins {
+            self.identities_section(ui, chrome);
         } else if section == SettingsSection::Snippets {
             changed |= self.snippets_section(ui, target, chrome);
         } else {
@@ -1340,8 +1351,6 @@ impl App {
 
     /// Every login, shown under global settings.
     pub(super) fn identities_section(&mut self, ui: &mut Ui, chrome: &Chrome) {
-        ui.add_space(6.0);
-        ui.separator();
         ui.horizontal(|ui| {
             ui.label(RichText::new("All logins").size(13.0));
             ui.with_layout(UiLayout::right_to_left(Align::Center), |ui| {

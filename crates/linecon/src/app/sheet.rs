@@ -7,6 +7,9 @@ use inspector::SettingsSection;
 /// The sheet's area, so its place on screen can be found.
 pub(super) const SHEET_ID: &str = "linecon-settings-sheet";
 
+/// The width of the section list down the sheet's left side.
+const SECTION_LIST_WIDTH: f32 = 150.0;
+
 /// How the sheet was closed.
 enum Close {
     /// Esc, Done, the × or a click outside: the keyboard goes back where it was.
@@ -46,9 +49,11 @@ impl App {
             // Where the keyboard was before whatever opened the sheet took it.
             self.sheet_return_focus = self.focus_last_frame;
         }
-        let sections = self.settings_sections(target, is_session);
-        if !sections.iter().any(|(s, _)| *s == self.settings_section) {
-            self.settings_section = SettingsSection::General;
+        // The last section shown, when this target has it (FR-010). A session that stops
+        // being serial while the sheet is open loses Serial here too.
+        let sections = self.sections_for(target);
+        if !sections.contains(&self.settings_section) {
+            self.settings_section = SettingsSection::Connection;
         }
         // Read first: the modal takes Escape for itself. A list that is open gets it instead.
         let list_open = egui::Popup::is_any_open(ctx);
@@ -84,29 +89,54 @@ impl App {
                     });
                 });
                 ui.add_space(4.0);
-                ui.horizontal_wrapped(|ui| {
-                    for (section, text) in sections {
-                        if ui
-                            .selectable_label(self.settings_section == section, text)
-                            .clicked()
-                        {
-                            self.settings_section = section;
-                        }
-                    }
-                });
                 ui.separator();
-                // The footer stays put while what is above it scrolls.
+                // The footer stays put while the settings beside the list scroll.
                 const FOOTER: f32 = 48.0;
+                let (body, _) = ui.allocate_exact_size(
+                    vec2(
+                        ui.available_width(),
+                        (ui.available_height() - FOOTER).max(60.0),
+                    ),
+                    Sense::hover(),
+                );
+                let gap = ui.spacing().item_spacing.x;
+                let list_rect =
+                    Rect::from_min_size(body.min, vec2(SECTION_LIST_WIDTH, body.height()));
+                let line_x = list_rect.right() + gap;
+                let settings_rect = Rect::from_min_max(pos2(line_x + gap, body.top()), body.max);
+                let mut list = ui.new_child(
+                    UiBuilder::new()
+                        .max_rect(list_rect)
+                        .layout(UiLayout::top_down_justified(Align::Min)),
+                );
+                for section in sections {
+                    if list
+                        .selectable_label(self.settings_section == section, section.label())
+                        .clicked()
+                    {
+                        self.settings_section = section;
+                    }
+                }
+                ui.painter().vline(
+                    line_x,
+                    body.y_range(),
+                    ui.visuals().widgets.noninteractive.bg_stroke,
+                );
+                let mut settings = ui.new_child(
+                    UiBuilder::new()
+                        .max_rect(settings_rect)
+                        .layout(UiLayout::top_down(Align::Min)),
+                );
                 egui::ScrollArea::vertical()
                     .auto_shrink([false, false])
-                    .max_height((ui.available_height() - FOOTER).max(60.0))
-                    .show(ui, |ui| {
+                    .max_height(settings_rect.height())
+                    .show(&mut settings, |ui| {
                         changed |=
                             self.settings_body(ui, target, &resolved, is_session, name_id, chrome);
                     });
                 if self.settings_wants_focus {
                     self.settings_wants_focus = false;
-                    if is_session && self.settings_section == SettingsSection::General {
+                    if is_session && self.settings_section == SettingsSection::Connection {
                         ui.memory_mut(|m| m.request_focus(name_id));
                     }
                 }
