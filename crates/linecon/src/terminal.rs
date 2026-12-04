@@ -246,6 +246,19 @@ mod tests {
         assert!(out.bell);
     }
 
+    /// A title is a few words. One a megabyte long is kept whole, and the device can then
+    /// have the terminal keep thousands of copies of it.
+    #[test]
+    #[ignore = "a title of any length is kept"]
+    fn a_title_from_a_device_is_kept_short() {
+        let mut t = core();
+        let mut bytes = b"\x1b]0;".to_vec();
+        bytes.extend(std::iter::repeat_n(b'a', 1 << 20));
+        bytes.push(7);
+        let title = t.feed(&bytes).title.expect("a title");
+        assert!(title.len() <= 4096, "a title of {} bytes was kept", title.len());
+    }
+
     #[test]
     fn scrollback_keeps_history() {
         let mut t = core();
