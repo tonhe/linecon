@@ -79,10 +79,55 @@ pub struct TermCore {
     parser: Processor,
     outbox: Arc<Mutex<Outbox>>,
     size: TermSize,
+    strings: StringLimit,
+}
+
+/// The longest operating-system command (a title, a link) let through. The parser would
+/// otherwise collect one without end, and the terminal keeps thousands of saved titles.
+const MAX_OSC: usize = 2048;
+
+/// Cuts operating-system commands short before the parser sees them. What is over the limit
+/// is dropped, so a title is truncated and a string that never ends cannot grow.
+#[derive(Default)]
+struct StringLimit {
+    /// Bytes of the command being read, if one is open.
+    osc: Option<usize>,
+    /// The last byte was an escape.
+    after_esc: bool,
+}
+
+impl StringLimit {
+    fn filter(&mut self, data: &[u8], out: &mut Vec<u8>) {
+        for &b in data {
+            if let Some(len) = self.osc {
+                match b {
+                    0x07 | 0x18 | 0x1a => self.osc = None,
+                    0x1b => {
+                        self.osc = None;
+                        self.after_esc = true;
+                    }
+                    _ if len >= MAX_OSC => continue,
+                    _ => self.osc = Some(len + 1),
+                }
+            } else if self.after_esc {
+                self.after_esc = b == 0x1b;
+                if b == b']' {
+                    self.osc = Some(0);
+                }
+            } else {
+                self.after_esc = b == 0x1b;
+            }
+            out.push(b);
+        }
+    }
 }
 
 impl TermCore {
     pub fn new(size: TermSize, scrollback: usize) -> Self {
+        let size = TermSize {
+            cols: size.cols.max(2),
+            ..size
+        };
         let outbox = Arc::new(Mutex::new(Outbox::default()));
         let config = Config {
             scrolling_history: scrollback,
@@ -99,11 +144,28 @@ impl TermCore {
             parser: Processor::new(),
             outbox,
             size,
+            strings: StringLimit::default(),
+        }
+    }
+
+    /// Ends a hold on the screen that has run past its time limit. A device asks for a hold
+    /// while it redraws; one that never ends it must not freeze the screen.
+    pub fn release_overdue_hold(&mut self) {
+        let overdue = self
+            .parser
+            .sync_timeout()
+            .sync_timeout()
+            .is_some_and(|at| at <= std::time::Instant::now());
+        if overdue {
+            self.parser.stop_sync(&mut self.term);
         }
     }
 
     pub fn feed(&mut self, data: &[u8]) -> TermOutput {
-        self.parser.advance(&mut self.term, data);
+        self.release_overdue_hold();
+        let mut limited = Vec::with_capacity(data.len());
+        self.strings.filter(data, &mut limited);
+        self.parser.advance(&mut self.term, &limited);
         let mut outbox = self.outbox.lock().unwrap();
         TermOutput {
             replies: std::mem::take(&mut outbox.replies),
@@ -118,7 +180,8 @@ impl TermCore {
     }
 
     pub fn resize(&mut self, size: TermSize) {
-        if size != self.size && size.cols > 0 && size.rows > 0 {
+        // The terminal library cannot hold a double-width character in one column.
+        if size != self.size && size.cols >= 2 && size.rows > 0 {
             self.size = size;
             self.term.resize(size);
         }
@@ -127,6 +190,9 @@ impl TermCore {
     /// Leaves whatever mode the last connection set, keeping the text on screen. A link that
     /// dropped inside vim or tmux would otherwise turn pastes and clicks into garbage.
     pub fn reset_modes(&mut self) {
+        // A hold from the last connection must not hide the next one.
+        self.parser.stop_sync(&mut self.term);
+        self.strings = StringLimit::default();
         let _ = self.feed(
             b"\x1b[?1049l\x1b[?1l\x1b>\x1b[?25h\x1b[?7h\x1b[?2004l\
               \x1b[?1000l\x1b[?1002l\x1b[?1003l\x1b[?1005l\x1b[?1006l\x1b[0m\r\n",
@@ -208,7 +274,6 @@ mod tests {
 
     /// A device may ask the screen to hold still while it redraws, for a moment only.
     #[test]
-    #[ignore = "the hold never times out, so the screen stays frozen"]
     fn a_device_cannot_hold_the_screen_still_for_long() {
         let mut t = core();
         t.feed(b"\x1b[?2026h");
@@ -225,7 +290,6 @@ mod tests {
 
     /// A link that dropped during a hold must not leave the next connection invisible.
     #[test]
-    #[ignore = "a hold survives the reset between connections"]
     fn a_hold_does_not_outlive_its_connection() {
         let mut t = core();
         t.feed(b"\x1b[?2026h");
@@ -281,7 +345,6 @@ mod tests {
     /// A title is a few words. One a megabyte long is kept whole, and the device can then
     /// have the terminal keep thousands of copies of it.
     #[test]
-    #[ignore = "a title of any length is kept"]
     fn a_title_from_a_device_is_kept_short() {
         let mut t = core();
         let mut bytes = b"\x1b]0;".to_vec();
@@ -322,11 +385,34 @@ mod tests {
     /// panics when one arrives, and resizing a screen that already shows one never returns.
     /// The window never asks for one column today, but nothing here stops the next caller.
     #[test]
-    #[ignore = "a one-column size is accepted"]
     fn resize_refuses_a_single_column() {
         let mut t = core();
         t.resize(TermSize { cols: 1, rows: 4 });
         assert_eq!(t.size(), TermSize { cols: 20, rows: 4 });
+    }
+
+    /// A string that never ends must not be collected without limit, and text after a
+    /// string that does end must come through untouched.
+    #[test]
+    fn an_unended_string_is_cut_and_later_text_is_kept() {
+        let mut t = core();
+        let mut bytes = b"\x1b]0;".to_vec();
+        bytes.extend(std::iter::repeat_n(b'a', 10 * MAX_OSC));
+        let out = t.feed(&bytes);
+        assert!(out.title.is_none());
+        // The string ends with a bell, even though most of it was dropped.
+        let out = t.feed(b"\x07ok");
+        assert!(out.title.expect("a title").len() <= MAX_OSC);
+        assert!(t.visible_lines()[0].starts_with("ok"));
+        // An escape and a backslash end one as well.
+        t.feed(b"\x1b]0;x\x1b\\more");
+        assert!(t.visible_lines()[0].contains("okmore"));
+    }
+
+    #[test]
+    fn a_one_column_terminal_is_made_two() {
+        let t = TermCore::new(TermSize { cols: 1, rows: 4 }, 10);
+        assert_eq!(t.size().cols, 2);
     }
 
     #[test]

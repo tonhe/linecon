@@ -589,7 +589,11 @@ fn pump(session: Arc<Session>, shared: Arc<PaneShared>, spec: PaneSpec, repaint:
     while !shared.stop.load(Ordering::SeqCst) {
         let event = match session.recv_timeout(Duration::from_millis(100)) {
             Ok(event) => event,
-            Err(RecvError::Timeout) => continue,
+            Err(RecvError::Timeout) => {
+                // A quiet device must not leave the screen held.
+                shared.core.lock().unwrap().release_overdue_hold();
+                continue;
+            }
             Err(RecvError::Disconnected) => break,
         };
         match event {
