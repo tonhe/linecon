@@ -84,6 +84,22 @@ def wait_text(window, needle, timeout=20):
     return []
 
 
+def connect_expecting(window, url, needle, first=12, second=20):
+    """Quick connect, and retry once if the expected text never shows.
+
+    After a tab closes, the first Enter can land before the box takes focus again
+    (the box is left empty and no tab opens), so confirm by the result and try again.
+    """
+    connect(window, url)
+    hit = wait_text(window, needle, first)
+    if hit:
+        return hit
+    print(f"INFO  {needle!r} did not show after the first connect; retrying", flush=True)
+    time.sleep(1)
+    connect(window, url)
+    return wait_text(window, needle, second)
+
+
 def press(window, title, timeout=20, shot=None):
     """Waits for the button to exist and be enabled, then clicks it.
 
@@ -131,8 +147,7 @@ def ssh_checks(window, device, sshd, user):
     print("INFO  after close:", texts(window)[10:50], flush=True)
 
     # Connect once: the next connection asks again, so nothing was stored.
-    connect(window, url)
-    hit = wait_text(window, "Unknown host key")
+    hit = connect_expecting(window, url, "Unknown host key")
     device.record("the card shows again before connect once", bool(hit))
     if not hit:
         print("INFO  texts at failure:", texts(window)[:80], flush=True)
@@ -143,8 +158,7 @@ def ssh_checks(window, device, sshd, user):
     print("INFO  after Connect once:", texts(window)[:40], flush=True)
     keyboard.send_keys("^+w", pause=0.05)
     time.sleep(1)
-    connect(window, url)
-    hit = wait_text(window, "Unknown host key")
+    hit = connect_expecting(window, url, "Unknown host key")
     device.record("connect once stores no key", bool(hit), f": {hit[:1]}")
     if not hit:
         return
