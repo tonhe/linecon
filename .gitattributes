@@ -1,2 +1,2 @@
 vendor/putty/** -text
-crates/linecon-config/tests/fixtures/** text eol=lf
+crates/linecon-config/tests/fixtures/*.toml text eol=lf
