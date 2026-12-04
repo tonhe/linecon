@@ -886,6 +886,15 @@ impl App {
                                 "Always trust and remember new host keys",
                             )
                             .changed();
+                        ui.label(
+                            RichText::new(
+                                "Hosts seen for the first time connect without asking, and \
+                                 their fingerprint is shown in the terminal. A key that differs \
+                                 from a remembered one always asks.",
+                            )
+                            .color(chrome.muted),
+                        );
+                        ui.separator();
                         // Stored the other way round, so an old file means "ask".
                         let mut ask = !self.config.skip_close_confirm;
                         if ui
@@ -903,14 +912,6 @@ impl App {
                             .color(chrome.muted),
                         );
                         ui.separator();
-                        ui.label(
-                            RichText::new(
-                                "Hosts seen for the first time connect without asking, and \
-                                 their fingerprint is shown in the terminal. A key that differs \
-                                 from a remembered one always asks.",
-                            )
-                            .color(chrome.muted),
-                        );
                         self.identities_section(ui, chrome);
                     }
                 } else if section == SettingsSection::Snippets {
