@@ -4402,3 +4402,69 @@ fn a_key_passphrase_is_never_sent_as_a_password() {
     );
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+/// Pressing on the first letter of a word and dragging across it selects the whole word: the
+/// selection starts at the press, not where egui decides the press has become a drag.
+#[test]
+fn a_drag_selects_from_the_press_point() {
+    use crate::pane::{Pane, PaneSpec};
+    use crate::terminal_view::{cell_size, PADDING};
+    use alacritty_terminal::index::Point;
+    use std::sync::Arc;
+    let spec = PaneSpec {
+        name: "s".into(),
+        session_id: None,
+        settings: linecon_engine::settings::Settings::raw("demo", 1),
+        policy: AlgorithmPolicy::modern(),
+        log: None,
+        log_at_start: false,
+        scrollback: 100,
+        copy_on_select: false,
+        auto_reconnect: false,
+        accept_weak: false,
+        trust_new_host_keys: false,
+        password: None,
+    };
+    let pane = Arc::new(Pane::offline(spec, Arc::new(|| {})));
+    pane.shared.core.lock().unwrap().feed(b"beta gamma\r\n");
+    let theme = crate::themes::builtin().remove(0);
+    let cell = std::cell::Cell::new(egui::Vec2::ZERO);
+    let rect = std::cell::Cell::new(egui::Rect::NOTHING);
+    let mut anchor: Option<Point> = None;
+    let shown = pane.clone();
+    let pane_id = egui::Id::unique("pane");
+    let mut h = Harness::new_ui(|ui| {
+        let area = ui.max_rect();
+        let font = egui::FontId::monospace(14.0);
+        cell.set(cell_size(ui, &font));
+        rect.set(area);
+        crate::terminal_view::show(
+            ui,
+            area,
+            pane_id,
+            &shown,
+            &theme,
+            14.0,
+            false,
+            true,
+            &Default::default(),
+            &mut anchor,
+        );
+    });
+    h.run_steps(3);
+    let (cell, rect) = (cell.get(), rect.get());
+    // One pixel inside the first letter, then across "beta" and into the space after it.
+    let y = rect.top() + PADDING + cell.y / 2.0;
+    let from = egui::pos2(rect.left() + PADDING + 1.0, y);
+    let to = egui::pos2(rect.left() + PADDING + cell.x * 4.4, y);
+    h.hover_at(from);
+    h.run();
+    h.drag_at(from);
+    h.run();
+    h.hover_at(to);
+    h.run_steps(2);
+    h.drop_at(to);
+    h.run_steps(2);
+    let text = pane.shared.core.lock().unwrap().term.selection_to_string();
+    assert_eq!(text.as_deref(), Some("beta"));
+}

@@ -603,12 +603,17 @@ fn handle_mouse(
     };
     let col = (((pos.x - origin.x) / cell.x).floor().max(0.0) as usize).min(size.cols - 1);
     let row = (((pos.y - origin.y) / cell.y).floor().max(0.0) as usize).min(size.rows - 1);
-    let side = if (pos.x - origin.x) % cell.x > cell.x / 2.0 {
-        Side::Right
-    } else {
-        Side::Left
+    let cell_at = |at: egui::Pos2| {
+        let col = (((at.x - origin.x) / cell.x).floor().max(0.0) as usize).min(size.cols - 1);
+        let row = (((at.y - origin.y) / cell.y).floor().max(0.0) as usize).min(size.rows - 1);
+        let side = if (at.x - origin.x) % cell.x > cell.x / 2.0 {
+            Side::Right
+        } else {
+            Side::Left
+        };
+        (Point::new(Line(row as i32 - offset), Column(col)), side)
     };
-    let point = Point::new(Line(row as i32 - offset), Column(col));
+    let (point, side) = cell_at(pos);
 
     // Shift always means local selection, even when an application took the mouse.
     let reporting = mode.intersects(TermMode::MOUSE_MODE) && !mods.shift;
@@ -689,9 +694,17 @@ fn handle_mouse(
         return;
     }
     if response.drag_started_by(PointerButton::Primary) {
-        *anchor = Some(point);
-        pane.shared.core.lock().unwrap().term.selection =
-            Some(Selection::new(SelectionType::Simple, point, side));
+        // A drag is only recognised a few pixels after the press, so the selection starts
+        // where the button went down, not where the pointer is by then.
+        let (press_point, press_side) = ctx
+            .input(|i| i.pointer.press_origin())
+            .map_or((point, side), cell_at);
+        *anchor = Some(press_point);
+        pane.shared.core.lock().unwrap().term.selection = Some(Selection::new(
+            SelectionType::Simple,
+            press_point,
+            press_side,
+        ));
     } else if response.dragged_by(PointerButton::Primary) && anchor.is_some() {
         if let Some(selection) = pane.shared.core.lock().unwrap().term.selection.as_mut() {
             selection.update(point, side);
