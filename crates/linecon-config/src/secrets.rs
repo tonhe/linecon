@@ -319,6 +319,18 @@ impl Vault {
         self.store.is_none()
     }
 
+    /// True when passwords live in the encrypted file, the only store that can be locked.
+    pub fn is_file_backed(&self) -> bool {
+        !self.file.as_os_str().is_empty() && self.location == "an encrypted file"
+    }
+
+    /// Forgets the opened passwords. Only the encrypted file can be locked again.
+    pub fn lock(&mut self) {
+        if self.is_file_backed() {
+            self.store = None;
+        }
+    }
+
     /// True if unlocking will create a new file, so the passphrase is being chosen.
     pub fn is_new(&self) -> bool {
         !self.file.exists()

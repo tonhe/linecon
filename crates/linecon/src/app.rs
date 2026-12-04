@@ -43,6 +43,8 @@ mod logins;
 mod manager;
 mod menus;
 mod overlays;
+#[cfg(test)]
+pub(crate) use overlays::unlock_error_text;
 mod panes;
 mod remembered;
 mod saver;
@@ -1038,15 +1040,28 @@ impl App {
     fn open_saved(&mut self, id: Id) {
         // A saved password needs the vault open first; asking now beats failing
         // over to a password prompt the user thought they had dealt with.
+        // Only a connection that can use the password is worth asking for: serial never
+        // does, and Telnet or Raw only through a jump host.
         let needs_vault = self
             .config
             .resolve(id)
-            .and_then(|r| r.identity(&self.config).map(|i| i.has_password))
-            .unwrap_or(false);
+            .zip(self.config.session(id))
+            .is_some_and(|(r, s)| {
+                let uses_password = match s.target.protocol {
+                    Protocol::Ssh => true,
+                    Protocol::Telnet | Protocol::Raw => !r.jump_host.value.is_empty(),
+                    Protocol::Serial => false,
+                };
+                uses_password && r.identity(&self.config).is_some_and(|i| i.has_password)
+            });
         if needs_vault && self.vault.lock().unwrap().is_locked() {
+            let name = self.config.session(id).map(|s| s.name.clone()).unwrap_or_default();
             self.unlock = Some(Unlock {
                 then_open: Some(id),
-                ..Default::default()
+                ..Unlock::because(
+                    format!("{name} signs in with a saved password, and saved passwords are locked."),
+                    "Skip opens the session and asks for the password there.",
+                )
             });
             return;
         }
@@ -1238,7 +1253,10 @@ impl App {
             }
             Command::OpenUrl(url) => ctx.open_url(egui::OpenUrl::new_tab(url)),
             Command::About => self.about_open = true,
-            Command::LockPasswords => {}
+            Command::LockPasswords => {
+                self.vault.lock().unwrap().lock();
+                self.info = Some("Saved passwords are locked.".to_string());
+            }
             Command::SessionManager => self.manager_open = !self.manager_open,
             Command::ToggleSessionManagerPreference => {
                 self.config.use_session_manager = !self.config.use_session_manager;
