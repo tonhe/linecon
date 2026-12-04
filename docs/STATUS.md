@@ -25,6 +25,8 @@
   A tab can also be dragged onto another window's tab row, or anywhere over that window to go
   at the end of its row. Where the system does not say where windows are, as on Wayland, a
   dragged tab always opens a new window.
+  Dropped near the edge of a pane, in its own window or another, a tab's panes split that pane
+  on that side instead, and the tab closes. The half it will take is shaded while hovering.
   Not yet in the macOS menu bar. Tested headlessly only.
 
 - Saved identities: username, key file, agent and password, inherited through folders. Passwords

@@ -28,6 +28,8 @@ pub(super) struct TabWindow {
     pub(super) screen: Option<Rect>,
     /// Each tab's place on its tab row when last drawn, in its own points. Empty with no row.
     pub(super) row: Vec<Rect>,
+    /// Each pane of the tab in front and its place when last drawn, in its own points.
+    pub(super) panes: Vec<(PaneId, Rect)>,
 }
 
 impl TabWindow {
@@ -44,6 +46,7 @@ impl TabWindow {
             last_rect: None,
             screen: None,
             row: Vec::new(),
+            panes: Vec::new(),
         }
     }
 
@@ -53,6 +56,39 @@ impl TabWindow {
         } else {
             egui::ViewportId::from_hash_of(("linecon-tabs", self.key))
         }
+    }
+}
+
+/// A side of a pane.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(super) enum Side {
+    Left,
+    Right,
+    Top,
+    Bottom,
+}
+
+impl Side {
+    /// Whether a tab put on this side sits above or below the pane, rather than beside it.
+    pub(super) fn vertical(self) -> bool {
+        matches!(self, Side::Top | Side::Bottom)
+    }
+
+    /// Whether a tab put on this side comes first, left of or above the pane.
+    pub(super) fn first(self) -> bool {
+        matches!(self, Side::Left | Side::Top)
+    }
+
+    /// The part of `rect` a tab put on this side would take.
+    pub(super) fn half(self, rect: Rect) -> Rect {
+        let mut half = rect;
+        match self {
+            Side::Left => half.max.x = rect.center().x,
+            Side::Right => half.min.x = rect.center().x,
+            Side::Top => half.max.y = rect.center().y,
+            Side::Bottom => half.min.y = rect.center().y,
+        }
+        half
     }
 }
 
@@ -77,6 +113,12 @@ pub(super) struct TabDrag {
 pub(super) enum DropTarget {
     /// Between two tabs of a window's tab row: `slot` is the place it would take.
     Row { window: usize, slot: usize },
+    /// Near one side of a pane in a window: the tab's panes go on that side of it.
+    PaneEdge {
+        window: usize,
+        pane: PaneId,
+        side: Side,
+    },
     /// Outside its window: into a new window of its own, with its corner at `at` when the
     /// screen position is known.
     NewWindow { at: Option<Pos2> },
@@ -246,6 +288,85 @@ impl App {
         true
     }
 
+    /// Puts a tab's panes on one side of `pane`, splitting it, and closes the tab. The tab
+    /// that held `pane` becomes the active tab, with the moved tab's pane focused, and its
+    /// window comes to the front. Returns whether anything moved: a tab cannot split one of
+    /// its own panes.
+    pub(super) fn split_with_tab(
+        &mut self,
+        src: usize,
+        tab: usize,
+        dst: usize,
+        pane: PaneId,
+        side: Side,
+    ) -> bool {
+        let holds = |tab: &Tab| {
+            let mut panes = Vec::new();
+            tab.layout.panes(&mut panes);
+            panes.contains(&pane)
+        };
+        let Some(moving) = self.windows.get(src).and_then(|w| w.tabs.get(tab)) else {
+            return false;
+        };
+        if holds(moving)
+            || !self
+                .windows
+                .get(dst)
+                .is_some_and(|w| w.tabs.iter().any(holds))
+        {
+            return false;
+        }
+        let source = &mut self.windows[src];
+        let moved = source.tabs.remove(tab);
+        if source.active_tab > tab || source.active_tab >= source.tabs.len() {
+            source.active_tab = source.active_tab.saturating_sub(1);
+        }
+        let target = &mut self.windows[dst];
+        let index = target.tabs.iter().position(holds).expect("checked above");
+        let into = &mut target.tabs[index];
+        into.layout
+            .put_beside(pane, &moved.layout, side.vertical(), side.first());
+        into.focused = moved.focused;
+        target.active_tab = index;
+        target.picking_new_tab = false;
+        target.wants_focus = true;
+        self.bring_to_front(dst);
+        self.current = dst;
+        true
+    }
+
+    /// The pane of `window` with `point` (in that window's points) in its outer quarter, and
+    /// the side it is near. Never a pane of the tab being dragged.
+    pub(super) fn pane_edge(
+        &self,
+        window: usize,
+        point: Pos2,
+        drag: &TabDrag,
+    ) -> Option<(PaneId, Side)> {
+        let target = self.windows.get(window)?;
+        let mut own = Vec::new();
+        if drag.window == window {
+            if let Some(tab) = target.tabs.get(drag.tab) {
+                tab.layout.panes(&mut own);
+            }
+        }
+        let &(pane, rect) = target
+            .panes
+            .iter()
+            .find(|(pane, rect)| !own.contains(pane) && rect.contains(point))?;
+        let x = (point.x - rect.left()) / rect.width().max(1.0);
+        let y = (point.y - rect.top()) / rect.height().max(1.0);
+        let (near, side) = [
+            (x, Side::Left),
+            (1.0 - x, Side::Right),
+            (y, Side::Top),
+            (1.0 - y, Side::Bottom),
+        ]
+        .into_iter()
+        .min_by(|a, b| a.0.total_cmp(&b.0))?;
+        (near < 0.25).then_some((pane, side))
+    }
+
     /// What each window is called in the menus that move a tab to it: `main window` for the
     /// main one, else its active tab's name, with ` (2)` and on for later windows of the same
     /// name.
@@ -375,6 +496,7 @@ impl App {
                 .show(ui, |ui| self.tab_bar(ui, chrome));
         }
 
+        self.window_mut().panes.clear();
         let central = ui.available_rect_before_wrap();
         ui.painter()
             .rect_filled(central, CornerRadius::ZERO, background);

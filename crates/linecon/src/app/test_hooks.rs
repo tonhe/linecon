@@ -570,6 +570,60 @@ impl App {
         });
     }
 
+    /// Holds tab `tab` of window `src` over the `side` edge ("left", "right", "top" or
+    /// "bottom") of `pane` in window `dst`, until `release_tab_drag_for_test`.
+    pub fn drag_tab_onto_pane_for_test(
+        &mut self,
+        src: usize,
+        tab: usize,
+        dst: usize,
+        pane: PaneId,
+        side: &str,
+    ) {
+        let side = match side {
+            "left" => super::windows::Side::Left,
+            "right" => super::windows::Side::Right,
+            "top" => super::windows::Side::Top,
+            "bottom" => super::windows::Side::Bottom,
+            other => panic!("no side {other}"),
+        };
+        self.tab_drag = Some(super::TabDrag {
+            window: src,
+            tab,
+            grab: egui::Vec2::ZERO,
+            last_pos: None,
+            target: super::DropTarget::PaneEdge {
+                window: dst,
+                pane,
+                side,
+            },
+            pinned: Some(false),
+        });
+    }
+
+    /// Each pane of window `window`'s tab in front, and where it was last drawn.
+    pub fn window_pane_rects_for_test(&self, window: usize) -> Vec<(PaneId, egui::Rect)> {
+        self.windows[window].panes.clone()
+    }
+
+    /// Where tab `tab` of window `src` would land with the pointer at `pos` in that window,
+    /// as the drop target's debug text.
+    pub fn drop_target_for_test(&mut self, src: usize, tab: usize, pos: egui::Pos2) -> String {
+        let drag = super::TabDrag {
+            window: src,
+            tab,
+            grab: egui::Vec2::ZERO,
+            last_pos: None,
+            target: super::DropTarget::Nothing,
+            pinned: None,
+        };
+        let current = std::mem::replace(&mut self.current, src);
+        let places = self.windows[src].row.clone();
+        let target = self.drop_target(&drag, Some(pos), &places);
+        self.current = current;
+        format!("{target:?}")
+    }
+
     /// Lets go of the tab held by `drag_tab_onto_row_for_test`.
     pub fn release_tab_drag_for_test(&mut self) {
         if let Some(drag) = self.tab_drag.as_mut() {

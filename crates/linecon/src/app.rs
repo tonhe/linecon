@@ -106,6 +106,29 @@ impl Layout {
         }
     }
 
+    /// Splits `target` with `new` on one side of it: first (left or above) or second.
+    fn put_beside(&mut self, target: PaneId, new: &Layout, vertical: bool, first: bool) -> bool {
+        match self {
+            Layout::Leaf(id) if *id == target => {
+                let old = Box::new(Layout::Leaf(target));
+                let new = Box::new(new.clone());
+                let (a, b) = if first { (new, old) } else { (old, new) };
+                *self = Layout::Split {
+                    vertical,
+                    ratio: 0.5,
+                    a,
+                    b,
+                };
+                true
+            }
+            Layout::Leaf(_) => false,
+            Layout::Split { a, b, .. } => {
+                a.put_beside(target, new, vertical, first)
+                    || b.put_beside(target, new, vertical, first)
+            }
+        }
+    }
+
     /// Removes a pane, collapsing its parent. Returns false if this whole
     /// layout was that pane.
     fn remove(&mut self, target: PaneId) -> bool {

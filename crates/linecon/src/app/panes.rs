@@ -17,6 +17,7 @@ impl App {
     ) -> Layout {
         match layout {
             Layout::Leaf(id) => {
+                self.window_mut().panes.push((*id, rect));
                 self.draw_pane(ui, *id, rect, chrome);
                 layout.clone()
             }
@@ -484,11 +485,7 @@ impl App {
         }
         if drag.window != current {
             // Another window's tab: this window only shows where it would land.
-            if let DropTarget::Row { window, slot } = drag.target {
-                if window == current {
-                    drop_marker(ui, chrome, places, slot);
-                }
-            }
+            self.show_drop_target(ui, chrome, places, drag.target);
             return;
         }
         let dropped = match drag.pinned {
@@ -520,6 +517,9 @@ impl App {
                 DropTarget::Row { window, slot } => {
                     self.move_tab_to_window(current, from, window, slot);
                 }
+                DropTarget::PaneEdge { window, pane, side } => {
+                    self.split_with_tab(current, from, window, pane, side);
+                }
                 DropTarget::NewWindow { at } => {
                     self.tear_off(current, from, at);
                 }
@@ -528,16 +528,48 @@ impl App {
             return;
         }
         ui.ctx().set_cursor_icon(egui::CursorIcon::Grabbing);
-        if let DropTarget::Row { window, slot } = target {
-            if window == current {
+        self.show_drop_target(ui, chrome, places, target);
+    }
+
+    /// Marks where a dragged tab would land, when that is in the current window: a line on
+    /// its row, or the half of a pane it would take.
+    fn show_drop_target(&self, ui: &Ui, chrome: &Chrome, places: &[Rect], target: DropTarget) {
+        let current = self.current;
+        match target {
+            DropTarget::Row { window, slot } if window == current => {
                 drop_marker(ui, chrome, places, slot);
             }
+            DropTarget::PaneEdge { window, pane, side } if window == current => {
+                let Some(&(_, rect)) = self.window().panes.iter().find(|(p, _)| *p == pane) else {
+                    return;
+                };
+                // Over the panes, which the tab row's own painter cannot reach.
+                let layer = egui::LayerId::new(
+                    egui::Order::Foreground,
+                    egui::Id::unique("linecon-tab-drop"),
+                );
+                let painter = ui.ctx().layer_painter(layer);
+                let half = side.half(rect);
+                painter.rect_filled(half, CornerRadius::ZERO, chrome.accent.gamma_multiply(0.25));
+                painter.rect_stroke(
+                    half,
+                    CornerRadius::ZERO,
+                    Stroke::new(1.0, chrome.accent),
+                    egui::StrokeKind::Inside,
+                );
+            }
+            _ => {}
         }
     }
 
     /// Where a tab dragged out of the current window would land with the pointer at `pos`,
     /// in that window's points.
-    fn drop_target(&self, drag: &TabDrag, pos: Option<egui::Pos2>, places: &[Rect]) -> DropTarget {
+    pub(super) fn drop_target(
+        &self,
+        drag: &TabDrag,
+        pos: Option<egui::Pos2>,
+        places: &[Rect],
+    ) -> DropTarget {
         let Some(pos) = pos else {
             return DropTarget::Nothing;
         };
@@ -558,7 +590,14 @@ impl App {
             };
         }
         if area.is_none_or(|a| a.contains(pos)) {
-            return DropTarget::Nothing;
+            return match self.pane_edge(current, pos, drag) {
+                Some((pane, side)) => DropTarget::PaneEdge {
+                    window: current,
+                    pane,
+                    side,
+                },
+                None => DropTarget::Nothing,
+            };
         }
         // On screen, where every window's place is known.
         let point = self.window().screen.map(|s| s.min + pos.to_vec2());
@@ -573,11 +612,14 @@ impl App {
                 .iter()
                 .fold(Rect::NOTHING, |row, place| row.union(*place))
                 .expand(8.0);
-            let slot = if row.y_range().contains(local.y) {
-                drop_slot(&target.row, local.x).unwrap_or(target.tabs.len())
-            } else {
-                target.tabs.len()
-            };
+            if row.y_range().contains(local.y) {
+                let slot = drop_slot(&target.row, local.x).unwrap_or(target.tabs.len());
+                return DropTarget::Row { window, slot };
+            }
+            if let Some((pane, side)) = self.pane_edge(window, local, drag) {
+                return DropTarget::PaneEdge { window, pane, side };
+            }
+            let slot = target.tabs.len();
             return DropTarget::Row { window, slot };
         }
         if self.tear_off_problem(current).is_some() {
