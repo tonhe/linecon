@@ -388,13 +388,34 @@ fn require_version(program: &Path, version: &str) -> io::Result<()> {
     require_version_within(program, version, VERSION_CHECK_LIMIT)
 }
 
+/// Starts `program --version`. A program written a moment ago can fail to start with "text
+/// file busy" when another thread forks while the file is still open for writing. That
+/// clears within milliseconds, so it is tried again rather than reported as a bad update.
+fn is_text_file_busy(e: &io::Error) -> bool {
+    cfg!(unix) && e.raw_os_error() == Some(26)
+}
+
+fn spawn_version_query(program: &Path) -> io::Result<std::process::Child> {
+    let mut attempt = 0;
+    loop {
+        let spawned = Command::new(program)
+            .arg("--version")
+            .stdin(std::process::Stdio::null())
+            .stdout(std::process::Stdio::piped())
+            .stderr(std::process::Stdio::null())
+            .spawn();
+        match spawned {
+            Err(e) if is_text_file_busy(&e) && attempt < 20 => {
+                attempt += 1;
+                std::thread::sleep(Duration::from_millis(50));
+            }
+            other => return other,
+        }
+    }
+}
+
 fn require_version_within(program: &Path, version: &str, limit: Duration) -> io::Result<()> {
-    let mut child = Command::new(program)
-        .arg("--version")
-        .stdin(std::process::Stdio::null())
-        .stdout(std::process::Stdio::piped())
-        .stderr(std::process::Stdio::null())
-        .spawn()?;
+    let mut child = spawn_version_query(program)?;
     // Read on the side, so a program that writes a lot cannot stall on a full pipe.
     let mut stdout = child.stdout.take();
     let reader = std::thread::spawn(move || {
@@ -846,6 +867,43 @@ mod tests {
             assert!(started.elapsed() < Duration::from_secs(5));
             assert!(error.to_string().contains("did not answer"), "{error}");
             assert!(require_version_within(&exe, "1.0.0", Duration::from_secs(10)).is_ok());
+        }
+
+        /// A program written a moment ago must start even while other threads are forking:
+        /// a fork that lands while the file is still open for writing makes the start fail
+        /// with "text file busy", which is no reason to refuse an update.
+        #[test]
+        fn a_program_just_written_starts_while_other_threads_fork() {
+            use std::sync::atomic::{AtomicBool, Ordering};
+            let stop = std::sync::Arc::new(AtomicBool::new(false));
+            let forkers: Vec<_> = (0..4)
+                .map(|_| {
+                    let stop = stop.clone();
+                    std::thread::spawn(move || {
+                        while !stop.load(Ordering::Relaxed) {
+                            let _ = Command::new("true").status();
+                        }
+                    })
+                })
+                .collect();
+            let mut failed = Vec::new();
+            for round in 0..60 {
+                let exe = installed(&format!("forked-{round}"), "1.0.0");
+                if let Err(e) = require_version_within(&exe, "1.0.0", Duration::from_secs(10)) {
+                    failed.push(e.to_string());
+                }
+                let _ = fs::remove_dir_all(exe.parent().unwrap());
+            }
+            stop.store(true, Ordering::Relaxed);
+            for f in forkers {
+                f.join().unwrap();
+            }
+            assert!(
+                failed.is_empty(),
+                "{} of 60 failed: {:?}",
+                failed.len(),
+                failed.first()
+            );
         }
 
         /// What Restart relies on: the path it runs must be the new program, not the old copy.
