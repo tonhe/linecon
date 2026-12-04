@@ -120,9 +120,10 @@ pub fn encode_paste(text: &str, mode: TermMode) -> Vec<u8> {
     }
 }
 
-/// True if pasting this should ask first: any line ending would run something on arrival.
+/// True if pasting this should ask first: a line ending would run something on arrival, and
+/// so would Ctrl+Z (ends a config mode on IOS) or Ctrl+O (runs the line in some shells).
 pub fn paste_needs_confirmation(text: &str) -> bool {
-    text.contains(['\r', '\n'])
+    text.contains(['\r', '\n', '\x1a', '\x0f'])
 }
 
 /// Typed bytes as a broadcast peer should get them. Each peer has its own terminal modes, and
@@ -325,7 +326,6 @@ mod tests {
     /// Some devices run the line on other keys than Enter: Ctrl+Z in an IOS config mode,
     /// Ctrl+O in a shell that has not asked for bracketed paste.
     #[test]
-    #[ignore = "a paste ending in Ctrl+Z or Ctrl+O is sent without asking"]
     fn a_paste_that_runs_without_a_line_ending_needs_confirmation() {
         for text in ["no ip route 0.0.0.0 0.0.0.0\x1a", "write erase\x0f"] {
             assert!(

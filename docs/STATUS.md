@@ -57,6 +57,7 @@
   Windows; macOS and Linux have not had one yet.
 - macOS releases are signed and notarized from v0.0.1-alpha.15. Fetching the ticket failed on one CI machine in two
   runs, cause unknown, and rerunning the job on a fresh machine passed.
+- A paste containing Ctrl+Z or Ctrl+O now asks for confirmation, like one with a line ending.
 
 ## In progress
 - Fixes from real use on macOS.
