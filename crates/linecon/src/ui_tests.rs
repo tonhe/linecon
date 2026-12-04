@@ -3713,9 +3713,10 @@ fn a_proposal_that_takes_the_place_of_another_is_not_approved_by_a_quick_click()
         );
         assert!(!error, "{answer}");
     }
+    // The test decides what counts as "within the hold": an hour, then none.
+    h.state_mut()
+        .set_approve_hold_for_test(std::time::Duration::from_secs(3600));
     h.run_steps(3);
-    std::thread::sleep(std::time::Duration::from_millis(600));
-    h.run_steps(2);
     h.get_by_label("Approve").click();
     h.run_steps(1);
     // The second proposal is in the box now, under the same pointer.
@@ -3726,7 +3727,8 @@ fn a_proposal_that_takes_the_place_of_another_is_not_approved_by_a_quick_click()
         "sent",
         "the second proposal was approved by the click meant for the first"
     );
-    std::thread::sleep(std::time::Duration::from_millis(600));
+    h.state_mut()
+        .set_approve_hold_for_test(std::time::Duration::ZERO);
     h.run_steps(3);
     h.get_by_label("Approve").click();
     h.run_steps(3);

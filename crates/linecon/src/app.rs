@@ -343,7 +343,9 @@ pub struct App {
     /// The proposal whose text has been scrolled to the end, so it can be approved.
     proposal_end_seen: Option<u64>,
     /// The proposal the box showed last frame, and when that one first appeared.
-    proposal_shown: Option<(u64, std::time::Instant)>,
+    proposal_shown: Option<(u64, Option<std::time::Instant>)>,
+    /// How long Approve stays off after the shown proposal changes. Tests set it.
+    approve_hold: Duration,
 }
 
 const AUTHOR: &str = "Tony Mattke";
@@ -619,6 +621,7 @@ impl App {
             proposal_edit: None,
             proposal_end_seen: None,
             proposal_shown: None,
+            approve_hold: agent::APPROVE_HOLD,
             vault,
             agent_view: Arc::default(),
             agent_server: None,

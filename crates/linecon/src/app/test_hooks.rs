@@ -240,6 +240,10 @@ impl App {
         self.sidebar_open
     }
 
+    pub fn set_approve_hold_for_test(&mut self, hold: std::time::Duration) {
+        self.approve_hold = hold;
+    }
+
     pub fn hide_sidebar_for_test(&mut self) {
         self.sidebar_open = false;
     }

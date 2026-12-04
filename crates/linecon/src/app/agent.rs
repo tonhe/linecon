@@ -404,23 +404,18 @@ impl App {
         };
         // When one proposal gives way to the next in the same place, a click meant for the
         // first must not land on the second: its buttons stay off for a moment.
+        // `None` is the first proposal shown, which has nothing to be mistaken for.
         let swapped_at = match self.proposal_shown {
             Some((id, at)) if id == proposal.id => at,
             previous => {
-                let now = std::time::Instant::now();
-                // The first proposal shown has nothing to be mistaken for.
-                let at = if previous.is_some() {
-                    now
-                } else {
-                    now - APPROVE_HOLD
-                };
+                let at = previous.map(|_| std::time::Instant::now());
                 self.proposal_shown = Some((proposal.id, at));
                 at
             }
         };
-        let held = swapped_at.elapsed() < APPROVE_HOLD;
+        let held = swapped_at.is_some_and(|at| at.elapsed() < self.approve_hold);
         if held {
-            ctx.request_repaint_after(APPROVE_HOLD);
+            ctx.request_repaint_after(self.approve_hold);
         }
         let mut approved = None;
         // A person can change the text first. What they approve is what is sent.
