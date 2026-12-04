@@ -209,6 +209,11 @@ impl App {
         self.panes.get_mut(&id).unwrap().sftp = Some(sftp);
     }
 
+    pub fn files_open(&self) -> bool {
+        let id = self.focused_pane().unwrap();
+        self.panes.get(&id).unwrap().sftp.is_some()
+    }
+
     pub fn set_focused_agent_access(&mut self, access: Access) {
         let id = self.focused_pane().unwrap();
         self.panes.get_mut(&id).unwrap().agent = access;

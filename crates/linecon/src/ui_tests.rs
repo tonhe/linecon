@@ -4895,3 +4895,39 @@ fn the_log_folder_check_runs_in_the_background_once_per_path() {
     ask("/a/c");
     assert_eq!(runs.load(Ordering::SeqCst), 2);
 }
+
+/// Closing the file browser while a transfer runs asks first, instead of
+/// ending the transfer and leaving a half-written file.
+#[test]
+fn closing_the_file_browser_during_a_transfer_asks_first() {
+    use crate::sftp_pane::{Progress, SftpPane};
+    let mut s = sample();
+    s.app
+        .add_demo_tab("core-sw1", Some(s.core_sw), SHOW_VERSION);
+    let mut h = harness(s.app);
+    h.run_steps(2);
+    let pane = SftpPane::demo("/home/netops", Vec::new());
+    pane.state.lock().unwrap().progress = Some(Progress {
+        name: "big.bin".into(),
+        done: 10,
+        total: Some(100),
+    });
+    h.state_mut().demo_files(pane);
+    h.run_steps(3);
+    h.get_by_label("×").click();
+    h.run_steps(3);
+    assert!(
+        h.state().files_open(),
+        "the transfer was ended without asking"
+    );
+    assert!(h.query_by_label("Keep going").is_some());
+    h.get_by_label("Keep going").click();
+    h.run_steps(3);
+    assert!(h.state().files_open());
+    assert!(h.query_by_label("Keep going").is_none());
+    h.get_by_label("×").click();
+    h.run_steps(3);
+    h.get_by_label("Stop and close").click();
+    h.run_steps(3);
+    assert!(!h.state().files_open());
+}
