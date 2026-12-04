@@ -1442,21 +1442,80 @@ impl App {
                         .button(RichText::new("Delete login").color(chrome.danger))
                         .clicked()
                     {
-                        if identity.has_password {
-                            if self.vault.lock().unwrap().is_locked() {
-                                self.error = Some(
-                                    "Unlock saved passwords first, so this one is not left behind."
-                                        .to_string(),
-                                );
-                                return;
-                            }
-                            let _ = self.vault.lock().unwrap().remove(&identity.secret_key());
+                        if identity.has_password && self.vault.lock().unwrap().is_locked() {
+                            self.error = Some(
+                                "Unlock saved passwords first, so this one is not left behind."
+                                    .to_string(),
+                            );
+                        } else {
+                            self.pending_login_delete = Some(id);
+                            // The question takes the keyboard, on Keep.
+                            ui.memory_mut(|m| {
+                                if let Some(held) = m.focused() {
+                                    m.surrender_focus(held);
+                                }
+                            });
                         }
-                        self.password_drafts.remove(&id);
-                        self.config.remove_identity(id);
-                        self.dirty = true;
                     }
                 });
+        }
+        self.confirm_login_delete(ui, chrome);
+    }
+
+    /// Asks before a login goes, in a dialog over the sheet.
+    fn confirm_login_delete(&mut self, ui: &mut Ui, chrome: &Chrome) {
+        let Some(id) = self.pending_login_delete else {
+            return;
+        };
+        let Some(identity) = self.config.identity(id).cloned() else {
+            self.pending_login_delete = None;
+            return;
+        };
+        let name = if identity.name.is_empty() {
+            "this login"
+        } else {
+            identity.name.as_str()
+        };
+        // Read first: the modal takes Escape for itself.
+        let keep_key = ui.input(|i| i.key_pressed(Key::Escape));
+        let mut delete = false;
+        let mut keep = false;
+        egui::Modal::new(egui::Id::unique("linecon-confirm-login-delete")).show(ui.ctx(), |ui| {
+            ui.set_width(340.0);
+            ui.label(RichText::new(format!("Delete {name}?")).size(15.0));
+            ui.add_space(4.0);
+            ui.label(RichText::new("This cannot be undone.").color(chrome.muted));
+            ui.add_space(12.0);
+            ui.horizontal(|ui| {
+                delete = ui
+                    .add(egui::Button::new(
+                        RichText::new("Delete").color(chrome.danger),
+                    ))
+                    .clicked();
+                let keep_button = ui.button("Keep");
+                // Enter takes the harmless answer.
+                if ui.memory(|m| m.focused().is_none()) {
+                    keep_button.request_focus();
+                }
+                keep = keep_button.clicked() || keep_key;
+            });
+        });
+        if keep {
+            self.pending_login_delete = None;
+        } else if delete {
+            self.pending_login_delete = None;
+            if identity.has_password {
+                if self.vault.lock().unwrap().is_locked() {
+                    self.error = Some(
+                        "Unlock saved passwords first, so this one is not left behind.".to_string(),
+                    );
+                    return;
+                }
+                let _ = self.vault.lock().unwrap().remove(&identity.secret_key());
+            }
+            self.password_drafts.remove(&id);
+            self.config.remove_identity(id);
+            self.dirty = true;
         }
     }
 }

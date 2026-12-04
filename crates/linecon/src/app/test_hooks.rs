@@ -331,6 +331,10 @@ impl App {
         self.config_error = None;
     }
 
+    pub fn error_for_test(&self) -> Option<&String> {
+        self.error.as_ref()
+    }
+
     pub fn save_error_for_test(&self) -> Option<&String> {
         self.save_error.as_ref()
     }

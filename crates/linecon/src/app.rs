@@ -334,6 +334,10 @@ pub struct App {
     last_focus: Option<egui::Id>,
     last_focused_session: Option<Id>,
     pending_delete: Option<Id>,
+    /// A login waiting on "Delete" or "Keep".
+    pending_login_delete: Option<Id>,
+    /// Questions to draw over the settings sheet this frame, and where.
+    sheet_prompts: Vec<(PaneId, Rect)>,
     /// Rows chosen with Ctrl or Shift as well as the selected one. Moving or deleting any of
     /// them takes them all.
     marked: Vec<Id>,
@@ -615,6 +619,8 @@ impl App {
             last_focus: None,
             last_focused_session: None,
             pending_delete: None,
+            pending_login_delete: None,
+            sheet_prompts: Vec::new(),
             marked: Vec::new(),
             copied_rows: None,
             #[cfg(test)]
@@ -1133,6 +1139,13 @@ impl App {
             Command::RunSnippet(text) => self.run_snippet(&text),
             Command::ToggleFiles => self.toggle_files(),
             Command::SessionSettings => {
+                // An open sheet stays as it is, and another dialog keeps the keyboard.
+                if self.inspector.is_some()
+                    || self.new_session.is_some()
+                    || self.pending_delete.is_some()
+                {
+                    return;
+                }
                 let scope = self.snippet_scope();
                 self.inspector = Some(scope.map_or(InspectTarget::Root, InspectTarget::Node));
                 self.settings_wants_focus = true;
@@ -1461,6 +1474,7 @@ impl App {
         if !self.manager_open {
             self.settings_sheet(&ctx, &chrome);
         }
+        self.sheet_prompt_cards(&ctx, &chrome);
         self.palette_overlay(&ctx, &chrome);
         self.paste_overlay(&ctx, &chrome);
         self.unlock_overlay(&ctx, &chrome);

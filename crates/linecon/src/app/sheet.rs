@@ -340,6 +340,7 @@ impl App {
     /// one gets it at the start of the next frame (see show_frame).
     pub(super) fn close_settings_sheet(&mut self, ctx: &egui::Context) {
         self.inspector = None;
+        self.pending_login_delete = None;
         self.sheet_open = false;
         if let Some(pane) = self.focused_pane() {
             self.sheet_return_focus = None;

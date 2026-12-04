@@ -69,6 +69,7 @@
 - The settings sheet lists its sections down the left side: Connection, Terminal, Logging and SSH, plus Serial for serial sessions, Snippets for folders and global settings, and Logins for global settings. Only the settings scroll, and the sheet reopens on the section you last used.
 - The settings sheet's header says what you are editing: a session's protocol, address and folder, how many sessions a folder holds, or that global settings apply to every session that does not set its own. A folder's Connection section has a Name field that renames it, and global settings no longer tag every row "default".
 - The settings sheet takes the keyboard when it opens. The section list is one Tab stop and Up and Down change section, Tab stays inside the sheet, and a screen reader hears it as a dialog named after what it edits, with a list of sections.
+- A password or host key question that arrives while the settings sheet is open now shows over the sheet and can be answered there, and the sheet stays open. Deleting a saved login asks first. Session settings does nothing while the sheet or the New session dialog is already open.
 
 ## In progress
 - Fixes from real use on macOS.

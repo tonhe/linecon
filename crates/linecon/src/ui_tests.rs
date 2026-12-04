@@ -6082,3 +6082,224 @@ fn sheet_is_a_named_dialog() {
         assert_eq!(copy.len(), 1, "{name}");
     }
 }
+
+/// Removing what the sheet edits closes it, with no error.
+#[test]
+fn sheet_closes_when_its_target_is_removed() {
+    let mut h = open_sheet_on(None);
+    let core_sw = session_named(h.state(), "core-sw1").unwrap();
+    let mut h2 = open_sheet_on(Some(core_sw));
+    assert_eq!(h2.state().settings_open_for_test(), Some(Some(core_sw)));
+    h2.state_mut().config.remove(core_sw);
+    h2.run_steps(3);
+    assert_eq!(h2.state().settings_open_for_test(), None);
+    assert!(h2.state().error_for_test().is_none());
+    // A folder holding the session goes the same way.
+    let edge = folder_named(h.state(), "Edge").unwrap();
+    h.state_mut().inspect(edge);
+    h.run_steps(3);
+    assert_eq!(h.state().settings_open_for_test(), Some(Some(edge)));
+    h.state_mut().config.remove(edge);
+    h.run_steps(3);
+    assert_eq!(h.state().settings_open_for_test(), None);
+}
+
+/// A host key question that arrives while the sheet is open is shown over it and can be
+/// answered with the pointer, and the sheet is still there afterwards.
+#[test]
+fn sheet_stays_under_a_connection_prompt() {
+    let mut s = sample();
+    let id = s.core_sw;
+    s.app.add_demo_tab("core-sw1", Some(id), SHOW_VERSION);
+    s.app.inspect(id);
+    let mut h = harness(s.app);
+    h.run_steps(3);
+    h.state_mut()
+        .demo_pending(Pending::HostKey(host_key_prompt(Vec::new(), false)));
+    h.run_steps(3);
+    // The question takes the keyboard from the sheet, on its default answer.
+    assert!(has_keyboard(&h, "Trust and remember"));
+    h.get_by_label("Connect once").click();
+    h.run_steps(3);
+    assert!(
+        h.query_by_label("Connect once").is_none(),
+        "the question was not answered"
+    );
+    assert_eq!(h.state().settings_open_for_test(), Some(Some(id)));
+}
+
+/// The footer says when a change has not reached the disk (FR-012).
+#[test]
+fn sheet_shows_a_failed_save() {
+    let place = location();
+    std::fs::create_dir_all(place.config_file()).unwrap(); // a folder in the way of the file
+    let mut app = App::new(place.clone());
+    app.config_error_clear_for_test();
+    app.config.add_folder(None, "kept");
+    app.inspect_root_for_test();
+    let mut h = harness(app);
+    h.run_steps(3);
+    h.get_by_label("Changes are saved as you type");
+    h.state_mut().mark_dirty_for_test();
+    h.run_steps(1);
+    h.get_by_label("Saving…");
+    h.state_mut().save_for_test();
+    assert!(h.state().save_error_for_test().is_some());
+    h.run_steps(3);
+    h.get_by_label("Not saved");
+    std::fs::remove_dir_all(place.config_file()).unwrap();
+}
+
+/// A smaller window keeps the sheet centred and inside it, and the terminal behind takes
+/// the size it would have with the sheet closed.
+#[test]
+fn sheet_follows_a_window_resize() {
+    let terminal_after_resize = |open: bool| {
+        let mut s = sample();
+        s.app
+            .add_demo_tab("core-sw1", Some(s.core_sw), SHOW_VERSION);
+        if open {
+            s.app.inspect(s.core_sw);
+        }
+        let mut h = harness(s.app);
+        h.run_steps(3);
+        h.set_size(egui::vec2(800.0, 500.0));
+        h.run_steps(4);
+        let sheet = open.then(|| sheet_rect(&h));
+        (h.state().focused_size_for_test(), sheet)
+    };
+    let (open_size, sheet) = terminal_after_resize(true);
+    let (closed_size, _) = terminal_after_resize(false);
+    let sheet = sheet.unwrap();
+    let window = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(800.0, 500.0));
+    assert!(
+        (sheet.center() - window.center()).length() <= 1.0,
+        "{sheet:?} is not centred"
+    );
+    assert!(
+        sheet.left() >= 24.0 - 0.5
+            && sheet.top() >= 24.0 - 0.5
+            && sheet.right() <= 800.0 - 24.0 + 0.5
+            && sheet.bottom() <= 500.0 - 24.0 + 0.5,
+        "{sheet:?} is not inside the window"
+    );
+    assert_eq!(open_size, closed_size);
+}
+
+/// Deleting a login asks first, over the sheet, and the sheet stays on Logins either way.
+#[test]
+fn sheet_stays_under_its_own_dialogs() {
+    let mut app = sample().app;
+    let login = app.config.add_identity("Lab login", "netops");
+    app.inspect_root_for_test();
+    let mut h = harness(app);
+    h.run_steps(3);
+    choose_section(&mut h, "Logins");
+    h.get_by_label("Lab login").click();
+    h.run_steps(3);
+    h.get_by_label("Delete login").click();
+    h.run_steps(3);
+    h.get_by_label("Delete Lab login?");
+    assert!(
+        h.state().config.identity(login).is_some(),
+        "deleted unasked"
+    );
+    h.get_by_label("Keep").click();
+    h.run_steps(3);
+    assert!(h.query_by_label("Delete Lab login?").is_none());
+    assert!(
+        h.state().config.identity(login).is_some(),
+        "Keep deleted it"
+    );
+    assert_eq!(h.state().settings_open_for_test(), Some(None));
+    assert_eq!(current_section(&h), "Logins");
+    h.get_by_label("Delete login").click();
+    h.run_steps(3);
+    h.get_by_label("Delete").click();
+    h.run_steps(3);
+    assert!(h.state().config.identity(login).is_none(), "not deleted");
+    assert_eq!(h.state().settings_open_for_test(), Some(None));
+    assert_eq!(current_section(&h), "Logins");
+    // Esc answers the question, and leaves the sheet open.
+    let login = h.state_mut().config.add_identity("Spare", "netops");
+    h.run_steps(3);
+    h.get_by_label("Spare").click();
+    h.run_steps(3);
+    h.get_by_label("Delete login").click();
+    h.run_steps(3);
+    h.get_by_label("Delete Spare?");
+    h.key_press(egui::Key::Escape);
+    h.run_steps(3);
+    assert!(h.query_by_label("Delete Spare?").is_none());
+    assert!(h.state().config.identity(login).is_some(), "Esc deleted it");
+    assert_eq!(h.state().settings_open_for_test(), Some(None));
+}
+
+/// A name too long for the header is cut short, and the close button stays in the sheet.
+#[test]
+fn sheet_long_names_keep_the_close_button() {
+    let mut app = sample().app;
+    let name = "x".repeat(80);
+    let id = app
+        .config
+        .add_session(None, &name, target("10.0.0.80"))
+        .unwrap();
+    app.inspect(id);
+    let mut h = harness(app);
+    h.run_steps(3);
+    let sheet = sheet_rect(&h);
+    let close = rect_of(&h, &h.get_by_label("Close settings"));
+    assert!(sheet.contains_rect(close), "{close:?} is outside {sheet:?}");
+}
+
+/// Session settings does nothing while the sheet is already open, or while another
+/// dialog is.
+#[test]
+fn sheet_ignores_a_second_open() {
+    let mut s = sample();
+    s.app
+        .add_demo_tab("core-sw1", Some(s.core_sw), SHOW_VERSION);
+    s.app.inspect_root_for_test();
+    let mut h = harness(s.app);
+    h.run_steps(3);
+    choose_section(&mut h, "Logging");
+    let section = current_section(&h);
+    let focus = focused_widget(&h);
+    open_session_settings(&mut h);
+    assert_eq!(h.state().settings_open_for_test(), Some(None));
+    assert_eq!(current_section(&h), section);
+    assert_eq!(focused_widget(&h), focus);
+
+    let mut s = sample();
+    s.app.start_new_session_in_selection_for_test();
+    let mut h = harness(s.app);
+    h.run_steps(4);
+    open_session_settings(&mut h);
+    assert_eq!(h.state().settings_open_for_test(), None);
+}
+
+/// The sheet's words and tags are readable on its fill in every bundled theme.
+#[test]
+fn sheet_text_contrast_in_every_theme() {
+    use crate::style::{contrast, Chrome};
+    for t in crate::themes::builtin() {
+        let c = Chrome::from_theme(&t);
+        let fill = c.sidebar; // the sheet's fill
+        for (name, fg) in [
+            ("text", c.text),
+            ("muted text and inherited tags", c.muted),
+            ("set here tag", c.accent),
+            ("Not saved", c.danger),
+        ] {
+            let ratio = contrast(fg, fill);
+            assert!(
+                ratio >= 4.5,
+                "{}: {name} on the sheet is {ratio:.1}:1",
+                t.name
+            );
+        }
+        // The current section and Done.
+        let ratio = contrast(c.text, c.selected);
+        assert!(ratio >= 4.5, "{}: text on selected is {ratio:.1}:1", t.name);
+    }
+}
