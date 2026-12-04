@@ -3863,6 +3863,18 @@ fn logging_settings_are_all_there() {
 }
 
 #[test]
+fn a_token_file_left_by_an_earlier_run_is_removed_when_agent_access_is_off() {
+    let s = sample();
+    let file = s.app.agent_log_for_test().with_file_name("mcp.token");
+    std::fs::create_dir_all(file.parent().unwrap()).unwrap();
+    std::fs::write(&file, "4000 stale").unwrap();
+    assert!(!s.app.config.mcp_enabled);
+    let mut h = harness(s.app);
+    h.run_steps(3);
+    assert!(!file.exists(), "the leftover token file is still there");
+}
+
+#[test]
 fn a_password_an_agent_types_at_a_prompt_is_not_kept_in_the_agent_log() {
     use serde_json::json;
     let mut s = sample();
