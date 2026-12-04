@@ -39,7 +39,7 @@ pub(super) struct AgentView {
     pub(super) proposals: Mutex<Proposals>,
     pub(super) wake: Mutex<Option<Box<dyn Fn() + Send>>>,
     /// Every call an agent makes, reads included, one JSON object per line. Only added to.
-    pub(super) log: Mutex<Option<std::fs::File>>,
+    pub(super) log: Mutex<Option<AgentLog>>,
     /// Set once a token file left by an earlier run has been looked for.
     pub(super) stale_token_checked: std::sync::atomic::AtomicBool,
 }
@@ -49,20 +49,52 @@ const MAX_LOG: u64 = 10 * 1024 * 1024;
 
 /// Opens the agent log for adding to. Screens an agent reads are not copied into it, only
 /// that it read them: they can hold anything.
-pub(super) fn open_log(path: &std::path::Path) -> std::io::Result<std::fs::File> {
+pub(super) fn open_log(path: &std::path::Path) -> std::io::Result<AgentLog> {
     if std::fs::metadata(path).is_ok_and(|m| m.len() > MAX_LOG) {
         let _ = std::fs::rename(path, path.with_extension("1.jsonl"));
     }
     if let Some(dir) = path.parent() {
         linecon_engine::private_files::create_dir(dir)?;
     }
-    linecon_engine::private_files::append(path)
+    let file = linecon_engine::private_files::append(path)?;
+    let size = file.metadata().map_or(0, |m| m.len());
+    Ok(AgentLog {
+        file,
+        path: path.to_path_buf(),
+        size,
+    })
+}
+
+/// The open agent log, with what it needs to start over when it is full.
+pub(super) struct AgentLog {
+    file: std::fs::File,
+    path: std::path::PathBuf,
+    size: u64,
+}
+
+/// True when the pane's last line on screen asks for a password or similar, so whatever is
+/// typed next is an answer to keep out of the log.
+fn at_secret_prompt(screen: &str) -> bool {
+    let Some(line) = screen.lines().rev().find(|l| !l.trim().is_empty()) else {
+        return false;
+    };
+    let line = line.trim_end().to_ascii_lowercase();
+    [
+        "assword:",
+        "assphrase:",
+        "secret:",
+        "pin:",
+        "token:",
+        "code:",
+    ]
+    .iter()
+    .any(|end| line.ends_with(end))
 }
 
 impl AgentView {
     pub(super) fn record(&self, mut entry: serde_json::Value) {
         let mut log = self.log.lock().unwrap();
-        let Some(file) = log.as_mut() else {
+        let Some(agent_log) = log.as_mut() else {
             return;
         };
         let time = crate::session_log::now()
@@ -74,10 +106,33 @@ impl AgentView {
         }
         let mut line = entry.to_string();
         line.push('\n');
-        if std::io::Write::write_all(file, line.as_bytes()).is_err() {
+        if agent_log.size > MAX_LOG {
+            // Full while access stays on: start over, keeping the previous log beside it.
+            let path = agent_log.path.clone();
+            match open_log(&path) {
+                Ok(fresh) => *agent_log = fresh,
+                Err(_) => {
+                    *log = None;
+                    return;
+                }
+            }
+        }
+        if std::io::Write::write_all(&mut agent_log.file, line.as_bytes()).is_err() {
             // A log that cannot be written stops, rather than failing every call.
             *log = None;
+            return;
         }
+        agent_log.size += line.len() as u64;
+    }
+
+    /// True when the pane is showing a password prompt.
+    fn pane_wants_secret(&self, id: u64) -> bool {
+        let panes = self.panes.lock().unwrap();
+        let Some(pane) = panes.iter().find(|p| p.info.id == id) else {
+            return false;
+        };
+        let screen = pane.shared.core.lock().unwrap().text_with_scrollback(0);
+        at_secret_prompt(&screen)
     }
 
     fn pane_name(&self, id: u64) -> String {
@@ -143,8 +198,11 @@ impl AgentView {
 }
 
 impl Host for AgentView {
+    fn note(&self, entry: serde_json::Value) {
+        self.record(entry);
+    }
+
     fn panes(&self) -> Vec<PaneInfo> {
-        self.record(serde_json::json!({ "event": "list_sessions" }));
         self.panes
             .lock()
             .unwrap()
@@ -171,7 +229,11 @@ impl Host for AgentView {
             "event": "send_text",
             "session": id,
             "name": self.pane_name(id),
-            "text": String::from_utf8_lossy(&data),
+            "text": if self.pane_wants_secret(id) {
+                "<redacted>".into()
+            } else {
+                String::from_utf8_lossy(&data).into_owned()
+            },
         }));
         self.input.lock().unwrap().push((id, data));
         if let Some(wake) = self.wake.lock().unwrap().as_ref() {
@@ -181,7 +243,11 @@ impl Host for AgentView {
 
     fn propose_input(&self, id: u64, text: String) -> Result<u64, String> {
         let pane_name = self.pane_name(id);
-        let text_for_log = text.clone();
+        let text_for_log = if self.pane_wants_secret(id) {
+            "<redacted>".to_string()
+        } else {
+            text.clone()
+        };
         let proposal = {
             let mut proposals = self.proposals.lock().unwrap();
             let waiting = proposals
@@ -262,7 +328,7 @@ impl App {
         }
         if self.agent_server.is_none() {
             match open_log(&self.agent_log_file()) {
-                Ok(file) => *self.agent_view.log.lock().unwrap() = Some(file),
+                Ok(log) => *self.agent_view.log.lock().unwrap() = Some(log),
                 // Agent access without its record is not offered.
                 Err(e) => {
                     self.error = Some(format!(
@@ -532,6 +598,72 @@ pub(super) fn redact_secrets(text: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::redact_secrets;
+    use super::{open_log, AgentView, MAX_LOG};
+    use crate::mcp::Host;
+
+    fn logged_view(name: &str) -> (AgentView, std::path::PathBuf) {
+        let dir = std::env::temp_dir().join(format!("linecon-agent-{}-{name}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let path = dir.join("agent-log.jsonl");
+        let view = AgentView::default();
+        *view.log.lock().unwrap() = Some(open_log(&path).unwrap());
+        (view, path)
+    }
+
+    fn call(view: &AgentView, name: &str, arguments: serde_json::Value) {
+        crate::mcp::handle(
+            view,
+            &serde_json::json!({ "jsonrpc": "2.0", "id": 1, "method": "tools/call",
+                "params": { "name": name, "arguments": arguments } }),
+        );
+    }
+
+    fn events(path: &std::path::Path) -> Vec<serde_json::Value> {
+        std::fs::read_to_string(path)
+            .unwrap()
+            .lines()
+            .map(|l| serde_json::from_str(l).unwrap())
+            .collect()
+    }
+
+    #[test]
+    fn the_agent_log_starts_over_when_it_is_full_while_access_is_on() {
+        let (view, path) = logged_view("full");
+        let text = "show clock\r".repeat(5_000);
+        let mut written = 0;
+        while written < MAX_LOG + 4 * 1024 * 1024 {
+            view.queue_input(1, text.clone().into_bytes());
+            written += text.len() as u64;
+        }
+        let size = std::fs::metadata(&path).unwrap().len();
+        assert!(
+            size <= MAX_LOG + 1024 * 1024,
+            "the log grew to {size} bytes while access stayed on"
+        );
+    }
+
+    #[test]
+    fn a_refused_call_is_in_the_agent_log() {
+        let (view, path) = logged_view("refused");
+        call(&view, "read_screen", serde_json::json!({ "session": 7 }));
+        call(
+            &view,
+            "send_text",
+            serde_json::json!({ "session": 7, "text": "reload\n" }),
+        );
+        let log = events(&path);
+        for wanted in ["read_screen", "send_text"] {
+            assert!(
+                log.iter()
+                    .any(|e| e["event"] == wanted && e["session"] == 7),
+                "no {wanted} for session 7 in {log:?}"
+            );
+        }
+        assert!(
+            !log.iter().any(|e| e["event"] == "list_sessions"),
+            "the log says sessions were listed, and they were not: {log:?}"
+        );
+    }
 
     #[test]
     fn values_after_secret_words_are_hidden() {
