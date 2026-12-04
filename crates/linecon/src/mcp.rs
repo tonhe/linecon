@@ -393,6 +393,11 @@ enum Stage {
     Open,
 }
 
+/// What the bridge says when the listener does not answer the handshake. A window that was
+/// running before an update speaks the older one.
+const NOT_THE_WINDOW: &str =
+    "linecon0 did not answer as expected. If it was just updated, restart it.";
+
 /// Length of a nonce: the 32 random bytes of `new_token`, in hex.
 const NONCE_LEN: usize = 64;
 
@@ -514,14 +519,14 @@ pub fn bridge(
     let mut byte = [0u8; 1];
     while !answer.ends_with(b"\n") {
         if answer.len() > 2 * NONCE_LEN + 2 || stream.read(&mut byte)? == 0 {
-            return Err(io::Error::other("the listener is not linecon0"));
+            return Err(io::Error::other(NOT_THE_WINDOW));
         }
         answer.push(byte[0]);
     }
     let answer = String::from_utf8_lossy(&answer);
     let (proof, window_nonce) = answer.trim_end().split_once(' ').unwrap_or(("", ""));
     if !same_token(proof, &proof_of("window", token, &nonce)) || window_nonce.len() != NONCE_LEN {
-        return Err(io::Error::other("the listener is not linecon0"));
+        return Err(io::Error::other(NOT_THE_WINDOW));
     }
     writeln!(stream, "{}", proof_of("bridge", token, window_nonce))?;
     stream.set_read_timeout(None)?;

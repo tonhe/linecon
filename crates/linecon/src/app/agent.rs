@@ -40,6 +40,8 @@ pub(super) struct AgentView {
     pub(super) wake: Mutex<Option<Box<dyn Fn() + Send>>>,
     /// Every call an agent makes, reads included, one JSON object per line. Only added to.
     pub(super) log: Mutex<Option<std::fs::File>>,
+    /// Set once a token file left by an earlier run has been looked for.
+    pub(super) stale_token_checked: std::sync::atomic::AtomicBool,
 }
 
 /// Past this the log starts over, keeping the previous one beside it.
@@ -240,6 +242,15 @@ impl App {
     /// Starts or stops the agent server, and shares the current panes with it.
     pub(super) fn sync_agent_server(&mut self, ctx: &egui::Context) {
         if !self.config.mcp_enabled {
+            // A window that was killed leaves its token file and port behind. With access off
+            // nothing is listening, so the file only invites something else to take the port.
+            if !self
+                .agent_view
+                .stale_token_checked
+                .swap(true, std::sync::atomic::Ordering::SeqCst)
+            {
+                let _ = std::fs::remove_file(self.location.mcp_rendezvous_file());
+            }
             if self.agent_server.take().is_some() {
                 self.agent_view.update(Vec::new());
                 self.agent_view.expire_proposals(|_| false);
