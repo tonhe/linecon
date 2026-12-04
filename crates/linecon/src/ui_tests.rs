@@ -6424,3 +6424,44 @@ fn sheet_screenshots() {
     whole(&h, small, &["Done", "Connect"]);
     screenshot(&mut h, "sheet-small-window");
 }
+
+/// Screen readers hear the protocol choice as one radio group of four, with the current
+/// protocol checked, not as four separate buttons.
+#[test]
+fn sheet_protocol_choice_is_a_radio_group() {
+    use egui::accesskit::{Role, Toggled};
+    use egui_kittest::kittest::{By, NodeT};
+    let app = sample().app;
+    let core_sw = session_named(&app, "core-sw1").unwrap();
+    let h = open_sheet_on(Some(core_sw));
+    let group = h.get_by_role(Role::RadioGroup);
+    let named_by: Vec<String> = group
+        .accesskit_node()
+        .labelled_by()
+        .filter_map(|n| n.value())
+        .collect();
+    assert_eq!(named_by, ["Protocol"]);
+    let group = group.accesskit_node().id();
+    let radios: Vec<(String, Option<Toggled>)> = h
+        .query_all(By::new().role(Role::RadioButton))
+        .filter(|n| {
+            let n = n.accesskit_node();
+            std::iter::successors(n.parent(), |p| p.parent()).any(|p| p.id() == group)
+        })
+        .map(|n| {
+            let a = n.accesskit_node();
+            (a.label().unwrap_or_default().to_string(), a.toggled())
+        })
+        .collect();
+    let checked = |name: &str| (name.to_string(), Some(Toggled::True));
+    let unchecked = |name: &str| (name.to_string(), Some(Toggled::False));
+    assert_eq!(
+        radios,
+        [
+            checked("SSH"),
+            unchecked("Telnet"),
+            unchecked("Serial"),
+            unchecked("Raw")
+        ]
+    );
+}

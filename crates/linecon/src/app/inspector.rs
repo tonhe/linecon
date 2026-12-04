@@ -3,8 +3,9 @@
 use super::*;
 
 /// One Tab stop, as a radio group is: Tab lands on the current choice and the arrow keys
-/// change it, so reaching the host does not mean stepping over every protocol.
-fn protocol_choice(ui: &mut Ui, current: &mut Protocol) -> bool {
+/// change it, so reaching the host does not mean stepping over every protocol. Screen
+/// readers hear it as a radio group, named by the Protocol label beside it.
+fn protocol_choice(ui: &mut Ui, current: &mut Protocol, label: egui::Id) -> bool {
     const CHOICES: [(Protocol, &str); 4] = [
         (Protocol::Ssh, "SSH"),
         (Protocol::Telnet, "Telnet"),
@@ -12,51 +13,65 @@ fn protocol_choice(ui: &mut Ui, current: &mut Protocol) -> bool {
         (Protocol::Raw, "Raw"),
     ];
     let mut changed = false;
+    let group = egui::UiBuilder::new().accessibility_role(egui::accesskit::Role::RadioGroup);
     ui.horizontal(|ui| {
-        let at = CHOICES.iter().position(|(p, _)| p == current).unwrap_or(0);
-        let mut ids = [egui::Id::NULL; CHOICES.len()];
-        for (index, (protocol, text)) in CHOICES.into_iter().enumerate() {
-            let selected = index == at;
-            let sense = if selected {
-                Sense::click()
-            } else {
-                Sense::CLICK
-            };
-            let response = ui.add(egui::Button::selectable(selected, text).sense(sense));
-            ids[index] = response.id;
-            if response.clicked() {
-                *current = protocol;
-                changed = true;
-            }
-            if selected && response.has_focus() {
-                ui.memory_mut(|m| {
-                    m.set_focus_lock_filter(
-                        response.id,
-                        egui::EventFilter {
-                            horizontal_arrows: true,
-                            ..Default::default()
-                        },
-                    );
-                });
-            }
-        }
-        if ui.memory(|m| m.has_focus(ids[at])) {
-            let step = ui.input(|i| {
-                if i.key_pressed(Key::ArrowRight) {
-                    1
-                } else if i.key_pressed(Key::ArrowLeft) {
-                    CHOICES.len() - 1
-                } else {
-                    0
-                }
+        ui.scope_builder(group, |ui| {
+            ui.ctx().accesskit_node_builder(ui.unique_id(), |node| {
+                node.push_labelled_by(label.accesskit_id())
             });
-            if step != 0 {
-                let next = (at + step) % CHOICES.len();
-                *current = CHOICES[next].0;
-                changed = true;
-                ui.memory_mut(|m| m.request_focus(ids[next]));
+            let at = CHOICES.iter().position(|(p, _)| p == current).unwrap_or(0);
+            let mut ids = [egui::Id::NULL; CHOICES.len()];
+            for (index, (protocol, text)) in CHOICES.into_iter().enumerate() {
+                let selected = index == at;
+                let sense = if selected {
+                    Sense::click()
+                } else {
+                    Sense::CLICK
+                };
+                let response = ui.add(egui::Button::selectable(selected, text).sense(sense));
+                ids[index] = response.id;
+                ui.ctx().accesskit_node_builder(response.id, |node| {
+                    node.set_role(egui::accesskit::Role::RadioButton);
+                    node.set_toggled(if selected {
+                        egui::accesskit::Toggled::True
+                    } else {
+                        egui::accesskit::Toggled::False
+                    });
+                });
+                if response.clicked() {
+                    *current = protocol;
+                    changed = true;
+                }
+                if selected && response.has_focus() {
+                    ui.memory_mut(|m| {
+                        m.set_focus_lock_filter(
+                            response.id,
+                            egui::EventFilter {
+                                horizontal_arrows: true,
+                                ..Default::default()
+                            },
+                        );
+                    });
+                }
             }
-        }
+            if ui.memory(|m| m.has_focus(ids[at])) {
+                let step = ui.input(|i| {
+                    if i.key_pressed(Key::ArrowRight) {
+                        1
+                    } else if i.key_pressed(Key::ArrowLeft) {
+                        CHOICES.len() - 1
+                    } else {
+                        0
+                    }
+                });
+                if step != 0 {
+                    let next = (at + step) % CHOICES.len();
+                    *current = CHOICES[next].0;
+                    changed = true;
+                    ui.memory_mut(|m| m.request_focus(ids[next]));
+                }
+            }
+        })
     });
     changed
 }
@@ -110,8 +125,8 @@ pub(super) fn target_editor(
         )
         .labelled_by(name_label)
         .changed();
-    label(ui, "Protocol");
-    changed |= protocol_choice(ui, &mut target.protocol);
+    let protocol_label = label(ui, "Protocol");
+    changed |= protocol_choice(ui, &mut target.protocol, protocol_label);
     if target.protocol == Protocol::Serial {
         let line_label = label(ui, "Serial device");
         let ports = crate::serial_ports::list_ports();
