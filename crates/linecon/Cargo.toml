@@ -13,6 +13,7 @@ alacritty_terminal = "0.26"
 eframe = { version = "0.37", default-features = false, features = ["accesskit", "clipboard", "default_fonts", "glow", "links", "persistence", "wgpu", "x11", "wayland"] }
 egui = "0.37"
 plist = "1"
+rfd = "0.18"
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 sha2 = "0.11"

@@ -3656,6 +3656,59 @@ fn a_proposal_can_be_changed_before_it_is_sent_and_every_call_is_logged() {
     assert!(read.get("text").is_none(), "{read}");
 }
 
+/// What a person types into a proposal at a password prompt is an answer to that prompt.
+/// The agent's own text is kept out of the log there, and the person's must be too.
+#[test]
+fn an_edited_answer_at_a_password_prompt_stays_out_of_the_agent_log() {
+    use serde_json::json;
+    let mut s = sample();
+    s.app.add_demo_tab(
+        "core-sw1",
+        Some(s.core_sw),
+        b"core-sw1>enable\r\nPassword: ",
+    );
+    s.app.config.mcp_enabled = true;
+    s.app.set_focused_live_for_test(true);
+    s.app.set_focused_agent_access(crate::mcp::Access::Ask);
+    let host = s.app.agent_host();
+    let mut h = harness(s.app);
+    h.run_steps(3);
+    let id = serde_json::from_str::<serde_json::Value>(
+        &agent_call(host.as_ref(), "list_sessions", json!({})).1,
+    )
+    .unwrap()[0]["session"]
+        .as_u64()
+        .unwrap();
+    agent_call(
+        host.as_ref(),
+        "send_text",
+        json!({ "session": id, "text": "\n" }),
+    );
+    h.run_steps(3);
+    h.get_by_label("Edit text").click();
+    h.run_steps(2);
+    h.get_by_role(egui::accesskit::Role::MultilineTextInput)
+        .focus();
+    h.run_steps(1);
+    h.key_press_modifiers(egui::Modifiers::COMMAND, egui::Key::A);
+    h.run_steps(1);
+    h.get_by_role(egui::accesskit::Role::MultilineTextInput)
+        .type_text("made-up-enable-word\n");
+    h.run_steps(2);
+    h.get_by_label("Send edited").click();
+    h.run_steps(3);
+    assert_eq!(
+        agent_call(host.as_ref(), "get_proposal", json!({ "proposal": 1 })).1,
+        "sent_edited"
+    );
+
+    let log = std::fs::read_to_string(h.state().agent_log_for_test()).unwrap();
+    assert!(
+        !log.contains("made-up-enable-word"),
+        "the answer typed at the password prompt is in the agent log"
+    );
+}
+
 /// Every control a screen reader can land on says what it is. Walks the accessibility tree
 /// of the main screens and fails on any button, field or choice with no name.
 #[test]
@@ -4546,13 +4599,56 @@ fn a_drag_selects_from_the_press_point() {
     assert_eq!(text.as_deref(), Some("beta"));
 }
 
+/// A device that accepts the connection and then says nothing, so the session
+/// stays connecting for as long as the test runs. (Nothing listening would
+/// refuse at once, and a session that has already closed by its first frame
+/// rightly does not take the keyboard: the test would then pass or fail with
+/// the machine's speed.)
+fn silent_device() -> u16 {
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let port = listener.local_addr().unwrap().port();
+    std::thread::spawn(move || {
+        let mut held = Vec::new();
+        while let Ok((stream, _)) = listener.accept() {
+            held.push(stream);
+        }
+    });
+    port
+}
+
 fn open_focus_app() -> (App, Id, &'static str) {
     let mut app = App::new(location());
-    let id = app
-        .config
-        .add_session(None, "focus-sw1", target("127.0.0.1"))
-        .unwrap();
+    let mut t = target("127.0.0.1");
+    t.port = Some(silent_device());
+    let id = app.config.add_session(None, "focus-sw1", t).unwrap();
     (app, id, "focus-sw1")
+}
+
+/// The other half of the rule: a session that has already failed by the time
+/// it is first drawn leaves the keyboard where it was.
+#[test]
+fn a_session_that_failed_at_once_leaves_the_keyboard_in_the_sidebar() {
+    let free = {
+        let l = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        l.local_addr().unwrap().port()
+    };
+    let mut app = App::new(location());
+    let mut t = target("127.0.0.1");
+    t.port = Some(free);
+    let id = app.config.add_session(None, "focus-sw1", t).unwrap();
+    let mut h = harness(app);
+    h.run();
+    h.get_by_label("focus-sw1").click();
+    h.run();
+    h.state_mut().open_saved_for_test(id);
+    // Let the refusal land before the first frame that draws the new pane.
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
+    while !h.state().focused_pane_closed_for_test() {
+        assert!(std::time::Instant::now() < deadline, "never closed");
+        std::thread::sleep(std::time::Duration::from_millis(5));
+    }
+    h.run_steps(4);
+    assert!(!h.state().keyboard_on_terminal_for_test(&h.ctx));
 }
 
 #[test]
@@ -4638,7 +4734,10 @@ fn splitting_a_pane_puts_the_keyboard_in_the_new_pane() {
     let (app, _, name) = open_focus_app();
     let mut h = harness(app);
     h.run();
-    h.state_mut().add_demo_tab("demo", None, b"hi");
+    // A session that stays up: the split copies it, and a copy that ended at
+    // once would (rightly) not take the keyboard.
+    let port = silent_device();
+    h.state_mut().quick_open(&format!("raw://127.0.0.1:{port}"));
     h.run_steps(3);
     h.get_by_label("Quick connect").click();
     h.run_steps(2);
@@ -4672,6 +4771,129 @@ fn a_fast_double_click_on_a_row_puts_the_keyboard_in_the_new_terminal() {
     h.run_steps(4);
     assert_eq!(h.state().tab_count_for_test(), 1);
     assert!(h.state().keyboard_on_terminal_for_test(&h.ctx));
+}
+
+/// The Logging section has a Browse button for the log folder and an Open button for the
+/// folder in use.
+#[test]
+fn log_folder_has_browse_and_open_buttons() {
+    let mut app = App::new(location());
+    app.inspect_root_for_test();
+    let mut h = harness(app);
+    h.run_steps(3);
+    h.get_by_label("Logging").click();
+    h.run_steps(3);
+    h.get_by_label("Browse...").click();
+    h.run_steps(3);
+    assert!(h.state().folder_pick_asked_for_test());
+    h.get_by_label("Open").click();
+    h.run_steps(3);
+    let folder = h
+        .state()
+        .revealed_for_test()
+        .expect("Open shows the folder");
+    assert!(folder.ends_with("logs"), "{folder:?}");
+    assert!(
+        folder.is_dir(),
+        "the folder is made so there is something to open"
+    );
+}
+
+/// A folder chosen in the chooser lands in the field.
+#[test]
+fn a_chosen_log_folder_is_kept() {
+    let mut app = App::new(location());
+    app.set_root_log_dir_for_test("/somewhere/logs");
+    assert_eq!(
+        app.root_log_dir_for_test().as_deref(),
+        Some("/somewhere/logs")
+    );
+}
+
+/// A log folder that is a file, or that cannot be written, is reported under the field.
+#[test]
+fn a_log_folder_that_is_a_file_is_reported() {
+    let dir = std::env::temp_dir().join(format!("linecon-logdir-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let file = dir.join("plain.txt");
+    std::fs::write(&file, b"x").unwrap();
+    let problem = crate::app::log_folder_problem_for_test(&file).expect("a file is no folder");
+    assert!(problem.contains("not a folder"), "{problem}");
+    assert!(crate::app::log_folder_problem_for_test(&dir.join("new/deeper")).is_none());
+    assert!(crate::app::log_folder_problem_for_test(&dir).is_none());
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// A folder the user cannot write to is reported, whatever its read-only flag says: the check
+/// writes and removes a probe file (mode 577 has write bits set, yet the owner cannot write). A new folder under it cannot be made either.
+#[cfg(unix)]
+#[test]
+fn a_log_folder_without_write_permission_is_reported() {
+    use std::os::unix::fs::PermissionsExt;
+    let dir = std::env::temp_dir().join(format!("linecon-logdir-perm-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(0o577)).unwrap();
+    let here = crate::app::log_folder_problem_for_test(&dir);
+    let below = crate::app::log_folder_problem_for_test(&dir.join("new/deeper"));
+    std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(0o755)).unwrap();
+    let _ = std::fs::remove_dir_all(&dir);
+    assert!(here.expect("not writable").contains("cannot be written to"));
+    assert!(below
+        .expect("not writable")
+        .contains("cannot be written to"));
+}
+
+/// Open reveals a folder only. If the typed path names a file, it is not handed to the
+/// system's default handler.
+#[test]
+fn the_open_button_never_opens_a_file() {
+    let dir = std::env::temp_dir().join(format!("linecon-open-file-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    let file = dir.join("plain.txt");
+    std::fs::write(&file, b"x").unwrap();
+    let mut app = App::new(location());
+    app.inspect_root_for_test();
+    app.set_root_log_dir_for_test(file.to_str().unwrap());
+    let mut h = harness(app);
+    h.run_steps(3);
+    h.get_by_label("Logging").click();
+    h.run_steps(3);
+    h.get_by_label("Open").click();
+    h.run_steps(3);
+    let revealed = h.state().revealed_for_test();
+    let _ = std::fs::remove_dir_all(&dir);
+    assert_eq!(revealed, None, "a file must not be opened");
+}
+
+/// The folder check touches the disk, so it runs off the UI thread and once per path.
+#[test]
+fn the_log_folder_check_runs_in_the_background_once_per_path() {
+    use std::sync::{atomic::AtomicUsize, atomic::Ordering, Arc};
+    let ctx = egui::Context::default();
+    let runs = Arc::new(AtomicUsize::new(0));
+    let ask = |path: &str| {
+        for _ in 0..500 {
+            if let Some(answer) = crate::app::cached_log_folder_problem_for_test(&ctx, path, &runs)
+            {
+                if answer.ends_with(path) {
+                    return answer;
+                }
+            }
+            std::thread::sleep(std::time::Duration::from_millis(10));
+        }
+        panic!("no answer for {path}");
+    };
+    // The first frame has no answer yet: the window did not wait.
+    assert!(crate::app::cached_log_folder_problem_for_test(&ctx, "/a/b", &runs).is_none());
+    ask("/a/b");
+    for _ in 0..5 {
+        crate::app::cached_log_folder_problem_for_test(&ctx, "/a/b", &runs);
+    }
+    assert_eq!(runs.load(Ordering::SeqCst), 1);
+    ask("/a/c");
+    assert_eq!(runs.load(Ordering::SeqCst), 2);
 }
 
 const OTHER_WINDOW_NOTICE: &str = "Another linecon0 window has these settings open";
