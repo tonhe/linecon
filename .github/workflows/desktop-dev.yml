@@ -20,6 +20,12 @@ jobs:
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
       - name: Build release binary
         run: cargo build --release --locked -p linecon
+      - name: Install OpenSSH server (for the dialog checks)
+        shell: pwsh
+        timeout-minutes: 8
+        run: |
+          Add-WindowsCapability -Online -Name OpenSSH.Server~~~~0.0.1.0
+          Get-Item C:\Windows\System32\OpenSSH\sshd.exe, C:\Windows\System32\OpenSSH\ssh-keygen.exe | Select-Object Name
       - name: Real pointer and clipboard checks
         shell: bash
         run: |
