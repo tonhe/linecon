@@ -317,6 +317,10 @@ impl App {
         self.config.nodes.iter().any(|n| n.name() == name)
     }
 
+    pub fn can_save_for_test(&self) -> bool {
+        self.can_save()
+    }
+
     pub fn config_error_clear_for_test(&mut self) {
         self.config_error = None;
     }
