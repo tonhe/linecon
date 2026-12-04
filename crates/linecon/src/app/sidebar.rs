@@ -9,6 +9,10 @@ pub(super) enum TreeAction {
     /// Shift: everything from the selected row to this one.
     MarkTo(Id),
     Open(Id),
+    /// Opens every session directly in a folder, asking first when there are many.
+    ConnectAll(Id),
+    /// The answer to that question was yes.
+    ConnectAllNow(Id),
     Toggle(Id),
     Inspect(Id),
     StartRename(Id, String),
@@ -312,6 +316,19 @@ pub(super) fn tree_rows(
                     ui.close();
                 }
             }
+            if let Node::Folder(folder) = node {
+                let any = folder
+                    .children
+                    .iter()
+                    .any(|c| matches!(c, Node::Session(_)));
+                if ui
+                    .add_enabled(any, egui::Button::new("Connect all"))
+                    .clicked()
+                {
+                    actions.push(TreeAction::ConnectAll(id));
+                    ui.close();
+                }
+            }
             if ui.button("Settings").clicked() {
                 actions.push(TreeAction::Inspect(id));
                 ui.close();
@@ -505,26 +522,71 @@ impl App {
                 None => (String::new(), false),
             };
             let group = self.group_for(id);
+            let mut sessions = 0;
+            let mut folders = 0;
+            let mut open_now = 0;
+            let mut any_folder = false;
+            for g in &group {
+                match self.config.find(*g) {
+                    Some(Node::Folder(f)) => {
+                        any_folder = true;
+                        tally(
+                            &f.children,
+                            &open,
+                            &mut sessions,
+                            &mut folders,
+                            &mut open_now,
+                        );
+                    }
+                    Some(Node::Session(_)) => {
+                        sessions += 1;
+                        open_now += usize::from(open.contains(g));
+                    }
+                    None => {}
+                }
+            }
+            let sessions_text = plural(sessions, "session");
             let question = if group.len() > 1 {
-                let folders = group
-                    .iter()
-                    .any(|g| matches!(self.config.find(*g), Some(Node::Folder(_))));
-                if folders {
-                    format!("Delete these {} items and everything in them?", group.len())
+                if any_folder && sessions > 0 {
+                    format!(
+                        "Delete these {} items and the {sessions_text} in them?",
+                        group.len()
+                    )
+                } else if any_folder {
+                    format!("Delete these {} items?", group.len())
                 } else {
                     format!("Delete these {} sessions?", group.len())
                 }
             } else if is_folder {
-                format!("Delete {name} and everything in it?")
+                match (sessions, folders) {
+                    (0, 0) => format!("Delete {name}?"),
+                    (0, _) => format!("Delete {name} and the {} in it?", plural(folders, "folder")),
+                    (_, 0) => format!("Delete {name} and the {sessions_text} in it?"),
+                    _ => format!(
+                        "Delete {name} and the {sessions_text} in {}?",
+                        plural(folders, "folder")
+                    ),
+                }
             } else {
                 format!("Delete {name}?")
             };
+            let open_line = (any_folder && open_now > 0).then(|| {
+                if open_now == 1 {
+                    "1 of them is open. Their tabs stay open.".to_string()
+                } else {
+                    format!("{open_now} of them are open. Their tabs stay open.")
+                }
+            });
             // Read first: the modal takes Escape for itself.
             let keep_key = ui.input(|i| i.key_pressed(Key::Escape));
             egui::Modal::new(egui::Id::unique("linecon-confirm-delete")).show(ui.ctx(), |ui| {
                 ui.set_width(340.0);
                 ui.label(RichText::new(question).size(15.0));
                 ui.add_space(4.0);
+                if let Some(line) = &open_line {
+                    ui.label(RichText::new(line).color(chrome.muted));
+                    ui.add_space(4.0);
+                }
                 ui.label(RichText::new("This cannot be undone.").color(chrome.muted));
                 ui.add_space(12.0);
                 ui.horizontal(|ui| {
@@ -542,6 +604,31 @@ impl App {
                     }
                 });
             });
+        }
+        if let Some(id) = self.pending_connect_all {
+            let ids = self.direct_sessions(id);
+            let keep_key = ui.input(|i| i.key_pressed(Key::Escape));
+            egui::Modal::new(egui::Id::unique("linecon-confirm-connect-all")).show(
+                ui.ctx(),
+                |ui| {
+                    ui.set_width(340.0);
+                    ui.label(RichText::new(format!("Open {} sessions?", ids.len())).size(15.0));
+                    ui.add_space(12.0);
+                    ui.horizontal(|ui| {
+                        if ui.button("Open").clicked() {
+                            actions.push(TreeAction::ConnectAllNow(id));
+                        }
+                        let cancel = ui.button("Cancel");
+                        // Enter takes the harmless answer.
+                        if ui.memory(|m| m.focused().is_none()) {
+                            cancel.request_focus();
+                        }
+                        if cancel.clicked() || keep_key {
+                            self.pending_connect_all = None;
+                        }
+                    });
+                },
+            );
         }
         egui::ScrollArea::vertical()
             .auto_shrink([false, false])
@@ -741,6 +828,14 @@ impl App {
                     self.open_saved(row);
                 }
             }
+            TreeAction::ConnectAll(id) => {
+                if self.direct_sessions(id).len() > CONNECT_ALL_ASKS_ABOVE {
+                    self.pending_connect_all = Some(id);
+                } else {
+                    self.connect_all(id);
+                }
+            }
+            TreeAction::ConnectAllNow(id) => self.connect_all(id),
             TreeAction::Toggle(id) => {
                 if let Some(Node::Folder(folder)) = self.config.find_mut(id) {
                     folder.collapsed = !folder.collapsed;
@@ -843,6 +938,34 @@ impl App {
         }
     }
 
+    /// The sessions directly in a folder, in the order shown.
+    fn direct_sessions(&self, id: Id) -> Vec<Id> {
+        match self.config.find(id) {
+            Some(Node::Folder(f)) => f
+                .children
+                .iter()
+                .filter(|c| matches!(c, Node::Session(_)))
+                .map(|c| c.id())
+                .collect(),
+            _ => Vec::new(),
+        }
+    }
+
+    /// Opens each session directly in the folder in its own tab, and leaves the first showing
+    /// with the keyboard on it.
+    fn connect_all(&mut self, id: Id) {
+        self.pending_connect_all = None;
+        let first = self.tabs.len();
+        for session in self.direct_sessions(id) {
+            self.open_saved(session);
+        }
+        if self.tabs.len() > first {
+            self.active_tab = first;
+            self.claim_keyboard = Some(self.tabs[first].focused);
+            self.claim_fresh = true;
+        }
+    }
+
     /// What an action on this row applies to: every marked row when it is one of them, and
     /// only the outermost, since a folder's contents go wherever it goes.
     fn group_for(&self, id: Id) -> Vec<Id> {
@@ -910,6 +1033,41 @@ impl App {
             self.selected_node = Some(target);
             self.scroll_to_node = Some(target);
             ctx.memory_mut(|m| m.request_focus(row_id(base, target)));
+        }
+    }
+}
+
+/// Past this many sessions, opening a folder's sessions asks first.
+const CONNECT_ALL_ASKS_ABOVE: usize = 10;
+
+/// "1 session", "2 sessions".
+fn plural(n: usize, word: &str) -> String {
+    if n == 1 {
+        format!("{n} {word}")
+    } else {
+        format!("{n} {word}s")
+    }
+}
+
+/// Counts what is inside a folder: its sessions at any depth, the folders in it, and how many
+/// of those sessions are open in a tab.
+fn tally(
+    nodes: &[Node],
+    open: &HashSet<Id>,
+    sessions: &mut usize,
+    folders: &mut usize,
+    open_now: &mut usize,
+) {
+    for node in nodes {
+        match node {
+            Node::Session(s) => {
+                *sessions += 1;
+                *open_now += usize::from(open.contains(&s.id));
+            }
+            Node::Folder(f) => {
+                *folders += 1;
+                tally(&f.children, open, sessions, folders, open_now);
+            }
         }
     }
 }

@@ -120,6 +120,8 @@ session files never set where logs go.
 In the sidebar, Ctrl+C (⌘C) on a session or folder copies it, and Ctrl+V (⌘V) on a folder, or on a session in it,
 pastes a copy there with all its settings. Right-click offers Copy, Paste and Duplicate too. A new session goes in the
 selected folder, or in the folder of the selected session, and its login can be picked or made in the same dialog.
+A folder's right-click menu has Connect all, which opens the sessions directly in it, each in its own tab (it asks
+first above ten). Deleting a folder says how many sessions and folders go with it, and how many of them are open.
 
 Export everything from the command palette, or one folder by right-clicking it, to a readable file described in
 [docs/session-format.md](docs/session-format.md). Drop that file on another window to import it. Folders and
