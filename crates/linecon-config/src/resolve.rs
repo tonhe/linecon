@@ -100,10 +100,29 @@ inheritable! {
     serial_flow: FlowControl = FlowControl::None;
 }
 
+/// The range the settings window offers for the font size.
+pub const FONT_SIZE_RANGE: std::ops::RangeInclusive<u16> = 8..=40;
+/// The range the settings window offers for the keepalive, in seconds.
+pub const KEEPALIVE_RANGE: std::ops::RangeInclusive<u32> = 0..=3600;
+
+impl Resolved {
+    /// Hold values that came from a file to the ranges the settings window offers, so a
+    /// hand-edited or shared file cannot ask for a font that crashes the window or a
+    /// keepalive that never fires.
+    fn clamped(mut self) -> Self {
+        self.font_size.value = self
+            .font_size
+            .value
+            .clamp(*FONT_SIZE_RANGE.start(), *FONT_SIZE_RANGE.end());
+        self.keepalive_secs.value = self.keepalive_secs.value.min(*KEEPALIVE_RANGE.end());
+        self
+    }
+}
+
 impl Config {
     /// Effective settings at the root: what a session outside any folder sees.
     pub fn resolve_root(&self) -> Resolved {
-        Resolved::from_layers(&[(&self.settings, Source::Own)])
+        Resolved::from_layers(&[(&self.settings, Source::Own)]).clamped()
     }
 
     /// Effective settings for a node. For a folder, this is what its children
@@ -126,7 +145,7 @@ impl Config {
             ));
         }
         layers.push((own, Source::Own));
-        Some(Resolved::from_layers(&layers))
+        Some(Resolved::from_layers(&layers).clamped())
     }
 }
 

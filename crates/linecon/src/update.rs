@@ -159,6 +159,12 @@ pub fn verified_manifest(
     })
 }
 
+/// True when a check failed because the release was not trustworthy, as opposed to the
+/// network being out of reach. Only the first is worth interrupting someone for.
+pub fn is_refusal(error: &str) -> bool {
+    error.starts_with("the update signature")
+}
+
 /// A newer release this program could move to.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Offer {
@@ -388,13 +394,34 @@ fn require_version(program: &Path, version: &str) -> io::Result<()> {
     require_version_within(program, version, VERSION_CHECK_LIMIT)
 }
 
+/// Starts `program --version`. A program written a moment ago can fail to start with "text
+/// file busy" when another thread forks while the file is still open for writing. That
+/// clears within milliseconds, so it is tried again rather than reported as a bad update.
+fn is_text_file_busy(e: &io::Error) -> bool {
+    cfg!(unix) && e.raw_os_error() == Some(26)
+}
+
+fn spawn_version_query(program: &Path) -> io::Result<std::process::Child> {
+    let mut attempt = 0;
+    loop {
+        let spawned = Command::new(program)
+            .arg("--version")
+            .stdin(std::process::Stdio::null())
+            .stdout(std::process::Stdio::piped())
+            .stderr(std::process::Stdio::null())
+            .spawn();
+        match spawned {
+            Err(e) if is_text_file_busy(&e) && attempt < 20 => {
+                attempt += 1;
+                std::thread::sleep(Duration::from_millis(50));
+            }
+            other => return other,
+        }
+    }
+}
+
 fn require_version_within(program: &Path, version: &str, limit: Duration) -> io::Result<()> {
-    let mut child = Command::new(program)
-        .arg("--version")
-        .stdin(std::process::Stdio::null())
-        .stdout(std::process::Stdio::piped())
-        .stderr(std::process::Stdio::null())
-        .spawn()?;
+    let mut child = spawn_version_query(program)?;
     // Read on the side, so a program that writes a lot cannot stall on a full pipe.
     let mut stdout = child.stdout.take();
     let reader = std::thread::spawn(move || {
@@ -540,7 +567,7 @@ pub fn restart(exe: &Path) -> io::Result<()> {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     /// The real program can only be started from a window, so this starts the shell instead,
     /// which exits at once with nothing to read.
     #[cfg(windows)]
@@ -741,6 +768,28 @@ mod tests {
         Path::new("/opt/linecon")
     }
 
+    /// What a check says about a release signed with some other key.
+    pub(crate) fn error_for_a_wrong_key_release() -> String {
+        let data = b"x".to_vec();
+        let (asset_name, _) = this_platform(fake_exe()).unwrap();
+        let hash = encode_hex(&Sha256::digest(&data));
+        let text = manifest("0.0.2", &[(&asset_name, &hash)]);
+        let other = SigningKey::from_bytes(&[9; 32]);
+        let signature = other.sign(text.as_bytes()).to_bytes().to_vec();
+        let (api, _) = serve_release("0.0.2", false, data, None, Some(signature));
+        check(&api, &key(), "0.0.1", fake_exe()).unwrap_err()
+    }
+
+    /// What an install says about an archive that is not the signed one.
+    pub(crate) fn error_for_a_tampered_archive() -> String {
+        let signed = encode_hex(&Sha256::digest(b"genuine"));
+        let (api, _) = serve_release("0.0.2", false, b"tampered".to_vec(), Some(signed), None);
+        let offer = check(&api, &key(), "0.0.1", fake_exe())
+            .unwrap()
+            .expect("an offer");
+        install(&offer, fake_exe()).unwrap_err()
+    }
+
     #[test]
     fn a_newer_signed_release_is_offered() {
         let (api, _) = serve_release("0.0.2", false, b"x".to_vec(), None, None);
@@ -848,6 +897,43 @@ mod tests {
             assert!(require_version_within(&exe, "1.0.0", Duration::from_secs(10)).is_ok());
         }
 
+        /// A program written a moment ago must start even while other threads are forking:
+        /// a fork that lands while the file is still open for writing makes the start fail
+        /// with "text file busy", which is no reason to refuse an update.
+        #[test]
+        fn a_program_just_written_starts_while_other_threads_fork() {
+            use std::sync::atomic::{AtomicBool, Ordering};
+            let stop = std::sync::Arc::new(AtomicBool::new(false));
+            let forkers: Vec<_> = (0..4)
+                .map(|_| {
+                    let stop = stop.clone();
+                    std::thread::spawn(move || {
+                        while !stop.load(Ordering::Relaxed) {
+                            let _ = Command::new("true").status();
+                        }
+                    })
+                })
+                .collect();
+            let mut failed = Vec::new();
+            for round in 0..60 {
+                let exe = installed(&format!("forked-{round}"), "1.0.0");
+                if let Err(e) = require_version_within(&exe, "1.0.0", Duration::from_secs(10)) {
+                    failed.push(e.to_string());
+                }
+                let _ = fs::remove_dir_all(exe.parent().unwrap());
+            }
+            stop.store(true, Ordering::Relaxed);
+            for f in forkers {
+                f.join().unwrap();
+            }
+            assert!(
+                failed.is_empty(),
+                "{} of 60 failed: {:?}",
+                failed.len(),
+                failed.first()
+            );
+        }
+
         /// What Restart relies on: the path it runs must be the new program, not the old copy.
         #[test]
         fn the_program_path_survives_the_file_being_moved() {
@@ -911,6 +997,51 @@ mod tests {
             assert!(install(&offer, &exe).unwrap_err().contains("checksum"));
             assert_eq!(run_version(&exe), "linecon 0.0.1");
             assert!(!old_path(&exe).exists());
+        }
+
+        /// Nothing about the install folder changes when an update is refused.
+        fn assert_untouched(exe: &Path) {
+            assert_eq!(run_version(exe), "linecon 0.0.1");
+            let names: Vec<_> = fs::read_dir(exe.parent().unwrap())
+                .unwrap()
+                .flatten()
+                .map(|e| e.file_name())
+                .collect();
+            assert_eq!(names.len(), 1, "left behind: {names:?}");
+        }
+
+        /// A release signed with some other key, even a real one, is refused at the check,
+        /// so there is no offer to install and nothing is downloaded.
+        #[test]
+        fn a_release_signed_with_the_wrong_key_is_refused_and_nothing_changes() {
+            let exe = installed("wrongkey", "0.0.1");
+            let data = tarball(&[("linecon", &script("0.0.2"))]);
+            let (asset_name, _) = this_platform(&exe).unwrap();
+            let hash = encode_hex(&Sha256::digest(&data));
+            let text = manifest("0.0.2", &[(&asset_name, &hash)]);
+            let other = ed25519_dalek::SigningKey::from_bytes(&[9; 32]);
+            let signature = other.sign(text.as_bytes()).to_bytes().to_vec();
+            let (api, _) = serve_release("0.0.2", false, data, None, Some(signature));
+            let error = check(&api, &key(), "0.0.1", &exe).unwrap_err();
+            assert!(error.contains("signature is not valid"), "{error}");
+            assert_untouched(&exe);
+        }
+
+        /// The manifest and its signature are genuine, but the archive is not the one that
+        /// was signed. Installing refuses it before anything is written.
+        #[test]
+        fn a_tampered_archive_is_refused_and_nothing_changes() {
+            let exe = installed("tampered", "0.0.1");
+            let genuine = tarball(&[("linecon", &script("0.0.2"))]);
+            let signed_hash = encode_hex(&Sha256::digest(&genuine));
+            let tampered = tarball(&[("linecon", &script("6.6.6"))]);
+            let (api, _) = serve_release("0.0.2", false, tampered, Some(signed_hash), None);
+            let offer = check(&api, &key(), "0.0.1", &exe)
+                .unwrap()
+                .expect("an offer");
+            let error = install(&offer, &exe).unwrap_err();
+            assert!(error.contains("signed checksum"), "{error}");
+            assert_untouched(&exe);
         }
 
         #[test]

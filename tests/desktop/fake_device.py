@@ -5,7 +5,10 @@ import time
 
 
 class FakeDevice:
-    def __init__(self):
+    def __init__(self, banner=b"test device ready\r\nrouter> ", on_fail=None):
+        self.banner = banner
+        self.on_fail = on_fail
+        self.conn = None
         self.received = bytearray()
         self.lock = threading.Lock()
         self.connected = threading.Event()
@@ -20,7 +23,9 @@ class FakeDevice:
     def _serve(self, listener):
         conn, _ = listener.accept()
         self.connected.set()
-        conn.sendall(b"test device ready\r\nrouter> ")
+        self.conn = conn
+        if self.banner:
+            conn.sendall(self.banner)
         while True:
             data = conn.recv(4096)
             if not data:
@@ -28,6 +33,10 @@ class FakeDevice:
                 return
             with self.lock:
                 self.received.extend(data)
+
+    def send(self, data):
+        """Sends bytes to the app, as if the device printed them."""
+        self.conn.sendall(data)
 
     def take(self):
         with self.lock:
@@ -38,6 +47,11 @@ class FakeDevice:
     def record(self, name, ok, detail=""):
         print(f"{'PASS' if ok else 'FAIL'}  {name}{detail}", flush=True)
         self.results.append((name, ok))
+        if not ok and self.on_fail:
+            try:
+                self.on_fail(name)
+            except Exception as e:  # evidence only, never hides the failure
+                print(f"note: no screenshot: {e}", flush=True)
         return ok
 
     def check(self, name, press, wanted, settle=1.5):
