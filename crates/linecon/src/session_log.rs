@@ -141,7 +141,7 @@ pub fn log_path(options: &LogOptions, at: OffsetDateTime) -> PathBuf {
     for part in &parts {
         path.push(part);
     }
-    // Only a log or a text file: a name from a shared file must not become a program.
+    // A log is only ever a .log or .txt file; any other name gets .log added.
     let has_extension = path.extension().is_some_and(|e| {
         let e = e.to_string_lossy();
         e.eq_ignore_ascii_case("log") || e.eq_ignore_ascii_case("txt")
@@ -650,8 +650,7 @@ mod tests {
         assert_eq!(safe_name(""), "session");
     }
 
-    /// A session file from someone else names the log, and what the device prints fills it.
-    /// "Open Current Log" then hands that file to the system, which runs programs.
+    /// An imported log name never ends in a program extension.
     #[test]
     fn a_session_file_cannot_name_the_log_as_a_program() {
         for extension in [

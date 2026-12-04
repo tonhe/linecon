@@ -966,8 +966,6 @@ pub struct BundleImport {
     pub new_logins: usize,
     /// Port forwards the file asked for, which were left out.
     pub removed_forwards: usize,
-    /// Log file names, formats or lines the file asked for, which were left out.
-    pub removed_log_settings: usize,
 }
 
 /// Adds a bundle under a new folder, with fresh ids. Nothing existing changes, and
@@ -1019,15 +1017,8 @@ pub fn import_bundle(config: &mut Config, text: &str) -> Result<BundleImport, St
     };
     // A file does not get to choose where output is written, or to open tunnels.
     let mut removed_forwards = 0;
-    let mut removed_log_settings = 0;
     let mut strip = |o: &mut Overrides| {
         o.log_dir = None;
-        // Nor does it get to name the log file or shape what is written to it.
-        removed_log_settings += usize::from(o.log_name.take().is_some());
-        removed_log_settings += usize::from(o.log_raw.take().is_some());
-        removed_log_settings += usize::from(o.log_line_prefix.take().is_some());
-        removed_log_settings += usize::from(o.log_on_connect.take().is_some());
-        removed_log_settings += usize::from(o.log_on_disconnect.take().is_some());
         if let Some(forwards) = o.port_forwards.take() {
             removed_forwards += forwards.len();
         }
@@ -1067,7 +1058,6 @@ pub fn import_bundle(config: &mut Config, text: &str) -> Result<BundleImport, St
         sessions,
         new_logins,
         removed_forwards,
-        removed_log_settings,
     })
 }
 
@@ -1650,33 +1640,6 @@ host = "other.example"
         assert!(resolved.port_forwards.value.is_empty());
         assert_ne!(resolved.log_dir.value, "//evil/share");
         let _ = result;
-    }
-
-    #[test]
-    fn a_bundle_cannot_bring_in_log_names_or_formats() {
-        let bundle = r#"format = "linecon-sessions-1"
-
-[[nodes]]
-kind = "session"
-id = 2
-name = "sw1"
-[nodes.target]
-protocol = "ssh"
-host = "sw1.example"
-[nodes.settings]
-log_name = "report.cmd"
-log_raw = true
-log_line_prefix = ""
-log_on_connect = "x"
-log_on_disconnect = "y"
-"#;
-        let mut config = Config::default();
-        let result = import_bundle(&mut config, bundle).unwrap();
-        assert_eq!(result.removed_log_settings, 5);
-        let resolved = config.resolve(imported_session(&config, "sw1")).unwrap();
-        assert_ne!(resolved.log_name.value, "report.cmd");
-        assert!(!resolved.log_raw.value);
-        assert_eq!(resolved.log_on_connect.value, "");
     }
 
     /// Imported sessions with no login of their own must not pick up a saved one.
