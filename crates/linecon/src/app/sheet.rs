@@ -112,7 +112,8 @@ impl App {
             }
         };
         let subtitle = self.sheet_subtitle(target);
-        if !self.sheet_open {
+        let just_opened = !self.sheet_open;
+        if just_opened {
             self.sheet_open = true;
             // Where the keyboard was before whatever opened the sheet took it.
             self.sheet_return_focus = self.focus_last_frame;
@@ -122,6 +123,38 @@ impl App {
         let sections = self.sections_for(target);
         if !sections.contains(&self.settings_section) {
             self.settings_section = SettingsSection::Connection;
+        }
+        // The section list is one Tab stop: only the current section takes the keyboard,
+        // and Up and Down move through the list with it (FR-016).
+        let list_focus_key = egui::Id::unique(SHEET_ID).with("section-focus");
+        let list_had_focus = ctx
+            .data(|d| d.get_temp::<egui::Id>(list_focus_key))
+            .is_some_and(|id| ctx.memory(|m| m.has_focus(id)));
+        let mut focus_list = just_opened
+            && !(self.settings_wants_focus
+                && is_session
+                && self.settings_section == SettingsSection::Connection);
+        if list_had_focus {
+            let step = ctx.input_mut(|i| {
+                if i.consume_key(egui::Modifiers::NONE, Key::ArrowDown) {
+                    1
+                } else if i.consume_key(egui::Modifiers::NONE, Key::ArrowUp) {
+                    -1
+                } else {
+                    0
+                }
+            });
+            if step != 0 {
+                // egui would also move the keyboard to the nearest widget that way.
+                ctx.memory_mut(|m| m.move_focus(egui::FocusDirection::None));
+                let at = sections
+                    .iter()
+                    .position(|s| *s == self.settings_section)
+                    .unwrap_or(0) as isize;
+                let to = (at + step).clamp(0, sections.len() as isize - 1) as usize;
+                self.settings_section = sections[to];
+                focus_list = true;
+            }
         }
         // Read first: the modal takes Escape for itself. A list that is open gets it instead.
         let list_open = egui::Popup::is_any_open(ctx);
@@ -141,6 +174,20 @@ impl App {
         let modal = egui::Modal::new(egui::Id::unique(SHEET_ID))
             .frame(frame)
             .show(ctx, |ui| {
+                // A screen reader hears a dialog named after what it edits (FR-018).
+                let dialog = ui
+                    .stack()
+                    .iter()
+                    .find(|f| f.kind() == Some(egui::UiKind::Modal))
+                    .map(|f| f.unique_id);
+                if let Some(dialog) = dialog {
+                    let name = match target {
+                        InspectTarget::Root => title.clone(),
+                        InspectTarget::Node(_) => format!("{title} settings"),
+                    };
+                    ui.ctx()
+                        .accesskit_node_builder(dialog, |n| n.set_label(name));
+                }
                 let inner = size - margin;
                 ui.set_min_size(inner);
                 ui.set_max_size(inner);
@@ -188,14 +235,35 @@ impl App {
                 let mut list = ui.new_child(
                     UiBuilder::new()
                         .max_rect(list_rect)
-                        .layout(UiLayout::top_down_justified(Align::Min)),
+                        .layout(UiLayout::top_down_justified(Align::Min))
+                        .accessibility_role(egui::accesskit::Role::List)
+                        .accessibility_label("Sections"),
                 );
-                for section in sections {
-                    if list
-                        .selectable_label(self.settings_section == section, section.label())
-                        .clicked()
-                    {
+                for section in sections.iter().copied() {
+                    let current = self.settings_section == section;
+                    let sense = if current {
+                        Sense::click()
+                    } else {
+                        Sense::CLICK
+                    };
+                    let item =
+                        list.add(egui::Button::selectable(current, section.label()).sense(sense));
+                    list.ctx().accesskit_node_builder(item.id, |n| {
+                        n.set_role(egui::accesskit::Role::ListItem);
+                        n.clear_toggled();
+                        n.set_selected(current);
+                    });
+                    if current {
+                        list.ctx()
+                            .data_mut(|d| d.insert_temp(list_focus_key, item.id));
+                        if focus_list {
+                            item.request_focus();
+                        }
+                    }
+                    if item.clicked() {
+                        // The keyboard follows the click, so the arrows go on from there.
                         self.settings_section = section;
+                        item.request_focus();
                     }
                 }
                 ui.painter().vline(

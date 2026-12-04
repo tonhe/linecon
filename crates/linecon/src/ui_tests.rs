@@ -2412,7 +2412,12 @@ fn the_menus_run_the_same_commands_as_the_shortcuts() {
     h.run_steps(3);
     h.get_by_label_contains("Preferences").click();
     h.run_steps(3);
-    h.get_by_label("Global settings");
+    // The sheet opened: its dialog is named after what it edits.
+    h.get(
+        egui_kittest::kittest::By::new()
+            .role(egui::accesskit::Role::Dialog)
+            .label("Global settings"),
+    );
 }
 
 #[test]
@@ -5295,12 +5300,12 @@ const SECTION_LIST_EDGE: f32 = 16.0 + 150.0;
 /// The sheet's section list, top to bottom: each section's name, its rect and whether it
 /// is the one shown.
 fn sheet_sections(h: &Harness<'static, App>) -> Vec<(String, egui::Rect, bool)> {
-    use egui::accesskit::{Role, Toggled};
+    use egui::accesskit::Role;
     use egui_kittest::kittest::NodeT;
     let sheet = sheet_rect(h);
     let done = rect_of(h, &h.get_by_label("Done"));
     let mut found: Vec<(String, egui::Rect, bool)> = h
-        .query_all(egui_kittest::kittest::By::new().role(Role::Button))
+        .query_all(egui_kittest::kittest::By::new().role(Role::ListItem))
         .filter_map(|n| {
             let r = rect_of(h, &n);
             let in_list = sheet.contains(r.min)
@@ -5314,7 +5319,7 @@ fn sheet_sections(h: &Harness<'static, App>) -> Vec<(String, egui::Rect, bool)> 
                 (
                     a.label().unwrap().to_string(),
                     r,
-                    a.toggled() == Some(Toggled::True),
+                    a.is_selected() == Some(true),
                 )
             })
         })
@@ -5349,7 +5354,7 @@ fn choose_section(h: &mut Harness<'static, App>, name: &str) {
     let edge = (sheet.left() + SECTION_LIST_EDGE) as f64 * ppp;
     h.get(
         egui_kittest::kittest::By::new()
-            .role(Role::Button)
+            .role(Role::ListItem)
             .label(name)
             .predicate(move |n| n.bounding_box().is_some_and(|b| b.x0 < edge)),
     )
