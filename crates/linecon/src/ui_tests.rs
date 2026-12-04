@@ -4895,3 +4895,52 @@ fn the_log_folder_check_runs_in_the_background_once_per_path() {
     ask("/a/c");
     assert_eq!(runs.load(Ordering::SeqCst), 2);
 }
+
+fn prompt_card_fits(instruction_lines: usize, fields: usize, size: egui::Vec2) {
+    let mut s = sample();
+    s.app.add_demo_tab("core-sw1", Some(s.core_sw), b"");
+    let banner = (1..=instruction_lines)
+        .map(|n| format!("Notice line {n}: use of this system is monitored."))
+        .collect::<Vec<_>>()
+        .join("\n");
+    s.app.demo_pending(Pending::Prompt(Prompt {
+        name: Some("Sign in".into()),
+        instruction: (instruction_lines > 0).then_some(banner),
+        from_server: true,
+        fields: (1..=fields)
+            .map(|n| PromptField {
+                text: format!("Field {n}: "),
+                echo: true,
+            })
+            .collect(),
+    }));
+    let mut h = Harness::builder()
+        .with_size(size)
+        .with_pixels_per_point(2.0)
+        .with_max_steps(8)
+        .build_ui_state(|ui, app: &mut App| app.show(ui), s.app);
+    h.run_steps(3);
+    let screen = egui::Rect::from_min_size(egui::Pos2::ZERO, size);
+    for name in ["Continue", "Cancel"] {
+        let rect = h.get_by_label(name).rect();
+        assert!(
+            screen.contains_rect(rect),
+            "{name} is outside the window ({instruction_lines} lines, {fields} fields): {rect:?}"
+        );
+    }
+}
+
+#[test]
+fn the_prompt_card_keeps_its_buttons_with_a_long_banner() {
+    prompt_card_fits(40, 1, egui::vec2(1180.0, 720.0));
+}
+
+#[test]
+fn the_prompt_card_keeps_its_buttons_with_many_fields_in_a_small_window() {
+    prompt_card_fits(0, 5, egui::vec2(560.0, 380.0));
+}
+
+#[test]
+fn the_prompt_card_keeps_its_buttons_with_a_banner_in_a_small_window() {
+    prompt_card_fits(12, 2, egui::vec2(560.0, 380.0));
+}
