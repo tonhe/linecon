@@ -5001,3 +5001,51 @@ fn file_browser_rename_takes_the_keyboard_enter_confirms_esc_cancels() {
         "Enter must rename and close"
     );
 }
+
+const OTHER_WINDOW_NOTICE: &str = "Another linecon0 window has these settings open";
+
+/// A window that cannot save says so across the top, with the sidebar hidden as well, and
+/// its settings panel does not claim that changes are saved.
+#[test]
+fn a_second_window_says_plainly_that_it_cannot_save() {
+    let shared = location();
+    let _first = App::new(shared.clone());
+    let mut second = App::new(shared);
+    second.hide_sidebar_for_test();
+    let mut h = harness(second);
+    h.run_steps(3);
+    h.get_by_label_contains(OTHER_WINDOW_NOTICE);
+    h.get_by_label("Try again");
+    h.state_mut().inspect_root_for_test();
+    h.run_steps(3);
+    assert!(h.query_by_label("Changes are saved").is_none());
+    h.get_by_label("Not saved");
+}
+
+/// Once the other window has closed, the second one takes over and reads the file again.
+#[test]
+fn a_second_window_takes_over_when_the_first_closes() {
+    let shared = location();
+    let mut first = App::new(shared.clone());
+    first.config.add_folder(None, "from the first window");
+    first.mark_dirty_for_test();
+    first.save_for_test();
+    let mut second = App::new(shared.clone());
+    second.config.add_folder(None, "lost in the second window");
+    second.mark_dirty_for_test();
+    let mut h = harness(second);
+    h.run_steps(2);
+    h.get_by_label("Try again").click();
+    h.run_steps(2);
+    // Still open, so still refused.
+    h.get_by_label("Try again");
+    drop(first);
+    h.get_by_label("Try again").click();
+    h.run_steps(3);
+    assert!(h.query_by_label("Try again").is_none());
+    h.state_mut().mark_dirty_for_test();
+    h.state_mut().save_for_test();
+    let saved = std::fs::read_to_string(shared.config_file()).unwrap();
+    assert!(saved.contains("from the first window"));
+    assert!(!saved.contains("lost in the second window"));
+}

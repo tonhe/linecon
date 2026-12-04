@@ -1121,7 +1121,7 @@ impl App {
                 }
             }
             ui.with_layout(UiLayout::right_to_left(Align::Center), |ui| {
-                let status = if self.save_error.is_some() {
+                let status = if self.save_error.is_some() || !self.can_save() {
                     RichText::new("Not saved").color(chrome.danger)
                 } else if self.saving() {
                     RichText::new("Saving…").color(chrome.muted)
@@ -1258,7 +1258,7 @@ impl App {
                     self.reveal_in_tree(id);
                     self.dirty = true;
                     self.save_if_needed();
-                    if self.save_error.is_none() {
+                    if self.save_error.is_none() && self.can_save() {
                         let place = draft
                             .parent
                             .and_then(|id| folders.iter().find(|(f, _)| *f == id))
