@@ -84,16 +84,53 @@ fn is_key_prompt(prompt: &Prompt) -> bool {
         && prompt.fields[0].text.starts_with("Passphrase for key \"")
 }
 
+/// Is this field asking for a password?
+pub fn is_password_field(field: &linecon_engine::PromptField) -> bool {
+    !field.echo && field.text.to_lowercase().contains("password")
+}
+
+/// Is this field asking for a username?
+pub fn is_username_field(field: &linecon_engine::PromptField) -> bool {
+    field.echo && {
+        let text = field.text.to_lowercase();
+        text.contains("login") || text.contains("user")
+    }
+}
+
 /// Whether to answer this prompt with the saved password. Only once per
 /// connection, so a wrong password falls back to the user instead of locking the
 /// account. Never through a jump host, because the prompt could be the jump
-/// host's own and the password would go to the wrong machine.
+/// host's own and the password would go to the wrong machine. The prompt may also
+/// ask for the username, which is answered from the session's own; anything else
+/// in it is for the user.
 pub fn should_auto_answer(prompt: &Prompt, already_tried: bool, through_proxy: bool) -> bool {
     !already_tried
         && !through_proxy
-        && prompt.fields.len() == 1
-        && !prompt.fields[0].echo
-        && prompt.fields[0].text.to_lowercase().contains("password")
+        && prompt
+            .fields
+            .iter()
+            .filter(|f| is_password_field(f))
+            .count()
+            == 1
+        && prompt
+            .fields
+            .iter()
+            .all(|f| is_password_field(f) || is_username_field(f))
+}
+
+/// The answers to a prompt `should_auto_answer` accepted, in field order.
+pub fn auto_answers(prompt: &Prompt, password: &str, username: &str) -> Vec<String> {
+    prompt
+        .fields
+        .iter()
+        .map(|f| {
+            if is_password_field(f) {
+                password.to_string()
+            } else {
+                username.to_string()
+            }
+        })
+        .collect()
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -658,7 +695,10 @@ fn pump(session: Arc<Session>, shared: Arc<PaneShared>, spec: PaneSpec, repaint:
                     .and_then(|lookup| lookup());
                 if let Some(password) = saved {
                     tried_password = true;
-                    session.answer_prompt(&[password.as_str()]);
+                    let username = spec.settings.get("UserName").unwrap_or_default();
+                    let answers = auto_answers(&prompt, password.as_str(), username);
+                    let answers: Vec<&str> = answers.iter().map(String::as_str).collect();
+                    session.answer_prompt(&answers);
                 } else {
                     // Asked again after the saved one was sent: it was refused.
                     password_refused |= tried_password;
@@ -824,5 +864,22 @@ mod tests {
             false,
             false
         ));
+    }
+
+    #[test]
+    fn a_username_and_password_prompt_is_answered_in_field_order() {
+        let mut both = prompt("Username: ", true);
+        both.fields.push(PromptField {
+            text: "Password: ".into(),
+            echo: false,
+        });
+        assert!(should_auto_answer(&both, false, false));
+        assert_eq!(auto_answers(&both, "pw", "netops"), ["netops", "pw"]);
+        // A question that is neither goes to the user, not answered with a password.
+        both.fields.push(PromptField {
+            text: "Verification code: ".into(),
+            echo: false,
+        });
+        assert!(!should_auto_answer(&both, false, false));
     }
 }

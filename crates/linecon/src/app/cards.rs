@@ -58,20 +58,7 @@ pub(super) fn entry_policy(
         .map(|e| e.pane.spec.policy.clone())
         .unwrap_or_else(linecon_engine::algorithms::AlgorithmPolicy::legacy)
 }
-
-/// Is this field asking for a password? Passphrases and one-time codes are not
-/// things to save as a login.
-pub(super) fn is_password_field(field: &linecon_engine::PromptField) -> bool {
-    !field.echo && field.text.to_lowercase().contains("password")
-}
-
-/// Is this field asking for a username?
-pub(super) fn is_username_field(field: &linecon_engine::PromptField) -> bool {
-    field.echo && {
-        let text = field.text.to_lowercase();
-        text.contains("login") || text.contains("user")
-    }
-}
+pub(super) use crate::pane::{is_password_field, is_username_field};
 
 pub(super) enum CardAction {
     None,
