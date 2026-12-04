@@ -5792,3 +5792,122 @@ fn tab_window_drop_on_own_pane_or_middle() {
         "Row { window: 1, slot: 1 }"
     );
 }
+
+/// Half-typed answers on a login card stay with the pane when its tab moves, and the card
+/// still answers from the new window.
+#[test]
+fn tab_window_move_keeps_prompt_card_text() {
+    let mut app = two_tabs();
+    app.demo_pending(Pending::Prompt(Prompt {
+        name: None,
+        instruction: None,
+        from_server: false,
+        fields: vec![PromptField {
+            text: "Username: ".into(),
+            echo: true,
+        }],
+    }));
+    let mut h = harness(app);
+    h.run_steps(3);
+    h.get_by_role_and_label(egui::accesskit::Role::TextInput, "Username")
+        .type_text("netops");
+    h.run_steps(2);
+    assert_eq!(h.state().focused_answers_for_test(), ["netops"]);
+    tear_off_by_menu(&mut h, "bravo");
+    assert_eq!(
+        h.state().window_tabs_for_test(),
+        [vec!["alpha"], vec!["bravo"]]
+    );
+    assert_eq!(h.state().front_window_for_test(), 1);
+    assert_eq!(h.state().focused_answers_for_test(), ["netops"]);
+    assert_eq!(
+        h.get_by_role_and_label(egui::accesskit::Role::TextInput, "Username")
+            .value()
+            .as_deref(),
+        Some("netops")
+    );
+    h.get_by_label("Continue").click();
+    h.run_steps(3);
+    assert!(h.state().focused_pending_is_none());
+}
+
+/// A file browser, with a transfer running, moves with its pane and keeps going.
+#[test]
+fn tab_window_move_keeps_file_browser_and_transfer() {
+    use crate::sftp_pane::{Progress, SftpPane};
+    use linecon_engine::sftp::{Attrs, DirEntry};
+    let mut app = two_tabs();
+    app.demo_files(SftpPane::demo(
+        "/home/netops",
+        vec![DirEntry {
+            name: "running-config.txt".into(),
+            attrs: Attrs {
+                size: Some(18_204),
+                permissions: Some(0o100644),
+                modified: None,
+            },
+        }],
+    ));
+    let state = app.focused_files_for_test().unwrap().state.clone();
+    state.lock().unwrap().progress = Some(Progress {
+        name: "image.bin".into(),
+        done: 1024,
+        total: Some(4096),
+    });
+    let mut h = harness(app);
+    h.run_steps(3);
+    assert!(h.query_by_label("running-config.txt").is_some());
+    tear_off_by_menu(&mut h, "bravo");
+    assert_eq!(h.state().front_window_for_test(), 1);
+    let moved = h.state().focused_files_for_test().expect("browser moved");
+    assert!(std::sync::Arc::ptr_eq(&moved.state, &state));
+    assert!(h.query_by_label("running-config.txt").is_some());
+    assert!(h.query_by_label("image.bin").is_some());
+    // Still the same transfer: progress from the worker shows in the new window.
+    state.lock().unwrap().progress.as_mut().unwrap().name = "image.bin (resumed)".into();
+    h.run_steps(2);
+    assert!(h.query_by_label("image.bin (resumed)").is_some());
+    assert!(h.query_by_label("Cancel transfer").is_some());
+}
+
+/// The agent access chosen for a pane does not change when its tab moves.
+#[test]
+fn tab_window_move_keeps_agent_access() {
+    use crate::mcp::Access;
+    let mut app = two_tabs();
+    app.set_focused_agent_access(Access::Read);
+    let mut h = harness(app);
+    h.run_steps(3);
+    tear_off_by_menu(&mut h, "bravo");
+    assert_eq!(h.state().front_window_for_test(), 1);
+    assert_eq!(h.state().focused_agent_access_for_test(), Access::Read);
+    h.state_mut().bring_to_front_for_test(0);
+    h.run_steps(2);
+    assert_eq!(h.state().focused_agent_access_for_test(), Access::None);
+}
+
+/// Broadcast reaches panes in every window, typed from either one.
+#[test]
+fn tab_window_broadcast_reaches_both_windows() {
+    let app = two_tabs();
+    let alpha = app.window_panes_for_test(0)[0].1;
+    let bravo = app.window_panes_for_test(0)[1].1;
+    let mut h = harness(app);
+    h.run_steps(3);
+    tear_off_by_menu(&mut h, "bravo");
+    let ctx = h.ctx.clone();
+    h.state_mut()
+        .run_command_for_test(&ctx, crate::app::Command::BroadcastAll);
+    h.state().local_echo_everywhere_for_test();
+    // Typed in the new window, it reaches the main one.
+    h.run_steps(2);
+    h.event(egui::Event::Text("zq".into()));
+    h.run_steps(2);
+    assert!(h.state().pane_screen_contains_for_test(alpha, "zq"));
+    // And the other way.
+    h.state_mut().bring_to_front_for_test(0);
+    h.run_steps(2);
+    h.event(egui::Event::Text("xw".into()));
+    h.run_steps(2);
+    assert!(h.state().pane_screen_contains_for_test(bravo, "xw"));
+}

@@ -525,6 +525,33 @@ impl App {
             .collect()
     }
 
+    /// Whether a pane's screen shows `text`.
+    pub fn pane_screen_contains_for_test(&self, id: PaneId, text: &str) -> bool {
+        let core = self.panes[&id].pane.shared.core.lock().unwrap();
+        core.visible_lines().iter().any(|line| line.contains(text))
+    }
+
+    /// Every pane shows what is sent to it, so a test can see broadcast keys arrive.
+    pub fn local_echo_everywhere_for_test(&self) {
+        for entry in self.panes.values() {
+            entry
+                .pane
+                .shared
+                .local_echo
+                .store(true, std::sync::atomic::Ordering::SeqCst);
+        }
+    }
+
+    /// What has been typed into the focused pane's login card.
+    pub fn focused_answers_for_test(&self) -> Vec<String> {
+        self.panes[&self.focused_pane().unwrap()].answers.clone()
+    }
+
+    /// The focused pane's file browser, if open.
+    pub fn focused_files_for_test(&self) -> Option<&SftpPane> {
+        self.panes[&self.focused_pane().unwrap()].sftp.as_ref()
+    }
+
     pub fn front_window_for_test(&self) -> usize {
         self.front()
     }
