@@ -498,14 +498,15 @@ pub fn log_folder_problem_for_test(dir: &std::path::Path) -> Option<String> {
     super::inspector::log_folder_problem(dir)
 }
 
-/// Runs the cached folder check once per call, counting how often `check` really ran.
+/// Asks for the folder check answer, counting how often `check` really ran.
 pub fn cached_log_folder_problem_for_test(
     ctx: &egui::Context,
     shown: &str,
-    runs: &std::cell::Cell<usize>,
+    runs: &std::sync::Arc<std::sync::atomic::AtomicUsize>,
 ) -> Option<String> {
-    super::inspector::cached_log_folder_problem(ctx, egui::Id::unique("test"), shown, |_| {
-        runs.set(runs.get() + 1);
-        None
+    let runs = runs.clone();
+    super::inspector::cached_log_folder_problem(ctx, egui::Id::unique("test"), shown, move |p| {
+        runs.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+        Some(format!("checked {}", p.display()))
     })
 }

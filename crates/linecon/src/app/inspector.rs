@@ -386,24 +386,61 @@ pub(super) fn log_folder_problem(dir: &std::path::Path) -> Option<String> {
     }
 }
 
-/// `check` for the path, but only when the path has changed or the answer is ten seconds old.
-/// Checking touches the disk, and a network path can take seconds to answer, so it must not
-/// run on every frame.
+/// What the background folder check has found so far.
+#[derive(Default)]
+struct ProbeShared {
+    running: bool,
+    done: Option<(String, Option<String>)>,
+}
+
+/// The folder check of one row: the shared slot the worker fills, and the last answer.
+#[derive(Clone, Default)]
+struct Probe {
+    shared: std::sync::Arc<std::sync::Mutex<ProbeShared>>,
+    answered: Option<(String, f64, Option<String>)>,
+}
+
+/// The answer of `check` for `shown`, run on a background thread. Checking touches the disk,
+/// and a network path or a dead drive can take seconds to answer, so the window never waits
+/// for it: until the answer arrives the last one is shown. One check runs at a time and the
+/// next one asks about the newest path only. An answer is asked for again after ten seconds.
 pub(super) fn cached_log_folder_problem(
     ctx: &egui::Context,
     id: egui::Id,
     shown: &str,
-    check: impl FnOnce(&std::path::Path) -> Option<String>,
+    check: impl Fn(&std::path::Path) -> Option<String> + Send + 'static,
 ) -> Option<String> {
     let now = ctx.input(|i| i.time);
-    let cached = ctx.data(|d| d.get_temp::<(String, f64, Option<String>)>(id));
-    if let Some((path, at, result)) = cached {
-        if path == shown && now - at < 10.0 {
-            return result;
+    let mut probe = ctx.data(|d| d.get_temp::<Probe>(id)).unwrap_or_default();
+    let spawn = {
+        let mut shared = probe.shared.lock().unwrap();
+        if let Some((path, result)) = shared.done.take() {
+            probe.answered = Some((path, now, result));
         }
+        let fresh = probe
+            .answered
+            .as_ref()
+            .is_some_and(|(path, at, _)| path == shown && now - at < 10.0);
+        let spawn = !fresh && !shared.running;
+        shared.running |= spawn;
+        spawn
+    };
+    if spawn {
+        let shared = probe.shared.clone();
+        let ctx = ctx.clone();
+        let path = shown.to_string();
+        std::thread::spawn(move || {
+            let result = check(std::path::Path::new(&path));
+            let mut shared = shared.lock().unwrap();
+            shared.running = false;
+            shared.done = Some((path, result));
+            drop(shared);
+            ctx.request_repaint();
+        });
     }
-    let result = check(std::path::Path::new(shown));
-    ctx.data_mut(|d| d.insert_temp(id, (shown.to_string(), now, result.clone())));
+    ctx.request_repaint_after(std::time::Duration::from_secs(10));
+    let result = probe.answered.as_ref().and_then(|(_, _, r)| r.clone());
+    ctx.data_mut(|d| d.insert_temp(id, probe));
     result
 }
 

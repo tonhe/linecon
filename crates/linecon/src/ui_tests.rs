@@ -4725,15 +4725,31 @@ fn a_log_folder_that_is_a_file_is_reported() {
     let _ = std::fs::remove_dir_all(&dir);
 }
 
-/// The folder check touches the disk, so it must not run again every frame for the same path.
+/// The folder check touches the disk, so it runs off the UI thread and once per path.
 #[test]
-fn the_log_folder_check_runs_once_per_path() {
+fn the_log_folder_check_runs_in_the_background_once_per_path() {
+    use std::sync::{atomic::AtomicUsize, atomic::Ordering, Arc};
     let ctx = egui::Context::default();
-    let runs = std::cell::Cell::new(0);
+    let runs = Arc::new(AtomicUsize::new(0));
+    let ask = |path: &str| {
+        for _ in 0..500 {
+            if let Some(answer) = crate::app::cached_log_folder_problem_for_test(&ctx, path, &runs)
+            {
+                if answer.ends_with(path) {
+                    return answer;
+                }
+            }
+            std::thread::sleep(std::time::Duration::from_millis(10));
+        }
+        panic!("no answer for {path}");
+    };
+    // The first frame has no answer yet: the window did not wait.
+    assert!(crate::app::cached_log_folder_problem_for_test(&ctx, "/a/b", &runs).is_none());
+    ask("/a/b");
     for _ in 0..5 {
         crate::app::cached_log_folder_problem_for_test(&ctx, "/a/b", &runs);
     }
-    assert_eq!(runs.get(), 1);
-    crate::app::cached_log_folder_problem_for_test(&ctx, "/a/c", &runs);
-    assert_eq!(runs.get(), 2);
+    assert_eq!(runs.load(Ordering::SeqCst), 1);
+    ask("/a/c");
+    assert_eq!(runs.load(Ordering::SeqCst), 2);
 }
