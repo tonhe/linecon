@@ -4546,13 +4546,56 @@ fn a_drag_selects_from_the_press_point() {
     assert_eq!(text.as_deref(), Some("beta"));
 }
 
+/// A device that accepts the connection and then says nothing, so the session
+/// stays connecting for as long as the test runs. (Nothing listening would
+/// refuse at once, and a session that has already closed by its first frame
+/// rightly does not take the keyboard: the test would then pass or fail with
+/// the machine's speed.)
+fn silent_device() -> u16 {
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let port = listener.local_addr().unwrap().port();
+    std::thread::spawn(move || {
+        let mut held = Vec::new();
+        while let Ok((stream, _)) = listener.accept() {
+            held.push(stream);
+        }
+    });
+    port
+}
+
 fn open_focus_app() -> (App, Id, &'static str) {
     let mut app = App::new(location());
-    let id = app
-        .config
-        .add_session(None, "focus-sw1", target("127.0.0.1"))
-        .unwrap();
+    let mut t = target("127.0.0.1");
+    t.port = Some(silent_device());
+    let id = app.config.add_session(None, "focus-sw1", t).unwrap();
     (app, id, "focus-sw1")
+}
+
+/// The other half of the rule: a session that has already failed by the time
+/// it is first drawn leaves the keyboard where it was.
+#[test]
+fn a_session_that_failed_at_once_leaves_the_keyboard_in_the_sidebar() {
+    let free = {
+        let l = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        l.local_addr().unwrap().port()
+    };
+    let mut app = App::new(location());
+    let mut t = target("127.0.0.1");
+    t.port = Some(free);
+    let id = app.config.add_session(None, "focus-sw1", t).unwrap();
+    let mut h = harness(app);
+    h.run();
+    h.get_by_label("focus-sw1").click();
+    h.run();
+    h.state_mut().open_saved_for_test(id);
+    // Let the refusal land before the first frame that draws the new pane.
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
+    while !h.state().focused_pane_closed_for_test() {
+        assert!(std::time::Instant::now() < deadline, "never closed");
+        std::thread::sleep(std::time::Duration::from_millis(5));
+    }
+    h.run_steps(4);
+    assert!(!h.state().keyboard_on_terminal_for_test(&h.ctx));
 }
 
 #[test]
@@ -4638,7 +4681,10 @@ fn splitting_a_pane_puts_the_keyboard_in_the_new_pane() {
     let (app, _, name) = open_focus_app();
     let mut h = harness(app);
     h.run();
-    h.state_mut().add_demo_tab("demo", None, b"hi");
+    // A session that stays up: the split copies it, and a copy that ended at
+    // once would (rightly) not take the keyboard.
+    let port = silent_device();
+    h.state_mut().quick_open(&format!("raw://127.0.0.1:{port}"));
     h.run_steps(3);
     h.get_by_label("Quick connect").click();
     h.run_steps(2);
