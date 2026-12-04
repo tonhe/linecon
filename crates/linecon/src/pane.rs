@@ -76,6 +76,14 @@ fn probe_unless_stopped(
     None
 }
 
+/// PuTTY's own question for the passphrase of the key it was given.
+fn is_key_prompt(prompt: &Prompt) -> bool {
+    !prompt.from_server
+        && prompt.fields.len() == 1
+        && !prompt.fields[0].echo
+        && prompt.fields[0].text.starts_with("Passphrase for key \"")
+}
+
 /// Whether to answer this prompt with the saved password. Only once per
 /// connection, so a wrong password falls back to the user instead of locking the
 /// account. Never through a jump host, because the prompt could be the jump
@@ -589,7 +597,14 @@ fn pump(session: Arc<Session>, shared: Arc<PaneShared>, spec: PaneSpec, repaint:
     while !shared.stop.load(Ordering::SeqCst) {
         let event = match session.recv_timeout(Duration::from_millis(100)) {
             Ok(event) => event,
-            Err(RecvError::Timeout) => continue,
+            Err(RecvError::Timeout) => {
+                // A quiet device must not leave the screen held.
+                let released = shared.core.lock().unwrap().release_overdue_hold();
+                if released {
+                    repaint();
+                }
+                continue;
+            }
             Err(RecvError::Disconnected) => break,
         };
         match event {
@@ -627,8 +642,9 @@ fn pump(session: Arc<Session>, shared: Arc<PaneShared>, spec: PaneSpec, repaint:
             }
             Event::Prompt(prompt) => {
                 let through_proxy = spec.settings.get("ProxyHost").is_some();
-                // PuTTY asking for the passphrase just typed for the conversion.
-                let key_passphrase = (!prompt.from_server && prompt.fields.len() == 1)
+                // PuTTY asking for the passphrase just typed for the conversion. Only that
+                // question gets it: any other prompt, a password for one, must not.
+                let key_passphrase = is_key_prompt(&prompt)
                     .then(|| shared.key_passphrase.lock().unwrap().take())
                     .flatten();
                 if let Some(passphrase) = key_passphrase {
@@ -674,6 +690,8 @@ fn pump(session: Arc<Session>, shared: Arc<PaneShared>, spec: PaneSpec, repaint:
                 weak_reason.get_or_insert(reason);
             }
             Event::Closed { reason, exit_code } => {
+                // A passphrase PuTTY never asked for does not wait for a later prompt.
+                *shared.key_passphrase.lock().unwrap() = None;
                 let reason = weak_reason.take().or(reason);
                 let is_ssh = spec.settings.get("Protocol") == Some("ssh");
                 let ever_live = shared.ever_live.load(Ordering::SeqCst);
@@ -758,6 +776,24 @@ mod tests {
             None,
             Some("User aborted at host key verification")
         ));
+    }
+
+    #[test]
+    fn only_the_keys_own_prompt_gets_the_key_passphrase() {
+        let key = prompt("Passphrase for key \"lab\": ", false);
+        assert!(is_key_prompt(&key));
+        assert!(!is_key_prompt(&prompt("admin@sw1's password: ", false)));
+        assert!(!is_key_prompt(&prompt("Password: ", false)));
+        assert!(!is_key_prompt(&prompt(
+            "Passphrase for key \"lab\": ",
+            true
+        )));
+        let mut from_server = key.clone();
+        from_server.from_server = true;
+        assert!(!is_key_prompt(&from_server));
+        let mut two = key;
+        two.fields.push(two.fields[0].clone());
+        assert!(!is_key_prompt(&two));
     }
 
     #[test]
