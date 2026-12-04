@@ -4888,25 +4888,46 @@ fn a_checked_menu_item_has_a_check_and_no_filled_row() {
     assert!(!menu_item_state(&h, "Sessions in Separate Window").0);
     assert_eq!(on.left(), off.left(), "rows start at the same place");
 
-    let image = h.render().expect("render");
-    let ppp = 2.0;
-    let px = |x: f32, y: f32| *image.get_pixel((x * ppp) as u32, (y * ppp) as u32);
-    // Row background: just inside the right edge, where there is no text.
-    let fill = |r: egui::Rect| px(r.right() - 3.0, r.center().y);
-    assert_eq!(fill(on), fill(off), "the checked row is not filled");
-    // The gutter holds the check only on the checked row.
-    let gutter_ink = |r: egui::Rect| {
-        let bg = fill(r);
-        let mut n = 0;
-        for dx in 0..16 {
-            for dy in -8..8 {
-                if px(r.left() + 4.0 + dx as f32, r.center().y + dy as f32) != bg {
-                    n += 1;
-                }
-            }
+    // What was painted this frame, read from the shapes (no GPU needed).
+    fn flatten(shape: &egui::Shape, out: &mut Vec<egui::Shape>) {
+        match shape {
+            egui::Shape::Vec(v) => v.iter().for_each(|s| flatten(s, out)),
+            other => out.push(other.clone()),
         }
-        n
+    }
+    let mut shapes = Vec::new();
+    for clipped in &h.output().shapes {
+        flatten(&clipped.shape, &mut shapes);
+    }
+    // A filled box that is about one row tall and overlaps the row: a selected or hovered fill.
+    let fills = |row: egui::Rect| {
+        shapes
+            .iter()
+            .filter(|s| match s {
+                egui::Shape::Rect(r) => {
+                    r.fill != egui::Color32::TRANSPARENT
+                        && r.rect.intersects(row)
+                        && r.rect.height() < row.height() * 2.0
+                }
+                _ => false,
+            })
+            .count()
     };
-    assert!(gutter_ink(on) > 0, "no check mark in the gutter");
-    assert_eq!(gutter_ink(off), 0, "the unchecked row has a mark");
+    // A stroke inside the gutter, at the left end of the row.
+    let marks = |row: egui::Rect| {
+        let gutter =
+            egui::Rect::from_min_size(row.left_top(), egui::vec2(row.height() + 8.0, row.height()));
+        shapes
+            .iter()
+            .filter(|s| match s {
+                egui::Shape::LineSegment { points, .. } => {
+                    points.iter().all(|p| gutter.contains(*p))
+                }
+                _ => false,
+            })
+            .count()
+    };
+    assert_eq!(fills(on), fills(off), "the checked row is filled");
+    assert_eq!(marks(off), 0, "the unchecked row has a mark");
+    assert!(marks(on) >= 2, "no check mark in the gutter");
 }
