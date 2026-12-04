@@ -22,6 +22,9 @@
   again next start, all in the main window.
 - Move a tab into another open window: right-click the tab, the Window menu or the palette, and
   pick the window by name. An extra window left with no tabs closes; the main window stays open.
+  A tab can also be dragged onto another window's tab row, or anywhere over that window to go
+  at the end of its row. Where the system does not say where windows are, as on Wayland, a
+  dragged tab always opens a new window.
   Not yet in the macOS menu bar. Tested headlessly only.
 
 - Saved identities: username, key file, agent and password, inherited through folders. Passwords
