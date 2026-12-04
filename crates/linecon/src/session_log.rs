@@ -156,9 +156,6 @@ pub fn log_path(options: &LogOptions, at: OffsetDateTime) -> PathBuf {
     path
 }
 
-/// Turns terminal output into the text it shows: escape sequences go, a carriage return
-/// goes back to the start of the line, backspace steps back, and erasing to the end of the
-/// line erases. A pager's `--More--` and its rubbing out leave nothing behind.
 /// The longest line, in characters, the cleaner builds. A longer one is written out as
 /// it is, and a device cannot move the cursor past it.
 const MAX_LINE: usize = 4096;
@@ -166,6 +163,9 @@ const MAX_LINE: usize = 4096;
 /// More than a cursor move or a colour needs; the rest of a longer sequence is dropped.
 const MAX_PARAMS: usize = 64;
 
+/// Turns terminal output into the text it shows: escape sequences go, a carriage return
+/// goes back to the start of the line, backspace steps back, and erasing to the end of the
+/// line erases. A pager's `--More--` and its rubbing out leave nothing behind.
 #[derive(Default)]
 struct Cleaner {
     line: Vec<char>,
