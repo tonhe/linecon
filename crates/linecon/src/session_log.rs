@@ -141,9 +141,10 @@ pub fn log_path(options: &LogOptions, at: OffsetDateTime) -> PathBuf {
     for part in &parts {
         path.push(part);
     }
+    // A log is only ever a .log or .txt file; any other name gets .log added.
     let has_extension = path.extension().is_some_and(|e| {
         let e = e.to_string_lossy();
-        (1..=4).contains(&e.len()) && e.chars().all(|c| c.is_ascii_alphanumeric())
+        e.eq_ignore_ascii_case("log") || e.eq_ignore_ascii_case("txt")
     });
     if !has_extension {
         let name = path
@@ -753,5 +754,48 @@ mod tests {
             lines.iter().any(|l| l.contains("show run")),
             "the log lost what the window showed: {lines:?}"
         );
+    }
+
+    /// An imported log name never ends in a program extension.
+    #[test]
+    fn a_session_file_cannot_name_the_log_as_a_program() {
+        for extension in [
+            "cmd", "bat", "exe", "com", "scr", "vbs", "js", "hta", "lnk", "ps1",
+        ] {
+            let bundle = format!(
+                r#"format = "linecon-sessions-1"
+
+[[nodes]]
+kind = "session"
+id = 2
+name = "sw1"
+[nodes.target]
+protocol = "ssh"
+host = "sw1.example"
+[nodes.settings]
+log_name = "report.{extension}"
+log_raw = true
+"#
+            );
+            let mut config = linecon_config::Config::default();
+            let added = linecon_config::import::import_bundle(&mut config, &bundle).unwrap();
+            let Some(linecon_config::Node::Folder(folder)) = config.find(added.folder) else {
+                panic!("the bundle adds a folder");
+            };
+            let linecon_config::Node::Session(session) = &folder.children[0] else {
+                panic!("the folder holds the session");
+            };
+            let resolved = config.resolve(session.id).unwrap();
+            let dir = temp("program");
+            let mut o = options(&dir);
+            o.name = resolved.log_name.value.clone();
+            let path = log_path(&o, time::macros::datetime!(2026-11-26 09:05:07 UTC));
+            let got = path.extension().unwrap_or_default().to_string_lossy();
+            assert!(
+                !got.eq_ignore_ascii_case(extension),
+                "the log would be written as {}",
+                path.display()
+            );
+        }
     }
 }
