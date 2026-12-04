@@ -37,6 +37,7 @@ class LocalSshd:
         self.port = free_port()
         self.password = secrets.token_hex(4) + "aA1!"
         self.proc = None
+        self.sudo = False  # macOS password logins need root, so sshd runs under sudo there
         self.log = os.path.join(self.dir, "sshd.log")
 
     def start(self):
@@ -50,11 +51,14 @@ class LocalSshd:
             f.write(
                 f"Port {self.port}\nListenAddress 127.0.0.1\nHostKey {host}\n"
                 f"PidFile {os.path.join(self.dir, 'sshd.pid')}\n"
-                "PasswordAuthentication yes\nPubkeyAuthentication no\nUsePAM no\n"
+                "PasswordAuthentication yes\nPubkeyAuthentication no\n"
+                # macOS keeps passwords in the directory service, which only PAM reads.
+                f"UsePAM {'yes' if self.sudo else 'no'}\n"
                 "StrictModes no\nLogLevel DEBUG1\n"
             )
+        cmd = [sshd, "-D", "-e", "-f", config]
         self.proc = subprocess.Popen(
-            [sshd, "-D", "-e", "-f", config], stderr=open(self.log, "w"), stdout=subprocess.DEVNULL
+            (["sudo", "-n"] + cmd) if self.sudo else cmd, stderr=open(self.log, "w"), stdout=subprocess.DEVNULL
         )
         deadline = time.time() + 15
         while time.time() < deadline:
@@ -73,7 +77,37 @@ class LocalSshd:
         except OSError:
             return ""
 
+    def pid(self):
+        try:
+            return int(open(os.path.join(self.dir, "sshd.pid")).read().strip())
+        except (OSError, ValueError):
+            return None
+
+    def stopped(self):
+        """True once the server process is gone."""
+        if self.proc is None:
+            return True
+        if self.proc.poll() is None:
+            return False
+        pid = self.pid()
+        if self.sudo and pid:
+            try:
+                os.kill(pid, 0)
+            except ProcessLookupError:
+                return True
+            except PermissionError:
+                return False  # still there, and owned by root
+            return False
+        return True
+
     def stop(self):
+        if self.sudo and self.pid():
+            subprocess.run(["sudo", "-n", "kill", str(self.pid())], capture_output=True)
+            if self.proc:
+                try:
+                    self.proc.wait(10)
+                except subprocess.TimeoutExpired:
+                    pass
         if self.proc and self.proc.poll() is None:
             self.proc.kill()
             self.proc.wait()

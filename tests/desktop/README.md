@@ -19,14 +19,15 @@ free loopback port with a throwaway host key and a throwaway local account made 
 (both removed on exit), and drives the real window with real input.
 
     python tests/desktop/windows_dialogs.py target/release/linecon.exe dialogs-screen.png   # pip install pywinauto pillow
+    python3 tests/desktop/mac_dialogs.py target/release/linecon dialogs-screen.png          # pip install pillow pyobjc-framework-Quartz; needs sudo and Accessibility
 
 | Check | Windows | macOS |
 |---|---|---|
-| Refused connection shows its reason | automated | by hand |
-| Host-key card: Cancel, Connect once, Trust and remember | automated | by hand |
-| Password prompt: cancel logs nothing in, typed password logs in | automated | by hand |
-| Drag select, double-click a word, click elsewhere clears | automated | by hand |
-| Paste, multi-line paste warning | yes (Shift+Insert, card answered) | by hand |
+| Refused connection shows its reason | automated | automated |
+| Host-key card: Cancel, Connect once, Trust and remember | automated | automated |
+| Password prompt: cancel logs nothing in, typed password logs in | automated | automated |
+| Drag select, double-click a word, click elsewhere clears | automated | automated |
+| Paste, multi-line paste warning | yes (Shift+Insert, card answered) | yes (Cmd+V, card answered) |
 | Update offer | by hand (covered by the headless UI tests) | by hand |
 
 Results are judged by exact clipboard contents, screen reader names and the server's own log of
