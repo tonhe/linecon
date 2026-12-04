@@ -129,7 +129,7 @@ impl AgentView {
     }
 
     /// True when the pane is showing a password prompt.
-    fn pane_wants_secret(&self, id: u64) -> bool {
+    pub(super) fn pane_wants_secret(&self, id: u64) -> bool {
         let panes = self.panes.lock().unwrap();
         let Some(pane) = panes.iter().find(|p| p.info.id == id) else {
             return false;
@@ -185,8 +185,15 @@ impl AgentView {
     }
 
     /// Settles a proposal. `sent` is the text that went to the device, when the person
-    /// changed it first.
-    pub(super) fn resolve_proposal(&self, id: u64, status: &'static str, sent: Option<&str>) {
+    /// changed it first. `secret` says the device was asking for a password when it went,
+    /// read before sending: the prompt is gone afterwards.
+    pub(super) fn resolve_proposal(
+        &self,
+        id: u64,
+        status: &'static str,
+        sent: Option<&str>,
+        secret: bool,
+    ) {
         let mut proposals = self.proposals.lock().unwrap();
         if let Some(proposal) = proposals.list.iter_mut().find(|p| p.id == id) {
             proposal.status = status;
@@ -194,6 +201,7 @@ impl AgentView {
         drop(proposals);
         let mut entry = serde_json::json!({ "event": "answer", "proposal": id, "answer": status });
         if let Some(text) = sent {
+            let text = if secret { "<redacted>" } else { text };
             entry["text"] = serde_json::Value::String(text.to_string());
         }
         self.record(entry);
@@ -536,6 +544,7 @@ impl App {
                     .map(|(_, text)| text)
                     .filter(|text| *text != proposal.text);
                 let text = edited.as_deref().unwrap_or(&proposal.text);
+                let secret = self.agent_view.pane_wants_secret(proposal.pane);
                 // Checked once more now that it matters.
                 let sent = self.panes.get(&proposal.pane).filter(|e| {
                     matches!(e.agent, Access::Ask | Access::Control)
@@ -555,12 +564,12 @@ impl App {
                     (None, _) => "expired",
                 };
                 self.agent_view
-                    .resolve_proposal(proposal.id, status, edited.as_deref());
+                    .resolve_proposal(proposal.id, status, edited.as_deref(), secret);
             }
             Some(false) => {
                 self.proposal_edit = None;
                 self.agent_view
-                    .resolve_proposal(proposal.id, "denied", None);
+                    .resolve_proposal(proposal.id, "denied", None, false);
             }
             None => {}
         }
