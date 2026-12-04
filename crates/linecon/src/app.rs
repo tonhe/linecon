@@ -320,6 +320,8 @@ pub struct App {
     inspector: Option<InspectTarget>,
     renaming: Option<(Id, String)>,
     paste_confirm: Option<(PaneId, String)>,
+    /// An import with sessions that are already here, and their positions in it.
+    pending_import: Option<(linecon_config::import::ImportResult, Vec<usize>)>,
     themes: Vec<Theme>,
     applied_chrome: Option<String>,
     fonts_installed: bool,
@@ -604,6 +606,7 @@ impl App {
             inspector: None,
             renaming: None,
             paste_confirm: None,
+            pending_import: None,
             themes,
             applied_chrome: None,
             fonts_installed: false,
@@ -1314,7 +1317,10 @@ impl App {
     }
 
     fn handle_shortcuts(&mut self, ctx: &egui::Context) {
-        if self.new_session.is_some() || self.pending_delete.is_some() {
+        if self.new_session.is_some()
+            || self.pending_delete.is_some()
+            || self.pending_import.is_some()
+        {
             return;
         }
         let pressed = |key: Key, mods: Modifiers| ctx.input_mut(|i| i.consume_key(mods, key));
@@ -1535,6 +1541,7 @@ impl App {
         self.sync_agent_server(&ctx);
         self.palette_overlay(&ctx, &chrome);
         self.paste_overlay(&ctx, &chrome);
+        self.import_again_overlay(&ctx, &chrome);
         self.unlock_overlay(&ctx, &chrome);
         self.focus_last_frame = ctx.memory(|m| m.focused());
         // A field closed by this click or key keeps the keyboard until a frame has been drawn
