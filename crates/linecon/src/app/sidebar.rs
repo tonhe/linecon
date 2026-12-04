@@ -531,7 +531,7 @@ impl App {
         }
         if show_folder && self.save_error.is_some() {
             if let Some(dir) = self.location.config_file().parent() {
-                self.reveal(&dir.to_path_buf());
+                self.reveal(dir);
             }
         }
         if let Some(problem) = self.config_error.clone() {
