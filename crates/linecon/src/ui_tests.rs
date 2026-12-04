@@ -5905,3 +5905,175 @@ fn sheet_connect_is_for_sessions_only() {
     }
     open_sheet_on(Some(core_sw)).get_by_label("Connect");
 }
+
+/// The widget that has the keyboard: its role, its name and its place on screen.
+fn focused_widget(
+    h: &Harness<'static, App>,
+) -> Option<(egui::accesskit::Role, String, egui::Rect)> {
+    use egui_kittest::kittest::NodeT;
+    let n = h
+        .query_all(egui_kittest::kittest::By::new().predicate(|n| n.is_focused()))
+        .next()?;
+    let a = n.accesskit_node();
+    let name = a
+        .label()
+        .or_else(|| a.value())
+        .map(|s| s.to_string())
+        .unwrap_or_default();
+    Some((a.role(), name, rect_of(h, &n)))
+}
+
+/// Opening the sheet moves the keyboard into it: the Name field when a session's settings
+/// are opened by command, otherwise the current section in the list (FR-015).
+#[test]
+fn sheet_takes_focus_when_it_opens() {
+    use egui::accesskit::Role;
+    let mut s = sample();
+    let id = s.core_sw;
+    s.app.add_demo_tab("core-sw1", Some(id), SHOW_VERSION);
+    let mut h = harness(s.app);
+    h.run_steps(3);
+    open_session_settings(&mut h);
+    let (role, name, _) = focused_widget(&h).expect("nothing has the keyboard");
+    assert_eq!((role, name.as_str()), (Role::TextInput, "Name"));
+
+    let app = sample().app;
+    let datacenter = folder_named(&app, "Datacenter").unwrap();
+    let core_sw = session_named(&app, "core-sw1").unwrap();
+    for target in [Some(datacenter), None, Some(core_sw)] {
+        let h = open_sheet_on(target);
+        let (role, name, rect) = focused_widget(&h).expect("nothing has the keyboard");
+        assert_eq!(role, Role::ListItem, "{target:?}: {name}");
+        assert_eq!(name, current_section(&h), "{target:?}");
+        assert!(sheet_rect(&h).contains(rect.center()), "{target:?}");
+    }
+}
+
+/// Up and Down on the section list change the section and keep the keyboard on the list;
+/// Tab moves on to the section's first control (FR-016).
+#[test]
+fn sheet_arrow_keys_change_section() {
+    use egui::accesskit::Role;
+    let core_sw = session_named(&sample().app, "core-sw1").unwrap();
+    let mut h = open_sheet_on(Some(core_sw));
+    assert_eq!(current_section(&h), "Connection");
+    let on_list = |h: &Harness<'static, App>, section: &str| {
+        let (role, name, _) = focused_widget(h).expect("nothing has the keyboard");
+        assert_eq!((role, name.as_str()), (Role::ListItem, section));
+    };
+    on_list(&h, "Connection");
+    h.key_press(egui::Key::ArrowDown);
+    h.run_steps(3);
+    assert_eq!(current_section(&h), "Terminal");
+    on_list(&h, "Terminal");
+    h.key_press(egui::Key::ArrowUp);
+    h.run_steps(3);
+    assert_eq!(current_section(&h), "Connection");
+    on_list(&h, "Connection");
+    h.key_press(egui::Key::ArrowUp);
+    h.run_steps(3);
+    assert_eq!(current_section(&h), "Connection", "already the first");
+    h.key_press(egui::Key::ArrowDown);
+    h.run_steps(3);
+    h.key_press(egui::Key::Tab);
+    h.run_steps(3);
+    let (role, name, rect) = focused_widget(&h).expect("nothing has the keyboard");
+    assert_ne!(role, Role::ListItem, "{name}");
+    assert!(
+        rect.left() >= sheet_rect(&h).left() + SECTION_LIST_EDGE,
+        "{name} is not in the settings: {rect:?}"
+    );
+    assert_eq!(current_section(&h), "Terminal");
+}
+
+/// Tab and Shift+Tab go round the sheet and never leave it, and a session's Connection
+/// section has fewer than 15 stops (FR-016, SC-005).
+#[test]
+fn sheet_tab_stays_inside() {
+    let mut s = sample();
+    let id = s.core_sw;
+    s.app.add_demo_tab("core-sw1", Some(id), SHOW_VERSION);
+    let mut h = harness(s.app);
+    h.run_steps(3);
+    open_session_settings(&mut h);
+    for (modifiers, way) in [
+        (egui::Modifiers::NONE, "Tab"),
+        (egui::Modifiers::SHIFT, "Shift+Tab"),
+    ] {
+        let start = focused_widget(&h).expect("nothing has the keyboard");
+        let mut stops = vec![];
+        loop {
+            h.key_press_modifiers(modifiers, egui::Key::Tab);
+            h.run_steps(3);
+            let now = focused_widget(&h)
+                .unwrap_or_else(|| panic!("{way}: the sheet lost the keyboard after {stops:?}"));
+            let sheet = sheet_rect(&h);
+            assert!(
+                sheet.contains(now.2.center()),
+                "{way}: {:?} {:?} at {:?} is outside the sheet {sheet:?}",
+                now.0,
+                now.1,
+                now.2
+            );
+            if now.0 == start.0 && now.1 == start.1 {
+                break;
+            }
+            stops.push(format!("{:?} {}", now.0, now.1));
+            assert!(stops.len() < 60, "{way}: never came back: {stops:?}");
+        }
+        assert!(
+            stops.len() + 1 < 15,
+            "{way}: {} stops: {stops:?}",
+            stops.len() + 1
+        );
+        assert_eq!(h.state().settings_open_for_test(), Some(Some(id)));
+    }
+}
+
+/// A screen reader hears a dialog named after what it edits, a list of sections with the
+/// current one selected, labelled fields, and checkbox settings named for the setting
+/// (FR-018).
+#[test]
+fn sheet_is_a_named_dialog() {
+    use egui::accesskit::Role;
+    use egui_kittest::kittest::{By, NodeT};
+    let core_sw = session_named(&sample().app, "core-sw1").unwrap();
+    for (target, name) in [
+        (Some(core_sw), "core-sw1 settings"),
+        (None, "Global settings"),
+    ] {
+        let mut h = open_sheet_on(target);
+        h.get(By::new().role(Role::Dialog).label(name));
+        h.get_by_role(Role::List);
+        let items: Vec<(String, bool)> = h
+            .query_all(By::new().role(Role::ListItem))
+            .map(|n| {
+                let a = n.accesskit_node();
+                (
+                    a.label().unwrap_or_default().to_string(),
+                    a.is_selected() == Some(true),
+                )
+            })
+            .collect();
+        let names: Vec<&str> = items.iter().map(|i| i.0.as_str()).collect();
+        assert_eq!(names, section_names(&h), "{name}");
+        let selected: Vec<&str> = items.iter().filter(|i| i.1).map(|i| i.0.as_str()).collect();
+        assert_eq!(selected, ["Connection"], "{name}");
+        for section in section_names(&h) {
+            choose_section(&mut h, &section);
+            for field in h.query_all(By::new().role(Role::TextInput)) {
+                let a = field.accesskit_node();
+                assert!(
+                    a.label().is_some_and(|l| !l.trim().is_empty()),
+                    "{name}, {section}: a field with no label at {:?}",
+                    a.bounding_box()
+                );
+            }
+        }
+        choose_section(&mut h, "Terminal");
+        let copy: Vec<_> = h
+            .query_all(By::new().role(Role::CheckBox).label("Copy on select"))
+            .collect();
+        assert_eq!(copy.len(), 1, "{name}");
+    }
+}
