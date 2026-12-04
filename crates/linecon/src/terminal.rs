@@ -94,11 +94,60 @@ struct StringLimit {
     osc: Option<usize>,
     /// The last byte was an escape.
     after_esc: bool,
+    /// Bytes of a control sequence being read since its `[`, held back until its last byte
+    /// shows whether it is "repeat the last character".
+    csi: Option<Vec<u8>>,
 }
 
+/// The longest run of parameter bytes held back; a longer sequence is cancelled.
+const MAX_CSI: usize = 256;
+
 impl StringLimit {
-    fn filter(&mut self, data: &[u8], out: &mut Vec<u8>) {
+    /// `cap` is the most characters one "repeat the last character" may ask for.
+    fn filter(&mut self, data: &[u8], cap: usize, out: &mut Vec<u8>) {
         for &b in data {
+            if let Some(held) = &mut self.csi {
+                match b {
+                    0x18 | 0x1a => {
+                        out.append(held);
+                        out.push(b);
+                        self.csi = None;
+                    }
+                    0x1b => {
+                        out.append(held);
+                        out.push(b);
+                        self.csi = None;
+                        self.after_esc = true;
+                    }
+                    _ if held.len() >= MAX_CSI => {
+                        held.clear();
+                        out.push(0x18);
+                        self.csi = None;
+                    }
+                    // Parameters, and controls that act in the middle of a sequence.
+                    0x00..=0x1f | 0x30..=0x3f => held.push(b),
+                    b'b' => {
+                        // The first parameter is the count; no digits means the default.
+                        let digits = held
+                            .iter()
+                            .filter(|c| !matches!(c, 0x00..=0x1f))
+                            .take_while(|c| c.is_ascii_digit());
+                        let count = digits.fold(0usize, |n, c| {
+                            n.saturating_mul(10).saturating_add((c - b'0') as usize)
+                        });
+                        out.extend(held.iter().filter(|c| matches!(c, 0x00..=0x1f)));
+                        out.extend(count.min(cap).to_string().bytes());
+                        out.push(b);
+                        self.csi = None;
+                    }
+                    _ => {
+                        out.append(held);
+                        out.push(b);
+                        self.csi = None;
+                    }
+                }
+                continue;
+            }
             if let Some(len) = self.osc {
                 match b {
                     0x07 | 0x18 | 0x1a => self.osc = None,
@@ -113,6 +162,8 @@ impl StringLimit {
                 self.after_esc = b == 0x1b;
                 if b == b']' {
                     self.osc = Some(0);
+                } else if b == b'[' {
+                    self.csi = Some(Vec::new());
                 }
             } else {
                 self.after_esc = b == 0x1b;
@@ -166,7 +217,8 @@ impl TermCore {
     pub fn feed(&mut self, data: &[u8]) -> TermOutput {
         self.release_overdue_hold();
         let mut limited = Vec::with_capacity(data.len());
-        self.strings.filter(data, &mut limited);
+        let cap = self.size.cols * self.size.rows;
+        self.strings.filter(data, cap, &mut limited);
         self.parser.advance(&mut self.term, &limited);
         let mut outbox = self.outbox.lock().unwrap();
         TermOutput {
@@ -277,7 +329,6 @@ mod tests {
     /// "Repeat the last character" costs no more than filling the screen, whatever
     /// count the device asks for.
     #[test]
-    #[ignore = "a repeat count of 65535 is carried out in full, 8 bytes for 65535 characters"]
     fn a_repeat_count_is_limited_to_the_screen() {
         let time = |count: usize| {
             let mut t = TermCore::new(TermSize { cols: 80, rows: 24 }, 1000);
@@ -295,6 +346,39 @@ mod tests {
             most < screen * 8,
             "256 repeats of 65535 took {most:?}, 256 repeats of one screen took {screen:?}"
         );
+    }
+
+    /// A normal repeat still works, also when the sequence arrives in pieces or has a
+    /// control character in the middle.
+    #[test]
+    fn a_repeat_within_the_screen_is_carried_out() {
+        let row = |t: &TermCore| {
+            (0..8)
+                .map(|c| {
+                    t.term.grid()[alacritty_terminal::index::Line(0)]
+                        [alacritty_terminal::index::Column(c)]
+                    .c
+                })
+                .collect::<String>()
+        };
+        let mut t = TermCore::new(TermSize { cols: 80, rows: 24 }, 1000);
+        t.feed(b"a\x1b[3");
+        t.feed(b"b");
+        assert_eq!(row(&t), "aaaa    ");
+        // Not a repeat: left alone.
+        let mut t = TermCore::new(TermSize { cols: 80, rows: 24 }, 1000);
+        t.feed(b"x\x1b[2Cy");
+        assert_eq!(row(&t), "x  y    ");
+    }
+
+    /// A control character in the middle of the count does not get past the limit.
+    #[test]
+    fn a_repeat_count_split_by_a_control_is_limited_too() {
+        let mut t = TermCore::new(TermSize { cols: 80, rows: 24 }, 1000);
+        t.feed(b"a");
+        let start = std::time::Instant::now();
+        t.feed(&b"\x1b[6\x005535b".repeat(256));
+        assert!(start.elapsed() < std::time::Duration::from_secs(2));
     }
 
     /// A device may ask the screen to hold still while it redraws, for a moment only.
