@@ -68,7 +68,7 @@ client (`linecon --help` lists them). A file named `linecon.portable` next to th
 keeps config, known hosts and logs in a `linecon-data` folder beside it.
 
 Sessions can be browsed in the sidebar or in the session manager window. The View menu has "Sessions in Sidebar" and "Sessions in Separate Window" (the one in use is marked), and the palette
-can switch too. The session manager removes the sidebar altogether, and the sidebar items in the View menu are greyed out then.
+can switch too. The session manager removes the sidebar altogether, and the sidebar items in the View menu are greyed out then. Items that need a session (Reconnect, Send Break, Split and so on) are greyed out until one is open, and File Browser until the session is SSH.
 
 | Shortcut (Cmd on macOS) | |
 |---|---|

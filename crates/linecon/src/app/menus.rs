@@ -223,10 +223,27 @@ pub(super) fn menu_columns(updates: bool) -> Vec<MenuColumn> {
 
 impl App {
     /// Whether a menu item does anything right now. The sidebar items do nothing while the
-    /// sessions live in the separate window.
+    /// sessions live in the separate window, the session items need an open session, and the
+    /// file browser needs an SSH one.
     pub(super) fn menu_enabled(&self, command: &Command) -> bool {
-        !(self.config.use_session_manager
-            && matches!(command, Command::ToggleSidebar | Command::FocusSidebar))
+        let pane = self.focused_pane().and_then(|id| self.panes.get(&id));
+        match command {
+            Command::ToggleSidebar | Command::FocusSidebar => !self.config.use_session_manager,
+            Command::Reconnect
+            | Command::SendBreak
+            | Command::ToggleLogging
+            | Command::OpenCurrentLog
+            | Command::SplitRight
+            | Command::SplitDown
+            | Command::NextPane
+            | Command::PreviousPane
+            | Command::Search
+            | Command::ClosePane => pane.is_some(),
+            Command::ToggleFiles => {
+                pane.is_some_and(|e| e.pane.spec.settings.get("Protocol") == Some("ssh"))
+            }
+            _ => true,
+        }
     }
 
     /// Whether a menu item carries a mark: the place the sessions are shown.
