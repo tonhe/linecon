@@ -698,7 +698,7 @@ fn handle_mouse(
         // where the button went down, not where the pointer is by then.
         let (press_point, press_side) = ctx
             .input(|i| i.pointer.press_origin())
-            .map_or((point, side), |origin_pos| cell_at(origin_pos));
+            .map_or((point, side), cell_at);
         *anchor = Some(press_point);
         pane.shared.core.lock().unwrap().term.selection = Some(Selection::new(
             SelectionType::Simple,
