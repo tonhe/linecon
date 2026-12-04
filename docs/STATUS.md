@@ -1,6 +1,7 @@
 # Status
 
 ## Done
+- Opening a session from the sidebar, a menu or the editor puts the keyboard in its terminal; a prompt that comes first keeps it until it closes.
 - PuTTY shim and engine: SSH, Telnet, serial and raw through one event API.
 - CI builds and tests macOS arm64/x64, Linux x64/arm64 and Windows x64.
 - Releases are listed at https://github.com/tonhe/linecon/releases, newest first.

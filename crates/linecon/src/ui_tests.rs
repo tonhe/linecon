@@ -4545,3 +4545,131 @@ fn a_drag_selects_from_the_press_point() {
     let text = pane.shared.core.lock().unwrap().term.selection_to_string();
     assert_eq!(text.as_deref(), Some("beta"));
 }
+
+fn open_focus_app() -> (App, Id, &'static str) {
+    let mut app = App::new(location());
+    let id = app
+        .config
+        .add_session(None, "focus-sw1", target("127.0.0.1"))
+        .unwrap();
+    (app, id, "focus-sw1")
+}
+
+#[test]
+fn enter_on_a_sidebar_row_puts_the_keyboard_in_the_new_terminal() {
+    let (app, _, name) = open_focus_app();
+    let mut h = harness(app);
+    h.run();
+    h.get_by_label(name).click();
+    h.run();
+    h.key_press(egui::Key::Enter);
+    h.run_steps(4);
+    assert_eq!(h.state().tab_count_for_test(), 1);
+    assert!(h.state().keyboard_on_terminal_for_test(&h.ctx));
+}
+
+// Double click, the context menu and the session editor all end in the same call.
+#[test]
+fn opening_from_the_menu_with_a_row_focused_puts_the_keyboard_in_the_new_terminal() {
+    let (app, id, name) = open_focus_app();
+    let mut h = harness(app);
+    h.run();
+    h.get_by_label(name).click();
+    h.run();
+    h.state_mut().open_saved_for_test(id);
+    h.run_steps(4);
+    assert_eq!(h.state().tab_count_for_test(), 1);
+    assert!(h.state().keyboard_on_terminal_for_test(&h.ctx));
+}
+
+#[test]
+fn selecting_a_sidebar_row_keeps_the_keyboard_in_the_sidebar() {
+    let (app, _, name) = open_focus_app();
+    let mut h = harness(app);
+    h.run();
+    h.get_by_label(name).click();
+    h.run_steps(4);
+    assert_eq!(h.state().tab_count_for_test(), 0);
+    assert!(!h.state().keyboard_on_terminal_for_test(&h.ctx));
+}
+
+// A tab closed before its prompt is answered must not leave a claim that takes the keyboard
+// from wherever the user is later.
+#[test]
+fn closing_a_tab_before_it_gets_the_keyboard_leaves_no_claim() {
+    let (app, id, name) = open_focus_app();
+    let mut h = harness(app);
+    h.run();
+    h.state_mut().open_saved_for_test(id);
+    h.state_mut().close_tab_for_test(0);
+    h.run();
+    assert_eq!(h.state().tab_count_for_test(), 0);
+    h.get_by_label(name).click();
+    h.run();
+    h.state_mut().add_demo_tab("demo", None, b"hi");
+    h.run_steps(4);
+    // The sidebar row still holds the keyboard: nothing claimed it for the new terminal.
+    assert!(h.ctx.memory(|m| m.focused()).is_some());
+    assert!(!h.state().keyboard_on_terminal_for_test(&h.ctx));
+}
+
+// A prompt that clears by itself must not take the keyboard from a field the user moved to.
+#[test]
+fn a_prompt_that_clears_does_not_take_the_keyboard_from_the_quick_connect_box() {
+    let (app, id, _) = open_focus_app();
+    let mut h = harness(app);
+    h.run();
+    h.state_mut().open_saved_for_test(id);
+    h.state_mut()
+        .demo_pending(Pending::HostKey(host_key_prompt(Vec::new(), false)));
+    h.run_steps(3);
+    h.get_by_label("Quick connect").click();
+    h.run_steps(2);
+    h.state_mut().clear_pending_for_test();
+    h.run_steps(4);
+    assert!(
+        has_keyboard(&h, "Quick connect"),
+        "the box lost the keyboard when the prompt cleared"
+    );
+}
+
+#[test]
+fn splitting_a_pane_puts_the_keyboard_in_the_new_pane() {
+    let (app, _, name) = open_focus_app();
+    let mut h = harness(app);
+    h.run();
+    h.state_mut().add_demo_tab("demo", None, b"hi");
+    h.run_steps(3);
+    h.get_by_label("Quick connect").click();
+    h.run_steps(2);
+    h.state_mut().split_focused_for_test();
+    h.run_steps(4);
+    let _ = name;
+    assert!(h.state().keyboard_on_terminal_for_test(&h.ctx));
+}
+
+// A fast double click can put both presses in one frame: the press that opens the session
+// must not cancel the claim it makes.
+#[test]
+fn a_fast_double_click_on_a_row_puts_the_keyboard_in_the_new_terminal() {
+    let (app, _, name) = open_focus_app();
+    let mut h = harness(app);
+    h.run();
+    let pos = h.get_by_label(name).rect().center();
+    h.input_mut().events.push(egui::Event::PointerMoved(pos));
+    h.step();
+    for _ in 0..2 {
+        for pressed in [true, false] {
+            h.input_mut().events.push(egui::Event::PointerButton {
+                pos,
+                button: egui::PointerButton::Primary,
+                pressed,
+                modifiers: egui::Modifiers::NONE,
+            });
+        }
+        h.step();
+    }
+    h.run_steps(4);
+    assert_eq!(h.state().tab_count_for_test(), 1);
+    assert!(h.state().keyboard_on_terminal_for_test(&h.ctx));
+}
