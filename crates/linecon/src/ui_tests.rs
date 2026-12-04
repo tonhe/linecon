@@ -3863,7 +3863,6 @@ fn logging_settings_are_all_there() {
 }
 
 #[test]
-#[ignore = "crashcart #6: an answer typed at a device's password prompt is kept in the agent log"]
 fn a_password_an_agent_types_at_a_prompt_is_not_kept_in_the_agent_log() {
     use serde_json::json;
     let mut s = sample();
