@@ -159,6 +159,13 @@ pub fn log_path(options: &LogOptions, at: OffsetDateTime) -> PathBuf {
 /// Turns terminal output into the text it shows: escape sequences go, a carriage return
 /// goes back to the start of the line, backspace steps back, and erasing to the end of the
 /// line erases. A pager's `--More--` and its rubbing out leave nothing behind.
+/// The longest line, in characters, the cleaner builds. A longer one is written out as
+/// it is, and a device cannot move the cursor past it.
+const MAX_LINE: usize = 4096;
+
+/// More than a cursor move or a colour needs; the rest of a longer sequence is dropped.
+const MAX_PARAMS: usize = 64;
+
 #[derive(Default)]
 struct Cleaner {
     line: Vec<char>,
@@ -210,7 +217,7 @@ impl Cleaner {
                         self.csi(b);
                     } else if b == 0x1b {
                         self.state = EscState::Esc;
-                    } else {
+                    } else if self.params.len() < MAX_PARAMS {
                         self.params.push(b as char);
                     }
                     continue;
@@ -246,6 +253,9 @@ impl Cleaner {
                     self.utf8.clear();
                     for c in text.chars() {
                         self.put(c);
+                        if self.line.len() > MAX_LINE {
+                            line(self.take());
+                        }
                     }
                 }
                 continue;
@@ -256,9 +266,13 @@ impl Cleaner {
                 b'\n' => line(self.take()),
                 b'\r' => self.col = 0,
                 0x08 => self.col = self.col.saturating_sub(1),
-                b'\t' => self.put('\t'),
-                0x00..=0x1f | 0x7f => {}
-                _ => self.put(b as char),
+                0x00..=0x1f | 0x7f if b != b'\t' => {}
+                _ => {
+                    self.put(if b == b'\t' { '\t' } else { b as char });
+                    if self.line.len() > MAX_LINE {
+                        line(self.take());
+                    }
+                }
             }
         }
     }
@@ -291,9 +305,9 @@ impl Cleaner {
                 }
                 _ => self.line.clear(),
             },
-            b'C' => self.col += n(),
+            b'C' => self.col = self.col.saturating_add(n()).min(MAX_LINE - 1),
             b'D' => self.col = self.col.saturating_sub(n()),
-            b'G' => self.col = n() - 1,
+            b'G' => self.col = (n() - 1).min(MAX_LINE - 1),
             _ => {}
         }
     }
@@ -643,7 +657,6 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "fails until the log cleaner limits the column a device can move to"]
     fn a_far_cursor_move_from_the_device_stays_small() {
         // The device moves the cursor far right, prints one character and ends the line.
         let lines = clean(&[b"\x1b[50000000Cx\r\n"]);
@@ -658,6 +671,19 @@ mod tests {
         assert!(lines[0].chars().count() <= 10_000);
         let lines = clean(&[b"\x1b[18446744073709551615C\x1b[5C\r\nok\r\n"]);
         assert_eq!(lines.last().map(String::as_str), Some("ok"));
+    }
+
+    #[test]
+    fn a_line_with_no_end_is_cut_into_lines() {
+        let long = vec![b'a'; 3 * MAX_LINE];
+        let lines = clean(&[&long, b"\r\n"]);
+        assert!(lines.len() >= 3);
+        assert!(lines.iter().all(|l| l.chars().count() <= MAX_LINE + 1));
+        // A sequence that never ends does not pile up either.
+        let mut open = b"\x1b[".to_vec();
+        open.extend(std::iter::repeat_n(b'1', 100_000));
+        open.extend_from_slice(b"Cx\r\n");
+        assert!(clean(&[&open]).iter().all(|l| l.chars().count() <= MAX_LINE + 1));
     }
 
     #[test]
