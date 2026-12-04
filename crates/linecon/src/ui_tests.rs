@@ -3656,6 +3656,59 @@ fn a_proposal_can_be_changed_before_it_is_sent_and_every_call_is_logged() {
     assert!(read.get("text").is_none(), "{read}");
 }
 
+/// What a person types into a proposal at a password prompt is an answer to that prompt.
+/// The agent's own text is kept out of the log there, and the person's must be too.
+#[test]
+fn an_edited_answer_at_a_password_prompt_stays_out_of_the_agent_log() {
+    use serde_json::json;
+    let mut s = sample();
+    s.app.add_demo_tab(
+        "core-sw1",
+        Some(s.core_sw),
+        b"core-sw1>enable\r\nPassword: ",
+    );
+    s.app.config.mcp_enabled = true;
+    s.app.set_focused_live_for_test(true);
+    s.app.set_focused_agent_access(crate::mcp::Access::Ask);
+    let host = s.app.agent_host();
+    let mut h = harness(s.app);
+    h.run_steps(3);
+    let id = serde_json::from_str::<serde_json::Value>(
+        &agent_call(host.as_ref(), "list_sessions", json!({})).1,
+    )
+    .unwrap()[0]["session"]
+        .as_u64()
+        .unwrap();
+    agent_call(
+        host.as_ref(),
+        "send_text",
+        json!({ "session": id, "text": "\n" }),
+    );
+    h.run_steps(3);
+    h.get_by_label("Edit text").click();
+    h.run_steps(2);
+    h.get_by_role(egui::accesskit::Role::MultilineTextInput)
+        .focus();
+    h.run_steps(1);
+    h.key_press_modifiers(egui::Modifiers::COMMAND, egui::Key::A);
+    h.run_steps(1);
+    h.get_by_role(egui::accesskit::Role::MultilineTextInput)
+        .type_text("made-up-enable-word\n");
+    h.run_steps(2);
+    h.get_by_label("Send edited").click();
+    h.run_steps(3);
+    assert_eq!(
+        agent_call(host.as_ref(), "get_proposal", json!({ "proposal": 1 })).1,
+        "sent_edited"
+    );
+
+    let log = std::fs::read_to_string(h.state().agent_log_for_test()).unwrap();
+    assert!(
+        !log.contains("made-up-enable-word"),
+        "the answer typed at the password prompt is in the agent log"
+    );
+}
+
 /// Every control a screen reader can land on says what it is. Walks the accessibility tree
 /// of the main screens and fails on any button, field or choice with no name.
 #[test]
