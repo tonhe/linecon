@@ -4731,6 +4731,8 @@ fn a_login_nothing_uses_is_deleted_without_asking() {
     h.run_steps(3);
     h.get_by_label("spare").click();
     h.run_steps(3);
+    h.get_by_label("Delete login").scroll_to_me();
+    h.run_steps(3);
     h.get_by_label("Delete login").click();
     h.run_steps(3);
     assert!(h.state().config.identity(spare).is_none());
