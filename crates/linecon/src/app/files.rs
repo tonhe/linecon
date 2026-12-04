@@ -207,7 +207,16 @@ pub(super) fn files_body(ui: &mut Ui, sftp: &mut SftpPane, chrome: &Chrome) {
                     }
                 }
                 row.context_menu(|ui| {
-                    if !is_dir && ui.button("Download").clicked() {
+                    if is_dir {
+                        if ui.button("Open").clicked() {
+                            sftp.list(&linecon_engine::sftp::join(&path, &entry.name));
+                            ui.close();
+                        }
+                        if ui.button("Download").clicked() {
+                            sftp.download_folder(&entry.name, &downloads_dir());
+                            ui.close();
+                        }
+                    } else if ui.button("Download").clicked() {
                         sftp.download(&entry.name, &downloads_dir());
                         ui.close();
                     }

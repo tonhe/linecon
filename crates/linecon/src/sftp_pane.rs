@@ -95,6 +95,7 @@ pub struct State {
 enum Command {
     List(String),
     Download { remote: String, local: PathBuf },
+    DownloadFolder { remote: String, local: PathBuf },
     Upload { local: PathBuf, remote: String },
     Mkdir(String),
     Rename(String, String),
@@ -269,6 +270,21 @@ impl SftpPane {
         }
     }
 
+    /// Fetches a folder and everything in it into a new folder of the same name.
+    pub fn download_folder(&self, name: &str, into: &Path) {
+        let remote = sftp::join(&self.current_path(), name);
+        match safe_local_name(name) {
+            Some(local) => self.send(Command::DownloadFolder {
+                remote,
+                local: unused_path(into, &local),
+            }),
+            None => {
+                self.state.lock().unwrap().error =
+                    Some(format!("Refused an unsafe file name: {name}"));
+            }
+        }
+    }
+
     pub fn upload(&self, local: &Path) {
         let Some(name) = local.file_name().and_then(|n| n.to_str()) else {
             return;
@@ -365,8 +381,12 @@ fn worker(
         let result: io::Result<Option<String>> = match command {
             Command::List(path) => refresh(&mut sftp, &state, &path).map(|()| None),
             Command::Download { remote, local } => {
-                download(&mut sftp, &remote, &local, &state, &cancel, &repaint)
+                download(&mut sftp, &remote, &local, &state, &cancel, &repaint, None)
                     .map(|size| Some(format!("Saved {} ({size} bytes)", local.display())))
+            }
+            Command::DownloadFolder { remote, local } => {
+                download_folder(&mut sftp, &remote, &local, &state, &cancel, &repaint)
+                    .map(|count| Some(format!("Saved {count} files to {}", local.display())))
             }
             Command::Upload { local, remote } => {
                 upload(&mut sftp, &local, &remote, &state, &cancel, &repaint).and_then(|size| {
@@ -429,9 +449,10 @@ fn download(
     state: &Mutex<State>,
     cancel: &AtomicBool,
     repaint: &Repaint,
+    label: Option<String>,
 ) -> io::Result<u64> {
     let total = sftp.stat(remote)?.size;
-    let name = remote.rsplit('/').next().unwrap_or(remote).to_string();
+    let name = label.unwrap_or_else(|| remote.rsplit('/').next().unwrap_or(remote).to_string());
     state.lock().unwrap().progress = Some(Progress {
         name,
         done: 0,
@@ -467,6 +488,98 @@ fn download(
             Err(e)
         }
     }
+}
+
+/// Folders nested deeper than this are not followed.
+const MAX_FOLDER_DEPTH: usize = 16;
+
+/// Lists a remote folder tree into local directories to make and files to
+/// fetch. Links and special files are skipped, and a name that is not a plain
+/// file name refuses the whole download before anything is written.
+fn walk_remote(
+    sftp: &mut Sftp,
+    remote: &str,
+    local: &Path,
+    depth: usize,
+    dirs: &mut Vec<PathBuf>,
+    files: &mut Vec<(String, PathBuf)>,
+) -> io::Result<()> {
+    if depth > MAX_FOLDER_DEPTH {
+        return Err(io::Error::other(format!(
+            "{remote} is nested more than {MAX_FOLDER_DEPTH} folders deep"
+        )));
+    }
+    dirs.push(local.to_path_buf());
+    for item in plan_children(local, &sftp.list(remote)?)? {
+        let path = sftp::join(remote, &item.remote_name);
+        if item.is_dir {
+            walk_remote(sftp, &path, &item.local, depth + 1, dirs, files)?;
+        } else {
+            files.push((path, item.local));
+        }
+    }
+    Ok(())
+}
+
+fn download_folder(
+    sftp: &mut Sftp,
+    remote: &str,
+    local: &Path,
+    state: &Mutex<State>,
+    cancel: &AtomicBool,
+    repaint: &Repaint,
+) -> io::Result<usize> {
+    let (mut dirs, mut files) = (Vec::new(), Vec::new());
+    walk_remote(sftp, remote, local, 0, &mut dirs, &mut files)?;
+    for dir in &dirs {
+        std::fs::create_dir_all(dir)?;
+    }
+    let count = files.len();
+    for (n, (path, target)) in files.iter().enumerate() {
+        let name = path
+            .strip_prefix(remote)
+            .unwrap_or(path)
+            .trim_start_matches('/');
+        let label = format!("{name} ({} of {count})", n + 1);
+        download(sftp, path, target, state, cancel, repaint, Some(label))
+            .map_err(|e| io::Error::new(e.kind(), format!("{path}: {e}")))?;
+    }
+    Ok(count)
+}
+
+/// One thing to fetch from a folder.
+#[derive(Debug)]
+struct TreeItem {
+    remote_name: String,
+    local: PathBuf,
+    is_dir: bool,
+}
+
+/// Decides what to fetch from a listing: files and folders only (links and
+/// special files are skipped), each with a local path inside `dest`. A name
+/// that is not a plain file name refuses the whole download.
+fn plan_children(dest: &Path, entries: &[DirEntry]) -> io::Result<Vec<TreeItem>> {
+    let mut items = Vec::new();
+    for entry in entries {
+        let mode = entry.attrs.permissions.map(|p| p & 0o170000);
+        let is_dir = mode == Some(0o040000);
+        if !is_dir && mode.is_some_and(|m| m != 0o100000) {
+            continue;
+        }
+        let unsafe_name = entry.name.contains(['/', '\\']);
+        let Some(local) = safe_local_name(&entry.name).filter(|_| !unsafe_name) else {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidInput,
+                format!("Refused an unsafe file name: {}", entry.name),
+            ));
+        };
+        items.push(TreeItem {
+            remote_name: entry.name.clone(),
+            local: dest.join(local),
+            is_dir,
+        });
+    }
+    Ok(items)
 }
 
 fn upload(
@@ -507,6 +620,48 @@ fn upload(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn entry(name: &str, mode: u32) -> DirEntry {
+        DirEntry {
+            name: name.to_string(),
+            attrs: sftp::Attrs {
+                size: Some(1),
+                permissions: Some(mode),
+                modified: None,
+            },
+        }
+    }
+
+    #[test]
+    fn folder_download_refuses_names_that_leave_the_folder() {
+        let dest = Path::new("/home/u/Downloads/backups");
+        for hostile in ["..", "a/b", "../x", "/etc/passwd", "a\\b"] {
+            let err = plan_children(dest, &[entry(hostile, 0o100644)]).unwrap_err();
+            assert_eq!(err.kind(), io::ErrorKind::InvalidInput, "{hostile:?}");
+        }
+        let items = plan_children(dest, &[entry("ok.txt", 0o100644)]).unwrap();
+        assert_eq!(items[0].local, dest.join("ok.txt"));
+    }
+
+    #[test]
+    fn folder_download_skips_links_and_other_non_files() {
+        let dest = Path::new("/d");
+        let items = plan_children(
+            dest,
+            &[
+                entry("link", 0o120777),
+                entry("sock", 0o140755),
+                entry("sub", 0o040755),
+                entry("f", 0o100644),
+            ],
+        )
+        .unwrap();
+        let names: Vec<_> = items.iter().map(|i| (i.is_dir, i.local.clone())).collect();
+        assert_eq!(
+            names,
+            vec![(true, dest.join("sub")), (false, dest.join("f"))]
+        );
+    }
 
     #[test]
     fn server_names_cannot_escape_the_folder() {

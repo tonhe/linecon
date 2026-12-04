@@ -902,6 +902,35 @@ fn file_browser_moves_files_against_the_legacy_server() {
     assert!(std::fs::read(downloads.join("config (1).bin")).unwrap() == content);
     assert!(!downloads.join("config.bin.part").exists());
 
+    // A folder with a file and a nested folder with a file comes down whole.
+    pane.mkdir("tree");
+    wait_idle(&mut pane);
+    pane.list("/home/lab/tree");
+    wait_idle(&mut pane);
+    pane.upload(&local);
+    wait_idle(&mut pane);
+    pane.mkdir("sub");
+    wait_idle(&mut pane);
+    pane.list("/home/lab/tree/sub");
+    wait_idle(&mut pane);
+    pane.upload(&local);
+    wait_idle(&mut pane);
+    pane.list("/home/lab");
+    wait_idle(&mut pane);
+    pane.download_folder("tree", &downloads);
+    wait_idle(&mut pane);
+    assert!(std::fs::read(downloads.join("tree/config.bin")).unwrap() == content);
+    assert!(std::fs::read(downloads.join("tree/sub/config.bin")).unwrap() == content);
+    assert_eq!(
+        pane.state
+            .lock()
+            .unwrap()
+            .info
+            .as_deref()
+            .map(|i| i.starts_with("Saved 2 files")),
+        Some(true)
+    );
+
     pane.delete("config.bin", false);
     wait_idle(&mut pane);
     assert!(!pane.would_overwrite(&local));
@@ -4919,10 +4948,31 @@ fn files_harness() -> Harness<'static, App> {
             entry("running-config.txt"),
             entry("startup-config.txt"),
             entry("vlan.dat"),
+            DirEntry {
+                name: "backups".into(),
+                attrs: Attrs {
+                    size: None,
+                    permissions: Some(0o040755),
+                    modified: None,
+                },
+            },
         ],
     ));
     h.run_steps(3);
     h
+}
+
+/// A folder's menu offers Open and Download; a file's offers Download.
+#[test]
+fn a_folder_menu_has_open_and_download() {
+    let mut h = files_harness();
+    h.get_by_label("backups").click_secondary();
+    h.run_steps(3);
+    h.get_by_label("Open");
+    h.get_by_label("Download");
+    h.get_by_label("Open").click();
+    h.run_steps(3);
+    assert!(h.state().files_pane_busy(), "Open did not list the folder");
 }
 
 /// The row a menu, the Rename form or the Delete question is about stays marked.
