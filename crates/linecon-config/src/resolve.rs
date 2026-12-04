@@ -304,6 +304,20 @@ mod tests {
         }
     }
 
+    /// The settings window offers up to a million lines of scrollback. A hand-edited
+    /// or shared file gets no more than that.
+    #[test]
+    #[ignore = "a scrollback size from a file is used as written, up to four billion lines"]
+    fn a_scrollback_size_from_a_file_is_held_to_the_offered_range() {
+        let mut t = tree();
+        t.config.settings.scrollback_lines = Some(u32::MAX);
+        assert!(t.config.resolve_root().scrollback_lines.value <= 1_000_000);
+        t.config.settings.scrollback_lines = None;
+        t.config.overrides_mut(t.sw).unwrap().scrollback_lines = Some(u32::MAX);
+        let resolved = t.config.resolve(t.sw).unwrap();
+        assert!(resolved.scrollback_lines.value <= 1_000_000);
+    }
+
     #[test]
     fn identity_is_inherited_and_reaches_the_engine() {
         let mut t = tree();
