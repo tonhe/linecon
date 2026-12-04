@@ -3836,6 +3836,42 @@ fn logging_starts_and_stops_on_an_open_tab() {
     );
 }
 
+/// On a short window the last Logging rows start below the fold. They must still be
+/// reachable by scrolling, and a change made there must stick.
+#[test]
+fn logging_rows_below_the_fold_can_be_reached_and_changed() {
+    let mut app = App::new(location());
+    app.inspect_root_for_test();
+    let mut h = Harness::builder()
+        .with_size(egui::vec2(1180.0, 420.0))
+        .with_pixels_per_point(2.0)
+        .with_max_steps(8)
+        .build_ui_state(|ui, app: &mut App| app.show(ui), app);
+    h.run_steps(3);
+    h.get_by_label("Logging").click();
+    h.run_steps(3);
+    let screen = h.ctx.content_rect();
+    let hourly = h.get_by_label("Each hour");
+    assert!(
+        hourly.rect().min.y >= screen.max.y,
+        "the window is tall enough that this is not below the fold: {:?}",
+        hourly.rect()
+    );
+    hourly.scroll_to_me();
+    h.run_steps(3);
+    let hourly = h.get_by_label("Each hour");
+    assert!(hourly.rect().max.y <= screen.max.y, "{:?}", hourly.rect());
+    hourly.click();
+    h.run_steps(3);
+    use egui_kittest::kittest::NodeT;
+    let on = |h: &Harness<'_, App>, label: &str| {
+        h.get_by_label(label).accesskit_node().toggled() == Some(egui::accesskit::Toggled::True)
+    };
+    assert!(on(&h, "Each hour"));
+    assert!(!on(&h, "Never"));
+    h.get_by_label("Also past this many MB (0: no limit)");
+}
+
 /// The logging options are all in the Logging section.
 #[test]
 fn logging_settings_are_all_there() {
@@ -3858,6 +3894,14 @@ fn logging_settings_are_all_there() {
     ] {
         assert!(h.query_by_label(label).is_some(), "{label}");
     }
-    assert!(h.query_by_label("Each day").is_some());
+    // The rows at the bottom of the section, which the window may have to scroll to.
+    for label in [
+        "Never",
+        "Each day",
+        "Each hour",
+        "Also past this many MB (0: no limit)",
+    ] {
+        assert!(h.query_by_label(label).is_some(), "{label}");
+    }
     screenshot(&mut h, "settings-logging");
 }
