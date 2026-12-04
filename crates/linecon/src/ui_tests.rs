@@ -4948,25 +4948,39 @@ fn a_second_window_takes_over_when_the_first_closes() {
 fn saved_passwords_can_be_locked_again_without_quitting() {
     let (mut app, ssh, ..) = locked_app_with_sessions();
     assert!(
-        !app.palette_labels_for_test().iter().any(|l| l == "Lock saved passwords"),
+        !app.palette_labels_for_test()
+            .iter()
+            .any(|l| l == "Lock saved passwords"),
         "offered while already locked"
     );
     app.unlock_vault_for_test("right");
     assert!(!app.vault_locked_for_test());
-    assert!(app.palette_labels_for_test().iter().any(|l| l == "Lock saved passwords"));
+    assert!(app
+        .palette_labels_for_test()
+        .iter()
+        .any(|l| l == "Lock saved passwords"));
     let ctx = egui::Context::default();
     app.run_command_for_test(&ctx, crate::app::Command::LockPasswords);
     assert!(app.vault_locked_for_test());
-    assert!(!app.palette_labels_for_test().iter().any(|l| l == "Lock saved passwords"));
+    assert!(!app
+        .palette_labels_for_test()
+        .iter()
+        .any(|l| l == "Lock saved passwords"));
     app.open_saved_for_test(ssh);
-    assert!(app.unlock_open_for_test(), "the next session did not ask again");
+    assert!(
+        app.unlock_open_for_test(),
+        "the next session did not ask again"
+    );
 }
 
 #[test]
 fn a_system_keychain_vault_is_never_locked_by_the_command() {
     let mut app = App::new(location());
     app.use_vault(Box::new(MemoryStore::default()));
-    assert!(!app.palette_labels_for_test().iter().any(|l| l == "Lock saved passwords"));
+    assert!(!app
+        .palette_labels_for_test()
+        .iter()
+        .any(|l| l == "Lock saved passwords"));
 }
 
 /// A locked-vault app with one login that has a saved password, and sessions on it.
@@ -5033,12 +5047,19 @@ fn the_unlock_prompt_says_why_it_appeared_and_what_skip_does() {
     app.open_saved_for_test(ssh);
     let mut h = harness(app);
     h.run_steps(2);
-    assert!(h.query_by_label_contains("sw1 signs in").is_some(), "no reason shown");
     assert!(
-        h.query_by_label_contains("Skip opens the session").is_some(),
+        h.query_by_label_contains("sw1 signs in").is_some(),
+        "no reason shown"
+    );
+    assert!(
+        h.query_by_label_contains("Skip opens the session")
+            .is_some(),
         "Skip is not explained"
     );
-    assert!(h.query_by_label("Passphrase").is_some(), "field has no label");
+    assert!(
+        h.query_by_label("Passphrase").is_some(),
+        "field has no label"
+    );
 }
 
 #[test]
@@ -5049,7 +5070,8 @@ fn unlock_is_disabled_until_something_is_typed() {
     let mut h = harness(app);
     h.run_steps(2);
     assert!(h.get_by_label("Unlock").accesskit_node().is_disabled());
-    h.get_by_role(egui::accesskit::Role::PasswordInput).type_text("x");
+    h.get_by_role(egui::accesskit::Role::PasswordInput)
+        .type_text("x");
     h.run_steps(1);
     assert!(!h.get_by_label("Unlock").accesskit_node().is_disabled());
 }
