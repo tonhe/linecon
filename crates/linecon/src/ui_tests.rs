@@ -3659,7 +3659,6 @@ fn a_proposal_can_be_changed_before_it_is_sent_and_every_call_is_logged() {
 /// What a person types into a proposal at a password prompt is an answer to that prompt.
 /// The agent's own text is kept out of the log there, and the person's must be too.
 #[test]
-#[ignore = "an edited proposal sent at a password prompt is written to the agent log"]
 fn an_edited_answer_at_a_password_prompt_stays_out_of_the_agent_log() {
     use serde_json::json;
     let mut s = sample();
