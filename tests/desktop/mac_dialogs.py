@@ -398,6 +398,15 @@ def make_user(user, password):
         # A new account can count as expired to PAM until its policies are cleared.
         p = run_command(["sudo", "-n", "pwpolicy", "-u", user, "-clearaccountpolicies"])
         print(f"INFO  account policies cleared: {p.returncode == 0} {(p.stdout + p.stderr).strip()[:150]}", flush=True)
+        g = run_command(["dscl", ".", "-read", "/Groups/com.apple.access_ssh"])
+        print(f"INFO  ssh access group exists: {g.returncode == 0}", flush=True)
+        if g.returncode == 0:
+            a = run_command(["sudo", "-n", "dseditgroup", "-o", "edit", "-a", user, "-t", "user", "com.apple.access_ssh"])
+            print(f"INFO  added to the ssh access group: {a.returncode == 0} {(a.stdout + a.stderr).strip()[:100]}", flush=True)
+        for what in (["pwpolicy", "-u", user, "-authentication-allowed"], ["pwpolicy", "-u", user, "-getpolicy"],
+                     ["dscl", ".", "-read", f"/Users/{user}", "AuthenticationAuthority", "UserShell", "NFSHomeDirectory"]):
+            d = run_command(["sudo", "-n"] + what)
+            print(f"INFO  {' '.join(what[:1] + what[2:3] if what[0] == 'pwpolicy' else what[:3])}: {(d.stdout + d.stderr).strip()[:300]}", flush=True)
     return r.returncode == 0, r.stdout + r.stderr
 
 
