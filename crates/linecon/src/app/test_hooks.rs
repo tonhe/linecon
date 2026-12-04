@@ -224,8 +224,8 @@ impl App {
         self.manager_open = true;
     }
 
-    pub fn proposal_area_for_test(&self) -> egui::Rect {
-        self.proposal_area
+    pub fn proposal_area_for_test(&self) -> (egui::Rect, f32) {
+        (self.proposal_area, self.proposal_card_right)
     }
 
     pub fn agent_log_for_test(&self) -> std::path::PathBuf {

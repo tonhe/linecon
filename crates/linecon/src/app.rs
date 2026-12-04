@@ -344,6 +344,7 @@ pub struct App {
     proposal_end_seen: Option<u64>,
     proposal_scroll_end: bool,
     proposal_area: egui::Rect,
+    proposal_card_right: f32,
 }
 
 const AUTHOR: &str = "Tony Mattke";
@@ -620,6 +621,7 @@ impl App {
             proposal_end_seen: None,
             proposal_scroll_end: false,
             proposal_area: egui::Rect::NOTHING,
+            proposal_card_right: 0.0,
             vault,
             agent_view: Arc::default(),
             agent_server: None,

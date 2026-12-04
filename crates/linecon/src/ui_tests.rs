@@ -3717,22 +3717,17 @@ fn the_proposal_scroll_area_fills_the_card_width() {
     );
     assert!(!error, "{answer}");
     h.run_steps(3);
-    let card = h.get_by_label("Approve").rect().left();
-    let right_edge = card + 460.0;
-    eprintln!(
-        "DBG {card} {:?} {:?}",
-        h.state().proposal_area_for_test(),
-        h.get_by_label_contains("Gi1/0/7").rect()
-    );
-    let area = h.state().proposal_area_for_test();
-    assert!(
-        right_edge - area.right() < 20.0,
-        "scroll area {area:?} does not reach the card edge {right_edge}"
-    );
+    let edge = |h: &Harness<'static, App>| {
+        let (area, card_right) = h.state().proposal_area_for_test();
+        assert!(
+            (area.right() - card_right).abs() < 1.0,
+            "scroll area {area:?} should end at the card's right edge {card_right}"
+        );
+    };
+    edge(&h);
     h.get_by_label("Edit text").click();
     h.run_steps(3);
-    let edit = h.state().proposal_area_for_test();
-    assert!(right_edge - edit.right() < 20.0, "{edit:?}");
+    edge(&h);
 }
 
 /// Editing a long proposal: the warning names the button that is off, the count follows the

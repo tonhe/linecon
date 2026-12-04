@@ -419,6 +419,7 @@ impl App {
                     .inner_margin(Margin::same(14))
                     .show(ui, |ui| {
                         ui.set_width(460.0);
+                        self.proposal_card_right = ui.max_rect().right();
                         ui.label(
                             RichText::new(format!(
                                 "An agent wants to send this to {}",
