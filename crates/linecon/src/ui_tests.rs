@@ -2094,6 +2094,75 @@ fn a_failed_save_is_tried_again() {
     assert!(saved.contains("kept"));
 }
 
+/// An app whose settings cannot be written, with a change waiting to be saved.
+fn app_that_cannot_save() -> (App, ConfigLocation) {
+    let place = location();
+    std::fs::create_dir_all(place.config_file()).unwrap(); // a folder in the way of the file
+    let mut app = App::new(place.clone());
+    app.config_error_clear_for_test();
+    app.config.add_folder(None, "lab-sw9");
+    app.mark_dirty_for_test();
+    (app, place)
+}
+
+fn ask_to_close_window(h: &mut Harness<'_, App>) {
+    h.input_mut()
+        .viewports
+        .entry(egui::ViewportId::ROOT)
+        .or_default()
+        .events
+        .push(egui::ViewportEvent::Close);
+    h.run_steps(3);
+}
+
+#[test]
+fn closing_the_window_asks_when_the_settings_could_not_be_saved() {
+    let (app, _place) = app_that_cannot_save();
+    let mut h = harness(app);
+    h.run_steps(2);
+    ask_to_close_window(&mut h);
+    assert!(h.state().unsaved_ask_pending_for_test());
+    assert!(!h.state().quitting_for_test());
+    h.get_by_label_contains("could not be saved");
+    h.get_by_label("Quit anyway").click();
+    h.run_steps(3);
+    assert!(h.state().quitting_for_test());
+}
+
+#[test]
+fn closing_the_window_does_not_ask_when_the_settings_are_saved() {
+    let mut app = App::new(location());
+    app.config.add_folder(None, "lab-sw9");
+    app.mark_dirty_for_test();
+    let mut h = harness(app);
+    h.run_steps(2);
+    ask_to_close_window(&mut h);
+    assert!(!h.state().unsaved_ask_pending_for_test());
+}
+
+#[test]
+fn the_unsaved_question_can_save_a_copy_and_try_again() {
+    let (app, place) = app_that_cannot_save();
+    let mut h = harness(app);
+    h.run_steps(2);
+    ask_to_close_window(&mut h);
+    assert!(h.state().unsaved_ask_pending_for_test());
+    let copy = place.dir.join("copy.toml");
+    h.state_mut().set_unsaved_copy_path_for_test(&copy);
+    h.run_steps(2);
+    h.get_by_label("Save a copy").click();
+    h.run_steps(3);
+    assert!(std::fs::read_to_string(&copy).unwrap().contains("lab-sw9"));
+    // The folder in the way is cleared, and trying again saves and leaves.
+    std::fs::remove_dir_all(place.config_file()).unwrap();
+    h.get_by_label("Try again").click();
+    h.run_steps(3);
+    assert!(h.state().quitting_for_test());
+    assert!(std::fs::read_to_string(place.config_file())
+        .unwrap()
+        .contains("lab-sw9"));
+}
+
 /// An OpenSSH key asks for its passphrase through the same card as any other question.
 #[test]
 fn an_encrypted_openssh_key_asks_before_connecting() {
@@ -3454,6 +3523,26 @@ fn the_window_close_button_asks_while_sessions_are_connected() {
     h.run_steps(3);
     assert!(h.state().close_ask_pending_for_test());
     assert!(!h.state().quitting_for_test());
+}
+
+#[test]
+fn quitting_asks_about_sessions_first_and_then_about_unsaved_settings() {
+    let (mut app, _place) = app_that_cannot_save();
+    app.add_demo_tab("core-sw1", None, b"");
+    app.set_all_live_for_test();
+    let mut h = harness(app);
+    h.run_steps(2);
+    ask_to_close_window(&mut h);
+    assert!(h.state().close_ask_pending_for_test());
+    assert!(!h.state().unsaved_ask_pending_for_test());
+    h.get_by_label("Quit").click();
+    h.run_steps(3);
+    assert!(!h.state().close_ask_pending_for_test());
+    assert!(h.state().unsaved_ask_pending_for_test());
+    assert!(!h.state().quitting_for_test());
+    h.get_by_label("Quit anyway").click();
+    h.run_steps(3);
+    assert!(h.state().quitting_for_test());
 }
 
 #[test]

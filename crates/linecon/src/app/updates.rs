@@ -229,20 +229,9 @@ impl App {
             Some(Choice::Dismiss) => self.update_state = UpdateState::Idle,
             Some(Choice::Restart) => {
                 // The new copy reads the file as soon as it starts.
-                self.save_now();
-                let started = update::program_path().and_then(|exe| update::restart(&exe));
-                match started {
-                    Ok(()) => {
-                        self.quitting = true;
-                        ctx.send_viewport_cmd(egui::ViewportCommand::Close)
-                    }
-                    // The update is in place either way: only the automatic start failed.
-                    Err(e) => {
-                        self.error = Some(format!(
-                            "Updated, but could not start the new version ({e}). Close linecon0 \
-                             and open it again to finish."
-                        ))
-                    }
+                let saved = self.can_leave(overlays::Leave::Restart);
+                if saved {
+                    self.restart_after_update(ctx);
                 }
             }
             None => {}
