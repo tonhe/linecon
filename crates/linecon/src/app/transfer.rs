@@ -127,7 +127,7 @@ impl App {
                 }
                 continue;
             }
-            // A folder goes to import_path. A file is read once, within the import limit.
+            // A folder goes to import_path. A file is read within the import limit first.
             if path.is_file() {
                 let data = match linecon_config::import::read_limited(&path) {
                     Ok(data) => data,
