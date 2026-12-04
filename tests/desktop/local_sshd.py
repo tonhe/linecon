@@ -51,7 +51,9 @@ class LocalSshd:
             f.write(
                 f"Port {self.port}\nListenAddress 127.0.0.1\nHostKey {host}\n"
                 f"PidFile {os.path.join(self.dir, 'sshd.pid')}\n"
-                "PasswordAuthentication yes\nPubkeyAuthentication no\nUsePAM no\n"
+                "PasswordAuthentication yes\nPubkeyAuthentication no\n"
+                # macOS keeps passwords in the directory service, which only PAM reads.
+                f"UsePAM {'yes' if self.sudo else 'no'}\n"
                 "StrictModes no\nLogLevel DEBUG1\n"
             )
         cmd = [sshd, "-D", "-e", "-f", config]
