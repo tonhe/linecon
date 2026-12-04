@@ -1169,4 +1169,47 @@ pub(crate) mod tests {
         assert!(!dir.join("linecon.new").exists());
         let _ = fs::remove_dir_all(&dir);
     }
+
+    /// Same setup as above. The real release, checked with a key that did not sign it, must be
+    /// refused, and a real download whose checksum does not match must install nothing.
+    #[test]
+    #[ignore = "needs the network and LINECON_OLD_RELEASE"]
+    fn a_real_release_is_refused_with_the_wrong_key_or_a_wrong_checksum() {
+        let old = std::env::var("LINECON_OLD_RELEASE").expect("LINECON_OLD_RELEASE");
+        let version = |p: &Path| {
+            let out = Command::new(p).arg("--version").output().unwrap().stdout;
+            String::from_utf8(out).unwrap()
+        };
+        let old_version = version(Path::new(&old))
+            .split_whitespace()
+            .nth(1)
+            .unwrap()
+            .to_string();
+        let dir = std::env::temp_dir().join(format!("linecon-refuse-{}", std::process::id()));
+        fs::create_dir_all(&dir).unwrap();
+        let exe = dir.join("linecon");
+        fs::copy(&old, &exe).unwrap();
+        let before = fs::read(&exe).unwrap();
+
+        let mut wrong = public_key().expect("built-in key");
+        wrong[0] ^= 1;
+        let refused = check(API, &wrong, &old_version, &exe);
+        assert!(
+            refused.is_err(),
+            "a wrong key must refuse the release: {refused:?}"
+        );
+
+        let key = public_key().unwrap();
+        let mut offer = check(API, &key, &old_version, &exe)
+            .unwrap()
+            .expect("newer release");
+        offer.sha256 = "0".repeat(64);
+        let err = install(&offer, &exe).unwrap_err();
+        assert!(err.contains("checksum"), "{err}");
+
+        assert_eq!(fs::read(&exe).unwrap(), before);
+        assert!(!old_path(&exe).exists());
+        assert!(!dir.join("linecon.new").exists());
+        let _ = fs::remove_dir_all(&dir);
+    }
 }
