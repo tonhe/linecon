@@ -3874,11 +3874,15 @@ fn ctrl_shift_v_pastes_when_the_text_arrives_a_frame_late() {
     });
     h.step();
     // Shift goes up, and a frame or two pass before the clipboard answers.
-    h.input_mut().events.push(egui::Event::ModifiersChanged(ctrl));
+    h.input_mut()
+        .events
+        .push(egui::Event::ModifiersChanged(ctrl));
     h.step();
     h.step();
     h.step();
-    h.input_mut().events.push(egui::Event::Paste("pasted-line".into()));
+    h.input_mut()
+        .events
+        .push(egui::Event::Paste("pasted-line".into()));
     h.step();
     h.input_mut()
         .events
