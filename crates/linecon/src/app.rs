@@ -172,6 +172,8 @@ pub(crate) enum Command {
     Reconnect,
     Search,
     GlobalSettings,
+    /// Changes the passphrase of the encrypted file that holds saved passwords.
+    ChangePassphrase,
     SetTheme(String),
     SetAppearance(Appearance),
     RunSnippet(String),
@@ -256,6 +258,7 @@ pub struct App {
     agent_server: Option<McpServer>,
     /// Passphrase being typed, with the session to open once it is settled.
     unlock: Option<Unlock>,
+    change_passphrase: Option<overlays::ChangePassphrase>,
     /// Passwords being typed into identity forms, by identity.
     password_drafts: HashMap<Id, Zeroizing<String>>,
     error: Option<String>,
@@ -432,10 +435,10 @@ pub type NativeMenu = (&'static str, Vec<Option<(String, Option<String>, usize)>
 
 /// The menus, for the native menu bar to show.
 #[cfg(target_os = "macos")]
-pub fn native_menu_items(updates: bool) -> Vec<NativeMenu> {
+pub fn native_menu_items(updates: bool, passphrase: bool) -> Vec<NativeMenu> {
     let mut chosen = crate::native_menu::COMMANDS.lock().unwrap();
     chosen.clear();
-    menus::menu_columns(updates)
+    menus::menu_columns(updates, passphrase)
         .into_iter()
         .map(|(title, entries)| {
             let entries = entries
@@ -626,6 +629,7 @@ impl App {
             agent_view: Arc::default(),
             agent_server: None,
             unlock: None,
+            change_passphrase: None,
             password_drafts: HashMap::new(),
         };
         let remembered = remembered::load(&app.location);
@@ -1147,6 +1151,7 @@ impl App {
                 }
             }
             Command::GlobalSettings => self.inspector = Some(InspectTarget::Root),
+            Command::ChangePassphrase => self.ask_to_change_passphrase(),
             Command::SetTheme(name) => {
                 self.config.settings.theme = Some(name);
                 self.dirty = true;
@@ -1318,7 +1323,7 @@ impl App {
             return;
         }
         let pressed = |key: Key, mods: Modifiers| ctx.input_mut(|i| i.consume_key(mods, key));
-        let entries = menus::menu_columns(self.update_key.is_some());
+        let entries = self.menu_columns();
         for entry in entries.into_iter().flat_map(|(_, e)| e).flatten() {
             let Some(chord) = entry.shortcut else {
                 continue;
@@ -1348,6 +1353,11 @@ impl App {
                 tab.focused = panes[(pos + step) % panes.len()];
             }
         }
+    }
+
+    /// True when saved passwords are kept in the encrypted file, which has a passphrase.
+    pub fn vault_uses_file(&self) -> bool {
+        self.vault.lock().unwrap().uses_file()
     }
 
     pub fn set_renderer_info(&mut self, info: String) {
@@ -1536,6 +1546,7 @@ impl App {
         self.palette_overlay(&ctx, &chrome);
         self.paste_overlay(&ctx, &chrome);
         self.unlock_overlay(&ctx, &chrome);
+        self.change_passphrase_overlay(&ctx, &chrome);
         self.focus_last_frame = ctx.memory(|m| m.focused());
         // A field closed by this click or key keeps the keyboard until a frame has been drawn
         // without it. Waiting for the next key to draw that frame would lose the key.

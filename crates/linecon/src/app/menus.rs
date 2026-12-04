@@ -83,8 +83,9 @@ fn item(label: &'static str, shortcut: Option<Chord>, command: Command) -> Optio
     })
 }
 
-/// Everything the menus offer. `None` is a separator.
-pub(super) fn menu_columns(updates: bool) -> Vec<MenuColumn> {
+/// Everything the menus offer. `None` is a separator. `passphrase` is true when saved
+/// passwords are kept in the encrypted file, whose passphrase can be changed.
+pub(super) fn menu_columns(updates: bool, passphrase: bool) -> Vec<MenuColumn> {
     let mut app = vec![item("About linecon0", None, Command::About)];
     if updates {
         app.push(item("Check for Updates…", None, Command::CheckForUpdates));
@@ -95,6 +96,9 @@ pub(super) fn menu_columns(updates: bool) -> Vec<MenuColumn> {
         Some(Chord::Command(",")),
         Command::GlobalSettings,
     ));
+    if passphrase {
+        app.push(item("Change Passphrase…", None, Command::ChangePassphrase));
+    }
     let mut file = vec![
         item("New Tab", Some(Chord::Command("T")), Command::NewTab),
         item(
@@ -219,10 +223,17 @@ pub(super) fn menu_columns(updates: bool) -> Vec<MenuColumn> {
 }
 
 impl App {
+    pub(super) fn menu_columns(&self) -> Vec<MenuColumn> {
+        menu_columns(
+            self.update_key.is_some(),
+            self.vault.lock().unwrap().uses_file(),
+        )
+    }
+
     /// The menu row, where menus live inside the window.
     pub(super) fn menu_bar(&mut self, ui: &mut Ui) {
         let mut chosen = None;
-        let columns = menu_columns(self.update_key.is_some());
+        let columns = self.menu_columns();
         ui.horizontal_centered(|ui| {
             for (title, entries) in &columns {
                 ui.menu_button(*title, |ui| {
@@ -324,7 +335,7 @@ mod tests {
     use super::*;
 
     fn chords() -> Vec<(&'static str, Chord)> {
-        menu_columns(true)
+        menu_columns(true, true)
             .into_iter()
             .flat_map(|(_, entries)| entries)
             .flatten()

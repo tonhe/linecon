@@ -107,6 +107,20 @@ impl App {
         self.update_state = UpdateState::Installed(offer);
     }
 
+    pub fn info_for_test(&self) -> Option<String> {
+        self.info.clone()
+    }
+
+    pub fn change_passphrase_open_for_test(&self) -> bool {
+        self.change_passphrase.is_some()
+    }
+
+    pub fn change_passphrase_error_for_test(&self) -> Option<String> {
+        self.change_passphrase
+            .as_ref()
+            .and_then(|c| c.error.clone())
+    }
+
     pub fn show_info_for_test(&mut self, text: &str) {
         self.info = Some(text.to_string());
     }

@@ -4895,3 +4895,120 @@ fn the_log_folder_check_runs_in_the_background_once_per_path() {
     ask("/a/c");
     assert_eq!(runs.load(Ordering::SeqCst), 2);
 }
+
+/// Saved passwords in the encrypted file can be given a new passphrase. The OS stores
+/// have none, so the command is not offered there.
+#[test]
+fn change_passphrase_is_offered_only_for_the_encrypted_file() {
+    let mut app = App::new(location());
+    assert!(
+        app.vault_uses_file(),
+        "portable mode keeps passwords in the file"
+    );
+    app.open_palette("passphrase");
+    let mut h = harness(app);
+    h.run_steps(3);
+    h.get_by_label("Change passphrase…");
+
+    let mut app = App::new(location());
+    app.use_vault(Box::<MemoryStore>::default());
+    app.open_palette("passphrase");
+    let mut h = harness(app);
+    h.run_steps(3);
+    assert!(h.query_by_label("Change passphrase…").is_none());
+}
+
+#[test]
+fn with_no_passphrase_yet_there_is_nothing_to_change() {
+    let mut h = harness(App::new(location()));
+    h.run_steps(2);
+    let ctx = h.ctx.clone();
+    h.state_mut()
+        .run_command_for_test(&ctx, crate::app::Command::ChangePassphrase);
+    h.run_steps(2);
+    assert!(!h.state().change_passphrase_open_for_test());
+    assert!(h
+        .state()
+        .info_for_test()
+        .is_some_and(|i| i.contains("no passphrase yet")));
+}
+
+#[test]
+fn changing_the_passphrase_keeps_saved_passwords() {
+    let place = location();
+    let file = place.secrets_file();
+    std::fs::create_dir_all(&place.dir).unwrap();
+    let mut made = linecon_config::secrets::EncryptedFile::open(&file, "old").expect("create");
+    use linecon_config::secrets::SecretStore;
+    made.set("probe", "value").unwrap();
+    drop(made);
+
+    let mut h = harness(App::new(place));
+    h.run_steps(2);
+    let ctx = h.ctx.clone();
+    h.state_mut()
+        .run_command_for_test(&ctx, crate::app::Command::ChangePassphrase);
+    h.run_steps(2);
+    let fill = |h: &mut Harness<'static, App>, texts: [&str; 3]| {
+        for (label, text) in [
+            "Current passphrase",
+            "New passphrase",
+            "New passphrase again",
+        ]
+        .into_iter()
+        .zip(texts)
+        {
+            let field = h.get_by_role_and_label(egui::accesskit::Role::PasswordInput, label);
+            field.click();
+            h.run_steps(1);
+            let field = h.get_by_role_and_label(egui::accesskit::Role::PasswordInput, label);
+            field.type_text(text);
+            h.run_steps(1);
+        }
+    };
+
+    // The two new ones must match, and nothing is written until they do.
+    let before = std::fs::read(&file).unwrap();
+    fill(&mut h, ["old", "new", "typo"]);
+    h.get_by_label("Change").click();
+    h.run_steps(2);
+    assert_eq!(
+        h.state().change_passphrase_error_for_test().as_deref(),
+        Some("The new passphrases do not match.")
+    );
+    assert_eq!(std::fs::read(&file).unwrap(), before);
+    h.get_by_role_and_label(egui::accesskit::Role::PasswordInput, "New passphrase again")
+        .click();
+    h.run_steps(1);
+    h.get_by_role_and_label(egui::accesskit::Role::PasswordInput, "New passphrase again")
+        .type_text("new");
+    h.run_steps(1);
+    h.get_by_label("Change").click();
+    h.step();
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(30);
+    while h.state().change_passphrase_open_for_test() {
+        assert!(std::time::Instant::now() < deadline, "never finished");
+        assert!(
+            h.state().change_passphrase_error_for_test().is_none(),
+            "{:?}",
+            h.state().change_passphrase_error_for_test()
+        );
+        h.step();
+        std::thread::sleep(std::time::Duration::from_millis(20));
+    }
+    assert!(h
+        .state()
+        .info_for_test()
+        .is_some_and(|i| i.contains("was changed")));
+    assert!(
+        !h.state().vault_locked_for_test(),
+        "left open with the new one"
+    );
+
+    let opened = linecon_config::secrets::EncryptedFile::open(&file, "new").expect("new opens");
+    assert_eq!(opened.get("probe").unwrap().unwrap().as_str(), "value");
+    assert!(matches!(
+        linecon_config::secrets::EncryptedFile::open(&file, "old"),
+        Err(linecon_config::secrets::SecretError::BadPassphrase)
+    ));
+}

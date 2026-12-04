@@ -150,8 +150,8 @@ fn run_window(smoke: Option<std::path::PathBuf>) -> i32 {
             Box::new(move |cc| {
                 update::clean_up_after_update();
                 let wake = cc.egui_ctx.clone();
-                native_menu::install(move || wake.request_repaint());
                 let mut app = app::App::new(location);
+                native_menu::install(move || wake.request_repaint(), app.vault_uses_file());
                 app.set_renderer_info(match &cc.wgpu_render_state {
                     Some(state) => {
                         let info = state.adapter.get_info();

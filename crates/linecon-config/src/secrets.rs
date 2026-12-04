@@ -47,6 +47,18 @@ pub trait SecretStore: Send + Sync {
     fn get(&self, key: &str) -> Result<Option<Zeroizing<String>>, SecretError>;
     fn set(&mut self, key: &str, value: &str) -> Result<(), SecretError>;
     fn remove(&mut self, key: &str) -> Result<(), SecretError>;
+    /// Encrypts with a new passphrase from now on. Only the encrypted file has one.
+    fn change_key(&mut self, _new: NewPassphrase) -> Result<(), SecretError> {
+        Err(SecretError::Unavailable(
+            "this store has no passphrase".to_string(),
+        ))
+    }
+}
+
+/// The key for a new passphrase, derived ahead of time because deriving it is slow.
+pub struct NewPassphrase {
+    key: Zeroizing<[u8; 32]>,
+    salt: [u8; SALT_LEN],
 }
 
 const MAGIC: &[u8; 8] = b"LCSECRT1";
@@ -155,6 +167,27 @@ impl EncryptedFile {
         })
     }
 
+    /// Checks `current` against the existing file and derives the key for `new`, without
+    /// writing anything. Both steps are slow on purpose, so a window calls this on another
+    /// thread and hands the result to `Vault::change_passphrase`. The file keeps its format
+    /// and its cost, so older versions open it with the new passphrase.
+    pub fn prepare_passphrase_change(
+        path: &Path,
+        current: &str,
+        new: &str,
+    ) -> Result<(Self, NewPassphrase), SecretError> {
+        if !path.exists() {
+            return Err(SecretError::Unavailable(
+                "no passphrase has been chosen yet".to_string(),
+            ));
+        }
+        let opened = Self::open(path, current)?;
+        let mut salt = [0u8; SALT_LEN];
+        getrandom::fill(&mut salt).map_err(|e| SecretError::Unavailable(e.to_string()))?;
+        let key = derive_key(new, &salt, opened.cost)?;
+        Ok((opened, NewPassphrase { key, salt }))
+    }
+
     fn save(&self) -> Result<(), SecretError> {
         let mut plain = Zeroizing::new(
             toml::to_string(&self.entries).map_err(|_| SecretError::Corrupt("encoding"))?,
@@ -217,6 +250,19 @@ impl SecretStore for EncryptedFile {
         }
         Ok(())
     }
+
+    /// The file is written whole to a new file and renamed over the old one, so a crash
+    /// leaves one passphrase or the other working. If the write fails, the old one stays.
+    fn change_key(&mut self, new: NewPassphrase) -> Result<(), SecretError> {
+        let old_key = std::mem::replace(&mut self.key, new.key);
+        let old_salt = std::mem::replace(&mut self.salt, new.salt);
+        let saved = self.save();
+        if saved.is_err() {
+            self.key = old_key;
+            self.salt = old_salt;
+        }
+        saved
+    }
 }
 
 const OS_SERVICE: &str = "linecon0";
@@ -271,6 +317,8 @@ pub struct Vault {
     location: &'static str,
 }
 
+const FILE_LOCATION: &str = "an encrypted file";
+
 const OS_STORE_NAME: &str = if cfg!(target_os = "macos") {
     "macOS Keychain"
 } else if cfg!(windows) {
@@ -292,7 +340,7 @@ impl Vault {
         let location = if store.is_some() {
             OS_STORE_NAME
         } else {
-            "an encrypted file"
+            FILE_LOCATION
         };
         Self {
             file,
@@ -338,6 +386,30 @@ impl Vault {
 
     pub fn unlock_with(&mut self, opened: EncryptedFile) {
         self.store = Some(Box::new(opened));
+    }
+
+    /// True when saved passwords are kept in the encrypted file, which has a passphrase.
+    pub fn uses_file(&self) -> bool {
+        self.location == FILE_LOCATION
+    }
+
+    /// Changes the passphrase, with what `EncryptedFile::prepare_passphrase_change`
+    /// returned. An open vault keeps its own entries, in case one was saved meanwhile.
+    /// A locked one is left open with the new passphrase.
+    pub fn change_passphrase(
+        &mut self,
+        opened: EncryptedFile,
+        new: NewPassphrase,
+    ) -> Result<(), SecretError> {
+        match &mut self.store {
+            Some(store) => store.change_key(new),
+            None => {
+                let mut opened = opened;
+                opened.change_key(new)?;
+                self.store = Some(Box::new(opened));
+                Ok(())
+            }
+        }
     }
 
     /// Nothing is found while locked, so the caller falls back to asking.
@@ -413,6 +485,92 @@ mod tests {
 
     fn open(path: &Path, passphrase: &str) -> Result<EncryptedFile, SecretError> {
         EncryptedFile::open_with_cost(path, passphrase, FAST)
+    }
+
+    fn entries(path: &Path, passphrase: &str) -> Vec<(String, String)> {
+        let store = open(path, passphrase).unwrap();
+        store
+            .entries
+            .iter()
+            .map(|(k, v)| (k.clone(), v.clone()))
+            .collect()
+    }
+
+    #[test]
+    fn changed_passphrase_opens_the_same_entries_and_refuses_the_old_one() {
+        let path = temp_path("change");
+        let mut store = open(&path, "old").unwrap();
+        store.set("identity-1", "hunter2").unwrap();
+        store.set("identity-2", "swordfish").unwrap();
+        drop(store);
+        let before = fs::read(&path).unwrap();
+        let held = entries(&path, "old");
+
+        let (opened, new) = EncryptedFile::prepare_passphrase_change(&path, "old", "new").unwrap();
+        let mut vault = Vault::new(true, path.clone());
+        vault.change_passphrase(opened, new).unwrap();
+        assert!(
+            !vault.is_locked(),
+            "the vault is open with the new passphrase"
+        );
+
+        assert_eq!(entries(&path, "new"), held);
+        assert!(matches!(
+            open(&path, "old"),
+            Err(SecretError::BadPassphrase)
+        ));
+        // Same format: the header keeps its magic and cost, so older versions open it.
+        let after = fs::read(&path).unwrap();
+        assert_eq!(after[..MAGIC.len() + 12], before[..MAGIC.len() + 12]);
+        assert_ne!(after[..HEADER_LEN], before[..HEADER_LEN], "a fresh salt");
+        assert!(!path.with_extension("tmp").exists());
+    }
+
+    #[test]
+    fn changing_with_the_wrong_current_passphrase_leaves_the_file_alone() {
+        let path = temp_path("change-wrong");
+        let mut store = open(&path, "old").unwrap();
+        store.set("k", "v").unwrap();
+        drop(store);
+        let before = fs::read(&path).unwrap();
+        assert!(matches!(
+            EncryptedFile::prepare_passphrase_change(&path, "guess", "new"),
+            Err(SecretError::BadPassphrase)
+        ));
+        assert_eq!(fs::read(&path).unwrap(), before);
+    }
+
+    #[test]
+    fn there_is_no_passphrase_to_change_before_the_file_exists() {
+        let path = temp_path("change-none");
+        assert!(EncryptedFile::prepare_passphrase_change(&path, "old", "new").is_err());
+        assert!(!path.exists(), "no file is made");
+    }
+
+    #[test]
+    fn an_open_vault_keeps_saving_with_the_new_passphrase() {
+        let path = temp_path("change-open");
+        let mut store = open(&path, "old").unwrap();
+        store.set("k", "v").unwrap();
+        drop(store);
+        let mut vault = Vault::new(true, path.clone());
+        vault.unlock_with(open(&path, "old").unwrap());
+
+        let (opened, new) = EncryptedFile::prepare_passphrase_change(&path, "old", "new").unwrap();
+        vault.change_passphrase(opened, new).unwrap();
+        vault.set("later", "w").unwrap();
+
+        assert_eq!(
+            entries(&path, "new"),
+            [
+                ("k".to_string(), "v".to_string()),
+                ("later".to_string(), "w".to_string())
+            ]
+        );
+        assert!(matches!(
+            open(&path, "old"),
+            Err(SecretError::BadPassphrase)
+        ));
     }
 
     #[test]

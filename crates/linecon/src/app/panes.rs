@@ -118,6 +118,7 @@ impl App {
         let overlay_open = self.palette.is_some()
             || self.paste_confirm.is_some()
             || self.unlock.is_some()
+            || self.change_passphrase.is_some()
             || self.about_open
             || self.new_session.is_some()
             || self.pending_delete.is_some()

@@ -19,14 +19,15 @@ mod platform {
     /// Installs the menu bar. It has to be called on the main thread, once the app exists.
     /// `wake` draws a frame: a shortcut taken by the menu is no input the window would see,
     /// and nothing else would run the command until the keys came up.
-    pub fn install(wake: impl Fn() + Send + Sync + 'static) {
+    /// `passphrase` offers to change the passphrase of the encrypted password file.
+    pub fn install(wake: impl Fn() + Send + Sync + 'static, passphrase: bool) {
         let (chosen, receiver) = std::sync::mpsc::channel();
         *CHOSEN.lock().unwrap() = Some(receiver);
         MenuEvent::set_event_handler(Some(move |event: MenuEvent| {
             let _ = chosen.send(event);
             wake();
         }));
-        let columns = crate::app::native_menu_items(crate::app::has_update_key());
+        let columns = crate::app::native_menu_items(crate::app::has_update_key(), passphrase);
         let menu = Menu::new();
         for (index, (title, entries)) in columns.into_iter().enumerate() {
             let submenu = Submenu::new(title, true);
@@ -74,7 +75,7 @@ mod platform {
 mod platform {
     use super::*;
 
-    pub fn install(_wake: impl Fn() + Send + Sync + 'static) {}
+    pub fn install(_wake: impl Fn() + Send + Sync + 'static, _passphrase: bool) {}
 
     pub fn take_chosen() -> Vec<Command> {
         Vec::new()
