@@ -611,6 +611,13 @@ fn ssh_rows(ui: &mut Ui, r: &Resolved, o: &mut Overrides, chrome: &Chrome) -> bo
         chrome,
         changed
     );
+
+    changed
+}
+
+/// Reconnecting works for every protocol, so it sits in Connection for every target.
+fn reconnect_row(ui: &mut Ui, r: &Resolved, o: &mut Overrides, chrome: &Chrome) -> bool {
+    let mut changed = false;
     toggle_row!(
         ui,
         "Reconnect automatically",
@@ -619,7 +626,6 @@ fn ssh_rows(ui: &mut Ui, r: &Resolved, o: &mut Overrides, chrome: &Chrome) -> bo
         chrome,
         changed
     );
-
     changed
 }
 
@@ -818,21 +824,23 @@ enum NewSessionOutcome {
 }
 
 impl App {
-    /// The sections the sheet offers for this target, in order: a session has Serial only
-    /// when it is a serial session, folders and global settings add Snippets, and only
-    /// global settings has Logins.
+    /// The sections the sheet offers for this target, in order: a session has SSH only
+    /// when it is an SSH session and Serial only when it is a serial session (#299).
+    /// Folders and global settings have both, since their values reach sessions of any
+    /// protocol, and add Snippets. Only global settings has Logins.
     pub(super) fn sections_for(&self, target: InspectTarget) -> Vec<SettingsSection> {
         use SettingsSection::*;
         let session = match target {
             InspectTarget::Node(id) => self.config.session(id),
             InspectTarget::Root => None,
         };
-        let mut sections = vec![Connection, Terminal, Logging, Ssh];
+        let mut sections = vec![Connection, Terminal, Logging];
         match session {
+            Some(s) if s.target.protocol == Protocol::Ssh => sections.push(Ssh),
             Some(s) if s.target.protocol == Protocol::Serial => sections.push(Serial),
             Some(_) => {}
             None => {
-                sections.extend([Serial, Snippets]);
+                sections.extend([Ssh, Serial, Snippets]);
                 if target == InspectTarget::Root {
                     sections.push(Logins);
                 }
@@ -898,10 +906,13 @@ impl App {
         let theme_names: Vec<String> = self.themes.iter().map(|t| t.name.clone()).collect();
         let mut changed = false;
         if section == SettingsSection::Connection {
+            // A serial line sends no username or password, so it has no login (#360).
+            let mut serial = false;
             if let (InspectTarget::Node(id), true) = (target, is_session) {
                 if let Some(Node::Session(session)) = self.config.find_mut(id) {
                     changed |=
                         target_editor(ui, &mut session.name, &mut session.target, name_id, chrome);
+                    serial = session.target.protocol == Protocol::Serial;
                 }
                 ui.add_space(6.0);
                 ui.separator();
@@ -910,7 +921,9 @@ impl App {
                 ui.add_space(6.0);
                 ui.separator();
             }
-            self.login_block(ui, target, resolved, chrome);
+            if !serial {
+                self.login_block(ui, target, resolved, chrome);
+            }
             if target == InspectTarget::Root {
                 ui.separator();
                 changed |= ui
@@ -927,6 +940,16 @@ impl App {
                     )
                     .color(chrome.muted),
                 );
+            }
+            let overrides = match target {
+                InspectTarget::Root => Some(&mut self.config.settings),
+                InspectTarget::Node(id) => self.config.overrides_mut(id),
+            };
+            if let Some(overrides) = overrides {
+                if !serial {
+                    ui.separator();
+                }
+                changed |= reconnect_row(ui, resolved, overrides, chrome);
             }
         } else if section == SettingsSection::Logins {
             self.identities_section(ui, chrome);

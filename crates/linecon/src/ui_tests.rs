@@ -5429,7 +5429,6 @@ fn sheet_has_every_setting() {
         "Jump host",
         "Port forwards",
         "Keepalive seconds",
-        "Reconnect automatically",
     ];
     const SERIAL: &[&str] = &[
         "Console preset",
@@ -5459,7 +5458,14 @@ fn sheet_has_every_setting() {
             vec![
                 (
                     "Connection",
-                    &["Name", "Protocol", "Host", "Port", "Login"][..],
+                    &[
+                        "Name",
+                        "Protocol",
+                        "Host",
+                        "Port",
+                        "Login",
+                        "Reconnect automatically",
+                    ][..],
                 ),
                 ("Terminal", TERMINAL),
                 ("Logging", LOGGING),
@@ -5472,11 +5478,15 @@ fn sheet_has_every_setting() {
             vec![
                 (
                     "Connection",
-                    &["Name", "Protocol", "Serial device", "Login"][..],
+                    &[
+                        "Name",
+                        "Protocol",
+                        "Serial device",
+                        "Reconnect automatically",
+                    ][..],
                 ),
                 ("Terminal", TERMINAL),
                 ("Logging", LOGGING),
-                ("SSH", SSH),
                 ("Serial", SERIAL),
             ],
         ),
@@ -5484,7 +5494,10 @@ fn sheet_has_every_setting() {
             "a folder",
             Some(datacenter),
             vec![
-                ("Connection", &["Name", "Login"][..]),
+                (
+                    "Connection",
+                    &["Name", "Login", "Reconnect automatically"][..],
+                ),
                 ("Terminal", TERMINAL),
                 ("Logging", LOGGING),
                 ("SSH", SSH),
@@ -5498,7 +5511,11 @@ fn sheet_has_every_setting() {
             vec![
                 (
                     "Connection",
-                    &["Login", "Always trust and remember new host keys"][..],
+                    &[
+                        "Login",
+                        "Always trust and remember new host keys",
+                        "Reconnect automatically",
+                    ][..],
                 ),
                 ("Terminal", TERMINAL),
                 ("Logging", LOGGING),
@@ -5709,6 +5726,60 @@ fn sheet_follows_a_protocol_change() {
     set(&mut h, Protocol::Serial);
     assert_eq!(section_names(&h).last().map(String::as_str), Some("Serial"));
     assert_eq!(current_section(&h), "Terminal", "still there, so it stays");
+}
+
+/// A session shows SSH only when it is an SSH session, and a serial session has no
+/// Login (FR-006, #299, #360). Reconnect automatically is in Connection for every
+/// protocol. When the shown section goes with a protocol change, the sheet shows
+/// Connection (FR-010).
+#[test]
+fn sheet_sections_follow_the_protocol() {
+    let s = sample();
+    let core_sw = s.core_sw;
+    let mut app = s.app;
+    app.inspect(core_sw);
+    let mut h = harness(app);
+    h.run_steps(3);
+    let set = |h: &mut Harness<'static, App>, protocol| {
+        let Some(linecon_config::Node::Session(session)) = h.state_mut().config.find_mut(core_sw)
+        else {
+            panic!("no session");
+        };
+        session.target.protocol = protocol;
+        h.run_steps(3);
+    };
+    let connection = |h: &mut Harness<'static, App>| {
+        choose_section(h, "Connection");
+        settings_shown(h)
+    };
+    assert!(section_names(&h).contains(&"SSH".to_string()));
+    let shown = connection(&mut h);
+    assert!(shown.contains_key("Login"), "an SSH session has a login");
+    assert!(shown.contains_key("Reconnect automatically"));
+    for (protocol, what) in [
+        (Protocol::Telnet, "Telnet"),
+        (Protocol::Raw, "Raw"),
+        (Protocol::Serial, "serial"),
+    ] {
+        set(&mut h, Protocol::Ssh);
+        choose_section(&mut h, "SSH");
+        set(&mut h, protocol);
+        assert!(
+            !section_names(&h).contains(&"SSH".to_string()),
+            "a {what} session has no SSH section"
+        );
+        assert_eq!(current_section(&h), "Connection", "{what}: SSH went");
+        let shown = connection(&mut h);
+        assert!(
+            shown.contains_key("Reconnect automatically"),
+            "{what}: reconnect works for every protocol"
+        );
+        assert_eq!(
+            shown.contains_key("Login"),
+            protocol != Protocol::Serial,
+            "{what}: a login only where one is sent"
+        );
+    }
 }
 
 fn folder_named(app: &App, name: &str) -> Option<Id> {
