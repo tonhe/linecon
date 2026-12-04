@@ -1509,30 +1509,36 @@ mod tests {
         );
     }
 
-    /// Adding the sessions of one import takes time in step with their number.
+    /// Adding the sessions of one import takes time in step with their number: ten times
+    /// the sessions costs about ten times as long, not a hundred.
     #[test]
     fn a_large_import_is_added_without_stalling() {
-        let result = ImportResult {
-            source: "SecureCRT".to_string(),
-            sessions: (0..100_000)
-                .map(|i| Imported {
-                    name: format!("sw{i}"),
-                    target: Target {
-                        host: "sw.example".to_string(),
+        let time = |count: usize| {
+            let result = ImportResult {
+                source: "SecureCRT".to_string(),
+                sessions: (0..count)
+                    .map(|i| Imported {
+                        name: format!("sw{i}"),
+                        target: Target {
+                            host: "sw.example".to_string(),
+                            ..Default::default()
+                        },
                         ..Default::default()
-                    },
-                    ..Default::default()
-                })
-                .collect(),
-            ..Default::default()
+                    })
+                    .collect(),
+                ..Default::default()
+            };
+            let mut config = Config::default();
+            let start = std::time::Instant::now();
+            apply(&mut config, &result).unwrap();
+            start.elapsed()
         };
-        let mut config = Config::default();
-        let start = std::time::Instant::now();
-        apply(&mut config, &result).unwrap();
-        let took = start.elapsed();
+        time(10_000);
+        let few = time(10_000);
+        let many = time(100_000);
         assert!(
-            took < std::time::Duration::from_secs(2),
-            "adding 100000 sessions took {took:?}"
+            many < few * 30,
+            "100000 sessions took {many:?}, 10000 took {few:?}"
         );
     }
 
