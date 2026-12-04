@@ -460,13 +460,14 @@ impl App {
                     if let Some(error) = &unlock.error {
                         ui.label(RichText::new(error).color(chrome.danger));
                     }
-                    if !is_new && !working && unlock.error.is_some() {
-                        if ui
+                    if !is_new
+                        && !working
+                        && unlock.error.is_some()
+                        && ui
                             .link(RichText::new("Forgot the passphrase?").color(chrome.muted))
                             .clicked()
-                        {
-                            unlock.confirm_reset = true;
-                        }
+                    {
+                        unlock.confirm_reset = true;
                     }
                     ui.horizontal(|ui| {
                         if working {
