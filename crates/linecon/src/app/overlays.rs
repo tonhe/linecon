@@ -39,6 +39,12 @@ impl App {
         add("Split down", &shortcut("E"), Command::SplitDown);
         add("Close pane", &shortcut("W"), Command::ClosePane);
         add("Next tab", "Ctrl+Tab", Command::NextTab);
+        add("Move tab left", &shortcut("PageUp"), Command::MoveTabLeft);
+        add(
+            "Move tab right",
+            &shortcut("PageDown"),
+            Command::MoveTabRight,
+        );
         add("Session manager", &shortcut("O"), Command::SessionManager);
         if self.config.use_session_manager {
             add(

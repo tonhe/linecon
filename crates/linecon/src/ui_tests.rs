@@ -4895,3 +4895,158 @@ fn the_log_folder_check_runs_in_the_background_once_per_path() {
     ask("/a/c");
     assert_eq!(runs.load(Ordering::SeqCst), 2);
 }
+
+fn three_tabs() -> App {
+    let mut app = App::new(location());
+    app.add_demo_tab("alpha", None, b"AAAA");
+    app.add_demo_tab("bravo", None, b"BBBB");
+    app.add_demo_tab("charlie", None, b"CCCC");
+    app
+}
+
+fn press_pointer(h: &mut Harness<'static, App>, pos: egui::Pos2, pressed: bool) {
+    h.input_mut().events.push(egui::Event::PointerButton {
+        pos,
+        button: egui::PointerButton::Primary,
+        pressed,
+        modifiers: egui::Modifiers::NONE,
+    });
+    h.step();
+}
+
+/// Drags the tab named `from` to just past the left or right edge of the tab named `onto`.
+fn drag_tab(h: &mut Harness<'static, App>, from: &str, onto: &str, right_side: bool) {
+    let start = h.get_by_label(from).rect().center();
+    let target = h.get_by_label(onto).rect();
+    let end = if right_side {
+        egui::pos2(target.right() - 2.0, target.center().y)
+    } else {
+        egui::pos2(target.left() + 2.0, target.center().y)
+    };
+    h.input_mut().events.push(egui::Event::PointerMoved(start));
+    h.step();
+    press_pointer(h, start, true);
+    for step in 1..=8 {
+        let t = step as f32 / 8.0;
+        h.input_mut()
+            .events
+            .push(egui::Event::PointerMoved(start + (end - start) * t));
+        h.step();
+    }
+    press_pointer(h, end, false);
+    h.run_steps(2);
+}
+
+#[test]
+fn dragging_a_tab_moves_it_and_keeps_typing_on_the_active_tab() {
+    let mut app = three_tabs();
+    app.set_active_tab_for_test(1);
+    let mut h = harness(app);
+    h.run_steps(3);
+    drag_tab(&mut h, "charlie", "alpha", false);
+    assert_eq!(
+        h.state().tab_names_for_test(),
+        ["charlie", "alpha", "bravo"]
+    );
+    // bravo was active before the drag and still is.
+    assert_eq!(h.state().tab_title_for_test().as_deref(), Some("bravo"));
+    assert!(h.state().focused_screen_contains("BBBB"));
+    drag_tab(&mut h, "charlie", "bravo", true);
+    assert_eq!(
+        h.state().tab_names_for_test(),
+        ["alpha", "bravo", "charlie"]
+    );
+    assert_eq!(h.state().tab_title_for_test().as_deref(), Some("bravo"));
+}
+
+#[test]
+fn dropping_a_tab_where_it_started_changes_nothing() {
+    let mut h = harness(three_tabs());
+    h.run_steps(3);
+    drag_tab(&mut h, "bravo", "bravo", true);
+    assert_eq!(
+        h.state().tab_names_for_test(),
+        ["alpha", "bravo", "charlie"]
+    );
+    assert_eq!(h.state().tab_title_for_test().as_deref(), Some("charlie"));
+}
+
+#[test]
+fn a_click_on_a_tab_still_selects_it() {
+    let mut h = harness(three_tabs());
+    h.run_steps(3);
+    h.get_by_label("alpha").click();
+    h.run_steps(3);
+    assert_eq!(
+        h.state().tab_names_for_test(),
+        ["alpha", "bravo", "charlie"]
+    );
+    assert_eq!(h.state().tab_title_for_test().as_deref(), Some("alpha"));
+}
+
+#[test]
+fn move_tab_left_and_right_take_the_active_tab_with_them() {
+    use crate::app::Command;
+    let mut h = harness(three_tabs());
+    h.run_steps(3);
+    let ctx = h.ctx.clone();
+    h.state_mut()
+        .run_command_for_test(&ctx, Command::MoveTabLeft);
+    assert_eq!(
+        h.state().tab_names_for_test(),
+        ["alpha", "charlie", "bravo"]
+    );
+    h.state_mut()
+        .run_command_for_test(&ctx, Command::MoveTabLeft);
+    h.state_mut()
+        .run_command_for_test(&ctx, Command::MoveTabLeft);
+    // Already first: it stays put rather than wrapping round.
+    assert_eq!(
+        h.state().tab_names_for_test(),
+        ["charlie", "alpha", "bravo"]
+    );
+    assert_eq!(h.state().tab_title_for_test().as_deref(), Some("charlie"));
+    h.state_mut()
+        .run_command_for_test(&ctx, Command::MoveTabRight);
+    assert_eq!(
+        h.state().tab_names_for_test(),
+        ["alpha", "charlie", "bravo"]
+    );
+    assert_eq!(h.state().tab_title_for_test().as_deref(), Some("charlie"));
+    // Next Tab follows the new order.
+    h.state_mut().run_command_for_test(&ctx, Command::NextTab);
+    assert_eq!(h.state().tab_title_for_test().as_deref(), Some("bravo"));
+}
+
+#[test]
+fn ctrl_shift_page_up_moves_the_tab_left() {
+    let mut h = harness(three_tabs());
+    h.run_steps(3);
+    let mods = if cfg!(target_os = "macos") {
+        egui::Modifiers::MAC_CMD | egui::Modifiers::COMMAND
+    } else {
+        egui::Modifiers::CTRL | egui::Modifiers::COMMAND | egui::Modifiers::SHIFT
+    };
+    for key in [egui::Key::PageUp, egui::Key::PageUp, egui::Key::PageDown] {
+        h.event(egui::Event::Key {
+            key,
+            physical_key: Some(key),
+            pressed: true,
+            repeat: false,
+            modifiers: mods,
+        });
+        h.step();
+    }
+    assert_eq!(
+        h.state().tab_names_for_test(),
+        ["alpha", "charlie", "bravo"]
+    );
+}
+
+#[test]
+fn the_session_menu_and_palette_offer_moving_tabs() {
+    let app = three_tabs();
+    let labels = app.palette_labels_for_test();
+    assert!(labels.iter().any(|l| l == "Move tab left"), "{labels:?}");
+    assert!(labels.iter().any(|l| l == "Move tab right"), "{labels:?}");
+}

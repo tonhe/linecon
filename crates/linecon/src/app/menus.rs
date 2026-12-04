@@ -196,6 +196,16 @@ pub(super) fn menu_columns(updates: bool) -> Vec<MenuColumn> {
             None,
             item("Next Tab", Some(Chord::Ctrl("Tab")), Command::NextTab),
             item(
+                "Move Tab Left",
+                Some(Chord::Command("PageUp")),
+                Command::MoveTabLeft,
+            ),
+            item(
+                "Move Tab Right",
+                Some(Chord::Command("PageDown")),
+                Command::MoveTabRight,
+            ),
+            item(
                 "Next Pane",
                 Some(Chord::Alt("ArrowRight")),
                 Command::NextPane,
@@ -354,6 +364,14 @@ mod tests {
         assert!(chords.contains(&Chord::Ctrl("Tab")));
         assert!(chords.contains(&Chord::Alt("ArrowRight")));
         assert!(chords.contains(&Chord::Alt("ArrowLeft")));
+    }
+
+    /// Ctrl+Shift+PageUp and PageDown off macOS, as browsers and terminals use.
+    #[test]
+    fn the_session_menu_moves_tabs() {
+        let chords = chords();
+        assert!(chords.contains(&("Move Tab Left", Chord::Command("PageUp"))));
+        assert!(chords.contains(&("Move Tab Right", Chord::Command("PageDown"))));
     }
 
     #[test]

@@ -85,6 +85,7 @@ for good, which removes the sidebar altogether.
 | Ctrl+Shift+F | Search scrollback |
 | Ctrl+Shift+C / V | Copy / paste (right-click also pastes, and selecting copies) |
 | Ctrl+Shift+R | Reconnect |
+| Ctrl+Shift+PageUp / PageDown | Move the tab left / right (or drag the tab) |
 | Alt+arrows | Move between panes |
 
 Drop sessions from another tool on the window to import them: a SecureCRT XML export or Sessions folder, PuTTY or

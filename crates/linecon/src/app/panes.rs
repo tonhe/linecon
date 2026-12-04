@@ -302,6 +302,12 @@ impl App {
 
     pub(super) fn tab_bar(&mut self, ui: &mut Ui, chrome: &Chrome) {
         let mut close = None;
+        // Each tab's place on the bar, close button included, to find where a drag lands.
+        let mut places: Vec<Rect> = Vec::with_capacity(self.tabs.len());
+        let mut dropped = false;
+        if self.tab_drag.is_some_and(|from| from >= self.tabs.len()) {
+            self.tab_drag = None;
+        }
         ui.horizontal_centered(|ui| {
             for index in 0..self.tabs.len() {
                 let focused = self.tabs[index].focused;
@@ -338,27 +344,36 @@ impl App {
                             let (rect, _) = ui.allocate_exact_size(vec2(8.0, 8.0), Sense::hover());
                             ui.painter().circle_filled(rect.center(), 3.5, dot);
                             let color = if selected { chrome.text } else { chrome.muted };
-                            ui.label(RichText::new(short).color(color));
+                            ui.add(
+                                egui::Label::new(RichText::new(short).color(color))
+                                    .selectable(false),
+                            );
                         });
                     })
                     .response
-                    .interact(Sense::click());
+                    .interact(Sense::click_and_drag());
+                if response.drag_started() {
+                    self.tab_drag = Some(index);
+                }
+                if response.drag_stopped() && self.tab_drag == Some(index) {
+                    dropped = true;
+                }
                 if response.clicked() {
                     self.active_tab = index;
                     self.picking_new_tab = false;
                     self.palette = None;
                 }
-                if ui
+                let close_button = ui
                     .add(
                         egui::Button::new("×")
                             .frame(false)
                             .min_size(vec2(24.0, 24.0)),
                     )
-                    .on_hover_text("Close this tab")
-                    .clicked()
-                {
+                    .on_hover_text("Close this tab");
+                if close_button.clicked() {
                     close = Some(index);
                 }
+                places.push(response.rect.union(close_button.rect));
                 if response.clicked_by(egui::PointerButton::Middle) {
                     close = Some(index);
                 }
@@ -383,6 +398,7 @@ impl App {
                 self.open_new_tab_picker();
             }
         });
+        self.tab_drop(ui, chrome, &places, dropped);
         // The whole tab, splits and all: closing one pane of it is a different command.
         if let Some(index) = close {
             let mut panes = Vec::new();
@@ -393,6 +409,40 @@ impl App {
                 self.close_pane(id);
             }
         }
+    }
+
+    /// Shows where a dragged tab will land, and moves it there when it is let go.
+    fn tab_drop(&mut self, ui: &Ui, chrome: &Chrome, places: &[Rect], dropped: bool) {
+        let Some(from) = self.tab_drag else {
+            return;
+        };
+        let pointer = ui.ctx().pointer_interact_pos();
+        let slot = pointer.and_then(|pos| drop_slot(places, pos.x));
+        if dropped {
+            self.tab_drag = None;
+            if let Some(slot) = slot {
+                // Removing the tab first shifts every place after it down by one.
+                let to = if slot > from { slot - 1 } else { slot };
+                self.move_tab(from, to);
+            }
+            return;
+        }
+        ui.ctx().set_cursor_icon(egui::CursorIcon::Grabbing);
+        let Some(slot) = slot else {
+            return;
+        };
+        // Either edge of the tab itself puts it back where it was.
+        if slot == from || slot == from + 1 {
+            return;
+        }
+        let gap = ui.spacing().item_spacing.x / 2.0;
+        let x = match places.get(slot) {
+            Some(place) => place.left() - gap,
+            None => places[places.len() - 1].right() + gap,
+        };
+        let bar = places[0].y_range();
+        ui.painter()
+            .vline(x, bar, egui::Stroke::new(2.0, chrome.accent));
     }
 
     pub(super) fn empty_state(&mut self, ui: &mut Ui, rect: Rect, chrome: &Chrome) {
@@ -461,4 +511,18 @@ impl App {
             }
         }
     }
+}
+
+/// Where along the tab bar a tab dropped at `x` goes: before the first tab whose middle is
+/// to the right of it, or after the last. None with no tabs.
+fn drop_slot(places: &[Rect], x: f32) -> Option<usize> {
+    if places.is_empty() {
+        return None;
+    }
+    Some(
+        places
+            .iter()
+            .take_while(|place| place.center().x < x)
+            .count(),
+    )
 }

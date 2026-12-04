@@ -159,6 +159,9 @@ pub(crate) enum Command {
     SplitDown,
     ClosePane,
     NextTab,
+    /// Moves the active tab one place along the tab bar.
+    MoveTabLeft,
+    MoveTabRight,
     NextPane,
     PreviousPane,
     Copy,
@@ -283,6 +286,8 @@ pub struct App {
     sidebar_open: bool,
     /// Set by Focus Sidebar; the sidebar takes the keyboard on its next frame.
     focus_sidebar: bool,
+    /// The tab being dragged along the tab bar, by its place there.
+    tab_drag: Option<usize>,
     /// Saved sessions open last time, offered on the empty window until taken up.
     reopen_offer: Vec<Id>,
     /// Those still to open, after the offer was taken.
@@ -578,6 +583,7 @@ impl App {
             next_pane: 1,
             sidebar_open: true,
             focus_sidebar: false,
+            tab_drag: None,
             reopen_offer: Vec::new(),
             reopening: Vec::new(),
             quick_connect: String::new(),
@@ -1096,6 +1102,16 @@ impl App {
                     self.active_tab = (self.active_tab + 1) % self.tabs.len();
                 }
             }
+            Command::MoveTabLeft => {
+                if self.active_tab > 0 && self.active_tab < self.tabs.len() {
+                    self.move_tab(self.active_tab, self.active_tab - 1);
+                }
+            }
+            Command::MoveTabRight => {
+                if self.active_tab + 1 < self.tabs.len() {
+                    self.move_tab(self.active_tab, self.active_tab + 1);
+                }
+            }
             // There is nothing to toggle when the session manager replaces it.
             Command::ToggleSidebar => {
                 if !self.config.use_session_manager {
@@ -1337,6 +1353,26 @@ impl App {
         if pressed(Key::ArrowUp, Modifiers::ALT) {
             self.run_command(ctx, Command::PreviousPane);
         }
+    }
+
+    /// Puts the tab at `from` at `to`. The active tab stays the same tab, wherever it lands,
+    /// so typing keeps going to the device it was going to.
+    fn move_tab(&mut self, from: usize, to: usize) {
+        if from >= self.tabs.len() || to >= self.tabs.len() || from == to {
+            return;
+        }
+        let tab = self.tabs.remove(from);
+        self.tabs.insert(to, tab);
+        let active = self.active_tab;
+        self.active_tab = if active == from {
+            to
+        } else if from < active && to >= active {
+            active - 1
+        } else if from > active && to <= active {
+            active + 1
+        } else {
+            active
+        };
     }
 
     fn step_pane(&mut self, forward: bool) {

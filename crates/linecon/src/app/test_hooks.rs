@@ -127,6 +127,10 @@ impl App {
         self.panes[&self.focused_pane().unwrap()].quick
     }
 
+    pub fn palette_labels_for_test(&self) -> Vec<String> {
+        self.palette_items().into_iter().map(|i| i.label).collect()
+    }
+
     pub fn palette_open_for_test(&self) -> bool {
         self.palette.is_some()
     }
@@ -485,6 +489,14 @@ impl App {
 
     pub fn active_tab_for_test(&self) -> usize {
         self.active_tab
+    }
+
+    /// Each tab's name, left to right.
+    pub fn tab_names_for_test(&self) -> Vec<String> {
+        self.tabs
+            .iter()
+            .map(|tab| self.panes[&tab.focused].pane.spec.name.clone())
+            .collect()
     }
 
     pub fn tab_count(&self) -> usize {
