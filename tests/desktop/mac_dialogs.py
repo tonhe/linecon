@@ -258,7 +258,9 @@ def close_tab():
 
 
 def accepted(sshd):
-    return sshd.output().count("Accepted password")
+    # With PAM (macOS) the server logs the keyboard-interactive method instead of "password".
+    out = sshd.output()
+    return out.count("Accepted password") + out.count("Accepted keyboard-interactive/pam")
 
 
 def ssh_checks(window, device, sshd, user):
