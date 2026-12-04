@@ -58,7 +58,7 @@ impl App {
     /// Where the settings sheet was drawn last frame.
     pub fn settings_sheet_rect_for_test(&self, ctx: &egui::Context) -> Option<egui::Rect> {
         self.inspector?;
-        ctx.memory(|m| m.area_rect(egui::Id::new(sheet::SHEET_ID)))
+        ctx.data(|d| d.get_temp::<egui::Rect>(egui::Id::unique(sheet::SHEET_ID)))
     }
 
     /// Output from the device, as if it had just arrived on the focused pane.

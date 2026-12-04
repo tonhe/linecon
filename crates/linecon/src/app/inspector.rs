@@ -786,37 +786,12 @@ enum NewSessionOutcome {
 }
 
 impl App {
-    /// Shows every setting's effective value and where it came from. Editing a
-    /// value overrides it here; clearing it restores inheritance.
-    pub(super) fn inspector_panel(&mut self, ui: &mut Ui, chrome: &Chrome) {
-        let Some(target) = self.inspector else { return };
-        let (resolved, title, is_session) = match target {
-            InspectTarget::Root => (
-                self.config.resolve_root(),
-                "Global settings".to_string(),
-                false,
-            ),
-            InspectTarget::Node(id) => {
-                let Some(resolved) = self.config.resolve(id) else {
-                    self.inspector = None;
-                    return;
-                };
-                let node = self.config.find(id).unwrap();
-                (
-                    resolved,
-                    node.name().to_string(),
-                    matches!(node, Node::Session(_)),
-                )
-            }
-        };
-        ui.horizontal(|ui| {
-            ui.label(RichText::new(title).size(15.0));
-            ui.with_layout(UiLayout::right_to_left(Align::Center), |ui| {
-                if ui.button("×").clicked() {
-                    self.inspector = None;
-                }
-            });
-        });
+    /// The sections the editor offers for this target.
+    pub(super) fn settings_sections(
+        &self,
+        target: InspectTarget,
+        is_session: bool,
+    ) -> Vec<(SettingsSection, &'static str)> {
         let serial = match target {
             InspectTarget::Node(id) => self
                 .config
@@ -836,110 +811,64 @@ impl App {
         if !is_session {
             sections.push((SettingsSection::Snippets, "Snippets"));
         }
-        if !sections.iter().any(|(s, _)| *s == self.settings_section) {
-            self.settings_section = SettingsSection::General;
-        }
-        ui.add_space(4.0);
-        ui.horizontal_wrapped(|ui| {
-            for (section, text) in sections {
-                if ui
-                    .selectable_label(self.settings_section == section, text)
-                    .clicked()
-                {
-                    self.settings_section = section;
-                }
-            }
-        });
-        ui.separator();
+        sections
+    }
 
+    /// One section of the editor. Shows every setting's effective value and where it came
+    /// from. Editing a value overrides it here; clearing it restores inheritance. Returns
+    /// whether anything changed.
+    pub(super) fn settings_body(
+        &mut self,
+        ui: &mut Ui,
+        target: InspectTarget,
+        resolved: &Resolved,
+        is_session: bool,
+        name_id: egui::Id,
+        chrome: &Chrome,
+    ) -> bool {
         let section = self.settings_section;
         let theme_names: Vec<String> = self.themes.iter().map(|t| t.name.clone()).collect();
-        let name_id = egui::Id::unique("linecon-settings-name");
-        let mut connect = None;
         let mut changed = false;
-        // The footer stays put while what is above it scrolls.
-        const FOOTER: f32 = 42.0;
-        egui::ScrollArea::vertical()
-            .auto_shrink([false, false])
-            .max_height((ui.available_height() - FOOTER).max(60.0))
-            .show(ui, |ui| {
-                if section == SettingsSection::General {
-                    if let (InspectTarget::Node(id), true) = (target, is_session) {
-                        if let Some(Node::Session(session)) = self.config.find_mut(id) {
-                            changed |= target_editor(
-                                ui,
-                                &mut session.name,
-                                &mut session.target,
-                                name_id,
-                                chrome,
-                            );
-                        }
-                        ui.add_space(6.0);
-                        ui.separator();
-                    }
-                    self.login_block(ui, target, &resolved, chrome);
-                    if target == InspectTarget::Root {
-                        ui.separator();
-                        changed |= ui
-                            .checkbox(
-                                &mut self.config.trust_new_host_keys,
-                                "Always trust and remember new host keys",
-                            )
-                            .changed();
-                        ui.label(
-                            RichText::new(
-                                "Hosts seen for the first time connect without asking, and \
-                                 their fingerprint is shown in the terminal. A key that differs \
-                                 from a remembered one always asks.",
-                            )
-                            .color(chrome.muted),
-                        );
-                        self.identities_section(ui, chrome);
-                    }
-                } else if section == SettingsSection::Snippets {
-                    changed |= self.snippets_section(ui, target, chrome);
-                } else {
-                    let overrides = match target {
-                        InspectTarget::Root => Some(&mut self.config.settings),
-                        InspectTarget::Node(id) => self.config.overrides_mut(id),
-                    };
-                    if let Some(overrides) = overrides {
-                        changed |=
-                            settings_rows(ui, &resolved, overrides, &theme_names, section, chrome);
-                    }
+        if section == SettingsSection::General {
+            if let (InspectTarget::Node(id), true) = (target, is_session) {
+                if let Some(Node::Session(session)) = self.config.find_mut(id) {
+                    changed |=
+                        target_editor(ui, &mut session.name, &mut session.target, name_id, chrome);
                 }
-            });
-        if self.settings_wants_focus {
-            self.settings_wants_focus = false;
-            if is_session && section == SettingsSection::General {
-                ui.memory_mut(|m| m.request_focus(name_id));
+                ui.add_space(6.0);
+                ui.separator();
+            }
+            self.login_block(ui, target, resolved, chrome);
+            if target == InspectTarget::Root {
+                ui.separator();
+                changed |= ui
+                    .checkbox(
+                        &mut self.config.trust_new_host_keys,
+                        "Always trust and remember new host keys",
+                    )
+                    .changed();
+                ui.label(
+                    RichText::new(
+                        "Hosts seen for the first time connect without asking, and \
+                         their fingerprint is shown in the terminal. A key that differs \
+                         from a remembered one always asks.",
+                    )
+                    .color(chrome.muted),
+                );
+                self.identities_section(ui, chrome);
+            }
+        } else if section == SettingsSection::Snippets {
+            changed |= self.snippets_section(ui, target, chrome);
+        } else {
+            let overrides = match target {
+                InspectTarget::Root => Some(&mut self.config.settings),
+                InspectTarget::Node(id) => self.config.overrides_mut(id),
+            };
+            if let Some(overrides) = overrides {
+                changed |= settings_rows(ui, resolved, overrides, &theme_names, section, chrome);
             }
         }
-        if changed {
-            self.dirty = true;
-        }
-        ui.separator();
-        ui.horizontal(|ui| {
-            if let InspectTarget::Node(id) = target {
-                if is_session && ui.button("Connect").clicked() {
-                    connect = Some(id);
-                }
-            }
-            ui.with_layout(UiLayout::right_to_left(Align::Center), |ui| {
-                let status = if self.save_error.is_some() {
-                    RichText::new("Not saved").color(chrome.danger)
-                } else if self.saving() {
-                    RichText::new("Saving…").color(chrome.muted)
-                } else {
-                    RichText::new("Changes are saved").color(chrome.muted)
-                };
-                ui.label(status.size(12.0));
-            });
-        });
-        if let Some(id) = connect {
-            self.save_if_needed();
-            self.open_saved(id);
-        }
+        changed
     }
 
     /// Asks for a new session. Nothing exists until it is saved.
