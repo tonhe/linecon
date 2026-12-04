@@ -331,7 +331,7 @@ impl App {
         let per_tab = (ui.available_width() - 90.0) / tabs.len().max(1) as f32;
         let max_chars = (((per_tab - 70.0) / 7.0) as usize).clamp(8, 24);
         let active_changed = {
-            let id = egui::Id::new("tab-bar-active");
+            let id = egui::Id::unique("linecon-tab-bar-active");
             let seen = ui.data_mut(|d| d.get_temp::<usize>(id));
             ui.data_mut(|d| d.insert_temp(id, self.active_tab));
             seen != Some(self.active_tab)
@@ -368,7 +368,7 @@ impl App {
                         .on_hover_text("All tabs");
                     // Named for screen readers and tests, since the glyph says nothing.
                     list.widget_info(|| {
-                        egui::WidgetInfo::labeled(egui::WidgetType::Button, true, "All tabs")
+                        egui::WidgetInfo::labeled(egui::Role::Button, true, "All tabs")
                     });
                     egui::Popup::menu(&list).show(|ui| {
                         for (index, (title, status)) in tabs.iter().enumerate() {
