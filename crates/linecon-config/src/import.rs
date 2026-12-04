@@ -1325,6 +1325,21 @@ mod tests {
     }
 
     #[test]
+    #[ignore = "crashcart #17: import time grows with the square of the host count"]
+    fn a_long_ssh_config_does_not_stall() {
+        let text: String = (0..5000).map(|i| format!("Host h{i}\n")).collect();
+        let start = std::time::Instant::now();
+        let result = parse_ssh_config(&text);
+        let took = start.elapsed();
+        assert_eq!(result.sessions.len(), 5000);
+        assert!(
+            took < std::time::Duration::from_secs(2),
+            "5000 hosts in a {} byte file took {took:?}",
+            text.len()
+        );
+    }
+
+    #[test]
     fn a_pathological_pattern_does_not_stall() {
         let pattern = format!("{}b", "*a".repeat(40));
         let text = "a".repeat(200);
