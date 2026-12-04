@@ -4893,3 +4893,351 @@ fn sheet_does_not_resize_the_terminal() {
     let after = h.state().focused_size_for_test();
     assert_eq!(before, after, "closing the settings resized the terminal");
 }
+
+/// A device on a local port that hands back each read, after an empty one on connect.
+fn recording_peer() -> (u16, std::sync::mpsc::Receiver<Vec<u8>>) {
+    use std::io::Read;
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let port = listener.local_addr().unwrap().port();
+    let (tx, rx) = std::sync::mpsc::channel();
+    std::thread::spawn(move || {
+        let (mut stream, _) = listener.accept().unwrap();
+        tx.send(Vec::new()).unwrap();
+        let mut buf = [0u8; 64];
+        while let Ok(n) = stream.read(&mut buf) {
+            if n == 0 || tx.send(buf[..n].to_vec()).is_err() {
+                break;
+            }
+        }
+    });
+    (port, rx)
+}
+
+/// A saved raw session on a recording peer, opened in a tab and connected.
+fn open_recorded_session() -> (
+    Harness<'static, App>,
+    Id,
+    std::sync::mpsc::Receiver<Vec<u8>>,
+) {
+    let (port, rx) = recording_peer();
+    let mut app = App::new(location());
+    let id = app
+        .config
+        .add_session(
+            None,
+            "bench",
+            Target {
+                protocol: Protocol::Raw,
+                host: "127.0.0.1".into(),
+                port: Some(port),
+                line: String::new(),
+            },
+        )
+        .unwrap();
+    let mut h = harness(app);
+    h.run_steps(3);
+    h.state_mut().open_saved_for_test(id);
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(20);
+    while rx.try_recv().is_err() {
+        assert!(std::time::Instant::now() < deadline, "never connected");
+        h.step();
+        std::thread::sleep(std::time::Duration::from_millis(20));
+    }
+    let until = std::time::Instant::now() + std::time::Duration::from_millis(300);
+    while std::time::Instant::now() < until {
+        h.step();
+        std::thread::sleep(std::time::Duration::from_millis(20));
+    }
+    (h, id, rx)
+}
+
+/// Everything the device received in the next half second.
+fn received(h: &mut Harness<'static, App>, rx: &std::sync::mpsc::Receiver<Vec<u8>>) -> Vec<u8> {
+    let mut got = Vec::new();
+    let until = std::time::Instant::now() + std::time::Duration::from_millis(500);
+    while std::time::Instant::now() < until {
+        h.step();
+        while let Ok(bytes) = rx.try_recv() {
+            got.extend(bytes);
+        }
+        std::thread::sleep(std::time::Duration::from_millis(20));
+    }
+    got
+}
+
+fn open_session_settings(h: &mut Harness<'static, App>) {
+    let ctx = h.ctx.clone();
+    h.state_mut()
+        .run_command_for_test(&ctx, crate::app::Command::SessionSettings);
+    h.run_steps(4);
+}
+
+#[test]
+fn sheet_opens_over_the_window() {
+    use egui::accesskit::Role;
+    let mut s = sample();
+    let id = s.core_sw;
+    s.app.add_demo_tab("core-sw1", Some(id), SHOW_VERSION);
+    let mut h = harness(s.app);
+    h.run_steps(3);
+    open_session_settings(&mut h);
+    assert_eq!(h.state().settings_open_for_test(), Some(Some(id)));
+    {
+        use egui_kittest::kittest::NodeT;
+        let name = row_control(&h, Role::TextInput, "Name");
+        assert_eq!(name.value().as_deref(), Some("core-sw1"));
+        assert!(
+            name.accesskit_node().is_focused(),
+            "the Name field has no keyboard"
+        );
+    }
+    let ctx = h.ctx.clone();
+    let rect = h
+        .state()
+        .settings_sheet_rect_for_test(&ctx)
+        .expect("no sheet");
+    let window = egui::vec2(1180.0, 720.0) / 2.0;
+    assert!(
+        (rect.center().to_vec2() - window).length() <= 1.0,
+        "not centred: {rect:?}"
+    );
+    assert!(
+        rect.width() <= 760.0 + 1.0 && rect.height() <= 560.0 + 1.0,
+        "{rect:?}"
+    );
+    screenshot(&mut h, "settings-sheet");
+}
+
+#[test]
+fn sheet_saves_as_you_type() {
+    use egui::accesskit::Role;
+    let mut s = sample();
+    let id = s.core_sw;
+    s.app.inspect(id);
+    let mut h = harness(s.app);
+    h.run_steps(3);
+    row_control(&h, Role::TextInput, "Name").focus();
+    h.run_steps(2);
+    row_control(&h, Role::TextInput, "Name").type_text("core-sw1-lab");
+    h.run_steps(3);
+    h.get_by_label("Changes are saved as you type");
+    assert_eq!(h.state().config.session(id).unwrap().name, "core-sw1-lab");
+    // The sidebar row behind the sheet shows the new name too.
+    assert!(h.query_all_by_label("core-sw1-lab").count() >= 2);
+}
+
+#[test]
+fn sheet_closes_four_ways() {
+    let s = sample();
+    let id = s.core_sw;
+    let mut h = harness(s.app);
+    h.run_steps(3);
+    let mut open = |h: &mut Harness<'static, App>| {
+        h.state_mut().inspect(id);
+        h.run_steps(4);
+        assert_eq!(h.state().settings_open_for_test(), Some(Some(id)));
+    };
+
+    open(&mut h);
+    h.key_press(egui::Key::Escape);
+    h.run_steps(3);
+    assert_eq!(h.state().settings_open_for_test(), None, "Esc");
+
+    open(&mut h);
+    h.get_by_label("Done").click();
+    h.run_steps(3);
+    assert_eq!(h.state().settings_open_for_test(), None, "Done");
+
+    open(&mut h);
+    h.get_by_label("Close settings").click();
+    h.run_steps(3);
+    assert_eq!(h.state().settings_open_for_test(), None, "the close button");
+
+    open(&mut h);
+    let ctx = h.ctx.clone();
+    let rect = h.state().settings_sheet_rect_for_test(&ctx).unwrap();
+    let outside = egui::pos2(rect.left() / 2.0, rect.top() / 2.0);
+    h.event(egui::Event::PointerMoved(outside));
+    h.event(egui::Event::PointerButton {
+        pos: outside,
+        button: egui::PointerButton::Primary,
+        pressed: true,
+        modifiers: egui::Modifiers::NONE,
+    });
+    h.event(egui::Event::PointerButton {
+        pos: outside,
+        button: egui::PointerButton::Primary,
+        pressed: false,
+        modifiers: egui::Modifiers::NONE,
+    });
+    h.run_steps(3);
+    assert_eq!(h.state().settings_open_for_test(), None, "a click outside");
+}
+
+#[test]
+fn sheet_esc_closes_an_open_list_first() {
+    use egui::accesskit::Role;
+    let mut s = sample();
+    let id = s.core_sw;
+    s.app.inspect(id);
+    let mut h = harness(s.app);
+    h.run_steps(3);
+    h.get_by_label("Terminal").click();
+    h.run_steps(3);
+    row_control(&h, Role::ComboBox, "Theme").click();
+    h.run_steps(3);
+    h.get_by_label("Nord");
+    h.key_press(egui::Key::Escape);
+    h.run_steps(3);
+    assert!(h.query_by_label("Nord").is_none(), "the list is still open");
+    assert_eq!(h.state().settings_open_for_test(), Some(Some(id)));
+    h.key_press(egui::Key::Escape);
+    h.run_steps(3);
+    assert_eq!(h.state().settings_open_for_test(), None);
+}
+
+#[test]
+fn sheet_connect_saves_closes_and_opens() {
+    use egui::accesskit::Role;
+    let port = listening_peer();
+    let mut app = App::new(location());
+    let id = app
+        .config
+        .add_session(
+            None,
+            "bench",
+            Target {
+                protocol: Protocol::Raw,
+                host: "127.0.0.9".into(),
+                port: Some(port),
+                line: String::new(),
+            },
+        )
+        .unwrap();
+    app.inspect(id);
+    let mut h = harness(app);
+    h.run_steps(3);
+    row_control(&h, Role::TextInput, "Host").focus();
+    h.run_steps(2);
+    row_control(&h, Role::TextInput, "Host").type_text("127.0.0.1");
+    h.run_steps(2);
+    h.get_by_label("Connect").click();
+    h.run_steps(3);
+    assert_eq!(h.state().settings_open_for_test(), None, "still open");
+    assert_eq!(h.state().tab_count_for_test(), 1, "no tab opened");
+    let saved = std::fs::read_to_string(h.state().config_file_for_test()).unwrap();
+    assert!(saved.contains("host = \"127.0.0.1\""), "{saved}");
+}
+
+#[test]
+fn sheet_enter_does_not_connect() {
+    use egui::accesskit::Role;
+    let mut s = sample();
+    let id = s.core_sw;
+    s.app.inspect(id);
+    let mut h = harness(s.app);
+    h.run_steps(3);
+    row_control(&h, Role::TextInput, "Host").focus();
+    h.run_steps(2);
+    h.key_press(egui::Key::Enter);
+    h.run_steps(3);
+    assert_eq!(h.state().settings_open_for_test(), Some(Some(id)));
+    assert_eq!(h.state().tab_count_for_test(), 0);
+}
+
+#[test]
+fn sheet_keys_do_not_reach_the_device() {
+    let (mut h, id, rx) = open_recorded_session();
+    let core = h
+        .state_mut()
+        .config
+        .add_session(None, "core-sw1", target("10.20.0.2"))
+        .unwrap();
+    h.run_steps(3);
+    open_session_settings(&mut h);
+    assert_eq!(h.state().settings_open_for_test(), Some(Some(id)));
+    h.ctx.memory_mut(|m| {
+        if let Some(f) = m.focused() {
+            m.surrender_focus(f);
+        }
+    });
+    h.event(egui::Event::Text("x".into()));
+    h.run_steps(2);
+    assert_eq!(received(&mut h, &rx), b"", "a key went through the sheet");
+
+    // A click on a row behind the sheet only closes the sheet.
+    let tabs = h.state().tab_count_for_test();
+    h.get_by_label("core-sw1").click();
+    h.run_steps(3);
+    assert_eq!(h.state().settings_open_for_test(), None);
+    assert_ne!(
+        h.state().selected_for_test(),
+        Some(core),
+        "the row was selected"
+    );
+    assert_eq!(h.state().tab_count_for_test(), tabs, "the row was opened");
+}
+
+#[test]
+fn sheet_terminal_keeps_drawing() {
+    let mut s = sample();
+    s.app
+        .add_demo_tab("core-sw1", Some(s.core_sw), SHOW_VERSION);
+    let mut h = harness(s.app);
+    h.run_steps(3);
+    open_session_settings(&mut h);
+    h.state_mut()
+        .feed_focused_for_test(b"\r\nlink state changed\r\n");
+    h.run_steps(3);
+    assert!(h.state().settings_open_for_test().is_some());
+    assert!(h.state().focused_screen_contains("link state changed"));
+}
+
+#[test]
+fn sheet_opens_over_the_session_manager() {
+    let mut s = sample();
+    let id = s.core_sw;
+    s.app.open_manager_for_test();
+    let mut h = harness(s.app);
+    h.run_steps(3);
+    h.state_mut().inspect(id);
+    h.run_steps(4);
+    let ctx = h.ctx.clone();
+    assert!(
+        h.state().settings_sheet_rect_for_test(&ctx).is_some(),
+        "no sheet with the Session Manager open"
+    );
+}
+
+#[test]
+fn sheet_gives_the_keyboard_back() {
+    let (mut h, _id, rx) = open_recorded_session();
+    h.event(egui::Event::Text("a".into()));
+    h.run_steps(2);
+    open_session_settings(&mut h);
+    h.key_press(egui::Key::Escape);
+    h.run_steps(3);
+    assert_eq!(h.state().settings_open_for_test(), None);
+    h.event(egui::Event::Text("b".into()));
+    h.run_steps(2);
+    assert_eq!(received(&mut h, &rx), b"ab");
+}
+
+#[test]
+fn sheet_gives_focus_back_to_the_sidebar_row() {
+    let s = sample();
+    let mut h = harness(s.app);
+    h.run_steps(3);
+    h.get_by_label("core-sw1").click();
+    h.run_steps(2);
+    assert!(has_keyboard(&h, "core-sw1"));
+    h.get_by_label("core-sw1").click_secondary();
+    h.run_steps(3);
+    h.get_by_label("Settings").click();
+    h.run_steps(4);
+    assert!(h.state().settings_open_for_test().is_some(), "never opened");
+    h.key_press(egui::Key::Escape);
+    h.run_steps(3);
+    assert_eq!(h.state().settings_open_for_test(), None);
+    assert!(has_keyboard(&h, "core-sw1"), "the row lost the keyboard");
+}

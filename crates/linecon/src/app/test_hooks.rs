@@ -55,6 +55,18 @@ impl App {
         (size.cols, size.rows)
     }
 
+    /// Where the settings sheet was drawn last frame.
+    pub fn settings_sheet_rect_for_test(&self, ctx: &egui::Context) -> Option<egui::Rect> {
+        self.inspector?;
+        ctx.memory(|m| m.area_rect(egui::Id::new(sheet::SHEET_ID)))
+    }
+
+    /// Output from the device, as if it had just arrived on the focused pane.
+    pub fn feed_focused_for_test(&self, bytes: &[u8]) {
+        let id = self.focused_pane().expect("a focused pane");
+        self.panes[&id].pane.shared.core.lock().unwrap().feed(bytes);
+    }
+
     pub fn config_for_test(&self) -> &Config {
         &self.config
     }

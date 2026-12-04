@@ -46,6 +46,7 @@ mod overlays;
 mod panes;
 mod remembered;
 mod saver;
+mod sheet;
 mod sidebar;
 #[cfg(test)]
 mod test_hooks;
