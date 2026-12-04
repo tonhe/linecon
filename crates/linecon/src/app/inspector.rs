@@ -374,14 +374,37 @@ pub(super) fn log_folder_problem(dir: &std::path::Path) -> Option<String> {
             Ok(meta) if !meta.is_dir() => {
                 return Some(format!("{} is not a folder.", at.display()));
             }
-            Ok(meta) if meta.permissions().readonly() => {
-                return Some(format!("{} cannot be written to.", at.display()));
+            Ok(_) => {
+                return if can_write_here(at) {
+                    None
+                } else {
+                    Some(format!("{} cannot be written to.", at.display()))
+                };
             }
-            Ok(_) => return None,
             Err(_) => match at.parent() {
                 Some(up) if !up.as_os_str().is_empty() => at = up,
                 _ => return None,
             },
+        }
+    }
+}
+
+/// Whether a file can be made in `dir`: tried for real, since permission bits, ACLs and
+/// read-only mounts all decide, and the probe file is removed again.
+fn can_write_here(dir: &std::path::Path) -> bool {
+    let probe = dir.join(format!(".linecon-write-check-{}", std::process::id()));
+    match std::fs::OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .open(&probe)
+    {
+        Ok(_) => {
+            let _ = std::fs::remove_file(&probe);
+            true
+        }
+        Err(e) => {
+            e.kind() != std::io::ErrorKind::PermissionDenied
+                && e.kind() != std::io::ErrorKind::ReadOnlyFilesystem
         }
     }
 }
@@ -460,20 +483,19 @@ fn log_folder_row(
         changed = true;
     }
     let mut text = o.log_dir.clone().unwrap_or_else(|| r.log_dir.value.clone());
+    if ui
+        .add(
+            TextEdit::singleline(&mut text)
+                .hint_text(default_dir)
+                .desired_width(ui.available_width()),
+        )
+        .labelled_by(header.label)
+        .changed()
+    {
+        o.log_dir = Some(text.clone());
+        changed = true;
+    }
     ui.horizontal(|ui| {
-        let buttons = 150.0;
-        if ui
-            .add(
-                TextEdit::singleline(&mut text)
-                    .hint_text(default_dir)
-                    .desired_width((ui.available_width() - buttons).max(80.0)),
-            )
-            .labelled_by(header.label)
-            .changed()
-        {
-            o.log_dir = Some(text.clone());
-            changed = true;
-        }
         if ui.button("Browse...").clicked() {
             *action = Some(LogFolderAction::Browse);
         }
@@ -482,6 +504,8 @@ fn log_folder_row(
         }
     });
     let shown = if text.is_empty() { default_dir } else { &text };
+    // The whole path, wrapped, so a long one is never cut off by the field.
+    ui.add(egui::Label::new(RichText::new(shown).size(12.0).weak()).wrap());
     let id = egui::Id::unique("linecon-log-folder-problem");
     if let Some(problem) = cached_log_folder_problem(ui.ctx(), id, shown, log_folder_problem) {
         ui.label(RichText::new(problem).size(12.0).color(chrome.danger));

@@ -4725,6 +4725,26 @@ fn a_log_folder_that_is_a_file_is_reported() {
     let _ = std::fs::remove_dir_all(&dir);
 }
 
+/// A folder the user cannot write to is reported, whatever its read-only flag says: the check
+/// writes and removes a probe file (mode 577 has write bits set, yet the owner cannot write). A new folder under it cannot be made either.
+#[cfg(unix)]
+#[test]
+fn a_log_folder_without_write_permission_is_reported() {
+    use std::os::unix::fs::PermissionsExt;
+    let dir = std::env::temp_dir().join(format!("linecon-logdir-perm-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(0o577)).unwrap();
+    let here = crate::app::log_folder_problem_for_test(&dir);
+    let below = crate::app::log_folder_problem_for_test(&dir.join("new/deeper"));
+    std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(0o755)).unwrap();
+    let _ = std::fs::remove_dir_all(&dir);
+    assert!(here.expect("not writable").contains("cannot be written to"));
+    assert!(below
+        .expect("not writable")
+        .contains("cannot be written to"));
+}
+
 /// The folder check touches the disk, so it runs off the UI thread and once per path.
 #[test]
 fn the_log_folder_check_runs_in_the_background_once_per_path() {
