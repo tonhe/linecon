@@ -39,15 +39,6 @@ pub struct PortInfo {
     pub label: String,
 }
 
-impl PortInfo {
-    pub fn bare(name: &str) -> Self {
-        PortInfo {
-            name: name.to_string(),
-            label: name.to_string(),
-        }
-    }
-}
-
 #[cfg_attr(windows, allow(dead_code))]
 /// Turns a `/dev/serial/by-id` name such as `usb-FTDI_FT232R_USB_UART_A5-if00-port0`
 /// into the words a person would use.
