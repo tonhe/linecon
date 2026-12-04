@@ -253,7 +253,8 @@ def paste_checks(window, device):
     device.record("the paste card shows again", bool(hit))
     if not hit:
         return
-    device.check("answering Paste sends the lines with carriage returns", lambda: press(window, "Paste"), b"conf t\rno ip route")
+    # The sidebar has a Paste button too, so a lookup by name is ambiguous: answer with Enter.
+    device.check("answering Paste sends the lines with carriage returns", lambda: keyboard.send_keys("{ENTER}", pause=0.05), b"conf t\rno ip route")
 
 
 def grid(window, device, shot):
