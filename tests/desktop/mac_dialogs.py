@@ -32,37 +32,54 @@ BLOCK = ["alpha beta gamma", "delta epsilon"]
 RETURN, ESCAPE = 36, 53
 
 DUMP = """
-tell application "System Events"
-  tell (first process whose unix id is %d)
-    set out to ""
-    repeat with e in (entire contents of window 1)
-      set r to ""
-      set n to ""
-      set d to ""
-      set v to ""
-      set g to ""
-      try
-        set r to (role of e) as text
-      end try
-      try
-        set n to (name of e) as text
-      end try
-      try
-        set d to (description of e) as text
-      end try
-      try
-        set v to (value of e) as text
-      end try
-      try
-        set p to position of e
-        set s to size of e
-        set g to ((item 1 of p) as text) & "," & ((item 2 of p) as text) & "," & ((item 1 of s) as text) & "," & ((item 2 of s) as text)
-      end try
-      set out to out & r & tab & n & tab & d & tab & v & tab & g & linefeed
-    end repeat
-    return out
+on describeElement(e)
+  set r to ""
+  set n to ""
+  set d to ""
+  set v to ""
+  set g to ""
+  tell application "System Events"
+    try
+      set r to (role of e) as text
+    end try
+    try
+      set n to (name of e) as text
+    end try
+    try
+      set d to (description of e) as text
+    end try
+    try
+      set v to (value of e) as text
+    end try
+    try
+      set p to position of e
+      set s to size of e
+      set g to ((item 1 of p) as text) & "," & ((item 2 of p) as text) & "," & ((item 1 of s) as text) & "," & ((item 2 of s) as text)
+    end try
   end tell
+  return r & tab & n & tab & d & tab & v & tab & g & linefeed
+end describeElement
+
+on walk(e, depth)
+  set out to ""
+  if depth > 12 then return out
+  tell application "System Events"
+    try
+      set kids to UI elements of e
+    on error
+      set kids to {}
+    end try
+  end tell
+  repeat with k in kids
+    set out to out & my describeElement(k) & my walk(k, depth + 1)
+  end repeat
+  return out
+end walk
+
+tell application "System Events"
+  set w to window 1 of (first process whose unix id is %d)
 end tell
+return walk(w, 0)
 """
 
 FRAME = """
