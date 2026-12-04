@@ -56,10 +56,12 @@
 
 - Updates from GitHub releases: opt-in checks, an Ed25519-signed manifest, a built-in key, and rollback. Tested against
   a local host. The key is in place from v0.0.1-alpha.18. A real update with restart, alpha.28 to alpha.29, worked on
-  Windows; macOS and Linux have not had one yet.
+  Windows; macOS and Linux have not had one yet. A release with a wrong-key signature or a tampered archive is refused
+  in tests, the running program is kept, and the reason is shown, including on the startup check.
 - macOS releases are signed and notarized from v0.0.1-alpha.15. Fetching the ticket failed on one CI machine in two
   runs, cause unknown, and rerunning the job on a fresh machine passed.
 - The New session dialog scrolls in a short window, so Save and Cancel stay on screen.
+- A font size or keepalive interval read from a file is held to the range the settings window offers (font 8 to 40, keepalive 0 to 3600 seconds), so an out-of-range value no longer crashes the window or stops keepalives.
 
 ## In progress
 - Fixes from real use on macOS.
@@ -71,7 +73,7 @@
 - Windows signing: the SignPath Foundation declined for now, wanting more public visibility. See #5.
 
 ## Known gaps
-- Dialogs, mouse selection and drag on Windows and macOS are checked by hand; only keys are automated there.
+- On Windows, CI drives the host-key card, the password prompt, a refused connection, drag select, double-click and clearing a selection with real input (`tests/desktop/windows_dialogs.py`). On macOS those are still checked by hand, and the update offer is not automated on either. Drag anchors about 6 px late (#92).
 - OpenSSH private keys are converted once for PuTTY, kept beside the settings. Keys PuTTY cannot import, such as hardware-backed
   ones, still need an agent.
 - PuTTY does not read ~/.ssh/config. Use the import command.

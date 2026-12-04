@@ -1617,6 +1617,35 @@ fn an_update_that_cannot_install_offers_only_the_download_page() {
     h.get_by_label("Open download page");
 }
 
+/// A release that fails its signature check is refused, and the person is told why,
+/// whether they asked for the check or it ran at startup.
+#[test]
+fn a_refused_signature_is_explained_on_a_manual_and_an_automatic_check() {
+    for manual in [true, false] {
+        let mut h = harness(app_with_updates(Some(false)));
+        let error = crate::update::tests::error_for_a_wrong_key_release();
+        h.state_mut()
+            .finish_update_check_for_test(manual, Err(error));
+        h.run_steps(3);
+        h.get_by_label_contains("signature is not valid");
+        assert!(
+            h.query_by_label("Update").is_none(),
+            "an update was offered"
+        );
+    }
+}
+
+#[test]
+fn a_refused_download_is_explained_and_no_restart_is_offered() {
+    let mut h = harness(app_with_updates(Some(false)));
+    let error = crate::update::tests::error_for_a_tampered_archive();
+    h.state_mut().finish_update_install_for_test(Err(error));
+    h.run_steps(3);
+    h.get_by_label_contains("nothing was installed");
+    assert!(h.query_by_label("Restart now").is_none());
+    assert!(h.query_by_label_contains("is ready").is_none());
+}
+
 #[test]
 fn restarting_says_how_many_sessions_it_closes() {
     let mut h = harness(app_with_updates(Some(false)));
@@ -2004,6 +2033,46 @@ fn a_second_window_cannot_overwrite_the_settings() {
     third.save_for_test();
     let saved = std::fs::read_to_string(shared.config_file()).unwrap();
     assert!(saved.contains("from the third window"));
+}
+
+/// A window that starts just after another one closed must own the settings, even while
+/// other threads are starting programs: a forked child briefly holds a copy of the closed
+/// window's lock file, and the lock is not free until the copy is gone.
+#[test]
+fn the_next_window_owns_the_settings_while_other_threads_fork() {
+    use std::sync::atomic::{AtomicBool, Ordering};
+    let stop = std::sync::Arc::new(AtomicBool::new(false));
+    let forkers: Vec<_> = (0..4)
+        .map(|_| {
+            let stop = stop.clone();
+            std::thread::spawn(move || {
+                while !stop.load(Ordering::Relaxed) {
+                    let _ = std::process::Command::new("true").status();
+                }
+            })
+        })
+        .collect();
+    let mut failed = 0;
+    for round in 0..100 {
+        let shared = location();
+        drop(App::new(shared.clone()));
+        let mut next = App::new(shared.clone());
+        next.config.add_folder(None, &format!("round {round}"));
+        next.mark_dirty_for_test();
+        next.save_for_test();
+        let saved = std::fs::read_to_string(shared.config_file()).unwrap_or_default();
+        if !saved.contains(&format!("round {round}")) {
+            failed += 1;
+        }
+    }
+    stop.store(true, Ordering::Relaxed);
+    for f in forkers {
+        f.join().unwrap();
+    }
+    assert_eq!(
+        failed, 0,
+        "{failed} of 100 windows did not own the settings"
+    );
 }
 
 /// One failure must not lose every later edit.
@@ -3836,6 +3905,42 @@ fn logging_starts_and_stops_on_an_open_tab() {
     );
 }
 
+/// On a short window the last Logging rows start below the fold. They must still be
+/// reachable by scrolling, and a change made there must stick.
+#[test]
+fn logging_rows_below_the_fold_can_be_reached_and_changed() {
+    let mut app = App::new(location());
+    app.inspect_root_for_test();
+    let mut h = Harness::builder()
+        .with_size(egui::vec2(1180.0, 420.0))
+        .with_pixels_per_point(2.0)
+        .with_max_steps(8)
+        .build_ui_state(|ui, app: &mut App| app.show(ui), app);
+    h.run_steps(3);
+    h.get_by_label("Logging").click();
+    h.run_steps(3);
+    let screen = h.ctx.content_rect();
+    let hourly = h.get_by_label("Each hour");
+    assert!(
+        hourly.rect().min.y >= screen.max.y,
+        "the window is tall enough that this is not below the fold: {:?}",
+        hourly.rect()
+    );
+    hourly.scroll_to_me();
+    h.run_steps(3);
+    let hourly = h.get_by_label("Each hour");
+    assert!(hourly.rect().max.y <= screen.max.y, "{:?}", hourly.rect());
+    hourly.click();
+    h.run_steps(3);
+    use egui_kittest::kittest::NodeT;
+    let on = |h: &Harness<'_, App>, label: &str| {
+        h.get_by_label(label).accesskit_node().toggled() == Some(egui::accesskit::Toggled::True)
+    };
+    assert!(on(&h, "Each hour"));
+    assert!(!on(&h, "Never"));
+    h.get_by_label("Also past this many MB (0: no limit)");
+}
+
 /// The logging options are all in the Logging section.
 #[test]
 fn logging_settings_are_all_there() {
@@ -3858,7 +3963,15 @@ fn logging_settings_are_all_there() {
     ] {
         assert!(h.query_by_label(label).is_some(), "{label}");
     }
-    assert!(h.query_by_label("Each day").is_some());
+    // The rows at the bottom of the section, which the window may have to scroll to.
+    for label in [
+        "Never",
+        "Each day",
+        "Each hour",
+        "Also past this many MB (0: no limit)",
+    ] {
+        assert!(h.query_by_label(label).is_some(), "{label}");
+    }
     screenshot(&mut h, "settings-logging");
 }
 
@@ -3882,6 +3995,52 @@ fn a_new_session_can_be_saved_in_a_short_window() {
             "{name} is off screen: {rect:?} in {screen:?}"
         );
     }
+}
+
+/// A session file from someone else sets the font size, and the window has to survive it.
+#[test]
+fn a_session_file_with_an_absurd_font_size_still_draws() {
+    for size in [65535, 4000, 0] {
+        let mut app = App::new(location());
+        app.import_bundle_for_test(&format!(
+            r#"format = "linecon-sessions-1"
+
+[settings]
+font_size = {size}
+
+[[nodes]]
+kind = "session"
+id = 2
+name = "sw1"
+[nodes.target]
+protocol = "ssh"
+host = "sw1.example"
+"#
+        ));
+        fn find(nodes: &[linecon_config::Node]) -> Option<Id> {
+            nodes.iter().find_map(|node| match node {
+                linecon_config::Node::Session(s) if s.name == "sw1" => Some(s.id),
+                linecon_config::Node::Session(_) => None,
+                linecon_config::Node::Folder(f) => find(&f.children),
+            })
+        }
+        let sw1 = find(&app.config_for_test().nodes).expect("imported");
+        app.add_demo_tab("sw1", Some(sw1), SHOW_VERSION);
+        let mut h = harness(app);
+        h.run_steps(3);
+    }
+}
+
+#[test]
+fn a_token_file_left_by_an_earlier_run_is_removed_when_agent_access_is_off() {
+    let s = sample();
+    let file = s.app.agent_log_for_test().with_file_name("mcp.token");
+    std::fs::create_dir_all(file.parent().unwrap()).unwrap();
+    std::fs::write(&file, "4000 stale").unwrap();
+    assert!(!s.app.config.mcp_enabled);
+    let mut h = harness(s.app);
+    h.run_steps(3);
+    assert!(!file.exists(), "the leftover token file is still there");
 }
 
 #[test]
