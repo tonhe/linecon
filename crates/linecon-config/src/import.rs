@@ -1533,12 +1533,15 @@ mod tests {
             apply(&mut config, &result).unwrap();
             start.elapsed()
         };
-        time(10_000);
-        let few = time(10_000);
-        let many = time(100_000);
+        // The fastest of several runs, so a slow moment on a shared machine does not count,
+        // and sizes big enough that the small one is not a few milliseconds of noise. Quadratic
+        // work would cost 100 times as much for ten times the sessions; the limit is 40.
+        let best = |count: usize| (0..5).map(|_| time(count)).min().unwrap();
+        let few = best(20_000);
+        let many = best(200_000);
         assert!(
-            many < few * 30,
-            "100000 sessions took {many:?}, 10000 took {few:?}"
+            many < few * 40,
+            "200000 sessions took {many:?}, 20000 took {few:?}"
         );
     }
 
