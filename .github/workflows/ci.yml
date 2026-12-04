@@ -102,6 +102,14 @@ jobs:
       - name: Real key presses in the real window (macOS)
         if: runner.os == 'macOS'
         run: python3 tests/desktop/mac_keys.py target/release/linecon keys-screen.png
+      - name: Real dialog and mouse checks in the real window (macOS)
+        if: runner.os == 'macOS'
+        run: |
+          python3 -m venv "$RUNNER_TEMP/dialogs-venv"
+          "$RUNNER_TEMP/dialogs-venv/bin/pip" install --quiet pillow pyobjc-framework-Quartz
+          # Twice in a row: the second run finds nothing left by the first.
+          "$RUNNER_TEMP/dialogs-venv/bin/python" tests/desktop/mac_dialogs.py target/release/linecon dialogs-screen.png
+          "$RUNNER_TEMP/dialogs-venv/bin/python" tests/desktop/mac_dialogs.py target/release/linecon dialogs-screen.png
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         if: always()
         with:
