@@ -1722,6 +1722,77 @@ host = "other.example"
         assert_eq!(owners, [a, b, e], "each login is decrypted once");
     }
 
+    /// Bytes of text an import result holds, counting each buffer once.
+    fn text_held(result: &ImportResult) -> usize {
+        let mut seen = std::collections::HashSet::new();
+        let mut total = 0;
+        for session in &result.sessions {
+            let fields = [
+                &session.name,
+                &session.username,
+                &session.key_file,
+                &session.encrypted_password,
+                &session.credential,
+            ];
+            for text in session.folders.iter().chain(fields) {
+                if seen.insert(text.as_ptr()) {
+                    total += text.len();
+                }
+            }
+        }
+        total
+    }
+
+    fn crt_xml_sessions(count: usize, extra: &str) -> String {
+        (0..count)
+            .map(|i| {
+                format!(
+                    "<key name=\"s{i}\"><dword name=\"Is Session\">1</dword>\
+                     <string name=\"Hostname\">h</string>{extra}</key>"
+                )
+            })
+            .collect()
+    }
+
+    #[test]
+    #[ignore = "crashcart #16: a long folder name is copied into every session under it"]
+    fn a_securecrt_xml_folder_name_is_not_copied_per_session() {
+        let folder = "f".repeat(64 * 1024);
+        let xml = format!(
+            "<VanDyke version=\"3.0\"><key name=\"Sessions\"><key name=\"{folder}\">{}</key>\
+             </key></VanDyke>",
+            crt_xml_sessions(2000, "")
+        );
+        let result = import_text("name.xml", xml.as_bytes()).unwrap().unwrap();
+        assert_eq!(result.sessions.len(), 2000);
+        let held = text_held(&result);
+        assert!(
+            held <= 8 * xml.len(),
+            "a {} byte file made the import hold {held} bytes of text",
+            xml.len()
+        );
+    }
+
+    #[test]
+    #[ignore = "crashcart #16: a long credential is copied into every session that names it"]
+    fn a_securecrt_xml_credential_is_not_copied_per_session() {
+        let long = "u".repeat(64 * 1024);
+        let xml = format!(
+            "<VanDyke version=\"3.0\"><key name=\"Credentials\"><key name=\"c\">\
+             <string name=\"Username\">{long}</string></key></key>\
+             <key name=\"Sessions\">{}</key></VanDyke>",
+            crt_xml_sessions(2000, "<string name=\"Credential Title\">c</string>")
+        );
+        let result = import_text("login.xml", xml.as_bytes()).unwrap().unwrap();
+        assert_eq!(result.sessions.len(), 2000);
+        let held = text_held(&result);
+        assert!(
+            held <= 8 * xml.len(),
+            "a {} byte file made the import hold {held} bytes of text",
+            xml.len()
+        );
+    }
+
     #[test]
     fn securecrt_xml_problems_are_explained() {
         let empty = "<VanDyke version=\"3.0\"><key name=\"Global Options\"/></VanDyke>";
