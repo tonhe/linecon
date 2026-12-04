@@ -204,6 +204,8 @@ pub(crate) enum Command {
     Quit,
     SessionManager,
     ToggleSessionManagerPreference,
+    ShowSessionsInSidebar,
+    ShowSessionsInWindow,
 }
 
 const SAVE_RETRY: Duration = Duration::from_secs(5);
@@ -1118,10 +1120,11 @@ impl App {
             Command::About => self.about_open = true,
             Command::SessionManager => self.manager_open = !self.manager_open,
             Command::ToggleSessionManagerPreference => {
-                self.config.use_session_manager = !self.config.use_session_manager;
-                self.manager_open = self.config.use_session_manager;
-                self.dirty = true;
+                let window = !self.config.use_session_manager;
+                self.set_sessions_in_window(window);
             }
+            Command::ShowSessionsInSidebar => self.set_sessions_in_window(false),
+            Command::ShowSessionsInWindow => self.set_sessions_in_window(true),
             Command::Quit => ctx.send_viewport_cmd(egui::ViewportCommand::Close),
             Command::RunSnippet(text) => self.run_snippet(&text),
             Command::ToggleFiles => self.toggle_files(),
@@ -1258,6 +1261,17 @@ impl App {
         if pressed(Key::ArrowUp, Modifiers::ALT) {
             self.run_command(ctx, Command::PreviousPane);
         }
+    }
+
+    /// Puts the sessions in the separate window or in the sidebar. Choosing where they
+    /// already are changes nothing.
+    fn set_sessions_in_window(&mut self, window: bool) {
+        if self.config.use_session_manager == window {
+            return;
+        }
+        self.config.use_session_manager = window;
+        self.manager_open = window;
+        self.dirty = true;
     }
 
     fn step_pane(&mut self, forward: bool) {

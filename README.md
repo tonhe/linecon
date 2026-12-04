@@ -67,8 +67,8 @@ Run `linecon` with no arguments for the window, or with arguments for a command-
 client (`linecon --help` lists them). A file named `linecon.portable` next to the binary
 keeps config, known hosts and logs in a `linecon-data` folder beside it.
 
-Sessions can be browsed in the sidebar or in the session manager window. The palette can switch to the session manager
-for good, which removes the sidebar altogether.
+Sessions can be browsed in the sidebar or in the session manager window. The View menu has "Sessions in Sidebar" and "Sessions in Separate Window" (the one in use is marked), and the palette
+can switch too. The session manager removes the sidebar altogether, and the sidebar items in the View menu are greyed out then.
 
 | Shortcut (Cmd on macOS) | |
 |---|---|

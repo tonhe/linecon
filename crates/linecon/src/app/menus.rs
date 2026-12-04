@@ -149,11 +149,14 @@ pub(super) fn menu_columns(updates: bool) -> Vec<MenuColumn> {
                 Some(Chord::Command("L")),
                 Command::FocusSidebar,
             ),
+            None,
+            item("Sessions in Sidebar", None, Command::ShowSessionsInSidebar),
             item(
-                "Switch Sidebar / Session Manager",
+                "Sessions in Separate Window",
                 None,
-                Command::ToggleSessionManagerPreference,
+                Command::ShowSessionsInWindow,
             ),
+            None,
             item(
                 "Command Palette…",
                 Some(Chord::Command("P")),
@@ -219,6 +222,22 @@ pub(super) fn menu_columns(updates: bool) -> Vec<MenuColumn> {
 }
 
 impl App {
+    /// Whether a menu item does anything right now. The sidebar items do nothing while the
+    /// sessions live in the separate window.
+    pub(super) fn menu_enabled(&self, command: &Command) -> bool {
+        !(self.config.use_session_manager
+            && matches!(command, Command::ToggleSidebar | Command::FocusSidebar))
+    }
+
+    /// Whether a menu item carries a mark: the place the sessions are shown.
+    pub(super) fn menu_checked(&self, command: &Command) -> bool {
+        match command {
+            Command::ShowSessionsInSidebar => !self.config.use_session_manager,
+            Command::ShowSessionsInWindow => self.config.use_session_manager,
+            _ => false,
+        }
+    }
+
     /// The menu row, where menus live inside the window.
     pub(super) fn menu_bar(&mut self, ui: &mut Ui) {
         let mut chosen = None;
@@ -232,11 +251,13 @@ impl App {
                                 ui.separator();
                             }
                             Some(entry) => {
-                                let mut button = egui::Button::new(entry.label);
+                                let checked = self.menu_checked(&entry.command);
+                                let mut button = egui::Button::selectable(checked, entry.label);
                                 if let Some(chord) = entry.shortcut {
                                     button = button.shortcut_text(chord.text());
                                 }
-                                if ui.add(button).clicked() {
+                                let enabled = self.menu_enabled(&entry.command);
+                                if ui.add_enabled(enabled, button).clicked() {
                                     chosen = Some(entry.command.clone());
                                     ui.close();
                                 }
@@ -339,6 +360,16 @@ mod tests {
             assert!(chord.key().is_some(), "{label}");
             let same = |(_, other): &(&str, Chord)| other == chord;
             assert!(!chords[..index].iter().any(same), "{label}");
+        }
+    }
+
+    /// A label that joins two things with a slash reads badly.
+    #[test]
+    fn no_menu_label_joins_two_names_with_a_slash() {
+        for (_, entries) in menu_columns(true) {
+            for entry in entries.into_iter().flatten() {
+                assert!(!entry.label.contains(" / "), "{}", entry.label);
+            }
         }
     }
 

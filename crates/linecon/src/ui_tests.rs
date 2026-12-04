@@ -4673,3 +4673,57 @@ fn a_fast_double_click_on_a_row_puts_the_keyboard_in_the_new_terminal() {
     assert_eq!(h.state().tab_count_for_test(), 1);
     assert!(h.state().keyboard_on_terminal_for_test(&h.ctx));
 }
+
+/// The View menu says where the sessions are, and greys the sidebar items when it is the window.
+#[test]
+fn the_view_menu_shows_and_follows_where_sessions_live() {
+    if cfg!(target_os = "macos") {
+        return; // native there; the marks need the native menu work
+    }
+    use egui_kittest::kittest::NodeT;
+    let mut s = sample();
+    s.app.config.use_session_manager = true;
+    let mut h = harness(s.app);
+    h.run_steps(3);
+    h.get_by_label("View").click();
+    h.run_steps(3);
+    let window = h.get_by_label_contains("Sessions in Separate Window");
+    assert_eq!(
+        window.accesskit_node().toggled(),
+        Some(egui::accesskit::Toggled::True)
+    );
+    let side = h.get_by_label_contains("Sessions in Sidebar");
+    assert_ne!(
+        side.accesskit_node().toggled(),
+        Some(egui::accesskit::Toggled::True)
+    );
+    assert!(h
+        .get_by_label_contains("Toggle Sidebar")
+        .accesskit_node()
+        .is_disabled());
+    assert!(h
+        .get_by_label_contains("Focus Sidebar")
+        .accesskit_node()
+        .is_disabled());
+    assert!(!h
+        .get_by_label_contains("Session Manager")
+        .accesskit_node()
+        .is_disabled());
+    h.get_by_label_contains("Sessions in Sidebar").click();
+    h.run_steps(3);
+    h.get_by_label("View").click();
+    h.run_steps(3);
+    assert!(!h
+        .get_by_label_contains("Toggle Sidebar")
+        .accesskit_node()
+        .is_disabled());
+    assert!(!h
+        .get_by_label_contains("Focus Sidebar")
+        .accesskit_node()
+        .is_disabled());
+    let side = h.get_by_label_contains("Sessions in Sidebar");
+    assert_eq!(
+        side.accesskit_node().toggled(),
+        Some(egui::accesskit::Toggled::True)
+    );
+}
