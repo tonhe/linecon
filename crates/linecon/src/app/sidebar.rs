@@ -62,7 +62,6 @@ fn visible_rows(nodes: &[Node], parent: Option<Id>, out: &mut Vec<(Id, Option<Id
     }
 }
 
-#[allow(clippy::too_many_arguments)]
 /// Where the "···" settings button sits in a row.
 fn settings_button_rect(row: Rect) -> Rect {
     Rect::from_center_size(row.right_center() - vec2(16.0, 0.0), vec2(34.0, 24.0))
@@ -74,6 +73,7 @@ fn tag_anchor(row: Rect) -> egui::Pos2 {
     pos2(settings_button_rect(row).left() - 4.0, row.center().y)
 }
 
+#[allow(clippy::too_many_arguments)]
 pub(super) fn tree_rows(
     ui: &mut Ui,
     nodes: &[Node],
