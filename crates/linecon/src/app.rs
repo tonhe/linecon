@@ -245,6 +245,10 @@ pub struct App {
     location: ConfigLocation,
     config_error: Option<String>,
     save_error: Option<String>,
+    /// Set while the settings could not be saved and the program is about to stop.
+    unsaved: Option<overlays::UnsavedAsk>,
+    /// Set once the user chose to stop anyway, so the close request is let through.
+    leaving: bool,
     last_failed_save: Option<Instant>,
     saver: saver::Saver,
     /// Held for as long as this window owns the config folder.
@@ -549,6 +553,8 @@ impl App {
             location,
             config_error,
             save_error: None,
+            unsaved: None,
+            leaving: false,
             last_failed_save: None,
             saver: saver::Saver::default(),
             _instance_lock: instance_lock.flatten(),
@@ -1472,6 +1478,8 @@ impl App {
         self.poll_imported_passwords();
         self.imported_passphrase_overlay(&ctx, &chrome);
         self.agent_proposal_overlay(&ctx, &chrome);
+        self.window_close_request(&ctx);
+        self.unsaved_overlay(&ctx, &chrome);
         self.about_overlay(&ctx, &chrome);
         self.session_manager(&ctx, &chrome);
         if self

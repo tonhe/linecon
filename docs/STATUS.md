@@ -15,6 +15,8 @@
 - Terminal window: sidebar, tabs, splits, palette, inspector, cards, themes and import, session
   logs, broadcast, search, auto-reconnect. Tested headlessly only.
 
+- Quitting, closing the window or restarting for an update while the settings cannot be saved asks first: try again, save a copy to a path you type, or quit anyway.
+
 - Saved identities: username, key file, agent and password, inherited through folders. Passwords
   use the OS store, or a passphrase-encrypted file in portable mode, and are answered once.
 
