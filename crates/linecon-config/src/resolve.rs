@@ -114,10 +114,7 @@ impl Resolved {
             .font_size
             .value
             .clamp(*FONT_SIZE_RANGE.start(), *FONT_SIZE_RANGE.end());
-        self.keepalive_secs.value = self
-            .keepalive_secs
-            .value
-            .min(*KEEPALIVE_RANGE.end());
+        self.keepalive_secs.value = self.keepalive_secs.value.min(*KEEPALIVE_RANGE.end());
         self
     }
 }
