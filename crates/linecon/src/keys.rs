@@ -322,6 +322,19 @@ mod tests {
         assert!(paste_needs_confirmation("conf t\nno ip route"));
     }
 
+    /// Some devices run the line on other keys than Enter: Ctrl+Z in an IOS config mode,
+    /// Ctrl+O in a shell that has not asked for bracketed paste.
+    #[test]
+    #[ignore = "a paste ending in Ctrl+Z or Ctrl+O is sent without asking"]
+    fn a_paste_that_runs_without_a_line_ending_needs_confirmation() {
+        for text in ["no ip route 0.0.0.0 0.0.0.0\x1a", "write erase\x0f"] {
+            assert!(
+                paste_needs_confirmation(text),
+                "{text:?} was sent without asking"
+            );
+        }
+    }
+
     #[test]
     fn mouse_is_silent_unless_requested() {
         let press = MouseEvent::Press(PointerButton::Primary);
