@@ -980,8 +980,7 @@ impl App {
                         InspectTarget::Node(id) => self.config.overrides_mut(id),
                     };
                     if let Some(overrides) = overrides {
-                        changed |=
-                            settings_rows(
+                        changed |= settings_rows(
                             ui,
                             &resolved,
                             overrides,
@@ -999,9 +998,10 @@ impl App {
             Some(LogFolderAction::Open) => {
                 let own = match target {
                     InspectTarget::Root => self.config.settings.log_dir.clone(),
-                    InspectTarget::Node(id) => {
-                        self.config.overrides_mut(id).and_then(|o| o.log_dir.clone())
-                    }
+                    InspectTarget::Node(id) => self
+                        .config
+                        .overrides_mut(id)
+                        .and_then(|o| o.log_dir.clone()),
                 };
                 let dir = own.unwrap_or(resolved.log_dir.value.clone());
                 let dir = if dir.is_empty() {

@@ -4672,6 +4672,7 @@ fn a_fast_double_click_on_a_row_puts_the_keyboard_in_the_new_terminal() {
     h.run_steps(4);
     assert_eq!(h.state().tab_count_for_test(), 1);
     assert!(h.state().keyboard_on_terminal_for_test(&h.ctx));
+}
 
 /// The Logging section has a Browse button for the log folder and an Open button for the
 /// folder in use.
@@ -4688,9 +4689,15 @@ fn log_folder_has_browse_and_open_buttons() {
     assert!(h.state().folder_pick_asked_for_test());
     h.get_by_label("Open").click();
     h.run_steps(3);
-    let folder = h.state().revealed_for_test().expect("Open shows the folder");
+    let folder = h
+        .state()
+        .revealed_for_test()
+        .expect("Open shows the folder");
     assert!(folder.ends_with("logs"), "{folder:?}");
-    assert!(folder.is_dir(), "the folder is made so there is something to open");
+    assert!(
+        folder.is_dir(),
+        "the folder is made so there is something to open"
+    );
 }
 
 /// A folder chosen in the chooser lands in the field.
