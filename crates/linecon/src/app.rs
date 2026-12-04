@@ -207,9 +207,9 @@ pub(crate) enum Command {
 }
 
 const SAVE_RETRY: Duration = Duration::from_secs(5);
-/// A taken lock is asked for this many times, this far apart, before another window is believed to hold it.
 /// How often a window that could not take the settings asks again.
 const LOCK_RECHECK: Duration = Duration::from_secs(3);
+/// A taken lock is asked for this many times, this far apart, before another window is believed to hold it.
 const LOCK_TRIES: u32 = 10;
 const LOCK_RETRY_GAP: Duration = Duration::from_millis(20);
 
