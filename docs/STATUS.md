@@ -15,6 +15,8 @@
   (Ctrl+C / Ctrl+V or right-click). New sessions go beside the selected one and can pick or make their login.
 - Terminal window: sidebar, tabs (drag or Ctrl+Shift+PageUp/PageDown to reorder), splits, palette, inspector, cards, themes and import, session
   logs, broadcast, search, auto-reconnect. Tested headlessly only.
+- Move a tab to a new window: right-click the tab, the Window menu, the palette, or drag the tab out of its
+  window. The tab keeps its connection and splits. Needs the GPU window. Tested headlessly only.
 
 - Saved identities: username, key file, agent and password, inherited through folders. Passwords
   use the OS store, or a passphrase-encrypted file in portable mode, and are answered once.

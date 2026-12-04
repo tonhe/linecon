@@ -1,23 +1,50 @@
-//! The windows tabs live in. There is one for now, the main window; tearing a tab off
-//! into a window of its own builds on this list.
+//! The windows tabs live in: the main window, and any a tab was moved out to.
 
 use super::*;
+use egui::{Pos2, Vec2};
 
 /// One window's tabs. Window 0 is the main window and always exists.
 pub(super) struct TabWindow {
+    /// Names the window's viewport. Never reused, so a closed window's place and size do
+    /// not come back on a new one.
+    pub(super) key: u64,
     pub(super) tabs: Vec<Tab>,
     pub(super) active_tab: usize,
     /// A new tab that has not been given a connection yet. It only becomes a real tab once
     /// something is chosen, so closing it leaves nothing behind.
     pub(super) picking_new_tab: bool,
+    /// When it was last the window in front: the highest of these is in front now.
+    pub(super) front_seen: u64,
+    /// Where to open it, in screen points, when known.
+    pub(super) place: Option<Pos2>,
+    /// The size it opens at: its source window's.
+    pub(super) size: Vec2,
+    /// Asked to come to the front until it has.
+    pub(super) wants_focus: bool,
+    /// Where its contents were last drawn, in its own points.
+    pub(super) last_rect: Option<Rect>,
 }
 
 impl TabWindow {
-    pub(super) fn new() -> Self {
+    pub(super) fn new(key: u64) -> Self {
         Self {
+            key,
             tabs: Vec::new(),
             active_tab: 0,
             picking_new_tab: false,
+            front_seen: 0,
+            place: None,
+            size: DEFAULT_SIZE,
+            wants_focus: false,
+            last_rect: None,
+        }
+    }
+
+    pub(super) fn viewport(&self) -> egui::ViewportId {
+        if self.key == 0 {
+            egui::ViewportId::ROOT
+        } else {
+            egui::ViewportId::from_hash_of(("linecon-tabs", self.key))
         }
     }
 }
@@ -28,6 +55,10 @@ pub(super) struct TabDrag {
     /// The window it is dragged from, and its place there.
     pub(super) window: usize,
     pub(super) tab: usize,
+    /// Where the pointer held the tab, from the tab's corner.
+    pub(super) grab: Vec2,
+    /// The pointer's last place in the source window, kept for when it leaves the window.
+    pub(super) last_pos: Option<Pos2>,
     /// Where it would land if let go now.
     pub(super) target: DropTarget,
 }
@@ -36,8 +67,36 @@ pub(super) struct TabDrag {
 pub(super) enum DropTarget {
     /// Between two tabs of a window's tab row: `slot` is the place it would take.
     Row { window: usize, slot: usize },
+    /// Outside its window: into a new window of its own, with its corner at `at` when the
+    /// screen position is known.
+    NewWindow { at: Option<Pos2> },
     /// Nowhere it would move to.
     Nothing,
+}
+
+/// Why a tab cannot move to a new window, as its menu item says.
+pub(super) const NEEDS_GPU: &str = "Needs the GPU window";
+pub(super) const ONLY_TAB: &str = "Only tab in this window";
+
+/// An extra window's size when drawn inside the main window, where there is no GPU window
+/// to give it one of its own.
+const EMBEDDED_SIZE: Vec2 = vec2(420.0, 260.0);
+
+/// A new window's size when its source window's is not known.
+const DEFAULT_SIZE: Vec2 = vec2(900.0, 600.0);
+
+/// Whether a press landed in this window, and not on something drawn over it.
+pub(super) fn pressed_in(ui: &Ui) -> bool {
+    ui.input(|i| i.pointer.any_pressed()) && ui.rect_contains_pointer(ui.max_rect())
+}
+
+/// Whether the operating system just put this window in front.
+pub(super) fn focus_gained(ctx: &egui::Context) -> bool {
+    ctx.input(|i| {
+        i.events
+            .iter()
+            .any(|e| matches!(e, egui::Event::WindowFocused(true)))
+    })
 }
 
 impl App {
@@ -84,6 +143,223 @@ impl App {
         self.window_mut().picking_new_tab = on;
     }
 
+    /// The window in front, the one last focused or clicked.
+    pub(super) fn front(&self) -> usize {
+        let mut front = 0;
+        for (index, window) in self.windows.iter().enumerate() {
+            if window.front_seen > self.windows[front].front_seen {
+                front = index;
+            }
+        }
+        front
+    }
+
+    pub(super) fn bring_to_front(&mut self, index: usize) {
+        if index != self.front() {
+            self.front_clock += 1;
+            self.windows[index].front_seen = self.front_clock;
+        }
+    }
+
+    /// Why a tab of `window` cannot move to a new window, if it cannot.
+    pub(super) fn tear_off_problem(&self, window: usize) -> Option<&'static str> {
+        if !self.multi_window {
+            Some(NEEDS_GPU)
+        } else if self.windows.get(window).is_none_or(|w| w.tabs.len() < 2) {
+            Some(ONLY_TAB)
+        } else {
+            None
+        }
+    }
+
+    /// Moves a tab, panes and all, into a new window, which comes to the front. `at` is where
+    /// to open it on screen, when known. Returns the new window, or `None` when the tab cannot
+    /// move (see `tear_off_problem`).
+    pub(super) fn tear_off(&mut self, src: usize, tab: usize, at: Option<Pos2>) -> Option<usize> {
+        if self.tear_off_problem(src).is_some() || tab >= self.windows[src].tabs.len() {
+            return None;
+        }
+        let source = &mut self.windows[src];
+        let size = source.last_rect.map_or(DEFAULT_SIZE, |r| r.size());
+        let moved = source.tabs.remove(tab);
+        if source.active_tab > tab || source.active_tab >= source.tabs.len() {
+            source.active_tab = source.active_tab.saturating_sub(1);
+        }
+        self.next_window_key += 1;
+        let mut window = TabWindow::new(self.next_window_key);
+        window.tabs.push(moved);
+        window.place = at;
+        window.size = size;
+        window.wants_focus = true;
+        self.windows.push(window);
+        let index = self.windows.len() - 1;
+        self.bring_to_front(index);
+        self.current = index;
+        Some(index)
+    }
+
+    /// Closes extra windows left with no tabs. The main window always stays.
+    pub(super) fn drop_empty_windows(&mut self) {
+        let before = self.windows.len();
+        let mut index = 0;
+        self.windows.retain(|window| {
+            index += 1;
+            index == 1 || !window.tabs.is_empty() || window.picking_new_tab
+        });
+        if self.windows.len() != before {
+            // Window numbers after a closed one have shifted.
+            self.tab_drag = None;
+            self.current = self.front();
+        }
+    }
+
+    /// What an extra window is called: its active tab, and the app.
+    pub(super) fn window_title(&self, index: usize) -> String {
+        let window = &self.windows[index];
+        match window.tabs.get(window.active_tab) {
+            Some(tab) => format!("{} - linecon0", self.tab_title(tab)),
+            None => "linecon0".to_owned(),
+        }
+    }
+
+    /// A tab's name: what the device calls itself, else the session's name.
+    pub(super) fn tab_title(&self, tab: &Tab) -> String {
+        let Some(entry) = self.panes.get(&tab.focused) else {
+            return String::new();
+        };
+        let title = entry.pane.shared.title.lock().unwrap().clone();
+        if title.is_empty() {
+            entry.pane.spec.name.clone()
+        } else {
+            title
+        }
+    }
+
+    /// What every window shows below its own chrome: the files panel, the tab row and the
+    /// active tab. `tab_row` puts the row up even for a single tab.
+    pub(super) fn window_body(
+        &mut self,
+        ui: &mut Ui,
+        chrome: &Chrome,
+        background: Color32,
+        tab_row: bool,
+    ) {
+        if self
+            .focused_pane()
+            .and_then(|id| self.panes.get(&id))
+            .is_some_and(|e| e.sftp.is_some())
+        {
+            Panel::right("files")
+                .resizable(true)
+                .default_size(320.0)
+                .size_range(240.0..=600.0)
+                .frame(
+                    Frame::new()
+                        .fill(chrome.sidebar)
+                        .inner_margin(Margin::same(12)),
+                )
+                .show(ui, |ui| self.files_panel(ui, chrome));
+        }
+        if tab_row {
+            Panel::top("tabs")
+                .exact_size(34.0)
+                .frame(
+                    Frame::new()
+                        .fill(chrome.sidebar)
+                        .inner_margin(Margin::symmetric(8, 4)),
+                )
+                .show(ui, |ui| self.tab_bar(ui, chrome));
+        }
+
+        let central = ui.available_rect_before_wrap();
+        ui.painter()
+            .rect_filled(central, CornerRadius::ZERO, background);
+        if self.tabs().is_empty() || self.picking_new_tab() {
+            self.empty_state(ui, central, chrome);
+        } else if let Some(layout) = self.current_tab().map(|t| t.layout.clone()) {
+            // The copy only carries divider positions back. Nothing may change the
+            // set of panes while drawing: closes wait in `closing` until afterwards.
+            let layout = self.draw_layout(ui, &layout, central, chrome);
+            if let Some(tab) = self.current_tab_mut() {
+                tab.layout = layout;
+            }
+        }
+    }
+
+    /// Draws every window but the main one, each in its own viewport.
+    pub(super) fn extra_windows(
+        &mut self,
+        ctx: &egui::Context,
+        chrome: &Chrome,
+        background: Color32,
+    ) {
+        let embedded = ctx.embed_viewports();
+        let mut index = 1;
+        while index < self.windows.len() {
+            let window = &self.windows[index];
+            // Drawn inside the main window, it must leave that window's tab row in view.
+            let size = if embedded { EMBEDDED_SIZE } else { window.size };
+            let mut builder = egui::ViewportBuilder::default()
+                .with_title(self.window_title(index))
+                .with_inner_size(size)
+                .with_min_inner_size([320.0, 200.0]);
+            if let Some(at) = window.place {
+                builder = builder.with_position(at);
+            }
+            if embedded {
+                // egui would put it over the main window's menus and tab row.
+                let id = egui::Id::unique(window.viewport());
+                if let Some(mut state) = egui::AreaState::load(ctx, id) {
+                    let step = 24.0 * (index - 1) as f32;
+                    let corner = ctx.content_rect().right_bottom() - size - vec2(40.0, 80.0);
+                    state.set_left_top_pos(corner - vec2(step, step));
+                    ctx.memory_mut(|m| {
+                        m.areas_mut()
+                            .set_state(egui::LayerId::new(egui::Order::Middle, id), state)
+                    });
+                }
+            }
+            ctx.show_viewport_immediate(window.viewport(), builder, |ui, _| {
+                self.current = index;
+                self.extra_window(ui, chrome, background, embedded);
+            });
+            index += 1;
+        }
+    }
+
+    fn extra_window(&mut self, ui: &mut Ui, chrome: &Chrome, background: Color32, embedded: bool) {
+        let index = self.current;
+        let ctx = ui.ctx().clone();
+        if embedded {
+            // A window inside the main one shrinks to what it holds, which would leave the
+            // terminal no room.
+            ui.set_min_size(ui.available_size());
+        }
+        self.windows[index].last_rect = Some(ui.max_rect());
+        if (!embedded && focus_gained(&ctx)) || pressed_in(ui) {
+            self.bring_to_front(index);
+        }
+        if self.windows[index].wants_focus {
+            ctx.send_viewport_cmd_to(self.windows[index].viewport(), egui::ViewportCommand::Focus);
+            // Asked for until the window is really the one in front.
+            self.windows[index].wants_focus =
+                !embedded && ui.input(|i| i.viewport().focused) == Some(false);
+        }
+        if self.front() == index {
+            self.handle_shortcuts(&ctx);
+            self.current = index;
+        }
+        self.window_body(ui, chrome, background, true);
+        // Drawn inside the main window, the close request would be the main window's own.
+        if !embedded && ui.input(|i| i.viewport().close_requested()) {
+            let mut panes = Vec::new();
+            for tab in &self.windows[index].tabs {
+                tab.layout.panes(&mut panes);
+            }
+            self.closing.extend(panes);
+        }
+    }
+
     /// Whether extra windows can open. Off when drawn without a GPU, which shows one
     /// window only (never on macOS).
     #[cfg_attr(target_os = "macos", allow(dead_code))]
@@ -95,15 +371,9 @@ impl App {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use linecon_config::Mode;
 
     fn app() -> App {
-        static NEXT: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
-        let n = NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-        App::new(ConfigLocation {
-            mode: Mode::Portable,
-            dir: std::env::temp_dir().join(format!("linecon-windows-{}-{n}", std::process::id())),
-        })
+        App::new(crate::ui_tests::location())
     }
 
     #[test]
@@ -144,5 +414,75 @@ mod tests {
         let mut app = app();
         app.set_multi_window(false);
         assert!(!app.multi_window);
+    }
+
+    #[test]
+    fn tear_off_needs_a_gpu_and_a_second_tab() {
+        let mut app = app();
+        app.add_demo_tab("one", None, b"first");
+        assert_eq!(app.tear_off_problem(0), Some(ONLY_TAB));
+        assert_eq!(app.tear_off(0, 0, None), None);
+        app.add_demo_tab("two", None, b"second");
+        app.set_multi_window(false);
+        assert_eq!(app.tear_off_problem(0), Some(NEEDS_GPU));
+        assert_eq!(app.tear_off(0, 1, None), None);
+        assert_eq!(app.windows.len(), 1);
+        assert_eq!(app.windows[0].tabs.len(), 2);
+    }
+
+    #[test]
+    fn tear_off_moves_the_tab_into_a_new_window_in_front() {
+        let mut app = app();
+        app.add_demo_tab("one", None, b"first");
+        app.add_demo_tab("two", None, b"second");
+        let moved = app.windows[0].tabs[1].focused;
+        let at = Some(pos2(40.0, 50.0));
+        assert_eq!(app.tear_off(0, 1, at), Some(1));
+        assert_eq!(app.windows.len(), 2);
+        assert_eq!(app.windows[0].tabs.len(), 1);
+        assert_eq!(app.windows[0].active_tab, 0);
+        assert_eq!(app.windows[1].tabs[0].focused, moved);
+        assert_eq!(app.windows[1].place, at);
+        assert!(app.windows[1].wants_focus);
+        assert_eq!(app.front(), 1);
+        assert_eq!(app.current, 1);
+        assert_eq!(app.focused_pane(), Some(moved));
+        app.assert_tabs_consistent();
+    }
+
+    #[test]
+    fn twenty_tear_offs_give_twenty_windows_with_their_own_viewports() {
+        let mut app = app();
+        for n in 0..21 {
+            app.current = 0;
+            app.add_demo_tab(&format!("tab {n}"), None, b"x");
+        }
+        for _ in 0..20 {
+            assert!(app.tear_off(0, 0, None).is_some());
+        }
+        assert_eq!(app.windows.len(), 21);
+        let mut ids: Vec<_> = app.windows.iter().map(TabWindow::viewport).collect();
+        assert_eq!(ids[0], egui::ViewportId::ROOT);
+        ids.sort_by_key(|id| id.0.value());
+        ids.dedup();
+        assert_eq!(ids.len(), 21);
+        app.assert_tabs_consistent();
+    }
+
+    #[test]
+    fn keys_are_not_reused_after_a_window_closes() {
+        let mut app = app();
+        app.add_demo_tab("one", None, b"1");
+        app.add_demo_tab("two", None, b"2");
+        app.add_demo_tab("three", None, b"3");
+        app.tear_off(0, 2, None);
+        let first = app.windows[1].key;
+        app.windows[1].tabs.clear();
+        app.drop_empty_windows();
+        assert_eq!(app.windows.len(), 1);
+        assert_eq!(app.front(), 0);
+        app.current = 0;
+        app.tear_off(0, 1, None);
+        assert_ne!(app.windows[1].key, first);
     }
 }

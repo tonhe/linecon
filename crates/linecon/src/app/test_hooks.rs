@@ -499,6 +499,44 @@ impl App {
             .collect()
     }
 
+    /// Each window's tab names, main window first.
+    pub fn window_tabs_for_test(&self) -> Vec<Vec<String>> {
+        self.windows
+            .iter()
+            .map(|w| {
+                w.tabs
+                    .iter()
+                    .map(|tab| self.panes[&tab.focused].pane.spec.name.clone())
+                    .collect()
+            })
+            .collect()
+    }
+
+    /// Each tab of a window: its panes and the one focused.
+    pub fn window_panes_for_test(&self, window: usize) -> Vec<(Vec<PaneId>, PaneId)> {
+        self.windows[window]
+            .tabs
+            .iter()
+            .map(|tab| {
+                let mut panes = Vec::new();
+                tab.layout.panes(&mut panes);
+                (panes, tab.focused)
+            })
+            .collect()
+    }
+
+    pub fn front_window_for_test(&self) -> usize {
+        self.front()
+    }
+
+    pub fn window_title_for_test(&self, window: usize) -> String {
+        self.window_title(window)
+    }
+
+    pub fn tab_dragging_for_test(&self) -> bool {
+        self.tab_drag.is_some()
+    }
+
     pub fn tab_count(&self) -> usize {
         self.tabs().len()
     }

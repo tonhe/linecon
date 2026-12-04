@@ -158,7 +158,9 @@ impl App {
                 }
             }
         }
+        // Only the window in front takes typing.
         let focused = is_focused_pane
+            && self.current == self.front()
             && !overlay_open
             && !has_pending
             && !(keyboard_was_elsewhere && leaving_key)
@@ -304,7 +306,9 @@ impl App {
         // Each tab's place on the bar, close button included, to find where a drag lands.
         let mut places: Vec<Rect> = Vec::with_capacity(self.tabs().len());
         let mut dropped = false;
+        let mut tear = None;
         let current = self.current;
+        let problem = self.tear_off_problem(current);
         if self
             .tab_drag
             .is_some_and(|d| d.tab >= self.windows.get(d.window).map_or(0, |w| w.tabs.len()))
@@ -355,10 +359,29 @@ impl App {
                     })
                     .response
                     .interact(Sense::click_and_drag());
+                response.context_menu(|ui| {
+                    let item = ui.add_enabled(
+                        problem.is_none(),
+                        egui::Button::new("Move Tab to New Window"),
+                    );
+                    let item = match problem {
+                        Some(why) => item.on_disabled_hover_text(why),
+                        None => item,
+                    };
+                    if item.clicked() {
+                        tear = Some(index);
+                        ui.close();
+                    }
+                });
                 if response.drag_started() {
+                    let grab = ui
+                        .input(|i| i.pointer.press_origin())
+                        .map_or(egui::Vec2::ZERO, |at| at - response.rect.min);
                     self.tab_drag = Some(TabDrag {
                         window: current,
                         tab: index,
+                        grab,
+                        last_pos: None,
                         target: DropTarget::Nothing,
                     });
                 }
@@ -410,6 +433,11 @@ impl App {
             }
         });
         self.tab_drop(ui, chrome, &places, dropped);
+        if let Some(index) = tear {
+            self.tear_off(current, index, None);
+        }
+        // The rest of this window is still to be drawn.
+        self.current = current;
         // The whole tab, splits and all: closing one pane of it is a different command.
         if let Some(index) = close {
             let mut panes = Vec::new();
@@ -422,30 +450,68 @@ impl App {
         }
     }
 
-    /// Shows where a dragged tab will land, and moves it there when it is let go.
-    fn tab_drop(&mut self, ui: &Ui, chrome: &Chrome, places: &[Rect], dropped: bool) {
+    /// Shows where a dragged tab will land, and moves it there when it is let go. Let go
+    /// outside its window, it opens in a new one there.
+    fn tab_drop(&mut self, ui: &mut Ui, chrome: &Chrome, places: &[Rect], dropped: bool) {
+        if self.tab_drag.is_none() {
+            return;
+        }
+        if ui.input_mut(|i| i.consume_key(Modifiers::NONE, Key::Escape)) {
+            self.tab_drag = None;
+            return;
+        }
+        // A release this window did not see, say outside it, still ends the drag.
+        let dropped = dropped || !ui.input(|i| i.pointer.any_down());
+        let can_leave = self.tear_off_problem(self.current).is_none();
+        let area = self.window().last_rect;
+        let screen = ui.input(|i| i.viewport().inner_rect);
+        let pointer = ui.ctx().pointer_latest_pos();
         let Some(drag) = self.tab_drag.as_mut() else {
             return;
         };
         let from = drag.tab;
-        let pointer = ui.ctx().pointer_interact_pos();
-        drag.target = match pointer.and_then(|pos| drop_slot(places, pos.x)) {
-            // Either edge of the tab itself puts it back where it was.
-            Some(slot) if slot != from && slot != from + 1 => DropTarget::Row {
-                window: drag.window,
-                slot,
-            },
+        if pointer.is_some() {
+            drag.last_pos = pointer;
+        }
+        let row = places
+            .iter()
+            .fold(Rect::NOTHING, |row, place| row.union(*place))
+            .expand(8.0);
+        drag.target = match drag.last_pos {
+            Some(pos)
+                if row.y_range().contains(pos.y)
+                    && area.is_none_or(|a| a.x_range().contains(pos.x)) =>
+            {
+                match drop_slot(places, pos.x) {
+                    // Either edge of the tab itself puts it back where it was.
+                    Some(slot) if slot != from && slot != from + 1 => DropTarget::Row {
+                        window: drag.window,
+                        slot,
+                    },
+                    _ => DropTarget::Nothing,
+                }
+            }
+            Some(pos) if can_leave && area.is_some_and(|a| !a.contains(pos)) => {
+                DropTarget::NewWindow {
+                    at: screen.map(|s| s.min + (pos - drag.grab).to_vec2()),
+                }
+            }
             _ => DropTarget::Nothing,
         };
         let target = drag.target;
+        let window = drag.window;
         if dropped {
             self.tab_drag = None;
-            if let DropTarget::Row { window, slot } = target {
-                if window == self.current {
+            match target {
+                DropTarget::Row { window, slot } if window == self.current => {
                     // Removing the tab first shifts every place after it down by one.
                     let to = if slot > from { slot - 1 } else { slot };
                     self.move_tab(from, to);
                 }
+                DropTarget::NewWindow { at } if window == self.current => {
+                    self.tear_off(window, from, at);
+                }
+                _ => {}
             }
             return;
         }

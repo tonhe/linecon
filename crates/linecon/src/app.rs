@@ -62,7 +62,7 @@ use updates::*;
 mod transfer;
 mod updates;
 mod windows;
-use windows::{DropTarget, TabDrag};
+use windows::{focus_gained, pressed_in, DropTarget, TabDrag};
 
 pub type PaneId = u64;
 
@@ -164,6 +164,7 @@ pub(crate) enum Command {
     /// Moves the active tab one place along the tab bar.
     MoveTabLeft,
     MoveTabRight,
+    MoveTabToNewWindow,
     NextPane,
     PreviousPane,
     Copy,
@@ -287,6 +288,10 @@ pub struct App {
     current: usize,
     /// Whether extra windows can open: not when drawn without a GPU.
     multi_window: bool,
+    /// Counts each time a window comes to the front, for `TabWindow::front_seen`.
+    front_clock: u64,
+    /// The last extra window's key: keys are never reused.
+    next_window_key: u64,
     panes: HashMap<PaneId, PaneEntry>,
     next_pane: PaneId,
     sidebar_open: bool,
@@ -580,9 +585,11 @@ impl App {
             update_rx: None,
             update_started: false,
             info_shown: None,
-            windows: vec![windows::TabWindow::new()],
+            windows: vec![windows::TabWindow::new(0)],
             current: 0,
             multi_window: true,
+            front_clock: 0,
+            next_window_key: 0,
             panes: HashMap::new(),
             next_pane: 1,
             sidebar_open: true,
@@ -1120,6 +1127,9 @@ impl App {
                     self.move_tab(self.active_tab(), self.active_tab() + 1);
                 }
             }
+            Command::MoveTabToNewWindow => {
+                self.tear_off(self.current, self.active_tab(), None);
+            }
             // There is nothing to toggle when the session manager replaces it.
             Command::ToggleSidebar => {
                 if !self.config.use_session_manager {
@@ -1444,9 +1454,19 @@ impl App {
             self.applied_chrome = Some(chrome_theme.name.clone());
         }
         let chrome = Chrome::from_theme(&chrome_theme);
+        let background = style::color(chrome_theme.background);
 
+        // The main window is drawn first, then any others. Each one is `current` while drawn.
+        self.current = 0;
+        if !ctx.embed_viewports() && focus_gained(&ctx) {
+            self.bring_to_front(0);
+        }
         self.check_saved();
-        self.handle_shortcuts(&ctx);
+        if self.front() == 0 {
+            self.handle_shortcuts(&ctx);
+            // A command may have moved a tab out, which makes the new window current.
+            self.current = 0;
+        }
         self.import_dropped_themes(&ctx);
         self.continue_reopening();
         if !self.tabs().is_empty() {
@@ -1468,6 +1488,7 @@ impl App {
                         .inner_margin(Margin::symmetric(6, 1)),
                 )
                 .show(ui, |ui| self.menu_bar(ui));
+            self.current = 0;
         }
         let use_sidebar = !self.config.use_session_manager;
         if !use_sidebar && self.has_status_messages() {
@@ -1519,51 +1540,21 @@ impl App {
                 )
                 .show(ui, |ui| self.inspector_panel(ui, &chrome));
         }
-        if self
-            .focused_pane()
-            .and_then(|id| self.panes.get(&id))
-            .is_some_and(|e| e.sftp.is_some())
-        {
-            Panel::right("files")
-                .resizable(true)
-                .default_size(320.0)
-                .size_range(240.0..=600.0)
-                .frame(
-                    Frame::new()
-                        .fill(chrome.sidebar)
-                        .inner_margin(Margin::same(12)),
-                )
-                .show(ui, |ui| self.files_panel(ui, &chrome));
+        // The tab row only shows with something to choose between.
+        self.windows[0].last_rect = Some(ui.max_rect());
+        let tab_row = self.tabs().len() > 1 || self.picking_new_tab();
+        self.window_body(ui, &chrome, background, tab_row);
+        if pressed_in(ui) {
+            self.bring_to_front(0);
         }
-        if self.tabs().len() > 1 || self.picking_new_tab() {
-            Panel::top("tabs")
-                .exact_size(34.0)
-                .frame(
-                    Frame::new()
-                        .fill(chrome.sidebar)
-                        .inner_margin(Margin::symmetric(8, 4)),
-                )
-                .show(ui, |ui| self.tab_bar(ui, &chrome));
-        }
-
-        let central = ui.available_rect_before_wrap();
-        let background = style::color(chrome_theme.background);
-        ui.painter()
-            .rect_filled(central, CornerRadius::ZERO, background);
-        if self.tabs().is_empty() || self.picking_new_tab() {
-            self.empty_state(ui, central, &chrome);
-        } else if let Some(layout) = self.current_tab().map(|t| t.layout.clone()) {
-            // The copy only carries divider positions back. Nothing may change the
-            // set of panes while drawing: closes wait in `closing` until afterwards.
-            let layout = self.draw_layout(ui, &layout, central, &chrome);
-            if let Some(tab) = self.current_tab_mut() {
-                tab.layout = layout;
-            }
-        }
+        self.extra_windows(&ctx, &chrome, background);
         for id in std::mem::take(&mut self.closing) {
             self.close_pane(id);
         }
         self.repair_tabs();
+        self.drop_empty_windows();
+        // Between frames, commands and overlays act on the window in front.
+        self.current = self.front();
 
         // The sidebar shows where you are as you change tabs and panes.
         let focused_session = self.snippet_scope();

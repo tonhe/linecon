@@ -33,7 +33,7 @@ const TOP: &[u8] = b"\x1b[7m  PID USER      PR  NI    VIRT    RES  %CPU %MEM COM
   640 root      20   0   88.4m   7.7m   1.1  0.2 \x1b[1mospfd\x1b[0m\r\n\
 \r\n\x1b[38;2;255;150;50mtrue color\x1b[0m \x1b[38;5;45m256 color\x1b[0m \x1b[4munderline\x1b[0m\r\n";
 
-fn location() -> ConfigLocation {
+pub(crate) fn location() -> ConfigLocation {
     // One folder per app: tests run in parallel, and a shared config file would
     // let one test load the tree another just saved.
     static NEXT: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
@@ -4916,13 +4916,25 @@ fn press_pointer(h: &mut Harness<'static, App>, pos: egui::Pos2, pressed: bool) 
 
 /// Drags the tab named `from` to just past the left or right edge of the tab named `onto`.
 fn drag_tab(h: &mut Harness<'static, App>, from: &str, onto: &str, right_side: bool) {
-    let start = h.get_by_label(from).rect().center();
     let target = h.get_by_label(onto).rect();
     let end = if right_side {
         egui::pos2(target.right() - 2.0, target.center().y)
     } else {
         egui::pos2(target.left() + 2.0, target.center().y)
     };
+    drag_tab_to(h, from, end);
+}
+
+/// Drags the tab named `from` to `end` and lets go there.
+fn drag_tab_to(h: &mut Harness<'static, App>, from: &str, end: egui::Pos2) {
+    start_tab_drag(h, from, end);
+    press_pointer(h, end, false);
+    h.run_steps(2);
+}
+
+/// Picks up the tab named `from` and moves it to `end` without letting go.
+fn start_tab_drag(h: &mut Harness<'static, App>, from: &str, end: egui::Pos2) {
+    let start = h.get_by_label(from).rect().center();
     h.input_mut().events.push(egui::Event::PointerMoved(start));
     h.step();
     press_pointer(h, start, true);
@@ -4933,8 +4945,6 @@ fn drag_tab(h: &mut Harness<'static, App>, from: &str, onto: &str, right_side: b
             .push(egui::Event::PointerMoved(start + (end - start) * t));
         h.step();
     }
-    press_pointer(h, end, false);
-    h.run_steps(2);
 }
 
 #[test]
@@ -5049,4 +5059,205 @@ fn the_session_menu_and_palette_offer_moving_tabs() {
     let labels = app.palette_labels_for_test();
     assert!(labels.iter().any(|l| l == "Move tab left"), "{labels:?}");
     assert!(labels.iter().any(|l| l == "Move tab right"), "{labels:?}");
+}
+
+fn two_tabs() -> App {
+    let mut app = App::new(location());
+    app.add_demo_tab("alpha", None, b"AAAA");
+    app.add_demo_tab("bravo", None, b"BBBB");
+    app
+}
+
+/// Right-clicks the tab named `tab` and picks `Move Tab to New Window`.
+fn tear_off_by_menu(h: &mut Harness<'static, App>, tab: &str) {
+    h.get_by_label(tab).click_secondary();
+    h.run_steps(2);
+    h.get_by_label("Move Tab to New Window").click();
+    h.run_steps(3);
+}
+
+fn is_disabled(h: &Harness<'static, App>, label: &str) -> bool {
+    use egui_kittest::kittest::NodeT;
+    h.get_by_label(label).accesskit_node().is_disabled()
+}
+
+#[test]
+fn tab_window_menu_tear_off_keeps_pane() {
+    let app = two_tabs();
+    let moved = app.window_panes_for_test(0)[1].clone();
+    let mut h = harness(app);
+    h.run_steps(3);
+    tear_off_by_menu(&mut h, "bravo");
+    assert_eq!(
+        h.state().window_tabs_for_test(),
+        [vec!["alpha"], vec!["bravo"]]
+    );
+    assert_eq!(h.state().window_panes_for_test(1), [moved]);
+    assert_eq!(h.state().front_window_for_test(), 1);
+    assert!(h.state().focused_screen_contains("BBBB"));
+    // The new window is drawn, with its tab row.
+    assert!(h.query_by_label("bravo").is_some());
+    h.state().assert_tabs_consistent();
+    screenshot(&mut h, "tab-window");
+}
+
+#[test]
+fn tab_window_split_tab_moves_whole_layout() {
+    let mut app = two_tabs();
+    app.split_demo(b"SPLIT");
+    let moved = app.window_panes_for_test(0)[1].clone();
+    assert_eq!(moved.0.len(), 2);
+    let mut h = harness(app);
+    h.run_steps(3);
+    tear_off_by_menu(&mut h, "bravo");
+    assert_eq!(h.state().window_panes_for_test(1), [moved]);
+    assert_eq!(h.state().pane_count(), 3);
+    h.state().assert_tabs_consistent();
+}
+
+#[test]
+fn tab_window_lone_tab_cannot_tear_off() {
+    let mut h = harness(two_tabs());
+    h.run_steps(3);
+    tear_off_by_menu(&mut h, "bravo");
+    // bravo is alone in its window now, and its window always shows the tab row.
+    h.get_by_label("bravo").click_secondary();
+    h.run_steps(2);
+    assert!(is_disabled(&h, "Move Tab to New Window"));
+    h.get_by_label("Move Tab to New Window").hover();
+    h.run_steps(8);
+    assert!(h.query_by_label("Only tab in this window").is_some());
+    h.key_press(egui::Key::Escape);
+    h.run_steps(2);
+    let tab = h.get_by_label("bravo").rect().center();
+    drag_tab_to(&mut h, "bravo", tab + egui::vec2(0.0, 2000.0));
+    assert_eq!(
+        h.state().window_tabs_for_test(),
+        [vec!["alpha"], vec!["bravo"]]
+    );
+}
+
+#[test]
+fn tab_window_no_gpu_turns_off_tear_off() {
+    let mut app = two_tabs();
+    app.set_multi_window(false);
+    let mut h = harness(app);
+    h.run_steps(3);
+    h.get_by_label("alpha").click_secondary();
+    h.run_steps(2);
+    assert!(is_disabled(&h, "Move Tab to New Window"));
+    h.get_by_label("Move Tab to New Window").hover();
+    h.run_steps(8);
+    assert!(h.query_by_label("Needs the GPU window").is_some());
+    h.key_press(egui::Key::Escape);
+    h.run_steps(2);
+    let labels = h.state().palette_labels_for_test();
+    assert!(
+        !labels.iter().any(|l| l == "Move tab to new window"),
+        "{labels:?}"
+    );
+    drag_tab_to(&mut h, "alpha", egui::pos2(600.0, 2000.0));
+    assert_eq!(h.state().window_tabs_for_test(), [vec!["alpha", "bravo"]]);
+}
+
+#[test]
+fn tab_window_palette_and_menu_bar() {
+    let mut h = harness(three_tabs());
+    h.run_steps(3);
+    // The Window menu moves the active tab, charlie.
+    h.get_by_label("Window").click();
+    h.run_steps(2);
+    h.get_by_label("Move Tab to New Window").click();
+    h.run_steps(3);
+    assert_eq!(
+        h.state().window_tabs_for_test(),
+        [vec!["alpha", "bravo"], vec!["charlie"]]
+    );
+    // charlie's window, alone, does not offer it.
+    let labels = h.state().palette_labels_for_test();
+    assert!(
+        !labels.iter().any(|l| l == "Move tab to new window"),
+        "{labels:?}"
+    );
+    // Back to the main window, where the palette moves its active tab.
+    h.get_by_label("alpha").click();
+    h.run_steps(3);
+    assert_eq!(h.state().front_window_for_test(), 0);
+    let labels = h.state().palette_labels_for_test();
+    assert!(
+        labels.iter().any(|l| l == "Move tab to new window"),
+        "{labels:?}"
+    );
+    h.state_mut().open_palette("Move tab to new window");
+    h.run_steps(2);
+    h.key_press(egui::Key::Enter);
+    h.run_steps(3);
+    assert_eq!(
+        h.state().window_tabs_for_test(),
+        [vec!["bravo"], vec!["charlie"], vec!["alpha"]]
+    );
+    assert_eq!(h.state().front_window_for_test(), 2);
+}
+
+#[test]
+fn tab_window_new_window_has_focus() {
+    let mut h = harness(two_tabs());
+    h.run_steps(3);
+    tear_off_by_menu(&mut h, "bravo");
+    h.run_steps(2);
+    assert_eq!(h.state().front_window_for_test(), 1);
+    assert_eq!(h.state().tab_title_for_test().as_deref(), Some("bravo"));
+    assert!(h.state().keyboard_on_terminal_for_test(&h.ctx));
+}
+
+#[test]
+fn tab_window_escape_cancels_drag() {
+    let mut h = harness(three_tabs());
+    h.run_steps(3);
+    let end = egui::pos2(600.0, 2000.0);
+    start_tab_drag(&mut h, "bravo", end);
+    assert!(h.state().tab_dragging_for_test());
+    h.key_press(egui::Key::Escape);
+    h.run_steps(2);
+    press_pointer(&mut h, end, false);
+    h.run_steps(2);
+    assert!(!h.state().tab_dragging_for_test());
+    assert_eq!(
+        h.state().window_tabs_for_test(),
+        [vec!["alpha", "bravo", "charlie"]]
+    );
+}
+
+#[test]
+fn tab_window_title_names_active_tab() {
+    let mut h = harness(two_tabs());
+    h.run_steps(3);
+    tear_off_by_menu(&mut h, "bravo");
+    assert_eq!(h.state().window_title_for_test(1), "bravo - linecon0");
+    assert!(h.query_by_label("bravo - linecon0").is_some());
+}
+
+#[test]
+fn tab_window_drag_out_opens_window() {
+    let mut h = harness(three_tabs());
+    h.run_steps(3);
+    drag_tab_to(&mut h, "bravo", egui::pos2(600.0, 2000.0));
+    assert_eq!(
+        h.state().window_tabs_for_test(),
+        [vec!["alpha", "charlie"], vec!["bravo"]]
+    );
+    assert_eq!(h.state().front_window_for_test(), 1);
+    assert!(!h.state().tab_dragging_for_test());
+    h.state().assert_tabs_consistent();
+}
+
+#[test]
+fn tab_window_dropped_inside_off_the_row_stays() {
+    let mut h = harness(three_tabs());
+    h.run_steps(3);
+    drag_tab_to(&mut h, "bravo", egui::pos2(600.0, 400.0));
+    assert_eq!(
+        h.state().window_tabs_for_test(),
+        [vec!["alpha", "bravo", "charlie"]]
+    );
 }

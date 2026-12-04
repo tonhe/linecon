@@ -218,6 +218,14 @@ pub(super) fn menu_columns(updates: bool) -> Vec<MenuColumn> {
         ],
     ));
     columns.push((
+        "Window",
+        vec![item(
+            "Move Tab to New Window",
+            None,
+            Command::MoveTabToNewWindow,
+        )],
+    ));
+    columns.push((
         "Help",
         vec![
             item("linecon0 Help", None, Command::OpenUrl(HELP)),
@@ -233,6 +241,7 @@ impl App {
     pub(super) fn menu_bar(&mut self, ui: &mut Ui) {
         let mut chosen = None;
         let columns = menu_columns(self.update_key.is_some());
+        let tear_off_problem = self.tear_off_problem(self.current);
         ui.horizontal_centered(|ui| {
             for (title, entries) in &columns {
                 ui.menu_button(*title, |ui| {
@@ -246,7 +255,14 @@ impl App {
                                 if let Some(chord) = entry.shortcut {
                                     button = button.shortcut_text(chord.text());
                                 }
-                                if ui.add(button).clicked() {
+                                let off = (entry.command == Command::MoveTabToNewWindow)
+                                    .then_some(tear_off_problem)
+                                    .flatten();
+                                let mut response = ui.add_enabled(off.is_none(), button);
+                                if let Some(why) = off {
+                                    response = response.on_disabled_hover_text(why);
+                                }
+                                if response.clicked() {
                                     chosen = Some(entry.command.clone());
                                     ui.close();
                                 }
