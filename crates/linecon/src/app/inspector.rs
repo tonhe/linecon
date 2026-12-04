@@ -386,6 +386,27 @@ pub(super) fn log_folder_problem(dir: &std::path::Path) -> Option<String> {
     }
 }
 
+/// `check` for the path, but only when the path has changed or the answer is ten seconds old.
+/// Checking touches the disk, and a network path can take seconds to answer, so it must not
+/// run on every frame.
+pub(super) fn cached_log_folder_problem(
+    ctx: &egui::Context,
+    id: egui::Id,
+    shown: &str,
+    check: impl FnOnce(&std::path::Path) -> Option<String>,
+) -> Option<String> {
+    let now = ctx.input(|i| i.time);
+    let cached = ctx.data(|d| d.get_temp::<(String, f64, Option<String>)>(id));
+    if let Some((path, at, result)) = cached {
+        if path == shown && now - at < 10.0 {
+            return result;
+        }
+    }
+    let result = check(std::path::Path::new(shown));
+    ctx.data_mut(|d| d.insert_temp(id, (shown.to_string(), now, result.clone())));
+    result
+}
+
 /// The log folder row: the path in use, a chooser and a way to open it.
 fn log_folder_row(
     ui: &mut Ui,
@@ -424,7 +445,8 @@ fn log_folder_row(
         }
     });
     let shown = if text.is_empty() { default_dir } else { &text };
-    if let Some(problem) = log_folder_problem(std::path::Path::new(shown)) {
+    let id = egui::Id::unique("linecon-log-folder-problem");
+    if let Some(problem) = cached_log_folder_problem(ui.ctx(), id, shown, log_folder_problem) {
         ui.label(RichText::new(problem).size(12.0).color(chrome.danger));
     }
     changed

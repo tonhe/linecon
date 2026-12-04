@@ -50,7 +50,7 @@ mod sidebar;
 #[cfg(test)]
 mod test_hooks;
 #[cfg(test)]
-pub use test_hooks::log_folder_problem_for_test;
+pub use test_hooks::{cached_log_folder_problem_for_test, log_folder_problem_for_test};
 
 use agent::*;
 use cards::*;

@@ -4724,3 +4724,16 @@ fn a_log_folder_that_is_a_file_is_reported() {
     assert!(crate::app::log_folder_problem_for_test(&dir).is_none());
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+/// The folder check touches the disk, so it must not run again every frame for the same path.
+#[test]
+fn the_log_folder_check_runs_once_per_path() {
+    let ctx = egui::Context::default();
+    let runs = std::cell::Cell::new(0);
+    for _ in 0..5 {
+        crate::app::cached_log_folder_problem_for_test(&ctx, "/a/b", &runs);
+    }
+    assert_eq!(runs.get(), 1);
+    crate::app::cached_log_folder_problem_for_test(&ctx, "/a/c", &runs);
+    assert_eq!(runs.get(), 2);
+}

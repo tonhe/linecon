@@ -497,3 +497,15 @@ impl App {
 pub fn log_folder_problem_for_test(dir: &std::path::Path) -> Option<String> {
     super::inspector::log_folder_problem(dir)
 }
+
+/// Runs the cached folder check once per call, counting how often `check` really ran.
+pub fn cached_log_folder_problem_for_test(
+    ctx: &egui::Context,
+    shown: &str,
+    runs: &std::cell::Cell<usize>,
+) -> Option<String> {
+    super::inspector::cached_log_folder_problem(ctx, egui::Id::unique("test"), shown, |_| {
+        runs.set(runs.get() + 1);
+        None
+    })
+}
