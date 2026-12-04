@@ -648,4 +648,49 @@ mod tests {
         assert_eq!(safe_name("../.."), "_____");
         assert_eq!(safe_name(""), "session");
     }
+
+    /// A session file from someone else names the log, and what the device prints fills it.
+    /// "Open Current Log" then hands that file to the system, which runs programs.
+    #[test]
+    #[ignore = "fails until a log can only be named as a log"]
+    fn a_session_file_cannot_name_the_log_as_a_program() {
+        for extension in [
+            "cmd", "bat", "exe", "com", "scr", "vbs", "js", "hta", "lnk", "ps1",
+        ] {
+            let bundle = format!(
+                r#"format = "linecon-sessions-1"
+
+[[nodes]]
+kind = "session"
+id = 2
+name = "sw1"
+[nodes.target]
+protocol = "ssh"
+host = "sw1.example"
+[nodes.settings]
+log_name = "report.{extension}"
+log_raw = true
+"#
+            );
+            let mut config = linecon_config::Config::default();
+            let added = linecon_config::import::import_bundle(&mut config, &bundle).unwrap();
+            let Some(linecon_config::Node::Folder(folder)) = config.find(added.folder) else {
+                panic!("the bundle adds a folder");
+            };
+            let linecon_config::Node::Session(session) = &folder.children[0] else {
+                panic!("the folder holds the session");
+            };
+            let resolved = config.resolve(session.id).unwrap();
+            let dir = temp("program");
+            let mut o = options(&dir);
+            o.name = resolved.log_name.value.clone();
+            let path = log_path(&o, time::macros::datetime!(2026-11-26 09:05:07 UTC));
+            let got = path.extension().unwrap_or_default().to_string_lossy();
+            assert!(
+                !got.eq_ignore_ascii_case(extension),
+                "the log would be written as {}",
+                path.display()
+            );
+        }
+    }
 }
