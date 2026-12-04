@@ -3897,7 +3897,6 @@ host = "sw1.example"
 }
 
 #[test]
-#[test]
 fn a_password_an_agent_types_at_a_prompt_is_not_kept_in_the_agent_log() {
     use serde_json::json;
     let mut s = sample();
