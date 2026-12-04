@@ -602,7 +602,6 @@ impl Drop for Pane {
     }
 }
 
-/// Marks the pane closed if its pump panics, rather than leaving it looking connected.
 /// The usual reasons a log cannot be written, in plain words. The system's own text is the
 /// fallback.
 fn plain_reason(e: &std::io::Error) -> String {
@@ -628,6 +627,7 @@ fn plain_log_error(e: &std::io::Error, dir: &std::path::Path) -> String {
     format!("Could not write to {} ({})", dir.display(), plain_reason(e))
 }
 
+/// Marks the pane closed if its pump panics, rather than leaving it looking connected.
 struct PumpGuard(Arc<PaneShared>);
 
 impl Drop for PumpGuard {
