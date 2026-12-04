@@ -131,6 +131,10 @@ impl App {
         self.palette.is_some()
     }
 
+    pub fn palette_selected_for_test(&self) -> Option<usize> {
+        self.palette.as_ref().map(|(_, selected)| *selected)
+    }
+
     pub fn open_connection_finder_with(&mut self, query: &str) {
         self.open_connection_finder();
         self.palette = Some((query.to_string(), 0));
