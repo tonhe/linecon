@@ -134,8 +134,8 @@ instruct the agent, so everything is opt-in:
   agents have no way to change one.
 - Read lets an agent see the pane. Ask also lets it propose input, and you approve, edit or deny each proposal with the
   mouse. Proposals expire after five minutes or on disconnect.
-- Every agent call, reads and refused calls included, is added to `agent-log.jsonl` in the settings folder, one JSON object per line. Text sent at a password prompt is not kept, and the log starts over at 10 MiB
-  with the time. It records what was proposed, sent and decided, and that a screen was read, never what was on it.
+- Every agent call, reads and refused calls included, is added to `agent-log.jsonl` in the settings folder, one JSON object per line. Each entry carries the time. Text sent at a password prompt is not kept, and the log starts over at 10 MiB.
+  It records what was proposed, sent and decided, and that a screen was read, never what was on it.
   Values after words such as `password`, `secret`, `key-string` and `community` are written as `<redacted>`.
 - Full control lets it type without asking. That lasts until the connection drops, including an automatic reconnect,
   and the pane then goes back to asking.
