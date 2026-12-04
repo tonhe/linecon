@@ -5706,3 +5706,89 @@ fn tab_window_target_closes_mid_drag() {
     assert!(!h.state().tab_dragging_for_test());
     assert_eq!(h.state().window_tabs_for_test(), [vec!["alpha"]]);
 }
+
+/// A tab let go on the right edge of another window's pane splits that pane: the tab's
+/// panes go to the right of it, the same panes, and the tab is gone from its row.
+#[test]
+fn tab_window_drop_on_pane_edge_splits() {
+    let mut h = harness(three_tabs());
+    h.run_steps(3);
+    tear_off_by_menu(&mut h, "charlie");
+    let (alpha, alpha_focus) = h.state().window_panes_for_test(0)[0].clone();
+    let charlie = h.state().window_panes_for_test(1)[0].0.clone();
+    h.state_mut()
+        .drag_tab_onto_pane_for_test(0, 0, 1, charlie[0], "right");
+    h.run_steps(2);
+    assert!(h.state().tab_dragging_for_test());
+    h.state_mut().release_tab_drag_for_test();
+    h.run_steps(3);
+    // One tab in window 1, named for its focused pane, which is the moved one.
+    assert_eq!(
+        h.state().window_tabs_for_test(),
+        [vec!["bravo"], vec!["alpha"]]
+    );
+    let (panes, focused) = h.state().window_panes_for_test(1)[0].clone();
+    assert_eq!(panes, [charlie.clone(), alpha.clone()].concat());
+    assert_eq!(focused, alpha_focus);
+    assert_eq!(h.state().front_window_for_test(), 1);
+    assert!(!h.state().tab_dragging_for_test());
+
+    // On the top edge, the tab goes above; its window, left empty, closes.
+    let bravo = h.state().window_panes_for_test(0)[0].0.clone();
+    h.state_mut()
+        .drag_tab_onto_pane_for_test(1, 0, 0, bravo[0], "top");
+    h.run_steps(2);
+    h.state_mut().release_tab_drag_for_test();
+    h.run_steps(3);
+    assert_eq!(h.state().window_tabs_for_test(), [vec!["alpha"]]);
+    let (panes, _) = h.state().window_panes_for_test(0)[0].clone();
+    assert_eq!(panes, [charlie, alpha, bravo].concat());
+}
+
+/// Where a dragged tab lands over panes: the outer quarter of a pane in its own window splits
+/// it, unless the pane is the dragged tab's own; the middle of another window's pane puts it
+/// at the end of that window's row.
+#[test]
+fn tab_window_drop_on_own_pane_or_middle() {
+    let mut h = harness(three_tabs());
+    h.run_steps(3);
+    tear_off_by_menu(&mut h, "charlie");
+    h.state_mut().bring_to_front_for_test(0);
+    h.run_steps(3);
+    let tabs = h.state().window_panes_for_test(0);
+    let (bravo_pane, bravo_rect) = h.state().window_pane_rects_for_test(0)[0];
+    assert_eq!(tabs[1].0, [bravo_pane], "bravo is the tab in front");
+    let right_edge = egui::pos2(bravo_rect.right() - 4.0, bravo_rect.center().y);
+    // Bravo's own pane: nowhere to go.
+    assert_eq!(
+        h.state_mut().drop_target_for_test(0, 1, right_edge),
+        "Nothing"
+    );
+    // Alpha, not in front, over bravo's pane: a split.
+    assert_eq!(
+        h.state_mut().drop_target_for_test(0, 0, right_edge),
+        format!("PaneEdge {{ window: 0, pane: {bravo_pane}, side: Right }}")
+    );
+    assert_eq!(
+        h.state_mut()
+            .drop_target_for_test(0, 0, bravo_rect.center()),
+        "Nothing"
+    );
+
+    // Over the middle of window 1's pane, placed well to the right of the main window.
+    let (_, charlie_rect) = h.state().window_pane_rects_for_test(1)[0];
+    let main = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(3000.0, 2000.0));
+    let offset = egui::vec2(4000.0, 0.0);
+    h.state_mut().set_window_screens_for_test(vec![
+        Some(main),
+        Some(egui::Rect::from_min_size(
+            egui::Pos2::ZERO + offset,
+            egui::vec2(3000.0, 2000.0),
+        )),
+    ]);
+    assert_eq!(
+        h.state_mut()
+            .drop_target_for_test(0, 0, charlie_rect.center() + offset),
+        "Row { window: 1, slot: 1 }"
+    );
+}
