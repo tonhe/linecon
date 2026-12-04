@@ -3861,3 +3861,40 @@ fn logging_settings_are_all_there() {
     assert!(h.query_by_label("Each day").is_some());
     screenshot(&mut h, "settings-logging");
 }
+
+#[test]
+#[ignore = "crashcart #6: an answer typed at a device's password prompt is kept in the agent log"]
+fn a_password_an_agent_types_at_a_prompt_is_not_kept_in_the_agent_log() {
+    use serde_json::json;
+    let mut s = sample();
+    s.app.add_demo_tab(
+        "core-sw1",
+        Some(s.core_sw),
+        b"core-sw1>enable\r\nPassword: ",
+    );
+    s.app.config.mcp_enabled = true;
+    s.app.set_focused_live_for_test(true);
+    s.app.set_focused_agent_access(crate::mcp::Access::Control);
+    let host = s.app.agent_host();
+    let mut h = harness(s.app);
+    h.run_steps(3);
+    let id = serde_json::from_str::<serde_json::Value>(
+        &agent_call(host.as_ref(), "list_sessions", json!({})).1,
+    )
+    .unwrap()[0]["session"]
+        .as_u64()
+        .unwrap();
+    let (error, text) = agent_call(
+        host.as_ref(),
+        "send_text",
+        json!({ "session": id, "text": "Zx9-enable-pw\n" }),
+    );
+    assert!(!error, "{text}");
+    h.run_steps(3);
+    let log = std::fs::read_to_string(h.state().agent_log_for_test()).unwrap();
+    assert!(log.contains("\"send_text\""), "the call is missing: {log}");
+    assert!(
+        !log.contains("Zx9-enable-pw"),
+        "the agent log kept the password: {log}"
+    );
+}

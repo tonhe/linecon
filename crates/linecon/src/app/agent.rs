@@ -521,6 +521,74 @@ pub(super) fn redact_secrets(text: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::redact_secrets;
+    use super::{open_log, AgentView, MAX_LOG};
+    use crate::mcp::Host;
+
+    fn logged_view(name: &str) -> (AgentView, std::path::PathBuf) {
+        let dir = std::env::temp_dir().join(format!("linecon-agent-{}-{name}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let path = dir.join("agent-log.jsonl");
+        let view = AgentView::default();
+        *view.log.lock().unwrap() = Some(open_log(&path).unwrap());
+        (view, path)
+    }
+
+    fn call(view: &AgentView, name: &str, arguments: serde_json::Value) {
+        crate::mcp::handle(
+            view,
+            &serde_json::json!({ "jsonrpc": "2.0", "id": 1, "method": "tools/call",
+                "params": { "name": name, "arguments": arguments } }),
+        );
+    }
+
+    fn events(path: &std::path::Path) -> Vec<serde_json::Value> {
+        std::fs::read_to_string(path)
+            .unwrap()
+            .lines()
+            .map(|l| serde_json::from_str(l).unwrap())
+            .collect()
+    }
+
+    #[test]
+    #[ignore = "crashcart #6: the agent log is only checked for size when access is turned on"]
+    fn the_agent_log_starts_over_when_it_is_full_while_access_is_on() {
+        let (view, path) = logged_view("full");
+        let text = "show clock\r".repeat(5_000);
+        let mut written = 0;
+        while written < MAX_LOG + 4 * 1024 * 1024 {
+            view.queue_input(1, text.clone().into_bytes());
+            written += text.len() as u64;
+        }
+        let size = std::fs::metadata(&path).unwrap().len();
+        assert!(
+            size <= MAX_LOG + 1024 * 1024,
+            "the log grew to {size} bytes while access stayed on"
+        );
+    }
+
+    #[test]
+    #[ignore = "crashcart #6: calls that are refused leave no trace of what was asked"]
+    fn a_refused_call_is_in_the_agent_log() {
+        let (view, path) = logged_view("refused");
+        call(&view, "read_screen", serde_json::json!({ "session": 7 }));
+        call(
+            &view,
+            "send_text",
+            serde_json::json!({ "session": 7, "text": "reload\n" }),
+        );
+        let log = events(&path);
+        for wanted in ["read_screen", "send_text"] {
+            assert!(
+                log.iter()
+                    .any(|e| e["event"] == wanted && e["session"] == 7),
+                "no {wanted} for session 7 in {log:?}"
+            );
+        }
+        assert!(
+            !log.iter().any(|e| e["event"] == "list_sessions"),
+            "the log says sessions were listed, and they were not: {log:?}"
+        );
+    }
 
     #[test]
     fn values_after_secret_words_are_hidden() {
