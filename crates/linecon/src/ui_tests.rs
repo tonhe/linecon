@@ -166,7 +166,7 @@ fn clearing_an_override_returns_to_inheriting() {
     h.get_by_label("Terminal").click();
     h.run_steps(3);
     assert!(h.query_by_label("set here").is_some());
-    h.get_all_by_label("×").nth(1).unwrap().click();
+    clear_button_of_row(&h, "Theme").click();
     h.run_steps(3);
     let overrides = h.state_mut().config.overrides_mut(id).unwrap().clone();
     assert_eq!(overrides.theme, None);
@@ -2992,7 +2992,7 @@ fn settings_are_split_into_sections() {
     let mut h = harness(s.app);
     h.run_steps(3);
     h.get_by_label("Protocol");
-    h.get_by_label("Changes are saved");
+    h.get_by_label("Changes are saved as you type");
     assert!(h.query_by_label("Theme").is_none());
     h.get_by_label("Terminal").click();
     h.run_steps(3);
@@ -3163,13 +3163,18 @@ fn the_first_key_after_a_field_closes_reaches_the_device() {
     h.state_mut()
         .run_command_for_test(&ctx, crate::app::Command::GlobalSettings);
     h.run_steps(3);
-    h.get_all_by_role(egui::accesskit::Role::TextInput)
-        .last()
-        .unwrap()
-        .click();
+    // A field in the settings, which are in front of the terminal.
+    h.get_by_label("SSH").click();
+    h.run_steps(3);
+    row_control(
+        &h,
+        egui::accesskit::Role::MultilineTextInput,
+        "Port forwards",
+    )
+    .click();
     h.run_steps(3);
     assert!(h.ctx.memory(|m| m.focused()).is_some(), "no field has it");
-    h.get_all_by_label("×").next().unwrap().click();
+    h.get_by_label("Close settings").click();
     assert!(h.run_ok().is_some());
     assert!(h.query_by_label("Global settings").is_none(), "still open");
     h.event(egui::Event::Text("e".into()));
@@ -4965,6 +4970,26 @@ fn received(h: &mut Harness<'static, App>, rx: &std::sync::mpsc::Receiver<Vec<u8
     got
 }
 
+/// What the device gets, waiting as long as a busy machine needs for `want` bytes.
+fn received_until(
+    h: &mut Harness<'static, App>,
+    rx: &std::sync::mpsc::Receiver<Vec<u8>>,
+    want: usize,
+) -> Vec<u8> {
+    let mut got = Vec::new();
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
+    while got.len() < want && std::time::Instant::now() < deadline {
+        h.step();
+        while let Ok(bytes) = rx.try_recv() {
+            got.extend(bytes);
+        }
+        std::thread::sleep(std::time::Duration::from_millis(20));
+    }
+    // Anything more that was on its way, too.
+    got.extend(received(h, rx));
+    got
+}
+
 fn open_session_settings(h: &mut Harness<'static, App>) {
     let ctx = h.ctx.clone();
     h.state_mut()
@@ -5016,11 +5041,12 @@ fn sheet_saves_as_you_type() {
     s.app.inspect(id);
     let mut h = harness(s.app);
     h.run_steps(3);
+    h.get_by_label("Changes are saved as you type");
     row_control(&h, Role::TextInput, "Name").focus();
     h.run_steps(2);
     row_control(&h, Role::TextInput, "Name").type_text("core-sw1-lab");
     h.run_steps(3);
-    h.get_by_label("Changes are saved as you type");
+    h.get_by_label("Saving…");
     assert_eq!(h.state().config.session(id).unwrap().name, "core-sw1-lab");
     // The sidebar row behind the sheet shows the new name too.
     assert!(h.query_all_by_label("core-sw1-lab").count() >= 2);
@@ -5032,7 +5058,7 @@ fn sheet_closes_four_ways() {
     let id = s.core_sw;
     let mut h = harness(s.app);
     h.run_steps(3);
-    let mut open = |h: &mut Harness<'static, App>| {
+    let open = |h: &mut Harness<'static, App>| {
         h.state_mut().inspect(id);
         h.run_steps(4);
         assert_eq!(h.state().settings_open_for_test(), Some(Some(id)));
@@ -5220,7 +5246,7 @@ fn sheet_gives_the_keyboard_back() {
     assert_eq!(h.state().settings_open_for_test(), None);
     h.event(egui::Event::Text("b".into()));
     h.run_steps(2);
-    assert_eq!(received(&mut h, &rx), b"ab");
+    assert_eq!(received_until(&mut h, &rx, 2), b"ab");
 }
 
 #[test]
