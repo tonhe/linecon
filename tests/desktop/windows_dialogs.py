@@ -168,9 +168,18 @@ def main():
         time.sleep(2)
 
         set_clipboard(SENTINEL)
-        mouse.press(coords=(cell_x(g, 6, 0.25), cell_y(g, 0)))
-        mouse.move(coords=(cell_x(g, 8, 0.5), cell_y(g, 0)))
-        mouse.release(coords=(cell_x(g, 9, 0.75), cell_y(g, 0)))
+        y0 = cell_y(g, 0)
+        x_from, x_to = cell_x(g, 6, 0.25), cell_x(g, 9, 0.75)
+        mouse.move(coords=(x_from, y0))
+        time.sleep(0.3)
+        mouse.press(coords=(x_from, y0))
+        time.sleep(0.3)
+        steps = 12
+        for i in range(1, steps + 1):
+            mouse.move(coords=(int(x_from + (x_to - x_from) * i / steps), y0))
+            time.sleep(0.08)
+        time.sleep(0.3)
+        mouse.release(coords=(x_to, y0))
         time.sleep(1)
         got = get_clipboard()
         device.record("dragging over a word copies exactly that word", got == "beta", f": clipboard {got!r}")
