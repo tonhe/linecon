@@ -1097,8 +1097,7 @@ impl App {
                 }
             }
             Command::Paste => {
-                ctx.data_mut(|d| d.insert_temp(egui::Id::unique("linecon-paste-requested"), true));
-                ctx.send_viewport_cmd(egui::ViewportCommand::RequestPaste);
+                terminal_view::request_paste(ctx);
             }
             Command::OpenUrl(url) => ctx.open_url(egui::OpenUrl::new_tab(url)),
             Command::About => self.about_open = true,

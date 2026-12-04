@@ -3829,6 +3829,77 @@ fn quick_ctrl_insert_copies_and_ctrl_v_with_a_picture_still_reaches_the_peer() {
     assert_eq!(seen, [0x16, b'x'], "{:?}", String::from_utf8_lossy(&seen));
 }
 
+/// Ctrl+Shift+V asks for the clipboard, and the text can arrive a frame or two later, after
+/// Shift has been let go. It is still a paste then, not Ctrl+V for the device.
+#[test]
+fn ctrl_shift_v_pastes_when_the_text_arrives_a_frame_late() {
+    use std::io::{Read, Write};
+    if cfg!(target_os = "macos") {
+        return;
+    }
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let port = listener.local_addr().unwrap().port();
+    let (tx, rx) = std::sync::mpsc::channel();
+    std::thread::spawn(move || {
+        let (mut stream, _) = listener.accept().unwrap();
+        stream.write_all(b"ready\r\n").unwrap();
+        let mut buf = [0u8; 256];
+        while let Ok(n) = stream.read(&mut buf) {
+            if n == 0 {
+                break;
+            }
+            tx.send(buf[..n].to_vec()).unwrap();
+        }
+    });
+    let mut app = App::new(location());
+    app.quick_open(&format!("raw://127.0.0.1:{port}"));
+    let mut h = harness(app);
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(20);
+    while !h.state().focused_screen_contains("ready") {
+        assert!(std::time::Instant::now() < deadline, "never connected");
+        h.step();
+        std::thread::sleep(std::time::Duration::from_millis(20));
+    }
+    h.step();
+    let ctrl = egui::Modifiers::CTRL | egui::Modifiers::COMMAND;
+    let ctrl_shift = ctrl | egui::Modifiers::SHIFT;
+    let input = h.input_mut();
+    input.events.push(egui::Event::ModifiersChanged(ctrl_shift));
+    input.events.push(egui::Event::Key {
+        key: egui::Key::V,
+        physical_key: Some(egui::Key::V),
+        pressed: true,
+        repeat: false,
+        modifiers: ctrl_shift,
+    });
+    h.step();
+    // Shift goes up, and a frame or two pass before the clipboard answers.
+    h.input_mut().events.push(egui::Event::ModifiersChanged(ctrl));
+    h.step();
+    h.step();
+    h.step();
+    h.input_mut().events.push(egui::Event::Paste("pasted-line".into()));
+    h.step();
+    h.input_mut()
+        .events
+        .push(egui::Event::ModifiersChanged(egui::Modifiers::NONE));
+    h.step();
+    h.event(egui::Event::Text("x".into()));
+    h.step();
+    let mut seen = Vec::new();
+    while !seen.ends_with(b"x") {
+        seen.extend(
+            rx.recv_timeout(std::time::Duration::from_secs(20))
+                .expect("peer got input"),
+        );
+    }
+    assert_eq!(
+        String::from_utf8_lossy(&seen),
+        "pasted-linex",
+        "the paste, not a Ctrl+V"
+    );
+}
+
 /// Log Session starts a log on an open tab with the settings' name and lines, and stops it
 /// with the disconnect line written. Open Current Log and Open Log Folder point at them.
 #[test]
