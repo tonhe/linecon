@@ -12,7 +12,7 @@
   stamps, connect and disconnect lines, daily, hourly or size rotation, and Log Session on an open tab.
 - Session tree with inheritance and provenance, config persistence, portable mode. Rows copy, paste and duplicate
   (Ctrl+C / Ctrl+V or right-click). New sessions go beside the selected one and can pick or make their login.
-- Terminal window: sidebar, tabs, splits, palette, inspector, cards, themes and import, session
+- Terminal window: sidebar, tabs, splits, palette, settings sheet, cards, themes and import, session
   logs, broadcast, search, auto-reconnect. Tested headlessly only.
 
 - Saved identities: username, key file, agent and password, inherited through folders. Passwords

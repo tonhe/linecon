@@ -149,7 +149,6 @@ fn inspector_shows_where_values_come_from() {
     h.run_steps(3);
     assert!(h.query_by_label("from Datacenter").is_some());
     assert!(h.query_all_by_label("default").count() > 1);
-    screenshot(&mut h, "inspector");
     h.get_by_label("SSH").click();
     h.run_steps(3);
     assert!(h.query_by_label("from Core switches").is_some());
@@ -6373,4 +6372,55 @@ fn sheet_text_contrast_in_every_theme() {
         let ratio = contrast(c.text, c.selected);
         assert!(ratio >= 4.5, "{}: text on selected is {ratio:.1}:1", t.name);
     }
+}
+
+/// The README images of the sheet, for a session, a folder, global settings and a small
+/// window. Each also checks the sheet is whole: inside the window, with its close button
+/// and its buttons on it (FR-024).
+#[test]
+fn sheet_screenshots() {
+    let whole = |h: &Harness<'static, App>, size: egui::Vec2, buttons: &[&str]| {
+        let sheet = sheet_rect(h);
+        let window = egui::Rect::from_min_size(egui::Pos2::ZERO, size);
+        assert!(
+            window.contains_rect(sheet),
+            "{sheet:?} is outside {window:?}"
+        );
+        for label in ["Close settings"].iter().chain(buttons) {
+            let r = rect_of(h, &h.get_by_label(label));
+            assert!(sheet.contains_rect(r), "{label} {r:?} is outside {sheet:?}");
+        }
+    };
+    let big = egui::vec2(1180.0, 720.0);
+
+    let mut s = sample();
+    s.app
+        .add_demo_tab("core-sw1", Some(s.core_sw), SHOW_VERSION);
+    s.app.inspect(s.core_sw);
+    let mut h = harness(s.app);
+    h.run_steps(3);
+    whole(&h, big, &["Done", "Connect"]);
+    screenshot(&mut h, "sheet-session");
+
+    let app = sample().app;
+    let datacenter = folder_named(&app, "Datacenter").unwrap();
+    drop(app);
+    let mut h = open_sheet_on(Some(datacenter));
+    whole(&h, big, &["Done"]);
+    screenshot(&mut h, "sheet-folder");
+
+    let mut h = open_sheet_on(None);
+    whole(&h, big, &["Done"]);
+    screenshot(&mut h, "sheet-global");
+
+    let small = egui::vec2(640.0, 400.0);
+    let mut s = sample();
+    s.app
+        .add_demo_tab("core-sw1", Some(s.core_sw), SHOW_VERSION);
+    s.app.inspect(s.core_sw);
+    let mut h = harness(s.app);
+    h.set_size(small);
+    h.run_steps(4);
+    whole(&h, small, &["Done", "Connect"]);
+    screenshot(&mut h, "sheet-small-window");
 }
