@@ -27,7 +27,11 @@ class FakeDevice:
         if self.banner:
             conn.sendall(self.banner)
         while True:
-            data = conn.recv(4096)
+            try:
+                data = conn.recv(4096)
+            except ConnectionResetError:
+                # Windows reports a killed peer as a reset, not a clean close.
+                data = b""
             if not data:
                 self.closed.set()
                 return
