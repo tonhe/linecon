@@ -529,6 +529,10 @@ impl App {
         self.front()
     }
 
+    pub fn bring_to_front_for_test(&mut self, window: usize) {
+        self.bring_to_front(window);
+    }
+
     pub fn window_title_for_test(&self, window: usize) -> String {
         self.window_title(window)
     }

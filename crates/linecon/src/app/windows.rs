@@ -113,6 +113,11 @@ impl App {
         &self.window().tabs
     }
 
+    /// Tabs in every window, so moving between windows changes nothing.
+    pub(super) fn tab_total(&self) -> usize {
+        self.windows.iter().map(|w| w.tabs.len()).sum()
+    }
+
     pub(super) fn tabs_mut(&mut self) -> &mut Vec<Tab> {
         &mut self.window_mut().tabs
     }

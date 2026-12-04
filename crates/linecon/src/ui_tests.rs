@@ -5261,3 +5261,96 @@ fn tab_window_dropped_inside_off_the_row_stays() {
         [vec!["alpha", "bravo", "charlie"]]
     );
 }
+
+/// Two tabs in the main window with `bravo` moved out to window 1, and a saved session that
+/// stays connected.
+fn two_windows_and_a_session() -> Harness<'static, App> {
+    let mut app = two_tabs();
+    let mut t = target("127.0.0.1");
+    t.port = Some(silent_device());
+    app.config.add_session(None, "focus-sw1", t).unwrap();
+    let mut h = harness(app);
+    h.run_steps(3);
+    tear_off_by_menu(&mut h, "bravo");
+    h
+}
+
+/// Brings a window to the front by clicking its tab, as a user would.
+fn click_tab(h: &mut Harness<'static, App>, tab: &str) {
+    h.get_all_by_label(tab).next().unwrap().click();
+    h.run_steps(3);
+}
+
+/// Where new sessions open (FR-010): from the sidebar in the main window, from the palette
+/// and quick connect in the window in front, from the session manager in the window with
+/// tabs that was last in front.
+#[test]
+fn tab_window_new_sessions_land_in_right_window() {
+    let mut h = two_windows_and_a_session();
+    // The sidebar is in the main window.
+    h.get_by_label("focus-sw1").click();
+    h.run_steps(2);
+    h.key_press(egui::Key::Enter);
+    h.run_steps(3);
+    assert_eq!(
+        h.state().window_tabs_for_test(),
+        [vec!["alpha", "focus-sw1"], vec!["bravo"]]
+    );
+
+    // The palette, with window 1 in front.
+    click_tab(&mut h, "bravo");
+    assert_eq!(h.state().front_window_for_test(), 1);
+    h.state_mut().open_connection_finder_with("focus-sw1");
+    h.run_steps(3);
+    h.key_press(egui::Key::Enter);
+    h.run_steps(3);
+    // Quick connect from the palette, still in window 1.
+    h.state_mut()
+        .open_connection_finder_with("admin@127.0.0.1:1");
+    h.run_steps(3);
+    h.key_press(egui::Key::Enter);
+    h.run_steps(3);
+    assert_eq!(
+        h.state().window_tabs_for_test(),
+        [
+            vec!["alpha", "focus-sw1"],
+            vec!["bravo", "focus-sw1", "127.0.0.1"]
+        ]
+    );
+}
+
+/// The session manager stays open while the user moves between windows that already had
+/// their tabs, and what it opens lands in the window in front.
+#[test]
+fn tab_window_session_manager_opens_in_window_in_front() {
+    let mut h = two_windows_and_a_session();
+    // Window 1 gets a second tab, then the main window comes back to the front.
+    click_tab(&mut h, "bravo");
+    h.state_mut().open_connection_finder_with("focus-sw1");
+    h.run_steps(3);
+    h.key_press(egui::Key::Enter);
+    h.run_steps(3);
+    // With one tab the main window has no tab strip to click.
+    h.state_mut().bring_to_front_for_test(0);
+    h.run_steps(2);
+    assert_eq!(h.state().front_window_for_test(), 0);
+    h.state_mut().open_manager_for_test();
+    h.run_steps(4);
+    // Window 1, which has more tabs than the main one, comes to the front. Nothing was
+    // opened, so the manager stays. (In the test the manager covers the tab strips.)
+    h.state_mut().bring_to_front_for_test(1);
+    h.run_steps(3);
+    assert_eq!(h.state().front_window_for_test(), 1);
+    assert!(h.state().manager_open_for_test());
+    h.get_by_label("Search sessions").focus();
+    h.run_steps(1);
+    h.get_by_label("Search sessions").type_text("focus");
+    h.run_steps(3);
+    h.get_all_by_label("focus-sw1").last().unwrap().click();
+    h.run_steps(4);
+    assert_eq!(
+        h.state().window_tabs_for_test(),
+        [vec!["alpha"], vec!["bravo", "focus-sw1", "focus-sw1"]]
+    );
+    assert!(!h.state().manager_open_for_test());
+}
