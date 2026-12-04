@@ -322,6 +322,11 @@ impl App {
         }
     }
 
+    /// Waits for a save already handed to the saver's thread, without starting one.
+    pub fn wait_for_save_for_test(&mut self) {
+        let _ = self.saver.wait(std::time::Duration::from_secs(10));
+    }
+
     pub fn config_error_clear_for_test(&mut self) {
         self.config_error = None;
     }

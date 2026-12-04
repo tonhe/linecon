@@ -173,6 +173,12 @@ pub(super) struct RowHeader {
     pub(super) label: egui::Id,
 }
 
+/// Set while global settings are drawn: nothing is above them, so rows say nothing about
+/// where a value comes from (FR-009).
+fn rows_untagged_id() -> egui::Id {
+    egui::Id::unique("linecon-settings-rows-untagged")
+}
+
 /// One row: label, where the value comes from, and a way back to inheriting.
 pub(super) fn row_header<T>(
     ui: &mut Ui,
@@ -183,11 +189,22 @@ pub(super) fn row_header<T>(
 ) -> RowHeader {
     let mut clear = false;
     let mut label_id = egui::Id::NULL;
+    let untagged = ui.data(|d| d.get_temp::<bool>(rows_untagged_id()).unwrap_or(false));
     ui.add_space(4.0);
     ui.horizontal(|ui| {
         label_id = ui.label(RichText::new(label).size(13.0)).id;
         ui.with_layout(UiLayout::right_to_left(Align::Center), |ui| {
-            if is_own {
+            if untagged {
+                // A changed global value can still go back to linecon's own default.
+                if is_own
+                    && ui
+                        .small_button("×")
+                        .on_hover_text("Go back to the default")
+                        .clicked()
+                {
+                    clear = true;
+                }
+            } else if is_own {
                 if ui
                     .small_button("×")
                     .on_hover_text("Stop overriding, inherit instead")
@@ -824,6 +841,46 @@ impl App {
         sections
     }
 
+    /// The folder's name, as the sidebar's rename sets it. The box may be emptied while
+    /// typing, but a folder is never left without a name: the old one stays until there
+    /// is a new one.
+    fn folder_name_field(
+        &mut self,
+        ui: &mut Ui,
+        id: Id,
+        name_id: egui::Id,
+        chrome: &Chrome,
+    ) -> bool {
+        let Some(Node::Folder(folder)) = self.config.find_mut(id) else {
+            return false;
+        };
+        let draft_id = name_id.with("folder-draft");
+        let editing = ui.memory(|m| m.has_focus(name_id));
+        let mut draft = ui
+            .data(|d| d.get_temp::<(Id, String)>(draft_id))
+            .filter(|(of, _)| editing && *of == id)
+            .map(|(_, text)| text)
+            .unwrap_or_else(|| folder.name.clone());
+        let label = ui
+            .label(RichText::new("Name").size(12.0).color(chrome.muted))
+            .id;
+        let edited = ui
+            .add(
+                TextEdit::singleline(&mut draft)
+                    .id(name_id)
+                    .desired_width(f32::INFINITY),
+            )
+            .labelled_by(label)
+            .changed();
+        let mut changed = false;
+        if edited && !draft.trim().is_empty() && draft != folder.name {
+            folder.name = draft.clone();
+            changed = true;
+        }
+        ui.data_mut(|d| d.insert_temp(draft_id, (id, draft)));
+        changed
+    }
+
     /// One section of the editor. Shows every setting's effective value and where it came
     /// from. Editing a value overrides it here; clearing it restores inheritance. Returns
     /// whether anything changed.
@@ -837,6 +894,7 @@ impl App {
         chrome: &Chrome,
     ) -> bool {
         let section = self.settings_section;
+        ui.data_mut(|d| d.insert_temp(rows_untagged_id(), target == InspectTarget::Root));
         let theme_names: Vec<String> = self.themes.iter().map(|t| t.name.clone()).collect();
         let mut changed = false;
         if section == SettingsSection::Connection {
@@ -845,6 +903,10 @@ impl App {
                     changed |=
                         target_editor(ui, &mut session.name, &mut session.target, name_id, chrome);
                 }
+                ui.add_space(6.0);
+                ui.separator();
+            } else if let InspectTarget::Node(id) = target {
+                changed |= self.folder_name_field(ui, id, name_id, chrome);
                 ui.add_space(6.0);
                 ui.separator();
             }
@@ -879,6 +941,8 @@ impl App {
                 changed |= settings_rows(ui, resolved, overrides, &theme_names, section, chrome);
             }
         }
+        // The New session dialog draws rows too, and they keep their tags.
+        ui.data_mut(|d| d.remove::<bool>(rows_untagged_id()));
         changed
     }
 

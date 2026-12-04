@@ -10,6 +10,15 @@ pub(super) const SHEET_ID: &str = "linecon-settings-sheet";
 /// The width of the section list down the sheet's left side.
 const SECTION_LIST_WIDTH: f32 = 150.0;
 
+fn protocol_name(protocol: Protocol) -> &'static str {
+    match protocol {
+        Protocol::Ssh => "SSH",
+        Protocol::Telnet => "Telnet",
+        Protocol::Serial => "Serial",
+        Protocol::Raw => "Raw",
+    }
+}
+
 /// How the sheet was closed.
 enum Close {
     /// Esc, Done, the × or a click outside: the keyboard goes back where it was.
@@ -19,6 +28,64 @@ enum Close {
 }
 
 impl App {
+    /// The header's second line: where a session connects and the folders it sits in, how
+    /// many sessions a folder reaches, or what global settings reach (FR-011).
+    fn sheet_subtitle(&self, target: InspectTarget) -> String {
+        let InspectTarget::Node(id) = target else {
+            return "Applies to every session that does not set its own".to_string();
+        };
+        match self.config.find(id) {
+            Some(Node::Session(session)) => {
+                let t = &session.target;
+                let mut parts = vec![protocol_name(t.protocol).to_string()];
+                let address = if t.protocol == Protocol::Serial {
+                    t.line.clone()
+                } else {
+                    match t.port {
+                        Some(port) => format!("{}:{port}", t.host),
+                        None => t.host.clone(),
+                    }
+                };
+                if !address.is_empty() {
+                    parts.push(address);
+                }
+                let path: Vec<&str> = self
+                    .config
+                    .ancestors(id)
+                    .unwrap_or_default()
+                    .iter()
+                    .map(|f| f.name.as_str())
+                    .collect();
+                if !path.is_empty() {
+                    parts.push(path.join(" / "));
+                }
+                parts.join(" · ")
+            }
+            Some(Node::Folder(folder)) => {
+                fn count(nodes: &[Node]) -> usize {
+                    nodes
+                        .iter()
+                        .map(|n| match n {
+                            Node::Session(_) => 1,
+                            Node::Folder(f) => count(&f.children),
+                        })
+                        .sum()
+                }
+                match count(&folder.children) {
+                    0 => "No sessions inside yet. Sessions added here use these settings \
+                          unless they set their own"
+                        .to_string(),
+                    1 => "The 1 session inside uses these settings unless it sets its own"
+                        .to_string(),
+                    n => format!(
+                        "The {n} sessions inside use these settings unless they set their own"
+                    ),
+                }
+            }
+            None => String::new(),
+        }
+    }
+
     /// Draws the sheet while there is something to edit.
     pub(super) fn settings_sheet(&mut self, ctx: &egui::Context, chrome: &Chrome) {
         let Some(target) = self.inspector else {
@@ -44,6 +111,7 @@ impl App {
                 )
             }
         };
+        let subtitle = self.sheet_subtitle(target);
         if !self.sheet_open {
             self.sheet_open = true;
             // Where the keyboard was before whatever opened the sheet took it.
@@ -76,9 +144,12 @@ impl App {
                 let inner = size - margin;
                 ui.set_min_size(inner);
                 ui.set_max_size(inner);
-                ui.horizontal(|ui| {
-                    ui.label(RichText::new(title).size(16.0));
-                    ui.with_layout(UiLayout::right_to_left(Align::Center), |ui| {
+                // The close button is placed first, so a long name is cut short beside it
+                // instead of pushing it out of the sheet.
+                ui.allocate_ui_with_layout(
+                    vec2(ui.available_width(), 0.0),
+                    UiLayout::right_to_left(Align::Min),
+                    |ui| {
                         let x = ui.button("×");
                         x.widget_info(|| {
                             egui::WidgetInfo::labeled(egui::Role::Button, true, "Close settings")
@@ -86,8 +157,18 @@ impl App {
                         if x.on_hover_text("Close settings").clicked() {
                             close = Some(Close::Dismiss);
                         }
-                    });
-                });
+                        ui.with_layout(UiLayout::top_down(Align::Min), |ui| {
+                            ui.spacing_mut().item_spacing.y = 2.0;
+                            ui.add(egui::Label::new(RichText::new(title).size(16.0)).truncate());
+                            ui.add(
+                                egui::Label::new(
+                                    RichText::new(subtitle).size(12.0).color(chrome.muted),
+                                )
+                                .truncate(),
+                            );
+                        });
+                    },
+                );
                 ui.add_space(4.0);
                 ui.separator();
                 // The footer stays put while the settings beside the list scroll.

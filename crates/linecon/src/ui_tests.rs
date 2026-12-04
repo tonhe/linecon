@@ -5151,6 +5151,8 @@ fn sheet_connect_saves_closes_and_opens() {
     h.run_steps(3);
     assert_eq!(h.state().settings_open_for_test(), None, "still open");
     assert_eq!(h.state().tab_count_for_test(), 1, "no tab opened");
+    // Connect hands the file to the saver's thread; wait for that write, start no other.
+    h.state_mut().wait_for_save_for_test();
     let saved = std::fs::read_to_string(h.state().config_file_for_test()).unwrap();
     assert!(saved.contains("host = \"127.0.0.1\""), "{saved}");
 }
@@ -5477,8 +5479,7 @@ fn sheet_has_every_setting() {
             "a folder",
             Some(datacenter),
             vec![
-                // The folder's Name field comes with US3 (sheet_renames_a_folder).
-                ("Connection", &["Login"][..]),
+                ("Connection", &["Name", "Login"][..]),
                 ("Terminal", TERMINAL),
                 ("Logging", LOGGING),
                 ("SSH", SSH),
@@ -5703,4 +5704,204 @@ fn sheet_follows_a_protocol_change() {
     set(&mut h, Protocol::Serial);
     assert_eq!(section_names(&h).last().map(String::as_str), Some("Serial"));
     assert_eq!(current_section(&h), "Terminal", "still there, so it stays");
+}
+
+fn folder_named(app: &App, name: &str) -> Option<Id> {
+    fn walk(nodes: &[linecon_config::Node], name: &str) -> Option<Id> {
+        nodes.iter().find_map(|node| match node {
+            linecon_config::Node::Folder(f) if f.name == name => Some(f.id),
+            linecon_config::Node::Folder(f) => walk(&f.children, name),
+            _ => None,
+        })
+    }
+    walk(&app.config.nodes, name)
+}
+
+/// The text of the sheet's header, top to bottom: every label above the section list.
+fn sheet_header_lines(h: &Harness<'static, App>) -> Vec<String> {
+    use egui::accesskit::Role;
+    use egui_kittest::kittest::NodeT;
+    let sheet = sheet_rect(h);
+    let list_top = sheet_sections(h)
+        .first()
+        .map(|s| s.1.top())
+        .expect("no sections");
+    let mut lines: Vec<(f32, String)> = h
+        .query_all(egui_kittest::kittest::By::new().role(Role::Label))
+        .filter_map(|n| {
+            n.accesskit_node().bounding_box()?;
+            let r = rect_of(h, &n);
+            let text = n.accesskit_node().value()?.to_string();
+            (sheet.contains(r.min) && r.max.y <= list_top).then_some((r.top(), text))
+        })
+        .collect();
+    lines.sort_by(|a, b| a.0.partial_cmp(&b.0).unwrap());
+    lines.into_iter().map(|l| l.1).collect()
+}
+
+fn open_sheet_on(target: Option<Id>) -> Harness<'static, App> {
+    let mut app = sample().app;
+    match target {
+        Some(id) => app.inspect(id),
+        None => app.inspect_root_for_test(),
+    }
+    let mut h = harness(app);
+    h.run_steps(3);
+    h
+}
+
+/// The header says what is edited and who it reaches (FR-011, #138).
+#[test]
+fn sheet_header_says_what_is_edited() {
+    let app = sample().app;
+    let core_sw = session_named(&app, "core-sw1").unwrap();
+    let datacenter = folder_named(&app, "Datacenter").unwrap();
+    let edge = folder_named(&app, "Edge").unwrap();
+
+    let lines = sheet_header_lines(&open_sheet_on(Some(core_sw)));
+    assert_eq!(
+        lines.first().map(String::as_str),
+        Some("core-sw1"),
+        "{lines:?}"
+    );
+    let detail = lines.get(1).cloned().unwrap_or_default();
+    for part in ["SSH", "10.20.0.2", "Datacenter / Core switches"] {
+        assert!(detail.contains(part), "{part} missing from {lines:?}");
+    }
+
+    // Sessions in folders below count too.
+    let lines = sheet_header_lines(&open_sheet_on(Some(datacenter)));
+    assert_eq!(
+        lines.first().map(String::as_str),
+        Some("Datacenter"),
+        "{lines:?}"
+    );
+    assert!(
+        lines.get(1).is_some_and(|l| l.contains("3 sessions")),
+        "{lines:?}"
+    );
+
+    let lines = sheet_header_lines(&open_sheet_on(Some(edge)));
+    assert!(
+        lines
+            .get(1)
+            .is_some_and(|l| l.contains("1 session ") && !l.contains("sessions")),
+        "{lines:?}"
+    );
+
+    let lines = sheet_header_lines(&open_sheet_on(None));
+    assert_eq!(
+        lines.first().map(String::as_str),
+        Some("Global settings"),
+        "{lines:?}"
+    );
+    assert!(
+        lines
+            .get(1)
+            .is_some_and(|l| l.contains("every session that does not set its own")),
+        "{lines:?}"
+    );
+}
+
+/// A folder's Connection section renames it, and has nothing about connecting (FR-022).
+#[test]
+fn sheet_renames_a_folder() {
+    use egui::accesskit::Role;
+    use egui_kittest::kittest::NodeT;
+    let app = sample().app;
+    let datacenter = folder_named(&app, "Datacenter").unwrap();
+    let mut h = open_sheet_on(Some(datacenter));
+    assert_eq!(current_section(&h), "Connection");
+    for absent in ["Protocol", "Host", "Port"] {
+        assert!(h.query_by_label(absent).is_none(), "{absent} is shown");
+    }
+    row_control(&h, Role::TextInput, "Name").focus();
+    h.run_steps(2);
+    row_control(&h, Role::TextInput, "Name").type_text("DC East");
+    h.run_steps(3);
+    assert_eq!(
+        h.state()
+            .config
+            .find(datacenter)
+            .map(|n| n.name().to_string()),
+        Some("DC East".to_string())
+    );
+    h.get_by_label("Saving…");
+    let sheet = sheet_rect(&h);
+    assert!(
+        h.query_all(
+            egui_kittest::kittest::By::new()
+                .role(Role::Button)
+                .label("DC East")
+        )
+        .any(|n| n.accesskit_node().bounding_box().is_some()
+            && !sheet.contains(rect_of(&h, &n).center())),
+        "the sidebar still shows the old name"
+    );
+    // A folder needs a name: while the box is empty the old one stays.
+    row_control(&h, Role::TextInput, "Name").focus();
+    h.run_steps(2);
+    h.key_press_modifiers(egui::Modifiers::COMMAND, egui::Key::A);
+    h.run_steps(1);
+    h.key_press(egui::Key::Backspace);
+    h.run_steps(2);
+    let typed = row_control(&h, Role::TextInput, "Name")
+        .accesskit_node()
+        .value();
+    assert_eq!(typed.as_deref(), Some(""), "the field did not empty");
+    assert_eq!(
+        h.state()
+            .config
+            .find(datacenter)
+            .map(|n| n.name().to_string()),
+        Some("DC East".to_string())
+    );
+    row_control(&h, Role::TextInput, "Name").type_text("Core");
+    h.run_steps(3);
+    assert_eq!(
+        h.state()
+            .config
+            .find(datacenter)
+            .map(|n| n.name().to_string()),
+        Some("Core".to_string())
+    );
+}
+
+/// Global settings has nothing above it, so its rows carry no "default" tag (FR-009, #119).
+#[test]
+fn sheet_global_rows_have_no_tag() {
+    let count_defaults = |h: &mut Harness<'static, App>| {
+        let mut total = 0;
+        for section in section_names(h) {
+            choose_section(h, &section);
+            if section == "SSH" && h.query_by_label("Ciphers").is_none() {
+                h.get_by_label("Algorithm order").click();
+                h.run_steps(3);
+            }
+            total += h.query_all_by_label("default").count();
+        }
+        total
+    };
+    let mut h = open_sheet_on(None);
+    assert_eq!(count_defaults(&mut h), 0);
+    let core_sw = session_named(&sample().app, "core-sw1").unwrap();
+    let mut h = open_sheet_on(Some(core_sw));
+    assert!(
+        count_defaults(&mut h) > 1,
+        "a session still shows its defaults"
+    );
+}
+
+/// Only a session can be connected from the sheet (FR-012).
+#[test]
+fn sheet_connect_is_for_sessions_only() {
+    let app = sample().app;
+    let core_sw = session_named(&app, "core-sw1").unwrap();
+    let datacenter = folder_named(&app, "Datacenter").unwrap();
+    for target in [Some(datacenter), None] {
+        let h = open_sheet_on(target);
+        h.get_by_label("Done");
+        assert!(h.query_by_label("Connect").is_none(), "{target:?}");
+    }
+    open_sheet_on(Some(core_sw)).get_by_label("Connect");
 }
