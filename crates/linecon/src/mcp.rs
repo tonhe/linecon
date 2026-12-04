@@ -199,7 +199,7 @@ fn call_tool(host: &dyn Host, params: &Value) -> Value {
             };
             let refuse = |reason: &str, message: &str| {
                 host.note(json!({
-                    "event": "send_text", "session": id, "text": text, "refused": reason,
+                    "event": "send_text", "session": id, "bytes": text.len(), "refused": reason,
                 }));
                 tool_error(message)
             };
