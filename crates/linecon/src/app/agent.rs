@@ -426,39 +426,42 @@ impl App {
                             ))
                             .size(15.0),
                         );
-                        let lines = proposal.text.lines().count().max(1);
+                        let shown_text = match &self.proposal_edit {
+                            Some((_, text)) => text.as_str(),
+                            None => proposal.text.as_str(),
+                        };
+                        let lines = shown_text.lines().count().max(1);
                         ui.label(
                             RichText::new(format!(
                                 "{lines} line{}, {} bytes",
                                 if lines == 1 { "" } else { "s" },
-                                proposal.text.len()
+                                shown_text.len()
                             ))
                             .weak()
                             .size(12.0),
                         );
                         ui.add_space(4.0);
-                        let scrolled =
-                            egui::ScrollArea::vertical()
-                                .max_height(160.0)
-                                .show(ui, |ui| match &mut self.proposal_edit {
-                                    Some((_, text)) => {
-                                        ui.add(
-                                            TextEdit::multiline(text)
-                                                .font(egui::TextStyle::Monospace)
-                                                .desired_width(f32::INFINITY)
-                                                .desired_rows(3),
-                                        );
-                                    }
-                                    None => {
-                                        ui.label(
-                                            RichText::new(crate::mcp::display_input(
-                                                &proposal.text,
-                                            ))
-                                            .monospace()
-                                            .size(12.0),
-                                        );
-                                    }
-                                });
+                        let mut area = egui::ScrollArea::vertical().max_height(160.0);
+                        if std::mem::take(&mut self.proposal_scroll_end) {
+                            area = area.vertical_scroll_offset(1.0e7);
+                        }
+                        let scrolled = area.show(ui, |ui| match &mut self.proposal_edit {
+                            Some((_, text)) => {
+                                ui.add(
+                                    TextEdit::multiline(text)
+                                        .font(egui::TextStyle::Monospace)
+                                        .desired_width(f32::INFINITY)
+                                        .desired_rows(3),
+                                );
+                            }
+                            None => {
+                                ui.label(
+                                    RichText::new(crate::mcp::display_input(&proposal.text))
+                                        .monospace()
+                                        .size(12.0),
+                                );
+                            }
+                        });
                         // Approving needs the whole text to have been on screen.
                         let visible = scrolled.inner_rect.height();
                         let end_in_view = scrolled.content_size.y <= visible + 1.0
@@ -474,9 +477,16 @@ impl App {
                         };
                         if !all_seen {
                             ui.label(
-                                RichText::new("There is more below. Scroll to the end to approve.")
-                                    .color(ui.visuals().warn_fg_color)
-                                    .size(12.0),
+                                RichText::new(format!(
+                                    "There is more below. Scroll to the end to {}.",
+                                    if self.proposal_edit.is_some() {
+                                        "send"
+                                    } else {
+                                        "approve"
+                                    }
+                                ))
+                                .color(ui.visuals().warn_fg_color)
+                                .size(12.0),
                             );
                         }
                         ui.add_space(8.0);
@@ -504,6 +514,8 @@ impl App {
                     });
             });
         if start_edit {
+            // Someone who has read to the end should not have to scroll again.
+            self.proposal_scroll_end = self.proposal_end_seen == Some(proposal.id);
             self.proposal_edit = Some((proposal.id, proposal.text.clone()));
         }
         if stop_edit {

@@ -342,6 +342,7 @@ pub struct App {
     proposal_edit: Option<(u64, String)>,
     /// The proposal whose text has been scrolled to the end, so it can be approved.
     proposal_end_seen: Option<u64>,
+    proposal_scroll_end: bool,
 }
 
 const AUTHOR: &str = "Tony Mattke";
@@ -616,6 +617,7 @@ impl App {
             revealed: None,
             proposal_edit: None,
             proposal_end_seen: None,
+            proposal_scroll_end: false,
             vault,
             agent_view: Arc::default(),
             agent_server: None,
