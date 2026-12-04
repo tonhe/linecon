@@ -4673,3 +4673,223 @@ fn a_fast_double_click_on_a_row_puts_the_keyboard_in_the_new_terminal() {
     assert_eq!(h.state().tab_count_for_test(), 1);
     assert!(h.state().keyboard_on_terminal_for_test(&h.ctx));
 }
+
+/// The control a row's label names, found by its role.
+fn row_control<'a>(
+    h: &'a Harness<'static, App>,
+    role: egui::accesskit::Role,
+    label: &'a str,
+) -> egui_kittest::Node<'a> {
+    use egui_kittest::kittest::By;
+    h.get(By::new().role(role).label(label))
+}
+
+/// The "×" on the same line as a row's label, which stops the override.
+fn clear_button_of_row<'a>(h: &'a Harness<'static, App>, label: &'a str) -> egui_kittest::Node<'a> {
+    use egui_kittest::kittest::NodeT;
+    let y = |n: &egui_kittest::Node<'_>| {
+        let r = n.accesskit_node().bounding_box().unwrap();
+        (r.y0 + r.y1) / 2.0
+    };
+    let row = h.get(egui_kittest::kittest::By::new().predicate(move |n| {
+        n.role() == egui::accesskit::Role::Label
+            && (n.label().as_deref() == Some(label) || n.value().as_deref() == Some(label))
+    }));
+    let at = y(&row);
+    h.get_all_by_label("×")
+        .find(|n| (y(n) - at).abs() < 8.0)
+        .expect("a × on the row")
+}
+
+/// The settings editor must write exactly the file today's editor writes. The expected
+/// text here is fixed: a change to it means old versions may not read new files.
+#[test]
+fn sheet_edits_write_the_same_file() {
+    use egui::accesskit::Role;
+    let mut s = sample();
+    let id = s.core_sw;
+    s.app.inspect(id);
+    let mut h = harness(s.app);
+    h.run_steps(3);
+
+    row_control(&h, Role::TextInput, "Name").focus();
+    h.run_steps(2);
+    row_control(&h, Role::TextInput, "Name").type_text("core-sw1-lab");
+    h.run_steps(2);
+    row_control(&h, Role::TextInput, "Host").focus();
+    h.run_steps(2);
+    row_control(&h, Role::TextInput, "Host").type_text("10.20.0.9");
+    h.run_steps(2);
+
+    h.get_by_label("Terminal").click();
+    h.run_steps(3);
+    row_control(&h, Role::ComboBox, "Theme").click();
+    h.run_steps(3);
+    h.get_by_label("Nord").click();
+    h.run_steps(3);
+    assert_eq!(
+        h.state()
+            .config
+            .session(id)
+            .unwrap()
+            .settings
+            .theme
+            .as_deref(),
+        Some("Nord")
+    );
+
+    h.get_by_label("Logging").click();
+    h.run_steps(3);
+    row_control(&h, Role::CheckBox, "Session logging").click();
+    h.run_steps(3);
+
+    h.get_by_label("SSH").click();
+    h.run_steps(3);
+    row_control(&h, Role::MultilineTextInput, "Port forwards").focus();
+    h.run_steps(2);
+    row_control(&h, Role::MultilineTextInput, "Port forwards").type_text("L8080 localhost:80");
+    h.run_steps(3);
+
+    h.get_by_label("Terminal").click();
+    h.run_steps(3);
+    clear_button_of_row(&h, "Theme").click();
+    h.run_steps(3);
+    assert_eq!(h.state().config.session(id).unwrap().settings.theme, None);
+
+    h.state_mut().save_for_test();
+    let saved = std::fs::read_to_string(h.state().config_file_for_test()).unwrap();
+    let expected = r#"appearance = "auto"
+next_id = 11
+
+[settings]
+
+[[nodes]]
+kind = "folder"
+id = 1
+name = "Datacenter"
+collapsed = false
+
+[nodes.settings]
+theme = "Tokyo Night"
+
+[[nodes.children]]
+kind = "folder"
+id = 2
+name = "Core switches"
+collapsed = false
+
+[nodes.children.settings]
+legacy_algorithms = true
+
+[[nodes.children.children]]
+kind = "session"
+id = 3
+name = "core-sw1-lab"
+
+[nodes.children.children.target]
+protocol = "ssh"
+host = "10.20.0.9"
+
+[nodes.children.children.settings]
+port_forwards = ["L8080 localhost:80"]
+logging = false
+
+[[nodes.children.children]]
+kind = "session"
+id = 4
+name = "core-sw2"
+
+[nodes.children.children.target]
+protocol = "ssh"
+host = "10.20.0.3"
+
+[nodes.children.children.settings]
+
+[[nodes.children]]
+kind = "folder"
+id = 5
+name = "Edge"
+collapsed = false
+
+[nodes.children.settings]
+
+[[nodes.children.children]]
+kind = "session"
+id = 6
+name = "edge-rtr1"
+
+[nodes.children.children.target]
+protocol = "ssh"
+host = "10.20.1.1"
+
+[nodes.children.children.settings]
+
+[[nodes]]
+kind = "folder"
+id = 7
+name = "Branch office"
+collapsed = false
+
+[nodes.settings]
+
+[[nodes.children]]
+kind = "session"
+id = 8
+name = "br-sw1"
+
+[nodes.children.target]
+protocol = "ssh"
+host = "172.16.4.2"
+
+[nodes.children.settings]
+
+[[nodes.children]]
+kind = "session"
+id = 9
+name = "console-server"
+
+[nodes.children.target]
+protocol = "telnet"
+host = "172.16.4.9"
+port = 2003
+
+[nodes.children.settings]
+
+[[nodes]]
+kind = "session"
+id = 10
+name = "Bench console"
+
+[nodes.target]
+protocol = "serial"
+host = ""
+line = "/dev/ttyUSB0"
+
+[nodes.settings]
+"#;
+    assert_eq!(saved, expected, "the saved file changed:\n{saved}");
+}
+
+/// Opening the settings must not take room from the terminal, so the device never sees a
+/// resize.
+#[test]
+fn sheet_does_not_resize_the_terminal() {
+    let mut s = sample();
+    s.app
+        .add_demo_tab("core-sw1", Some(s.core_sw), SHOW_VERSION);
+    let mut h = harness(s.app);
+    h.run_steps(3);
+    let before = h.state().focused_size_for_test();
+    let ctx = h.ctx.clone();
+    h.state_mut()
+        .run_command_for_test(&ctx, crate::app::Command::SessionSettings);
+    h.run_steps(4);
+    assert!(h.state().settings_open_for_test().is_some(), "never opened");
+    let open = h.state().focused_size_for_test();
+    assert_eq!(before, open, "opening the settings resized the terminal");
+    h.key_press(egui::Key::Escape);
+    h.run_steps(4);
+    assert_eq!(h.state().settings_open_for_test(), None, "never closed");
+    let after = h.state().focused_size_for_test();
+    assert_eq!(before, after, "closing the settings resized the terminal");
+}

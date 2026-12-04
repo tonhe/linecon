@@ -39,6 +39,22 @@ impl App {
         self.inspector = Some(InspectTarget::Node(id));
     }
 
+    /// What the settings are open on: `None` when closed, `Some(None)` for the global
+    /// settings, `Some(Some(id))` for a folder or session.
+    pub fn settings_open_for_test(&self) -> Option<Option<Id>> {
+        self.inspector.map(|t| match t {
+            InspectTarget::Root => None,
+            InspectTarget::Node(id) => Some(id),
+        })
+    }
+
+    /// The focused pane's terminal size, as (columns, rows).
+    pub fn focused_size_for_test(&self) -> (usize, usize) {
+        let id = self.focused_pane().expect("a focused pane");
+        let size = self.panes[&id].pane.shared.core.lock().unwrap().size();
+        (size.cols, size.rows)
+    }
+
     pub fn config_for_test(&self) -> &Config {
         &self.config
     }
