@@ -4949,6 +4949,31 @@ fn file_browser_new_folder_takes_the_keyboard_enter_confirms_esc_cancels() {
 }
 
 #[test]
+fn file_browser_form_takes_the_keyboard_in_each_pane_that_opens_one() {
+    use crate::sftp_pane::SftpPane;
+    let mut h = files_form_harness();
+    h.state_mut().demo_start_rename("running-config.txt");
+    h.run_steps(3);
+    assert!(has_keyboard(&h, "Rename running-config.txt"));
+    // A second tab with its own browser and a form already open: its field takes the
+    // keyboard too, even though the first pane's form had been focused.
+    h.ctx.memory_mut(|m| {
+        if let Some(id) = m.focused() {
+            m.surrender_focus(id);
+        }
+    });
+    h.state_mut().add_demo_tab("edge-rtr1", None, SHOW_VERSION);
+    h.state_mut()
+        .demo_files(SftpPane::demo("/home/netops", Vec::new()));
+    h.state_mut().demo_start_rename("startup-config.txt");
+    h.run_steps(3);
+    assert!(
+        has_keyboard(&h, "Rename startup-config.txt"),
+        "the second pane's rename field must have the keyboard"
+    );
+}
+
+#[test]
 fn file_browser_rename_takes_the_keyboard_enter_confirms_esc_cancels() {
     let mut h = files_form_harness();
     h.state_mut().demo_start_rename("running-config.txt");

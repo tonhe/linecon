@@ -18,8 +18,12 @@ pub(super) fn human_size(bytes: u64) -> String {
 
 /// Give a form's text field the keyboard the first frame it shows, selecting the
 /// first `select_to` characters when asked.
-fn focus_form_field(ui: &mut Ui, response: &egui::Response, key: &str, select_to: Option<usize>) {
-    let key = egui::Id::unique(key);
+fn focus_form_field(
+    ui: &mut Ui,
+    response: &egui::Response,
+    key: egui::Id,
+    select_to: Option<usize>,
+) {
     if ui.data(|d| d.get_temp::<bool>(key)).unwrap_or(false) {
         return;
     }
@@ -45,7 +49,10 @@ pub(super) fn downloads_dir() -> std::path::PathBuf {
         .unwrap_or_else(std::env::temp_dir)
 }
 
-pub(super) fn files_body(ui: &mut Ui, sftp: &mut SftpPane, chrome: &Chrome) {
+pub(super) fn files_body(ui: &mut Ui, pane: super::PaneId, sftp: &mut SftpPane, chrome: &Chrome) {
+    // Each pane has its own forms, so each keeps its own "already took the keyboard" mark.
+    let new_folder_key = egui::Id::unique(("files-new-folder-focused", pane));
+    let rename_key = egui::Id::unique(("files-rename-focused", pane));
     let (path, entries, busy, error, info, progress, question, connected) = {
         let s = sftp.state.lock().unwrap();
         (
@@ -163,7 +170,7 @@ pub(super) fn files_body(ui: &mut Ui, sftp: &mut SftpPane, chrome: &Chrome) {
         let response = ui
             .add(TextEdit::singleline(name).desired_width(f32::INFINITY))
             .labelled_by(label);
-        focus_form_field(ui, &response, "files-new-folder-focused", None);
+        focus_form_field(ui, &response, new_folder_key, None);
         let submit = response.lost_focus() && ui.input(|i| i.key_pressed(Key::Enter));
         let escaped = response.lost_focus() && ui.input(|i| i.key_pressed(Key::Escape));
         let mut create = None;
@@ -181,7 +188,7 @@ pub(super) fn files_body(ui: &mut Ui, sftp: &mut SftpPane, chrome: &Chrome) {
             sftp.new_folder = None;
         }
     } else {
-        ui.data_mut(|d| d.remove::<bool>(egui::Id::unique("files-new-folder-focused")));
+        ui.data_mut(|d| d.remove::<bool>(new_folder_key));
     }
     if let Some((from, to)) = sftp.renaming.as_mut() {
         let label = ui
@@ -196,7 +203,7 @@ pub(super) fn files_body(ui: &mut Ui, sftp: &mut SftpPane, chrome: &Chrome) {
             .labelled_by(label);
         let select = to.rfind('.').filter(|i| *i > 0).unwrap_or(to.len());
         let select = to[..select].chars().count();
-        focus_form_field(ui, &response, "files-rename-focused", Some(select));
+        focus_form_field(ui, &response, rename_key, Some(select));
         let submit = response.lost_focus() && ui.input(|i| i.key_pressed(Key::Enter));
         let escaped = response.lost_focus() && ui.input(|i| i.key_pressed(Key::Escape));
         let (from, to) = (from.clone(), to.clone());
@@ -212,7 +219,7 @@ pub(super) fn files_body(ui: &mut Ui, sftp: &mut SftpPane, chrome: &Chrome) {
             sftp.renaming = None;
         }
     } else {
-        ui.data_mut(|d| d.remove::<bool>(egui::Id::unique("files-rename-focused")));
+        ui.data_mut(|d| d.remove::<bool>(rename_key));
     }
     // Deleting and replacing files on a device cannot be undone, so they ask first.
     if let Some((name, is_dir)) = sftp.confirm_delete.clone() {
@@ -334,7 +341,7 @@ impl App {
         let Some(sftp) = self.panes.get_mut(&id).and_then(|e| e.sftp.as_mut()) else {
             return;
         };
-        files_body(ui, sftp, chrome);
+        files_body(ui, id, sftp, chrome);
     }
 
     pub(super) fn toggle_files(&mut self) {
