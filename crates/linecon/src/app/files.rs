@@ -134,6 +134,101 @@ pub(super) fn files_body(ui: &mut Ui, sftp: &mut SftpPane, chrome: &Chrome) {
         }
     }
 
+    // The forms sit below the list, so opening one never moves a row from under the pointer.
+    let any_form = sftp.new_folder.is_some()
+        || sftp.renaming.is_some()
+        || sftp.confirm_delete.is_some()
+        || sftp.confirm_overwrite.is_some();
+    if any_form {
+        egui::Panel::bottom("linecon-files-forms")
+            .resizable(false)
+            .frame(egui::Frame::new())
+            .show(ui, |ui| {
+                ui.separator();
+                files_forms(ui, sftp, chrome);
+            });
+    }
+
+    ui.separator();
+    if entries.is_empty() && !busy {
+        ui.label(
+            RichText::new("Empty. Drop files here to upload.")
+                .color(chrome.muted)
+                .size(12.0),
+        );
+    }
+    egui::ScrollArea::vertical()
+        .auto_shrink([false, false])
+        .show(ui, |ui| {
+            for entry in &entries {
+                let is_dir = entry.attrs.is_dir();
+                let (rect, row) =
+                    ui.allocate_exact_size(vec2(ui.available_width(), 24.0), Sense::click());
+                // The row a menu, the Rename form or the Delete question is about.
+                let marked = row.context_menu_opened()
+                    || sftp
+                        .renaming
+                        .as_ref()
+                        .is_some_and(|(from, _)| *from == entry.name)
+                    || sftp
+                        .confirm_delete
+                        .as_ref()
+                        .is_some_and(|(name, _)| *name == entry.name);
+                row.widget_info(|| {
+                    egui::WidgetInfo::selected(egui::Role::Button, true, marked, &entry.name)
+                });
+                if marked {
+                    ui.painter().rect_filled(rect, 5, chrome.selected);
+                } else if row.hovered() {
+                    ui.painter().rect_filled(rect, 5, chrome.hover);
+                }
+                let color = if is_dir { chrome.accent } else { chrome.text };
+                ui.painter().text(
+                    rect.left_center() + vec2(6.0, 0.0),
+                    Align2::LEFT_CENTER,
+                    &entry.name,
+                    FontId::proportional(13.0),
+                    color,
+                );
+                if let (false, Some(size)) = (is_dir, entry.attrs.size) {
+                    ui.painter().text(
+                        rect.right_center() - vec2(6.0, 0.0),
+                        Align2::RIGHT_CENTER,
+                        human_size(size),
+                        FontId::proportional(11.0),
+                        chrome.muted,
+                    );
+                }
+                if row.double_clicked() {
+                    if is_dir {
+                        sftp.list(&linecon_engine::sftp::join(&path, &entry.name));
+                    } else {
+                        sftp.download(&entry.name, &downloads_dir());
+                    }
+                }
+                row.context_menu(|ui| {
+                    if !is_dir && ui.button("Download").clicked() {
+                        sftp.download(&entry.name, &downloads_dir());
+                        ui.close();
+                    }
+                    if ui.button("Rename").clicked() {
+                        sftp.renaming = Some((entry.name.clone(), entry.name.clone()));
+                        ui.close();
+                    }
+                    if ui
+                        .button(RichText::new("Delete").color(chrome.danger))
+                        .clicked()
+                    {
+                        sftp.confirm_delete = Some((entry.name.clone(), is_dir));
+                        ui.close();
+                    }
+                });
+            }
+        });
+}
+
+/// New folder, Rename, Delete and Replace, each only while it is open.
+fn files_forms(ui: &mut Ui, sftp: &mut SftpPane, chrome: &Chrome) {
     if let Some(name) = sftp.new_folder.as_mut() {
         let label = ui
             .label(RichText::new("Folder name").size(12.0).color(chrome.muted))
@@ -207,71 +302,6 @@ pub(super) fn files_body(ui: &mut Ui, sftp: &mut SftpPane, chrome: &Chrome) {
             }
         });
     }
-
-    ui.separator();
-    if entries.is_empty() && !busy {
-        ui.label(
-            RichText::new("Empty. Drop files here to upload.")
-                .color(chrome.muted)
-                .size(12.0),
-        );
-    }
-    egui::ScrollArea::vertical()
-        .auto_shrink([false, false])
-        .show(ui, |ui| {
-            for entry in &entries {
-                let is_dir = entry.attrs.is_dir();
-                let (rect, row) =
-                    ui.allocate_exact_size(vec2(ui.available_width(), 24.0), Sense::click());
-                row.widget_info(|| {
-                    egui::WidgetInfo::labeled(egui::Role::Button, true, &entry.name)
-                });
-                if row.hovered() {
-                    ui.painter().rect_filled(rect, 5, chrome.hover);
-                }
-                let color = if is_dir { chrome.accent } else { chrome.text };
-                ui.painter().text(
-                    rect.left_center() + vec2(6.0, 0.0),
-                    Align2::LEFT_CENTER,
-                    &entry.name,
-                    FontId::proportional(13.0),
-                    color,
-                );
-                if let (false, Some(size)) = (is_dir, entry.attrs.size) {
-                    ui.painter().text(
-                        rect.right_center() - vec2(6.0, 0.0),
-                        Align2::RIGHT_CENTER,
-                        human_size(size),
-                        FontId::proportional(11.0),
-                        chrome.muted,
-                    );
-                }
-                if row.double_clicked() {
-                    if is_dir {
-                        sftp.list(&linecon_engine::sftp::join(&path, &entry.name));
-                    } else {
-                        sftp.download(&entry.name, &downloads_dir());
-                    }
-                }
-                row.context_menu(|ui| {
-                    if !is_dir && ui.button("Download").clicked() {
-                        sftp.download(&entry.name, &downloads_dir());
-                        ui.close();
-                    }
-                    if ui.button("Rename").clicked() {
-                        sftp.renaming = Some((entry.name.clone(), entry.name.clone()));
-                        ui.close();
-                    }
-                    if ui
-                        .button(RichText::new("Delete").color(chrome.danger))
-                        .clicked()
-                    {
-                        sftp.confirm_delete = Some((entry.name.clone(), is_dir));
-                        ui.close();
-                    }
-                });
-            }
-        });
 }
 
 impl App {

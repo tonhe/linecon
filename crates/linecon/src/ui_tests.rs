@@ -4895,3 +4895,83 @@ fn the_log_folder_check_runs_in_the_background_once_per_path() {
     ask("/a/c");
     assert_eq!(runs.load(Ordering::SeqCst), 2);
 }
+
+/// A file browser with a few files, for the row-mark and list-position tests.
+fn files_harness() -> Harness<'static, App> {
+    use crate::sftp_pane::SftpPane;
+    use linecon_engine::sftp::{Attrs, DirEntry};
+    let entry = |name: &str| DirEntry {
+        name: name.into(),
+        attrs: Attrs {
+            size: Some(100),
+            permissions: Some(0o100644),
+            modified: None,
+        },
+    };
+    let mut s = sample();
+    s.app
+        .add_demo_tab("core-sw1", Some(s.core_sw), SHOW_VERSION);
+    let mut h = harness(s.app);
+    h.run_steps(2);
+    h.state_mut().demo_files(SftpPane::demo(
+        "/home/netops",
+        vec![
+            entry("running-config.txt"),
+            entry("startup-config.txt"),
+            entry("vlan.dat"),
+        ],
+    ));
+    h.run_steps(3);
+    h
+}
+
+/// The row a menu, the Rename form or the Delete question is about stays marked.
+#[test]
+fn the_file_row_a_menu_or_form_is_about_stays_marked() {
+    use egui_kittest::kittest::NodeT;
+    let marked = |h: &Harness<'static, App>, name: &str| {
+        h.get_by_label(name).accesskit_node().toggled() == Some(egui::accesskit::Toggled::True)
+    };
+    let mut h = files_harness();
+    h.get_by_label("startup-config.txt").click_secondary();
+    h.run_steps(3);
+    assert!(marked(&h, "startup-config.txt"), "menu open");
+    assert!(!marked(&h, "running-config.txt"));
+    h.get_by_label("Delete").click();
+    h.run_steps(3);
+    h.get_by_label("Delete startup-config.txt?");
+    assert!(marked(&h, "startup-config.txt"), "question open");
+    h.get_by_label("Keep").click();
+    h.run_steps(3);
+    assert!(!marked(&h, "startup-config.txt"), "answered");
+
+    h.get_by_label("vlan.dat").click_secondary();
+    h.run_steps(2);
+    h.get_by_label("Rename").click();
+    h.run_steps(3);
+    assert!(marked(&h, "vlan.dat"), "rename form open");
+}
+
+/// Opening the Delete question or the Rename form does not move the list.
+#[test]
+fn opening_a_file_form_does_not_move_the_list() {
+    let mut h = files_harness();
+    let top = |h: &Harness<'static, App>| h.get_by_label("startup-config.txt").rect().top();
+    let before = top(&h);
+    h.get_by_label("startup-config.txt").click_secondary();
+    h.run_steps(2);
+    h.get_by_label("Delete").click();
+    h.run_steps(3);
+    h.get_by_label("Delete startup-config.txt?");
+    assert_eq!(top(&h), before, "the list moved for the question");
+    h.get_by_label("Keep").click();
+    h.run_steps(3);
+    h.get_by_label("startup-config.txt").click_secondary();
+    h.run_steps(2);
+    h.get_by_label("Rename").click();
+    h.run_steps(3);
+    assert_eq!(top(&h), before, "the list moved for the form");
+    h.get_by_label("Cancel").click();
+    h.run_steps(3);
+    assert_eq!(top(&h), before, "the list moved back");
+}
