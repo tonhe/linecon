@@ -4661,7 +4661,11 @@ fn enter_on_a_sidebar_row_puts_the_keyboard_in_the_new_terminal() {
     h.key_press(egui::Key::Enter);
     h.run_steps(4);
     assert_eq!(h.state().tab_count_for_test(), 1);
-    assert!(h.state().keyboard_on_terminal_for_test(&h.ctx));
+    assert!(
+        h.state().keyboard_on_terminal_for_test(&h.ctx),
+        "{}",
+        h.state().debug_focus_for_test(&h.ctx)
+    );
 }
 
 // Double click, the context menu and the session editor all end in the same call.
@@ -4675,7 +4679,11 @@ fn opening_from_the_menu_with_a_row_focused_puts_the_keyboard_in_the_new_termina
     h.state_mut().open_saved_for_test(id);
     h.run_steps(4);
     assert_eq!(h.state().tab_count_for_test(), 1);
-    assert!(h.state().keyboard_on_terminal_for_test(&h.ctx));
+    assert!(
+        h.state().keyboard_on_terminal_for_test(&h.ctx),
+        "{}",
+        h.state().debug_focus_for_test(&h.ctx)
+    );
 }
 
 #[test]
@@ -4770,7 +4778,11 @@ fn a_fast_double_click_on_a_row_puts_the_keyboard_in_the_new_terminal() {
     }
     h.run_steps(4);
     assert_eq!(h.state().tab_count_for_test(), 1);
-    assert!(h.state().keyboard_on_terminal_for_test(&h.ctx));
+    assert!(
+        h.state().keyboard_on_terminal_for_test(&h.ctx),
+        "{}",
+        h.state().debug_focus_for_test(&h.ctx)
+    );
 }
 
 /// The Logging section has a Browse button for the log folder and an Open button for the
@@ -4942,4 +4954,133 @@ fn a_second_window_takes_over_when_the_first_closes() {
     let saved = std::fs::read_to_string(shared.config_file()).unwrap();
     assert!(saved.contains("from the first window"));
     assert!(!saved.contains("lost in the second window"));
+}
+
+#[test]
+#[ignore]
+fn zz_focus_stress() {
+    let stop = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let burners: Vec<_> = (0..16)
+        .map(|_| {
+            let s = stop.clone();
+            std::thread::spawn(move || {
+                let mut x = 0u64;
+                while !s.load(std::sync::atomic::Ordering::Relaxed) {
+                    x = x.wrapping_mul(31).wrapping_add(1);
+                }
+                x
+            })
+        })
+        .collect();
+    let mut misses = 0;
+    for i in 0..300 {
+        let (app, _, name) = open_focus_app();
+        let mut h = harness(app);
+        h.run();
+        h.get_by_label(name).click();
+        h.run();
+        h.key_press(egui::Key::Enter);
+        h.run_steps(4);
+        if !h.state().keyboard_on_terminal_for_test(&h.ctx) {
+            misses += 1;
+            eprintln!("miss {i}: {}", h.state().debug_focus_for_test(&h.ctx));
+        }
+    }
+    stop.store(true, std::sync::atomic::Ordering::Relaxed);
+    for b in burners {
+        b.join().unwrap();
+    }
+    assert_eq!(misses, 0);
+}
+
+#[test]
+#[ignore]
+fn zz_focus_slow() {
+    for ms in [0u64, 100, 300, 700, 1200, 3500] {
+        let (app, _, name) = open_focus_app();
+        let mut h = harness(app);
+        h.run();
+        h.get_by_label(name).click();
+        h.run();
+        h.key_press(egui::Key::Enter);
+        for _ in 0..4 {
+            std::thread::sleep(std::time::Duration::from_millis(ms));
+            h.run_steps(1);
+        }
+        eprintln!(
+            "ms={ms} ok={} {}",
+            h.state().keyboard_on_terminal_for_test(&h.ctx),
+            h.state().debug_focus_for_test(&h.ctx)
+        );
+    }
+}
+
+#[test]
+#[ignore]
+fn zz_silent_status() {
+    let (app, id, name) = open_focus_app();
+    let mut h = harness(app);
+    h.run();
+    h.get_by_label(name).click();
+    h.run();
+    h.state_mut().open_saved_for_test(id);
+    let start = std::time::Instant::now();
+    let mut last = String::new();
+    while start.elapsed() < std::time::Duration::from_secs(40) {
+        let s = h.state().debug_focus_for_test(&h.ctx);
+        if s != last {
+            eprintln!("{:?} {s}", start.elapsed());
+            last = s;
+        }
+        h.run_steps(1);
+        std::thread::sleep(std::time::Duration::from_millis(50));
+    }
+}
+
+#[test]
+fn zz_focus_diag_on_ci() {
+    let mut misses = Vec::new();
+    for i in 0..40 {
+        for menu in [false, true] {
+            let (app, id, name) = open_focus_app();
+            let mut h = harness(app);
+            let mut trace = Vec::new();
+            let n = h.run();
+            trace.push(format!(
+                "first run {n} steps: {}",
+                h.state().debug_focus_for_test(&h.ctx)
+            ));
+            h.get_by_label(name).click();
+            let n = h.run();
+            trace.push(format!(
+                "click run {n} steps: {}",
+                h.state().debug_focus_for_test(&h.ctx)
+            ));
+            if menu {
+                h.state_mut().open_saved_for_test(id);
+            } else {
+                h.key_press(egui::Key::Enter);
+            }
+            trace.push(format!(
+                "opened: {}",
+                h.state().debug_focus_for_test(&h.ctx)
+            ));
+            for s in 0..4 {
+                h.step();
+                trace.push(format!(
+                    "step {s}: {}",
+                    h.state().debug_focus_for_test(&h.ctx)
+                ));
+            }
+            if !h.state().keyboard_on_terminal_for_test(&h.ctx) {
+                misses.push(format!("miss {i} menu={menu}\n  {}", trace.join("\n  ")));
+            }
+        }
+    }
+    assert!(
+        misses.is_empty(),
+        "{} misses\n{}",
+        misses.len(),
+        misses.join("\n")
+    );
 }

@@ -517,3 +517,32 @@ pub fn cached_log_folder_problem_for_test(
         Some(format!("checked {}", p.display()))
     })
 }
+
+impl App {
+    pub fn debug_focus_for_test(&self, ctx: &egui::Context) -> String {
+        let id = self.focused_pane();
+        let e = id.and_then(|id| self.panes.get(&id));
+        format!(
+            "claim={:?} fresh={} focused_pane={:?} status={:?} pending={} mem_focus={:?} term={:?} last={:?} overlay=[pal={} paste={} unlock={} about={} new={} del={} locked={}] held_elsewhere={} info={:?} error={:?} tabs={}",
+            self.claim_keyboard,
+            self.claim_fresh,
+            id,
+            e.map(|e| format!("{:?}", e.pane.status())),
+            e.is_some_and(|e| e.pane.shared.pending.lock().unwrap().is_some()),
+            ctx.memory(|m| m.focused()),
+            id.map(terminal_id),
+            self.focus_last_frame,
+            self.palette.is_some(),
+            self.paste_confirm.is_some(),
+            self.unlock.is_some(),
+            self.about_open,
+            self.new_session.is_some(),
+            self.pending_delete.is_some(),
+            self.imported_passwords.locked.len(),
+            self.held_elsewhere,
+            self.info,
+            self.error,
+            self.tabs.len(),
+        )
+    }
+}
