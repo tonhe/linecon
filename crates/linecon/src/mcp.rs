@@ -749,4 +749,36 @@ mod tests {
         }
         assert!(String::from_utf8_lossy(&output).contains("send_text"));
     }
+
+    fn started(name: &str) -> (McpServer, u16, String) {
+        let path = temp_file(name);
+        let server = McpServer::start(&path, Arc::new(host())).unwrap();
+        let text = std::fs::read_to_string(&path).unwrap();
+        let (port, token) = text.trim().split_once(' ').unwrap();
+        (server, port.parse().unwrap(), token.to_string())
+    }
+
+    const PING: &str = "{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"ping\"}\n";
+
+    #[test]
+    #[ignore = "fails until a line split across a read timeout is kept whole (#67)"]
+    fn a_line_that_arrives_in_two_parts_is_read_whole() {
+        let (_server, port, token) = started("slow-line");
+        let mut client = TcpStream::connect((Ipv4Addr::LOCALHOST, port)).unwrap();
+        client
+            .set_read_timeout(Some(Duration::from_secs(5)))
+            .unwrap();
+        let (first, second) = token.split_at(32);
+        client.write_all(first.as_bytes()).unwrap();
+        std::thread::sleep(Duration::from_millis(900));
+        client
+            .write_all(format!("{second}\n{PING}").as_bytes())
+            .unwrap();
+        let mut reply = String::new();
+        let _ = BufReader::new(client).read_line(&mut reply);
+        assert!(
+            reply.contains("\"result\""),
+            "the first part of the line was lost: {reply:?}"
+        );
+    }
 }
