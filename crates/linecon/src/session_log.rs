@@ -31,6 +31,32 @@ pub fn safe_name(name: &str) -> String {
     }
 }
 
+/// Windows treats some names as devices in any folder, with or without an extension
+/// (`COM1.log` is the serial port, `NUL.log` goes nowhere). Such a name gets an underscore in
+/// front, on every platform, as session files travel between them.
+fn not_a_device(part: String) -> String {
+    let stem = part
+        .split('.')
+        .next()
+        .unwrap_or("")
+        .trim()
+        .to_ascii_uppercase();
+    let numbered = |prefix: &str| {
+        stem.strip_prefix(prefix)
+            .is_some_and(|n| n.len() == 1 && n != "0" && n.chars().all(|c| c.is_ascii_digit()))
+    };
+    let device = matches!(
+        stem.as_str(),
+        "CON" | "PRN" | "AUX" | "NUL" | "CONIN$" | "CONOUT$"
+    ) || numbered("COM")
+        || numbered("LPT");
+    if device {
+        format!("_{part}")
+    } else {
+        part
+    }
+}
+
 /// What the `%` fields in a log's name and lines stand for.
 #[derive(Clone, Debug, Default)]
 pub struct LogFields {
@@ -132,11 +158,12 @@ pub fn log_path(options: &LogOptions, at: OffsetDateTime) -> PathBuf {
                 .trim_start_matches('.')
                 .to_string()
         })
+        .map(not_a_device)
         .filter(|p| !p.is_empty())
         .collect();
     let mut path = options.dir.clone();
     if parts.is_empty() {
-        path.push(safe_name(&options.fields.session));
+        path.push(not_a_device(safe_name(&options.fields.session)));
     }
     for part in &parts {
         path.push(part);
@@ -719,7 +746,6 @@ mod tests {
     /// (`COM1.log` is the serial port, `NUL.log` goes nowhere). No part of a log's path
     /// is one of those, on every platform, as session files travel between them.
     #[test]
-    #[ignore = "a log name or session name such as COM1 or NUL is used as written"]
     fn a_log_is_never_named_as_a_windows_device() {
         let dir = temp("device");
         let at = time::macros::datetime!(2026-11-26 09:05:07.250 UTC);
