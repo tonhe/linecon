@@ -302,10 +302,13 @@ impl App {
 
     pub(super) fn tab_bar(&mut self, ui: &mut Ui, chrome: &Chrome) {
         let mut close = None;
-        ui.horizontal_centered(|ui| {
-            for index in 0..self.tabs.len() {
+        let mut choose = None;
+        let mut new_tab = false;
+        // What each tab shows, read once so the row and the list agree.
+        let tabs: Vec<(String, Status)> = (0..self.tabs.len())
+            .map(|index| {
                 let focused = self.tabs[index].focused;
-                let (title, status) = match self.panes.get(&focused) {
+                match self.panes.get(&focused) {
                     Some(entry) => {
                         let title = entry.pane.shared.title.lock().unwrap().clone();
                         let title = if title.is_empty() {
@@ -316,73 +319,148 @@ impl App {
                         (title, entry.pane.status())
                     }
                     None => (String::new(), Status::Connecting),
-                };
-                let selected = index == self.active_tab && !self.picking_new_tab;
-                let short: String = title.chars().take(24).collect();
-                let dot = match status {
-                    Status::Live => chrome.success,
-                    Status::Connecting => chrome.warning,
-                    Status::Closed { .. } => chrome.danger,
-                };
-                let fill = if selected {
-                    chrome.raised
-                } else {
-                    Color32::TRANSPARENT
-                };
-                let response = Frame::new()
-                    .fill(fill)
-                    .corner_radius(6)
-                    .inner_margin(Margin::symmetric(10, 3))
-                    .show(ui, |ui| {
-                        ui.horizontal(|ui| {
-                            let (rect, _) = ui.allocate_exact_size(vec2(8.0, 8.0), Sense::hover());
-                            ui.painter().circle_filled(rect.center(), 3.5, dot);
-                            let color = if selected { chrome.text } else { chrome.muted };
-                            ui.label(RichText::new(short).color(color));
-                        });
-                    })
-                    .response
-                    .interact(Sense::click());
-                if response.clicked() {
-                    self.active_tab = index;
-                    self.picking_new_tab = false;
-                    self.palette = None;
                 }
-                if ui
+            })
+            .collect();
+        let dot_for = |status: &Status| match status {
+            Status::Live => chrome.success,
+            Status::Connecting => chrome.warning,
+            Status::Closed { .. } => chrome.danger,
+        };
+        // Tabs give up characters before the row has to scroll.
+        let per_tab = (ui.available_width() - 90.0) / tabs.len().max(1) as f32;
+        let max_chars = (((per_tab - 70.0) / 7.0) as usize).clamp(8, 24);
+        let active_changed = {
+            let id = egui::Id::new("tab-bar-active");
+            let seen = ui.data_mut(|d| d.get_temp::<usize>(id));
+            ui.data_mut(|d| d.insert_temp(id, self.active_tab));
+            seen != Some(self.active_tab)
+        };
+        ui.horizontal_centered(|ui| {
+            // The new-tab and all-tabs buttons stay put at the right; the tabs scroll beside them.
+            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                if self.picking_new_tab {
+                    Frame::new()
+                        .fill(chrome.raised)
+                        .corner_radius(6)
+                        .inner_margin(Margin::symmetric(10, 3))
+                        .show(ui, |ui| {
+                            ui.label(RichText::new("New tab").color(chrome.text));
+                        });
+                } else if ui
                     .add(
-                        egui::Button::new("×")
+                        egui::Button::new("+")
                             .frame(false)
                             .min_size(vec2(24.0, 24.0)),
                     )
-                    .on_hover_text("Close this tab")
+                    .on_hover_text("New tab")
                     .clicked()
                 {
-                    close = Some(index);
+                    new_tab = true;
                 }
-                if response.clicked_by(egui::PointerButton::Middle) {
-                    close = Some(index);
-                }
-            }
-            if self.picking_new_tab {
-                Frame::new()
-                    .fill(chrome.raised)
-                    .corner_radius(6)
-                    .inner_margin(Margin::symmetric(10, 3))
-                    .show(ui, |ui| {
-                        ui.label(RichText::new("New tab").color(chrome.text));
+                if !tabs.is_empty() {
+                    let list = ui
+                        .add(
+                            egui::Button::new("↓")
+                                .frame(false)
+                                .min_size(vec2(24.0, 24.0)),
+                        )
+                        .on_hover_text("All tabs");
+                    // Named for screen readers and tests, since the glyph says nothing.
+                    list.widget_info(|| {
+                        egui::WidgetInfo::labeled(egui::WidgetType::Button, true, "All tabs")
                     });
-            } else if ui
-                .add(
-                    egui::Button::new("+")
-                        .frame(false)
-                        .min_size(vec2(24.0, 24.0)),
-                )
-                .on_hover_text("New tab")
-                .clicked()
-            {
-                self.open_new_tab_picker();
-            }
+                    egui::Popup::menu(&list).show(|ui| {
+                        for (index, (title, status)) in tabs.iter().enumerate() {
+                            let state = match status {
+                                Status::Live => "connected",
+                                Status::Connecting => "connecting",
+                                Status::Closed { .. } => "closed",
+                            };
+                            let text = RichText::new(format!("{title}  ({state})"));
+                            let text = if index == self.active_tab {
+                                text.strong()
+                            } else {
+                                text
+                            };
+                            if ui.button(text).clicked() {
+                                choose = Some(index);
+                                ui.close();
+                            }
+                        }
+                    });
+                }
+                ui.with_layout(egui::Layout::left_to_right(egui::Align::Center), |ui| {
+                    egui::ScrollArea::horizontal()
+                        .auto_shrink([false, true])
+                        .scroll_bar_visibility(egui::scroll_area::ScrollBarVisibility::AlwaysHidden)
+                        .show(ui, |ui| {
+                            ui.horizontal_centered(|ui| {
+                                for (index, (title, status)) in tabs.iter().enumerate() {
+                                    let selected =
+                                        index == self.active_tab && !self.picking_new_tab;
+                                    let short: String = title.chars().take(max_chars).collect();
+                                    let dot = dot_for(status);
+                                    let fill = if selected {
+                                        chrome.raised
+                                    } else {
+                                        Color32::TRANSPARENT
+                                    };
+                                    let response = Frame::new()
+                                        .fill(fill)
+                                        .corner_radius(6)
+                                        .inner_margin(Margin::symmetric(10, 3))
+                                        .show(ui, |ui| {
+                                            ui.horizontal(|ui| {
+                                                let (rect, _) = ui.allocate_exact_size(
+                                                    vec2(8.0, 8.0),
+                                                    Sense::hover(),
+                                                );
+                                                ui.painter().circle_filled(rect.center(), 3.5, dot);
+                                                let color = if selected {
+                                                    chrome.text
+                                                } else {
+                                                    chrome.muted
+                                                };
+                                                ui.label(RichText::new(short).color(color));
+                                            });
+                                        })
+                                        .response
+                                        .interact(Sense::click());
+                                    if response.clicked() {
+                                        choose = Some(index);
+                                    }
+                                    if index == self.active_tab && active_changed {
+                                        response.scroll_to_me(None);
+                                    }
+                                    if ui
+                                        .add(
+                                            egui::Button::new("×")
+                                                .frame(false)
+                                                .min_size(vec2(24.0, 24.0)),
+                                        )
+                                        .on_hover_text("Close this tab")
+                                        .clicked()
+                                    {
+                                        close = Some(index);
+                                    }
+                                    if response.clicked_by(egui::PointerButton::Middle) {
+                                        close = Some(index);
+                                    }
+                                }
+                            });
+                        });
+                });
+            });
         });
+        if let Some(index) = choose {
+            self.active_tab = index;
+            self.picking_new_tab = false;
+            self.palette = None;
+        }
+        if new_tab {
+            self.open_new_tab_picker();
+        }
         // The whole tab, splits and all: closing one pane of it is a different command.
         if let Some(index) = close {
             let mut panes = Vec::new();

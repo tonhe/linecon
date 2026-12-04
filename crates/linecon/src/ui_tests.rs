@@ -3320,6 +3320,42 @@ fn a_tabs_close_button_closes_all_of_its_splits() {
     assert_eq!(h.state().tab_title_for_test().as_deref(), Some("edge-rtr1"));
 }
 
+/// With more tabs than fit, the new-tab button stays on screen and every tab can be reached
+/// from a list.
+#[test]
+fn many_tabs_keep_the_new_tab_button_and_a_list_of_all_of_them() {
+    let mut app = App::new(location());
+    for n in 0..14 {
+        app.add_demo_tab(&format!("core-switch-{n:02}.example.net"), None, b"");
+    }
+    app.set_active_tab_for_test(0);
+    let mut h = harness(app);
+    h.run_steps(3);
+    // The sidebar has a "+" too; the tab bar's is the right-most.
+    let plus = h
+        .get_all_by_label("+")
+        .map(|n| n.rect())
+        .max_by(|a, b| a.max.x.total_cmp(&b.max.x))
+        .expect("a new-tab button");
+    assert!(
+        plus.max.x <= 1180.0,
+        "the new-tab button is off the window: {plus:?}"
+    );
+    h.get_by_label("All tabs").click();
+    h.run_steps(3);
+    for n in 0..14 {
+        let name = format!("core-switch-{n:02}.example.net");
+        assert!(
+            h.query_by_label_contains(&name).is_some(),
+            "{name} is not in the list"
+        );
+    }
+    h.get_by_label_contains("core-switch-13.example.net")
+        .click();
+    h.run_steps(3);
+    assert_eq!(h.state().active_tab_for_test(), 13);
+}
+
 #[test]
 fn a_split_inside_a_split_can_be_dragged_on_its_own() {
     let mut s = sample();
