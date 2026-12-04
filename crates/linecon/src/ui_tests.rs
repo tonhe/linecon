@@ -4026,7 +4026,8 @@ fn a_log_that_cannot_start_at_connect_is_reported() {
         "the message does not say where the log was meant to go"
     );
     assert!(
-        h.query_by_label_contains("127.0.0.1: could not start").is_some(),
+        h.query_by_label_contains("127.0.0.1: could not start")
+            .is_some(),
         "the message does not name the session"
     );
     // With the sidebar hidden the message must still be on screen.
