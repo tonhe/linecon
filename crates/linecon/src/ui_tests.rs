@@ -750,7 +750,82 @@ fn search_finds_scrollback_and_steps_between_matches() {
         ..Default::default()
     };
     search_step(&pane, &mut search, false);
-    assert!(search.no_match, "a bad pattern must not panic or match");
+    assert!(
+        search.no_match,
+        "unclosed bracket is plain text now and is not found"
+    );
+}
+
+/// A pane holding a few lines of device output, for the search tests.
+fn pane_with_output(lines: &[&str]) -> crate::pane::Pane {
+    use crate::pane::{Pane, PaneSpec};
+    use std::sync::Arc;
+    let spec = PaneSpec {
+        name: "s".into(),
+        session_id: None,
+        settings: linecon_engine::settings::Settings::raw("demo", 1),
+        policy: AlgorithmPolicy::modern(),
+        log: None,
+        log_at_start: false,
+        scrollback: 1000,
+        copy_on_select: true,
+        auto_reconnect: false,
+        accept_weak: false,
+        trust_new_host_keys: false,
+        password: None,
+    };
+    let pane = Pane::offline(spec, Arc::new(|| {}));
+    {
+        let mut core = pane.shared.core.lock().unwrap();
+        for line in lines {
+            core.feed(format!("{line}\r\n").as_bytes());
+        }
+    }
+    pane
+}
+
+#[test]
+fn search_reads_the_text_as_typed_and_ignores_case_unless_asked() {
+    use crate::terminal_view::{search_step, Search};
+    let pane = pane_with_output(&["Version 15.2(4)E10", "Gi1/0/1 unassigned"]);
+    let found = |query: &str| {
+        let mut search = Search {
+            query: query.into(),
+            ..Default::default()
+        };
+        search_step(&pane, &mut search, false);
+        search.current.is_some()
+    };
+    assert!(found("15.2("), "an open bracket is just a character");
+    assert!(found("15.2(4)"), "brackets are just characters");
+    assert!(!found("Gi1.0.1"), "a dot must not match a slash");
+    assert!(
+        found("Unassigned"),
+        "a capital must not make it case-sensitive"
+    );
+    assert!(found("e10"));
+
+    let with = |query: &str, regex: bool, match_case: bool| {
+        let mut search = Search {
+            query: query.into(),
+            regex,
+            match_case,
+            ..Default::default()
+        };
+        search_step(&pane, &mut search, false);
+        search
+    };
+    assert!(with("Gi1.0.1", true, false).current.is_some(), "pattern on");
+    assert!(with("Unassigned", false, true).no_match, "match case on");
+    assert!(with("unassigned", false, true).current.is_some());
+    assert!(with("UNASSIGNED", true, false).current.is_some());
+    // A pattern that cannot be read says so, not "none".
+    let bad = with("(", true, false);
+    assert!(bad.bad_pattern && !bad.no_match && bad.current.is_none());
+    assert!(
+        !with("(", false, false).bad_pattern,
+        "plain text is never a bad pattern"
+    );
 }
 
 #[test]
