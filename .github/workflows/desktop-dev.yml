@@ -14,6 +14,11 @@ env:
 jobs:
   windows:
     runs-on: windows-2022
+    # Five identical runs in parallel, to catch a check that only fails now and then.
+    strategy:
+      fail-fast: false
+      matrix:
+        repeat: [1, 2, 3, 4, 5]
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - uses: dtolnay/rust-toolchain@ff7f6a3374ce205788da40198ec918bd5d67aea7 # 1.99.0
@@ -34,6 +39,8 @@ jobs:
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         if: always()
         with:
-          name: dialogs-screen
-          path: dialogs-screen.png
+          name: dialogs-screen-${{ matrix.repeat }}
+          path: |
+            dialogs-screen.png
+            press-*.png
           if-no-files-found: ignore

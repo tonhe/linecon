@@ -84,13 +84,27 @@ def wait_text(window, needle, timeout=20):
     return []
 
 
-def press(window, title):
-    try:
-        window.child_window(title=title, control_type="Button").click_input()
-    except Exception:
-        names = [(e.friendly_class_name(), e.window_text()) for e in window.descendants() if e.window_text()]
-        print(f"INFO  no button {title!r}; elements: {names[:60]}", flush=True)
-        raise
+def press(window, title, timeout=20, shot=None):
+    """Waits for the button to exist and be enabled, then clicks it.
+
+    The card text can appear a moment before its buttons reach the accessibility tree,
+    so wait on the button itself. On failure, dump the control tree and a screenshot.
+    """
+    button = window.child_window(title=title, control_type="Button")
+    end = time.time() + timeout
+    last = None
+    while time.time() < end:
+        try:
+            if button.exists() and button.is_enabled() and button.is_visible():
+                button.click_input()
+                return
+        except Exception as e:
+            last = e
+        time.sleep(0.3)
+    names = [(e.friendly_class_name(), e.window_text()) for e in window.descendants() if e.window_text()]
+    print(f"INFO  no button {title!r} after {timeout}s ({last}); elements: {names[:80]}", flush=True)
+    screenshot(shot or f"press-{title.replace(' ', '-')}-failed.png")
+    raise RuntimeError(f"button {title!r} never became available")
 
 
 def accepted(sshd):
@@ -116,7 +130,10 @@ def ssh_checks(window, device, sshd, user):
 
     # Connect once: the next connection asks again, so nothing was stored.
     connect(window, url)
-    wait_text(window, "Unknown host key")
+    hit = wait_text(window, "Unknown host key")
+    device.record("the card shows again before connect once", bool(hit))
+    if not hit:
+        return
     press(window, "Connect once")
     time.sleep(3)
     print("INFO  after Connect once:", texts(window)[:40], flush=True)
