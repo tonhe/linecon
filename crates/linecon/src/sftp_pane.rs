@@ -12,7 +12,7 @@ use linecon_engine::settings::Settings;
 use linecon_engine::sftp::{self, Auth, DirEntry, Sftp};
 use linecon_engine::{HostKeyPrompt, HostKeyVerdict, Prompt};
 
-use crate::pane::{should_auto_answer, PasswordLookup, Repaint};
+use crate::pane::{auto_answers, should_auto_answer, PasswordLookup, Repaint};
 
 /// A file name from the server, made safe to create locally. A hostile server
 /// must not be able to write outside the downloads folder.
@@ -123,6 +123,7 @@ struct WindowAuth {
     password: Option<PasswordLookup>,
     tried_password: bool,
     through_proxy: bool,
+    username: String,
     accept_weak: bool,
     trust_new_host_keys: bool,
 }
@@ -153,10 +154,15 @@ impl Auth for WindowAuth {
         if prompt.fields.is_empty() {
             return Some(Vec::new());
         }
-        if should_auto_answer(prompt, self.tried_password, self.through_proxy) {
+        if should_auto_answer(
+            prompt,
+            &self.username,
+            self.tried_password,
+            self.through_proxy,
+        ) {
             if let Some(saved) = self.password.as_ref().and_then(|lookup| lookup()) {
                 self.tried_password = true;
-                return Some(vec![saved.to_string()]);
+                return Some(auto_answers(prompt, &saved, &self.username));
             }
         }
         match self.ask(Question::Prompt(prompt.clone())) {
@@ -189,6 +195,7 @@ impl SftpPane {
             let state = state.clone();
             let cancel = cancel.clone();
             let through_proxy = settings.get("ProxyHost").is_some();
+            let username = settings.get("UserName").unwrap_or_default().to_string();
             std::thread::spawn(move || {
                 let mut auth = WindowAuth {
                     state: state.clone(),
@@ -197,6 +204,7 @@ impl SftpPane {
                     password,
                     tried_password: false,
                     through_proxy,
+                    username,
                     accept_weak,
                     trust_new_host_keys,
                 };

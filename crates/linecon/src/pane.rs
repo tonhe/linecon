@@ -102,10 +102,18 @@ pub fn is_username_field(field: &linecon_engine::PromptField) -> bool {
 /// account. Never through a jump host, because the prompt could be the jump
 /// host's own and the password would go to the wrong machine. The prompt may also
 /// ask for the username, which is answered from the session's own; anything else
-/// in it is for the user.
-pub fn should_auto_answer(prompt: &Prompt, already_tried: bool, through_proxy: bool) -> bool {
+/// in it is for the user. With no username to give, the person is asked.
+pub fn should_auto_answer(
+    prompt: &Prompt,
+    username: &str,
+    already_tried: bool,
+    through_proxy: bool,
+) -> bool {
+    let asks_user = prompt.fields.iter().any(is_username_field);
     !already_tried
         && !through_proxy
+        // With no username to give, the one try would be spent on a sure failure.
+        && (!asks_user || !username.is_empty())
         && prompt
             .fields
             .iter()
@@ -688,14 +696,16 @@ fn pump(session: Arc<Session>, shared: Arc<PaneShared>, spec: PaneSpec, repaint:
                     session.answer_prompt(&[passphrase.as_str()]);
                     continue;
                 }
+                let username = spec.settings.get("UserName").unwrap_or_default();
                 let saved = spec
                     .password
                     .as_ref()
-                    .filter(|_| should_auto_answer(&prompt, tried_password, through_proxy))
+                    .filter(|_| {
+                        should_auto_answer(&prompt, username, tried_password, through_proxy)
+                    })
                     .and_then(|lookup| lookup());
                 if let Some(password) = saved {
                     tried_password = true;
-                    let username = spec.settings.get("UserName").unwrap_or_default();
                     let answers = auto_answers(&prompt, password.as_str(), username);
                     let answers: Vec<&str> = answers.iter().map(String::as_str).collect();
                     session.answer_prompt(&answers);
@@ -839,28 +849,32 @@ mod tests {
     #[test]
     fn answers_only_a_first_hidden_password_prompt() {
         let password = prompt("admin@sw1's password: ", false);
-        assert!(should_auto_answer(&password, false, false));
+        assert!(should_auto_answer(&password, "netops", false, false));
         assert!(should_auto_answer(
             &prompt("Password: ", false),
+            "netops",
             false,
             false
         ));
         // A rejected password goes to the user rather than being retried.
-        assert!(!should_auto_answer(&password, true, false));
+        assert!(!should_auto_answer(&password, "netops", true, false));
         // A jump host's prompt must not get the target's password.
-        assert!(!should_auto_answer(&password, false, true));
+        assert!(!should_auto_answer(&password, "netops", false, true));
         assert!(!should_auto_answer(
             &prompt("login as: ", true),
+            "netops",
             false,
             false
         ));
         assert!(!should_auto_answer(
             &prompt("Passphrase for key: ", false),
+            "netops",
             false,
             false
         ));
         assert!(!should_auto_answer(
             &prompt("Verification code: ", false),
+            "netops",
             false,
             false
         ));
@@ -873,13 +887,13 @@ mod tests {
             text: "Password: ".into(),
             echo: false,
         });
-        assert!(should_auto_answer(&both, false, false));
+        assert!(should_auto_answer(&both, "netops", false, false));
         assert_eq!(auto_answers(&both, "pw", "netops"), ["netops", "pw"]);
         // A question that is neither goes to the user, not answered with a password.
         both.fields.push(PromptField {
             text: "Verification code: ".into(),
             echo: false,
         });
-        assert!(!should_auto_answer(&both, false, false));
+        assert!(!should_auto_answer(&both, "netops", false, false));
     }
 }

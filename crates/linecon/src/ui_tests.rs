@@ -4748,7 +4748,7 @@ fn remembering_a_username_and_password_prompt_saves_both_and_reconnect_answers_i
         fields,
     };
     assert!(
-        crate::pane::should_auto_answer(&again, false, false),
+        crate::pane::should_auto_answer(&again, "netops", false, false),
         "saved, but the same prompt asks again on reconnect"
     );
 }
