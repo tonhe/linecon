@@ -112,7 +112,7 @@ per folder or session like any other setting:
 - **On connect** and **On disconnect**: lines of your own, such as `== %S (%H) %Y-%M-%D %h:%m:%s`.
 - **New file** each day or each hour, or past a size.
 
-If a log cannot start or stops on a write error, the window says so, naming the session and the log location, in a strip at the bottom when the sidebar is hidden.
+If a log cannot start or stops on a write error, that session's pane shows a bar saying so in plain words, with a Log settings button and a Dismiss button. The bar goes away once logging starts.
 
 Logs hold whatever the device printed, `show running-config` included, so treat the folder accordingly. Imported
 session files never set where logs go.

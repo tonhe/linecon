@@ -140,6 +140,7 @@ pub struct PaneShared {
     last_log: Mutex<Option<PathBuf>>,
     /// A log that could not start or stopped on a write error, for the window to show once.
     log_problem: Mutex<Option<String>>,
+    log_problem_dismissed: AtomicBool,
 }
 
 impl PaneShared {
@@ -164,6 +165,7 @@ impl PaneShared {
             log_wanted: AtomicBool::new(log_wanted),
             last_log: Mutex::new(None),
             log_problem: Mutex::new(None),
+            log_problem_dismissed: AtomicBool::new(false),
         }
     }
 
@@ -176,10 +178,18 @@ impl PaneShared {
         if log.is_some() || !self.log_wanted.load(Ordering::SeqCst) {
             return Ok(());
         }
-        let opened = SessionLog::create(options.clone()).map_err(|e| e.to_string())?;
+        let opened =
+            SessionLog::create(options.clone()).map_err(|e| plain_log_error(&e, &options.dir))?;
         *self.last_log.lock().unwrap() = Some(opened.path().to_path_buf());
         *log = Some(opened);
+        // Logging works now, so whatever was said about it no longer holds.
+        *self.log_problem.lock().unwrap() = None;
         Ok(())
+    }
+
+    fn set_log_problem(&self, text: String) {
+        self.log_problem_dismissed.store(false, Ordering::SeqCst);
+        *self.log_problem.lock().unwrap() = Some(text);
     }
 
     fn log_output(&self, data: &[u8]) {
@@ -187,9 +197,10 @@ impl PaneShared {
         let Some(open) = log.as_mut() else { return };
         if let Err(e) = open.write(data) {
             eprintln!("session log stopped: {e}");
-            *self.log_problem.lock().unwrap() = Some(format!(
-                "the log stopped and nothing more is being saved ({}): {e}",
-                open.path().display()
+            self.set_log_problem(format!(
+                "Logging stopped and nothing more is being saved ({}). {}.",
+                open.path().display(),
+                capitalise(&plain_reason(&e))
             ));
             *log = None;
             return;
@@ -438,9 +449,19 @@ impl Pane {
         self.shared.close_log();
     }
 
-    /// Why the log could not start or stopped, once.
-    pub fn take_log_problem(&self) -> Option<String> {
-        self.shared.log_problem.lock().unwrap().take()
+    /// Why this session is not being logged, until logging starts or it is dismissed.
+    pub fn log_problem(&self) -> Option<String> {
+        if self.shared.log_problem_dismissed.load(Ordering::SeqCst) {
+            return None;
+        }
+        self.shared.log_problem.lock().unwrap().clone()
+    }
+
+    /// Hides the warning. A new problem brings it back.
+    pub fn dismiss_log_problem(&self) {
+        self.shared
+            .log_problem_dismissed
+            .store(true, Ordering::SeqCst);
     }
 
     pub fn is_logging(&self) -> bool {
@@ -582,6 +603,31 @@ impl Drop for Pane {
 }
 
 /// Marks the pane closed if its pump panics, rather than leaving it looking connected.
+/// The usual reasons a log cannot be written, in plain words. The system's own text is the
+/// fallback.
+fn plain_reason(e: &std::io::Error) -> String {
+    use std::io::ErrorKind;
+    match e.kind() {
+        ErrorKind::NotADirectory => "not a folder".to_string(),
+        ErrorKind::PermissionDenied => "no permission".to_string(),
+        ErrorKind::StorageFull => "the disk is full".to_string(),
+        ErrorKind::ReadOnlyFilesystem => "the disk is read-only".to_string(),
+        _ => e.to_string(),
+    }
+}
+
+fn capitalise(text: &str) -> String {
+    let mut chars = text.chars();
+    chars
+        .next()
+        .map(|c| c.to_uppercase().collect::<String>() + chars.as_str())
+        .unwrap_or_default()
+}
+
+fn plain_log_error(e: &std::io::Error, dir: &std::path::Path) -> String {
+    format!("Could not write to {} ({})", dir.display(), plain_reason(e))
+}
+
 struct PumpGuard(Arc<PaneShared>);
 
 impl Drop for PumpGuard {
@@ -600,11 +646,7 @@ fn pump(session: Arc<Session>, shared: Arc<PaneShared>, spec: PaneSpec, repaint:
     if spec.log.is_some() {
         if let Err(e) = shared.open_log(spec.log.as_ref()) {
             eprintln!("could not start the session log: {e}");
-            let place = spec.log.as_ref().map(|o| o.dir.display().to_string());
-            *shared.log_problem.lock().unwrap() = Some(format!(
-                "could not start the log in {}: {e}",
-                place.unwrap_or_default()
-            ));
+            shared.set_log_problem(format!("Not logging this session. {e}."));
             repaint();
         }
     }

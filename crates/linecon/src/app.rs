@@ -1331,9 +1331,6 @@ impl App {
         }
         for entry in self.panes.values_mut() {
             entry.pane.tick_reconnect();
-            if let Some(problem) = entry.pane.take_log_problem() {
-                self.error = Some(format!("{}: {problem}", entry.pane.spec.name));
-            }
             if entry.pane.reconnect_at.is_some() {
                 ctx.request_repaint_after(Duration::from_millis(500));
             }

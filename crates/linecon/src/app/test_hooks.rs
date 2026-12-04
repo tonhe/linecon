@@ -178,6 +178,14 @@ impl App {
         self.open_in_new_tab(spec);
     }
 
+    pub fn settings_section_for_test(&self) -> String {
+        format!("{:?}", self.settings_section)
+    }
+
+    pub fn start_focused_log_for_test(&self) -> Result<std::path::PathBuf, String> {
+        self.panes[&self.focused_pane().unwrap()].pane.start_log()
+    }
+
     pub fn focused_log_for_test(&self) -> (bool, Option<std::path::PathBuf>) {
         let entry = &self.panes[&self.focused_pane().unwrap()];
         (entry.pane.is_logging(), entry.pane.log_file())
