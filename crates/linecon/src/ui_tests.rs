@@ -3862,6 +3862,40 @@ fn logging_settings_are_all_there() {
     screenshot(&mut h, "settings-logging");
 }
 
+/// A session file from someone else sets the font size, and the window has to survive it.
+#[test]
+fn a_session_file_with_an_absurd_font_size_still_draws() {
+    for size in [65535, 4000, 0] {
+        let mut app = App::new(location());
+        app.import_bundle_for_test(&format!(
+            r#"format = "linecon-sessions-1"
+
+[settings]
+font_size = {size}
+
+[[nodes]]
+kind = "session"
+id = 2
+name = "sw1"
+[nodes.target]
+protocol = "ssh"
+host = "sw1.example"
+"#
+        ));
+        fn find(nodes: &[linecon_config::Node]) -> Option<Id> {
+            nodes.iter().find_map(|node| match node {
+                linecon_config::Node::Session(s) if s.name == "sw1" => Some(s.id),
+                linecon_config::Node::Session(_) => None,
+                linecon_config::Node::Folder(f) => find(&f.children),
+            })
+        }
+        let sw1 = find(&app.config_for_test().nodes).expect("imported");
+        app.add_demo_tab("sw1", Some(sw1), SHOW_VERSION);
+        let mut h = harness(app);
+        h.run_steps(3);
+    }
+}
+
 #[test]
 fn a_token_file_left_by_an_earlier_run_is_removed_when_agent_access_is_off() {
     let s = sample();
