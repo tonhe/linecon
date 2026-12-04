@@ -3885,7 +3885,6 @@ fn a_new_session_can_be_saved_in_a_short_window() {
 }
 
 #[test]
-#[test]
 fn a_password_an_agent_types_at_a_prompt_is_not_kept_in_the_agent_log() {
     use serde_json::json;
     let mut s = sample();
