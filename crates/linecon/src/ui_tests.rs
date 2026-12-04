@@ -5267,3 +5267,440 @@ fn sheet_gives_focus_back_to_the_sidebar_row() {
     assert_eq!(h.state().settings_open_for_test(), None);
     assert!(has_keyboard(&h, "core-sw1"), "the row lost the keyboard");
 }
+
+/// A node's place on screen, in points.
+fn rect_of(h: &Harness<'static, App>, n: &egui_kittest::Node<'_>) -> egui::Rect {
+    use egui_kittest::kittest::NodeT;
+    let b = n.accesskit_node().bounding_box().expect("drawn");
+    let ppp = h.ctx.pixels_per_point();
+    egui::Rect::from_min_max(
+        egui::pos2(b.x0 as f32, b.y0 as f32) / ppp,
+        egui::pos2(b.x1 as f32, b.y1 as f32) / ppp,
+    )
+}
+
+/// The sheet's own rect, from the last frame.
+fn sheet_rect(h: &Harness<'static, App>) -> egui::Rect {
+    let ctx = h.ctx.clone();
+    h.state()
+        .settings_sheet_rect_for_test(&ctx)
+        .expect("no sheet")
+}
+
+/// Everything in the sheet left of this belongs to the section list or the header.
+const SECTION_LIST_EDGE: f32 = 16.0 + 150.0;
+
+/// The sheet's section list, top to bottom: each section's name, its rect and whether it
+/// is the one shown.
+fn sheet_sections(h: &Harness<'static, App>) -> Vec<(String, egui::Rect, bool)> {
+    use egui::accesskit::{Role, Toggled};
+    use egui_kittest::kittest::NodeT;
+    let sheet = sheet_rect(h);
+    let done = rect_of(h, &h.get_by_label("Done"));
+    let mut found: Vec<(String, egui::Rect, bool)> = h
+        .query_all(egui_kittest::kittest::By::new().role(Role::Button))
+        .filter_map(|n| {
+            let r = rect_of(h, &n);
+            let in_list = sheet.contains(r.min)
+                && r.min.x < sheet.left() + SECTION_LIST_EDGE
+                && r.max.y < done.top()
+                && n.accesskit_node()
+                    .label()
+                    .is_some_and(|l| l != "Close settings");
+            in_list.then(|| {
+                let a = n.accesskit_node();
+                (
+                    a.label().unwrap().to_string(),
+                    r,
+                    a.toggled() == Some(Toggled::True),
+                )
+            })
+        })
+        .collect();
+    found.sort_by(|a, b| {
+        (a.1.top(), a.1.left())
+            .partial_cmp(&(b.1.top(), b.1.left()))
+            .unwrap()
+    });
+    found
+}
+
+fn section_names(h: &Harness<'static, App>) -> Vec<String> {
+    sheet_sections(h).into_iter().map(|s| s.0).collect()
+}
+
+/// The section the sheet shows now.
+fn current_section(h: &Harness<'static, App>) -> String {
+    let current: Vec<String> = sheet_sections(h)
+        .into_iter()
+        .filter(|s| s.2)
+        .map(|s| s.0)
+        .collect();
+    assert_eq!(current.len(), 1, "one section is marked: {current:?}");
+    current[0].clone()
+}
+
+fn choose_section(h: &mut Harness<'static, App>, name: &str) {
+    use egui::accesskit::Role;
+    let sheet = sheet_rect(h);
+    let ppp = h.ctx.pixels_per_point() as f64;
+    let edge = (sheet.left() + SECTION_LIST_EDGE) as f64 * ppp;
+    h.get(
+        egui_kittest::kittest::By::new()
+            .role(Role::Button)
+            .label(name)
+            .predicate(move |n| n.bounding_box().is_some_and(|b| b.x0 < edge)),
+    )
+    .click();
+    h.run_steps(3);
+}
+
+/// How many times each setting's name appears in the settings area of the sheet: as a
+/// row label, or as the name of a checkbox or disclosure that has no separate label.
+fn settings_shown(h: &Harness<'static, App>) -> std::collections::HashMap<String, usize> {
+    use egui::accesskit::Role;
+    use egui_kittest::kittest::NodeT;
+    let sheet = sheet_rect(h);
+    let mut labels = std::collections::HashMap::<String, usize>::new();
+    let mut others = std::collections::HashMap::<String, usize>::new();
+    for n in h.query_all(egui_kittest::kittest::By::new().predicate(|_| true)) {
+        let a = n.accesskit_node();
+        // A label's text is its value; a control's name is its label.
+        let Some(name) = a.label().or_else(|| a.value()) else {
+            continue;
+        };
+        if a.bounding_box().is_none() {
+            continue;
+        }
+        let r = rect_of(h, &n);
+        if r.min.x < sheet.left() + SECTION_LIST_EDGE || r.max.x > sheet.right() {
+            continue;
+        }
+        match a.role() {
+            Role::Label => *labels.entry(name.to_string()).or_default() += 1,
+            Role::CheckBox | Role::DisclosureTriangle => {
+                *others.entry(name.to_string()).or_default() += 1
+            }
+            _ => {}
+        }
+    }
+    for (name, count) in others {
+        labels.entry(name).or_insert(count);
+    }
+    labels
+}
+
+/// Every setting is in exactly one section, and each target has the sections it should,
+/// in order (FR-006, SC-002).
+#[test]
+fn sheet_has_every_setting() {
+    const TERMINAL: &[&str] = &[
+        "Theme",
+        "Font size",
+        "Scrollback lines",
+        "Copy on select",
+        "Highlight states and addresses",
+    ];
+    const LOGGING: &[&str] = &[
+        "Session logging",
+        "Log folder",
+        "File name",
+        "Add to a log with the same name",
+        "Raw: keep escape sequences",
+        "Start of each line",
+        "On connect",
+        "On disconnect",
+        "New file",
+        "Also past this many MB (0: no limit)",
+    ];
+    const SSH: &[&str] = &[
+        "Legacy algorithms",
+        "Algorithm order",
+        "Ciphers",
+        "Key exchange",
+        "Host keys",
+        "Jump host",
+        "Port forwards",
+        "Keepalive seconds",
+        "Reconnect automatically",
+    ];
+    const SERIAL: &[&str] = &[
+        "Console preset",
+        "Baud rate",
+        "Data bits",
+        "Parity",
+        "Flow control",
+    ];
+    const SNIPPETS: &[&str] = &["Snippets"];
+    const LOGINS: &[&str] = &["All logins"];
+    let sample_app = sample();
+    let core_sw = sample_app.core_sw;
+    let bench = session_named(&sample_app.app, "Bench console").unwrap();
+    let datacenter = sample_app
+        .app
+        .config
+        .nodes
+        .iter()
+        .find(|n| n.name() == "Datacenter")
+        .unwrap()
+        .id();
+    type Sections<'a> = Vec<(&'a str, &'a [&'a str])>;
+    let targets: Vec<(&str, Option<Id>, Sections)> = vec![
+        (
+            "an SSH session",
+            Some(core_sw),
+            vec![
+                (
+                    "Connection",
+                    &["Name", "Protocol", "Host", "Port", "Login"][..],
+                ),
+                ("Terminal", TERMINAL),
+                ("Logging", LOGGING),
+                ("SSH", SSH),
+            ],
+        ),
+        (
+            "a serial session",
+            Some(bench),
+            vec![
+                (
+                    "Connection",
+                    &["Name", "Protocol", "Serial device", "Login"][..],
+                ),
+                ("Terminal", TERMINAL),
+                ("Logging", LOGGING),
+                ("SSH", SSH),
+                ("Serial", SERIAL),
+            ],
+        ),
+        (
+            "a folder",
+            Some(datacenter),
+            vec![
+                // The folder's Name field comes with US3 (sheet_renames_a_folder).
+                ("Connection", &["Login"][..]),
+                ("Terminal", TERMINAL),
+                ("Logging", LOGGING),
+                ("SSH", SSH),
+                ("Serial", SERIAL),
+                ("Snippets", SNIPPETS),
+            ],
+        ),
+        (
+            "global settings",
+            None,
+            vec![
+                (
+                    "Connection",
+                    &["Login", "Always trust and remember new host keys"][..],
+                ),
+                ("Terminal", TERMINAL),
+                ("Logging", LOGGING),
+                ("SSH", SSH),
+                ("Serial", SERIAL),
+                ("Snippets", SNIPPETS),
+                ("Logins", LOGINS),
+            ],
+        ),
+    ];
+    for (what, target, sections) in targets {
+        let mut app = sample().app;
+        match target {
+            Some(id) => app.inspect(id),
+            None => app.inspect_root_for_test(),
+        }
+        let mut h = harness(app);
+        h.run_steps(3);
+        let names: Vec<&str> = sections.iter().map(|s| s.0).collect();
+        assert_eq!(section_names(&h), names, "sections of {what}");
+        let mut shown = Vec::new();
+        for (section, _) in &sections {
+            choose_section(&mut h, section);
+            if *section == "SSH" && h.query_by_label("Ciphers").is_none() {
+                h.get_by_label("Algorithm order").click();
+                h.run_steps(3);
+            }
+            assert_eq!(current_section(&h), *section, "{what}");
+            shown.push(settings_shown(&h));
+        }
+        for (i, (section, settings)) in sections.iter().enumerate() {
+            for setting in *settings {
+                for (j, (other, _)) in sections.iter().enumerate() {
+                    let count = shown[j].get(*setting).copied().unwrap_or(0);
+                    let want = usize::from(i == j);
+                    assert_eq!(
+                        count, want,
+                        "{what}: \"{setting}\" belongs in {section}, found {count} times in {other}"
+                    );
+                }
+            }
+        }
+    }
+}
+
+/// Each row says where its value comes from, and stopping an override goes back to it
+/// (FR-008).
+#[test]
+fn sheet_shows_where_values_come_from() {
+    let s = sample();
+    let id = s.core_sw;
+    let mut app = s.app;
+    app.inspect(id);
+    let mut h = harness(app);
+    h.run_steps(3);
+    choose_section(&mut h, "Terminal");
+    let on_theme_row = |h: &Harness<'static, App>, tag: &str| {
+        let theme = rect_of(h, &row_control(h, egui::accesskit::Role::Label, "Theme"));
+        h.query_all_by_label(tag)
+            .any(|n| (rect_of(h, &n).center().y - theme.center().y).abs() < 8.0)
+    };
+    assert!(on_theme_row(&h, "from Datacenter"));
+    h.state_mut().config.overrides_mut(id).unwrap().theme = Some("Solarized Dark".into());
+    h.run_steps(3);
+    assert!(on_theme_row(&h, "set here"));
+    clear_button_of_row(&h, "Theme").click();
+    h.run_steps(3);
+    assert_eq!(h.state_mut().config.overrides_mut(id).unwrap().theme, None);
+    assert!(on_theme_row(&h, "from Datacenter"));
+    assert!(!on_theme_row(&h, "set here"));
+}
+
+/// The sections are a list down the left, one per line (FR-006, #120).
+#[test]
+fn sheet_sections_are_one_per_line() {
+    let mut app = App::new(location());
+    app.inspect_root_for_test();
+    let mut h = harness(app);
+    h.run_steps(3);
+    let sections = sheet_sections(&h);
+    assert_eq!(sections.len(), 7, "{sections:?}");
+    for pair in sections.windows(2) {
+        let (a, b) = (&pair[0], &pair[1]);
+        assert!(
+            b.1.top() >= a.1.bottom() - 0.5,
+            "{} is not below {}",
+            b.0,
+            a.0
+        );
+        assert!(
+            (b.1.left() - a.1.left()).abs() < 0.5,
+            "{} and {} do not line up",
+            a.0,
+            b.0
+        );
+    }
+    screenshot(&mut h, "settings-sections");
+}
+
+/// In a small window only the settings scroll: the header, the section list and Done
+/// stay where they are, and the sheet keeps its margin (FR-005, SC-006).
+#[test]
+fn sheet_only_the_settings_scroll() {
+    let s = sample();
+    let id = s.core_sw;
+    let mut app = s.app;
+    app.inspect(id);
+    let window = egui::vec2(640.0, 400.0);
+    let mut h = Harness::builder()
+        .with_size(window)
+        .with_pixels_per_point(2.0)
+        .with_max_steps(8)
+        .build_ui_state(|ui, app: &mut App| app.show(ui), app);
+    h.run_steps(3);
+    choose_section(&mut h, "Logging");
+    let sheet = sheet_rect(&h);
+    assert!(
+        sheet.left() >= 24.0 - 0.5
+            && sheet.top() >= 24.0 - 0.5
+            && sheet.right() <= window.x - 24.0 + 0.5
+            && sheet.bottom() <= window.y - 24.0 + 0.5,
+        "{sheet:?}"
+    );
+    let fixed = |h: &Harness<'static, App>| {
+        let title = h
+            .query_all_by_label("core-sw1")
+            .map(|n| rect_of(h, &n))
+            .find(|r| sheet.contains(r.min))
+            .expect("the header title");
+        (
+            title,
+            sheet_sections(h),
+            rect_of(h, &h.get_by_label("Done")),
+        )
+    };
+    let before = fixed(&h);
+    let last = "Also past this many MB (0: no limit)";
+    assert!(
+        rect_of(&h, &h.get_by_label(last)).top() > sheet.bottom(),
+        "the last row already fits, nothing to scroll"
+    );
+    h.get_by_label(last).scroll_to_me();
+    h.run_steps(4);
+    let row = rect_of(&h, &h.get_by_label(last));
+    assert!(sheet.contains(row.center()), "{row:?} not in {sheet:?}");
+    assert_eq!(fixed(&h), before, "something besides the settings moved");
+}
+
+/// The sheet reopens on the section it last showed when the target has it, and on
+/// Connection when it does not (FR-010).
+#[test]
+fn sheet_reopens_on_the_last_section() {
+    let mut s = sample();
+    let id = s.core_sw;
+    let bench = session_named(&s.app, "Bench console").unwrap();
+    s.app.add_demo_tab("core-sw1", Some(id), SHOW_VERSION);
+    let mut h = harness(s.app);
+    h.run_steps(3);
+    open_session_settings(&mut h);
+    assert_eq!(current_section(&h), "Connection");
+    choose_section(&mut h, "Logging");
+    h.key_press(egui::Key::Escape);
+    h.run_steps(3);
+    assert_eq!(h.state().settings_open_for_test(), None);
+    open_session_settings(&mut h);
+    assert_eq!(current_section(&h), "Logging");
+    h.key_press(egui::Key::Escape);
+    h.run_steps(3);
+    h.state_mut().inspect(bench);
+    h.run_steps(3);
+    assert_eq!(current_section(&h), "Logging");
+    choose_section(&mut h, "Serial");
+    h.key_press(egui::Key::Escape);
+    h.run_steps(3);
+    open_session_settings(&mut h);
+    assert_eq!(h.state().settings_open_for_test(), Some(Some(id)));
+    assert_eq!(
+        current_section(&h),
+        "Connection",
+        "an SSH session has no Serial"
+    );
+}
+
+/// A session that becomes serial gains the Serial section, and one that stops being
+/// serial loses it; when the shown section goes, the sheet shows Connection.
+#[test]
+fn sheet_follows_a_protocol_change() {
+    let s = sample();
+    let bench = session_named(&s.app, "Bench console").unwrap();
+    let mut app = s.app;
+    app.inspect(bench);
+    let mut h = harness(app);
+    h.run_steps(3);
+    choose_section(&mut h, "Serial");
+    let set = |h: &mut Harness<'static, App>, protocol| {
+        let Some(linecon_config::Node::Session(session)) = h.state_mut().config.find_mut(bench)
+        else {
+            panic!("no session");
+        };
+        session.target.protocol = protocol;
+        h.run_steps(3);
+    };
+    set(&mut h, Protocol::Ssh);
+    assert!(!section_names(&h).contains(&"Serial".to_string()));
+    assert_eq!(current_section(&h), "Connection");
+    h.get_by_label("Host");
+    choose_section(&mut h, "Terminal");
+    set(&mut h, Protocol::Serial);
+    assert_eq!(section_names(&h).last().map(String::as_str), Some("Serial"));
+    assert_eq!(current_section(&h), "Terminal", "still there, so it stays");
+}
