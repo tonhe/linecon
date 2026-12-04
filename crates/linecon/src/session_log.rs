@@ -643,6 +643,24 @@ mod tests {
     }
 
     #[test]
+    #[ignore = "fails until the log cleaner limits the column a device can move to"]
+    fn a_far_cursor_move_from_the_device_stays_small() {
+        // The device moves the cursor far right, prints one character and ends the line.
+        let lines = clean(&[b"\x1b[50000000Cx\r\n"]);
+        assert_eq!(lines.len(), 1);
+        assert!(
+            lines[0].chars().count() <= 10_000,
+            "one character became a line of {} characters",
+            lines[0].chars().count()
+        );
+        // The same with a column, and with a count too large to add to.
+        let lines = clean(&[b"\x1b[50000000Gx\r\n"]);
+        assert!(lines[0].chars().count() <= 10_000);
+        let lines = clean(&[b"\x1b[18446744073709551615C\x1b[5C\r\nok\r\n"]);
+        assert_eq!(lines.last().map(String::as_str), Some("ok"));
+    }
+
+    #[test]
     fn safe_names() {
         assert_eq!(safe_name("a b/c:d"), "a_b_c_d");
         assert_eq!(safe_name("../.."), "_____");
