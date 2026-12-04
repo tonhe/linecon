@@ -4612,3 +4612,38 @@ fn closing_a_tab_before_it_gets_the_keyboard_leaves_no_claim() {
     assert!(h.ctx.memory(|m| m.focused()).is_some());
     assert!(!h.state().keyboard_on_terminal_for_test(&h.ctx));
 }
+
+// A prompt that clears by itself must not take the keyboard from a field the user moved to.
+#[test]
+fn a_prompt_that_clears_does_not_take_the_keyboard_from_the_quick_connect_box() {
+    let (app, id, _) = open_focus_app();
+    let mut h = harness(app);
+    h.run();
+    h.state_mut().open_saved_for_test(id);
+    h.state_mut()
+        .demo_pending(Pending::HostKey(host_key_prompt(Vec::new(), false)));
+    h.run_steps(3);
+    h.get_by_label("Quick connect").click();
+    h.run_steps(2);
+    h.state_mut().clear_pending_for_test();
+    h.run_steps(4);
+    assert!(
+        has_keyboard(&h, "Quick connect"),
+        "the box lost the keyboard when the prompt cleared"
+    );
+}
+
+#[test]
+fn splitting_a_pane_puts_the_keyboard_in_the_new_pane() {
+    let (app, _, name) = open_focus_app();
+    let mut h = harness(app);
+    h.run();
+    h.state_mut().add_demo_tab("demo", None, b"hi");
+    h.run_steps(3);
+    h.get_by_label("Quick connect").click();
+    h.run_steps(2);
+    h.state_mut().split_focused_for_test();
+    h.run_steps(4);
+    let _ = name;
+    assert!(h.state().keyboard_on_terminal_for_test(&h.ctx));
+}

@@ -136,6 +136,18 @@ impl App {
         });
         // A session just opened. Whatever widget opened it (a sidebar row, a menu, the editor)
         // gives up the keyboard, unless a prompt came first: that keeps it until it closes.
+        // The claim is for a prompt the user answers. It is dropped when the prompt goes away
+        // by itself (the session closed), or when the user clicks somewhere else meanwhile.
+        if self.claim_keyboard == Some(id) {
+            let closed = matches!(entry.pane.status(), crate::pane::Status::Closed { .. });
+            let clicked_away = ctx.input(|i| {
+                i.pointer.any_pressed()
+                    && i.pointer.interact_pos().is_some_and(|p| !rect.contains(p))
+            });
+            if closed || clicked_away {
+                self.claim_keyboard = None;
+            }
+        }
         if self.claim_keyboard == Some(id) && is_focused_pane && !overlay_open && !has_pending {
             self.claim_keyboard = None;
             if let Some(held) = ctx.memory(|m| m.focused()) {

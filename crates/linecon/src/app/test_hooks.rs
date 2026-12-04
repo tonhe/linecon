@@ -388,6 +388,15 @@ impl App {
             .unwrap_or_default()
     }
 
+    pub fn clear_pending_for_test(&mut self) {
+        let id = self.focused_pane().unwrap();
+        *self.panes[&id].pane.shared.pending.lock().unwrap() = None;
+    }
+
+    pub fn split_focused_for_test(&mut self) {
+        self.split_focused(false);
+    }
+
     pub fn focused_pending_is_none(&self) -> bool {
         let id = self.focused_pane().unwrap();
         self.panes[&id]

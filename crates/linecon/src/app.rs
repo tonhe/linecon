@@ -941,6 +941,8 @@ impl App {
         let tab = &mut self.tabs[self.active_tab];
         tab.layout.split(focused, new, vertical);
         tab.focused = new;
+        // Like a new tab, the new pane gets the keyboard from whatever had it.
+        self.claim_keyboard = Some(new);
     }
 
     fn close_pane(&mut self, id: PaneId) {
