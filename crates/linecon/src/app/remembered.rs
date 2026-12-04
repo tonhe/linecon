@@ -65,7 +65,7 @@ impl App {
 
     pub(super) fn remembered_now(&self) -> Remembered {
         let mut open_sessions = Vec::new();
-        for tab in &self.tabs {
+        for tab in self.tabs() {
             let mut panes = Vec::new();
             tab.layout.panes(&mut panes);
             for pane in panes {
@@ -76,7 +76,7 @@ impl App {
             }
         }
         // Not yet taken up, so still worth offering next time.
-        if self.tabs.is_empty() {
+        if self.tabs().is_empty() {
             open_sessions.clone_from(&self.reopen_offer);
         }
         Remembered {

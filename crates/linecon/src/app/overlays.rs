@@ -246,7 +246,7 @@ impl App {
 
     pub(super) fn open_new_tab_picker(&mut self) {
         self.open_connection_finder();
-        self.picking_new_tab = true;
+        self.set_picking_new_tab(true);
     }
 
     pub(super) fn palette_overlay(&mut self, ctx: &egui::Context, chrome: &Chrome) {
@@ -372,7 +372,7 @@ impl App {
             close = true;
         }
         if close {
-            self.picking_new_tab = false;
+            self.set_picking_new_tab(false);
             ctx.memory_mut(|m| m.surrender_focus(egui::Id::unique("linecon-palette-input")));
         } else {
             self.palette = Some((query, selected));

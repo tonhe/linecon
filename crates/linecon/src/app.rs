@@ -61,6 +61,8 @@ use overlays::*;
 use updates::*;
 mod transfer;
 mod updates;
+mod windows;
+use windows::{DropTarget, TabDrag};
 
 pub type PaneId = u64;
 
@@ -279,15 +281,19 @@ pub struct App {
     update_started: bool,
     /// The message `info` held last frame and when it appeared, so it can fade.
     info_shown: Option<(String, Instant)>,
-    tabs: Vec<Tab>,
-    active_tab: usize,
+    /// The windows tabs live in; the main window is first and always there.
+    windows: Vec<windows::TabWindow>,
+    /// The window being drawn; between frames, the one in front.
+    current: usize,
+    /// Whether extra windows can open: not when drawn without a GPU.
+    multi_window: bool,
     panes: HashMap<PaneId, PaneEntry>,
     next_pane: PaneId,
     sidebar_open: bool,
     /// Set by Focus Sidebar; the sidebar takes the keyboard on its next frame.
     focus_sidebar: bool,
-    /// The tab being dragged along the tab bar, by its place there.
-    tab_drag: Option<usize>,
+    /// The tab being dragged by its label.
+    tab_drag: Option<windows::TabDrag>,
     /// Saved sessions open last time, offered on the empty window until taken up.
     reopen_offer: Vec<Id>,
     /// Those still to open, after the offer was taken.
@@ -296,9 +302,6 @@ pub struct App {
     palette: Option<(String, usize)>,
     /// The palette is only finding connections, not commands.
     palette_connections_only: bool,
-    /// A new tab that has not been given a connection yet. It only becomes a real tab once
-    /// something is chosen, so closing it leaves nothing behind.
-    picking_new_tab: bool,
     about_open: bool,
     manager_open: bool,
     manager_search: String,
@@ -577,8 +580,9 @@ impl App {
             update_rx: None,
             update_started: false,
             info_shown: None,
-            tabs: Vec::new(),
-            active_tab: 0,
+            windows: vec![windows::TabWindow::new()],
+            current: 0,
+            multi_window: true,
             panes: HashMap::new(),
             next_pane: 1,
             sidebar_open: true,
@@ -589,7 +593,6 @@ impl App {
             quick_connect: String::new(),
             palette: None,
             palette_connections_only: false,
-            picking_new_tab: false,
             about_open: false,
             manager_open: false,
             manager_search: String::new(),
@@ -722,7 +725,7 @@ impl App {
     }
 
     fn focused_pane(&self) -> Option<PaneId> {
-        self.tabs.get(self.active_tab).map(|t| t.focused)
+        self.current_tab().map(|t| t.focused)
     }
 
     fn theme_named(&self, name: &str) -> Theme {
@@ -989,11 +992,11 @@ impl App {
     fn open_in_new_tab(&mut self, spec: PaneSpec) {
         let repaint = self.repaint.clone().unwrap_or_else(|| Arc::new(|| {}));
         let id = self.add_pane(Pane::new(spec, repaint));
-        self.tabs.push(Tab {
+        self.tabs_mut().push(Tab {
             layout: Layout::Leaf(id),
             focused: id,
         });
-        self.active_tab = self.tabs.len() - 1;
+        self.set_active_tab(self.tabs().len() - 1);
         self.claim_keyboard = Some(id);
         self.claim_fresh = true;
     }
@@ -1028,7 +1031,7 @@ impl App {
         };
         let repaint = self.repaint.clone().unwrap_or_else(|| Arc::new(|| {}));
         let new = self.add_pane(Pane::new(spec, repaint));
-        let tab = &mut self.tabs[self.active_tab];
+        let tab = self.current_tab_mut().expect("a tab in front");
         tab.layout.split(focused, new, vertical);
         tab.focused = new;
         // Like a new tab, the new pane gets the keyboard from whatever had it.
@@ -1042,26 +1045,29 @@ impl App {
             self.claim_keyboard = None;
         }
         let mut empty = None;
-        for (index, tab) in self.tabs.iter_mut().enumerate() {
-            let mut panes = Vec::new();
-            tab.layout.panes(&mut panes);
-            if panes.contains(&id) {
-                if !tab.layout.remove(id) {
-                    empty = Some(index);
-                } else if tab.focused == id {
-                    let mut left = Vec::new();
-                    tab.layout.panes(&mut left);
-                    tab.focused = left[0];
+        for (w, window) in self.windows.iter_mut().enumerate() {
+            for (index, tab) in window.tabs.iter_mut().enumerate() {
+                let mut panes = Vec::new();
+                tab.layout.panes(&mut panes);
+                if panes.contains(&id) {
+                    if !tab.layout.remove(id) {
+                        empty = Some((w, index));
+                    } else if tab.focused == id {
+                        let mut left = Vec::new();
+                        tab.layout.panes(&mut left);
+                        tab.focused = left[0];
+                    }
                 }
             }
         }
-        if let Some(index) = empty {
-            self.tabs.remove(index);
+        if let Some((w, index)) = empty {
+            let window = &mut self.windows[w];
+            window.tabs.remove(index);
             // Stay on the same tab, since typing goes wherever this points.
-            if index < self.active_tab {
-                self.active_tab -= 1;
+            if index < window.active_tab {
+                window.active_tab -= 1;
             }
-            self.active_tab = self.active_tab.min(self.tabs.len().saturating_sub(1));
+            window.active_tab = window.active_tab.min(window.tabs.len().saturating_sub(1));
         }
     }
 
@@ -1069,22 +1075,24 @@ impl App {
     /// that no longer exists would be blank and impossible to close.
     fn repair_tabs(&mut self) {
         let panes = &self.panes;
-        self.tabs.retain_mut(|tab| {
-            let mut ids = Vec::new();
-            tab.layout.panes(&mut ids);
-            for id in ids.iter().filter(|id| !panes.contains_key(id)) {
-                if !tab.layout.remove(*id) {
-                    return false;
+        for window in &mut self.windows {
+            window.tabs.retain_mut(|tab| {
+                let mut ids = Vec::new();
+                tab.layout.panes(&mut ids);
+                for id in ids.iter().filter(|id| !panes.contains_key(id)) {
+                    if !tab.layout.remove(*id) {
+                        return false;
+                    }
                 }
-            }
-            let mut left = Vec::new();
-            tab.layout.panes(&mut left);
-            if !left.contains(&tab.focused) {
-                tab.focused = left[0];
-            }
-            true
-        });
-        self.active_tab = self.active_tab.min(self.tabs.len().saturating_sub(1));
+                let mut left = Vec::new();
+                tab.layout.panes(&mut left);
+                if !left.contains(&tab.focused) {
+                    tab.focused = left[0];
+                }
+                true
+            });
+            window.active_tab = window.active_tab.min(window.tabs.len().saturating_sub(1));
+        }
     }
 
     fn run_command(&mut self, ctx: &egui::Context, command: Command) {
@@ -1098,18 +1106,18 @@ impl App {
                 }
             }
             Command::NextTab => {
-                if !self.tabs.is_empty() {
-                    self.active_tab = (self.active_tab + 1) % self.tabs.len();
+                if !self.tabs().is_empty() {
+                    self.set_active_tab((self.active_tab() + 1) % self.tabs().len());
                 }
             }
             Command::MoveTabLeft => {
-                if self.active_tab > 0 && self.active_tab < self.tabs.len() {
-                    self.move_tab(self.active_tab, self.active_tab - 1);
+                if self.active_tab() > 0 && self.active_tab() < self.tabs().len() {
+                    self.move_tab(self.active_tab(), self.active_tab() - 1);
                 }
             }
             Command::MoveTabRight => {
-                if self.active_tab + 1 < self.tabs.len() {
-                    self.move_tab(self.active_tab, self.active_tab + 1);
+                if self.active_tab() + 1 < self.tabs().len() {
+                    self.move_tab(self.active_tab(), self.active_tab() + 1);
                 }
             }
             // There is nothing to toggle when the session manager replaces it.
@@ -1184,9 +1192,9 @@ impl App {
                 }
             }
             Command::NewTab => {
-                if self.picking_new_tab {
+                if self.picking_new_tab() {
                     self.palette = None;
-                    self.picking_new_tab = false;
+                    self.set_picking_new_tab(false);
                 } else {
                     self.open_new_tab_picker();
                 }
@@ -1358,13 +1366,13 @@ impl App {
     /// Puts the tab at `from` at `to`. The active tab stays the same tab, wherever it lands,
     /// so typing keeps going to the device it was going to.
     fn move_tab(&mut self, from: usize, to: usize) {
-        if from >= self.tabs.len() || to >= self.tabs.len() || from == to {
+        if from >= self.tabs().len() || to >= self.tabs().len() || from == to {
             return;
         }
-        let tab = self.tabs.remove(from);
-        self.tabs.insert(to, tab);
-        let active = self.active_tab;
-        self.active_tab = if active == from {
+        let tab = self.tabs_mut().remove(from);
+        self.tabs_mut().insert(to, tab);
+        let active = self.active_tab();
+        self.set_active_tab(if active == from {
             to
         } else if from < active && to >= active {
             active - 1
@@ -1372,11 +1380,11 @@ impl App {
             active + 1
         } else {
             active
-        };
+        });
     }
 
     fn step_pane(&mut self, forward: bool) {
-        if let Some(tab) = self.tabs.get_mut(self.active_tab) {
+        if let Some(tab) = self.current_tab_mut() {
             let mut panes = Vec::new();
             tab.layout.panes(&mut panes);
             if let Some(pos) = panes.iter().position(|p| *p == tab.focused) {
@@ -1441,7 +1449,7 @@ impl App {
         self.handle_shortcuts(&ctx);
         self.import_dropped_themes(&ctx);
         self.continue_reopening();
-        if !self.tabs.is_empty() {
+        if !self.tabs().is_empty() {
             self.reopen_offer.clear();
         }
         for entry in self.panes.values_mut() {
@@ -1527,7 +1535,7 @@ impl App {
                 )
                 .show(ui, |ui| self.files_panel(ui, &chrome));
         }
-        if self.tabs.len() > 1 || self.picking_new_tab {
+        if self.tabs().len() > 1 || self.picking_new_tab() {
             Panel::top("tabs")
                 .exact_size(34.0)
                 .frame(
@@ -1542,13 +1550,13 @@ impl App {
         let background = style::color(chrome_theme.background);
         ui.painter()
             .rect_filled(central, CornerRadius::ZERO, background);
-        if self.tabs.is_empty() || self.picking_new_tab {
+        if self.tabs().is_empty() || self.picking_new_tab() {
             self.empty_state(ui, central, &chrome);
-        } else if let Some(layout) = self.tabs.get(self.active_tab).map(|t| t.layout.clone()) {
+        } else if let Some(layout) = self.current_tab().map(|t| t.layout.clone()) {
             // The copy only carries divider positions back. Nothing may change the
             // set of panes while drawing: closes wait in `closing` until afterwards.
             let layout = self.draw_layout(ui, &layout, central, &chrome);
-            if let Some(tab) = self.tabs.get_mut(self.active_tab) {
+            if let Some(tab) = self.current_tab_mut() {
                 tab.layout = layout;
             }
         }

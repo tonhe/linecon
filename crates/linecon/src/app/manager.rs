@@ -10,19 +10,19 @@ impl App {
         if !self.manager_open {
             self.manager_wants_focus = true;
             self.manager_position = None;
-            self.manager_tabs_seen = self.tabs.len();
+            self.manager_tabs_seen = self.tabs().len();
             return;
         }
         // What was just opened is in the main window, so that is where to go.
-        if self.tabs.len() > self.manager_tabs_seen {
-            self.manager_tabs_seen = self.tabs.len();
+        if self.tabs().len() > self.manager_tabs_seen {
+            self.manager_tabs_seen = self.tabs().len();
             self.manager_open = false;
             self.manager_search.clear();
             ctx.send_viewport_cmd_to(egui::ViewportId::ROOT, egui::ViewportCommand::Focus);
             ctx.request_repaint();
             return;
         }
-        self.manager_tabs_seen = self.tabs.len();
+        self.manager_tabs_seen = self.tabs().len();
         const SIZE: egui::Vec2 = vec2(900.0, 600.0);
         if self.manager_position.is_none() {
             // Over the main window, whichever monitor that is on.
@@ -54,7 +54,7 @@ impl App {
             },
         );
         // Opened during this frame: the next one closes the window.
-        if self.tabs.len() > self.manager_tabs_seen {
+        if self.tabs().len() > self.manager_tabs_seen {
             ctx.request_repaint();
         }
     }

@@ -180,7 +180,7 @@ impl App {
 
         let broadcasting = entry.broadcast;
         if output.clicked {
-            if let Some(tab) = self.tabs.get_mut(self.active_tab) {
+            if let Some(tab) = self.current_tab_mut() {
                 tab.focused = id;
             }
         }
@@ -197,8 +197,7 @@ impl App {
 
         // Focus and broadcast are shown on the pane's edge, nothing more.
         let multiple = self
-            .tabs
-            .get(self.active_tab)
+            .current_tab()
             .is_some_and(|t| matches!(t.layout, Layout::Split { .. }));
         let agent = self.panes.get(&id).map_or(Access::None, |e| e.agent);
         if agent != Access::None {
@@ -303,14 +302,18 @@ impl App {
     pub(super) fn tab_bar(&mut self, ui: &mut Ui, chrome: &Chrome) {
         let mut close = None;
         // Each tab's place on the bar, close button included, to find where a drag lands.
-        let mut places: Vec<Rect> = Vec::with_capacity(self.tabs.len());
+        let mut places: Vec<Rect> = Vec::with_capacity(self.tabs().len());
         let mut dropped = false;
-        if self.tab_drag.is_some_and(|from| from >= self.tabs.len()) {
+        let current = self.current;
+        if self
+            .tab_drag
+            .is_some_and(|d| d.tab >= self.windows.get(d.window).map_or(0, |w| w.tabs.len()))
+        {
             self.tab_drag = None;
         }
         ui.horizontal_centered(|ui| {
-            for index in 0..self.tabs.len() {
-                let focused = self.tabs[index].focused;
+            for index in 0..self.tabs().len() {
+                let focused = self.tabs()[index].focused;
                 let (title, status) = match self.panes.get(&focused) {
                     Some(entry) => {
                         let title = entry.pane.shared.title.lock().unwrap().clone();
@@ -323,7 +326,7 @@ impl App {
                     }
                     None => (String::new(), Status::Connecting),
                 };
-                let selected = index == self.active_tab && !self.picking_new_tab;
+                let selected = index == self.active_tab() && !self.picking_new_tab();
                 let short: String = title.chars().take(24).collect();
                 let dot = match status {
                     Status::Live => chrome.success,
@@ -353,14 +356,22 @@ impl App {
                     .response
                     .interact(Sense::click_and_drag());
                 if response.drag_started() {
-                    self.tab_drag = Some(index);
+                    self.tab_drag = Some(TabDrag {
+                        window: current,
+                        tab: index,
+                        target: DropTarget::Nothing,
+                    });
                 }
-                if response.drag_stopped() && self.tab_drag == Some(index) {
+                if response.drag_stopped()
+                    && self
+                        .tab_drag
+                        .is_some_and(|d| d.window == current && d.tab == index)
+                {
                     dropped = true;
                 }
                 if response.clicked() {
-                    self.active_tab = index;
-                    self.picking_new_tab = false;
+                    self.set_active_tab(index);
+                    self.set_picking_new_tab(false);
                     self.palette = None;
                 }
                 let close_button = ui
@@ -378,7 +389,7 @@ impl App {
                     close = Some(index);
                 }
             }
-            if self.picking_new_tab {
+            if self.picking_new_tab() {
                 Frame::new()
                     .fill(chrome.raised)
                     .corner_radius(6)
@@ -402,7 +413,7 @@ impl App {
         // The whole tab, splits and all: closing one pane of it is a different command.
         if let Some(index) = close {
             let mut panes = Vec::new();
-            if let Some(tab) = self.tabs.get(index) {
+            if let Some(tab) = self.tabs().get(index) {
                 tab.layout.panes(&mut panes);
             }
             for id in panes {
@@ -413,28 +424,35 @@ impl App {
 
     /// Shows where a dragged tab will land, and moves it there when it is let go.
     fn tab_drop(&mut self, ui: &Ui, chrome: &Chrome, places: &[Rect], dropped: bool) {
-        let Some(from) = self.tab_drag else {
+        let Some(drag) = self.tab_drag.as_mut() else {
             return;
         };
+        let from = drag.tab;
         let pointer = ui.ctx().pointer_interact_pos();
-        let slot = pointer.and_then(|pos| drop_slot(places, pos.x));
+        drag.target = match pointer.and_then(|pos| drop_slot(places, pos.x)) {
+            // Either edge of the tab itself puts it back where it was.
+            Some(slot) if slot != from && slot != from + 1 => DropTarget::Row {
+                window: drag.window,
+                slot,
+            },
+            _ => DropTarget::Nothing,
+        };
+        let target = drag.target;
         if dropped {
             self.tab_drag = None;
-            if let Some(slot) = slot {
-                // Removing the tab first shifts every place after it down by one.
-                let to = if slot > from { slot - 1 } else { slot };
-                self.move_tab(from, to);
+            if let DropTarget::Row { window, slot } = target {
+                if window == self.current {
+                    // Removing the tab first shifts every place after it down by one.
+                    let to = if slot > from { slot - 1 } else { slot };
+                    self.move_tab(from, to);
+                }
             }
             return;
         }
         ui.ctx().set_cursor_icon(egui::CursorIcon::Grabbing);
-        let Some(slot) = slot else {
+        let DropTarget::Row { slot, .. } = target else {
             return;
         };
-        // Either edge of the tab itself puts it back where it was.
-        if slot == from || slot == from + 1 {
-            return;
-        }
         let gap = ui.spacing().item_spacing.x / 2.0;
         let x = match places.get(slot) {
             Some(place) => place.left() - gap,

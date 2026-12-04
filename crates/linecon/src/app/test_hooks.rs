@@ -14,11 +14,11 @@ impl App {
         let pane = Pane::offline(spec, Arc::new(|| {}));
         pane.shared.core.lock().unwrap().feed(output);
         let id = self.add_pane(pane);
-        self.tabs.push(Tab {
+        self.tabs_mut().push(Tab {
             layout: Layout::Leaf(id),
             focused: id,
         });
-        self.active_tab = self.tabs.len() - 1;
+        self.set_active_tab(self.tabs().len() - 1);
     }
 
     pub fn split_demo(&mut self, output: &[u8]) {
@@ -27,7 +27,7 @@ impl App {
         let pane = Pane::offline(spec, Arc::new(|| {}));
         pane.shared.core.lock().unwrap().feed(output);
         let new = self.add_pane(pane);
-        let tab = &mut self.tabs[self.active_tab];
+        let tab = self.current_tab_mut().expect("a tab in front");
         tab.layout.split(focused, new, false);
     }
 
@@ -280,7 +280,7 @@ impl App {
     }
 
     pub fn tab_count_for_test(&self) -> usize {
-        self.tabs.len()
+        self.tabs().len()
     }
 
     pub fn tab_title_for_test(&self) -> Option<String> {
@@ -434,7 +434,7 @@ impl App {
     /// Every tab's panes exist, and every pane belongs to exactly one tab.
     pub fn assert_tabs_consistent(&self) {
         let mut seen = Vec::new();
-        for tab in &self.tabs {
+        for tab in self.windows.iter().flat_map(|w| &w.tabs) {
             let mut ids = Vec::new();
             tab.layout.panes(&mut ids);
             assert!(
@@ -450,7 +450,7 @@ impl App {
     }
 
     pub fn break_a_tab_for_test(&mut self) {
-        let tab = &mut self.tabs[self.active_tab];
+        let tab = self.current_tab_mut().expect("a tab in front");
         tab.layout = Layout::Leaf(9999);
         tab.focused = 9999;
     }
@@ -477,30 +477,30 @@ impl App {
 
     pub fn close_tab_for_test(&mut self, index: usize) {
         let mut panes = Vec::new();
-        self.tabs[index].layout.panes(&mut panes);
+        self.tabs()[index].layout.panes(&mut panes);
         for pane in panes {
             self.close_pane(pane);
         }
     }
 
     pub fn set_active_tab_for_test(&mut self, index: usize) {
-        self.active_tab = index;
+        self.set_active_tab(index);
     }
 
     pub fn active_tab_for_test(&self) -> usize {
-        self.active_tab
+        self.active_tab()
     }
 
     /// Each tab's name, left to right.
     pub fn tab_names_for_test(&self) -> Vec<String> {
-        self.tabs
+        self.tabs()
             .iter()
             .map(|tab| self.panes[&tab.focused].pane.spec.name.clone())
             .collect()
     }
 
     pub fn tab_count(&self) -> usize {
-        self.tabs.len()
+        self.tabs().len()
     }
 
     pub fn pane_count(&self) -> usize {
