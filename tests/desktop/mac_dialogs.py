@@ -121,10 +121,19 @@ class Window:
 
     def __init__(self, pid):
         self.pid = pid
+        self.warned = False
 
     def elements(self):
         r = subprocess.run(["osascript", "-e", DUMP % self.pid], capture_output=True, text=True)
         found = []
+        if not r.stdout.strip() and not self.warned:
+            self.warned = True
+            print(f"INFO  empty accessibility dump (exit {r.returncode}): {r.stderr.strip()[:300]}", flush=True)
+            info = subprocess.run(
+                ["osascript", "-e", 'tell application "System Events" to tell (first process whose unix id is %d) to '
+                 'return {(count of windows), (name of every window), (count of UI elements), (name of every UI element)}' % self.pid],
+                capture_output=True, text=True)
+            print(f"INFO  window overview: {info.stdout.strip()[:300]} {info.stderr.strip()[:300]}", flush=True)
         for line in r.stdout.split("\n"):
             parts = line.split("\t")
             if len(parts) < 5:
