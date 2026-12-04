@@ -311,6 +311,11 @@ pub struct App {
     windows: Vec<windows::TabWindow>,
     /// The window being drawn; between frames, the one in front.
     current: usize,
+    /// The window whose drawing pass is running now (the main one outside any other). Unlike
+    /// `current`, it is not moved to the front window between passes.
+    drawing: usize,
+    /// The window whose pass drew an overlay last, so a test can see where it appeared.
+    overlay_drawn_in: Option<usize>,
     /// Whether extra windows can open: not when drawn without a GPU.
     multi_window: bool,
     /// Counts each time a window comes to the front, for `TabWindow::front_seen`.
@@ -612,6 +617,8 @@ impl App {
             info_shown: None,
             windows: vec![windows::TabWindow::new(0)],
             current: 0,
+            drawing: 0,
+            overlay_drawn_in: None,
             multi_window: true,
             front_clock: 0,
             next_window_key: 0,
@@ -1578,11 +1585,13 @@ impl App {
         let tab_row = self.tabs().len() > 1
             || self.picking_new_tab()
             || self.tab_drag.is_some_and(|d| d.window != 0);
+        self.drawing = 0;
         self.window_body(ui, &chrome, background, tab_row);
         if pressed_in(ui) {
             self.bring_to_front(0);
         }
         self.extra_windows(&ctx, &chrome, background);
+        self.drawing = 0;
         for id in std::mem::take(&mut self.closing) {
             self.close_pane(id);
         }
@@ -1603,9 +1612,11 @@ impl App {
         self.expire_info(&ctx);
         self.select_all_on_focus(&ctx);
         self.sync_agent_server(&ctx);
-        self.palette_overlay(&ctx, &chrome);
-        self.paste_overlay(&ctx, &chrome);
-        self.unlock_overlay(&ctx, &chrome);
+        // Overlays belong to the window in front. When that is not the main window, its own
+        // pass draws them, so they open where the user asked for them.
+        if self.current == 0 {
+            self.front_overlays_a(&ctx, &chrome);
+        }
         self.focus_last_frame = ctx.memory(|m| m.focused());
         // A field closed by this click or key keeps the keyboard until a frame has been drawn
         // without it. Waiting for the next key to draw that frame would lose the key.
@@ -1619,21 +1630,38 @@ impl App {
             ctx.request_repaint();
         }
         self.poll_imported_passwords();
-        self.imported_passphrase_overlay(&ctx, &chrome);
-        self.agent_proposal_overlay(&ctx, &chrome);
-        self.about_overlay(&ctx, &chrome);
+        if self.current == 0 {
+            self.front_overlays_b(&ctx, &chrome);
+        }
         self.session_manager(&ctx, &chrome);
+        self.poll_native_menu(&ctx);
+        self.poll_updates();
+        self.save_after_pause(&ctx);
+    }
+}
+
+impl App {
+    /// The palette, the paste question and the vault unlock box.
+    pub(super) fn front_overlays_a(&mut self, ctx: &egui::Context, chrome: &Chrome) {
+        self.overlay_drawn_in = Some(self.drawing);
+        self.palette_overlay(ctx, chrome);
+        self.paste_overlay(ctx, chrome);
+        self.unlock_overlay(ctx, chrome);
+    }
+
+    /// The other overlays that open over the window in front.
+    pub(super) fn front_overlays_b(&mut self, ctx: &egui::Context, chrome: &Chrome) {
+        self.imported_passphrase_overlay(ctx, chrome);
+        self.agent_proposal_overlay(ctx, chrome);
+        self.about_overlay(ctx, chrome);
         if self
             .new_session
             .as_ref()
             .is_some_and(|d| !d.in_manager || !self.manager_open)
         {
-            self.new_session_dialog(&ctx, &chrome);
+            self.new_session_dialog(ctx, chrome);
         }
-        self.poll_native_menu(&ctx);
-        self.poll_updates();
-        self.update_overlay(&ctx, &chrome);
-        self.save_after_pause(&ctx);
+        self.update_overlay(ctx, chrome);
     }
 }
 
