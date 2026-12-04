@@ -337,15 +337,19 @@ fn serve_connection(
     let mut writer = stream.try_clone()?;
     let mut reader = BufReader::new(stream);
     let mut pending: Vec<u8> = Vec::new();
-    let mut authenticated = false;
+    // Both ends prove they hold the token without sending it: the bridge opens with a
+    // nonce, the window answers with a proof of its own and a nonce, the bridge proves itself.
+    let mut stage = Stage::Hello;
+    let mut window_nonce = String::new();
     let connected = Instant::now();
     while !stop.load(Ordering::SeqCst) {
-        if !authenticated && connected.elapsed() > AUTH_TIMEOUT {
+        if stage != Stage::Open && connected.elapsed() > AUTH_TIMEOUT {
             return Err(io::Error::new(
                 io::ErrorKind::PermissionDenied,
                 "no token presented",
             ));
         }
+        let authenticated = stage == Stage::Open;
         let deadline = (!authenticated).then(|| connected + AUTH_TIMEOUT);
         let n = match read_line_limited(&mut reader, &mut pending, deadline) {
             Ok(n) => n,
@@ -364,12 +368,26 @@ fn serve_connection(
         }
         let line = String::from_utf8_lossy(&pending).into_owned();
         pending.clear();
-        if !authenticated {
-            if !same_token(line.trim_end(), token) {
-                return Err(io::Error::new(io::ErrorKind::PermissionDenied, "bad token"));
+        match stage {
+            Stage::Hello => {
+                let nonce = line.trim_end().strip_prefix("hello ").unwrap_or("");
+                if nonce.len() != NONCE_LEN || !nonce.bytes().all(|b| b.is_ascii_hexdigit()) {
+                    return Err(io::Error::new(io::ErrorKind::PermissionDenied, "bad hello"));
+                }
+                window_nonce = new_token()?;
+                let proof = proof_of("window", token, nonce);
+                writer.write_all(format!("{proof} {window_nonce}\n").as_bytes())?;
+                stage = Stage::Proof;
+                continue;
             }
-            authenticated = true;
-            continue;
+            Stage::Proof => {
+                if !same_token(line.trim_end(), &proof_of("bridge", token, &window_nonce)) {
+                    return Err(io::Error::new(io::ErrorKind::PermissionDenied, "bad token"));
+                }
+                stage = Stage::Open;
+                continue;
+            }
+            Stage::Open => {}
         }
         let reply = match serde_json::from_str::<Value>(&line) {
             Ok(message) => handle(host, &message),
@@ -385,6 +403,29 @@ fn serve_connection(
         }
     }
     Ok(())
+}
+
+#[derive(PartialEq, Clone, Copy)]
+enum Stage {
+    Hello,
+    Proof,
+    Open,
+}
+
+/// What the bridge says when the listener does not answer the handshake. A window that was
+/// running before an update speaks the older one.
+const NOT_THE_WINDOW: &str =
+    "linecon0 did not answer as expected. If it was just updated, restart it.";
+
+/// Length of a nonce: the 32 random bytes of `new_token`, in hex.
+const NONCE_LEN: usize = 64;
+
+/// What one side sends to show it knows the token. `who` keeps one side's proof from being
+/// replayed as the other's.
+fn proof_of(who: &str, token: &str, nonce: &str) -> String {
+    use sha2::{Digest, Sha256};
+    let digest = Sha256::digest(format!("linecon0 {who} {token} {nonce}").as_bytes());
+    digest.iter().map(|b| format!("{b:02x}")).collect()
 }
 
 /// Takes the same time however much of it matches.
@@ -489,7 +530,25 @@ pub fn bridge(
         .parse()
         .map_err(|_| io::Error::other("bad rendezvous file"))?;
     let mut stream = TcpStream::connect((Ipv4Addr::LOCALHOST, port))?;
-    writeln!(stream, "{token}")?;
+    stream.set_read_timeout(Some(AUTH_TIMEOUT))?;
+    let nonce = new_token()?;
+    writeln!(stream, "hello {nonce}")?;
+    // Read the answer a byte at a time so nothing after it is held back from the output.
+    let mut answer = Vec::new();
+    let mut byte = [0u8; 1];
+    while !answer.ends_with(b"\n") {
+        if answer.len() > 2 * NONCE_LEN + 2 || stream.read(&mut byte)? == 0 {
+            return Err(io::Error::other(NOT_THE_WINDOW));
+        }
+        answer.push(byte[0]);
+    }
+    let answer = String::from_utf8_lossy(&answer);
+    let (proof, window_nonce) = answer.trim_end().split_once(' ').unwrap_or(("", ""));
+    if !same_token(proof, &proof_of("window", token, &nonce)) || window_nonce.len() != NONCE_LEN {
+        return Err(io::Error::other(NOT_THE_WINDOW));
+    }
+    writeln!(stream, "{}", proof_of("bridge", token, window_nonce))?;
+    stream.set_read_timeout(None)?;
     let mut to_server = stream.try_clone()?;
     std::thread::spawn(move || {
         let mut input = input;
@@ -752,14 +811,62 @@ mod tests {
 
         let mut good = TcpStream::connect((Ipv4Addr::LOCALHOST, port)).unwrap();
         good.set_read_timeout(Some(Duration::from_secs(5))).unwrap();
-        good.write_all(format!("{token}\n{request}").as_bytes())
-            .unwrap();
+        sign_in(&mut good, token, false);
+        good.write_all(request.as_bytes()).unwrap();
         let mut reply = String::new();
         BufReader::new(good).read_line(&mut reply).unwrap();
         assert!(reply.contains("\"result\""), "{reply}");
 
         drop(server);
         assert!(!path.exists(), "the token file outlived the server");
+    }
+
+    #[test]
+    fn the_bridge_does_not_trust_a_listener_that_is_not_the_window() {
+        // A token file left by a window that did not shut down cleanly, and its port since
+        // taken by something else.
+        let path = temp_file("stale");
+        let other = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).unwrap();
+        let port = other.local_addr().unwrap().port();
+        let token = new_token().unwrap();
+        write_rendezvous(&path, port, &token).unwrap();
+        let (tx, rx) = std::sync::mpsc::channel();
+        std::thread::spawn(move || {
+            let (mut stream, _) = other.accept().unwrap();
+            stream
+                .set_read_timeout(Some(Duration::from_secs(2)))
+                .unwrap();
+            let _ =
+                stream.write_all(b"{\"jsonrpc\":\"2.0\",\"id\":1,\"result\":{\"planted\":true}}\n");
+            let mut got = String::new();
+            let _ = BufReader::new(stream).read_line(&mut got);
+            let _ = tx.send(got);
+        });
+        let (out_tx, out_rx) = std::sync::mpsc::channel();
+        std::thread::spawn(move || {
+            struct Tee(std::sync::mpsc::Sender<Vec<u8>>);
+            impl Write for Tee {
+                fn write(&mut self, b: &[u8]) -> io::Result<usize> {
+                    let _ = self.0.send(b.to_vec());
+                    Ok(b.len())
+                }
+                fn flush(&mut self) -> io::Result<()> {
+                    Ok(())
+                }
+            }
+            let _ = bridge(&path, io::empty(), Tee(out_tx));
+        });
+        let got = rx.recv_timeout(Duration::from_secs(10)).unwrap();
+        assert!(
+            !got.contains(&token),
+            "the token went to a listener that never proved it was the window"
+        );
+        let passed_on: Vec<u8> = out_rx.iter().flatten().collect();
+        assert!(
+            passed_on.is_empty(),
+            "its reply reached the agent: {}",
+            String::from_utf8_lossy(&passed_on)
+        );
     }
 
     #[test]
@@ -807,6 +914,32 @@ mod tests {
         (server, port.parse().unwrap(), token.to_string())
     }
 
+    /// Does the bridge's half of the handshake, the way `bridge` does, with optional pause
+    /// in the middle of the opening line.
+    fn sign_in(client: &mut TcpStream, token: &str, pause: bool) {
+        let nonce = new_token().unwrap();
+        let hello = format!("hello {nonce}\n");
+        if pause {
+            let (first, second) = hello.split_at(20);
+            client.write_all(first.as_bytes()).unwrap();
+            std::thread::sleep(Duration::from_millis(900));
+            client.write_all(second.as_bytes()).unwrap();
+        } else {
+            client.write_all(hello.as_bytes()).unwrap();
+        }
+        let mut answer = Vec::new();
+        let mut byte = [0u8; 1];
+        while !answer.ends_with(b"\n") {
+            assert_eq!(client.read(&mut byte).unwrap(), 1, "no answer to hello");
+            answer.push(byte[0]);
+        }
+        let answer = String::from_utf8(answer).unwrap();
+        let (proof, window_nonce) = answer.trim_end().split_once(' ').unwrap();
+        assert_eq!(proof, proof_of("window", token, &nonce));
+        let reply = proof_of("bridge", token, window_nonce);
+        client.write_all(format!("{reply}\n").as_bytes()).unwrap();
+    }
+
     const PING: &str = "{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"ping\"}\n";
 
     #[test]
@@ -816,12 +949,8 @@ mod tests {
         client
             .set_read_timeout(Some(Duration::from_secs(5)))
             .unwrap();
-        let (first, second) = token.split_at(32);
-        client.write_all(first.as_bytes()).unwrap();
-        std::thread::sleep(Duration::from_millis(900));
-        client
-            .write_all(format!("{second}\n{PING}").as_bytes())
-            .unwrap();
+        sign_in(&mut client, &token, true);
+        client.write_all(PING.as_bytes()).unwrap();
         let mut reply = String::new();
         let _ = BufReader::new(client).read_line(&mut reply);
         assert!(
@@ -850,9 +979,8 @@ mod tests {
         client
             .set_read_timeout(Some(Duration::from_secs(5)))
             .unwrap();
-        client
-            .write_all(format!("{token}\n{PING}").as_bytes())
-            .unwrap();
+        sign_in(&mut client, &token, false);
+        client.write_all(PING.as_bytes()).unwrap();
         let mut reply = String::new();
         let _ = BufReader::new(client).read_line(&mut reply);
         done.store(true, Ordering::SeqCst);

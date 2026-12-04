@@ -11,3 +11,24 @@ behind. On Windows the quick connect box is found by its screen reader name.
 
 Known gap: on Windows, Ctrl+V with an empty clipboard sends nothing. egui-winit turns Ctrl+V
 into a paste and drops the key when there is no text to paste.
+
+## Dialog and mouse checks (Windows)
+
+`windows_dialogs.py` runs after the key checks. It starts an unprivileged OpenSSH server on a
+free loopback port with a throwaway host key and a throwaway local account made for the run
+(both removed on exit), and drives the real window with real input.
+
+    python tests/desktop/windows_dialogs.py target/release/linecon.exe dialogs-screen.png   # pip install pywinauto pillow
+
+| Check | Windows | macOS |
+|---|---|---|
+| Refused connection shows its reason | automated | by hand |
+| Host-key card: Cancel, Connect once, Trust and remember | automated | by hand |
+| Password prompt: cancel logs nothing in, typed password logs in | automated | by hand |
+| Drag select, double-click a word, click elsewhere clears | automated | by hand |
+| Paste, multi-line paste warning | by hand | by hand |
+| Update offer | by hand (covered by the headless UI tests) | by hand |
+
+Results are judged by exact clipboard contents, screen reader names and the server's own log of
+logins. Screenshots are evidence only. Drag anchors about 6 px late (linecon #92), so the drag
+starts a little left of the word.

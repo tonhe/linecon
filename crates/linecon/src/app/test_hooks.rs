@@ -75,6 +75,28 @@ impl App {
         });
     }
 
+    /// Delivers what an update check found, as the check thread would.
+    pub fn finish_update_check_for_test(
+        &mut self,
+        manual: bool,
+        result: Result<Option<update::Offer>, String>,
+    ) {
+        self.update_state = UpdateState::Checking;
+        self.finish_update_step(UpdateEvent::Checked { manual, result });
+    }
+
+    /// Delivers the outcome of an install, as the install thread would.
+    pub fn finish_update_install_for_test(&mut self, result: Result<(), String>) {
+        self.offer_update("0.0.2", true);
+        let UpdateState::Offered(offer) =
+            std::mem::replace(&mut self.update_state, UpdateState::Idle)
+        else {
+            unreachable!()
+        };
+        self.update_state = UpdateState::Installing(offer);
+        self.finish_update_step(UpdateEvent::Installed(result));
+    }
+
     pub fn update_installed(&mut self, version: &str) {
         self.offer_update(version, true);
         let UpdateState::Offered(offer) =

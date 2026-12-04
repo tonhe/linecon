@@ -207,6 +207,9 @@ pub(crate) enum Command {
 }
 
 const SAVE_RETRY: Duration = Duration::from_secs(5);
+/// A taken lock is asked for this many times, this far apart, before another window is believed to hold it.
+const LOCK_TRIES: u32 = 10;
+const LOCK_RETRY_GAP: Duration = Duration::from_millis(20);
 
 /// Only one window at a time can own the config folder. The lock goes when the process does,
 /// however it ends. `None` means another window holds it. A place where locks do not work at
@@ -220,11 +223,21 @@ fn take_instance_lock(location: &ConfigLocation) -> Option<Option<std::fs::File>
     let Ok(file) = opened else {
         return Some(None);
     };
-    match file.try_lock() {
-        Ok(()) => Some(Some(file)),
-        Err(std::fs::TryLockError::WouldBlock) => None,
-        Err(std::fs::TryLockError::Error(_)) => Some(None),
+    // A program started on another thread just as the last window closed can hold a copy of
+    // its lock file for a few milliseconds, so a taken lock is asked for again briefly
+    // before it is believed.
+    for attempt in 0..LOCK_TRIES {
+        match file.try_lock() {
+            Ok(()) => return Some(Some(file)),
+            Err(std::fs::TryLockError::WouldBlock) => {
+                if attempt + 1 < LOCK_TRIES {
+                    std::thread::sleep(LOCK_RETRY_GAP);
+                }
+            }
+            Err(std::fs::TryLockError::Error(_)) => return Some(None),
+        }
     }
+    None
 }
 
 pub struct App {
