@@ -144,9 +144,11 @@ impl App {
                 i.pointer.any_pressed()
                     && i.pointer.interact_pos().is_some_and(|p| !rect.contains(p))
             });
-            if closed || clicked_away {
+            // The press that opened the session is not a click away from it.
+            if closed || (clicked_away && !self.claim_fresh) {
                 self.claim_keyboard = None;
             }
+            self.claim_fresh = false;
         }
         if self.claim_keyboard == Some(id) && is_focused_pane && !overlay_open && !has_pending {
             self.claim_keyboard = None;

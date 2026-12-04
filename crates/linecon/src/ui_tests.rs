@@ -4647,3 +4647,29 @@ fn splitting_a_pane_puts_the_keyboard_in_the_new_pane() {
     let _ = name;
     assert!(h.state().keyboard_on_terminal_for_test(&h.ctx));
 }
+
+// A fast double click can put both presses in one frame: the press that opens the session
+// must not cancel the claim it makes.
+#[test]
+fn a_fast_double_click_on_a_row_puts_the_keyboard_in_the_new_terminal() {
+    let (app, _, name) = open_focus_app();
+    let mut h = harness(app);
+    h.run();
+    let pos = h.get_by_label(name).rect().center();
+    h.input_mut().events.push(egui::Event::PointerMoved(pos));
+    h.step();
+    for _ in 0..2 {
+        for pressed in [true, false] {
+            h.input_mut().events.push(egui::Event::PointerButton {
+                pos,
+                button: egui::PointerButton::Primary,
+                pressed,
+                modifiers: egui::Modifiers::NONE,
+            });
+        }
+        h.step();
+    }
+    h.run_steps(4);
+    assert_eq!(h.state().tab_count_for_test(), 1);
+    assert!(h.state().keyboard_on_terminal_for_test(&h.ctx));
+}

@@ -265,6 +265,9 @@ pub struct App {
     focus_last_frame: Option<egui::Id>,
     /// A session was just opened: the keyboard goes to its terminal as soon as no prompt wants it.
     claim_keyboard: Option<PaneId>,
+    /// The claim was made this frame or since the last pane draw, so a press seen now is the
+    /// one that opened the session.
+    claim_fresh: bool,
     imported_passwords: ImportedPasswords,
     update_state: UpdateState,
     update_rx: Option<std::sync::mpsc::Receiver<UpdateEvent>>,
@@ -557,6 +560,7 @@ impl App {
             }),
             focus_last_frame: None,
             claim_keyboard: None,
+            claim_fresh: false,
             imported_passwords: ImportedPasswords::default(),
             update_state: UpdateState::Idle,
             update_rx: None,
@@ -906,6 +910,7 @@ impl App {
         });
         self.active_tab = self.tabs.len() - 1;
         self.claim_keyboard = Some(id);
+        self.claim_fresh = true;
     }
 
     fn open_saved(&mut self, id: Id) {
@@ -943,6 +948,7 @@ impl App {
         tab.focused = new;
         // Like a new tab, the new pane gets the keyboard from whatever had it.
         self.claim_keyboard = Some(new);
+        self.claim_fresh = true;
     }
 
     fn close_pane(&mut self, id: PaneId) {
