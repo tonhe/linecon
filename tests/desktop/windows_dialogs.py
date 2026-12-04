@@ -9,6 +9,7 @@ Needs: pip install pywinauto pillow
 """
 import ctypes
 import os
+import secrets
 import shutil
 import socket
 import subprocess
@@ -73,6 +74,82 @@ def connect(window, url):
     keyboard.send_keys(url + "{ENTER}", pause=0.03)
 
 
+def wait_text(window, needle, timeout=20):
+    end = time.time() + timeout
+    while time.time() < end:
+        hits = [t for t in texts(window) if needle.lower() in t.lower()]
+        if hits:
+            return hits
+        time.sleep(0.5)
+    return []
+
+
+def press(window, title):
+    window.child_window(title=title, control_type="Button").click_input()
+
+
+def accepted(sshd):
+    return sshd.output().count("Accepted password")
+
+
+def ssh_checks(window, device, sshd, user):
+    """Host-key card and password prompt against the local sshd."""
+    url = f"ssh://{user}@127.0.0.1:{sshd.port}"
+
+    # Cancel on the card stops the connection: the server never sees a login.
+    connect(window, url)
+    hit = wait_text(window, "Unknown host key")
+    device.record("an unknown host key shows its card", bool(hit), f": {hit[:1]}")
+    if not hit:
+        print("INFO  window texts:", texts(window)[:60], flush=True)
+        return
+    press(window, "Cancel")
+    time.sleep(2)
+    device.record("cancelling the host key card logs nothing in", accepted(sshd) == 0)
+    keyboard.send_keys("^+w", pause=0.05)
+    time.sleep(1)
+
+    # Connect once: the next connection asks again, so nothing was stored.
+    connect(window, url)
+    wait_text(window, "Unknown host key")
+    press(window, "Connect once")
+    time.sleep(3)
+    print("INFO  after Connect once:", texts(window)[:40], flush=True)
+    keyboard.send_keys("^+w", pause=0.05)
+    time.sleep(1)
+    connect(window, url)
+    hit = wait_text(window, "Unknown host key")
+    device.record("connect once stores no key", bool(hit), f": {hit[:1]}")
+    if not hit:
+        return
+
+    # Trust and remember, then the password prompt: type the throwaway password.
+    press(window, "Trust and remember")
+    time.sleep(3)
+    print("INFO  password prompt texts:", texts(window)[:40], flush=True)
+    before = accepted(sshd)
+    keyboard.send_keys("{ESC}", pause=0.05)
+    time.sleep(2)
+    device.record("cancelling the password prompt logs nothing in", accepted(sshd) == before)
+    keyboard.send_keys("^+w", pause=0.05)
+    time.sleep(1)
+    connect(window, url)
+    time.sleep(3)
+    keyboard.send_keys(sshd.password + "{ENTER}", pause=0.03)
+    end = time.time() + 20
+    while time.time() < end and accepted(sshd) == before:
+        time.sleep(0.5)
+    device.record("the typed password logs in", accepted(sshd) > before)
+    keyboard.send_keys("^+w", pause=0.05)
+    time.sleep(1)
+
+    # The key was remembered: no card this time.
+    connect(window, url)
+    time.sleep(4)
+    again = [t for t in texts(window) if "unknown host key" in t.lower()]
+    device.record("a remembered host key shows no card", not again)
+
+
 def grid(window, device, shot):
     """Finds the terminal's first cell and the cell size, from what the device prints."""
     rect = window.rectangle()
@@ -129,15 +206,17 @@ def main():
             screenshot(shot)
 
     device = FakeDevice(banner=b"", on_fail=evidence)
-    # A spike result for the host-key and password checks that come later.
     sshd = local_sshd.LocalSshd()
+    user = "lcdlg" + secrets.token_hex(2)
+    made_user = False
     try:
         sshd.start()
         print(f"INFO  unprivileged sshd runs here on port {sshd.port}", flush=True)
+        r = subprocess.run(["net", "user", user, sshd.password, "/add"], capture_output=True, text=True)
+        made_user = r.returncode == 0
+        print(f"INFO  throwaway account {'made' if made_user else 'not made: ' + r.stdout + r.stderr}", flush=True)
     except Exception as e:
         print(f"INFO  unprivileged sshd does not run here: {e}", flush=True)
-    finally:
-        sshd.stop()
 
     app = Application(backend="uia").start(exe, timeout=30, wait_for_idle=False)
     try:
@@ -199,9 +278,14 @@ def main():
         time.sleep(1)
         got = get_clipboard()
         device.record("clicking elsewhere clears the selection", got == SENTINEL, f": clipboard {got!r}")
+        if sshd.proc is not None and made_user:
+            ssh_checks(window, device, sshd, user)
         if shot:
             screenshot(shot)
     finally:
+        sshd.stop()
+        if made_user:
+            subprocess.run(["net", "user", user, "/delete"], capture_output=True)
         app.kill()
         shutil.rmtree(home, ignore_errors=True)
     return device.report()
