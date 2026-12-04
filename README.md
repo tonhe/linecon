@@ -126,6 +126,10 @@ Export everything from the command palette, or one folder by right-clicking it, 
 [docs/session-format.md](docs/session-format.md). Drop that file on another window to import it. Folders and
 inherited settings come along, usernames and key paths only if you ask, and passwords never.
 
+Only one window can save the settings. A second window shows a notice across the top, can still open saved sessions, and
+checks every few seconds (or on "Try again") whether the first has closed. When it takes over, it reads the settings
+file again and drops any changes made while it could not save.
+
 ## Agent access
 
 linecon0 can act as an [MCP](https://modelcontextprotocol.io) server so an AI agent can work in sessions you
