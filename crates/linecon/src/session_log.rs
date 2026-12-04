@@ -141,9 +141,10 @@ pub fn log_path(options: &LogOptions, at: OffsetDateTime) -> PathBuf {
     for part in &parts {
         path.push(part);
     }
+    // A log is only ever a .log or .txt file; any other name gets .log added.
     let has_extension = path.extension().is_some_and(|e| {
         let e = e.to_string_lossy();
-        (1..=4).contains(&e.len()) && e.chars().all(|c| c.is_ascii_alphanumeric())
+        e.eq_ignore_ascii_case("log") || e.eq_ignore_ascii_case("txt")
     });
     if !has_extension {
         let name = path
@@ -155,6 +156,13 @@ pub fn log_path(options: &LogOptions, at: OffsetDateTime) -> PathBuf {
     }
     path
 }
+
+/// The longest line, in characters, the cleaner builds. A longer one is written out as
+/// it is, and a device cannot move the cursor past it.
+const MAX_LINE: usize = 4096;
+
+/// More than a cursor move or a colour needs; the rest of a longer sequence is dropped.
+const MAX_PARAMS: usize = 64;
 
 /// Turns terminal output into the text it shows: escape sequences go, a carriage return
 /// goes back to the start of the line, backspace steps back, and erasing to the end of the
@@ -210,7 +218,7 @@ impl Cleaner {
                         self.csi(b);
                     } else if b == 0x1b {
                         self.state = EscState::Esc;
-                    } else {
+                    } else if self.params.len() < MAX_PARAMS {
                         self.params.push(b as char);
                     }
                     continue;
@@ -246,6 +254,9 @@ impl Cleaner {
                     self.utf8.clear();
                     for c in text.chars() {
                         self.put(c);
+                        if self.line.len() > MAX_LINE {
+                            line(self.take());
+                        }
                     }
                 }
                 continue;
@@ -256,9 +267,13 @@ impl Cleaner {
                 b'\n' => line(self.take()),
                 b'\r' => self.col = 0,
                 0x08 => self.col = self.col.saturating_sub(1),
-                b'\t' => self.put('\t'),
-                0x00..=0x1f | 0x7f => {}
-                _ => self.put(b as char),
+                0x00..=0x1f | 0x7f if b != b'\t' => {}
+                _ => {
+                    self.put(if b == b'\t' { '\t' } else { b as char });
+                    if self.line.len() > MAX_LINE {
+                        line(self.take());
+                    }
+                }
             }
         }
     }
@@ -291,9 +306,9 @@ impl Cleaner {
                 }
                 _ => self.line.clear(),
             },
-            b'C' => self.col += n(),
+            b'C' => self.col = self.col.saturating_add(n()).min(MAX_LINE - 1),
             b'D' => self.col = self.col.saturating_sub(n()),
-            b'G' => self.col = n() - 1,
+            b'G' => self.col = (n() - 1).min(MAX_LINE - 1),
             _ => {}
         }
     }
@@ -643,9 +658,84 @@ mod tests {
     }
 
     #[test]
+    fn a_far_cursor_move_from_the_device_stays_small() {
+        // The device moves the cursor far right, prints one character and ends the line.
+        let lines = clean(&[b"\x1b[50000000Cx\r\n"]);
+        assert_eq!(lines.len(), 1);
+        assert!(
+            lines[0].chars().count() <= 10_000,
+            "one character became a line of {} characters",
+            lines[0].chars().count()
+        );
+        // The same with a column, and with a count too large to add to.
+        let lines = clean(&[b"\x1b[50000000Gx\r\n"]);
+        assert!(lines[0].chars().count() <= 10_000);
+        let lines = clean(&[b"\x1b[18446744073709551615C\x1b[5C\r\nok\r\n"]);
+        assert_eq!(lines.last().map(String::as_str), Some("ok"));
+    }
+
+    #[test]
+    fn a_line_with_no_end_is_cut_into_lines() {
+        let long = vec![b'a'; 3 * MAX_LINE];
+        let lines = clean(&[&long, b"\r\n"]);
+        assert!(lines.len() >= 3);
+        assert!(lines.iter().all(|l| l.chars().count() <= MAX_LINE + 1));
+        // A sequence that never ends does not pile up either.
+        let mut open = b"\x1b[".to_vec();
+        open.extend(std::iter::repeat_n(b'1', 100_000));
+        open.extend_from_slice(b"Cx\r\n");
+        assert!(clean(&[&open])
+            .iter()
+            .all(|l| l.chars().count() <= MAX_LINE + 1));
+    }
+
+    #[test]
     fn safe_names() {
         assert_eq!(safe_name("a b/c:d"), "a_b_c_d");
         assert_eq!(safe_name("../.."), "_____");
         assert_eq!(safe_name(""), "session");
+    }
+
+    /// An imported log name never ends in a program extension.
+    #[test]
+    fn a_session_file_cannot_name_the_log_as_a_program() {
+        for extension in [
+            "cmd", "bat", "exe", "com", "scr", "vbs", "js", "hta", "lnk", "ps1",
+        ] {
+            let bundle = format!(
+                r#"format = "linecon-sessions-1"
+
+[[nodes]]
+kind = "session"
+id = 2
+name = "sw1"
+[nodes.target]
+protocol = "ssh"
+host = "sw1.example"
+[nodes.settings]
+log_name = "report.{extension}"
+log_raw = true
+"#
+            );
+            let mut config = linecon_config::Config::default();
+            let added = linecon_config::import::import_bundle(&mut config, &bundle).unwrap();
+            let Some(linecon_config::Node::Folder(folder)) = config.find(added.folder) else {
+                panic!("the bundle adds a folder");
+            };
+            let linecon_config::Node::Session(session) = &folder.children[0] else {
+                panic!("the folder holds the session");
+            };
+            let resolved = config.resolve(session.id).unwrap();
+            let dir = temp("program");
+            let mut o = options(&dir);
+            o.name = resolved.log_name.value.clone();
+            let path = log_path(&o, time::macros::datetime!(2026-11-26 09:05:07 UTC));
+            let got = path.extension().unwrap_or_default().to_string_lossy();
+            assert!(
+                !got.eq_ignore_ascii_case(extension),
+                "the log would be written as {}",
+                path.display()
+            );
+        }
     }
 }

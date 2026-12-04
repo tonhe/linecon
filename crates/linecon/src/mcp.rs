@@ -291,13 +291,40 @@ pub fn handle(host: &dyn Host, message: &Value) -> Option<Value> {
     Some(json!({ "jsonrpc": "2.0", "id": id, "result": result }))
 }
 
-fn read_line_limited(reader: &mut impl BufRead, line: &mut String) -> io::Result<usize> {
-    line.clear();
-    let n = reader.by_ref().take(MAX_LINE).read_line(line)?;
-    if n as u64 >= MAX_LINE && !line.ends_with('\n') {
-        return Err(io::Error::new(io::ErrorKind::InvalidData, "line too long"));
+/// Reads one line into `buf`, keeping what an earlier call read before a
+/// timeout. Returns the length once the line is whole (0 at a clean end of
+/// stream); a timeout is an error and leaves the partial line in `buf`. With a
+/// `deadline`, a line that is still unfinished when it passes is refused, so a
+/// slow trickle of bytes cannot hold the connection.
+fn read_line_limited(
+    reader: &mut impl BufRead,
+    buf: &mut Vec<u8>,
+    deadline: Option<Instant>,
+) -> io::Result<usize> {
+    loop {
+        if deadline.is_some_and(|d| Instant::now() > d) {
+            return Err(io::Error::new(
+                io::ErrorKind::PermissionDenied,
+                "no token presented",
+            ));
+        }
+        let available = reader.fill_buf()?;
+        if available.is_empty() {
+            return Ok(buf.len());
+        }
+        let (used, whole) = match available.iter().position(|&b| b == b'\n') {
+            Some(i) => (i + 1, true),
+            None => (available.len(), false),
+        };
+        buf.extend_from_slice(&available[..used]);
+        reader.consume(used);
+        if buf.len() as u64 > MAX_LINE {
+            return Err(io::Error::new(io::ErrorKind::InvalidData, "line too long"));
+        }
+        if whole {
+            return Ok(buf.len());
+        }
     }
-    Ok(n)
 }
 
 fn serve_connection(
@@ -309,7 +336,7 @@ fn serve_connection(
     stream.set_read_timeout(Some(Duration::from_millis(500)))?;
     let mut writer = stream.try_clone()?;
     let mut reader = BufReader::new(stream);
-    let mut line = String::new();
+    let mut pending: Vec<u8> = Vec::new();
     let mut authenticated = false;
     let connected = Instant::now();
     while !stop.load(Ordering::SeqCst) {
@@ -319,7 +346,8 @@ fn serve_connection(
                 "no token presented",
             ));
         }
-        let n = match read_line_limited(&mut reader, &mut line) {
+        let deadline = (!authenticated).then(|| connected + AUTH_TIMEOUT);
+        let n = match read_line_limited(&mut reader, &mut pending, deadline) {
             Ok(n) => n,
             Err(e)
                 if matches!(
@@ -334,6 +362,8 @@ fn serve_connection(
         if n == 0 {
             return Ok(());
         }
+        let line = String::from_utf8_lossy(&pending).into_owned();
+        pending.clear();
         if !authenticated {
             if !same_token(line.trim_end(), token) {
                 return Err(io::Error::new(io::ErrorKind::PermissionDenied, "bad token"));
@@ -767,5 +797,68 @@ mod tests {
             );
         }
         assert!(String::from_utf8_lossy(&output).contains("send_text"));
+    }
+
+    fn started(name: &str) -> (McpServer, u16, String) {
+        let path = temp_file(name);
+        let server = McpServer::start(&path, Arc::new(host())).unwrap();
+        let text = std::fs::read_to_string(&path).unwrap();
+        let (port, token) = text.trim().split_once(' ').unwrap();
+        (server, port.parse().unwrap(), token.to_string())
+    }
+
+    const PING: &str = "{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"ping\"}\n";
+
+    #[test]
+    fn a_line_that_arrives_in_two_parts_is_read_whole() {
+        let (_server, port, token) = started("slow-line");
+        let mut client = TcpStream::connect((Ipv4Addr::LOCALHOST, port)).unwrap();
+        client
+            .set_read_timeout(Some(Duration::from_secs(5)))
+            .unwrap();
+        let (first, second) = token.split_at(32);
+        client.write_all(first.as_bytes()).unwrap();
+        std::thread::sleep(Duration::from_millis(900));
+        client
+            .write_all(format!("{second}\n{PING}").as_bytes())
+            .unwrap();
+        let mut reply = String::new();
+        let _ = BufReader::new(client).read_line(&mut reply);
+        assert!(
+            reply.contains("\"result\""),
+            "the first part of the line was lost: {reply:?}"
+        );
+    }
+
+    #[test]
+    fn a_trickle_without_a_token_does_not_keep_the_listener_busy() {
+        let (_server, port, token) = started("trickle");
+        let done = Arc::new(AtomicBool::new(false));
+        for _ in 0..MAX_CONNECTIONS {
+            let done = done.clone();
+            std::thread::spawn(move || {
+                let Ok(mut idle) = TcpStream::connect((Ipv4Addr::LOCALHOST, port)) else {
+                    return;
+                };
+                while !done.load(Ordering::SeqCst) && idle.write_all(b"x").is_ok() {
+                    std::thread::sleep(Duration::from_millis(200));
+                }
+            });
+        }
+        std::thread::sleep(AUTH_TIMEOUT + Duration::from_secs(2));
+        let mut client = TcpStream::connect((Ipv4Addr::LOCALHOST, port)).unwrap();
+        client
+            .set_read_timeout(Some(Duration::from_secs(5)))
+            .unwrap();
+        client
+            .write_all(format!("{token}\n{PING}").as_bytes())
+            .unwrap();
+        let mut reply = String::new();
+        let _ = BufReader::new(client).read_line(&mut reply);
+        done.store(true, Ordering::SeqCst);
+        assert!(
+            reply.contains("\"result\""),
+            "connections with no token still hold every slot: {reply:?}"
+        );
     }
 }

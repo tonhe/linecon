@@ -97,7 +97,7 @@ Drop an iTerm2 `.itermcolors` or Windows Terminal `.json` scheme on the window t
 ## Session logs
 
 Every connection is logged by default, to a `logs` folder next to the config. Session → Log Session starts or stops
-the log on an open tab, Open Current Log opens it, and Open Log Folder shows them all. In settings, under Logging, and
+the log on an open tab, Open Current Log opens it, and Open Log Folder shows them all. A log is always a `.log` or `.txt` file: anything else gets `.log` added. In settings, under Logging, and
 per folder or session like any other setting:
 
 - **File name**: `%S` session, `%H` host, `%P` port, `%U` user, `%F` folder, `%Y` `%M` `%D` `%h` `%m` `%s` `%t` the
