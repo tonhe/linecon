@@ -3894,10 +3894,16 @@ fn every_sidebar_action_is_reachable_with_keys_alone() {
     press(&mut h, egui::Key::Enter);
     tab_to(&mut h, "New folder");
     press(&mut h, egui::Key::Enter);
-    assert!(h.state().renaming_for_test(), "New folder did not start a rename");
+    assert!(
+        h.state().renaming_for_test(),
+        "New folder did not start a rename"
+    );
     type_text(&mut h, "Lab");
     press(&mut h, egui::Key::Enter);
-    assert!(!h.state().renaming_for_test(), "Enter did not finish the rename");
+    assert!(
+        !h.state().renaming_for_test(),
+        "Enter did not finish the rename"
+    );
     let lab = h
         .state()
         .config_for_test()
@@ -3908,7 +3914,10 @@ fn every_sidebar_action_is_reachable_with_keys_alone() {
 
     // A session row takes the keyboard, then rename and connect work from it.
     tab_to(&mut h, "core-sw1");
-    assert_eq!(h.state().selected_for_test().or(Some(core_sw)), Some(core_sw));
+    assert_eq!(
+        h.state().selected_for_test().or(Some(core_sw)),
+        Some(core_sw)
+    );
     press(&mut h, egui::Key::F2);
     assert!(h.state().renaming_for_test(), "F2 did not rename");
     type_text(&mut h, "core-sw1-renamed");
@@ -3926,10 +3935,17 @@ fn every_sidebar_action_is_reachable_with_keys_alone() {
     // The terminal has the keyboard now and keeps Tab for the device. One chord hands it back.
     h.key_press_modifiers(app_shortcut(), egui::Key::L);
     h.run_steps(3);
-    assert!(has_keyboard(&h, "Quick connect"), "Focus Sidebar did not reach the box");
+    assert!(
+        has_keyboard(&h, "Quick connect"),
+        "Focus Sidebar did not reach the box"
+    );
     type_text(&mut h, "admin@192.0.2.9");
     press(&mut h, egui::Key::Enter);
-    assert_eq!(h.state().tab_count_for_test(), 2, "quick connect did not open a tab");
+    assert_eq!(
+        h.state().tab_count_for_test(),
+        2,
+        "quick connect did not open a tab"
+    );
 }
 
 #[test]
