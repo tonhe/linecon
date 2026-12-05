@@ -182,7 +182,7 @@ pub fn size_for(rect: Rect, cell: egui::Vec2) -> TermSize {
 
 fn mono_font(size: f32, bold: bool, italic: bool) -> FontId {
     let family = match (bold, italic) {
-        (false, false) => FontFamily::Monospace,
+        (false, false) => FontFamily::Name(style::MONO_REGULAR.into()),
         (true, false) => FontFamily::Name(style::MONO_BOLD.into()),
         (false, true) => FontFamily::Name(style::MONO_ITALIC.into()),
         (true, true) => FontFamily::Name(style::MONO_BOLD_ITALIC.into()),
