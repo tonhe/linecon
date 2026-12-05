@@ -94,11 +94,11 @@ jobs:
       - name: Menu row and shortcuts in the real window (Windows)
         if: runner.os == 'Windows'
         shell: bash
-        run: python tests/desktop/windows_menus.py target/release/linecon.exe menus-screen.png
+        run: bash tests/desktop/prove.sh "Ctrl+Shift+I opens Session Settings once" python tests/desktop/windows_menus.py target/release/linecon.exe menus-screen.png
       - name: No console window on an Explorer launch (Windows)
         if: runner.os == 'Windows'
         shell: bash
-        run: python tests/desktop/windows_launch.py target/release/linecon.exe launch-screen.png
+        run: bash tests/desktop/prove.sh "no console window on an Explorer launch" python tests/desktop/windows_launch.py target/release/linecon.exe launch-screen.png
       - name: Install OpenSSH server (for the dialog checks, Windows)
         if: runner.os == 'Windows'
         shell: pwsh
@@ -113,18 +113,17 @@ jobs:
           python tests/desktop/windows_dialogs.py target/release/linecon.exe dialogs-screen.png
       - name: Real key presses in the real window (macOS)
         if: runner.os == 'macOS'
-        run: python3 tests/desktop/mac_keys.py target/release/linecon keys-screen.png
+        run: bash tests/desktop/prove.sh "the raw session connects" python3 tests/desktop/mac_keys.py target/release/linecon keys-screen.png
       - name: Real dialog and mouse checks in the real window (macOS)
         if: runner.os == 'macOS'
         run: |
           python3 -m venv "$RUNNER_TEMP/dialogs-venv"
           "$RUNNER_TEMP/dialogs-venv/bin/pip" install --quiet pillow pyobjc-framework-Quartz
           # Twice in a row: the second run finds nothing left by the first.
-          "$RUNNER_TEMP/dialogs-venv/bin/python" tests/desktop/mac_dialogs.py target/release/linecon dialogs-screen.png
-          "$RUNNER_TEMP/dialogs-venv/bin/python" tests/desktop/mac_dialogs.py target/release/linecon dialogs-screen.png
+          bash tests/desktop/prove.sh "cancelling the host key card logs nothing in" "$RUNNER_TEMP/dialogs-venv/bin/python" tests/desktop/mac_dialogs.py target/release/linecon dialogs-screen.png
       - name: Menu bar and shortcuts in the real window (macOS)
         if: runner.os == 'macOS'
-        run: '"$RUNNER_TEMP/dialogs-venv/bin/python" tests/desktop/mac_menus.py target/release/linecon menus-screen.png'
+        run: bash tests/desktop/prove.sh "Command+V pastes into the field" "$RUNNER_TEMP/dialogs-venv/bin/python" tests/desktop/mac_menus.py target/release/linecon menus-screen.png
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         if: always()
         with:
