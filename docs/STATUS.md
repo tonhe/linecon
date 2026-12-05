@@ -20,6 +20,7 @@
   The sidebar opens sessions in the main window; the palette, quick connect, the session manager
   and the macOS menu bar act on the window in front. Sessions open in any window are offered
   again next start, all in the main window.
+  The palette, quick connect box, paste question, unlock box and other overlays open in that window too.
 - Move a tab into another open window: right-click the tab, the Window menu or the palette, and
   pick the window by name. An extra window left with no tabs closes; the main window stays open.
   A tab can also be dragged onto another window's tab row, or anywhere over that window to go

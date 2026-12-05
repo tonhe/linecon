@@ -6972,3 +6972,20 @@ fn native_menu_state_follows_the_app() {
     assert!(!state(&app, Command::ShowSessionsInSidebar).checked);
     marks_fit(&app);
 }
+
+#[test]
+fn overlays_open_in_the_window_in_front() {
+    let mut h = harness(two_tabs());
+    h.run_steps(3);
+    tear_off_by_menu(&mut h, "bravo");
+    h.run_steps(2);
+    assert_eq!(h.state().front_window_for_test(), 1);
+    h.state_mut().open_palette("");
+    h.run_steps(3);
+    assert!(h.state().palette_open_for_test());
+    assert_eq!(h.state().overlay_window_for_test(), Some(1));
+    // Back in front, the main window draws them again.
+    h.state_mut().bring_to_front_for_test(0);
+    h.run_steps(3);
+    assert_eq!(h.state().overlay_window_for_test(), Some(0));
+}

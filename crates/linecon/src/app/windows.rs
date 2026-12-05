@@ -547,7 +547,13 @@ impl App {
             }
             ctx.show_viewport_immediate(window.viewport(), builder, |ui, _| {
                 self.current = index;
+                self.drawing = index;
                 self.extra_window(ui, chrome, background, embedded);
+                if self.front() == index {
+                    let ctx = ui.ctx().clone();
+                    self.front_overlays_a(&ctx, chrome);
+                    self.front_overlays_b(&ctx, chrome);
+                }
             });
             index += 1;
         }

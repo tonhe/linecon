@@ -131,6 +131,11 @@ impl App {
         self.palette_items().into_iter().map(|i| i.label).collect()
     }
 
+    /// The window whose drawing pass last drew the overlays.
+    pub fn overlay_window_for_test(&self) -> Option<usize> {
+        self.overlay_drawn_in
+    }
+
     pub fn palette_open_for_test(&self) -> bool {
         self.palette.is_some()
     }
