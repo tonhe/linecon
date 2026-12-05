@@ -1,7 +1,8 @@
-//! Gives the Windows executable its icon and version details. Other platforms set
-//! these elsewhere.
+//! Gives the two Windows executables, `linecon.exe` and `linecon-cli.exe`, their
+//! icon, version details and manifest. Other platforms set these elsewhere.
 fn main() {
     println!("cargo:rerun-if-changed=assets/linecon.ico");
+    println!("cargo:rerun-if-changed=assets/linecon.exe.manifest");
     println!("cargo:rerun-if-env-changed=LINECON_RELEASE");
     #[cfg(windows)]
     windows_resources();
@@ -23,14 +24,20 @@ fn windows_resources() {
         numbers(parts.next().unwrap_or("0")),
         numbers(parts.next().unwrap_or("0")),
     );
-    let manifest = env::var("CARGO_MANIFEST_DIR").unwrap();
-    let icon = Path::new(&manifest)
-        .join("assets/linecon.ico")
-        .display()
-        .to_string()
-        .replace('\\', "\\\\");
-    let rc = format!(
-        r#"1 ICON "{icon}"
+    let crate_dir = env::var("CARGO_MANIFEST_DIR").unwrap();
+    let asset = |name: &str| {
+        Path::new(&crate_dir)
+            .join("assets")
+            .join(name)
+            .display()
+            .to_string()
+            .replace('\\', "\\\\")
+    };
+    let (icon, app_manifest) = (asset("linecon.ico"), asset("linecon.exe.manifest"));
+    for bin in ["linecon", "linecon-cli"] {
+        let rc = format!(
+            r#"1 ICON "{icon}"
+1 24 "{app_manifest}"
 1 VERSIONINFO
 FILEVERSION {major},{minor},{patch},0
 PRODUCTVERSION {major},{minor},{patch},0
@@ -41,9 +48,9 @@ BEGIN
     BEGIN
       VALUE "FileDescription", "linecon0 SSH, Telnet and serial client"
       VALUE "FileVersion", "{version}"
-      VALUE "InternalName", "linecon"
+      VALUE "InternalName", "{bin}"
       VALUE "LegalCopyright", "MIT License"
-      VALUE "OriginalFilename", "linecon.exe"
+      VALUE "OriginalFilename", "{bin}.exe"
       VALUE "ProductName", "linecon0"
       VALUE "ProductVersion", "{version}"
     END
@@ -54,10 +61,11 @@ BEGIN
   END
 END
 "#
-    );
-    let out = Path::new(&env::var("OUT_DIR").unwrap()).join("linecon.rc");
-    fs::write(&out, rc).unwrap();
-    embed_resource::compile(&out, embed_resource::NONE)
-        .manifest_optional()
-        .expect("could not embed the Windows resources");
+        );
+        let out = Path::new(&env::var("OUT_DIR").unwrap()).join(format!("{bin}.rc"));
+        fs::write(&out, rc).unwrap();
+        embed_resource::compile_for(&out, [bin], embed_resource::NONE)
+            .manifest_optional()
+            .expect("could not embed the Windows resources");
+    }
 }

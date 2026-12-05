@@ -31,7 +31,7 @@ jobs:
       - run: cargo clippy --workspace --all-targets -- -D warnings
       # Only a tagged build has a real version, which turns on update checks.
       - name: Tests as a tagged build
-        run: cargo test -p linecon --bin linecon --locked
+        run: cargo test -p linecon --lib --locked
         env:
           LINECON_RELEASE: v0.0.0-alpha.0
       - name: Licence notices are current
@@ -77,7 +77,9 @@ jobs:
         run: cargo build --release --locked -p linecon
       - name: Smoke test release binary
         shell: bash
-        run: target/release/linecon --version
+        run: |
+          target/release/linecon --version
+          if [ "$RUNNER_OS" = Windows ]; then target/release/linecon-cli --version; fi
       - name: Command-line tests against the release binary
         # The protocol tests above run a debug build; this is the one that ships.
         if: runner.os == 'Linux'
@@ -96,6 +98,10 @@ jobs:
         run: |
           python -m pip install --quiet pywinauto==0.6.9 pillow
           python tests/desktop/windows_keys.py target/release/linecon.exe keys-screen.png
+      - name: No console window on an Explorer launch (Windows)
+        if: runner.os == 'Windows'
+        shell: bash
+        run: python tests/desktop/windows_launch.py target/release/linecon.exe launch-screen.png
       - name: Install OpenSSH server (for the dialog checks, Windows)
         if: runner.os == 'Windows'
         shell: pwsh
@@ -127,6 +133,7 @@ jobs:
             smoke-screen.png
             keys-screen.png
             dialogs-screen.png
+            launch-screen.png
             press-*.png
           if-no-files-found: ignore
       - name: Package
@@ -169,6 +176,12 @@ jobs:
           pattern: linecon-*
           path: dist
           merge-multiple: true
+      - name: Both Windows programs are here
+        # The window program and the console program ship together (#462).
+        run: |
+          for file in linecon-windows-x64.exe linecon-windows-x64-cli.exe; do
+            [ -s "dist/$file" ] || { echo "dist/$file is missing" >&2; exit 1; }
+          done
       - name: Sign the update manifest
         env:
           UPDATE_SIGNING_KEY: ${{ secrets.UPDATE_SIGNING_KEY }}

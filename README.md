@@ -16,7 +16,8 @@ as its protocol engine, so it can still talk to old hardware that needs SSH-1,
 group1-sha1, 3des-cbc, arcfour, ssh-dss or SHA-1 ssh-rsa.
 
 Each platform gets a single executable with no installer, bundled runtime or
-WebView: macOS (arm64, x64), Linux (x64, arm64) and Windows (x64).
+WebView: macOS (arm64, x64), Linux (x64, arm64) and Windows (x64). Windows also
+gets a second, console build of the same program for use in shells.
 
 ![Terminal and session sidebar](docs/screenshots/main.png)
 
@@ -52,7 +53,9 @@ Downloads are on the [releases page](https://github.com/tonhe/linecon/releases).
   as a bare executable for terminal use, with no app icon.
 - **Linux**: unpack `linecon-linux-*.tar.gz` and run `./linecon`.
 - **Windows**: run `linecon-windows-x64.exe`. SmartScreen may warn, since it is unsigned. See the
-  [code signing policy](docs/code-signing-policy.md). A console window may flash when starting it from Explorer.
+  [code signing policy](docs/code-signing-policy.md). It is a window program, so Explorer and the Start menu open it
+  with no console window. For the command line, put `linecon-windows-x64-cli.exe` next to it: that one is a console
+  program, so a shell waits for it and shows its output. Renamed, the pair is `linecon.exe` and `linecon-cli.exe`.
 
 ### Updates
 
@@ -68,7 +71,7 @@ connects only where you tell it to, plus GitHub if you agree to update checks.
 ## Use
 
 Run `linecon` with no arguments for the window, or with arguments for a command-line
-client (`linecon --help` lists them). A file named `linecon.portable` next to the binary
+client (`linecon --help` lists them). On Windows the command line is `linecon-cli`. A file named `linecon.portable` next to the binary
 keeps config, known hosts and logs in a `linecon-data` folder beside it.
 
 Sessions can be browsed in the sidebar or in the session manager window. The View menu has "Sessions in Sidebar" and "Sessions in Separate Window" (the one in use is marked), and the palette

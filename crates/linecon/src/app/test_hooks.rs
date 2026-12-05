@@ -99,6 +99,7 @@ impl App {
             sha256: String::new(),
             can_install,
             page: String::new(),
+            companion: None,
         });
     }
 
