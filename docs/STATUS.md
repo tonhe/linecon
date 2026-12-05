@@ -75,6 +75,7 @@
 - A font size or keepalive interval read from a file is held to the range the settings window offers (font 8 to 40, keepalive 0 to 3600 seconds), so an out-of-range value no longer crashes the window or stops keepalives.
 - The host key question fits a small window: the fingerprint comes first, the text scrolls, and the three buttons wrap instead of running off the card.
 - The login prompt card stays inside the window: a long banner scrolls, many fields scroll, and Continue and Cancel stay in view.
+- A port forward that fails to start (a port already in use, or a remote forward the server refuses) shows a notice in the terminal. Other engine log lines stay out.
 
 ## In progress
 - Fixes from real use on macOS.
