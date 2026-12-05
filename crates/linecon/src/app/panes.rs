@@ -297,12 +297,11 @@ impl App {
         let multiple = self
             .current_tab()
             .is_some_and(|t| matches!(t.layout, Layout::Split { .. }));
-        let agent = self.panes.get(&id).map_or(Access::None, |e| e.agent);
-        if agent != Access::None {
-            let (text, color) = match agent {
-                Access::Control => ("agent can type here", chrome.warning),
-                Access::Ask => ("agent can read this and ask to type", chrome.accent),
-                _ => ("agent can read this", chrome.accent),
+        if let Some((text, access)) = self.agent_mark(id) {
+            let color = if access == Access::Control {
+                chrome.warning
+            } else {
+                chrome.accent
             };
             ui.painter().rect_stroke(
                 rect,
