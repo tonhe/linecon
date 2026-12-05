@@ -54,6 +54,9 @@ pub(super) fn secret_edit(
         })
         .inner;
     ui.data_mut(|d| d.insert_temp(key, (show, pass)));
+    if !show && response.has_focus() && crate::caps_lock::is_on() {
+        ui.colored_label(ui.visuals().warn_fg_color, "Caps Lock is on");
+    }
     response
 }
 

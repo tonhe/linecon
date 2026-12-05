@@ -451,18 +451,26 @@ impl App {
                 Command::ChangePassphrase,
             );
         }
+        let appearance_label = |name: &str, value: Appearance| {
+            let in_use = if self.config.appearance == value {
+                " (in use)"
+            } else {
+                ""
+            };
+            format!("Appearance: {name}{in_use}")
+        };
         add(
-            "Appearance: follow theme",
+            &appearance_label("follow theme", Appearance::Auto),
             "",
             Command::SetAppearance(Appearance::Auto),
         );
         add(
-            "Appearance: light",
+            &appearance_label("light", Appearance::Light),
             "",
             Command::SetAppearance(Appearance::Light),
         );
         add(
-            "Appearance: dark",
+            &appearance_label("dark", Appearance::Dark),
             "",
             Command::SetAppearance(Appearance::Dark),
         );

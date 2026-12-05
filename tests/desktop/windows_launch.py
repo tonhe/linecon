@@ -139,7 +139,7 @@ def visible_windows(user):
 
 
 def is_main_window(seen, pid):
-    return seen["pid"] == pid and seen["class"] != CONSOLE_CLASS and seen["title"].startswith(MAIN_TITLE)
+    return seen["pid"] == pid and seen["class"] != CONSOLE_CLASS and seen["title"].endswith(MAIN_TITLE)
 
 
 def is_own_window(seen, pid):
@@ -194,10 +194,10 @@ def explorer_launch(exe, home, steps_):
                 break
             user.MsgWaitForMultipleObjects(0, None, False, 10, QS_ALLINPUT)
         else:
-            steps_.check("the main window opens", False, f"a window titled {MAIN_TITLE}", "none within 60 s")
+            steps_.check("the main window opens", False, f"a window titled {MAIN_TITLE} (or ending in it)", "none within 60 s")
     finally:
         user.UnhookWinEvent(hook)
-    steps_.check("the main window opens", True, f"a window titled {MAIN_TITLE}", "")
+    steps_.check("the main window opens", True, f"a window titled {MAIN_TITLE} (or ending in it)", "")
 
     others = [
         seen for seen in shown.values()
