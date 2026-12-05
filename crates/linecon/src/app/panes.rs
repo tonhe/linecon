@@ -280,8 +280,28 @@ impl App {
                         terminal_view::search_step(&entry.pane, &mut entry.search, back);
                         response.request_focus();
                     }
-                    if entry.search.no_match {
+                    if entry.search.bad_pattern {
+                        ui.label(RichText::new("bad pattern").color(chrome.danger).small());
+                    } else if entry.search.no_match {
                         ui.label(RichText::new("none").color(chrome.danger).small());
+                    }
+                    let mut toggled = false;
+                    for (flag, text, hint) in [
+                        (&mut entry.search.match_case, "Aa", "Match case"),
+                        (&mut entry.search.regex, ".*", "Read as a pattern"),
+                    ] {
+                        if ui
+                            .selectable_label(*flag, text)
+                            .on_hover_text(hint)
+                            .clicked()
+                        {
+                            *flag = !*flag;
+                            toggled = true;
+                        }
+                    }
+                    if toggled {
+                        entry.search.current = None;
+                        terminal_view::search_step(&entry.pane, &mut entry.search, false);
                     }
                     if ui.button("↑").clicked() {
                         terminal_view::search_step(&entry.pane, &mut entry.search, false);
