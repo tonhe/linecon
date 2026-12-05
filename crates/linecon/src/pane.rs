@@ -1291,7 +1291,9 @@ mod tests {
         while !last_drawn.load(Ordering::SeqCst) {
             assert!(
                 Instant::now() < deadline,
-                "no frame was asked for the last output"
+                "no frame was asked for the last output (on the grid: {}, frames asked: {})",
+                sees("last line"),
+                frames.load(Ordering::SeqCst)
             );
             std::thread::sleep(Duration::from_millis(5));
         }

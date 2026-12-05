@@ -70,6 +70,7 @@ extern "C" {
     pub fn lc_engine_run();
     pub fn lc_engine_stop();
     pub fn lc_engine_wake();
+    pub fn lc_random_pool_live() -> c_int;
     pub fn lc_key_openssh_status(path: *const c_char) -> c_int;
     pub fn lc_key_convert(
         path: *const c_char,

@@ -623,7 +623,12 @@ static bool loop_post(void *ctx, size_t extra_handle_index)
     return !g_stop;
 }
 
-void lc_engine_run(void) { cli_main_loop(loop_pre, loop_post, NULL); }
+void lc_engine_run(void)
+{
+    /* See the unix lc_engine_run: hold the random pool for the whole process. */
+    random_ref();
+    cli_main_loop(loop_pre, loop_post, NULL);
+}
 
 #else /* unix */
 
@@ -674,6 +679,13 @@ static bool loop_continue(void *ctx, bool found_any_fd, bool ran_any_callback)
 
 void lc_engine_run(void)
 {
+    /* Hold PuTTY's random pool for the life of the process. Each session takes
+     * and drops a reference, and when the count falls to zero the pool is freed,
+     * so the next connect or key conversion builds it again. Building it gathers
+     * entropy by running system commands, which can take seconds (listing a large
+     * /tmp, for one), and it runs on this one thread, so every open session stops
+     * reading and writing meanwhile. With this hold it is built once. */
+    random_ref();
     cli_main_loop(loop_setup, loop_check, loop_continue, NULL);
 }
 
@@ -700,6 +712,8 @@ void lc_engine_stop(void)
     g_stop = true;
     lc_engine_wake();
 }
+
+int lc_random_pool_live(void) { return random_active > 0; }
 
 void lc_free_string(char *s) { sfree(s); }
 
