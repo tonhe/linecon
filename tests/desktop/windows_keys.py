@@ -86,6 +86,11 @@ def main():
         if shot:
             screenshot(shot)
         keys("^+w")()
+        # A connected session asks first, and Enter takes Cancel: Shift+Tab reaches Close.
+        time.sleep(1)
+        keys("+{TAB}")()
+        time.sleep(0.5)
+        keys("{ENTER}")()
         device.check_closed("Ctrl+Shift+W closes the session")
     finally:
         app.kill()
