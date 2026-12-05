@@ -449,11 +449,30 @@ fn free_port() -> u16 {
     let seed = std::process::id() as u16 ^ NEXT.fetch_add(97, Ordering::SeqCst);
     for step in 0..1000u16 {
         let port = 20_000 + (seed.wrapping_mul(31).wrapping_add(step.wrapping_mul(7))) % 10_000;
-        if std::net::TcpListener::bind(("127.0.0.1", port)).is_ok() {
+        if port_is_free(port) {
             return port;
         }
     }
     panic!("no free port between 20000 and 30000");
+}
+
+/// Whether a forward can listen on this port. PuTTY listens on both loopbacks, IPv6 first,
+/// and gives up on the forward when either one is taken, so both are checked.
+fn port_is_free(port: u16) -> bool {
+    let v4 = std::net::TcpListener::bind(("127.0.0.1", port));
+    let v6 = std::net::TcpListener::bind(("::1", port));
+    let v6_taken = matches!(&v6, Err(e) if e.kind() == std::io::ErrorKind::AddrInUse);
+    v4.is_ok() && !v6_taken
+}
+
+#[test]
+fn a_port_taken_on_the_ipv6_loopback_is_not_free() {
+    let Ok(held) = std::net::TcpListener::bind("[::1]:0") else {
+        eprintln!("SKIPPED: no IPv6 loopback");
+        return;
+    };
+    let port = held.local_addr().unwrap().port();
+    assert!(!port_is_free(port), "port {port} is in use on [::1]");
 }
 
 fn read_banner(stream: &mut std::net::TcpStream) -> String {
@@ -466,12 +485,14 @@ fn read_banner(stream: &mut std::net::TcpStream) -> String {
     String::from_utf8_lossy(&buf[..n]).into_owned()
 }
 
-fn connect_retrying(port: u16) -> std::net::TcpStream {
+fn connect_retrying(port: u16, log: &[String]) -> std::net::TcpStream {
     let deadline = Instant::now() + Duration::from_secs(10);
     loop {
         match std::net::TcpStream::connect(("127.0.0.1", port)) {
             Ok(stream) => return stream,
-            Err(e) if Instant::now() > deadline => panic!("forward never listened: {e}"),
+            Err(e) if Instant::now() > deadline => {
+                panic!("forward never listened: {e}; log: {log:#?}")
+            }
             Err(_) => std::thread::sleep(Duration::from_millis(50)),
         }
     }
@@ -497,14 +518,14 @@ fn local_and_dynamic_forwards_carry_traffic() {
     ];
     let mut s = settings(server.group1_3des, &AlgorithmPolicy::legacy());
     s.set("PortForwardings", PortForward::to_setting(&forwards));
-    let (session, _) = log_in(&s);
+    let (session, log) = log_in(&s);
     let session = keep_pumping(session);
 
-    let mut stream = connect_retrying(local);
+    let mut stream = connect_retrying(local, &log);
     assert!(read_banner(&mut stream).starts_with("SSH-2.0-OpenSSH_6.7"));
 
     // SOCKS5 by hand: no auth, then CONNECT 127.0.0.1:2201.
-    let mut socks = connect_retrying(dynamic);
+    let mut socks = connect_retrying(dynamic, &log);
     socks.write_all(&[5, 1, 0]).unwrap();
     use std::io::Read;
     socks
