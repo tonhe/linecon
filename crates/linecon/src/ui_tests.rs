@@ -1786,6 +1786,25 @@ fn a_failed_install_keeps_the_card_open_with_what_to_do_next() {
         .is_none());
 }
 
+/// A result delivered for a test replaces the real install thread's, even when that
+/// thread reports first: its late answer once closed the card in the middle of a test.
+#[test]
+fn a_delivered_install_result_is_not_undone_by_the_real_thread() {
+    let mut h = harness(app_with_updates(Some(false)));
+    h.state_mut().hide_sidebar_for_test();
+    h.state_mut()
+        .finish_update_install_for_test(Err("the download stopped halfway".to_string()));
+    h.run_steps(3);
+    h.get_by_label("Try again").click();
+    h.step();
+    h.state_mut().hold_update_thread_result_for_test();
+    h.state_mut()
+        .finish_update_install_for_test(Err("still failing".to_string()));
+    h.run_steps(3);
+    h.get_by_label_contains("still failing");
+    h.get_by_label("Close");
+}
+
 #[test]
 fn restarting_says_how_many_sessions_it_closes() {
     let mut h = harness(app_with_updates(Some(false)));
