@@ -383,6 +383,9 @@ def tear_off_round_trips():
     click_xy(holder[1] + holder[3] * 2 / 3, holder[2] + holder[4] / 2)
     sh("xdotool", "mousemove", pointer["X"], pointer["Y"])
     key("ctrl+c")
+    # A screen full of ticks garbles the OCR of later steps.
+    typed("clear")
+    key("Return")
     typed("exit")
     key("Return")
     if failed:
