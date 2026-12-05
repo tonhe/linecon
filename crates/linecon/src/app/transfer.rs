@@ -141,8 +141,6 @@ impl App {
         self.error = None;
     }
 
-    /// Dropping a color scheme makes it current. Dropping session files or a
-    /// folder of them imports the sessions.
     /// While a file is held over the window, outlines it and says what a drop will do.
     pub(super) fn show_drop_hint(&self, ctx: &egui::Context, chrome: &Chrome) {
         let hovered: Vec<Option<std::path::PathBuf>> =
@@ -180,6 +178,8 @@ impl App {
             });
     }
 
+    /// Dropping a color scheme makes it current. Dropping session files or a
+    /// folder of them imports the sessions.
     pub(super) fn import_dropped_themes(&mut self, ctx: &egui::Context) {
         let dropped = ctx.input(|i| i.raw.dropped_files.clone());
         for path in dropped.into_iter().map(|f| f.path().to_path_buf()) {
