@@ -271,6 +271,15 @@ impl App {
         self.panes.get_mut(&id).unwrap().sftp = Some(sftp);
     }
 
+    /// True while the focused pane's file browser has a command in flight.
+    pub fn files_pane_busy(&self) -> bool {
+        let id = self.focused_pane().unwrap();
+        self.panes[&id]
+            .sftp
+            .as_ref()
+            .is_some_and(|s| s.state.lock().unwrap().busy)
+    }
+
     pub fn files_open(&self) -> bool {
         let id = self.focused_pane().unwrap();
         self.panes.get(&id).unwrap().sftp.is_some()
