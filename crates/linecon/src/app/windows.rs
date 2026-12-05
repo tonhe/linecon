@@ -112,6 +112,9 @@ pub(super) struct TabDrag {
     /// Set by tests, which have no screen positions: the target stays as set, and the tab is
     /// let go when this turns `Some(true)`. `None` for a real drag.
     pub(super) pinned: Option<bool>,
+    /// A pane of the tab held by the handle on its top edge, not the whole tab: the drop
+    /// moves only that pane, out of its split.
+    pub(super) pane: Option<PaneId>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -465,7 +468,8 @@ impl App {
     }
 
     /// The pane of `window` with `point` (in that window's points) in its outer quarter, and
-    /// the side it is near. Never a pane of the tab being dragged.
+    /// the side it is near. Never a pane of the tab being dragged, or the pane, when one pane
+    /// of it is.
     pub(super) fn pane_edge(
         &self,
         window: usize,
@@ -475,8 +479,14 @@ impl App {
         let target = self.windows.get(window)?;
         let mut own = Vec::new();
         if drag.window == window {
-            if let Some(tab) = target.tabs.get(drag.tab) {
-                tab.layout.panes(&mut own);
+            match drag.pane {
+                // A pane held by its handle can go beside the panes it was split with.
+                Some(pane) => own.push(pane),
+                None => {
+                    if let Some(tab) = target.tabs.get(drag.tab) {
+                        tab.layout.panes(&mut own);
+                    }
+                }
             }
         }
         let &(pane, rect) = target
