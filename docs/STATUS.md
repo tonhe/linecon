@@ -159,6 +159,7 @@
 
 ## Known gaps
 - On Windows, CI drives the host-key card, the password prompt, a refused connection, drag select, double-click and clearing a selection with real input (`tests/desktop/windows_dialogs.py`). On macOS the same checks run, plus the multi-line paste warning (`tests/desktop/mac_dialogs.py`, against a throwaway local account and sshd). The update offer is not automated on either. Drag anchors about 6 px late (#92).
+- Dragging a selection above or below the pane scrolls the view and extends the selection, faster the further out the pointer is (#205).
 - OpenSSH private keys are converted once for PuTTY, kept beside the settings. Keys PuTTY cannot import, such as hardware-backed
   ones, still need an agent.
 - A key passphrase that opened a key is kept in memory until linecon0 quits, so later tabs and splits on the same key

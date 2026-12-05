@@ -7022,6 +7022,101 @@ fn a_drag_selects_from_the_press_point() {
     assert_eq!(text.as_deref(), Some("beta"));
 }
 
+/// Holding the button with the pointer above the pane scrolls the history and keeps
+/// extending the selection, so more than one screen can be selected by dragging.
+#[test]
+fn dragging_a_selection_above_the_pane_scrolls_and_extends_it() {
+    use crate::pane::{Pane, PaneSpec};
+    use crate::terminal_view::{cell_size, PADDING};
+    use alacritty_terminal::index::Point;
+    use std::sync::Arc;
+    let spec = PaneSpec {
+        key_passphrase: None,
+        name: "s".into(),
+        session_id: None,
+        settings: linecon_engine::settings::Settings::raw("demo", 1),
+        policy: AlgorithmPolicy::modern(),
+        log: None,
+        log_at_start: false,
+        scrollback: 1000,
+        copy_on_select: false,
+        auto_reconnect: false,
+        accept_weak: false,
+        trust_new_host_keys: false,
+        password: None,
+    };
+    let pane = Arc::new(Pane::offline(spec, Arc::new(|| {})));
+    for n in 0..300 {
+        pane.shared
+            .core
+            .lock()
+            .unwrap()
+            .feed(format!("line{n:03}\r\n").as_bytes());
+    }
+    let theme = crate::themes::builtin().remove(0);
+    let cell = std::cell::Cell::new(egui::Vec2::ZERO);
+    let rect = std::cell::Cell::new(egui::Rect::NOTHING);
+    let mut anchor: Option<Point> = None;
+    let shown = pane.clone();
+    let pane_id = egui::Id::unique("pane");
+    let fonts = std::cell::Cell::new(false);
+    let mut h = Harness::new_ui(|ui| {
+        if !fonts.replace(true) {
+            crate::style::install_fonts(ui.ctx(), None);
+            return;
+        }
+        // Leave room above the pane to drag into.
+        let area = ui.max_rect().with_min_y(ui.max_rect().top() + 120.0);
+        let font = egui::FontId::monospace(14.0);
+        cell.set(cell_size(ui, &font));
+        rect.set(area);
+        crate::terminal_view::show(
+            ui,
+            area,
+            pane_id,
+            &shown,
+            &theme,
+            14.0,
+            None,
+            Default::default(),
+            true,
+            &Default::default(),
+            &mut anchor,
+        );
+    });
+    h.run_steps(3);
+    let (cell, rect) = (cell.get(), rect.get());
+    let x = rect.left() + PADDING + 1.0;
+    let from = egui::pos2(x, rect.top() + PADDING + cell.y * 20.5);
+    let above = egui::pos2(x, rect.top() - 60.0);
+    h.hover_at(from);
+    h.run();
+    h.drag_at(from);
+    h.run();
+    h.hover_at(above);
+    // Time passes with the pointer held still outside the pane.
+    for _ in 0..30 {
+        h.step();
+        std::thread::sleep(std::time::Duration::from_millis(20));
+    }
+    h.drop_at(above);
+    h.run_steps(2);
+    let text = pane
+        .shared
+        .core
+        .lock()
+        .unwrap()
+        .term
+        .selection_to_string()
+        .unwrap_or_default();
+    // The screen shows about 24 lines, so the first line on it is near line276.
+    assert!(
+        text.lines().count() > 40,
+        "the selection stopped at the top row: {} lines",
+        text.lines().count()
+    );
+}
+
 /// A device that accepts the connection and then says nothing, so the session
 /// stays connecting for as long as the test runs. (Nothing listening would
 /// refuse at once, and a session that has already closed by its first frame
