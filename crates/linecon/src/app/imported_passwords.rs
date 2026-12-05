@@ -26,6 +26,15 @@ pub(super) struct ImportedPasswords {
     pub(super) tried_passphrase: bool,
 }
 
+/// "1 imported password was skipped. That session will ask." and its plural.
+fn unsaved_notice(n: usize, what: &str) -> String {
+    if n == 1 {
+        format!("1 imported password was {what}. That session will ask.")
+    } else {
+        format!("{n} imported passwords were {what}. Those sessions will ask.")
+    }
+}
+
 impl App {
     /// Salted passwords take a moment each, so this happens away from the window.
     pub(super) fn decrypt_imported_passwords(
@@ -69,14 +78,15 @@ impl App {
         if self.vault.lock().unwrap().is_locked() {
             if !self.imported_passwords.asked_to_unlock {
                 self.imported_passwords.asked_to_unlock = true;
-                self.unlock = Some(Unlock::default());
+                self.unlock = Some(Unlock::because(
+                    "The imported sessions came with passwords to save.",
+                    "Skip keeps them out, and those sessions will ask for the password.",
+                ));
             } else if self.unlock.is_none() {
                 let dropped = self.imported_passwords.ready.len();
                 self.imported_passwords.ready.clear();
                 self.imported_passwords.asked_to_unlock = false;
-                self.info = Some(format!(
-                    "{dropped} imported passwords were not saved. Those sessions will ask."
-                ));
+                self.info = Some(unsaved_notice(dropped, "not saved"));
             }
             return;
         }
@@ -151,21 +161,20 @@ impl App {
                             .color(chrome.muted),
                         );
                         ui.add_space(8.0);
-                        let input = ui
-                            .add(
-                                TextEdit::singleline(&mut *state.passphrase)
-                                    .id(egui::Id::unique("linecon-import-passphrase-input"))
-                                    .password(true)
-                                    .desired_width(f32::INFINITY),
-                            )
-                            .labelled_by(title.id);
+                        let input = secret_edit(
+                            ui,
+                            &mut state.passphrase,
+                            egui::Id::unique("linecon-import-passphrase-input"),
+                            true,
+                        )
+                        .labelled_by(title.id);
                         if !input.has_focus() && !input.lost_focus() {
                             input.request_focus();
                         }
                         if state.wrong_passphrase {
                             ui.label(
-                                RichText::new("That passphrase does not open them.")
-                                    .color(chrome.muted),
+                                RichText::new("\u{26a0} That passphrase does not open them.")
+                                    .color(chrome.danger),
                             );
                         }
                         ui.add_space(8.0);
@@ -196,9 +205,7 @@ impl App {
                 state.passphrase = Zeroizing::new(String::new());
                 state.wrong_passphrase = false;
                 state.tried_passphrase = false;
-                self.info = Some(format!(
-                    "{count} imported passwords were skipped. Those sessions will ask."
-                ));
+                self.info = Some(unsaved_notice(count, "skipped"));
             }
             None => {}
         }

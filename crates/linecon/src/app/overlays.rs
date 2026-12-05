@@ -16,7 +16,12 @@ pub(super) struct PaletteItem {
 pub(super) struct Unlock {
     pub(super) passphrase: Zeroizing<String>,
     pub(super) error: Option<String>,
+    /// Why the question appeared, and what Skip does. Empty falls back to a general line.
+    pub(super) why: String,
+    pub(super) skip_note: String,
     pub(super) then_open: Option<Id>,
+    /// Asking whether to start again with no saved passwords.
+    pub(super) confirm_reset: bool,
     /// A password waiting to be stored once the vault is open.
     pub(super) then_save: Option<(Id, Zeroizing<String>, Option<PaneId>)>,
     /// The vault file being opened. Deriving its key takes a deliberate second or so.
@@ -49,7 +54,175 @@ pub(super) struct ChangePassphrase {
     >,
 }
 
+/// What the unlock prompt says when opening the saved passwords fails.
+pub(crate) fn unlock_error_text(e: &linecon_config::secrets::SecretError) -> String {
+    use linecon_config::secrets::SecretError;
+    match e {
+        SecretError::BadPassphrase => "That passphrase is not right. Try again.".to_string(),
+        SecretError::Corrupt(_) => {
+            "The saved passwords file is damaged, so it cannot be opened.".to_string()
+        }
+        SecretError::Io(e) => format!("Could not read the saved passwords file: {e}."),
+        SecretError::Unavailable(why) => format!("Saved passwords are not available: {why}."),
+    }
+}
+
+impl Unlock {
+    pub(super) fn because(why: impl Into<String>, skip_note: impl Into<String>) -> Self {
+        Self {
+            why: why.into(),
+            skip_note: skip_note.into(),
+            ..Default::default()
+        }
+    }
+}
+
 impl App {
+    fn is_connected(&self, id: PaneId) -> bool {
+        self.panes
+            .get(&id)
+            .is_some_and(|e| matches!(e.pane.status(), Status::Live))
+    }
+
+    /// The panes a close would end: the tab holding `first`, or just the pane.
+    fn panes_for(&self, ask: CloseAsk) -> Vec<PaneId> {
+        match ask {
+            CloseAsk::Quit => self.panes.keys().copied().collect(),
+            CloseAsk::Pane(id) => vec![id],
+            CloseAsk::Tab(first) => {
+                let mut panes = Vec::new();
+                for tab in self.windows.iter().flat_map(|w| &w.tabs) {
+                    let mut found = Vec::new();
+                    tab.layout.panes(&mut found);
+                    if found.contains(&first) {
+                        panes = found;
+                    }
+                }
+                panes
+            }
+        }
+    }
+
+    /// Closes at once when nothing connected would be lost, and asks first otherwise.
+    pub(super) fn ask_to_close(&mut self, ctx: &egui::Context, ask: CloseAsk) {
+        let connected = self
+            .panes_for(ask)
+            .into_iter()
+            .filter(|id| self.is_connected(*id))
+            .count();
+        if connected == 0 || self.config.skip_close_confirm {
+            self.do_close(ctx, ask);
+        } else {
+            self.close_ask = Some(ask);
+        }
+    }
+
+    fn do_close(&mut self, ctx: &egui::Context, ask: CloseAsk) {
+        match ask {
+            CloseAsk::Quit => {
+                if self.can_leave(Leave::Quit) {
+                    self.finish_leaving(ctx, Leave::Quit);
+                }
+            }
+            CloseAsk::Pane(id) => self.close_pane(id),
+            CloseAsk::Tab(_) => {
+                for id in self.panes_for(ask) {
+                    self.close_pane(id);
+                }
+            }
+        }
+    }
+
+    /// The window's own close button, Alt+F4 and the Dock's Quit all arrive as a close request.
+    pub(super) fn window_close_request(&mut self, ctx: &egui::Context) {
+        if self.quitting || !ctx.input(|i| i.viewport().close_requested()) {
+            return;
+        }
+        let connected = self
+            .panes
+            .keys()
+            .filter(|id| self.is_connected(**id))
+            .count();
+        if connected > 0 && !self.config.skip_close_confirm {
+            ctx.send_viewport_cmd(egui::ViewportCommand::CancelClose);
+            self.close_ask = Some(CloseAsk::Quit);
+        } else if !self.can_leave(Leave::Quit) {
+            ctx.send_viewport_cmd(egui::ViewportCommand::CancelClose);
+        }
+    }
+
+    pub(super) fn close_ask_overlay(&mut self, ctx: &egui::Context, chrome: &Chrome) {
+        let Some(ask) = self.close_ask else {
+            return;
+        };
+        let panes = self.panes_for(ask);
+        let connected = panes.iter().filter(|id| self.is_connected(**id)).count();
+        let sessions = |n: usize| {
+            if n == 1 {
+                "1 session is connected.".to_string()
+            } else {
+                format!("{n} sessions are connected.")
+            }
+        };
+        let (question, answer) = match ask {
+            CloseAsk::Quit => (format!("Quit linecon0? {}", sessions(connected)), "Quit"),
+            CloseAsk::Tab(_) if connected > 1 => {
+                (format!("Close this tab? {}", sessions(connected)), "Close")
+            }
+            CloseAsk::Pane(_) | CloseAsk::Tab(_) => {
+                let name = panes
+                    .iter()
+                    .find(|id| self.is_connected(**id))
+                    .and_then(|id| self.panes.get(id))
+                    .map(|e| e.pane.spec.name.clone())
+                    .unwrap_or_default();
+                (format!("Close {name}? The session is connected."), "Close")
+            }
+        };
+        // Read first: the modal takes Escape for itself.
+        let cancel_key = ctx.input(|i| i.key_pressed(Key::Escape));
+        let skip_id = egui::Id::unique("linecon-close-skip");
+        let mut skip = ctx.data(|d| d.get_temp::<bool>(skip_id)).unwrap_or(false);
+        let mut confirmed = false;
+        let mut cancelled = cancel_key;
+        // The keyboard may still be in a terminal, which lets go of it while this is open.
+        let idle = !self.other_widget_has_focus(ctx);
+        egui::Modal::new(egui::Id::unique("linecon-close-ask")).show(ctx, |ui| {
+            ui.set_width(340.0);
+            ui.label(RichText::new(question).size(15.0));
+            ui.add_space(8.0);
+            ui.checkbox(&mut skip, "Don't ask again");
+            ui.add_space(8.0);
+            ui.horizontal(|ui| {
+                let go = egui::Button::new(RichText::new(answer).color(chrome.danger));
+                if ui.add(go).clicked() {
+                    confirmed = true;
+                }
+                let cancel = ui.button("Cancel");
+                // Enter takes the harmless answer.
+                if idle {
+                    cancel.request_focus();
+                }
+                if cancel.clicked() {
+                    cancelled = true;
+                }
+            });
+        });
+        ctx.data_mut(|d| d.insert_temp(skip_id, skip));
+        if confirmed {
+            if skip {
+                self.config.skip_close_confirm = true;
+                self.dirty = true;
+            }
+            self.close_ask = None;
+            ctx.data_mut(|d| d.insert_temp(skip_id, false));
+            self.do_close(ctx, ask);
+        } else if cancelled {
+            self.close_ask = None;
+            ctx.data_mut(|d| d.insert_temp(skip_id, false));
+        }
+    }
+
     pub(super) fn palette_items(&self) -> Vec<PaletteItem> {
         let mut items = vec![];
         let mut add = |label: &str, hint: &str, command: Command| {
@@ -66,7 +239,59 @@ impl App {
         add("Split right", &shortcut("D"), Command::SplitRight);
         add("Split down", &shortcut("E"), Command::SplitDown);
         add("Close pane", &shortcut("W"), Command::ClosePane);
+        add("Zoom pane", &shortcut("Z"), Command::ZoomPane);
+        for (label, key, direction) in [
+            ("left", "ArrowLeft", Direction::Left),
+            ("right", "ArrowRight", Direction::Right),
+            ("up", "ArrowUp", Direction::Up),
+            ("down", "ArrowDown", Direction::Down),
+        ] {
+            add(
+                &format!("Focus pane {label}"),
+                &menus::Chord::CommandAlt(key).text(),
+                Command::FocusPane(direction),
+            );
+        }
+        add("Make panes equal", "", Command::MakePanesEqual);
+        add(
+            "Move divider right",
+            &menus::Chord::AltShift("ArrowRight").text(),
+            Command::MoveDivider(Direction::Right),
+        );
+        add(
+            "Move divider left",
+            &menus::Chord::AltShift("ArrowLeft").text(),
+            Command::MoveDivider(Direction::Left),
+        );
+        add(
+            "Move divider down",
+            &menus::Chord::AltShift("ArrowDown").text(),
+            Command::MoveDivider(Direction::Down),
+        );
+        add(
+            "Move divider up",
+            &menus::Chord::AltShift("ArrowUp").text(),
+            Command::MoveDivider(Direction::Up),
+        );
         add("Next tab", "Ctrl+Tab", Command::NextTab);
+        add("Move tab left", &shortcut("PageUp"), Command::MoveTabLeft);
+        add(
+            "Move tab right",
+            &shortcut("PageDown"),
+            Command::MoveTabRight,
+        );
+        if self.tear_off_problem(self.current).is_none() {
+            add("Move tab to new window", "", Command::MoveTabToNewWindow);
+        }
+        if !self.tabs().is_empty() {
+            for (key, name) in self.move_targets(self.current) {
+                add(
+                    &format!("Move tab to window: {name}"),
+                    "",
+                    Command::MoveTabToWindow(key),
+                );
+            }
+        }
         add("Session manager", &shortcut("O"), Command::SessionManager);
         if self.config.use_session_manager {
             add(
@@ -92,9 +317,20 @@ impl App {
             };
             add(toggle, "", Command::ToggleUpdateChecks);
         }
+        {
+            let vault = self.vault.lock().unwrap();
+            if vault.is_file_backed() && !vault.is_locked() {
+                add(
+                    "Lock saved passwords",
+                    "connected sessions stay connected",
+                    Command::LockPasswords,
+                );
+            }
+        }
         add("Search scrollback", &shortcut("F"), Command::Search);
         add("Reconnect", &shortcut("R"), Command::Reconnect);
-        add("Send break", "console", Command::SendBreak);
+        let break_keys = shortcut("J");
+        add("Send break", &break_keys, Command::SendBreak);
         add("File browser (SFTP)", &shortcut("S"), Command::ToggleFiles);
         let logging = self
             .focused_pane()
@@ -197,15 +433,17 @@ impl App {
             "usernames and key paths, never passwords",
             Command::ExportSessions { with_logins: true },
         );
-        add(
-            "Export snippets to a file",
-            "share them by dropping it on a window",
-            Command::ExportSnippets,
-        );
         let scope = self
             .focused_pane()
             .and_then(|id| self.panes.get(&id))
             .and_then(|e| e.pane.spec.session_id);
+        if !self.config.snippets_for(scope).is_empty() {
+            add(
+                "Export snippets to a file",
+                "share them by dropping it on a window",
+                Command::ExportSnippets,
+            );
+        }
         for snippet in self.config.snippets_for(scope) {
             items.push(PaletteItem {
                 label: format!("Run: {}", snippet.name),
@@ -281,7 +519,7 @@ impl App {
 
     pub(super) fn open_new_tab_picker(&mut self) {
         self.open_connection_finder();
-        self.picking_new_tab = true;
+        self.set_picking_new_tab(true);
     }
 
     pub(super) fn palette_overlay(&mut self, ctx: &egui::Context, chrome: &Chrome) {
@@ -481,7 +719,7 @@ impl App {
             close = true;
         }
         if close {
-            self.picking_new_tab = false;
+            self.set_picking_new_tab(false);
             ctx.memory_mut(|m| m.surrender_focus(egui::Id::unique("linecon-palette-input")));
         } else {
             self.palette = Some((query, selected));
@@ -525,7 +763,7 @@ impl App {
                     }
                 }
                 Ok(Err(e)) => {
-                    change.error = Some(e.to_string());
+                    change.error = Some(unlock_error_text(&e));
                     change.current.clear();
                     change.working = None;
                 }
@@ -643,7 +881,7 @@ impl App {
                     cancel = true;
                 }
                 Ok(Err(e)) => {
-                    unlock.error = Some(e.to_string());
+                    unlock.error = Some(unlock_error_text(&e));
                     unlock.passphrase.clear();
                     unlock.opening = None;
                 }
@@ -657,6 +895,13 @@ impl App {
             }
         }
         let working = unlock.opening.is_some();
+        let saved_count = self
+            .config
+            .identities
+            .iter()
+            .filter(|i| i.has_password)
+            .count();
+        let mut reset = false;
         let screen = ctx.content_rect();
         egui::Area::new(egui::Id::unique("linecon-unlock"))
             .order(egui::Order::Foreground)
@@ -664,38 +909,111 @@ impl App {
             .show(ctx, |ui| {
                 Frame::popup(ui.style()).fill(chrome.raised).inner_margin(Margin::same(14)).show(ui, |ui| {
                     ui.set_width(380.0);
+                    if unlock.confirm_reset {
+                        ui.label(RichText::new("Start again with no saved passwords?").size(15.0));
+                        ui.label(
+                            RichText::new(
+                                "The passphrase cannot be recovered. This removes all "
+                                    .to_string()
+                                    + &format!(
+                                        "{saved_count} saved password{}. Sessions and logins are kept. The old file is kept under a new name.",
+                                        if saved_count == 1 { "" } else { "s" }
+                                    ),
+                            )
+                            .color(chrome.muted),
+                        );
+                        ui.add_space(8.0);
+                        ui.horizontal(|ui| {
+                            reset = ui.button("Remove saved passwords").clicked();
+                            if ui.button("Back").clicked()
+                                || ui.input(|i| i.key_pressed(Key::Escape))
+                            {
+                                unlock.confirm_reset = false;
+                            }
+                        });
+                        return;
+                    }
                     let heading = if is_new { "Choose a passphrase" } else { "Unlock saved passwords" };
-                    let label = ui.label(RichText::new(heading).size(15.0)).id;
+                    ui.label(RichText::new(heading).size(15.0));
                     if is_new {
                         ui.label(RichText::new(
                             "Saved passwords are encrypted with this. It cannot be recovered if forgotten.",
                         ).color(chrome.muted));
+                    } else {
+                        let why = if unlock.why.is_empty() {
+                            "Saved passwords are locked until you enter the passphrase."
+                        } else {
+                            unlock.why.as_str()
+                        };
+                        ui.label(RichText::new(why).color(chrome.muted));
                     }
-                    let edit = TextEdit::singleline(&mut *unlock.passphrase)
-                        .password(true)
-                        .id(egui::Id::unique("linecon-unlock-input"))
-                        .desired_width(f32::INFINITY);
-                    let response = ui.add_enabled(!working, edit).labelled_by(label);
+                    let label = ui.label("Passphrase").id;
+                    let response = secret_edit(
+                        ui,
+                        &mut unlock.passphrase,
+                        egui::Id::unique("linecon-unlock-input"),
+                        !working,
+                    )
+                    .labelled_by(label);
                     if !working {
                         response.request_focus();
                     }
                     if let Some(error) = &unlock.error {
                         ui.label(RichText::new(error).color(chrome.danger));
                     }
+                    if !is_new
+                        && !working
+                        && unlock.error.is_some()
+                        && ui
+                            .link(RichText::new("Forgot the passphrase?").color(chrome.muted))
+                            .clicked()
+                    {
+                        unlock.confirm_reset = true;
+                    }
                     ui.horizontal(|ui| {
                         if working {
                             ui.spinner();
                             ui.label(RichText::new("Unlocking…").color(chrome.muted));
                         } else {
-                            submit = ui.button("Unlock").clicked()
-                                || ui.input(|i| i.key_pressed(Key::Enter));
+                            let filled = !unlock.passphrase.is_empty();
+                            submit = ui.add_enabled(filled, egui::Button::new("Unlock")).clicked()
+                                || (filled && ui.input(|i| i.key_pressed(Key::Enter)));
                         }
                         cancel = cancel
                             || ui.button("Skip").clicked()
                             || ui.input(|i| i.key_pressed(Key::Escape));
                     });
+                    let skip_note = if unlock.skip_note.is_empty() {
+                        "Skip leaves saved passwords locked."
+                    } else {
+                        unlock.skip_note.as_str()
+                    };
+                    ui.label(RichText::new(skip_note).color(chrome.muted));
                 });
             });
+        if reset {
+            let moved = self.vault.lock().unwrap().set_aside();
+            match moved {
+                Ok(to) => {
+                    for identity in &mut self.config.identities {
+                        identity.has_password = false;
+                    }
+                    self.dirty = true;
+                    let name = to
+                        .file_name()
+                        .map(|n| n.to_string_lossy().into_owned())
+                        .unwrap_or_default();
+                    self.info = Some(format!(
+                        "Saved passwords removed. The old file is kept as {name}."
+                    ));
+                    cancel = true;
+                }
+                Err(e) => {
+                    unlock.confirm_reset = false;
+                    unlock.error = Some(format!("Could not move the file aside: {e}"));
+                }
+            }
+        }
         if submit && !working && !unlock.passphrase.is_empty() {
             // Off this thread, so the window keeps drawing while the key is derived.
             let file = self.vault.lock().unwrap().file().to_path_buf();
@@ -745,12 +1063,95 @@ impl App {
         })
     }
 
+    /// Asks what to do with sessions an earlier import of the same file already added.
+    pub(super) fn import_again_overlay(&mut self, ctx: &egui::Context, chrome: &Chrome) {
+        let Some((result, existing)) = &self.pending_import else {
+            return;
+        };
+        let names: Vec<&str> = existing
+            .iter()
+            .map(|&i| result.sessions[i].name.as_str())
+            .collect();
+        let list = match names.as_slice() {
+            [one] => format!("{one} is"),
+            [a, b] => format!("{a} and {b} are"),
+            [a, b, rest @ ..] => format!("{a}, {b} and {} more are", rest.len()),
+            [] => String::new(),
+        };
+        let again = if names.len() == 1 { "it" } else { "them" };
+        let question = format!("{list} already here. Import {again} again?");
+        // Read first: the modal takes Escape for itself.
+        let cancel_key = ctx.input(|i| i.key_pressed(Key::Escape));
+        let mut decision = None;
+        egui::Modal::new(egui::Id::unique("linecon-import-again")).show(ctx, |ui| {
+            ui.set_width(380.0);
+            ui.label(RichText::new(question).size(15.0));
+            ui.add_space(4.0);
+            ui.label(
+                RichText::new("Nothing is deleted or changed either way.").color(chrome.muted),
+            );
+            ui.add_space(12.0);
+            ui.horizontal(|ui| {
+                let skip = ui.button("Skip existing");
+                // Enter takes the answer that adds no copies.
+                if ui.memory(|m| m.focused().is_none()) {
+                    skip.request_focus();
+                }
+                if skip.clicked() {
+                    decision = Some(true);
+                }
+                if ui.button("Import as copies").clicked() {
+                    decision = Some(false);
+                }
+                if ui.button("Cancel").clicked() || cancel_key {
+                    decision = None;
+                    self.pending_import = None;
+                }
+            });
+        });
+        let Some(skip_existing) = decision else {
+            return;
+        };
+        let Some((mut result, existing)) = self.pending_import.take() else {
+            return;
+        };
+        if skip_existing {
+            let n = existing.len();
+            let mut index = 0;
+            result.sessions.retain(|_| {
+                index += 1;
+                !existing.contains(&(index - 1))
+            });
+            self.complete_import(result, n);
+        } else {
+            self.complete_import(result, 0);
+        }
+    }
+
     pub(super) fn paste_overlay(&mut self, ctx: &egui::Context, chrome: &Chrome) {
         let Some((id, text)) = self.paste_confirm.clone() else {
             return;
         };
         let mut decision = None;
         let lines = text.lines().count();
+        let target = self
+            .panes
+            .get(&id)
+            .map(|e| e.pane.spec.name.clone())
+            .unwrap_or_default();
+        // With broadcast on, the same text goes to these panes too.
+        let others: Vec<String> = if self.panes.get(&id).is_some_and(|e| e.broadcast) {
+            self.broadcast_peers(id)
+                .map(|e| e.pane.spec.name.clone())
+                .collect()
+        } else {
+            Vec::new()
+        };
+        let heading = match others.len() {
+            0 => format!("Paste {lines} lines into {target}?"),
+            1 => format!("Paste {lines} lines into {target} and 1 other pane?"),
+            n => format!("Paste {lines} lines into {target} and {n} other panes?"),
+        };
         let screen = ctx.content_rect();
         egui::Area::new(egui::Id::unique("linecon-paste"))
             .order(egui::Order::Foreground)
@@ -761,7 +1162,14 @@ impl App {
                     .inner_margin(Margin::same(14))
                     .show(ui, |ui| {
                         ui.set_width(460.0);
-                        ui.label(RichText::new(format!("Paste {lines} lines?")).size(15.0));
+                        let mut title = RichText::new(heading).size(15.0);
+                        if !others.is_empty() {
+                            title = title.color(chrome.warning);
+                        }
+                        ui.label(title);
+                        if !others.is_empty() {
+                            ui.label(RichText::new(others.join(", ")).color(chrome.warning));
+                        }
                         ui.add_space(4.0);
                         egui::ScrollArea::vertical()
                             .max_height(220.0)
@@ -803,6 +1211,152 @@ impl App {
                     }
                 }
             }
+        }
+    }
+}
+
+/// What the program was about to do when the settings turned out not to be saved.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub(super) enum Leave {
+    Quit,
+    Restart,
+}
+
+/// The question shown when leaving would lose changes that could not be written.
+pub(super) struct UnsavedAsk {
+    leave: Leave,
+    pub(super) copy_path: String,
+    note: Option<String>,
+}
+
+impl App {
+    /// Whether the settings are safe on disk. Tries once more first. When they are not, asks
+    /// what to do and returns false, and the caller stops.
+    pub(super) fn can_leave(&mut self, leave: Leave) -> bool {
+        self.save_now();
+        if !self.dirty {
+            return true;
+        }
+        if self.unsaved.is_none() {
+            let copy_path = directories::UserDirs::new()
+                .map(|d| d.home_dir().to_path_buf())
+                .unwrap_or_default()
+                .join("linecon0-settings.toml")
+                .display()
+                .to_string();
+            self.unsaved = Some(UnsavedAsk {
+                leave,
+                copy_path,
+                note: None,
+            });
+        }
+        false
+    }
+
+    pub(super) fn restart_after_update(&mut self, ctx: &egui::Context) {
+        let started = update::program_path().and_then(|exe| update::restart(&exe));
+        match started {
+            Ok(()) => {
+                self.quitting = true;
+                ctx.send_viewport_cmd_to(egui::ViewportId::ROOT, egui::ViewportCommand::Close)
+            }
+            // The update is in place either way: only the automatic start failed.
+            Err(e) => {
+                self.error = Some(format!(
+                    "Updated, but could not start the new version ({e}). Close linecon0 \
+                     and open it again to finish."
+                ))
+            }
+        }
+    }
+
+    fn finish_leaving(&mut self, ctx: &egui::Context, leave: Leave) {
+        match leave {
+            Leave::Quit => {
+                self.quitting = true;
+                // The main window, even when asked from another one: closing it quits.
+                ctx.send_viewport_cmd_to(egui::ViewportId::ROOT, egui::ViewportCommand::Close);
+            }
+            Leave::Restart => self.restart_after_update(ctx),
+        }
+    }
+
+    pub(super) fn unsaved_overlay(&mut self, ctx: &egui::Context, chrome: &Chrome) {
+        let Some(mut ask) = self.unsaved.take() else {
+            return;
+        };
+        let reason = if self.held_elsewhere {
+            "Another linecon0 window has the settings open, so this one cannot save them"
+                .to_string()
+        } else if self.config_error.is_some() {
+            "The settings file could not be read when linecon0 started, so nothing from this \
+             run is saved to it"
+                .to_string()
+        } else {
+            self.save_error
+                .as_deref()
+                .map(|e| e.trim_start_matches("Could not save settings, retrying: "))
+                .unwrap_or("the settings file could not be written")
+                .to_string()
+        };
+        // Read first: the modal takes Escape for itself.
+        let stay_key = ctx.input(|i| i.key_pressed(egui::Key::Escape));
+        let mut keep_open = true;
+        let mut quit_anyway = false;
+        let mut try_again = false;
+        let mut save_copy = false;
+        egui::Modal::new(egui::Id::unique("linecon-unsaved")).show(ctx, |ui| {
+            ui.set_width(420.0);
+            ui.label(RichText::new("Your latest changes could not be saved").size(15.0));
+            ui.add_space(4.0);
+            ui.label(RichText::new(format!("{reason}.")).color(chrome.muted));
+            ui.add_space(8.0);
+            ui.label("Save a copy somewhere that works:");
+            ui.add(
+                egui::TextEdit::singleline(&mut ask.copy_path)
+                    .desired_width(f32::INFINITY)
+                    .hint_text("Path of the file to write"),
+            );
+            if let Some(note) = &ask.note {
+                ui.label(RichText::new(note).color(chrome.muted));
+            }
+            ui.add_space(10.0);
+            ui.horizontal(|ui| {
+                let again = ui.button("Try again");
+                if ui.memory(|m| m.focused().is_none()) {
+                    again.request_focus();
+                }
+                try_again = again.clicked();
+                save_copy = ui.button("Save a copy").clicked();
+                let quit = egui::Button::new(RichText::new("Quit anyway").color(chrome.danger));
+                quit_anyway = ui.add(quit).clicked();
+                if ui.button("Cancel").clicked() || stay_key {
+                    keep_open = false;
+                }
+            });
+        });
+        if save_copy {
+            let path = std::path::PathBuf::from(ask.copy_path.trim());
+            ask.note = Some(match linecon_config::save(&path, &self.config) {
+                Ok(()) => format!("Saved a copy to {}.", path.display()),
+                Err(e) => format!("Could not save the copy: {e}."),
+            });
+        }
+        if try_again {
+            self.last_failed_save = None;
+            self.save_now();
+            if !self.dirty {
+                self.finish_leaving(ctx, ask.leave);
+                return;
+            }
+            ask.note = Some("Still could not save.".to_string());
+        }
+        if quit_anyway {
+            self.finish_leaving(ctx, ask.leave);
+            return;
+        }
+        if keep_open {
+            self.unsaved = Some(ask);
         }
     }
 }

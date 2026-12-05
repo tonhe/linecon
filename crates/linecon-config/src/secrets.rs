@@ -100,7 +100,7 @@ pub struct EncryptedFile {
     key: Zeroizing<[u8; 32]>,
     salt: [u8; SALT_LEN],
     cost: Cost,
-    entries: BTreeMap<String, String>,
+    entries: BTreeMap<String, Zeroizing<String>>,
 }
 
 impl EncryptedFile {
@@ -156,14 +156,20 @@ impl EncryptedFile {
             )
             .map_err(|_| SecretError::BadPassphrase)?;
         let mut text = String::from_utf8(plain).map_err(|_| SecretError::Corrupt("contents"))?;
-        let entries = toml::from_str(&text).map_err(|_| SecretError::Corrupt("contents"));
+        let parsed = toml::from_str::<BTreeMap<String, String>>(&text)
+            .map_err(|_| SecretError::Corrupt("contents"));
         text.zeroize();
+        // Move each value straight into a wiping wrapper, so none is left in a plain String.
+        let entries = parsed?
+            .into_iter()
+            .map(|(k, v)| (k, Zeroizing::new(v)))
+            .collect();
         Ok(Self {
             path: path.to_path_buf(),
             key,
             salt,
             cost,
-            entries: entries?,
+            entries,
         })
     }
 
@@ -189,8 +195,13 @@ impl EncryptedFile {
     }
 
     fn save(&self) -> Result<(), SecretError> {
+        let borrowed: BTreeMap<&str, &str> = self
+            .entries
+            .iter()
+            .map(|(k, v)| (k.as_str(), v.as_str()))
+            .collect();
         let mut plain = Zeroizing::new(
-            toml::to_string(&self.entries).map_err(|_| SecretError::Corrupt("encoding"))?,
+            toml::to_string(&borrowed).map_err(|_| SecretError::Corrupt("encoding"))?,
         );
         let mut nonce = [0u8; NONCE_LEN];
         getrandom::fill(&mut nonce).map_err(|e| SecretError::Unavailable(e.to_string()))?;
@@ -226,21 +237,17 @@ impl EncryptedFile {
     }
 }
 
-impl Drop for EncryptedFile {
-    fn drop(&mut self) {
-        for value in self.entries.values_mut() {
-            value.zeroize();
-        }
-    }
-}
-
 impl SecretStore for EncryptedFile {
     fn get(&self, key: &str) -> Result<Option<Zeroizing<String>>, SecretError> {
-        Ok(self.entries.get(key).map(|v| Zeroizing::new(v.clone())))
+        Ok(self
+            .entries
+            .get(key)
+            .map(|v| Zeroizing::new(String::clone(v))))
     }
 
     fn set(&mut self, key: &str, value: &str) -> Result<(), SecretError> {
-        self.entries.insert(key.to_string(), value.to_string());
+        self.entries
+            .insert(key.to_string(), Zeroizing::new(value.to_string()));
         self.save()
     }
 
@@ -313,11 +320,16 @@ impl SecretStore for OsStore {
 pub struct Vault {
     file: PathBuf,
     store: Option<Box<dyn SecretStore>>,
-    /// Where secrets go, in words for the settings panel.
-    location: &'static str,
+    kind: VaultKind,
 }
 
-const FILE_LOCATION: &str = "an encrypted file";
+/// Where a vault keeps its secrets.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum VaultKind {
+    OsStore,
+    EncryptedFile,
+    Memory,
+}
 
 const OS_STORE_NAME: &str = if cfg!(target_os = "macos") {
     "macOS Keychain"
@@ -337,16 +349,12 @@ impl Vault {
                 .ok()
                 .map(|s| Box::new(s) as Box<dyn SecretStore>)
         };
-        let location = if store.is_some() {
-            OS_STORE_NAME
+        let kind = if store.is_some() {
+            VaultKind::OsStore
         } else {
-            FILE_LOCATION
+            VaultKind::EncryptedFile
         };
-        Self {
-            file,
-            store,
-            location,
-        }
+        Self { file, store, kind }
     }
 
     /// A vault over a given store, with nothing to unlock.
@@ -354,17 +362,37 @@ impl Vault {
         Self {
             file: PathBuf::new(),
             store: Some(store),
-            location: "memory",
+            kind: VaultKind::Memory,
         }
     }
 
     /// Where saved passwords are kept, for telling the user.
     pub fn location(&self) -> &'static str {
-        self.location
+        match self.kind {
+            VaultKind::OsStore => OS_STORE_NAME,
+            VaultKind::EncryptedFile => "an encrypted file",
+            VaultKind::Memory => "memory",
+        }
+    }
+
+    pub fn kind(&self) -> VaultKind {
+        self.kind
     }
 
     pub fn is_locked(&self) -> bool {
         self.store.is_none()
+    }
+
+    /// True when passwords live in the encrypted file, the only store that can be locked.
+    pub fn is_file_backed(&self) -> bool {
+        !self.file.as_os_str().is_empty() && self.kind == VaultKind::EncryptedFile
+    }
+
+    /// Forgets the opened passwords. Only the encrypted file can be locked again.
+    pub fn lock(&mut self) {
+        if self.is_file_backed() {
+            self.store = None;
+        }
     }
 
     /// True if unlocking will create a new file, so the passphrase is being chosen.
@@ -384,13 +412,33 @@ impl Vault {
         &self.file
     }
 
+    /// Moves the encrypted file to a new name beside it, for a forgotten passphrase.
+    /// The old file is kept, never deleted. Afterwards `is_new` is true, so the next
+    /// unlock chooses a fresh passphrase.
+    pub fn set_aside(&self) -> Result<PathBuf, SecretError> {
+        let name = self
+            .file
+            .file_name()
+            .map(|n| n.to_string_lossy().into_owned())
+            .unwrap_or_default();
+        for n in 1u32.. {
+            let to = self.file.with_file_name(format!("{name}.old{n}"));
+            if to.exists() {
+                continue;
+            }
+            std::fs::rename(&self.file, &to).map_err(SecretError::Io)?;
+            return Ok(to);
+        }
+        unreachable!("ran out of numbers")
+    }
+
     pub fn unlock_with(&mut self, opened: EncryptedFile) {
         self.store = Some(Box::new(opened));
     }
 
     /// True when saved passwords are kept in the encrypted file, which has a passphrase.
     pub fn uses_file(&self) -> bool {
-        self.location == FILE_LOCATION
+        self.kind == VaultKind::EncryptedFile
     }
 
     /// Changes the passphrase, with what `EncryptedFile::prepare_passphrase_change`
@@ -437,6 +485,14 @@ mod tests {
     use super::*;
 
     #[test]
+    fn decrypted_entries_are_held_in_zeroizing_strings() {
+        let dir = std::env::temp_dir().join(format!("linecon-sec-{}-zero", std::process::id()));
+        let file = EncryptedFile::open_with_cost(&dir.join("s.bin"), "pw", FAST).unwrap();
+        let _ = std::fs::remove_dir_all(&dir);
+        let _: &BTreeMap<String, Zeroizing<String>> = &file.entries;
+    }
+
+    #[test]
     fn portable_vault_starts_locked_and_unlocks() {
         let path = temp_path("vault");
         let mut vault = Vault::new(true, path.clone());
@@ -454,6 +510,25 @@ mod tests {
             Err(SecretError::BadPassphrase)
         ));
         assert!(again.is_locked());
+    }
+
+    #[test]
+    fn set_aside_keeps_the_old_file_and_makes_the_vault_new() {
+        let path = temp_path("aside");
+        let mut vault = Vault::new(true, path.clone());
+        vault.unlock("pass").unwrap();
+        vault.set("k", "v").unwrap();
+        let before = fs::read(&path).unwrap();
+        let first = vault.set_aside().unwrap();
+        assert!(vault.is_new());
+        assert_eq!(fs::read(&first).unwrap(), before);
+        // A second round goes to another name and does not overwrite the first.
+        let mut again = Vault::new(true, path.clone());
+        again.unlock("other").unwrap();
+        again.set("k", "w").unwrap();
+        let second = again.set_aside().unwrap();
+        assert_ne!(first, second);
+        assert_eq!(fs::read(&first).unwrap(), before);
     }
 
     /// The Windows store works on a hosted runner. The others need a logged-in
