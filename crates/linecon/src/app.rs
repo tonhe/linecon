@@ -1710,4 +1710,74 @@ mod tests {
         assert_eq!(l, Layout::Leaf(3));
         assert!(!l.remove(3));
     }
+
+    fn two_by_two() -> Layout {
+        // 1 | (2 over 3), then 4 beside 1.
+        let mut l = Layout::Leaf(1);
+        assert!(l.split(1, 2, false));
+        assert!(l.split(2, 3, true));
+        l
+    }
+
+    #[test]
+    fn a_divider_moves_a_step_and_stops_before_the_edge() {
+        let mut l = two_by_two();
+        assert!(l.move_divider(1, false, 0.05));
+        let Layout::Split { ratio, .. } = &l else {
+            panic!("a split");
+        };
+        assert!((ratio - 0.55).abs() < 1e-5);
+        for _ in 0..20 {
+            l.move_divider(1, false, 0.05);
+        }
+        let Layout::Split { ratio, .. } = &l else {
+            panic!("a split");
+        };
+        assert!((ratio - 0.9).abs() < 1e-5, "{ratio}");
+    }
+
+    #[test]
+    fn a_pane_moves_the_nearest_divider_going_its_way() {
+        let mut l = two_by_two();
+        // Pane 3 sits under pane 2, so up and down move their divider, not the outer one.
+        assert!(l.move_divider(3, true, -0.1));
+        // Left and right reach past it to the outer divider.
+        assert!(l.move_divider(3, false, 0.1));
+        let Layout::Split { ratio, b, .. } = &l else {
+            panic!("a split");
+        };
+        assert!((ratio - 0.6).abs() < 1e-5);
+        let Layout::Split { ratio, .. } = &**b else {
+            panic!("a split");
+        };
+        assert!((ratio - 0.4).abs() < 1e-5);
+        // Pane 1 has no divider going up or down.
+        assert!(!l.move_divider(1, true, 0.1));
+    }
+
+    #[test]
+    fn making_panes_equal_evens_every_run_in_the_tab() {
+        let mut l = Layout::Leaf(1);
+        for new in 2..=4 {
+            assert!(l.split(new - 1, new, false));
+        }
+        assert!(l.split(4, 5, true));
+        // Drag everything out of shape.
+        fn skew(l: &mut Layout) {
+            if let Layout::Split { ratio, a, b, .. } = l {
+                *ratio = 0.8;
+                skew(a);
+                skew(b);
+            }
+        }
+        skew(&mut l);
+        l.make_equal();
+        for id in 1..=3 {
+            assert!((share(&l, id, false) - 0.25).abs() < 1e-5, "pane {id}");
+        }
+        for id in [4, 5] {
+            assert!((share(&l, id, false) - 0.25).abs() < 1e-5, "pane {id}");
+            assert!((share(&l, id, true) - 0.5).abs() < 1e-5, "pane {id}");
+        }
+    }
 }

@@ -304,6 +304,26 @@ impl App {
         self.vault.lock().unwrap().is_locked()
     }
 
+    /// The ratio of every split in the active tab, outermost first.
+    pub fn split_ratios_for_test(&self) -> Vec<f32> {
+        fn walk(layout: &Layout, out: &mut Vec<f32>) {
+            if let Layout::Split { ratio, a, b, .. } = layout {
+                out.push(*ratio);
+                walk(a, out);
+                walk(b, out);
+            }
+        }
+        let mut out = Vec::new();
+        if let Some(tab) = self.tabs.get(self.active_tab) {
+            walk(&tab.layout, &mut out);
+        }
+        out
+    }
+
+    pub fn focused_pane_for_test(&self) -> Option<PaneId> {
+        self.focused_pane()
+    }
+
     pub fn tab_count_for_test(&self) -> usize {
         self.tabs.len()
     }
