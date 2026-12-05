@@ -296,6 +296,17 @@ pub fn handle(host: &dyn Host, message: &Value) -> Option<Value> {
 /// stream); a timeout is an error and leaves the partial line in `buf`. With a
 /// `deadline`, a line that is still unfinished when it passes is refused, so a
 /// slow trickle of bytes cannot hold the connection.
+/// One read that starts again when a signal interrupts it, which a socket with a read
+/// timeout reports as `Interrupted` even though nothing is wrong.
+fn read_retrying(reader: &mut impl Read, buf: &mut [u8]) -> io::Result<usize> {
+    loop {
+        match reader.read(buf) {
+            Err(e) if e.kind() == io::ErrorKind::Interrupted => continue,
+            other => return other,
+        }
+    }
+}
+
 fn read_line_limited(
     reader: &mut impl BufRead,
     buf: &mut Vec<u8>,
@@ -308,7 +319,12 @@ fn read_line_limited(
                 "no token presented",
             ));
         }
-        let available = reader.fill_buf()?;
+        let available = match reader.fill_buf() {
+            Ok(a) => a,
+            // A signal woke the read; nothing was lost, so read again.
+            Err(e) if e.kind() == io::ErrorKind::Interrupted => continue,
+            Err(e) => return Err(e),
+        };
         if available.is_empty() {
             return Ok(buf.len());
         }
@@ -537,7 +553,7 @@ pub fn bridge(
     let mut answer = Vec::new();
     let mut byte = [0u8; 1];
     while !answer.ends_with(b"\n") {
-        if answer.len() > 2 * NONCE_LEN + 2 || stream.read(&mut byte)? == 0 {
+        if answer.len() > 2 * NONCE_LEN + 2 || read_retrying(&mut stream, &mut byte)? == 0 {
             return Err(io::Error::other(NOT_THE_WINDOW));
         }
         answer.push(byte[0]);
@@ -561,6 +577,44 @@ pub fn bridge(
 
 #[cfg(test)]
 mod tests {
+    /// A reader that fails once with `Interrupted`, as a socket with a read timeout does
+    /// when a signal arrives, then hands over one line.
+    struct InterruptedOnce {
+        interrupted: bool,
+        data: io::Cursor<Vec<u8>>,
+    }
+
+    impl Read for InterruptedOnce {
+        fn read(&mut self, out: &mut [u8]) -> io::Result<usize> {
+            self.data.read(out)
+        }
+    }
+
+    impl BufRead for InterruptedOnce {
+        fn fill_buf(&mut self) -> io::Result<&[u8]> {
+            if !self.interrupted {
+                self.interrupted = true;
+                return Err(io::ErrorKind::Interrupted.into());
+            }
+            self.data.fill_buf()
+        }
+        fn consume(&mut self, n: usize) {
+            self.data.consume(n)
+        }
+    }
+
+    #[test]
+    fn a_signal_in_the_middle_of_a_read_does_not_end_the_connection() {
+        let mut reader = InterruptedOnce {
+            interrupted: false,
+            data: io::Cursor::new(b"ping\n".to_vec()),
+        };
+        let mut buf = Vec::new();
+        let n = read_line_limited(&mut reader, &mut buf, None).unwrap();
+        assert_eq!(n, 5);
+        assert_eq!(buf, b"ping\n");
+    }
+
     use super::*;
     use std::sync::Mutex;
 
@@ -930,7 +984,11 @@ mod tests {
         let mut answer = Vec::new();
         let mut byte = [0u8; 1];
         while !answer.ends_with(b"\n") {
-            assert_eq!(client.read(&mut byte).unwrap(), 1, "no answer to hello");
+            assert_eq!(
+                read_retrying(client, &mut byte).unwrap(),
+                1,
+                "no answer to hello"
+            );
             answer.push(byte[0]);
         }
         let answer = String::from_utf8(answer).unwrap();
