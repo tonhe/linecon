@@ -494,7 +494,7 @@ impl App {
         let pick = sftp.pick_folder.take();
         let retry = std::mem::take(&mut sftp.retry);
         if let Some((name, is_dir)) = pick {
-            self.download_to_chosen_folder(id, &name, is_dir);
+            self.download_to_chosen_folder(ui.ctx(), id, &name, is_dir);
         }
         if retry {
             if let Some(entry) = self.panes.get_mut(&id) {
@@ -504,19 +504,64 @@ impl App {
         }
     }
 
-    /// Asks for a folder, starting where the last one was, and downloads there.
-    fn download_to_chosen_folder(&mut self, id: PaneId, name: &str, is_dir: bool) {
+    /// Asks for a folder, starting where the last one was. The chooser runs on its own thread
+    /// so the window keeps drawing; `take_picked_download_folder` collects the answer.
+    fn download_to_chosen_folder(
+        &mut self,
+        ctx: &egui::Context,
+        id: PaneId,
+        name: &str,
+        is_dir: bool,
+    ) {
+        if self.download_pick.is_some() {
+            return;
+        }
         #[cfg(test)]
-        let chosen = self.chosen_download_folder_for_test.take();
+        {
+            let _ = ctx;
+            if let Some(dir) = self.chosen_download_folder_for_test.take() {
+                self.download_into(id, name, is_dir, dir);
+            }
+        }
         #[cfg(not(test))]
-        let chosen = {
+        {
             let start = self.last_download_dir.clone().unwrap_or_else(downloads_dir);
-            rfd::FileDialog::new()
-                .set_title("Download to")
-                .set_directory(start)
-                .pick_folder()
+            let (tx, rx) = std::sync::mpsc::channel();
+            let ctx = ctx.clone();
+            std::thread::spawn(move || {
+                let mut dialog = rfd::FileDialog::new().set_title("Download to");
+                if start.is_dir() {
+                    dialog = dialog.set_directory(&start);
+                }
+                if let Some(path) = dialog.pick_folder() {
+                    let _ = tx.send(path);
+                }
+                ctx.request_repaint();
+            });
+            self.download_pick = Some((id, name.to_string(), is_dir, rx));
+        }
+    }
+
+    /// Starts the download the chooser was opened for, if it has answered. The answer is
+    /// dropped when the pane or its file browser is gone by then.
+    pub(super) fn take_picked_download_folder(&mut self, ctx: &egui::Context) {
+        let Some((id, name, is_dir, rx)) = &self.download_pick else {
+            return;
         };
-        let Some(dir) = chosen else { return };
+        match rx.try_recv() {
+            Ok(dir) => {
+                let (id, name, is_dir) = (*id, name.clone(), *is_dir);
+                self.download_pick = None;
+                self.download_into(id, &name, is_dir, dir);
+            }
+            Err(std::sync::mpsc::TryRecvError::Disconnected) => self.download_pick = None,
+            Err(std::sync::mpsc::TryRecvError::Empty) => {
+                ctx.request_repaint_after(std::time::Duration::from_millis(200));
+            }
+        }
+    }
+
+    fn download_into(&mut self, id: PaneId, name: &str, is_dir: bool, dir: std::path::PathBuf) {
         self.last_download_dir = Some(dir.clone());
         if let Some(sftp) = self.panes.get(&id).and_then(|e| e.sftp.as_ref()) {
             if is_dir {
