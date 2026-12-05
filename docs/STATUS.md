@@ -32,9 +32,10 @@
 
 - The legacy toggle now reaches SSH-1-only devices by itself. Auto-reconnect retries real drops only.
 
-- Serial port discovery and console presets. Algorithm order chosen by the user is what PuTTY negotiates.
+- Serial port discovery and console presets. The device list says what each adapter is (maker and model on Linux, the Device Manager name on Windows), and the field says when no adapter is found or the saved one is not plugged in. A serial port that will not open (missing, no access, in use) says so in plain words and offers the other ports. Algorithm order chosen by the user is what PuTTY negotiates.
 
 - SFTP file browser on request (Ctrl+Shift+S): list, Open and Download on folders (whole folder, links skipped), download, upload by drop, mkdir, rename, delete.
+- File browser: New folder and Rename take the keyboard when opened (Rename selects the name up to the extension); Enter confirms, Esc cancels.
 
 - MCP server: off by default, loopback with a token, per-pane read or control that is never saved.
 
@@ -90,4 +91,4 @@
 - Pageant and the 1Password agent are untested.
 - Importers are tested against samples written from the formats, not exports from real installs.
 - MCP is tested with its own client code and has not been run against a real MCP client.
-- Saved passwords are not used through a jump host, because the prompt may be the jump host's.
+- Saved passwords are not used through a jump host, because the prompt may be the jump host's. The prompt card says so (#338).

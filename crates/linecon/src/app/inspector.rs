@@ -100,15 +100,32 @@ pub(super) fn target_editor(
     if target.protocol == Protocol::Serial {
         let line_label = label(ui, "Serial device");
         let ports = crate::serial_ports::list_ports();
-        if !ports.is_empty() {
+        if ports.is_empty() {
+            ui.label(
+                RichText::new("No serial adapters found. Plug one in, or type the device name.")
+                    .size(12.0)
+                    .color(chrome.muted),
+            );
+        } else {
             ui.horizontal_wrapped(|ui| {
-                for port in ports {
-                    if ui.selectable_label(target.line == port, &port).clicked() {
-                        target.line = port;
+                for port in &ports {
+                    if ui
+                        .selectable_label(target.line == port.name, &port.label)
+                        .clicked()
+                    {
+                        target.line.clone_from(&port.name);
                         changed = true;
                     }
                 }
             });
+        }
+        let saved = target.line.trim();
+        if !saved.is_empty() && !ports.iter().any(|p| p.name == saved) {
+            ui.label(
+                RichText::new(format!("{saved} is not plugged in."))
+                    .size(12.0)
+                    .color(chrome.muted),
+            );
         }
         changed |= ui
             .add(
@@ -1121,7 +1138,7 @@ impl App {
                 }
             }
             ui.with_layout(UiLayout::right_to_left(Align::Center), |ui| {
-                let status = if self.save_error.is_some() {
+                let status = if self.save_error.is_some() || !self.can_save() {
                     RichText::new("Not saved").color(chrome.danger)
                 } else if self.saving() {
                     RichText::new("Saving…").color(chrome.muted)
@@ -1258,7 +1275,7 @@ impl App {
                     self.reveal_in_tree(id);
                     self.dirty = true;
                     self.save_if_needed();
-                    if self.save_error.is_none() {
+                    if self.save_error.is_none() && self.can_save() {
                         let place = draft
                             .parent
                             .and_then(|id| folders.iter().find(|(f, _)| *f == id))
