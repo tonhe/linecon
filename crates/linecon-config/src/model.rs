@@ -293,6 +293,9 @@ pub struct Config {
     /// from a remembered one always asks.
     #[serde(skip_serializing_if = "std::ops::Not::not")]
     pub trust_new_host_keys: bool,
+    /// The terminal's font family, when it is not the built-in one. Only written once chosen.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub terminal_font: Option<String>,
     /// Settings applied at the root, beneath every folder.
     pub settings: Overrides,
     pub next_id: Id,
@@ -313,6 +316,7 @@ impl Default for Config {
             use_session_manager: false,
             skip_close_confirm: false,
             trust_new_host_keys: false,
+            terminal_font: None,
             settings: Overrides::default(),
             next_id: 1,
             identities: Vec::new(),
@@ -702,6 +706,22 @@ mod tests {
             host: "sw1".into(),
             ..Default::default()
         }
+    }
+
+    #[test]
+    fn terminal_font_is_written_only_once_chosen() {
+        let default = crate::encode(&Config::default()).unwrap();
+        assert!(!default.contains("terminal_font"), "{default}");
+        let chosen = Config {
+            terminal_font: Some("Fira Mono".into()),
+            ..Default::default()
+        };
+        let text = crate::encode(&chosen).unwrap();
+        assert!(text.contains("terminal_font = \"Fira Mono\""), "{text}");
+        let back: Config = toml::from_str(&text).unwrap();
+        assert_eq!(back.terminal_font.as_deref(), Some("Fira Mono"));
+        let old: Config = toml::from_str("next_id = 1").unwrap();
+        assert_eq!(old.terminal_font, None);
     }
 
     #[test]

@@ -401,11 +401,12 @@ pub(super) fn settings_rows(
     section: SettingsSection,
     default_log_dir: &str,
     folder_action: &mut Option<LogFolderAction>,
+    font: Option<FontRow>,
     chrome: &Chrome,
 ) -> bool {
     let mut changed = false;
     if section == SettingsSection::Terminal {
-        changed |= terminal_rows(ui, r, o, theme_names, chrome);
+        changed |= terminal_rows(ui, r, o, theme_names, font, chrome);
     }
     if section == SettingsSection::Logging {
         changed |= logging_rows(ui, r, o, default_log_dir, folder_action, chrome);
@@ -419,11 +420,71 @@ pub(super) fn settings_rows(
     changed
 }
 
+/// The terminal font, a global setting only (#310).
+pub(super) struct FontRow<'a> {
+    pub chosen: &'a mut Option<String>,
+    /// The installed fixed-width families, or `None` while they are still being read.
+    pub families: Option<&'a [String]>,
+    /// The chosen font is not installed here.
+    pub missing: bool,
+}
+
+pub(crate) const BUILT_IN_FONT: &str = "JetBrains Mono (built in)";
+
+fn font_row(ui: &mut Ui, font: FontRow, chrome: &Chrome) -> bool {
+    let mut changed = false;
+    ui.add_space(4.0);
+    let label = ui.label(RichText::new("Font").size(13.0));
+    let shown = font
+        .chosen
+        .clone()
+        .unwrap_or_else(|| BUILT_IN_FONT.to_string());
+    let combo = combo_box(ui, "terminal-font")
+        .selected_text(&shown)
+        .width(220.0)
+        .show_ui(ui, |ui| {
+            if ui
+                .selectable_label(font.chosen.is_none(), BUILT_IN_FONT)
+                .clicked()
+            {
+                *font.chosen = None;
+                changed = true;
+            }
+            match font.families {
+                None => {
+                    ui.label(RichText::new("Looking for installed fonts…").color(chrome.muted));
+                }
+                Some(families) => {
+                    for name in families {
+                        let on = font.chosen.as_deref() == Some(name.as_str());
+                        if ui.selectable_label(on, name).clicked() {
+                            *font.chosen = Some(name.clone());
+                            changed = true;
+                        }
+                    }
+                }
+            }
+        });
+    combo.response.labelled_by(label.id);
+    if font.missing {
+        if let Some(name) = font.chosen.as_deref() {
+            ui.label(
+                RichText::new(format!(
+                    "{name} is not installed on this computer, so the built-in font is used."
+                ))
+                .color(chrome.warning),
+            );
+        }
+    }
+    changed
+}
+
 fn terminal_rows(
     ui: &mut Ui,
     r: &Resolved,
     o: &mut Overrides,
     theme_names: &[String],
+    font: Option<FontRow>,
     chrome: &Chrome,
 ) -> bool {
     let mut changed = false;
@@ -445,6 +506,9 @@ fn terminal_rows(
             }
         });
     combo.response.labelled_by(header.label);
+    if let Some(font) = font {
+        changed |= font_row(ui, font, chrome);
+    }
     number_row!(
         ui,
         "Font size",
@@ -1426,9 +1490,23 @@ impl App {
         } else if section == SettingsSection::Snippets {
             changed |= self.snippets_section(ui, target, chrome);
         } else {
-            let overrides = match target {
-                InspectTarget::Root => Some(&mut self.config.settings),
-                InspectTarget::Node(id) => self.config.overrides_mut(id),
+            let root_terminal =
+                target == InspectTarget::Root && section == SettingsSection::Terminal;
+            if root_terminal {
+                self.system_fonts(ui.ctx());
+            }
+            let missing = self.font_missing
+                && self.installed_font.as_ref() == Some(&self.config.terminal_font);
+            let (overrides, font) = match target {
+                InspectTarget::Root => (
+                    Some(&mut self.config.settings),
+                    root_terminal.then(|| FontRow {
+                        chosen: &mut self.config.terminal_font,
+                        families: self.system_fonts.get().map(|f| f.families()),
+                        missing,
+                    }),
+                ),
+                InspectTarget::Node(id) => (self.config.overrides_mut(id), None),
             };
             if let Some(overrides) = overrides {
                 // Keyed by target, so typed-but-unsaved text (a baud rate) stays with its session.
@@ -1443,6 +1521,7 @@ impl App {
                             section,
                             &default_log_dir,
                             &mut folder_action,
+                            font,
                             chrome,
                         )
                     })
