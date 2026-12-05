@@ -130,6 +130,10 @@ def menu_items(pid):
         if len(fields) == 7:
             menu, name, char, mods, vkey, enabled, mark = fields
             items.setdefault(name, (menu, char, mods, vkey, enabled == "true", mark))
+    menus = {}
+    for name, (menu, *_rest) in items.items():
+        menus.setdefault(menu, []).append(name)
+    print(f"  TRACE read {len(items)} items: " + "; ".join(f"{m}: {n[:6]}" for m, n in menus.items()), flush=True)
     return items
 
 

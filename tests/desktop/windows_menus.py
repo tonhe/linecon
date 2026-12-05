@@ -129,7 +129,13 @@ def open_menu(window, keyboard, title):
     t0 = time.time()
     before = buttons(window)
     print(f"  TRACE {title}: before has {len(before)} buttons", flush=True)
-    window.child_window(title=title, control_type="Button", found_index=0).click_input()
+    # The app takes the press where it last saw the pointer, so it must see the pointer
+    # arrive on the title before the button goes down.
+    from pywinauto import mouse
+    centre = window.child_window(title=title, control_type="Button", found_index=0).rectangle().mid_point()
+    mouse.move(coords=(centre.x, centre.y))
+    time.sleep(0.3)
+    mouse.click(coords=(centre.x, centre.y))
     print(f"  TRACE {title}: clicked at +{time.time() - t0:.2f}s", flush=True)
     last, items = None, {}
     end = time.time() + 5
@@ -223,10 +229,14 @@ def run_once(binary, steps):
 
         # Session Settings opens the settings once. With no session they are the global ones;
         # the sidebar has a "Global settings" button of its own, so the count goes up by one.
-        before = texts(window).count("Global settings")
+        shown_before = texts(window)
+        before = shown_before.count("Global settings")
         keyboard.send_keys("^+i")
         time.sleep(1.5)
         after = texts(window).count("Global settings")
+        if after != before + 1:
+            print(f"     TRACE texts before: {shown_before}", flush=True)
+            print(f"     TRACE texts after: {texts(window)}", flush=True)
         steps.check("Ctrl+Shift+I opens Session Settings once", after == before + 1,
                     f"{before + 1} 'Global settings' texts", f"{after}")
         if len(sys.argv) > 2:
