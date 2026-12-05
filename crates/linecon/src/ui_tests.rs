@@ -5151,8 +5151,10 @@ fn sheet_connect_saves_closes_and_opens() {
     h.run_steps(3);
     assert_eq!(h.state().settings_open_for_test(), None, "still open");
     assert_eq!(h.state().tab_count_for_test(), 1, "no tab opened");
-    // The file is written on the saver's thread, so wait for it rather than read at once.
-    h.state_mut().save_for_test();
+    // Connect itself handed the change to the saver; the file is written on the saver's
+    // thread, so wait for that rather than read at once.
+    assert!(!h.state().dirty_for_test(), "Connect did not save");
+    h.state_mut().wait_for_saver_for_test();
     let saved = std::fs::read_to_string(h.state().config_file_for_test()).unwrap();
     assert!(saved.contains("host = \"127.0.0.1\""), "{saved}");
 }

@@ -322,6 +322,18 @@ impl App {
         }
     }
 
+    /// Whether changes are waiting to be handed to the saver.
+    pub fn dirty_for_test(&self) -> bool {
+        self.dirty
+    }
+
+    /// Waits for a save already handed to the saver, and starts none of its own.
+    pub fn wait_for_saver_for_test(&mut self) {
+        if let Some(Err(e)) = self.saver.wait(std::time::Duration::from_secs(10)) {
+            self.save_failed(e);
+        }
+    }
+
     pub fn config_error_clear_for_test(&mut self) {
         self.config_error = None;
     }
