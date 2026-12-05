@@ -2,12 +2,34 @@
 //! Linux has no portable answer (Wayland hides it from programs), so it says no there.
 
 #[cfg(test)]
-pub static FORCED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+thread_local! {
+    static FORCED: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
+/// For tests: Caps Lock reads as on, on this thread only, until the guard is dropped (also when
+/// the test panics). Other tests run on their own threads and never see it.
+#[cfg(test)]
+pub struct Forced;
+
+#[cfg(test)]
+impl Forced {
+    pub fn on() -> Self {
+        FORCED.with(|f| f.set(true));
+        Forced
+    }
+}
+
+#[cfg(test)]
+impl Drop for Forced {
+    fn drop(&mut self) {
+        FORCED.with(|f| f.set(false));
+    }
+}
 
 /// True while the Caps Lock light is on.
 pub fn is_on() -> bool {
     #[cfg(test)]
-    if FORCED.load(std::sync::atomic::Ordering::Relaxed) {
+    if FORCED.with(|f| f.get()) {
         return true;
     }
     system_state()

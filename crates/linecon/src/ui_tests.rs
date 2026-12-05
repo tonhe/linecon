@@ -1579,18 +1579,16 @@ fn a_hidden_prompt_field_has_a_show_button_that_flips() {
 /// A hidden field says so when Caps Lock is on while it has the keyboard, and not otherwise (#469).
 #[test]
 fn a_hidden_prompt_field_warns_when_caps_lock_is_on() {
-    use std::sync::atomic::Ordering;
     let mut h = password_prompt_harness(false);
     h.run_steps(3);
     assert!(h.query_by_label("Caps Lock is on").is_none());
-    crate::caps_lock::FORCED.store(true, Ordering::Relaxed);
+    let _caps = crate::caps_lock::Forced::on();
     h.run_steps(3);
     let warned = h.query_by_label("Caps Lock is on").is_some();
     // Shown text is not hidden, so it needs no warning.
     h.get_by_label("Show password").click();
     h.run_steps(3);
     let warned_shown = h.query_by_label("Caps Lock is on").is_some();
-    crate::caps_lock::FORCED.store(false, Ordering::Relaxed);
     assert!(warned, "no warning with Caps Lock on");
     assert!(!warned_shown, "a warning over text that is on show");
 }
