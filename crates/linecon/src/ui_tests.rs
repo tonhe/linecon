@@ -14777,6 +14777,267 @@ fn ctrl_right_click_opens_the_menu_while_right_click_pastes() {
     assert!(h.query_by_label("Split Down").is_some());
 }
 
+/// The names of the rows in one folder, or at the top level, in order.
+fn names_in(app: &App, folder: Option<&str>) -> Vec<String> {
+    let nodes = match folder {
+        None => &app.config.nodes,
+        Some(name) => {
+            fn find<'a>(
+                nodes: &'a [linecon_config::Node],
+                name: &str,
+            ) -> Option<&'a [linecon_config::Node]> {
+                nodes.iter().find_map(|n| match n {
+                    linecon_config::Node::Folder(f) if f.name == name => Some(&f.children[..]),
+                    linecon_config::Node::Folder(f) => find(&f.children, name),
+                    _ => None,
+                })
+            }
+            find(&app.config.nodes, name).unwrap()
+        }
+    };
+    nodes.iter().map(|n| n.name().to_string()).collect()
+}
+
+/// Where a row's top or bottom edge is, for dropping between rows.
+fn row_edge(h: &Harness<'static, App>, name: &str, bottom: bool) -> egui::Pos2 {
+    let r = h.get_by_label(name).rect();
+    egui::pos2(
+        r.center().x,
+        if bottom {
+            r.bottom() - 2.0
+        } else {
+            r.top() + 2.0
+        },
+    )
+}
+
+#[test]
+fn a_row_dropped_between_two_others_lands_there() {
+    let mut h = harness(sample().app);
+    h.run_steps(3);
+    // The top level: Datacenter, Branch office, Bench console.
+    let end = row_edge(&h, "Datacenter", false);
+    drag_tab_to(&mut h, "Bench console", end);
+    assert_eq!(
+        names_in(h.state(), None),
+        ["Bench console", "Datacenter", "Branch office"]
+    );
+    // Inside a folder, after the last row.
+    let end = row_edge(&h, "console-server", true);
+    drag_tab_to(&mut h, "br-sw1", end);
+    assert_eq!(
+        names_in(h.state(), Some("Branch office")),
+        ["console-server", "br-sw1"]
+    );
+    // Between rows of another folder.
+    let end = row_edge(&h, "core-sw2", false);
+    drag_tab_to(&mut h, "br-sw1", end);
+    assert_eq!(
+        names_in(h.state(), Some("Core switches")),
+        ["core-sw1", "br-sw1", "core-sw2"]
+    );
+}
+
+#[test]
+fn a_row_dropped_on_the_middle_of_a_folder_goes_into_it() {
+    let mut h = harness(sample().app);
+    h.run_steps(3);
+    let end = h.get_by_label("Branch office").rect().center();
+    drag_tab_to(&mut h, "Bench console", end);
+    assert_eq!(
+        names_in(h.state(), Some("Branch office")),
+        ["br-sw1", "console-server", "Bench console"]
+    );
+}
+
+#[test]
+fn sort_by_name_orders_a_folder_and_the_top_level() {
+    let mut s = sample();
+    let console = session_named(&s.app, "console-server").unwrap();
+    s.app
+        .config
+        .move_node(console, s.app.config.parent_of(console).unwrap(), 0);
+    let mut h = harness(s.app);
+    h.run_steps(3);
+    assert_eq!(
+        names_in(h.state(), Some("Branch office")),
+        ["console-server", "br-sw1"]
+    );
+    h.get_by_label("Branch office").click_secondary();
+    h.run_steps(2);
+    h.get_by_label("Sort by name").click();
+    h.run_steps(3);
+    assert_eq!(
+        names_in(h.state(), Some("Branch office")),
+        ["br-sw1", "console-server"]
+    );
+
+    // The empty space under the list is the top level.
+    let below = egui::pos2(100.0, 650.0);
+    h.input_mut().events.push(egui::Event::PointerMoved(below));
+    h.step();
+    h.input_mut().events.push(egui::Event::PointerButton {
+        pos: below,
+        button: egui::PointerButton::Secondary,
+        pressed: true,
+        modifiers: egui::Modifiers::NONE,
+    });
+    h.step();
+    h.input_mut().events.push(egui::Event::PointerButton {
+        pos: below,
+        button: egui::PointerButton::Secondary,
+        pressed: false,
+        modifiers: egui::Modifiers::NONE,
+    });
+    h.run_steps(3);
+    h.get_by_label("Sort by name").click();
+    h.run_steps(3);
+    assert_eq!(
+        names_in(h.state(), None),
+        ["Bench console", "Branch office", "Datacenter"]
+    );
+}
+
+#[test]
+fn alt_arrows_move_the_focused_row_among_its_neighbours() {
+    let mut h = harness(sample().app);
+    h.run_steps(3);
+    h.get_by_label("br-sw1").click();
+    h.run_steps(2);
+    h.key_press_modifiers(egui::Modifiers::ALT, egui::Key::ArrowDown);
+    h.run_steps(3);
+    assert_eq!(
+        names_in(h.state(), Some("Branch office")),
+        ["console-server", "br-sw1"]
+    );
+    h.key_press_modifiers(egui::Modifiers::ALT, egui::Key::ArrowUp);
+    h.run_steps(3);
+    assert_eq!(
+        names_in(h.state(), Some("Branch office")),
+        ["br-sw1", "console-server"]
+    );
+    // At the end it stays put, and the row is still the one in hand.
+    h.key_press_modifiers(egui::Modifiers::ALT, egui::Key::ArrowUp);
+    h.run_steps(3);
+    assert_eq!(
+        names_in(h.state(), Some("Branch office")),
+        ["br-sw1", "console-server"]
+    );
+}
+
+#[test]
+fn a_drag_shows_what_is_being_carried_and_escape_cancels_it() {
+    let s = sample();
+    let mut h = harness(s.app);
+    h.run_steps(3);
+    h.get_by_label("br-sw1").click();
+    h.run_steps(2);
+    h.get_by_label("console-server")
+        .click_modifiers(egui::Modifiers::COMMAND);
+    h.run_steps(2);
+    let end = h.get_by_label("Edge").rect().center();
+    start_tab_drag(&mut h, "console-server", end);
+    h.run_steps(2);
+    h.get_by_label("2 sessions");
+    h.key_press(egui::Key::Escape);
+    h.run_steps(2);
+    assert!(
+        h.query_by_label("2 sessions").is_none(),
+        "the ghost is gone"
+    );
+    press_pointer(&mut h, end, false);
+    h.run_steps(3);
+    assert_eq!(
+        names_in(h.state(), Some("Branch office")),
+        ["br-sw1", "console-server"],
+        "Escape dropped nothing"
+    );
+}
+
+#[test]
+fn the_top_level_is_a_target_while_dragging_and_in_the_menu() {
+    let mut h = harness(sample().app);
+    h.run_steps(3);
+    assert!(
+        h.query_by_label("Move to top level").is_none(),
+        "only while dragging"
+    );
+    let end = egui::pos2(100.0, 400.0);
+    start_tab_drag(&mut h, "br-sw1", end);
+    h.run_steps(2);
+    let strip = h.get_by_label("Move to top level").rect().center();
+    h.input_mut().events.push(egui::Event::PointerMoved(strip));
+    h.run_steps(2);
+    press_pointer(&mut h, strip, false);
+    h.run_steps(3);
+    assert!(names_in(h.state(), None).contains(&"br-sw1".to_string()));
+
+    h.get_by_label("console-server").click_secondary();
+    h.run_steps(2);
+    h.get_by_label("Move to top level").click();
+    h.run_steps(3);
+    assert!(names_in(h.state(), None).contains(&"console-server".to_string()));
+}
+
+#[test]
+fn a_drag_over_a_place_that_takes_no_drop_says_so() {
+    // The harness hands the cursor to nobody, so read it at the end of the frame.
+    let seen = std::sync::Arc::new(std::sync::Mutex::new(egui::CursorIcon::Default));
+    let write = seen.clone();
+    let mut h = Harness::builder()
+        .with_size(egui::vec2(1180.0, 720.0))
+        .with_pixels_per_point(2.0)
+        .with_max_steps(8)
+        .build_ui_state(
+            move |ui, app: &mut App| {
+                app.show(ui);
+                *write.lock().unwrap() = ui.ctx().output(|o| o.cursor_icon);
+            },
+            sample().app,
+        );
+    h.run_steps(3);
+    // Far from the sidebar: the terminal area.
+    start_tab_drag(&mut h, "br-sw1", egui::pos2(900.0, 300.0));
+    h.run_steps(2);
+    assert_eq!(*seen.lock().unwrap(), egui::CursorIcon::NotAllowed);
+}
+
+#[test]
+fn dragging_near_the_edge_of_a_long_list_scrolls_it() {
+    let mut s = sample();
+    for n in 0..40 {
+        s.app
+            .config
+            .add_session(
+                None,
+                &format!("extra{n:02}"),
+                Target {
+                    host: "10.9.9.9".into(),
+                    ..Default::default()
+                },
+            )
+            .unwrap();
+    }
+    let mut h = harness(s.app);
+    h.run_steps(3);
+    let last = "extra39";
+    let before = h.query_by_label(last).map(|n| n.rect().top());
+    // Just inside the bottom of the list, above the strip that shows while dragging.
+    let bottom_edge = egui::pos2(100.0, 664.0);
+    start_tab_drag(&mut h, "Bench console", bottom_edge);
+    for _ in 0..120 {
+        h.input_mut()
+            .events
+            .push(egui::Event::PointerMoved(bottom_edge));
+        h.step();
+    }
+    let after = h.get_by_label(last).rect().top();
+    assert!(
+        after < 720.0,
+        "the last row is in view: {after} (was {before:?})"
+    );
+}
+
 fn locked_imports(n: usize, file: Option<&str>) -> Harness<'static, App> {
     let mut app = App::new(location());
     app.lock_imports_for_test(n, file);

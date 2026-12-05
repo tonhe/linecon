@@ -648,6 +648,29 @@ impl Config {
         true
     }
 
+    /// Where a node stands among the rows beside it.
+    pub fn index_in_parent(&self, id: Id) -> Option<usize> {
+        let siblings = match self.parent_of(id)? {
+            None => &self.nodes,
+            Some(parent) => match self.find(parent)? {
+                Node::Folder(folder) => &folder.children,
+                Node::Session(_) => return None,
+            },
+        };
+        siblings.iter().position(|n| n.id() == id)
+    }
+
+    /// Puts the rows of one folder (or the top level) in name order, ignoring case. Rows
+    /// with the same name keep the order they had. Returns false if nothing moved.
+    pub fn sort_by_name(&mut self, parent: Option<Id>) -> bool {
+        let Some(children) = self.children_mut(parent) else {
+            return false;
+        };
+        let before: Vec<Id> = children.iter().map(Node::id).collect();
+        children.sort_by_key(|n| n.name().to_lowercase());
+        children.iter().map(Node::id).ne(before)
+    }
+
     /// The folder holding a node, `Some(None)` at the top level, `None` if it is absent.
     pub fn parent_of(&self, id: Id) -> Option<Option<Id>> {
         Some(self.ancestors(id)?.last().map(|f| f.id))
@@ -796,6 +819,21 @@ mod tests {
             host: "sw1".into(),
             ..Default::default()
         }
+    }
+
+    #[test]
+    fn rows_sort_by_name_and_can_be_placed() {
+        let mut c = Config::default();
+        let b = c.add_session(None, "bravo", target()).unwrap();
+        let a = c.add_session(None, "Alpha", target()).unwrap();
+        let d = c.add_session(None, "charlie", target()).unwrap();
+        assert_eq!(c.index_in_parent(d), Some(2));
+        assert!(c.sort_by_name(None));
+        let order: Vec<Id> = c.nodes.iter().map(Node::id).collect();
+        assert_eq!(order, [a, b, d]);
+        assert!(!c.sort_by_name(None), "already in order");
+        assert!(c.move_node(d, None, 0));
+        assert_eq!(c.index_in_parent(d), Some(0));
     }
 
     /// The bell setting is only written once changed, so a file stays the same until then.
