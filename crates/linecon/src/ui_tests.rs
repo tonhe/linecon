@@ -6141,7 +6141,7 @@ fn importing_a_file_again_asks_and_can_skip_what_is_here() {
     assert_eq!(import_folders(h.state()).len(), 2);
     assert_eq!(
         h.state().info_for_test(),
-        Some("Imported 1 from SSH config, 2 already here")
+        Some("Imported 1 session from SSH config, 2 already here")
     );
     let _ = std::fs::remove_dir_all(file.parent().unwrap());
 }
@@ -7097,6 +7097,13 @@ host = "sw1.example"
     assert_eq!(app.info_for_test(), Some("Added 1 snippet"));
 }
 
+fn snippet(name: &str) -> linecon_config::Snippet {
+    linecon_config::Snippet {
+        name: name.into(),
+        text: "show version".into(),
+    }
+}
+
 fn hover(h: &mut egui_kittest::Harness<'_, App>, path: Option<&str>) {
     h.input_mut().hovered_files.push(egui::HoveredFile {
         path: path.map(std::path::PathBuf::from),
@@ -7247,6 +7254,67 @@ fn port(name: &str, label: &str) -> crate::serial_ports::PortInfo {
         name: name.into(),
         label: label.into(),
     }
+}
+
+#[test]
+fn a_snippet_export_says_what_was_counted_and_where_it_went() {
+    let dir = std::env::temp_dir().join(format!("linecon-snipx-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let mut app = App::new(location());
+    app.import_snippets_for_test(vec![snippet("a"), snippet("b"), snippet("c")]);
+    app.export_snippets_into_for_test(&dir);
+    let dir_name = dir.file_name().unwrap().to_str().unwrap().to_string();
+    assert_eq!(
+        app.info_for_test(),
+        Some(format!("Exported 3 snippets to linecon-snippets.toml in {dir_name}").as_str())
+    );
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+#[test]
+fn a_failed_snippet_export_says_what_failed_and_where() {
+    let dir = std::env::temp_dir().join(format!("linecon-snipx-missing-{}", std::process::id()));
+    let mut app = App::new(location());
+    app.import_snippets_for_test(vec![snippet("a")]);
+    app.export_snippets_into_for_test(&dir);
+    let error = app.error_for_test().unwrap().to_string();
+    assert!(
+        error.starts_with("Could not export snippets to "),
+        "{error}"
+    );
+    assert!(error.contains("linecon-snippets.toml"), "{error}");
+    assert!(!error.contains("os error"), "{error}");
+}
+
+#[test]
+fn exporting_no_snippets_is_a_notice_and_the_menu_item_is_hidden() {
+    let dir = std::env::temp_dir();
+    let mut app = App::new(location());
+    assert!(!app
+        .palette_labels_for_test()
+        .contains(&"Export snippets to a file".to_string()));
+    app.export_snippets_into_for_test(&dir);
+    assert_eq!(app.error_for_test(), None, "nothing went wrong");
+    assert_eq!(app.info_for_test(), Some("No snippets here to export."));
+    app.import_snippets_for_test(vec![snippet("a")]);
+    assert!(app
+        .palette_labels_for_test()
+        .contains(&"Export snippets to a file".to_string()));
+}
+
+#[test]
+fn an_import_from_another_program_says_what_was_counted() {
+    let dir = std::env::temp_dir().join(format!("linecon-impcount-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let file = dir.join("config");
+    std::fs::write(&file, "Host sw7\n  HostName 10.7.7.7\n  User ops\n").unwrap();
+    let mut app = App::new(location());
+    app.import_for_test(&file);
+    assert_eq!(
+        app.info_for_test(),
+        Some("Imported 1 session from SSH config")
+    );
+    std::fs::remove_dir_all(dir).unwrap();
 }
 
 #[test]
