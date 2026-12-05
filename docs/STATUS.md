@@ -168,4 +168,5 @@
 - The Jump host field shows `user@host:port` as its hint, says user and port are optional, and explains a mistake in a sentence.
 - Holding a file over the window outlines it and says what a drop will do: upload, import sessions, add snippets or use as a colour scheme.
 - A sign-in prompt answered with Remember ticked saves the username and the password to the login, and the same prompt is answered from it on reconnect (#374).
+- A password prompt that comes back says why in the warning colour: the saved password was refused, or the one just typed was. After a refused saved password, "Update the saved password" starts ticked and replaces it once the device accepts the new one.
 - A pane can be moved out of a split into a tab of its own, still connected, from the Session menu, the palette and the tab's right-click menu. The drop preview says Split when a drop will split a pane (#488).
