@@ -181,7 +181,7 @@ pub(super) fn menu_columns(updates: bool) -> Vec<MenuColumn> {
         "Session",
         vec![
             item("Reconnect", Some(Chord::Command("R")), Command::Reconnect),
-            item("Send Break", None, Command::SendBreak),
+            item("Send Break", Some(Chord::Command("J")), Command::SendBreak),
             None,
             item("Log Session", None, Command::ToggleLogging),
             item("Open Current Log", None, Command::OpenCurrentLog),
@@ -347,7 +347,7 @@ mod tests {
     fn the_menus_name_every_shortcut() {
         let chords: Vec<Chord> = chords().into_iter().map(|(_, chord)| chord).collect();
         for key in [
-            ",", "B", "C", "D", "E", "F", "I", "K", "L", "O", "P", "R", "S", "T", "V", "W",
+            ",", "B", "C", "D", "E", "F", "I", "J", "K", "L", "O", "P", "R", "S", "T", "V", "W",
         ] {
             assert!(chords.contains(&Chord::Command(key)), "{key}");
         }

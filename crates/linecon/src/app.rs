@@ -1374,6 +1374,10 @@ impl App {
                 self.run_command(ctx, entry.command);
             }
         }
+        // Windows and Linux keyboards that have a Break key: Ctrl+Break, as in PuTTY.
+        if !cfg!(target_os = "macos") && pressed(Key::Pause, Modifiers::CTRL) {
+            self.run_command(ctx, Command::SendBreak);
+        }
         // The menu names one key for each direction.
         if pressed(Key::ArrowDown, Modifiers::ALT) {
             self.run_command(ctx, Command::NextPane);
