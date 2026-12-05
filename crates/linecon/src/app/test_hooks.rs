@@ -262,6 +262,14 @@ impl App {
         *self.panes[&id].pane.shared.pending.lock().unwrap() = Some(pending);
     }
 
+    /// Puts the same pending question on every open pane, as when a restored layout opens
+    /// several panes to one host and each asks for its key.
+    pub fn demo_pending_everywhere(&mut self, make: impl Fn() -> Pending) {
+        for entry in self.panes.values() {
+            *entry.pane.shared.pending.lock().unwrap() = Some(make());
+        }
+    }
+
     /// Marks the pending prompt as asked again, as the pane does when a password is refused.
     pub fn demo_refusal(&mut self, refusal: crate::pane::Refusal) {
         let id = self.focused_pane().unwrap();

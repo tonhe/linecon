@@ -289,6 +289,29 @@ fn prompts_and_host_keys_appear_as_cards() {
 }
 
 #[test]
+fn two_panes_asking_for_a_host_key_at_once_do_not_clash() {
+    let mut s = sample();
+    s.app.add_demo_tab("core-sw1", Some(s.core_sw), b"");
+    s.app.split_demo(b"");
+    s.app.demo_pending_everywhere(|| {
+        Pending::HostKey(HostKeyPrompt {
+            key_type: "ssh-rsa".into(),
+            key: "0x10001,0xabc".into(),
+            port: 22,
+            description: "The host key is not cached for this server:\n  10.20.0.2 (port 22)"
+                .into(),
+            known_types: Vec::new(),
+            changed: false,
+        })
+    });
+    let mut h = harness(s.app);
+    // egui draws its widget-id clash warning as text with a glyph the test fonts lack, so a
+    // clash panics here.
+    h.run_steps(3);
+    assert_eq!(h.query_all_by_label("Trust and remember").count(), 2);
+}
+
+#[test]
 fn every_builtin_theme_renders() {
     for theme in crate::themes::builtin() {
         let mut s = sample();
