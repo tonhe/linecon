@@ -37,6 +37,8 @@ A file browser opens on request, on the same connection settings:
 
 ![SFTP file browser](docs/screenshots/files.png)
 
+The row a right-click menu, the Rename form or the Delete question is about stays highlighted, and the forms open below the list so the list never moves.
+
 Early development; see [docs/STATUS.md](docs/STATUS.md).
 
 ## Install
