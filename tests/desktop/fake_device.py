@@ -58,8 +58,10 @@ class FakeDevice:
                 print(f"note: no screenshot: {e}", flush=True)
         return ok
 
-    def check(self, name, press, wanted, settle=1.5):
-        """Runs `press` and checks the device got exactly `wanted`, and nothing more."""
+    def sent(self, press, wanted, settle=1.5):
+        """Runs `press` and returns every byte the device got for it. Waits for at least as
+        many bytes as `wanted` (or one, when nothing is wanted), then `settle` seconds more
+        to catch anything extra."""
         self.take()
         press()
         deadline = time.time() + 8
@@ -69,7 +71,11 @@ class FakeDevice:
                 if len(self.received) >= max(len(wanted), 1):
                     break
         time.sleep(settle)
-        got = self.take()
+        return self.take()
+
+    def check(self, name, press, wanted, settle=1.5):
+        """Runs `press` and checks the device got exactly `wanted`, and nothing more."""
+        got = self.sent(press, wanted, settle)
         ok = got == wanted
         return self.record(name, ok, f": sent {got!r}" + ("" if ok else f", wanted {wanted!r}"))
 
