@@ -4058,6 +4058,43 @@ fn sessions_copy_and_paste_with_the_keyboard() {
 }
 
 /// The login can be chosen while making the session, including a new one.
+/// An open dropdown list is as wide as its box, however long its entries are.
+#[test]
+fn a_dropdown_list_is_no_wider_than_its_box() {
+    use egui_kittest::kittest::NodeT;
+    let mut s = sample();
+    let mut parent = None;
+    for name in [
+        "Northwind Traders Ltd",
+        "Manufacturing plant 2",
+        "Building C with a very long name",
+    ] {
+        parent = s.app.config.add_folder(parent, name);
+    }
+    s.app.start_new_session_in_selection_for_test();
+    let mut h = harness(s.app);
+    h.run_steps(4);
+    let right_of = |n: &egui_kittest::Node<'_>| n.accesskit_node().bounding_box().unwrap().x1;
+    let combo_right = right_of(
+        &h.get(
+            egui_kittest::kittest::By::new()
+                .role(egui::accesskit::Role::ComboBox)
+                .label("Folder"),
+        ),
+    );
+    h.get_by_label("Folder").click();
+    h.run_steps(4);
+    let entries: Vec<_> = h.get_all_by_label_contains("Building C").collect();
+    assert!(!entries.is_empty(), "the long folder is not in the list");
+    for entry in entries {
+        assert!(
+            right_of(&entry) <= combo_right + 1.0,
+            "an entry reaches {} but the box ends at {combo_right}",
+            right_of(&entry)
+        );
+    }
+}
+
 #[test]
 fn a_new_session_can_pick_its_login() {
     let mut s = sample();
