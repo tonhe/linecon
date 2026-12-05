@@ -1756,6 +1756,118 @@ fn a_password_prompt_offers_the_login_not_the_passphrase() {
     assert!(h.query_by_label("Remember this passphrase").is_none());
 }
 
+fn lab_login(app: &App) -> linecon_config::Identity {
+    app.config
+        .identities
+        .iter()
+        .find(|i| i.name == "lab")
+        .unwrap()
+        .clone()
+}
+
+/// Answers the key prompt on screen, ticking the box first when asked to.
+fn answer_key_prompt(h: &mut Harness<'static, App>, passphrase: &str, tick: bool) {
+    if tick {
+        h.get_by_label("Remember this passphrase").click();
+        h.run_steps(2);
+    }
+    h.get_by_role(egui::accesskit::Role::PasswordInput)
+        .type_text(passphrase);
+    h.run_steps(2);
+    h.get_by_label("Continue").click();
+    h.run_steps(3);
+}
+
+#[test]
+fn a_ticked_key_passphrase_is_saved_once_the_session_connects() {
+    let mut h = key_login_harness(converted_key_prompt(), "/keys/id_ed25519", |app| {
+        app.use_vault(Box::<MemoryStore>::default())
+    });
+    answer_key_prompt(&mut h, "sesame", true);
+    let app = h.state();
+    let login = lab_login(app);
+    assert!(login.has_key_passphrase);
+    assert_eq!(
+        app.vault_get(&login.key_passphrase_secret_key()).as_deref(),
+        Some("sesame")
+    );
+    // The password entry is a separate thing and is left alone.
+    assert!(!login.has_password);
+    assert!(app.vault_get(&login.secret_key()).is_none());
+    // Reconnecting this pane uses what was just saved.
+    assert!(app.focused_spec_has_key_passphrase_for_test());
+    assert!(!toml_of(app).contains("sesame"));
+}
+
+#[test]
+fn an_unticked_key_passphrase_is_not_saved() {
+    let mut h = key_login_harness(converted_key_prompt(), "/keys/id_ed25519", |app| {
+        app.use_vault(Box::<MemoryStore>::default())
+    });
+    answer_key_prompt(&mut h, "sesame", false);
+    let app = h.state();
+    let login = lab_login(app);
+    assert!(!login.has_key_passphrase);
+    assert!(app.vault_get(&login.key_passphrase_secret_key()).is_none());
+}
+
+#[test]
+fn a_key_passphrase_is_not_saved_when_the_session_fails_first() {
+    let mut s = sample();
+    s.app.use_vault(Box::<MemoryStore>::default());
+    let who = s.app.config.add_identity("lab", "lab");
+    s.app.config.identity_mut(who).unwrap().key_file = "/keys/id_ed25519".into();
+    s.app.config.settings.identity = Some(who);
+    s.app.add_demo_tab("core-sw1", Some(s.core_sw), b"");
+    s.app.demo_remember_key("wrong");
+    s.app.demo_close_focused_connection();
+    let mut h = harness(s.app);
+    h.run_steps(3);
+    // Reconnecting after the failure must not save the old answer either.
+    h.state_mut().set_focused_live_for_test(true);
+    h.run_steps(3);
+    let app = h.state();
+    let login = lab_login(app);
+    assert!(!login.has_key_passphrase);
+    assert!(app.vault_get(&login.key_passphrase_secret_key()).is_none());
+}
+
+/// A secret store that refuses every write.
+#[derive(Default)]
+struct ReadOnlyStore;
+
+impl linecon_config::secrets::SecretStore for ReadOnlyStore {
+    fn get(
+        &self,
+        _key: &str,
+    ) -> Result<Option<zeroize::Zeroizing<String>>, linecon_config::secrets::SecretError> {
+        Ok(None)
+    }
+    fn set(&mut self, _key: &str, _value: &str) -> Result<(), linecon_config::secrets::SecretError> {
+        Err(linecon_config::secrets::SecretError::Unavailable(
+            "the store is read-only".into(),
+        ))
+    }
+    fn remove(&mut self, _key: &str) -> Result<(), linecon_config::secrets::SecretError> {
+        Ok(())
+    }
+}
+
+#[test]
+fn a_key_passphrase_the_store_refuses_is_reported_and_not_marked() {
+    let mut h = key_login_harness(converted_key_prompt(), "/keys/id_ed25519", |app| {
+        app.use_vault(Box::<ReadOnlyStore>::default())
+    });
+    answer_key_prompt(&mut h, "sesame", true);
+    let app = h.state();
+    assert!(!lab_login(app).has_key_passphrase);
+    let error = app.error_for_test().expect("the failure is shown");
+    assert!(
+        error.starts_with("Could not save the passphrase:"),
+        "{error}"
+    );
+}
+
 #[test]
 fn enter_answers_the_password_prompt() {
     let mut s = sample();
