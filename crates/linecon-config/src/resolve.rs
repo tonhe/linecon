@@ -207,13 +207,7 @@ impl Resolved {
         if let (Some(identity), Protocol::Ssh) = (identity, target.protocol) {
             s.set("TryAgent", i32::from(identity.use_agent));
             if !identity.key_file.is_empty() {
-                // PuTTY takes the path literally, unlike a shell.
-                let path = match identity.key_file.strip_prefix("~/") {
-                    Some(rest) => directories::BaseDirs::new()
-                        .map(|d| d.home_dir().join(rest).display().to_string())
-                        .unwrap_or_else(|| identity.key_file.clone()),
-                    None => identity.key_file.clone(),
-                };
+                let path = identity.key_path();
                 s.set("PublicKeyFile", path);
             }
         }
