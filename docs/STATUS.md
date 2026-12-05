@@ -166,3 +166,4 @@
 - The Jump host field shows `user@host:port` as its hint, says user and port are optional, and explains a mistake in a sentence.
 - Holding a file over the window outlines it and says what a drop will do: upload, import sessions, add snippets or use as a colour scheme.
 - A pane can be moved out of a split into a tab of its own, still connected, from the Session menu, the palette and the tab's right-click menu. The drop preview says Split when a drop will split a pane (#488).
+- The close question and the other yes/no dialogs (delete a session, open every session in a folder) put their buttons at the right, Cancel then the action, with the action first on Windows. "Don't ask again" now says it covers quitting and closing tabs and panes, and where to turn it back on (#293, #294).

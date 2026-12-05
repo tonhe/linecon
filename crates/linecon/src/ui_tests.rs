@@ -4460,6 +4460,58 @@ fn the_close_pane_command_asks_for_a_connected_session_and_can_be_turned_off() {
     assert_eq!(h.state().tab_count(), 0, "closed without a question");
 }
 
+/// The close question's buttons sit at the right edge of the dialog, in the order the
+/// platform's users expect: Cancel then the action, except on Windows.
+#[test]
+fn the_close_question_has_its_buttons_at_the_right_in_the_platform_order() {
+    use egui_kittest::kittest::NodeT;
+    let mut app = App::new(location());
+    app.add_demo_tab("core-sw1", None, b"");
+    app.set_all_live_for_test();
+    let mut h = harness(app);
+    h.run_steps(3);
+    h.state_mut()
+        .run_command_for_test(&egui::Context::default(), crate::app::Command::ClosePane);
+    h.run_steps(3);
+    let bounds = |label: &str| {
+        h.get_by_label(label)
+            .accesskit_node()
+            .bounding_box()
+            .unwrap()
+    };
+    let (close, cancel) = (bounds("Close"), bounds("Cancel"));
+    let text = bounds("Close core-sw1? The session is connected.");
+    // The dialog's inner width is 340 points (the harness draws at 2 pixels per point), so a
+    // right-aligned row ends 680 pixels after the text starts.
+    let right = text.x0 + 340.0 * 2.0;
+    let (first, second) = if cfg!(windows) {
+        (close, cancel)
+    } else {
+        (cancel, close)
+    };
+    assert!(first.x1 < second.x0, "{first:?} {second:?}");
+    assert!(
+        (second.x1 - right).abs() < 2.0,
+        "{second:?} should end at {right}, text {text:?}"
+    );
+}
+
+/// "Don't ask again" says what it covers and where to turn the question back on.
+#[test]
+fn the_close_question_says_what_dont_ask_again_covers() {
+    let mut app = App::new(location());
+    app.add_demo_tab("core-sw1", None, b"");
+    app.set_all_live_for_test();
+    let mut h = harness(app);
+    h.run_steps(3);
+    h.state_mut()
+        .run_command_for_test(&egui::Context::default(), crate::app::Command::ClosePane);
+    h.run_steps(3);
+    h.get_by_label(
+        "Applies to quitting and to closing tabs and panes. Turn it back on in Settings, General.",
+    );
+}
+
 /// The keyboard sits in the terminal when the question comes up. Return must take Cancel,
 /// and Shift+Tab then Return must reach Close, with nothing going to the session.
 #[test]
