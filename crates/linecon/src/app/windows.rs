@@ -3,6 +3,11 @@
 use super::*;
 use egui::{Pos2, Vec2};
 
+/// How long the bell flashes a pane.
+const BELL_FLASH: Duration = Duration::from_millis(150);
+/// A stream of bells flashes once in this long.
+const BELL_GAP: Duration = Duration::from_secs(1);
+
 /// One window's tabs. Window 0 is the main window and always exists.
 pub(super) struct TabWindow {
     /// Names the window's viewport. Never reused, so a closed window's place and size do
@@ -232,6 +237,65 @@ impl App {
                 .shared
                 .out_of_view
                 .store(!in_view.contains(id), std::sync::atomic::Ordering::Relaxed);
+        }
+    }
+
+    /// What a device's bell does: a short flash on its pane and, when the pane is out of
+    /// sight, a mark on its tab and a request for the user's attention. A stream of bells
+    /// flashes and asks at most once every `BELL_GAP`.
+    pub(super) fn ring_bells(&mut self, ctx: &egui::Context) {
+        let now = Instant::now();
+        let front = self.front();
+        // Unknown counts as in front: a window drawn inside the main one is never told.
+        let front_focused = ctx.input_for(self.windows[front].viewport(), |i| {
+            i.viewport().focused != Some(false)
+        });
+        // Each pane's window, and whether it is in that window's tab in front.
+        let mut places = HashMap::new();
+        for (index, window) in self.windows.iter().enumerate() {
+            for (tab_index, tab) in window.tabs.iter().enumerate() {
+                let mut ids = Vec::new();
+                tab.layout.panes(&mut ids);
+                for id in ids {
+                    places.insert(id, (index, tab_index == window.active_tab));
+                }
+            }
+        }
+        let mut attention = Vec::new();
+        for (id, entry) in &mut self.panes {
+            let rang = entry
+                .pane
+                .shared
+                .bell
+                .swap(false, std::sync::atomic::Ordering::Relaxed);
+            let Some(&(window, in_front_tab)) = places.get(id) else {
+                continue;
+            };
+            let seen = in_front_tab && window == front && front_focused;
+            if seen {
+                entry.bell_unseen = false;
+            }
+            if !rang || self.config.bell == Bell::Off {
+                continue;
+            }
+            if !seen {
+                entry.bell_unseen = true;
+            }
+            if entry.bell_last.is_some_and(|last| now - last < BELL_GAP) {
+                continue;
+            }
+            entry.bell_last = Some(now);
+            entry.bell_flash = Some(now + BELL_FLASH);
+            ctx.request_repaint_after_for(BELL_FLASH, self.windows[window].viewport());
+            if !seen && !attention.contains(&window) {
+                attention.push(window);
+            }
+        }
+        for window in attention {
+            ctx.send_viewport_cmd_to(
+                self.windows[window].viewport(),
+                egui::ViewportCommand::RequestUserAttention(egui::UserAttentionType::Informational),
+            );
         }
     }
 

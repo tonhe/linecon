@@ -268,6 +268,22 @@ impl TermCore {
         self.term.scroll_display(scroll);
     }
 
+    /// How many lines are kept above the screen.
+    #[cfg(test)]
+    pub fn history_len(&self) -> usize {
+        self.term.grid().history_size()
+    }
+
+    /// Drops the lines above the screen, and with `screen` the screen too, leaving the
+    /// cursor at the top. Nothing goes to the device.
+    pub fn clear(&mut self, screen: bool) {
+        self.feed(if screen {
+            b"\x1b[H\x1b[2J\x1b[3J"
+        } else {
+            b"\x1b[3J"
+        });
+    }
+
     /// The screen as text, preceded by up to `scrollback` lines of history.
     pub fn text_with_scrollback(&self, scrollback: usize) -> String {
         use alacritty_terminal::index::{Column, Line};

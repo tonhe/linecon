@@ -514,6 +514,7 @@ impl App {
                         // scrolls, so a small window never pushes a button off the card.
                         let room = (ui.available_height() - 80.0).clamp(40.0, 260.0);
                         egui::ScrollArea::vertical()
+                            .id_salt(("linecon-hostkey-text", terminal_id(id)))
                             .max_height(room)
                             .auto_shrink([false, true])
                             .show(ui, |ui| {
@@ -570,8 +571,16 @@ impl App {
                                     .color(chrome.muted),
                                 );
                             }
+                            if entry.pane.retry_stopped {
+                                ui.label(
+                                    RichText::new(
+                                        "Auto reconnect stopped for this tab. Reconnect to start again.",
+                                    )
+                                    .color(chrome.muted),
+                                );
+                            }
                             ui.add_space(6.0);
-                            ui.horizontal(|ui| {
+                            ui.horizontal_wrapped(|ui| {
                                 if ui.button("Reconnect").clicked() {
                                     action = CardAction::Reconnect;
                                 }

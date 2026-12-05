@@ -209,6 +209,17 @@ impl App {
         self.run_command(ctx, command);
     }
 
+    /// The focused pane's text with up to `lines` of history, and how many history lines it has.
+    pub fn focused_text_for_test(&self, lines: usize) -> (String, usize) {
+        let core = self.panes[&self.focused_pane().unwrap()]
+            .pane
+            .shared
+            .core
+            .lock()
+            .unwrap();
+        (core.text_with_scrollback(lines), core.history_len())
+    }
+
     pub fn open_about_for_test(&mut self) {
         self.about_open = true;
     }
@@ -268,6 +279,14 @@ impl App {
     pub fn demo_pending(&mut self, pending: Pending) {
         let id = self.focused_pane().unwrap();
         *self.panes[&id].pane.shared.pending.lock().unwrap() = Some(pending);
+    }
+
+    /// Puts the same pending question on every open pane, as when a restored layout opens
+    /// several panes to one host and each asks for its key.
+    pub fn demo_pending_everywhere(&mut self, make: impl Fn() -> Pending) {
+        for entry in self.panes.values() {
+            *entry.pane.shared.pending.lock().unwrap() = Some(make());
+        }
     }
 
     /// Marks the pending prompt as asked again, as the pane does when a password is refused.
@@ -357,8 +376,19 @@ impl App {
         self.config.settings.log_dir.clone()
     }
 
+    pub fn themes_dir_for_test(&self) -> std::path::PathBuf {
+        self.location.themes_dir()
+    }
+
     pub fn revealed_for_test(&self) -> Option<std::path::PathBuf> {
         self.revealed.clone()
+    }
+
+    /// The text selected in the focused pane.
+    pub fn focused_selection_for_test(&self) -> Option<String> {
+        let id = self.focused_pane()?;
+        let core = self.panes[&id].pane.shared.core.lock().unwrap();
+        core.term.selection_to_string()
     }
 
     pub fn focused_screen_contains(&self, text: &str) -> bool {
@@ -421,6 +451,77 @@ impl App {
 
     pub fn reopen_offer_for_test(&self) -> Option<String> {
         self.reopen_offer_text()
+    }
+
+    /// The line under the offer saying what was not brought back.
+    pub fn reopen_not_kept_for_test(&self) -> Option<String> {
+        self.reopen_not_kept_text()
+    }
+
+    /// Every tab's shape, in order: a session or quick connection by name, and a split as
+    /// `h` (side by side) or `v` (stacked), its ratio, and the two halves.
+    pub fn tab_shapes_for_test(&self) -> Vec<String> {
+        fn walk(app: &App, layout: &Layout) -> String {
+            match layout {
+                Layout::Leaf(id) => app
+                    .panes
+                    .get(id)
+                    .map(|e| match e.pane.spec.session_id {
+                        Some(_) => e.pane.spec.name.clone(),
+                        None => format!("quick:{}", e.pane.spec.name),
+                    })
+                    .unwrap_or_default(),
+                Layout::Split {
+                    vertical,
+                    ratio,
+                    a,
+                    b,
+                } => format!(
+                    "{}{ratio:.2}({} {})",
+                    if *vertical { "v" } else { "h" },
+                    walk(app, a),
+                    walk(app, b)
+                ),
+            }
+        }
+        self.windows
+            .iter()
+            .flat_map(|w| &w.tabs)
+            .map(|t| walk(self, &t.layout))
+            .collect()
+    }
+
+    /// Sets the outermost split of the tab in front.
+    pub fn set_outer_ratio_for_test(&mut self, value: f32) {
+        if let Some(Tab {
+            layout: Layout::Split { ratio, .. },
+            ..
+        }) = self.current_tab_mut()
+        {
+            *ratio = value;
+        }
+    }
+
+    /// Clicks "Open ... again".
+    pub fn take_reopen_offer_for_test(&mut self) {
+        self.reopen_last_sessions();
+    }
+
+    /// The focused pane's connection as `user@host:port`.
+    pub fn focused_quick_target_for_test(&self) -> Option<String> {
+        let id = self.focused_pane()?;
+        let s = &self.panes.get(&id)?.pane.spec.settings;
+        Some(format!(
+            "{}@{}:{}",
+            s.get("UserName").unwrap_or_default(),
+            s.get("HostName").unwrap_or_default(),
+            s.get("PortNumber").unwrap_or_default()
+        ))
+    }
+
+    /// The window-state file as written, for checking what it holds.
+    pub fn remembered_text_for_test(&self) -> String {
+        serde_json::to_string(&self.remembered_now()).unwrap_or_default()
     }
 
     pub fn open_saved_for_test(&mut self, id: Id) {
@@ -647,6 +748,11 @@ impl App {
         self.panes.get_mut(&id).unwrap().search.open = true;
     }
 
+    /// Whether the bell has flashed any pane.
+    pub fn bell_flashed_for_test(&self) -> bool {
+        self.panes.values().any(|e| e.bell_last.is_some())
+    }
+
     /// Writes output into the focused pane as if the device had sent it.
     pub fn feed_focused_for_test(&mut self, output: &[u8]) {
         let id = self.focused_pane().unwrap();
@@ -669,6 +775,11 @@ impl App {
             .lock()
             .unwrap()
             .feed(output);
+    }
+
+    /// Hands a pane output the way its session does when the device sends it.
+    pub fn device_sends_for_test(&mut self, id: PaneId, output: &[u8]) {
+        self.panes[&id].pane.shared.take_output(output);
     }
 
     /// Opens the search with some text, for the layout tests.
