@@ -724,10 +724,12 @@ fn ssh_rows(
         .unwrap_or_else(|| r.jump_host.value.clone());
     let field = ui.add(
         TextEdit::singleline(&mut jump)
-            .hint_text("None")
+            .hint_text("user@host:port")
             .desired_width(f32::INFINITY),
     );
-    let field = field.labelled_by(header.label);
+    let field = field
+        .labelled_by(header.label)
+        .on_hover_text("Connect through this host first. User and port are optional.");
     if field.changed() {
         o.jump_host = Some(jump.clone());
         changed = true;
