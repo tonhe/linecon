@@ -1474,6 +1474,24 @@ impl App {
                     )
                     .color(chrome.muted),
                 );
+                ui.separator();
+                ui.horizontal(|ui| {
+                    ui.label("Terminal bell");
+                    changed |= ui
+                        .radio_value(&mut self.config.bell, Bell::Visual, "Flash")
+                        .changed();
+                    changed |= ui
+                        .radio_value(&mut self.config.bell, Bell::Off, "Off")
+                        .changed();
+                });
+                ui.label(
+                    RichText::new(
+                        "With Flash, the pane flashes when the device rings the bell. A \
+                         bell in a tab out of sight also marks the tab and asks the \
+                         system for attention.",
+                    )
+                    .color(chrome.muted),
+                );
             }
             let overrides = match target {
                 InspectTarget::Root => Some(&mut self.config.settings),
