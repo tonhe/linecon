@@ -68,6 +68,8 @@ use secret_field::*;
 use updates::*;
 mod transfer;
 mod updates;
+mod windows;
+use windows::{focus_gained, pressed_in, DropTarget, TabDrag};
 
 pub type PaneId = u64;
 
@@ -110,6 +112,29 @@ impl Layout {
             Layout::Leaf(_) => false,
             Layout::Split { a, b, .. } => {
                 a.split_in(target, new, vertical) || b.split_in(target, new, vertical)
+            }
+        }
+    }
+
+    /// Splits `target` with `new` on one side of it: first (left or above) or second.
+    fn put_beside(&mut self, target: PaneId, new: &Layout, vertical: bool, first: bool) -> bool {
+        match self {
+            Layout::Leaf(id) if *id == target => {
+                let old = Box::new(Layout::Leaf(target));
+                let new = Box::new(new.clone());
+                let (a, b) = if first { (new, old) } else { (old, new) };
+                *self = Layout::Split {
+                    vertical,
+                    ratio: 0.5,
+                    a,
+                    b,
+                };
+                true
+            }
+            Layout::Leaf(_) => false,
+            Layout::Split { a, b, .. } => {
+                a.put_beside(target, new, vertical, first)
+                    || b.put_beside(target, new, vertical, first)
             }
         }
     }
@@ -390,6 +415,12 @@ pub(crate) enum Command {
     SplitDown,
     ClosePane,
     NextTab,
+    /// Moves the active tab one place along the tab bar.
+    MoveTabLeft,
+    MoveTabRight,
+    MoveTabToNewWindow,
+    /// Moves the active tab to the open window with this key.
+    MoveTabToWindow(u64),
     NextPane,
     PreviousPane,
     Copy,
@@ -568,13 +599,28 @@ pub struct App {
     update_started: bool,
     /// The message `info` held last frame and when it appeared, so it can fade.
     info_shown: Option<(String, Instant)>,
-    tabs: Vec<Tab>,
-    active_tab: usize,
+    /// The windows tabs live in; the main window is first and always there.
+    windows: Vec<windows::TabWindow>,
+    /// The window being drawn; between frames, the one in front.
+    current: usize,
+    /// The window whose drawing pass is running now (the main one outside any other). Unlike
+    /// `current`, it is not moved to the front window between passes.
+    drawing: usize,
+    /// The window whose pass drew an overlay last, so a test can see where it appeared.
+    overlay_drawn_in: Option<usize>,
+    /// Whether extra windows can open: not when drawn without a GPU.
+    multi_window: bool,
+    /// Counts each time a window comes to the front, for `TabWindow::front_seen`.
+    front_clock: u64,
+    /// The last extra window's key: keys are never reused.
+    next_window_key: u64,
     panes: HashMap<PaneId, PaneEntry>,
     next_pane: PaneId,
     sidebar_open: bool,
     /// Set by Focus Sidebar; the sidebar takes the keyboard on its next frame.
     focus_sidebar: bool,
+    /// The tab being dragged by its label.
+    tab_drag: Option<windows::TabDrag>,
     /// Saved sessions open last time, offered on the empty window until taken up.
     reopen_offer: Vec<Id>,
     /// Those still to open, after the offer was taken.
@@ -585,9 +631,6 @@ pub struct App {
     palette: Option<(String, usize)>,
     /// The palette is only finding connections, not commands.
     palette_connections_only: bool,
-    /// A new tab that has not been given a connection yet. It only becomes a real tab once
-    /// something is chosen, so closing it leaves nothing behind.
-    picking_new_tab: bool,
     about_open: bool,
     manager_open: bool,
     manager_search: String,
@@ -744,13 +787,21 @@ fn terminal_id(pane: PaneId) -> egui::Id {
     egui::Id::unique(("linecon-terminal", pane))
 }
 
-/// Parses `[proto://][user@]host[:port]` and bare serial devices.
-/// A native menu's title, and each item's label, keys and index into its list of commands.
-#[cfg(target_os = "macos")]
-pub type NativeMenu = (&'static str, Vec<Option<(String, Option<String>, usize)>>);
+/// One native menu item: its label, its keys, its index into the list of commands, and
+/// whether it can carry a check mark. Only the macOS menu bar reads them all.
+#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+pub struct NativeItem {
+    pub label: String,
+    pub keys: Option<String>,
+    pub index: usize,
+    pub check: bool,
+}
+
+/// A native menu's title and its items. `None` is a separator.
+pub type NativeMenu = (&'static str, Vec<Option<NativeItem>>);
 
 /// The menus, for the native menu bar to show.
-#[cfg(target_os = "macos")]
+#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
 pub fn native_menu_items(updates: bool) -> Vec<NativeMenu> {
     let mut chosen = crate::native_menu::COMMANDS.lock().unwrap();
     chosen.clear();
@@ -770,12 +821,14 @@ pub fn native_menu_items(updates: bool) -> Vec<NativeMenu> {
                             }
                             _ => entry.label.to_string(),
                         };
+                        let check = menus::menu_checkable(&entry.command);
                         chosen.push(entry.command);
-                        (
+                        NativeItem {
                             label,
-                            shown.map(|chord| chord.accelerator()),
-                            chosen.len() - 1,
-                        )
+                            keys: shown.map(|chord| chord.accelerator()),
+                            index: chosen.len() - 1,
+                            check,
+                        }
                     })
                 })
                 .collect();
@@ -918,19 +971,24 @@ impl App {
             update_rx: None,
             update_started: false,
             info_shown: None,
-            tabs: Vec::new(),
-            active_tab: 0,
+            windows: vec![windows::TabWindow::new(0)],
+            current: 0,
+            drawing: 0,
+            overlay_drawn_in: None,
+            multi_window: true,
+            front_clock: 0,
+            next_window_key: 0,
             panes: HashMap::new(),
             next_pane: 1,
             sidebar_open: true,
             focus_sidebar: false,
+            tab_drag: None,
             reopen_offer: Vec::new(),
             reopening: Vec::new(),
             quick_connect: String::new(),
             quick_connect_error: None,
             palette: None,
             palette_connections_only: false,
-            picking_new_tab: false,
             about_open: false,
             manager_open: false,
             manager_search: String::new(),
@@ -1214,7 +1272,7 @@ impl App {
     }
 
     fn focused_pane(&self) -> Option<PaneId> {
-        self.tabs.get(self.active_tab).map(|t| t.focused)
+        self.current_tab().map(|t| t.focused)
     }
 
     fn theme_named(&self, name: &str) -> Theme {
@@ -1481,12 +1539,12 @@ impl App {
     fn open_in_new_tab(&mut self, spec: PaneSpec) {
         let repaint = self.repaint.clone().unwrap_or_else(|| Arc::new(|| {}));
         let id = self.add_pane(Pane::new(spec, repaint));
-        self.tabs.push(Tab {
+        self.tabs_mut().push(Tab {
             layout: Layout::Leaf(id),
             focused: id,
             zoomed: None,
         });
-        self.active_tab = self.tabs.len() - 1;
+        self.set_active_tab(self.tabs().len() - 1);
         self.claim_keyboard = Some(id);
         self.claim_fresh = true;
     }
@@ -1540,7 +1598,7 @@ impl App {
         };
         let repaint = self.repaint.clone().unwrap_or_else(|| Arc::new(|| {}));
         let new = self.add_pane(Pane::new(spec, repaint));
-        let tab = &mut self.tabs[self.active_tab];
+        let tab = self.current_tab_mut().expect("a tab in front");
         tab.layout.split(focused, new, vertical);
         tab.focused = new;
         tab.zoomed = None;
@@ -1555,26 +1613,29 @@ impl App {
             self.claim_keyboard = None;
         }
         let mut empty = None;
-        for (index, tab) in self.tabs.iter_mut().enumerate() {
-            let mut panes = Vec::new();
-            tab.layout.panes(&mut panes);
-            if panes.contains(&id) {
-                if !tab.layout.remove(id) {
-                    empty = Some(index);
-                } else if tab.focused == id {
-                    let mut left = Vec::new();
-                    tab.layout.panes(&mut left);
-                    tab.focused = left[0];
+        for (w, window) in self.windows.iter_mut().enumerate() {
+            for (index, tab) in window.tabs.iter_mut().enumerate() {
+                let mut panes = Vec::new();
+                tab.layout.panes(&mut panes);
+                if panes.contains(&id) {
+                    if !tab.layout.remove(id) {
+                        empty = Some((w, index));
+                    } else if tab.focused == id {
+                        let mut left = Vec::new();
+                        tab.layout.panes(&mut left);
+                        tab.focused = left[0];
+                    }
                 }
             }
         }
-        if let Some(index) = empty {
-            self.tabs.remove(index);
+        if let Some((w, index)) = empty {
+            let window = &mut self.windows[w];
+            window.tabs.remove(index);
             // Stay on the same tab, since typing goes wherever this points.
-            if index < self.active_tab {
-                self.active_tab -= 1;
+            if index < window.active_tab {
+                window.active_tab -= 1;
             }
-            self.active_tab = self.active_tab.min(self.tabs.len().saturating_sub(1));
+            window.active_tab = window.active_tab.min(window.tabs.len().saturating_sub(1));
         }
     }
 
@@ -1582,22 +1643,24 @@ impl App {
     /// that no longer exists would be blank and impossible to close.
     fn repair_tabs(&mut self) {
         let panes = &self.panes;
-        self.tabs.retain_mut(|tab| {
-            let mut ids = Vec::new();
-            tab.layout.panes(&mut ids);
-            for id in ids.iter().filter(|id| !panes.contains_key(id)) {
-                if !tab.layout.remove(*id) {
-                    return false;
+        for window in &mut self.windows {
+            window.tabs.retain_mut(|tab| {
+                let mut ids = Vec::new();
+                tab.layout.panes(&mut ids);
+                for id in ids.iter().filter(|id| !panes.contains_key(id)) {
+                    if !tab.layout.remove(*id) {
+                        return false;
+                    }
                 }
-            }
-            let mut left = Vec::new();
-            tab.layout.panes(&mut left);
-            if !left.contains(&tab.focused) {
-                tab.focused = left[0];
-            }
-            true
-        });
-        self.active_tab = self.active_tab.min(self.tabs.len().saturating_sub(1));
+                let mut left = Vec::new();
+                tab.layout.panes(&mut left);
+                if !left.contains(&tab.focused) {
+                    tab.focused = left[0];
+                }
+                true
+            });
+            window.active_tab = window.active_tab.min(window.tabs.len().saturating_sub(1));
+        }
     }
 
     fn run_command(&mut self, ctx: &egui::Context, command: Command) {
@@ -1611,8 +1674,27 @@ impl App {
                 }
             }
             Command::NextTab => {
-                if !self.tabs.is_empty() {
-                    self.active_tab = (self.active_tab + 1) % self.tabs.len();
+                if !self.tabs().is_empty() {
+                    self.set_active_tab((self.active_tab() + 1) % self.tabs().len());
+                }
+            }
+            Command::MoveTabLeft => {
+                if self.active_tab() > 0 && self.active_tab() < self.tabs().len() {
+                    self.move_tab(self.active_tab(), self.active_tab() - 1);
+                }
+            }
+            Command::MoveTabRight => {
+                if self.active_tab() + 1 < self.tabs().len() {
+                    self.move_tab(self.active_tab(), self.active_tab() + 1);
+                }
+            }
+            Command::MoveTabToNewWindow => {
+                self.tear_off(self.current, self.active_tab(), None);
+            }
+            Command::MoveTabToWindow(key) => {
+                if let Some(dst) = self.windows.iter().position(|w| w.key == key) {
+                    let slot = self.windows[dst].tabs.len();
+                    self.move_tab_to_window(self.current, self.active_tab(), dst, slot);
                 }
             }
             // There is nothing to toggle when the session manager replaces it.
@@ -1700,9 +1782,9 @@ impl App {
                 }
             }
             Command::NewTab => {
-                if self.picking_new_tab {
+                if self.picking_new_tab() {
                     self.palette = None;
-                    self.picking_new_tab = false;
+                    self.set_picking_new_tab(false);
                 } else {
                     self.open_new_tab_picker();
                 }
@@ -1716,7 +1798,7 @@ impl App {
                 self.palette_connections_only = false;
             }
             Command::ZoomPane => {
-                if let Some(tab) = self.tabs.get_mut(self.active_tab) {
+                if let Some(tab) = self.current_tab_mut() {
                     let mut panes = Vec::new();
                     tab.layout.panes(&mut panes);
                     tab.zoomed = match tab.zoom() {
@@ -1727,7 +1809,7 @@ impl App {
                 }
             }
             Command::FocusPane(direction) => {
-                if let Some(tab) = self.tabs.get_mut(self.active_tab) {
+                if let Some(tab) = self.current_tab_mut() {
                     if let Some(next) = tab.layout.neighbour(tab.focused, direction) {
                         tab.focused = next;
                         tab.zoomed = None;
@@ -1735,12 +1817,12 @@ impl App {
                 }
             }
             Command::MakePanesEqual => {
-                if let Some(tab) = self.tabs.get_mut(self.active_tab) {
+                if let Some(tab) = self.current_tab_mut() {
                     tab.layout.make_equal();
                 }
             }
             Command::MoveDivider(direction) => {
-                if let Some(tab) = self.tabs.get_mut(self.active_tab) {
+                if let Some(tab) = self.current_tab_mut() {
                     let (vertical, delta) = match direction {
                         Direction::Left => (false, -DIVIDER_STEP),
                         Direction::Right => (false, DIVIDER_STEP),
@@ -1933,6 +2015,26 @@ impl App {
         }
     }
 
+    /// Puts the tab at `from` at `to`. The active tab stays the same tab, wherever it lands,
+    /// so typing keeps going to the device it was going to.
+    fn move_tab(&mut self, from: usize, to: usize) {
+        if from >= self.tabs().len() || to >= self.tabs().len() || from == to {
+            return;
+        }
+        let tab = self.tabs_mut().remove(from);
+        self.tabs_mut().insert(to, tab);
+        let active = self.active_tab();
+        self.set_active_tab(if active == from {
+            to
+        } else if from < active && to >= active {
+            active - 1
+        } else if from > active && to <= active {
+            active + 1
+        } else {
+            active
+        });
+    }
+
     /// Puts the sessions in the separate window or in the sidebar. Choosing where they
     /// already are changes nothing.
     fn set_sessions_in_window(&mut self, window: bool) {
@@ -1945,7 +2047,7 @@ impl App {
     }
 
     fn step_pane(&mut self, forward: bool) {
-        if let Some(tab) = self.tabs.get_mut(self.active_tab) {
+        if let Some(tab) = self.current_tab_mut() {
             let mut panes = Vec::new();
             tab.layout.panes(&mut panes);
             if let Some(pos) = panes.iter().position(|p| *p == tab.focused) {
@@ -2009,7 +2111,13 @@ impl App {
             self.applied_chrome = Some(chrome_theme.name.clone());
         }
         let chrome = Chrome::from_theme(&chrome_theme);
+        let background = style::color(chrome_theme.background);
 
+        // The main window is drawn first, then any others. Each one is `current` while drawn.
+        self.current = 0;
+        if !ctx.embed_viewports() && focus_gained(&ctx) {
+            self.bring_to_front(0);
+        }
         // The sheet has closed: the widget it took the keyboard from gets it back once nothing
         // in front stops it taking it. egui keeps a closed modal in front for one more frame.
         if !self.sheet_open && self.sheet_return_focus.is_some() {
@@ -2021,11 +2129,15 @@ impl App {
             }
         }
         self.check_saved();
-        self.handle_shortcuts(&ctx);
+        if self.front() == 0 {
+            self.handle_shortcuts(&ctx);
+            // A command may have moved a tab out, which makes the new window current.
+            self.current = 0;
+        }
         self.import_dropped_themes(&ctx);
         self.show_drop_hint(&ctx, &chrome);
         self.continue_reopening();
-        if !self.tabs.is_empty() {
+        if !self.tabs().is_empty() {
             self.reopen_offer.clear();
         }
         for entry in self.panes.values_mut() {
@@ -2044,6 +2156,7 @@ impl App {
                         .inner_margin(Margin::symmetric(6, 1)),
                 )
                 .show(ui, |ui| self.menu_bar(ui));
+            self.current = 0;
         }
         if self.held_elsewhere && !self.reload_waiting {
             if self.last_lock_try.elapsed() >= LOCK_RECHECK {
@@ -2098,61 +2211,28 @@ impl App {
                 )
                 .show(ui, |ui| self.sidebar(ui, &chrome));
         }
-        if self
-            .focused_pane()
-            .and_then(|id| self.panes.get(&id))
-            .is_some_and(|e| e.sftp.is_some())
-        {
-            Panel::right("files")
-                .resizable(true)
-                .default_size(320.0)
-                .size_range(240.0..=600.0)
-                .frame(
-                    Frame::new()
-                        .fill(chrome.sidebar)
-                        .inner_margin(Margin::same(12)),
-                )
-                .show(ui, |ui| self.files_panel(ui, &chrome));
+        // The tab row only shows with something to choose between.
+        self.windows[0].last_rect = Some(ui.max_rect());
+        self.windows[0].screen = ui.input(|i| i.viewport().inner_rect);
+        // Also while a tab from another window is dragged, as somewhere to drop it.
+        let tab_row = self.tabs().len() > 1
+            || self.picking_new_tab()
+            || self.tab_drag.is_some_and(|d| d.window != 0);
+        self.drawing = 0;
+        self.window_body(ui, &chrome, background, tab_row);
+        if pressed_in(ui) {
+            self.bring_to_front(0);
         }
-        if self.tabs.len() > 1 || self.picking_new_tab {
-            Panel::top("tabs")
-                .exact_size(34.0)
-                .frame(
-                    Frame::new()
-                        .fill(chrome.sidebar)
-                        .inner_margin(Margin::symmetric(8, 4)),
-                )
-                .show(ui, |ui| self.tab_bar(ui, &chrome));
-        }
-
-        let central = ui.available_rect_before_wrap();
-        let background = style::color(chrome_theme.background);
-        ui.painter()
-            .rect_filled(central, CornerRadius::ZERO, background);
-        if self.tabs.is_empty() || self.picking_new_tab {
-            self.empty_state(ui, central, &chrome);
-        } else if let Some(id) = self.tabs.get(self.active_tab).and_then(|t| t.zoom()) {
-            self.draw_pane(ui, id, central, &chrome);
-            let badge = RichText::new("Zoomed").small().color(chrome.muted);
-            ui.painter().text(
-                central.right_top() + vec2(-8.0, 6.0),
-                Align2::RIGHT_TOP,
-                badge.text(),
-                FontId::proportional(11.0),
-                chrome.muted,
-            );
-        } else if let Some(layout) = self.tabs.get(self.active_tab).map(|t| t.layout.clone()) {
-            // The copy only carries divider positions back. Nothing may change the
-            // set of panes while drawing: closes wait in `closing` until afterwards.
-            let layout = self.draw_layout(ui, &layout, central, &chrome);
-            if let Some(tab) = self.tabs.get_mut(self.active_tab) {
-                tab.layout = layout;
-            }
-        }
+        self.extra_windows(&ctx, &chrome, background);
+        self.drawing = 0;
         for id in std::mem::take(&mut self.closing) {
             self.close_pane(id);
         }
         self.repair_tabs();
+        self.drop_empty_windows();
+        // Between frames, commands and overlays act on the window in front.
+        self.current = self.front();
+        self.mark_out_of_view();
 
         // The sidebar shows where you are as you change tabs and panes.
         let focused_session = self.snippet_scope();
@@ -2166,14 +2246,11 @@ impl App {
         self.expire_info(&ctx);
         self.select_all_on_focus(&ctx);
         self.sync_agent_server(&ctx);
-        if !self.manager_open {
-            self.settings_sheet(&ctx, &chrome);
+        // Overlays belong to the window in front. When that is not the main window, its own
+        // pass draws them, so they open where the user asked for them.
+        if self.current == 0 {
+            self.front_overlays_a(&ctx, &chrome);
         }
-        self.sheet_prompt_cards(&ctx, &chrome);
-        self.palette_overlay(&ctx, &chrome);
-        self.paste_overlay(&ctx, &chrome);
-        self.import_again_overlay(&ctx, &chrome);
-        self.unlock_overlay(&ctx, &chrome);
         self.focus_last_frame = ctx.memory(|m| m.focused());
         // A field closed by this click or key keeps the keyboard until a frame has been drawn
         // without it. Waiting for the next key to draw that frame would lose the key.
@@ -2187,25 +2264,48 @@ impl App {
             ctx.request_repaint();
         }
         self.poll_imported_passwords();
-        self.imported_passphrase_overlay(&ctx, &chrome);
-        self.agent_proposal_overlay(&ctx, &chrome);
-        self.delete_login_overlay(&ctx, &chrome);
         self.window_close_request(&ctx);
-        self.close_ask_overlay(&ctx, &chrome);
-        self.unsaved_overlay(&ctx, &chrome);
-        self.about_overlay(&ctx, &chrome);
+        if self.current == 0 {
+            self.front_overlays_b(&ctx, &chrome);
+        }
         self.session_manager(&ctx, &chrome);
+        self.poll_native_menu(&ctx);
+        self.poll_updates();
+        self.save_after_pause(&ctx);
+        self.refresh_native_menu();
+    }
+}
+
+impl App {
+    /// The palette, the paste question and the vault unlock box.
+    pub(super) fn front_overlays_a(&mut self, ctx: &egui::Context, chrome: &Chrome) {
+        self.overlay_drawn_in = Some(self.drawing);
+        if !self.manager_open {
+            self.settings_sheet(ctx, chrome);
+        }
+        self.sheet_prompt_cards(ctx, chrome);
+        self.palette_overlay(ctx, chrome);
+        self.paste_overlay(ctx, chrome);
+        self.import_again_overlay(ctx, chrome);
+        self.unlock_overlay(ctx, chrome);
+    }
+
+    /// The other overlays that open over the window in front.
+    pub(super) fn front_overlays_b(&mut self, ctx: &egui::Context, chrome: &Chrome) {
+        self.imported_passphrase_overlay(ctx, chrome);
+        self.agent_proposal_overlay(ctx, chrome);
+        self.delete_login_overlay(ctx, chrome);
+        self.close_ask_overlay(ctx, chrome);
+        self.unsaved_overlay(ctx, chrome);
+        self.about_overlay(ctx, chrome);
         if self
             .new_session
             .as_ref()
             .is_some_and(|d| !d.in_manager || !self.manager_open)
         {
-            self.new_session_dialog(&ctx, &chrome);
+            self.new_session_dialog(ctx, chrome);
         }
-        self.poll_native_menu(&ctx);
-        self.poll_updates();
-        self.update_overlay(&ctx, &chrome);
-        self.save_after_pause(&ctx);
+        self.update_overlay(ctx, chrome);
     }
 }
 

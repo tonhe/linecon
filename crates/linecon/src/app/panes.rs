@@ -23,6 +23,7 @@ impl App {
     ) -> Layout {
         match layout {
             Layout::Leaf(id) => {
+                self.window_mut().panes.push((*id, rect));
                 self.draw_pane(ui, *id, rect, chrome);
                 layout.clone()
             }
@@ -173,7 +174,9 @@ impl App {
                 }
             }
         }
+        // Only the window in front takes typing.
         let focused = is_focused_pane
+            && self.current == self.front()
             && !overlay_open
             && !has_pending
             && !(keyboard_was_elsewhere && leaving_key)
@@ -203,7 +206,7 @@ impl App {
 
         let broadcasting = entry.broadcast;
         if output.clicked {
-            if let Some(tab) = self.tabs.get_mut(self.active_tab) {
+            if let Some(tab) = self.current_tab_mut() {
                 tab.focused = id;
             }
         }
@@ -220,8 +223,7 @@ impl App {
 
         // Focus and broadcast are shown on the pane's edge, nothing more.
         let multiple = self
-            .tabs
-            .get(self.active_tab)
+            .current_tab()
             .is_some_and(|t| matches!(t.layout, Layout::Split { .. }));
         let agent = self.panes.get(&id).map_or(Access::None, |e| e.agent);
         if agent != Access::None {
@@ -412,10 +414,24 @@ impl App {
         let mut close = None;
         let mut choose = None;
         let mut new_tab = false;
+        // Each tab's place on the bar, close button included, to find where a drag lands.
+        let mut places: Vec<Rect> = Vec::with_capacity(self.tabs().len());
+        let mut dropped = false;
+        let mut tear = None;
+        let mut move_to = None;
+        let current = self.current;
+        let targets = self.move_targets(current);
+        let problem = self.tear_off_problem(current);
+        if self
+            .tab_drag
+            .is_some_and(|d| d.tab >= self.windows.get(d.window).map_or(0, |w| w.tabs.len()))
+        {
+            self.tab_drag = None;
+        }
         // What each tab shows, read once so the row and the list agree.
-        let tabs: Vec<(String, Status)> = (0..self.tabs.len())
+        let tabs: Vec<(String, Status)> = (0..self.tabs().len())
             .map(|index| {
-                let focused = self.tabs[index].focused;
+                let focused = self.tabs()[index].focused;
                 match self.panes.get(&focused) {
                     Some(entry) => {
                         let title = entry.pane.shared.title.lock().unwrap().clone();
@@ -431,10 +447,10 @@ impl App {
             })
             .collect();
         // Whether any pane of each tab is getting what is typed in the others.
-        let tab_broadcasts: Vec<bool> = (0..self.tabs.len())
+        let tab_broadcasts: Vec<bool> = (0..self.tabs().len())
             .map(|index| {
                 let mut tab_panes = Vec::new();
-                self.tabs[index].layout.panes(&mut tab_panes);
+                self.tabs()[index].layout.panes(&mut tab_panes);
                 tab_panes
                     .iter()
                     .any(|p| self.panes.get(p).is_some_and(|e| e.broadcast))
@@ -448,16 +464,19 @@ impl App {
         // Tabs give up characters before the row has to scroll.
         let per_tab = (ui.available_width() - 90.0) / tabs.len().max(1) as f32;
         let max_chars = (((per_tab - 70.0) / 7.0) as usize).clamp(14, 24);
+        let active_tab = self.active_tab();
         let active_changed = {
-            let id = egui::Id::unique("linecon-tab-bar-active");
+            // Each window remembers its own.
+            let id = egui::Id::unique("linecon-tab-bar-active").with(self.window().key);
             let seen = ui.data_mut(|d| d.get_temp::<usize>(id));
-            ui.data_mut(|d| d.insert_temp(id, self.active_tab));
-            seen != Some(self.active_tab)
+            ui.data_mut(|d| d.insert_temp(id, active_tab));
+            seen != Some(active_tab)
         };
+        let picking_new_tab = self.picking_new_tab();
         ui.horizontal_centered(|ui| {
             // The new-tab and all-tabs buttons stay put at the right; the tabs scroll beside them.
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                if self.picking_new_tab {
+                if picking_new_tab {
                     Frame::new()
                         .fill(chrome.raised)
                         .corner_radius(6)
@@ -520,8 +539,7 @@ impl App {
                                             Status::Connecting => format!("{title} (connecting)"),
                                             Status::Closed { .. } => format!("{title} (closed)"),
                                         };
-                                        let row =
-                                            ui.selectable_label(index == self.active_tab, text);
+                                        let row = ui.selectable_label(index == active_tab, text);
                                         if row.clicked() {
                                             choose = Some(index);
                                             ui.close();
@@ -554,16 +572,16 @@ impl App {
                         .show(ui, |ui| {
                             ui.horizontal_centered(|ui| {
                                 for (index, (title, status)) in tabs.iter().enumerate() {
-                                    let selected =
-                                        index == self.active_tab && !self.picking_new_tab;
-                                    let short = if title.chars().count() > max_chars {
+                                    let selected = index == active_tab && !picking_new_tab;
+                                    let cut = title.chars().count() > max_chars;
+                                    let short = if cut {
                                         let head: String =
                                             title.chars().take(max_chars - 1).collect();
                                         format!("{head}…")
                                     } else {
                                         title.clone()
                                     };
-                                    let short = if self.tabs[index].zoom().is_some() {
+                                    let short = if self.tabs()[index].zoom().is_some() {
                                         format!("[zoom] {short}")
                                     } else {
                                         short
@@ -590,7 +608,12 @@ impl App {
                                                 } else {
                                                     chrome.muted
                                                 };
-                                                ui.label(RichText::new(short).color(color));
+                                                ui.add(
+                                                    egui::Label::new(
+                                                        RichText::new(short).color(color),
+                                                    )
+                                                    .selectable(false),
+                                                );
                                                 if tab_broadcasts[index] {
                                                     ui.label(
                                                         RichText::new("broadcast")
@@ -601,8 +624,60 @@ impl App {
                                             });
                                         })
                                         .response
-                                        .interact(Sense::click())
-                                        .on_hover_text(title);
+                                        .interact(Sense::click_and_drag());
+                                    // The whole title, for one cut short. Not while a tab is
+                                    // dragged, when it would only follow the pointer around.
+                                    let response = if cut && self.tab_drag.is_none() {
+                                        response.on_hover_ui(|ui| {
+                                            ui.label(title);
+                                        })
+                                    } else {
+                                        response
+                                    };
+                                    response.context_menu(|ui| {
+                                        let item = ui.add_enabled(
+                                            problem.is_none(),
+                                            egui::Button::new("Move Tab to New Window"),
+                                        );
+                                        let item = match problem {
+                                            Some(why) => item.on_disabled_hover_text(why),
+                                            None => item,
+                                        };
+                                        if item.clicked() {
+                                            tear = Some(index);
+                                            ui.close();
+                                        }
+                                        if !targets.is_empty() {
+                                            ui.menu_button("Move Tab to Window", |ui| {
+                                                for (key, name) in &targets {
+                                                    if ui.button(name).clicked() {
+                                                        move_to = Some((index, *key));
+                                                        ui.close();
+                                                    }
+                                                }
+                                            });
+                                        }
+                                    });
+                                    if response.drag_started() {
+                                        let grab = ui
+                                            .input(|i| i.pointer.press_origin())
+                                            .map_or(egui::Vec2::ZERO, |at| at - response.rect.min);
+                                        self.tab_drag = Some(TabDrag {
+                                            window: current,
+                                            tab: index,
+                                            grab,
+                                            last_pos: None,
+                                            target: DropTarget::Nothing,
+                                            pinned: None,
+                                        });
+                                    }
+                                    if response.drag_stopped()
+                                        && self
+                                            .tab_drag
+                                            .is_some_and(|d| d.window == current && d.tab == index)
+                                    {
+                                        dropped = true;
+                                    }
                                     if response.clicked() {
                                         choose = Some(index);
                                     }
@@ -612,12 +687,13 @@ impl App {
                                             .min_size(vec2(24.0, 24.0)),
                                     );
                                     // The title and its close button come into view together.
-                                    if index == self.active_tab && active_changed {
+                                    if index == active_tab && active_changed {
                                         ui.scroll_to_rect(
                                             response.rect.union(close_button.rect),
                                             None,
                                         );
                                     }
+                                    places.push(response.rect.union(close_button.rect));
                                     if close_button.on_hover_text("Close this tab").clicked() {
                                         close = Some(index);
                                     }
@@ -631,23 +707,195 @@ impl App {
             });
         });
         if let Some(index) = choose {
-            self.active_tab = index;
-            self.picking_new_tab = false;
+            self.set_active_tab(index);
+            self.set_picking_new_tab(false);
             self.palette = None;
         }
         if new_tab {
             self.open_new_tab_picker();
         }
+        self.tab_drop(ui, chrome, &places, dropped);
+        if let Some(index) = tear {
+            self.tear_off(current, index, None);
+        }
+        if let Some((index, key)) = move_to {
+            if let Some(dst) = self.windows.iter().position(|w| w.key == key) {
+                let slot = self.windows[dst].tabs.len();
+                self.move_tab_to_window(current, index, dst, slot);
+            }
+        }
+        // The rest of this window is still to be drawn.
+        self.current = current;
         // The whole tab, splits and all: closing one pane of it is a different command.
         if let Some(index) = close {
             let mut panes = Vec::new();
-            if let Some(tab) = self.tabs.get(index) {
+            if let Some(tab) = self.tabs().get(index) {
                 tab.layout.panes(&mut panes);
             }
             if let Some(first) = panes.first() {
                 let ctx = ui.ctx().clone();
                 self.ask_to_close(&ctx, CloseAsk::Tab(*first));
             }
+        }
+    }
+
+    /// Shows where a dragged tab will land, and moves it there when it is let go. Let go over
+    /// another window, it joins that window's row; elsewhere outside its window, it opens in
+    /// a new one there.
+    fn tab_drop(&mut self, ui: &mut Ui, chrome: &Chrome, places: &[Rect], dropped: bool) {
+        let current = self.current;
+        self.windows[current].row = places.to_vec();
+        let Some(drag) = self.tab_drag else {
+            return;
+        };
+        if ui.input_mut(|i| i.consume_key(Modifiers::NONE, Key::Escape)) {
+            self.tab_drag = None;
+            return;
+        }
+        if drag.window != current {
+            // Another window's tab: this window only shows where it would land.
+            self.show_drop_target(ui, chrome, places, drag.target);
+            return;
+        }
+        let dropped = match drag.pinned {
+            Some(released) => released,
+            // A release this window did not see, say outside it, still ends the drag.
+            None => dropped || !ui.input(|i| i.pointer.any_down()),
+        };
+        let from = drag.tab;
+        let mut last_pos = drag.last_pos;
+        if let Some(pointer) = ui.ctx().pointer_latest_pos() {
+            last_pos = Some(pointer);
+        }
+        let target = match drag.pinned {
+            Some(_) => drag.target,
+            None => self.drop_target(&drag, last_pos, places),
+        };
+        if let Some(live) = self.tab_drag.as_mut() {
+            live.last_pos = last_pos;
+            live.target = target;
+        }
+        if dropped {
+            self.tab_drag = None;
+            match target {
+                DropTarget::Row { window, slot } if window == current => {
+                    // Removing the tab first shifts every place after it down by one.
+                    let to = if slot > from { slot - 1 } else { slot };
+                    self.move_tab(from, to);
+                }
+                DropTarget::Row { window, slot } => {
+                    self.move_tab_to_window(current, from, window, slot);
+                }
+                DropTarget::PaneEdge { window, pane, side } => {
+                    self.split_with_tab(current, from, window, pane, side);
+                }
+                DropTarget::NewWindow { at } => {
+                    self.tear_off(current, from, at);
+                }
+                DropTarget::Nothing => {}
+            }
+            return;
+        }
+        ui.ctx().set_cursor_icon(egui::CursorIcon::Grabbing);
+        self.show_drop_target(ui, chrome, places, target);
+    }
+
+    /// Marks where a dragged tab would land, when that is in the current window: a line on
+    /// its row, or the half of a pane it would take.
+    fn show_drop_target(&self, ui: &Ui, chrome: &Chrome, places: &[Rect], target: DropTarget) {
+        let current = self.current;
+        match target {
+            DropTarget::Row { window, slot } if window == current => {
+                drop_marker(ui, chrome, places, slot);
+            }
+            DropTarget::PaneEdge { window, pane, side } if window == current => {
+                let Some(&(_, rect)) = self.window().panes.iter().find(|(p, _)| *p == pane) else {
+                    return;
+                };
+                // Over the panes, which the tab row's own painter cannot reach.
+                let layer = egui::LayerId::new(
+                    egui::Order::Foreground,
+                    egui::Id::unique("linecon-tab-drop"),
+                );
+                let painter = ui.ctx().layer_painter(layer);
+                let half = side.half(rect);
+                painter.rect_filled(half, CornerRadius::ZERO, chrome.accent.gamma_multiply(0.25));
+                painter.rect_stroke(
+                    half,
+                    CornerRadius::ZERO,
+                    Stroke::new(1.0, chrome.accent),
+                    egui::StrokeKind::Inside,
+                );
+            }
+            _ => {}
+        }
+    }
+
+    /// Where a tab dragged out of the current window would land with the pointer at `pos`,
+    /// in that window's points.
+    pub(super) fn drop_target(
+        &self,
+        drag: &TabDrag,
+        pos: Option<egui::Pos2>,
+        places: &[Rect],
+    ) -> DropTarget {
+        let Some(pos) = pos else {
+            return DropTarget::Nothing;
+        };
+        let current = self.current;
+        let area = self.window().last_rect;
+        let row = places
+            .iter()
+            .fold(Rect::NOTHING, |row, place| row.union(*place))
+            .expand(8.0);
+        if row.y_range().contains(pos.y) && area.is_none_or(|a| a.x_range().contains(pos.x)) {
+            return match drop_slot(places, pos.x) {
+                // Either edge of the tab itself puts it back where it was.
+                Some(slot) if slot != drag.tab && slot != drag.tab + 1 => DropTarget::Row {
+                    window: current,
+                    slot,
+                },
+                _ => DropTarget::Nothing,
+            };
+        }
+        if area.is_none_or(|a| a.contains(pos)) {
+            return match self.pane_edge(current, pos, drag) {
+                Some((pane, side)) => DropTarget::PaneEdge {
+                    window: current,
+                    pane,
+                    side,
+                },
+                None => DropTarget::Nothing,
+            };
+        }
+        // On screen, where every window's place is known.
+        let point = self.window().screen.map(|s| s.min + pos.to_vec2());
+        // Over another window: into its row where the pointer is, or the end of it.
+        if let (Some(point), Some(Some(window))) =
+            (point, point.and_then(|p| self.window_under(current, p)))
+        {
+            let target = &self.windows[window];
+            let local = point - target.screen.map_or(egui::Vec2::ZERO, |s| s.min.to_vec2());
+            let row = target
+                .row
+                .iter()
+                .fold(Rect::NOTHING, |row, place| row.union(*place))
+                .expand(8.0);
+            if row.y_range().contains(local.y) {
+                let slot = drop_slot(&target.row, local.x).unwrap_or(target.tabs.len());
+                return DropTarget::Row { window, slot };
+            }
+            if let Some((pane, side)) = self.pane_edge(window, local, drag) {
+                return DropTarget::PaneEdge { window, pane, side };
+            }
+            let slot = target.tabs.len();
+            return DropTarget::Row { window, slot };
+        }
+        if self.tear_off_problem(current).is_some() {
+            return DropTarget::Nothing;
+        }
+        DropTarget::NewWindow {
+            at: point.map(|p| p - drag.grab),
         }
     }
 
@@ -744,4 +992,32 @@ impl App {
             self.reopen_last_sessions();
         }
     }
+}
+
+/// The line between two tabs where a dragged tab would go in.
+fn drop_marker(ui: &Ui, chrome: &Chrome, places: &[Rect], slot: usize) {
+    let (Some(first), Some(last)) = (places.first(), places.last()) else {
+        return;
+    };
+    let gap = ui.spacing().item_spacing.x / 2.0;
+    let x = match places.get(slot) {
+        Some(place) => place.left() - gap,
+        None => last.right() + gap,
+    };
+    ui.painter()
+        .vline(x, first.y_range(), egui::Stroke::new(2.0, chrome.accent));
+}
+
+/// Where along the tab bar a tab dropped at `x` goes: before the first tab whose middle is
+/// to the right of it, or after the last. None with no tabs.
+fn drop_slot(places: &[Rect], x: f32) -> Option<usize> {
+    if places.is_empty() {
+        return None;
+    }
+    Some(
+        places
+            .iter()
+            .take_while(|place| place.center().x < x)
+            .count(),
+    )
 }

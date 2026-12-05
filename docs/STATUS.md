@@ -17,10 +17,28 @@
 - Session tree with inheritance and provenance, config persistence, portable mode. Rows copy, paste and duplicate
   (Ctrl+C / Ctrl+V or right-click). New sessions go beside the selected one and can pick or make their login.
   Deleting a login that sessions use, or that has a saved password, asks first and says how many are affected.
-- Terminal window: sidebar, tabs, splits, palette, settings sheet, cards, themes and import, session
+- Terminal window: sidebar, tabs (drag or Ctrl+Shift+PageUp/PageDown to reorder), splits, palette, settings sheet, cards, themes and import, session
   logs, broadcast, search, auto-reconnect. Quit, close tab and close pane ask while a session is connected. Tested headlessly only.
-  logs, broadcast, search, auto-reconnect. Tested headlessly only. With more tabs than fit, the row scrolls
-  (mouse wheel), the open tab stays in view, "+" stays at the right, and the all-tabs button lists every tab.
+  With more tabs than fit, the row scrolls (mouse wheel), the open tab stays in view, "+" stays at the right, and the
+  all-tabs button lists every tab.
+- Move a tab to a new window: right-click the tab, the Window menu, the palette, or drag the tab out of its
+  window. The tab keeps its connection and splits. Needs the GPU window. Tested headlessly only.
+  The sidebar opens sessions in the main window; the palette, quick connect, the session manager
+  and the macOS menu bar act on the window in front. Sessions open in any window are offered
+  again next start, all in the main window.
+  The palette, quick connect box, paste question, unlock box and other overlays open in that window too.
+- Move a tab into another open window: right-click the tab, the Window menu or the palette, and
+  pick the window by name. An extra window left with no tabs closes; the main window stays open.
+  A tab can also be dragged onto another window's tab row, or anywhere over that window to go
+  at the end of its row. Where the system does not say where windows are, as on Wayland, a
+  dragged tab always opens a new window.
+  Dropped near the edge of a pane, in its own window or another, a tab's panes split that pane
+  on that side instead, and the tab closes. The half it will take is shaded while hovering.
+  The macOS menu bar's Window menu has Move Tab to Window too, with one item for each other
+  window, kept current as windows open and close. Tested headlessly only; the macOS menu itself
+  is checked only by the macOS build so far.
+  Panes not on screen in the window in front (windows behind it, tabs behind others) redraw
+  their output about 20 times a second at most, so busy windows in the back do not slow typing.
 
 - Quitting, closing the window or restarting for an update while the settings cannot be saved asks first: try again, save a copy to a path you type, or quit anyway.
 

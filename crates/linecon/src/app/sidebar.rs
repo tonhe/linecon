@@ -1188,13 +1188,13 @@ impl App {
     /// with the keyboard on it.
     fn connect_all(&mut self, id: Id) {
         self.pending_connect_all = None;
-        let first = self.tabs.len();
+        let first = self.tabs().len();
         for session in self.direct_sessions(id) {
             self.open_saved(session);
         }
-        if self.tabs.len() > first {
-            self.active_tab = first;
-            self.claim_keyboard = Some(self.tabs[first].focused);
+        if self.tabs().len() > first {
+            self.set_active_tab(first);
+            self.claim_keyboard = Some(self.tabs()[first].focused);
             self.claim_fresh = true;
         }
     }

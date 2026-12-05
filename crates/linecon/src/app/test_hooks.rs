@@ -14,12 +14,12 @@ impl App {
         let pane = Pane::offline(spec, Arc::new(|| {}));
         pane.shared.core.lock().unwrap().feed(output);
         let id = self.add_pane(pane);
-        self.tabs.push(Tab {
+        self.tabs_mut().push(Tab {
             layout: Layout::Leaf(id),
             focused: id,
             zoomed: None,
         });
-        self.active_tab = self.tabs.len() - 1;
+        self.set_active_tab(self.tabs().len() - 1);
     }
 
     pub fn split_demo(&mut self, output: &[u8]) {
@@ -28,7 +28,7 @@ impl App {
         let pane = Pane::offline(spec, Arc::new(|| {}));
         pane.shared.core.lock().unwrap().feed(output);
         let new = self.add_pane(pane);
-        let tab = &mut self.tabs[self.active_tab];
+        let tab = self.current_tab_mut().expect("a tab in front");
         tab.layout.split(focused, new, false);
     }
 
@@ -180,6 +180,11 @@ impl App {
 
     pub fn focused_is_quick_for_test(&self) -> bool {
         self.panes[&self.focused_pane().unwrap()].quick
+    }
+
+    /// The window whose drawing pass last drew the overlays.
+    pub fn overlay_window_for_test(&self) -> Option<usize> {
+        self.overlay_drawn_in
     }
 
     pub fn palette_open_for_test(&self) -> bool {
@@ -474,7 +479,7 @@ impl App {
             }
         }
         let mut out = Vec::new();
-        if let Some(tab) = self.tabs.get(self.active_tab) {
+        if let Some(tab) = self.current_tab() {
             walk(&tab.layout, &mut out);
         }
         out
@@ -496,9 +501,7 @@ impl App {
     }
 
     pub fn zoomed_for_test(&self) -> bool {
-        self.tabs
-            .get(self.active_tab)
-            .is_some_and(|t| t.zoom().is_some())
+        self.current_tab().is_some_and(|t| t.zoom().is_some())
     }
 
     pub fn focused_pane_for_test(&self) -> Option<PaneId> {
@@ -516,7 +519,7 @@ impl App {
     }
 
     pub fn tab_count_for_test(&self) -> usize {
-        self.tabs.len()
+        self.tabs().len()
     }
 
     pub fn tab_title_for_test(&self) -> Option<String> {
@@ -736,7 +739,7 @@ impl App {
     /// Every tab's panes exist, and every pane belongs to exactly one tab.
     pub fn assert_tabs_consistent(&self) {
         let mut seen = Vec::new();
-        for tab in &self.tabs {
+        for tab in self.windows.iter().flat_map(|w| &w.tabs) {
             let mut ids = Vec::new();
             tab.layout.panes(&mut ids);
             assert!(
@@ -752,7 +755,7 @@ impl App {
     }
 
     pub fn break_a_tab_for_test(&mut self) {
-        let tab = &mut self.tabs[self.active_tab];
+        let tab = self.current_tab_mut().expect("a tab in front");
         tab.layout = Layout::Leaf(9999);
         tab.focused = 9999;
     }
@@ -779,22 +782,211 @@ impl App {
 
     pub fn close_tab_for_test(&mut self, index: usize) {
         let mut panes = Vec::new();
-        self.tabs[index].layout.panes(&mut panes);
+        self.tabs()[index].layout.panes(&mut panes);
         for pane in panes {
             self.close_pane(pane);
         }
     }
 
     pub fn set_active_tab_for_test(&mut self, index: usize) {
-        self.active_tab = index;
+        self.set_active_tab(index);
     }
 
     pub fn active_tab_for_test(&self) -> usize {
-        self.active_tab
+        self.active_tab()
+    }
+
+    /// Each tab's name, left to right.
+    pub fn tab_names_for_test(&self) -> Vec<String> {
+        self.tabs()
+            .iter()
+            .map(|tab| self.panes[&tab.focused].pane.spec.name.clone())
+            .collect()
+    }
+
+    /// Each window's tab names, main window first.
+    pub fn window_tabs_for_test(&self) -> Vec<Vec<String>> {
+        self.windows
+            .iter()
+            .map(|w| {
+                w.tabs
+                    .iter()
+                    .map(|tab| self.panes[&tab.focused].pane.spec.name.clone())
+                    .collect()
+            })
+            .collect()
+    }
+
+    /// Each tab of a window: its panes and the one focused.
+    pub fn window_panes_for_test(&self, window: usize) -> Vec<(Vec<PaneId>, PaneId)> {
+        self.windows[window]
+            .tabs
+            .iter()
+            .map(|tab| {
+                let mut panes = Vec::new();
+                tab.layout.panes(&mut panes);
+                (panes, tab.focused)
+            })
+            .collect()
+    }
+
+    /// Whether a pane draws its output less often, being out of view.
+    pub fn pane_out_of_view_for_test(&self, id: PaneId) -> bool {
+        self.panes[&id]
+            .pane
+            .shared
+            .out_of_view
+            .load(std::sync::atomic::Ordering::Relaxed)
+    }
+
+    /// Whether a pane's screen shows `text`.
+    pub fn pane_screen_contains_for_test(&self, id: PaneId, text: &str) -> bool {
+        let core = self.panes[&id].pane.shared.core.lock().unwrap();
+        core.visible_lines().iter().any(|line| line.contains(text))
+    }
+
+    /// Every pane shows what is sent to it, so a test can see broadcast keys arrive.
+    pub fn local_echo_everywhere_for_test(&self) {
+        for entry in self.panes.values() {
+            entry
+                .pane
+                .shared
+                .local_echo
+                .store(true, std::sync::atomic::Ordering::SeqCst);
+        }
+    }
+
+    /// What has been typed into the focused pane's login card.
+    pub fn focused_answers_for_test(&self) -> Vec<String> {
+        self.panes[&self.focused_pane().unwrap()].answers.clone()
+    }
+
+    /// The focused pane's file browser, if open.
+    pub fn focused_files_for_test(&self) -> Option<&SftpPane> {
+        self.panes[&self.focused_pane().unwrap()].sftp.as_ref()
+    }
+
+    pub fn front_window_for_test(&self) -> usize {
+        self.front()
+    }
+
+    /// As if `command` were chosen from the native menu bar while `drawn` is being drawn.
+    pub fn choose_native_menu_for_test(
+        &mut self,
+        ctx: &egui::Context,
+        drawn: usize,
+        command: Command,
+    ) {
+        self.current = drawn;
+        self.run_menu_commands(ctx, vec![command]);
+        self.current = self.front();
+    }
+
+    pub fn remembered_sessions_for_test(&self) -> Vec<Id> {
+        self.remembered_now().open_sessions
+    }
+
+    pub fn bring_to_front_for_test(&mut self, window: usize) {
+        self.bring_to_front(window);
+    }
+
+    pub fn window_title_for_test(&self, window: usize) -> String {
+        self.window_title(window)
+    }
+
+    pub fn tab_dragging_for_test(&self) -> bool {
+        self.tab_drag.is_some()
+    }
+
+    /// A tab of window `src` held over window `dst`'s row at `slot`, as the pointer would
+    /// put it there. It stays there until `release_tab_drag_for_test`.
+    pub fn drag_tab_onto_row_for_test(&mut self, src: usize, tab: usize, dst: usize, slot: usize) {
+        self.tab_drag = Some(super::TabDrag {
+            window: src,
+            tab,
+            grab: egui::Vec2::ZERO,
+            last_pos: None,
+            target: super::DropTarget::Row { window: dst, slot },
+            pinned: Some(false),
+        });
+    }
+
+    /// Holds tab `tab` of window `src` over the `side` edge ("left", "right", "top" or
+    /// "bottom") of `pane` in window `dst`, until `release_tab_drag_for_test`.
+    pub fn drag_tab_onto_pane_for_test(
+        &mut self,
+        src: usize,
+        tab: usize,
+        dst: usize,
+        pane: PaneId,
+        side: &str,
+    ) {
+        let side = match side {
+            "left" => super::windows::Side::Left,
+            "right" => super::windows::Side::Right,
+            "top" => super::windows::Side::Top,
+            "bottom" => super::windows::Side::Bottom,
+            other => panic!("no side {other}"),
+        };
+        self.tab_drag = Some(super::TabDrag {
+            window: src,
+            tab,
+            grab: egui::Vec2::ZERO,
+            last_pos: None,
+            target: super::DropTarget::PaneEdge {
+                window: dst,
+                pane,
+                side,
+            },
+            pinned: Some(false),
+        });
+    }
+
+    /// Each pane of window `window`'s tab in front, and where it was last drawn.
+    pub fn window_pane_rects_for_test(&self, window: usize) -> Vec<(PaneId, egui::Rect)> {
+        self.windows[window].panes.clone()
+    }
+
+    /// Where tab `tab` of window `src` would land with the pointer at `pos` in that window,
+    /// as the drop target's debug text.
+    pub fn drop_target_for_test(&mut self, src: usize, tab: usize, pos: egui::Pos2) -> String {
+        let drag = super::TabDrag {
+            window: src,
+            tab,
+            grab: egui::Vec2::ZERO,
+            last_pos: None,
+            target: super::DropTarget::Nothing,
+            pinned: None,
+        };
+        let current = std::mem::replace(&mut self.current, src);
+        let places = self.windows[src].row.clone();
+        let target = self.drop_target(&drag, Some(pos), &places);
+        self.current = current;
+        format!("{target:?}")
+    }
+
+    /// Lets go of the tab held by `drag_tab_onto_row_for_test`.
+    pub fn release_tab_drag_for_test(&mut self) {
+        if let Some(drag) = self.tab_drag.as_mut() {
+            drag.pinned = Some(true);
+        }
+    }
+
+    /// Sets where each window is on screen, as the windows would report it.
+    pub fn set_window_screens_for_test(&mut self, screens: Vec<Option<egui::Rect>>) {
+        for (window, screen) in self.windows.iter_mut().zip(screens) {
+            window.screen = screen;
+        }
+    }
+
+    /// The window other than `source` under `point` on screen, `Some(None)` for none, or
+    /// `None` when window positions are not known.
+    pub fn window_under_for_test(&self, source: usize, point: egui::Pos2) -> Option<Option<usize>> {
+        self.window_under(source, point)
     }
 
     pub fn tab_count(&self) -> usize {
-        self.tabs.len()
+        self.tabs().len()
     }
 
     pub fn pane_count(&self) -> usize {

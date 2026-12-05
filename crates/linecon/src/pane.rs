@@ -197,6 +197,9 @@ pub struct PaneShared {
     log_wanted: AtomicBool,
     /// The file written to most recently, still there after the log stops.
     last_log: Mutex<Option<PathBuf>>,
+    /// Not on screen in the window in front, so its output is drawn less often. Set by the
+    /// app each frame.
+    pub out_of_view: AtomicBool,
     /// A log that could not start or stopped on a write error, for the window to show once.
     log_problem: Mutex<Option<String>>,
     log_problem_dismissed: AtomicBool,
@@ -224,6 +227,7 @@ impl PaneShared {
             log: Mutex::new(None),
             log_wanted: AtomicBool::new(log_wanted),
             last_log: Mutex::new(None),
+            out_of_view: AtomicBool::new(false),
             log_problem: Mutex::new(None),
             log_problem_dismissed: AtomicBool::new(false),
         }
@@ -745,13 +749,14 @@ fn pump(session: Arc<Session>, shared: Arc<PaneShared>, spec: PaneSpec, repaint:
     let mut tried_password = false;
     let mut tried_known_key = false;
     let mut password_refused = false;
+    let mut frames = FrameGate::default();
     while !shared.stop.load(Ordering::SeqCst) {
-        let event = match session.recv_timeout(Duration::from_millis(100)) {
+        let event = match session.recv_timeout(frames.wait(Instant::now())) {
             Ok(event) => event,
             Err(RecvError::Timeout) => {
                 // A quiet device must not leave the screen held.
                 let released = shared.core.lock().unwrap().release_overdue_hold();
-                if released {
+                if frames.due(Instant::now()) || released {
                     repaint();
                 }
                 continue;
@@ -909,10 +914,67 @@ fn pump(session: Arc<Session>, shared: Arc<PaneShared>, spec: PaneSpec, repaint:
                 break;
             }
         }
-        repaint();
+        let in_view = !shared.out_of_view.load(Ordering::Relaxed);
+        if frames.changed(Instant::now(), in_view) {
+            repaint();
+        }
     }
     // Disconnected or closed: the disconnect line, and the file is let go.
     shared.close_log();
+}
+
+/// How often a pane out of view asks for a frame, about 20 a second. Every frame draws every
+/// window, so a few busy windows in the back asking for one per read would keep frames going
+/// back to back, and the key just typed in front would wait for them.
+const OUT_OF_VIEW_FRAME: Duration = Duration::from_millis(50);
+
+/// How long the pump waits for the engine before it checks on a held screen.
+const QUIET_WAIT: Duration = Duration::from_millis(100);
+
+/// Decides when a pane's changes ask for a frame.
+#[derive(Default)]
+struct FrameGate {
+    /// When this pane last asked for a frame.
+    last: Option<Instant>,
+    /// A change was held back and has not been drawn yet.
+    owed: bool,
+}
+
+impl FrameGate {
+    /// Something changed at `now`. Whether to ask for a frame for it now.
+    fn changed(&mut self, now: Instant, in_view: bool) -> bool {
+        let recent = self
+            .last
+            .is_some_and(|last| now.saturating_duration_since(last) < OUT_OF_VIEW_FRAME);
+        if in_view || !recent {
+            self.last = Some(now);
+            self.owed = false;
+            true
+        } else {
+            self.owed = true;
+            false
+        }
+    }
+
+    /// How long to wait for the next event, so a change held back is drawn on time.
+    fn wait(&self, now: Instant) -> Duration {
+        match self.last.filter(|_| self.owed) {
+            Some(last) => (last + OUT_OF_VIEW_FRAME)
+                .saturating_duration_since(now)
+                .min(QUIET_WAIT),
+            None => QUIET_WAIT,
+        }
+    }
+
+    /// Nothing new came. Whether a change held back is due a frame now.
+    fn due(&mut self, now: Instant) -> bool {
+        let due = self.owed && self.wait(now).is_zero();
+        if due {
+            self.last = Some(now);
+            self.owed = false;
+        }
+        due
+    }
 }
 
 /// The question asked for a protected key: what is asked, for which session, and what happens to
@@ -943,6 +1005,125 @@ fn key_prompt(path: &str, session: &str, host: &str, error: Option<&str>) -> Pro
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn frame_gate_holds_back_changes_out_of_view() {
+        let start = Instant::now();
+        let at = |ms: u64| start + Duration::from_millis(ms);
+        let mut gate = FrameGate::default();
+        // In view, every change is drawn.
+        assert!((0..10).all(|ms| gate.changed(at(ms), true)));
+        assert_eq!(gate.wait(at(9)), QUIET_WAIT);
+        // Out of view, one frame for each 50 ms at most.
+        let drawn: Vec<u64> = (10..100)
+            .filter(|&ms| gate.changed(at(ms), false))
+            .collect();
+        assert_eq!(drawn, [59]);
+        // The last change still gets its frame once 50 ms have passed since the last one.
+        assert_eq!(gate.wait(at(100)), Duration::from_millis(9));
+        assert!(!gate.due(at(100)));
+        assert!(gate.due(at(109)));
+        assert!(!gate.due(at(200)));
+        assert_eq!(gate.wait(at(200)), QUIET_WAIT);
+    }
+
+    /// A pane out of view, its device sending without pause, asks for about 20 frames a
+    /// second rather than one for each read, and its last output is still drawn.
+    #[test]
+    fn busy_pane_out_of_view_asks_for_few_frames() {
+        use linecon_engine::settings::Settings;
+        use std::io::Write;
+        use std::sync::atomic::AtomicUsize;
+
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let (sent_tx, sent_rx) = std::sync::mpsc::channel();
+        let (go_tx, go_rx) = std::sync::mpsc::channel::<()>();
+        std::thread::spawn(move || {
+            let (mut stream, _) = listener.accept().unwrap();
+            stream.set_nodelay(true).unwrap();
+            stream.write_all(b"ready\r\n").unwrap();
+            go_rx.recv().unwrap();
+            let start = Instant::now();
+            let mut line = 0;
+            while start.elapsed() < Duration::from_millis(600) {
+                line += 1;
+                stream
+                    .write_all(format!("line {line}\r\n").as_bytes())
+                    .unwrap();
+                std::thread::sleep(Duration::from_millis(2));
+            }
+            stream.write_all(b"last line\r\n").unwrap();
+            sent_tx.send(line).unwrap();
+            std::thread::sleep(Duration::from_secs(30));
+        });
+        let frames = Arc::new(AtomicUsize::new(0));
+        let counted = frames.clone();
+        // Whether a frame was asked for once the last line was on the grid.
+        let watched: Arc<std::sync::OnceLock<Arc<PaneShared>>> = Arc::default();
+        let last_drawn = Arc::new(AtomicBool::new(false));
+        let (watching, drawn) = (watched.clone(), last_drawn.clone());
+        let spec = PaneSpec {
+            name: "console".into(),
+            session_id: None,
+            settings: Settings::raw("127.0.0.1", port),
+            policy: AlgorithmPolicy::modern(),
+            log: None,
+            log_at_start: false,
+            scrollback: 1000,
+            copy_on_select: true,
+            auto_reconnect: false,
+            accept_weak: false,
+            trust_new_host_keys: false,
+            password: None,
+        };
+        let pane = Pane::new(
+            spec,
+            Arc::new(move || {
+                counted.fetch_add(1, Ordering::SeqCst);
+                if let Some(shared) = watching.get() {
+                    let core = shared.core.lock().unwrap();
+                    if core.visible_lines().iter().any(|l| l.contains("last line")) {
+                        drawn.store(true, Ordering::SeqCst);
+                    }
+                }
+            }),
+        );
+        let _ = watched.set(pane.shared.clone());
+        let sees = |text: &str| {
+            let core = pane.shared.core.lock().unwrap();
+            core.visible_lines().iter().any(|l| l.contains(text))
+        };
+        let deadline = Instant::now() + Duration::from_secs(20);
+        while !sees("ready") {
+            assert!(Instant::now() < deadline, "the device never connected");
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        pane.shared.out_of_view.store(true, Ordering::Relaxed);
+        std::thread::sleep(Duration::from_millis(150));
+        frames.store(0, Ordering::SeqCst);
+        let start = Instant::now();
+        go_tx.send(()).unwrap();
+        let lines = sent_rx.recv_timeout(Duration::from_secs(20)).unwrap();
+        // A frame is asked for once the last line is on the grid, however slow the machine.
+        let deadline = Instant::now() + Duration::from_secs(20);
+        while !last_drawn.load(Ordering::SeqCst) {
+            assert!(
+                Instant::now() < deadline,
+                "no frame was asked for the last output"
+            );
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        let asked = frames.load(Ordering::SeqCst);
+        // One frame for each 50 ms at most, so about 12 for the 600 ms of output, plus the
+        // first and the last. No lower bound: on a loaded machine the pump can be late and
+        // read the whole stream at once, and one frame then covers it all.
+        let allowed = start.elapsed().as_millis() / 50 + 3;
+        assert!(
+            asked as u128 <= allowed,
+            "{asked} frames asked for, {allowed} allowed, while {lines} lines arrived out of view"
+        );
+    }
 
     use linecon_engine::PromptField;
 
