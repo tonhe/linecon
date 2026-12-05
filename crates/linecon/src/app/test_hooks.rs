@@ -40,6 +40,12 @@ impl App {
         self.font_scan_started = true;
     }
 
+    /// The installed fonts are still being read, and arrive only when the test sets them.
+    pub fn hold_font_scan_for_test(&mut self) {
+        self.system_fonts = Arc::new(std::sync::OnceLock::new());
+        self.font_scan_started = true;
+    }
+
     pub fn inspect_root_for_test(&mut self) {
         self.inspector = Some(InspectTarget::Root);
     }
