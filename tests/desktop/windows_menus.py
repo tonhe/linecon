@@ -1,11 +1,11 @@
-"""Checks the menu row on Windows in the real window: every shortcut it shows, and that the main
-shortcuts run once.
+"""Checks the menu row on Windows in the real window: every shortcut it shows, that the main
+shortcuts run once, and that the check marks follow what they mark.
 
 The shortcuts come from crates/linecon/src/app/menus.rs, the one list the app itself reads, so a
 menu that drifts from it fails here with both texts. The menu row is drawn by the app, so its
 titles and items are read as buttons through UI Automation. Each item's screen reader name is
-its label followed by its shortcut, the way the row shows it. Steps, exit codes and settings
-are in steps.py.
+its label followed by its shortcut, the way the row shows it, and its check mark is its toggle
+state. Steps, exit codes and settings are in steps.py.
 
 Usage: python windows_menus.py path\\to\\linecon.exe [screenshot.png]
 Needs: pip install pywinauto
@@ -121,6 +121,40 @@ def buttons(window):
     return found
 
 
+def marked(element):
+    """Whether a menu item shows its check mark, read from its UI Automation toggle state.
+    None when the item has no toggle state at all."""
+    try:
+        return element.iface_toggle.CurrentToggleState == 1  # ToggleState_On
+    except Exception:
+        return None
+
+
+def state(window, keyboard, title, label):
+    """(enabled, marked) for one item of one menu, or None when the menu has no such item. The
+    item's name is its label, followed by its shortcut when it has one."""
+    names = set(buttons(window))
+    window.child_window(title=title, control_type="Button", found_index=0).click_input()
+    end = time.time() + 5
+    seen, last = None, ()
+    while time.time() < end and (seen is None or seen != last):
+        time.sleep(0.3)
+        last = seen
+        seen = None
+        for e in window.descendants(control_type="Button"):
+            try:
+                name = e.window_text()
+                if name in names or not (name == label or name.startswith(label + " ")):
+                    continue
+                seen = (e.is_enabled(), marked(e))
+                break
+            except Exception:
+                continue
+    keyboard.send_keys("{ESC}")
+    time.sleep(0.5)
+    return seen
+
+
 def texts(window):
     names = []
     for e in window.descendants():
@@ -208,6 +242,75 @@ def quick_connect(window, keyboard, device):
     return device.connected.wait(20)
 
 
+def sidebar_marks(app, window, keyboard, steps):
+    """Scenarios 1.1 and 1.6 as mac_menus.py checks them: the Sidebar mark follows the sidebar,
+    and the two Sessions in ... items carry one mark between them. Run on the GPU path, where
+    the sessions window is a window of its own and does not cover the menu row."""
+    pid = app.process
+    seen = state(window, keyboard, "View", "Sidebar")
+    steps.check("Sidebar is marked while the sidebar is open", seen == (True, True),
+                "enabled and marked", f"(enabled, marked) {seen}")
+    keyboard.send_keys("^+b")
+    time.sleep(1)
+    seen = wait_for(lambda: state(window, keyboard, "View", "Sidebar"), (True, False))
+    steps.check("Ctrl+Shift+B hides the sidebar and clears the Sidebar mark", seen == (True, False),
+                "enabled, not marked", f"(enabled, marked) {seen}")
+    keyboard.send_keys("^+b")
+    time.sleep(1)
+    seen = wait_for(lambda: state(window, keyboard, "View", "Sidebar"), (True, True))
+    steps.check("Ctrl+Shift+B shows the sidebar and marks Sidebar again", seen == (True, True),
+                "enabled and marked", f"(enabled, marked) {seen}")
+
+    places = ("Sessions in Sidebar", "Sessions in Separate Window")
+
+    def marks():
+        found = [state(window, keyboard, "View", label) for label in places]
+        return tuple(None if f is None else f[1] for f in found)
+
+    seen = marks()
+    steps.check("the sessions start in the sidebar, marked there only", seen == (True, False),
+                "(Sidebar, Separate Window) marked (True, False)", f"{seen}")
+    clicked = click_item(window, keyboard, "View", places[1])
+    steps.check(f"View > {places[1]} can be clicked", clicked, "the item", "not found")
+    # The sessions window comes to the front; the menu row is in the main one.
+    in_front(window, pid)
+    seen = wait_for(marks, (False, True))
+    steps.check("View > Sessions in Separate Window moves the mark to it alone", seen == (False, True),
+                "(Sidebar, Separate Window) marked (False, True)", f"{seen}")
+    # With the sessions in their own window there is no sidebar to show or focus.
+    for label in ("Sidebar", "Focus Sidebar"):
+        seen = state(window, keyboard, "View", label)
+        steps.check(f"with the sessions in their own window, {label} is disabled",
+                    seen is not None and seen[0] is False, "disabled", f"(enabled, marked) {seen}")
+    clicked = click_item(window, keyboard, "View", places[0])
+    steps.check(f"View > {places[0]} can be clicked", clicked, "the item", "not found")
+    in_front(window, pid)
+    seen = wait_for(marks, (True, False))
+    steps.check("View > Sessions in Sidebar moves the mark back to it alone", seen == (True, False),
+                "(Sidebar, Separate Window) marked (True, False)", f"{seen}")
+    seen = state(window, keyboard, "View", "Focus Sidebar")
+    steps.check("with the sessions back in the sidebar, Focus Sidebar is enabled",
+                seen is not None and seen[0] is True, "enabled", f"(enabled, marked) {seen}")
+
+
+def log_marks(window, keyboard, steps):
+    """Scenario 1.5: the Log Session mark follows logging on the focused session. Logging is on
+    by default, but the check only needs the mark to follow each change."""
+    first = state(window, keyboard, "Session", "Log Session")
+    steps.check("Session > Log Session is enabled and has a mark state",
+                first is not None and first[0] is True and first[1] is not None,
+                "enabled, marked or not", f"(enabled, marked) {first}")
+    if first is None or first[1] is None:
+        return
+    for turn in (not first[1], first[1]):
+        clicked = click_item(window, keyboard, "Session", "Log Session")
+        steps.check("Session > Log Session can be clicked", clicked, "the item", "not found")
+        seen = wait_for(lambda: state(window, keyboard, "Session", "Log Session"), (True, turn))
+        steps.check(f"Session > Log Session turns logging {'on' if turn else 'off'} and the mark follows",
+                    seen == (True, turn), f"enabled, {'marked' if turn else 'not marked'}",
+                    f"(enabled, marked) {seen}")
+
+
 def with_sessions(app, window, keyboard, devices, steps):
     """Two tabs: one moves to a window of its own, and the menu row moves the other after it
     (scenario 2.3). The menu row acts on the main window, so its Window menu lists the other
@@ -225,6 +328,7 @@ def with_sessions(app, window, keyboard, devices, steps):
     reconnect = next((on for name, on in shown.items() if name.startswith("Reconnect")), None)
     steps.check("with a session, Session > Reconnect is enabled", reconnect is True,
                 "enabled", f"{reconnect}")
+    log_marks(window, keyboard, steps)
 
     seen = top_windows(pid)
     steps.check("one window before the move", len(seen) == 1, "1 window", f"{seen}")
@@ -479,6 +583,8 @@ def run_once(binary, steps):
     finally:
         del os.environ["LINECON_RENDERER"]
     try:
+        in_front(window, app.process)
+        sidebar_marks(app, window, keyboard, steps)
         in_front(window, app.process)
         with_sessions(app, window, keyboard, devices, steps)
         if len(sys.argv) > 2:
