@@ -11836,7 +11836,6 @@ fn every_divider_key_is_shown_in_the_session_menu() {
     }
 }
 
-
 /// Answers a prompt through the card with "Remember this login" ticked, as a person
 /// would, then lets the device accept it. Returns the app and the pane's login.
 fn remember_through_the_card(
