@@ -9,7 +9,8 @@
   arcfour256, hmac-md5, ssh-dss, SHA-1 ssh-rsa, 1024-bit host keys and SSH-1.
 - Negotiation failures report offered versus allowed.
 - Session logs: on by default, as text without escape codes or as raw bytes, with a file name template, line
-  stamps, connect and disconnect lines, daily, hourly or size rotation, and Log Session on an open tab.
+  stamps, connect and disconnect lines, daily, hourly or size rotation, and Log Session on an open tab. The Log
+  folder field shows the real folder, has Browse and Open buttons, and says when the folder will not work.
 - Session tree with inheritance and provenance, config persistence, portable mode. Rows copy, paste and duplicate
   (Ctrl+C / Ctrl+V or right-click). New sessions go beside the selected one and can pick or make their login.
 - Terminal window: sidebar, tabs, splits, palette, inspector, cards, themes and import, session
@@ -32,9 +33,10 @@
 - The legacy toggle now reaches SSH-1-only devices by itself. Auto-reconnect retries real drops only.
 - While a session counts down to reconnect, "Stop retrying" on the card ends the countdown and leaves the tab and its scrollback open. Reconnect turns retrying back on for that tab.
 
-- Serial port discovery and console presets. Algorithm order chosen by the user is what PuTTY negotiates.
+- Serial port discovery and console presets. The device list says what each adapter is (maker and model on Linux, the Device Manager name on Windows), and the field says when no adapter is found or the saved one is not plugged in. A serial port that will not open (missing, no access, in use) says so in plain words and offers the other ports. Algorithm order chosen by the user is what PuTTY negotiates.
 
 - SFTP file browser on request (Ctrl+Shift+S): list, download, upload by drop, mkdir, rename, delete.
+- File browser: New folder and Rename take the keyboard when opened (Rename selects the name up to the extension); Enter confirms, Esc cancels.
 
 - MCP server: off by default, loopback with a token, per-pane read or control that is never saved.
 
