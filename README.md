@@ -107,6 +107,7 @@ per folder or session like any other setting:
 - **File name**: `%S` session, `%H` host, `%P` port, `%U` user, `%F` folder, `%Y` `%M` `%D` `%h` `%m` `%s` `%t` the
   date and time. A `/` makes folders, so `%F/%S/%Y-%M-%D` keeps a folder per session and a file per day. The default is
   `%S-%Y%M%D-%h%m%s`, a file per connection.
+  If a log cannot start, or stops on a write error, the window says so.
   A name that Windows reserves for a device (COM1, NUL, CON and so on) gets an underscore in front.
 - **Add to a log with the same name**, or replace it.
 - **Text or raw**: by default the log holds what the screen showed, without colours, and with a pager's `--More--`
@@ -114,6 +115,8 @@ per folder or session like any other setting:
 - **Start of each line**: a time stamp by default, with the same fields. Clear it for none.
 - **On connect** and **On disconnect**: lines of your own, such as `== %S (%H) %Y-%M-%D %h:%m:%s`.
 - **New file** each day or each hour, or past a size.
+
+If a log cannot start or stops on a write error, the window says so, naming the session and the log location, in a strip at the bottom when the sidebar is hidden.
 
 Logs hold whatever the device printed, `show running-config` included, so treat the folder accordingly. Imported
 session files never set where logs go.

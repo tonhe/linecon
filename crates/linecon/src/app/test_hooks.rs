@@ -202,6 +202,13 @@ impl App {
         self.open_in_new_tab(spec);
     }
 
+    /// Like `quick_open`, logging from the start as the root's settings say.
+    pub fn quick_open_logged(&mut self, text: &str) {
+        let (target, user) = parse_quick_connect(text).unwrap();
+        let spec = self.spec_for(&target.host.clone(), None, &target, &user);
+        self.open_in_new_tab(spec);
+    }
+
     pub fn focused_log_for_test(&self) -> (bool, Option<std::path::PathBuf>) {
         let entry = &self.panes[&self.focused_pane().unwrap()];
         (entry.pane.is_logging(), entry.pane.log_file())
