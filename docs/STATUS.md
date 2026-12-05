@@ -20,6 +20,8 @@
   logs, broadcast, search, auto-reconnect. Tested headlessly only. With more tabs than fit, the row scrolls
   (mouse wheel), the open tab stays in view, "+" stays at the right, and the all-tabs button lists every tab.
 
+- Quitting, closing the window or restarting for an update while the settings cannot be saved asks first: try again, save a copy to a path you type, or quit anyway.
+
 - Saved identities: username, key file, agent and password, inherited through folders. Passwords
   use the OS store, or a passphrase-encrypted file in portable mode, and are answered once. A forgotten passphrase can be given up: "Forgot the passphrase?" in the
   unlock prompt, after a confirmation, moves the file aside (kept) and clears the saved-password marks.
