@@ -724,6 +724,24 @@ impl App {
         };
         let mut decision = None;
         let lines = text.lines().count();
+        let target = self
+            .panes
+            .get(&id)
+            .map(|e| e.pane.spec.name.clone())
+            .unwrap_or_default();
+        // With broadcast on, the same text goes to these panes too.
+        let others: Vec<String> = if self.panes.get(&id).is_some_and(|e| e.broadcast) {
+            self.broadcast_peers(id)
+                .map(|e| e.pane.spec.name.clone())
+                .collect()
+        } else {
+            Vec::new()
+        };
+        let heading = match others.len() {
+            0 => format!("Paste {lines} lines into {target}?"),
+            1 => format!("Paste {lines} lines into {target} and 1 other pane?"),
+            n => format!("Paste {lines} lines into {target} and {n} other panes?"),
+        };
         let screen = ctx.content_rect();
         egui::Area::new(egui::Id::unique("linecon-paste"))
             .order(egui::Order::Foreground)
@@ -734,7 +752,14 @@ impl App {
                     .inner_margin(Margin::same(14))
                     .show(ui, |ui| {
                         ui.set_width(460.0);
-                        ui.label(RichText::new(format!("Paste {lines} lines?")).size(15.0));
+                        let mut title = RichText::new(heading).size(15.0);
+                        if !others.is_empty() {
+                            title = title.color(chrome.warning);
+                        }
+                        ui.label(title);
+                        if !others.is_empty() {
+                            ui.label(RichText::new(others.join(", ")).color(chrome.warning));
+                        }
                         ui.add_space(4.0);
                         egui::ScrollArea::vertical()
                             .max_height(220.0)

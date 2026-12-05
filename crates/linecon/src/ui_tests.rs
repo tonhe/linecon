@@ -5450,6 +5450,25 @@ fn the_log_folder_check_runs_in_the_background_once_per_path() {
     assert_eq!(runs.load(Ordering::SeqCst), 2);
 }
 
+/// The paste question says which session gets the text, and how many more with broadcast on.
+#[test]
+fn paste_confirmation_names_its_target_and_the_broadcast_panes() {
+    let mut app = App::new(location());
+    app.quick_open("raw://127.0.0.1:1");
+    app.quick_open("raw://127.0.0.2:1");
+    let name = app.tab_title_for_test().unwrap();
+    app.ask_paste_for_test("a\nb\nc");
+    let mut h = harness(app);
+    h.step();
+    h.get_by_label_contains(&format!("Paste 3 lines into {name}?"));
+    // With broadcast on, the other pane is counted (and listed under the heading).
+    let ctx = h.ctx.clone();
+    h.state_mut()
+        .run_command_for_test(&ctx, crate::app::Command::BroadcastAll);
+    h.step();
+    h.get_by_label_contains(&format!("Paste 3 lines into {name} and 1 other pane?"));
+}
+
 #[test]
 fn the_host_key_card_fits_a_small_window() {
     let mut s = sample();
