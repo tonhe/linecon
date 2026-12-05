@@ -5,6 +5,10 @@ use super::*;
 pub(super) struct PaletteItem {
     pub(super) label: String,
     pub(super) hint: String,
+    /// For a session: its folders and then where it connects, so a long row can be cut
+    /// from the left of the folders. Empty for a command.
+    pub(super) path: String,
+    pub(super) place: String,
     pub(super) command: Command,
 }
 
@@ -13,6 +17,8 @@ pub(super) struct Unlock {
     pub(super) passphrase: Zeroizing<String>,
     pub(super) error: Option<String>,
     pub(super) then_open: Option<Id>,
+    /// Asking whether to start again with no saved passwords.
+    pub(super) confirm_reset: bool,
     /// A password waiting to be stored once the vault is open.
     pub(super) then_save: Option<(Id, Zeroizing<String>, Option<PaneId>)>,
     /// The vault file being opened. Deriving its key takes a deliberate second or so.
@@ -24,12 +30,156 @@ pub(super) struct Unlock {
 }
 
 impl App {
+    fn is_connected(&self, id: PaneId) -> bool {
+        self.panes
+            .get(&id)
+            .is_some_and(|e| matches!(e.pane.status(), Status::Live))
+    }
+
+    /// The panes a close would end: the tab holding `first`, or just the pane.
+    fn panes_for(&self, ask: CloseAsk) -> Vec<PaneId> {
+        match ask {
+            CloseAsk::Quit => self.panes.keys().copied().collect(),
+            CloseAsk::Pane(id) => vec![id],
+            CloseAsk::Tab(first) => {
+                let mut panes = Vec::new();
+                for tab in &self.tabs {
+                    let mut found = Vec::new();
+                    tab.layout.panes(&mut found);
+                    if found.contains(&first) {
+                        panes = found;
+                    }
+                }
+                panes
+            }
+        }
+    }
+
+    /// Closes at once when nothing connected would be lost, and asks first otherwise.
+    pub(super) fn ask_to_close(&mut self, ctx: &egui::Context, ask: CloseAsk) {
+        let connected = self
+            .panes_for(ask)
+            .into_iter()
+            .filter(|id| self.is_connected(*id))
+            .count();
+        if connected == 0 || self.config.skip_close_confirm {
+            self.do_close(ctx, ask);
+        } else {
+            self.close_ask = Some(ask);
+        }
+    }
+
+    fn do_close(&mut self, ctx: &egui::Context, ask: CloseAsk) {
+        match ask {
+            CloseAsk::Quit => {
+                self.quitting = true;
+                ctx.send_viewport_cmd(egui::ViewportCommand::Close);
+            }
+            CloseAsk::Pane(id) => self.close_pane(id),
+            CloseAsk::Tab(_) => {
+                for id in self.panes_for(ask) {
+                    self.close_pane(id);
+                }
+            }
+        }
+    }
+
+    /// The window's own close button, Alt+F4 and the Dock's Quit all arrive as a close request.
+    pub(super) fn window_close_request(&mut self, ctx: &egui::Context) {
+        if self.quitting || !ctx.input(|i| i.viewport().close_requested()) {
+            return;
+        }
+        let connected = self
+            .panes
+            .keys()
+            .filter(|id| self.is_connected(**id))
+            .count();
+        if connected > 0 && !self.config.skip_close_confirm {
+            ctx.send_viewport_cmd(egui::ViewportCommand::CancelClose);
+            self.close_ask = Some(CloseAsk::Quit);
+        }
+    }
+
+    pub(super) fn close_ask_overlay(&mut self, ctx: &egui::Context, chrome: &Chrome) {
+        let Some(ask) = self.close_ask else {
+            return;
+        };
+        let panes = self.panes_for(ask);
+        let connected = panes.iter().filter(|id| self.is_connected(**id)).count();
+        let sessions = |n: usize| {
+            if n == 1 {
+                "1 session is connected.".to_string()
+            } else {
+                format!("{n} sessions are connected.")
+            }
+        };
+        let (question, answer) = match ask {
+            CloseAsk::Quit => (format!("Quit linecon0? {}", sessions(connected)), "Quit"),
+            CloseAsk::Tab(_) if connected > 1 => {
+                (format!("Close this tab? {}", sessions(connected)), "Close")
+            }
+            CloseAsk::Pane(_) | CloseAsk::Tab(_) => {
+                let name = panes
+                    .iter()
+                    .find(|id| self.is_connected(**id))
+                    .and_then(|id| self.panes.get(id))
+                    .map(|e| e.pane.spec.name.clone())
+                    .unwrap_or_default();
+                (format!("Close {name}? The session is connected."), "Close")
+            }
+        };
+        // Read first: the modal takes Escape for itself.
+        let cancel_key = ctx.input(|i| i.key_pressed(Key::Escape));
+        let skip_id = egui::Id::unique("linecon-close-skip");
+        let mut skip = ctx.data(|d| d.get_temp::<bool>(skip_id)).unwrap_or(false);
+        let mut confirmed = false;
+        let mut cancelled = cancel_key;
+        // The keyboard may still be in a terminal, which lets go of it while this is open.
+        let idle = !self.other_widget_has_focus(ctx);
+        egui::Modal::new(egui::Id::unique("linecon-close-ask")).show(ctx, |ui| {
+            ui.set_width(340.0);
+            ui.label(RichText::new(question).size(15.0));
+            ui.add_space(8.0);
+            ui.checkbox(&mut skip, "Don't ask again");
+            ui.add_space(8.0);
+            ui.horizontal(|ui| {
+                let go = egui::Button::new(RichText::new(answer).color(chrome.danger));
+                if ui.add(go).clicked() {
+                    confirmed = true;
+                }
+                let cancel = ui.button("Cancel");
+                // Enter takes the harmless answer.
+                if idle {
+                    cancel.request_focus();
+                }
+                if cancel.clicked() {
+                    cancelled = true;
+                }
+            });
+        });
+        ctx.data_mut(|d| d.insert_temp(skip_id, skip));
+        if confirmed {
+            if skip {
+                self.config.skip_close_confirm = true;
+                self.dirty = true;
+            }
+            self.close_ask = None;
+            ctx.data_mut(|d| d.insert_temp(skip_id, false));
+            self.do_close(ctx, ask);
+        } else if cancelled {
+            self.close_ask = None;
+            ctx.data_mut(|d| d.insert_temp(skip_id, false));
+        }
+    }
+
     pub(super) fn palette_items(&self) -> Vec<PaletteItem> {
         let mut items = vec![];
         let mut add = |label: &str, hint: &str, command: Command| {
             items.push(PaletteItem {
                 label: label.to_string(),
                 hint: hint.to_string(),
+                path: String::new(),
+                place: String::new(),
                 command,
             });
         };
@@ -66,7 +216,8 @@ impl App {
         }
         add("Search scrollback", &shortcut("F"), Command::Search);
         add("Reconnect", &shortcut("R"), Command::Reconnect);
-        add("Send break", "console", Command::SendBreak);
+        let break_keys = shortcut("J");
+        add("Send break", &break_keys, Command::SendBreak);
         add("File browser (SFTP)", &shortcut("S"), Command::ToggleFiles);
         let logging = self
             .focused_pane()
@@ -182,6 +333,8 @@ impl App {
                     .chars()
                     .take(40)
                     .collect(),
+                path: String::new(),
+                place: String::new(),
                 command: Command::RunSnippet(snippet.text.clone()),
             });
         }
@@ -189,6 +342,8 @@ impl App {
             items.push(PaletteItem {
                 label: format!("Theme: {}", theme.name),
                 hint: String::new(),
+                path: String::new(),
+                place: String::new(),
                 command: Command::SetTheme(theme.name.clone()),
             });
         }
@@ -222,6 +377,8 @@ impl App {
                             } else {
                                 format!("{path} \u{b7} {place}")
                             },
+                            path: path.to_string(),
+                            place: place.clone(),
                             command: Command::Open(s.id),
                         });
                     }
@@ -263,6 +420,8 @@ impl App {
         .then(|| PaletteItem {
             label: format!("Connect to {typed}"),
             hint: "new".to_string(),
+            path: String::new(),
+            place: String::new(),
             command: Command::QuickConnect(typed.to_string()),
         });
         let mut matches: Vec<&PaletteItem> = items
@@ -284,6 +443,25 @@ impl App {
         }
         selected = selected.min(matches.len().saturating_sub(1));
         let screen = ctx.content_rect();
+        // Under the palette and over everything else, so a click outside it lands here and
+        // not on whatever is below.
+        let backdrop = egui::Area::new(egui::Id::unique("linecon-palette-backdrop"))
+            .order(egui::Order::Foreground)
+            .fixed_pos(screen.min)
+            .show(ctx, |ui| {
+                ui.allocate_response(screen.size(), Sense::click())
+            });
+        if backdrop.inner.clicked() {
+            close = true;
+        }
+        let measure = |ctx: &egui::Context, text: &str, font: &FontId| -> f32 {
+            ctx.fonts_mut(|f| {
+                f.layout_no_wrap(text.to_string(), font.clone(), Color32::WHITE)
+                    .size()
+                    .x
+            })
+        };
+        let mut typed_into = false;
         egui::Area::new(egui::Id::unique("linecon-palette"))
             .order(egui::Order::Foreground)
             .fixed_pos(pos2(screen.center().x - 260.0, screen.top() + 70.0))
@@ -304,44 +482,86 @@ impl App {
                             .frame(Frame::new());
                         let response = ui.add(edit);
                         response.request_focus();
-                        if ui.input(|i| i.key_pressed(Key::Enter)) {
+                        typed_into = response.changed();
+                        if ui.input(|i| i.key_pressed(Key::Enter)) && !typed_into {
                             chosen = matches.get(selected).map(|i| i.command.clone());
                         }
                         ui.separator();
+                        if matches.is_empty() {
+                            ui.add_space(4.0);
+                            ui.label(
+                                RichText::new(if connections_only {
+                                    "No saved session matches. Type user@host to connect."
+                                } else {
+                                    "No commands or sessions match"
+                                })
+                                .color(chrome.muted),
+                            );
+                            return;
+                        }
+                        let moved = ui.input(|i| {
+                            i.events
+                                .iter()
+                                .any(|e| matches!(e, egui::Event::PointerMoved(_)))
+                        });
                         egui::ScrollArea::vertical()
                             .max_height(340.0)
                             // Otherwise it starts at the size the last, shorter list left it.
                             .min_scrolled_height((matches.len() as f32 * 34.0).min(340.0))
                             .show(ui, |ui| {
                                 for (index, item) in matches.iter().enumerate() {
-                                    let is_selected = index == selected;
                                     let (rect, row) = ui.allocate_exact_size(
                                         vec2(ui.available_width(), 28.0),
                                         Sense::click(),
                                     );
-                                    if is_selected || row.hovered() {
-                                        ui.painter().rect_filled(
-                                            rect,
-                                            6,
-                                            if is_selected {
-                                                chrome.selected
-                                            } else {
-                                                chrome.hover
-                                            },
-                                        );
+                                    // The mouse moves the one highlight, but only when it moves:
+                                    // a list that scrolls under a still pointer keeps the choice.
+                                    if moved && row.hovered() {
+                                        selected = index;
                                     }
-                                    ui.painter().text(
+                                    let is_selected = index == selected;
+                                    if is_selected {
+                                        ui.painter().rect_filled(rect, 6, chrome.selected);
+                                    }
+                                    let name_font = FontId::proportional(13.5);
+                                    let place_font = FontId::proportional(12.0);
+                                    let room = rect.width() - 16.0;
+                                    let name_full = measure(ctx, &item.label, &name_font);
+                                    let place_full = measure(ctx, &item.hint, &place_font);
+                                    let gap = 12.0;
+                                    let (name, place) = if name_full + gap + place_full <= room {
+                                        (item.label.clone(), item.hint.clone())
+                                    } else {
+                                        // The name first, kept whole while it fits; the place
+                                        // keeps at least a little room to show the host.
+                                        let name_room =
+                                            name_full.min((room - gap - 120.0).max(room * 0.5));
+                                        let name = ellipsize_end(&item.label, name_room, &|t| {
+                                            measure(ctx, t, &name_font)
+                                        });
+                                        let left = room - measure(ctx, &name, &name_font) - gap;
+                                        let place = if left < 24.0 {
+                                            String::new()
+                                        } else {
+                                            fit_place(&item.path, &item.place, left, &|t| {
+                                                measure(ctx, t, &place_font)
+                                            })
+                                        };
+                                        (name, place)
+                                    };
+                                    let clip = ui.painter().with_clip_rect(rect);
+                                    clip.text(
                                         rect.left_center() + vec2(8.0, 0.0),
                                         Align2::LEFT_CENTER,
-                                        &item.label,
-                                        FontId::proportional(13.5),
+                                        &name,
+                                        name_font,
                                         chrome.text,
                                     );
-                                    ui.painter().text(
+                                    clip.text(
                                         rect.right_center() - vec2(8.0, 0.0),
                                         Align2::RIGHT_CENTER,
-                                        &item.hint,
-                                        FontId::proportional(12.0),
+                                        &place,
+                                        place_font,
                                         chrome.muted,
                                     );
                                     row.widget_info(|| {
@@ -351,6 +571,13 @@ impl App {
                                             &item.label,
                                         )
                                     });
+                                    if name != item.label || place != item.hint {
+                                        row.clone().on_hover_text(if item.hint.is_empty() {
+                                            item.label.clone()
+                                        } else {
+                                            format!("{}\n{}", item.label, item.hint)
+                                        });
+                                    }
                                     if row.clicked() {
                                         chosen = Some(item.command.clone());
                                     }
@@ -361,6 +588,10 @@ impl App {
                             });
                     });
             });
+        // Any edit to the text puts the highlight back on the first match.
+        if typed_into {
+            selected = 0;
+        }
         if let Some(command) = chosen {
             self.run_command(ctx, command);
             close = true;
@@ -402,6 +633,13 @@ impl App {
             }
         }
         let working = unlock.opening.is_some();
+        let saved_count = self
+            .config
+            .identities
+            .iter()
+            .filter(|i| i.has_password)
+            .count();
+        let mut reset = false;
         let screen = ctx.content_rect();
         egui::Area::new(egui::Id::unique("linecon-unlock"))
             .order(egui::Order::Foreground)
@@ -409,6 +647,30 @@ impl App {
             .show(ctx, |ui| {
                 Frame::popup(ui.style()).fill(chrome.raised).inner_margin(Margin::same(14)).show(ui, |ui| {
                     ui.set_width(380.0);
+                    if unlock.confirm_reset {
+                        ui.label(RichText::new("Start again with no saved passwords?").size(15.0));
+                        ui.label(
+                            RichText::new(
+                                "The passphrase cannot be recovered. This removes all "
+                                    .to_string()
+                                    + &format!(
+                                        "{saved_count} saved password{}. Sessions and logins are kept. The old file is kept under a new name.",
+                                        if saved_count == 1 { "" } else { "s" }
+                                    ),
+                            )
+                            .color(chrome.muted),
+                        );
+                        ui.add_space(8.0);
+                        ui.horizontal(|ui| {
+                            reset = ui.button("Remove saved passwords").clicked();
+                            if ui.button("Back").clicked()
+                                || ui.input(|i| i.key_pressed(Key::Escape))
+                            {
+                                unlock.confirm_reset = false;
+                            }
+                        });
+                        return;
+                    }
                     let heading = if is_new { "Choose a passphrase" } else { "Unlock saved passwords" };
                     let label = ui.label(RichText::new(heading).size(15.0)).id;
                     if is_new {
@@ -429,6 +691,15 @@ impl App {
                     if let Some(error) = &unlock.error {
                         ui.label(RichText::new(error).color(chrome.danger));
                     }
+                    if !is_new
+                        && !working
+                        && unlock.error.is_some()
+                        && ui
+                            .link(RichText::new("Forgot the passphrase?").color(chrome.muted))
+                            .clicked()
+                    {
+                        unlock.confirm_reset = true;
+                    }
                     ui.horizontal(|ui| {
                         if working {
                             ui.spinner();
@@ -443,6 +714,29 @@ impl App {
                     });
                 });
             });
+        if reset {
+            let moved = self.vault.lock().unwrap().set_aside();
+            match moved {
+                Ok(to) => {
+                    for identity in &mut self.config.identities {
+                        identity.has_password = false;
+                    }
+                    self.dirty = true;
+                    let name = to
+                        .file_name()
+                        .map(|n| n.to_string_lossy().into_owned())
+                        .unwrap_or_default();
+                    self.info = Some(format!(
+                        "Saved passwords removed. The old file is kept as {name}."
+                    ));
+                    cancel = true;
+                }
+                Err(e) => {
+                    unlock.confirm_reset = false;
+                    unlock.error = Some(format!("Could not move the file aside: {e}"));
+                }
+            }
+        }
         if submit && !working && !unlock.passphrase.is_empty() {
             // Off this thread, so the window keeps drawing while the key is derived.
             let file = self.vault.lock().unwrap().file().to_path_buf();
@@ -498,6 +792,24 @@ impl App {
         };
         let mut decision = None;
         let lines = text.lines().count();
+        let target = self
+            .panes
+            .get(&id)
+            .map(|e| e.pane.spec.name.clone())
+            .unwrap_or_default();
+        // With broadcast on, the same text goes to these panes too.
+        let others: Vec<String> = if self.panes.get(&id).is_some_and(|e| e.broadcast) {
+            self.broadcast_peers(id)
+                .map(|e| e.pane.spec.name.clone())
+                .collect()
+        } else {
+            Vec::new()
+        };
+        let heading = match others.len() {
+            0 => format!("Paste {lines} lines into {target}?"),
+            1 => format!("Paste {lines} lines into {target} and 1 other pane?"),
+            n => format!("Paste {lines} lines into {target} and {n} other panes?"),
+        };
         let screen = ctx.content_rect();
         egui::Area::new(egui::Id::unique("linecon-paste"))
             .order(egui::Order::Foreground)
@@ -508,7 +820,14 @@ impl App {
                     .inner_margin(Margin::same(14))
                     .show(ui, |ui| {
                         ui.set_width(460.0);
-                        ui.label(RichText::new(format!("Paste {lines} lines?")).size(15.0));
+                        let mut title = RichText::new(heading).size(15.0);
+                        if !others.is_empty() {
+                            title = title.color(chrome.warning);
+                        }
+                        ui.label(title);
+                        if !others.is_empty() {
+                            ui.label(RichText::new(others.join(", ")).color(chrome.warning));
+                        }
                         ui.add_space(4.0);
                         egui::ScrollArea::vertical()
                             .max_height(220.0)
@@ -552,4 +871,61 @@ impl App {
             }
         }
     }
+}
+
+/// `text` cut to fit `max` with an ellipsis at the end.
+fn ellipsize_end(text: &str, max: f32, measure: &dyn Fn(&str) -> f32) -> String {
+    if measure(text) <= max {
+        return text.to_string();
+    }
+    let chars: Vec<char> = text.chars().collect();
+    let mut keep = chars.len();
+    while keep > 0 {
+        keep -= 1;
+        let cut: String = chars[..keep].iter().collect::<String>() + "\u{2026}";
+        if measure(&cut) <= max {
+            return cut;
+        }
+    }
+    "\u{2026}".to_string()
+}
+
+/// A session's place (folders, then host or port) shortened to `max`: the folders go from the
+/// left, so the host stays readable; only if that is not enough is the end cut.
+fn fit_place(path: &str, host: &str, max: f32, measure: &dyn Fn(&str) -> f32) -> String {
+    let join = |folders: &str| {
+        if folders.is_empty() {
+            host.to_string()
+        } else {
+            format!("{folders} \u{b7} {host}")
+        }
+    };
+    let full = join(path);
+    if measure(&full) <= max || path.is_empty() {
+        return ellipsize_end(&full, max, measure);
+    }
+    let parts: Vec<&str> = path.split(" / ").collect();
+    for skip in 1..=parts.len() {
+        let rest = parts[skip..].join(" / ");
+        let folders = if rest.is_empty() {
+            "\u{2026}".to_string()
+        } else {
+            format!("\u{2026} / {rest}")
+        };
+        let candidate = join(&folders);
+        if measure(&candidate) <= max {
+            return candidate;
+        }
+    }
+    ellipsize_end(&join("\u{2026}"), max, measure)
+}
+
+#[cfg(test)]
+pub(crate) fn fit_place_for_test(
+    path: &str,
+    host: &str,
+    max: f32,
+    measure: &dyn Fn(&str) -> f32,
+) -> String {
+    fit_place(path, host, max, measure)
 }
