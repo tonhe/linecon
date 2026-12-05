@@ -161,6 +161,29 @@ impl App {
             self.error = Some(format!("Nothing to import from {}", result.source));
             return;
         }
+        // Sessions an earlier import of this file already added are asked about first.
+        let existing = linecon_config::import::already_imported(&self.config, &result);
+        if existing.is_empty() {
+            self.complete_import(result, 0);
+        } else {
+            self.pending_import = Some((result, existing));
+        }
+    }
+
+    /// Adds the sessions. `already` counts those left out because they were here before.
+    pub(super) fn complete_import(
+        &mut self,
+        result: linecon_config::import::ImportResult,
+        already: usize,
+    ) {
+        if result.sessions.is_empty() {
+            self.info = Some(format!(
+                "Nothing new from {}, {already} already here",
+                result.source
+            ));
+            self.error = None;
+            return;
+        }
         let count = result.sessions.len();
         let shares = result.share_paths();
         if let Some((folder, passwords)) =
@@ -174,13 +197,17 @@ impl App {
             0 => String::new(),
             n => format!(", {n} skipped"),
         };
+        let already = match already {
+            0 => String::new(),
+            n => format!(", {n} already here"),
+        };
         let shares = match shares {
             0 => String::new(),
             1 => ". 1 path on a network share was left out".to_string(),
             n => format!(". {n} paths on a network share were left out"),
         };
         self.info = Some(format!(
-            "Imported {} from {}{skipped}{shares}",
+            "Imported {} from {}{skipped}{already}{shares}",
             counted(count, "session"),
             result.source
         ));
