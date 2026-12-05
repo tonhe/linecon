@@ -51,6 +51,25 @@ def get_clipboard():
     return out.rstrip("\r\n")
 
 
+def wait_clipboard_change(timeout=10.0):
+    """Reads the clipboard once it no longer holds SENTINEL, or when the time runs out.
+
+    The copy happens in the app after the click, so on a slow machine it can land after a
+    fixed sleep. Waiting is not looser: the caller still compares the text exactly, and a
+    copy that never happens still reads SENTINEL and fails. The delay is printed when it
+    passes 2 seconds, so a slow copy shows up in the log before it turns into a failure.
+    """
+    start = time.monotonic()
+    got = get_clipboard()
+    while got == SENTINEL and time.monotonic() - start < timeout:
+        time.sleep(0.25)
+        got = get_clipboard()
+    waited = time.monotonic() - start
+    if waited > 2:
+        print(f"INFO  the copy took {waited:.1f}s to reach the clipboard", flush=True)
+    return got
+
+
 def screenshot(path):
     ImageGrab.grab(all_screens=True).save(path)
 
@@ -378,13 +397,13 @@ def main():
         time.sleep(0.3)
         mouse.release(coords=(x_to, y0))
         time.sleep(1)
-        got = get_clipboard()
+        got = wait_clipboard_change()
         device.record("dragging over a word copies exactly that word", got == "beta", f": clipboard {got!r}")
 
         set_clipboard(SENTINEL)
         mouse.double_click(coords=(cell_x(g, 14, 0.5), cell_y(g, 0)))
         time.sleep(1)
-        got = get_clipboard()
+        got = wait_clipboard_change()
         device.record("double-clicking a word copies that word", got == "gamma", f": clipboard {got!r}")
 
         set_clipboard(SENTINEL)
