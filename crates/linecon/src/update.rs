@@ -175,6 +175,16 @@ pub struct Offer {
     /// False where this platform needs a by-hand download instead.
     pub can_install: bool,
     pub page: String,
+    /// The other Windows program of the same release, installed alongside when it sits
+    /// next to this one.
+    pub companion: Option<Download>,
+}
+
+/// One more file of a release, with its signed hash.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Download {
+    pub url: String,
+    pub sha256: String,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -193,13 +203,38 @@ fn this_platform(exe: &Path) -> Option<(String, Asset)> {
     };
     Some(match std::env::consts::OS {
         "linux" => (format!("linecon-linux-{arch}.tar.gz"), Asset::Tarball),
-        "windows" => (format!("linecon-windows-{arch}.exe"), Asset::WindowsExe),
+        "windows" => {
+            let name = format!("linecon-windows-{arch}.exe");
+            match crate::build() {
+                crate::Build::Window => (name, Asset::WindowsExe),
+                crate::Build::Console => (companion_name(&name), Asset::WindowsExe),
+            }
+        }
         "macos" if bundle_of(exe).is_some() => {
             (format!("linecon0-macos-{arch}.app.zip"), Asset::MacApp)
         }
         "macos" => (format!("linecon-macos-{arch}-cli.tar.gz"), Asset::Tarball),
         _ => return None,
     })
+}
+
+/// The other one of the two Windows programs: `linecon.exe` and `linecon-cli.exe` are a
+/// pair, and so are the release's `linecon-windows-x64.exe` and `linecon-windows-x64-cli.exe`.
+pub(crate) fn companion_name(name: &str) -> String {
+    let (stem, extension) = match name.rfind('.') {
+        Some(dot) if name[dot + 1..].eq_ignore_ascii_case("exe") => name.split_at(dot),
+        _ => (name, ""),
+    };
+    match stem.strip_suffix("-cli") {
+        Some(base) => format!("{base}{extension}"),
+        None => format!("{stem}-cli{extension}"),
+    }
+}
+
+/// Where the other Windows program would be, next to `exe`.
+pub(crate) fn companion_path(exe: &Path) -> Option<PathBuf> {
+    let name = exe.file_name()?.to_str()?;
+    Some(exe.with_file_name(companion_name(name)))
 }
 
 /// The .app holding this executable, if there is one.
@@ -294,6 +329,18 @@ pub fn check(
             .get(&asset_name)
             .ok_or("this release has no build for this platform")?;
         let url = asset_url(release, &asset_name).ok_or("this release is missing its download")?;
+        let companion_asset = companion_name(&asset_name);
+        let companion = match (
+            asset,
+            manifest.files.get(&companion_asset),
+            asset_url(release, &companion_asset),
+        ) {
+            (Asset::WindowsExe, Some(sha256), Some(url)) => Some(Download {
+                url,
+                sha256: sha256.clone(),
+            }),
+            _ => None,
+        };
         return Ok(Some(Offer {
             version: manifest.version.clone(),
             asset,
@@ -301,6 +348,7 @@ pub fn check(
             sha256: sha256.clone(),
             can_install: asset != Asset::MacApp || manifest.notarized,
             page: release_page(release["html_url"].as_str()),
+            companion,
         }));
     }
     Ok(None)
@@ -318,18 +366,38 @@ pub fn check_github(key: &[u8; 32]) -> Result<Option<Offer>, String> {
     check(API, key, linecon_engine::VERSION, &exe)
 }
 
-/// Downloads and verifies an update, then installs it over `exe`.
-pub fn install(offer: &Offer, exe: &Path) -> Result<(), String> {
-    let data = get(&agent(), &offer.url, MAX_DOWNLOAD)?;
-    let actual = encode_hex(&Sha256::digest(&data));
-    if actual != offer.sha256 {
+/// Downloads a file and checks it against its signed hash.
+fn download(agent: &ureq::Agent, url: &str, sha256: &str) -> Result<Vec<u8>, String> {
+    let data = get(agent, url, MAX_DOWNLOAD)?;
+    if encode_hex(&Sha256::digest(&data)) != sha256 {
         return Err(
             "the download does not match its signed checksum, so nothing was installed".to_string(),
         );
     }
+    Ok(data)
+}
+
+/// Downloads and verifies an update, then installs it over `exe`. On Windows the other
+/// program of the pair is updated too when it sits next to `exe`, so the two never
+/// differ in version. One that is not there is not added.
+pub fn install(offer: &Offer, exe: &Path) -> Result<(), String> {
+    let agent = agent();
+    let data = download(&agent, &offer.url, &offer.sha256)?;
+    let companion = match (&offer.companion, companion_path(exe)) {
+        (Some(file), Some(path)) if offer.asset == Asset::WindowsExe && path.is_file() => {
+            Some((download(&agent, &file.url, &file.sha256)?, path))
+        }
+        _ => None,
+    };
     match offer.asset {
-        Asset::Tarball => swap_file(&exe_from_tarball(&data)?, exe, &offer.version),
-        Asset::WindowsExe => swap_file(&data, exe, &offer.version),
+        Asset::Tarball => swap_files(&[(&exe_from_tarball(&data)?, exe)], &offer.version),
+        Asset::WindowsExe => {
+            let mut files = vec![(&data[..], exe)];
+            if let Some((data, path)) = &companion {
+                files.push((data, path));
+            }
+            swap_files(&files, &offer.version)
+        }
         Asset::MacApp => install_mac_app(&data, exe, &offer.version),
     }
     .map_err(|e| match e.kind() {
@@ -383,6 +451,9 @@ pub fn program_path() -> io::Result<PathBuf> {
 pub fn clean_up_after_update() {
     if let Ok(exe) = program_path() {
         let _ = fs::remove_file(old_path(&exe));
+        if let Some(other) = companion_path(&exe) {
+            let _ = fs::remove_file(old_path(&other));
+        }
     }
 }
 
@@ -459,31 +530,58 @@ fn require_version_within(program: &Path, version: &str, limit: Duration) -> io:
     }
 }
 
-/// Puts a new program in place. It must run before it replaces anything, and a failed
-/// swap puts the old one back.
-fn swap_file(new_program: &[u8], exe: &Path, version: &str) -> io::Result<()> {
-    let mut staged_name = exe.file_name().unwrap_or_default().to_os_string();
-    staged_name.push(".new");
-    let staged = exe.with_file_name(staged_name);
-    fs::write(&staged, new_program)?;
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::PermissionsExt;
-        fs::set_permissions(&staged, fs::Permissions::from_mode(0o755))?;
-    }
+/// Puts new programs in place. Each must run before anything is replaced, and a failed
+/// swap puts every old one back.
+fn swap_files(files: &[(&[u8], &Path)], version: &str) -> io::Result<()> {
+    let staged: Vec<PathBuf> = files
+        .iter()
+        .map(|(_, exe)| {
+            let mut name = exe.file_name().unwrap_or_default().to_os_string();
+            name.push(".new");
+            exe.with_file_name(name)
+        })
+        .collect();
     let result = (|| {
-        require_version(&staged, version)?;
-        let old = old_path(exe);
-        let _ = fs::remove_file(&old);
-        fs::rename(exe, &old)?;
-        if let Err(e) = fs::rename(&staged, exe) {
-            let _ = fs::rename(&old, exe);
-            return Err(e);
+        for ((data, _), path) in files.iter().zip(&staged) {
+            fs::write(path, data)?;
+            #[cfg(unix)]
+            {
+                use std::os::unix::fs::PermissionsExt;
+                fs::set_permissions(path, fs::Permissions::from_mode(0o755))?;
+            }
+        }
+        for path in &staged {
+            require_version(path, version)?;
+        }
+        let mut replaced: Vec<&Path> = Vec::new();
+        for ((_, exe), new) in files.iter().zip(&staged) {
+            if let Err(e) = replace(new, exe) {
+                for exe in replaced.iter().rev() {
+                    let _ = fs::remove_file(exe);
+                    let _ = fs::rename(old_path(exe), exe);
+                }
+                return Err(e);
+            }
+            replaced.push(exe);
         }
         Ok(())
     })();
-    let _ = fs::remove_file(&staged);
+    for path in &staged {
+        let _ = fs::remove_file(path);
+    }
     result
+}
+
+/// Moves `exe` aside and `new` into its place, or leaves `exe` as it was.
+fn replace(new: &Path, exe: &Path) -> io::Result<()> {
+    let old = old_path(exe);
+    let _ = fs::remove_file(&old);
+    fs::rename(exe, &old)?;
+    if let Err(e) = fs::rename(new, exe) {
+        let _ = fs::rename(&old, exe);
+        return Err(e);
+    }
+    Ok(())
 }
 
 #[cfg(target_os = "macos")]
@@ -743,6 +841,75 @@ pub(crate) mod tests {
         (format!("{base}/api"), base)
     }
 
+    /// Serves files at the given paths, and returns the base URL.
+    fn serve_files(files: Vec<(String, Vec<u8>)>) -> String {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let base = format!("http://{}", listener.local_addr().unwrap());
+        std::thread::spawn(move || {
+            for stream in listener.incoming().flatten() {
+                let files = files.clone();
+                std::thread::spawn(move || answer(stream, &files));
+            }
+        });
+        base
+    }
+
+    #[test]
+    fn the_two_windows_programs_pair_up_by_name() {
+        for (one, other) in [
+            ("linecon.exe", "linecon-cli.exe"),
+            ("linecon-windows-x64.exe", "linecon-windows-x64-cli.exe"),
+            ("linecon-windows-arm64.exe", "linecon-windows-arm64-cli.exe"),
+            ("LINECON.EXE", "LINECON-cli.EXE"),
+            ("linecon", "linecon-cli"),
+        ] {
+            assert_eq!(companion_name(one), other);
+            assert_eq!(companion_name(other), one);
+        }
+        assert_eq!(
+            companion_path(Path::new("/apps/linecon.exe")),
+            Some(PathBuf::from("/apps/linecon-cli.exe"))
+        );
+    }
+
+    /// A Windows release offers the other program of the pair with its signed hash.
+    #[cfg(windows)]
+    #[test]
+    fn a_windows_offer_carries_the_other_program() {
+        let (name, _) = this_platform(fake_exe()).unwrap();
+        let other = companion_name(&name);
+        let text = manifest("0.0.2", &[(&name, "aa"), (&other, "bb")]);
+        let signature = sign(&text);
+        let listing = serde_json::json!([{
+            "draft": false,
+            "prerelease": false,
+            "assets": [
+                {"name": MANIFEST_NAME, "browser_download_url": "{base}/m"},
+                {"name": SIGNATURE_NAME, "browser_download_url": "{base}/s"},
+                {"name": name, "browser_download_url": "{base}/a"},
+                {"name": other, "browser_download_url": "{base}/c"},
+            ],
+        }])
+        .to_string();
+        let served = serve_files(vec![
+            ("/m".to_string(), text.into_bytes()),
+            ("/s".to_string(), signature),
+        ]);
+        let listing = listing.replace("{base}", &served);
+        let api = serve_files(vec![("/api".to_string(), listing.into_bytes())]);
+        let offer = check(&format!("{api}/api"), &key(), "0.0.1", fake_exe())
+            .unwrap()
+            .expect("an offer");
+        assert_eq!(offer.sha256, "aa");
+        assert_eq!(
+            offer.companion,
+            Some(Download {
+                url: format!("{served}/c"),
+                sha256: "bb".to_string()
+            })
+        );
+    }
+
     fn answer(mut stream: std::net::TcpStream, files: &[(String, Vec<u8>)]) {
         let mut request = Vec::new();
         let mut byte = [0u8; 1];
@@ -879,6 +1046,87 @@ pub(crate) mod tests {
             use std::os::unix::fs::PermissionsExt;
             fs::set_permissions(&exe, fs::Permissions::from_mode(0o755)).unwrap();
             exe
+        }
+
+        /// A Windows update offer for `program`, with `other` as the second program.
+        fn pair_offer(program: &[u8], other: &[u8]) -> Offer {
+            let hash = |data: &[u8]| encode_hex(&Sha256::digest(data));
+            let base = serve_files(vec![
+                ("/a".to_string(), program.to_vec()),
+                ("/c".to_string(), other.to_vec()),
+            ]);
+            Offer {
+                version: "0.0.2".to_string(),
+                asset: Asset::WindowsExe,
+                url: format!("{base}/a"),
+                sha256: hash(program),
+                can_install: true,
+                page: String::new(),
+                companion: Some(Download {
+                    url: format!("{base}/c"),
+                    sha256: hash(other),
+                }),
+            }
+        }
+
+        fn with_companion(exe: &Path, version: &str) -> PathBuf {
+            let other = companion_path(exe).unwrap();
+            fs::copy(exe, &other).unwrap();
+            fs::write(&other, script(version)).unwrap();
+            other
+        }
+
+        /// Both Windows programs move to the new version together (#462).
+        #[test]
+        fn an_update_replaces_the_program_next_to_this_one_too() {
+            let exe = installed("pair", "0.0.1");
+            let other = with_companion(&exe, "0.0.1");
+            let offer = pair_offer(&script("0.0.2"), &script("0.0.2"));
+            retry(|| install(&offer, &exe)).unwrap();
+            assert_eq!(run_version(&exe), "linecon 0.0.2");
+            assert_eq!(run_version(&other), "linecon 0.0.2");
+            assert_eq!(run_version(&old_path(&other)), "linecon 0.0.1");
+        }
+
+        /// Someone who kept only one of the two programs is not handed the other.
+        #[test]
+        fn an_update_does_not_add_the_other_program() {
+            let exe = installed("single", "0.0.1");
+            let offer = pair_offer(&script("0.0.2"), &script("0.0.2"));
+            retry(|| install(&offer, &exe)).unwrap();
+            assert_eq!(run_version(&exe), "linecon 0.0.2");
+            assert!(!companion_path(&exe).unwrap().exists());
+        }
+
+        /// When either new program fails to start, neither is replaced.
+        #[test]
+        fn a_bad_second_program_changes_neither() {
+            let exe = installed("pairbad", "0.0.1");
+            let other = with_companion(&exe, "0.0.1");
+            let offer = pair_offer(&script("0.0.2"), b"#!/bin/sh\nexit 3\n");
+            assert!(install(&offer, &exe).is_err());
+            assert_eq!(run_version(&exe), "linecon 0.0.1");
+            assert_eq!(run_version(&other), "linecon 0.0.1");
+            assert!(!old_path(&exe).exists() && !old_path(&other).exists());
+            let names: Vec<_> = fs::read_dir(exe.parent().unwrap())
+                .unwrap()
+                .flatten()
+                .map(|e| e.file_name())
+                .collect();
+            assert_eq!(names.len(), 2, "left behind: {names:?}");
+        }
+
+        /// A second program that is not the signed one stops the whole update.
+        #[test]
+        fn a_tampered_second_program_changes_neither() {
+            let exe = installed("pairhash", "0.0.1");
+            let other = with_companion(&exe, "0.0.1");
+            let mut offer = pair_offer(&script("0.0.2"), &script("0.0.2"));
+            offer.companion.as_mut().unwrap().sha256 = "ab".repeat(32);
+            let error = install(&offer, &exe).unwrap_err();
+            assert!(error.contains("signed checksum"), "{error}");
+            assert_eq!(run_version(&exe), "linecon 0.0.1");
+            assert_eq!(run_version(&other), "linecon 0.0.1");
         }
 
         /// A program that never answers is given up on, and nothing is replaced.

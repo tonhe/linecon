@@ -2,6 +2,62 @@
 
 use super::*;
 
+/// The system's reason for an I/O failure, as a lowercase phrase without the
+/// error number: "permission denied".
+fn plain_io_reason(e: &std::io::Error) -> String {
+    let text = e.to_string();
+    let text = text.split(" (os error").next().unwrap_or(&text);
+    let mut chars = text.chars();
+    match chars.next() {
+        Some(c) => c.to_lowercase().collect::<String>() + chars.as_str(),
+        None => String::new(),
+    }
+}
+
+/// A count with its noun, so one reads as one: "1 session", "2 sessions".
+fn counted(n: usize, noun: &str) -> String {
+    if n == 1 {
+        format!("1 {noun}")
+    } else {
+        format!("{n} {noun}s")
+    }
+}
+
+/// What dropping the held files would do, told from their names.
+/// `upload_to` is the remote folder when a file browser has focus.
+fn drop_hint(hovered: &[Option<std::path::PathBuf>], upload_to: Option<&str>) -> Option<String> {
+    if hovered.is_empty() {
+        return None;
+    }
+    let paths: Option<Vec<&std::path::Path>> = hovered.iter().map(|p| p.as_deref()).collect();
+    let Some(paths) = paths else {
+        // Some systems don't say which file is being dragged.
+        return Some("Drop to import or upload".to_string());
+    };
+    if let Some(folder) = upload_to {
+        if paths.iter().all(|p| !p.is_dir()) {
+            return Some(format!("Upload to {folder}"));
+        }
+    }
+    let kind = |p: &std::path::Path| {
+        if p.is_dir() {
+            return Some("Import sessions");
+        }
+        let extension = p
+            .extension()
+            .and_then(|e| e.to_str())
+            .map(str::to_ascii_lowercase);
+        match extension.as_deref() {
+            Some("itermcolors" | "json") => Some("Use as colour scheme"),
+            Some("toml") => Some("Import sessions or add snippets"),
+            Some("reg" | "xml" | "ini" | "conf" | "config") | None => Some("Import sessions"),
+            _ => None,
+        }
+    };
+    let first = paths.first().and_then(|p| kind(p));
+    Some(first.unwrap_or("Can't use this file here").to_string())
+}
+
 impl App {
     pub(super) fn export_sessions(&mut self, root: Option<Id>, with_logins: bool) {
         let path = crate::sftp_pane::unused_path(&downloads_dir(), "linecon-sessions.toml");
@@ -24,15 +80,17 @@ impl App {
                 self.error = None;
                 self.info = Some(
                     format!(
-                        "Imported {} sessions and {} logins. Passwords do not travel.{}",
-                        result.sessions,
-                        result.new_logins,
+                        "Imported {} and {}. Passwords do not travel.{}",
+                        counted(result.sessions, "session"),
+                        counted(result.new_logins, "login"),
                         match result.removed_forwards {
                             0 => String::new(),
+                            1 => " 1 port forward was left out: add it if you want it.".to_string(),
                             n => format!(" {n} port forwards were left out: add any you want."),
                         },
                     ) + &match result.removed_share_paths {
                         0 => String::new(),
+                        1 => " 1 path on a network share was left out.".to_string(),
                         n => format!(" {n} paths on a network share were left out."),
                     },
                 );
@@ -48,18 +106,39 @@ impl App {
     }
 
     pub(super) fn export_snippets(&mut self) {
+        self.export_snippets_into(&downloads_dir());
+    }
+
+    pub(super) fn export_snippets_into(&mut self, dir: &std::path::Path) {
         let snippets = self.config.snippets_for(self.snippet_scope());
         if snippets.is_empty() {
-            self.error = Some("No snippets here to export.".to_string());
+            self.info = Some("No snippets here to export.".to_string());
             return;
         }
         let count = snippets.len();
-        let path = crate::sftp_pane::unused_path(&downloads_dir(), "linecon-snippets.toml");
+        let path = crate::sftp_pane::unused_path(dir, "linecon-snippets.toml");
         let written = linecon_config::import::export_snippets(&snippets)
-            .and_then(|text| std::fs::write(&path, text).map_err(|e| e.to_string()));
+            .and_then(|text| std::fs::write(&path, text).map_err(|e| plain_io_reason(&e)));
         match written {
-            Ok(()) => self.info = Some(format!("Exported {count} to {}", path.display())),
-            Err(e) => self.error = Some(e),
+            Ok(()) => {
+                let file = path
+                    .file_name()
+                    .map_or_else(String::new, |n| n.to_string_lossy().into_owned());
+                let folder = dir.file_name().map_or_else(
+                    || dir.display().to_string(),
+                    |n| n.to_string_lossy().into_owned(),
+                );
+                self.info = Some(format!(
+                    "Exported {} to {file} in {folder}",
+                    counted(count, "snippet")
+                ));
+            }
+            Err(e) => {
+                self.error = Some(format!(
+                    "Could not export snippets to {}: {e}.",
+                    path.display()
+                ));
+            }
         }
     }
 
@@ -74,12 +153,35 @@ impl App {
         };
         let added = linecon_config::import::merge_snippets(list, snippets);
         self.dirty = true;
-        self.info = Some(format!("Added {added} snippets"));
+        self.info = Some(format!("Added {}", counted(added, "snippet")));
     }
 
     pub(super) fn finish_import(&mut self, result: linecon_config::import::ImportResult) {
         if result.sessions.is_empty() {
             self.error = Some(format!("Nothing to import from {}", result.source));
+            return;
+        }
+        // Sessions an earlier import of this file already added are asked about first.
+        let existing = linecon_config::import::already_imported(&self.config, &result);
+        if existing.is_empty() {
+            self.complete_import(result, 0);
+        } else {
+            self.pending_import = Some((result, existing));
+        }
+    }
+
+    /// Adds the sessions. `already` counts those left out because they were here before.
+    pub(super) fn complete_import(
+        &mut self,
+        result: linecon_config::import::ImportResult,
+        already: usize,
+    ) {
+        if result.sessions.is_empty() {
+            self.info = Some(format!(
+                "Nothing new from {}, {already} already here",
+                result.source
+            ));
+            self.error = None;
             return;
         }
         let count = result.sessions.len();
@@ -95,15 +197,58 @@ impl App {
             0 => String::new(),
             n => format!(", {n} skipped"),
         };
+        let already = match already {
+            0 => String::new(),
+            n => format!(", {n} already here"),
+        };
         let shares = match shares {
             0 => String::new(),
+            1 => ". 1 path on a network share was left out".to_string(),
             n => format!(". {n} paths on a network share were left out"),
         };
         self.info = Some(format!(
-            "Imported {count} from {}{skipped}{shares}",
+            "Imported {} from {}{skipped}{already}{shares}",
+            counted(count, "session"),
             result.source
         ));
         self.error = None;
+    }
+
+    /// While a file is held over the window, outlines it and says what a drop will do.
+    pub(super) fn show_drop_hint(&self, ctx: &egui::Context, chrome: &Chrome) {
+        let hovered: Vec<Option<std::path::PathBuf>> =
+            ctx.input(|i| i.raw.hovered_files.iter().map(|f| f.path.clone()).collect());
+        let upload_to = self
+            .focused_pane()
+            .and_then(|id| self.panes.get(&id))
+            .and_then(|e| e.sftp.as_ref())
+            .map(|sftp| sftp.state.lock().unwrap().path.clone());
+        let Some(hint) = drop_hint(&hovered, upload_to.as_deref()) else {
+            return;
+        };
+        let screen = ctx.content_rect();
+        egui::Area::new(egui::Id::unique("linecon-drop-hint"))
+            .order(egui::Order::Foreground)
+            .fixed_pos(screen.min)
+            .interactable(false)
+            .show(ctx, |ui| {
+                let (rect, _) = ui.allocate_exact_size(screen.size(), egui::Sense::hover());
+                ui.painter().rect_stroke(
+                    rect.shrink(4.0),
+                    6.0,
+                    egui::Stroke::new(3.0, chrome.accent),
+                    egui::StrokeKind::Inside,
+                );
+                let label = egui::Area::new(egui::Id::unique("linecon-drop-hint-text"))
+                    .order(egui::Order::Foreground)
+                    .fixed_pos(egui::pos2(rect.center().x - 120.0, rect.min.y + 24.0))
+                    .interactable(false);
+                label.show(ctx, |ui| {
+                    egui::Frame::popup(ui.style()).show(ui, |ui| {
+                        ui.label(RichText::new(hint).size(15.0));
+                    });
+                });
+            });
     }
 
     /// Dropping a color scheme makes it current. Dropping session files or a
@@ -183,5 +328,33 @@ impl App {
         self.themes.retain(|t| t.name != name);
         self.themes.push(theme);
         Ok(name)
+    }
+}
+
+#[cfg(test)]
+mod count_tests {
+    use super::counted;
+
+    #[test]
+    fn one_reads_as_one() {
+        assert_eq!(counted(1, "session"), "1 session");
+        assert_eq!(counted(0, "login"), "0 logins");
+        assert_eq!(counted(2, "snippet"), "2 snippets");
+    }
+}
+
+#[cfg(test)]
+mod drop_hint_tests {
+    use super::drop_hint;
+    use std::path::PathBuf;
+
+    #[test]
+    fn over_a_file_browser_a_file_is_an_upload() {
+        let held = [Some(PathBuf::from("/home/sam/notes.txt"))];
+        assert_eq!(
+            drop_hint(&held, Some("/var/tmp")).as_deref(),
+            Some("Upload to /var/tmp")
+        );
+        assert_eq!(drop_hint(&[], Some("/var/tmp")), None);
     }
 }

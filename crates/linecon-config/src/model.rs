@@ -2,7 +2,7 @@ use serde::{Deserialize, Serialize};
 
 pub type Id = u64;
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize, Default)]
 #[serde(rename_all = "lowercase")]
 pub enum Protocol {
     #[default]
@@ -239,6 +239,9 @@ pub struct Config {
     /// Browse sessions in the session manager, with no sidebar at all.
     #[serde(skip_serializing_if = "std::ops::Not::not")]
     pub use_session_manager: bool,
+    /// Close a tab, pane or the whole window without asking, even with sessions connected.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub skip_close_confirm: bool,
     /// Remember the key of a host seen for the first time without asking. A key that differs
     /// from a remembered one always asks.
     #[serde(skip_serializing_if = "std::ops::Not::not")]
@@ -261,6 +264,7 @@ impl Default for Config {
             mcp_enabled: false,
             update_checks: None,
             use_session_manager: false,
+            skip_close_confirm: false,
             trust_new_host_keys: false,
             settings: Overrides::default(),
             next_id: 1,
@@ -299,6 +303,41 @@ impl Config {
         };
         self.children_mut(parent)?.push(Node::Folder(folder));
         Some(id)
+    }
+
+    /// `base` if no row in `parent` has that name, otherwise `base 2`, `base 3` and so on.
+    pub fn free_name(&self, parent: Option<Id>, base: &str) -> String {
+        let siblings: &[Node] = match parent {
+            None => &self.nodes,
+            Some(id) => match self.find(id) {
+                Some(Node::Folder(f)) => &f.children,
+                _ => &[],
+            },
+        };
+        let taken = |name: &str| siblings.iter().any(|n| n.name() == name);
+        let mut name = base.to_string();
+        let mut n = 2;
+        while taken(&name) {
+            name = format!("{base} {n}");
+            n += 1;
+        }
+        name
+    }
+
+    /// Whether a row other than `id`, in the same folder, already has this name.
+    /// Sessions and folders share one list, so both count.
+    pub fn name_taken_beside(&self, id: Id, name: &str) -> bool {
+        let Some(parent) = self.parent_of(id) else {
+            return false;
+        };
+        let siblings: &[Node] = match parent {
+            None => &self.nodes,
+            Some(p) => match self.find(p) {
+                Some(Node::Folder(f)) => &f.children,
+                _ => &[],
+            },
+        };
+        siblings.iter().any(|n| n.id() != id && n.name() == name)
     }
 
     /// Adds a session, returning its id, or `None` if the parent is not a folder.
@@ -364,6 +403,24 @@ impl Config {
                 .sum()
         }
         usize::from(self.settings.identity == Some(id)) + count(&self.nodes, id)
+    }
+
+    /// How many sessions and folders name this login directly.
+    pub fn login_use(&self, id: Id) -> (usize, usize) {
+        fn count(nodes: &[Node], id: Id, acc: &mut (usize, usize)) {
+            for n in nodes {
+                match n {
+                    Node::Folder(f) => {
+                        acc.1 += usize::from(f.settings.identity == Some(id));
+                        count(&f.children, id, acc);
+                    }
+                    Node::Session(s) => acc.0 += usize::from(s.settings.identity == Some(id)),
+                }
+            }
+        }
+        let mut acc = (0, 0);
+        count(&self.nodes, id, &mut acc);
+        acc
     }
 
     /// Removes an identity and every reference to it, so nothing silently
@@ -533,8 +590,21 @@ fn find_in_subtree(node: &Node, id: Id) -> bool {
     }
 }
 
+#[cfg(test)]
+thread_local! {
+    /// How many nodes this thread's searches by id have looked at, for tests that check
+    /// work grows in step with the config rather than faster.
+    pub(crate) static NODES_SEARCHED: std::cell::Cell<u64> = const { std::cell::Cell::new(0) };
+}
+
+fn count_searched() {
+    #[cfg(test)]
+    NODES_SEARCHED.with(|n| n.set(n.get() + 1));
+}
+
 fn find(nodes: &[Node], id: Id) -> Option<&Node> {
     for node in nodes {
+        count_searched();
         if node.id() == id {
             return Some(node);
         }
@@ -549,6 +619,7 @@ fn find(nodes: &[Node], id: Id) -> Option<&Node> {
 
 fn find_mut(nodes: &mut [Node], id: Id) -> Option<&mut Node> {
     for node in nodes {
+        count_searched();
         if node.id() == id {
             return Some(node);
         }

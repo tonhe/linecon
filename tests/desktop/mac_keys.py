@@ -18,7 +18,7 @@ from fake_device import FakeDevice
 from steps import Unusable
 
 # Key codes for keys System Events cannot type as text.
-RETURN, DELETE, FORWARD_DELETE, ESCAPE, UP = 36, 51, 117, 53, 126
+TAB, RETURN, DELETE, FORWARD_DELETE, ESCAPE, UP = 48, 36, 51, 117, 53, 126
 
 # Where a copy that is not portable would keep its settings. A run must not create it.
 USER_SETTINGS = os.path.expanduser("~/Library/Application Support/linecon")
@@ -92,6 +92,11 @@ def run_once(binary, steps):
         if len(sys.argv) > 2:
             steps_module.screenshot(os.path.abspath(sys.argv[2]))
         chord("w", "command down")
+        # A connected session asks first, and Return takes Cancel: Shift+Tab reaches Close.
+        time.sleep(1)
+        code(TAB, "shift down")
+        time.sleep(0.5)
+        code(RETURN)
         steps.check("Command+W closes the session", device.closed.wait(10), "the connection closed", "still open")
     finally:
         app.kill()

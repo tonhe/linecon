@@ -9,6 +9,10 @@ pub(super) enum TreeAction {
     /// Shift: everything from the selected row to this one.
     MarkTo(Id),
     Open(Id),
+    /// Opens every session directly in a folder, asking first when there are many.
+    ConnectAll(Id),
+    /// The answer to that question was yes.
+    ConnectAllNow(Id),
     Toggle(Id),
     Inspect(Id),
     StartRename(Id, String),
@@ -25,6 +29,10 @@ pub(super) enum TreeAction {
     /// only counts while the clipboard still holds what the copy put there.
     Paste(Id, Option<String>),
     Duplicate(Id),
+    /// Pastes copied rows at the top level.
+    PasteTopLevel,
+    /// The File menu's import of an SSH config.
+    ImportSshConfig,
     /// A navigation key on a focused row, and the id the rows are made under.
     Key(Id, Key, egui::Id),
 }
@@ -60,6 +68,17 @@ fn visible_rows(nodes: &[Node], parent: Option<Id>, out: &mut Vec<(Id, Option<Id
             Node::Session(session) => out.push((session.id, parent, None)),
         }
     }
+}
+
+/// Where the "···" settings button sits in a row.
+fn settings_button_rect(row: Rect) -> Rect {
+    Rect::from_center_size(row.right_center() - vec2(16.0, 0.0), vec2(34.0, 24.0))
+}
+
+/// Where a session's protocol tag ends (it is right-aligned there). The button's
+/// width is always kept free, so the tag does not move when the button appears.
+fn tag_anchor(row: Rect) -> egui::Pos2 {
+    pos2(settings_button_rect(row).left() - 4.0, row.center().y)
 }
 
 /// What a session row needs to say where it connects: the login and serial speed it
@@ -100,6 +119,8 @@ pub(super) fn tree_rows(
     chrome: &Chrome,
     selected: Option<Id>,
     marked: &[Id],
+    // With several rows marked: how many rows an action takes, and how many are sessions.
+    multi: Option<(usize, usize)>,
     can_paste: bool,
     scroll_to: Option<Id>,
     renaming: &mut Option<(Id, String)>,
@@ -174,6 +195,9 @@ pub(super) fn tree_rows(
             let mut child = ui.new_child(UiBuilder::new().max_rect(edit_rect));
             let name = &mut renaming.as_mut().unwrap().1;
             let response = child.add(TextEdit::singleline(name).desired_width(edit_rect.width()));
+            child
+                .ctx()
+                .accesskit_node_builder(response.id, |node| node.set_label("Name"));
             // Read before asking for focus, which clears it. Only the box's own Enter counts:
             // the one that opened it (from the "+" menu) is still down this frame, and would
             // end the rename at once.
@@ -209,7 +233,7 @@ pub(super) fn tree_rows(
                     FontId::proportional(11.0),
                     chrome.muted,
                 );
-                let tag_right = rect.right() - 6.0;
+                let tag_right = tag_anchor(rect).x;
                 if let (true, Some(address)) = (info.wide, &address) {
                     let name_end = text_x
                         + ui.painter()
@@ -220,9 +244,9 @@ pub(super) fn tree_rows(
                             )
                             .size()
                             .x;
-                    // Clear of the name, the tag and the "···" button on a hovered row.
+                    // Clear of the name and the tag; the tag already stays clear of the button.
                     let from = name_end + 16.0;
-                    let to = tag_right - tag_galley.size().x - 44.0;
+                    let to = tag_right - tag_galley.size().x - 8.0;
                     if to - from > 30.0 {
                         let mut job = egui::text::LayoutJob::simple_singleline(
                             address.clone(),
@@ -262,8 +286,11 @@ pub(super) fn tree_rows(
             });
             // The keyboard's double click: a session opens, a folder opens or closes.
             if ui.input(|i| i.key_pressed(Key::Enter)) && !is_renaming {
+                let in_group = marked.contains(&id) && multi.is_some_and(|(_, s)| s > 0);
                 actions.push(match node {
                     Node::Session(_) => TreeAction::Open(id),
+                    // With several rows marked, Enter connects them all, as the menu does.
+                    Node::Folder(_) if in_group => TreeAction::Open(id),
                     Node::Folder(_) => TreeAction::Toggle(id),
                 });
             }
@@ -290,8 +317,7 @@ pub(super) fn tree_rows(
 
         // Settings should not be something you have to know to right-click for.
         if response.hovered() || selected == Some(id) {
-            let button =
-                Rect::from_center_size(rect.right_center() - vec2(16.0, 0.0), vec2(34.0, 24.0));
+            let button = settings_button_rect(rect);
             let mut child = ui.new_child(UiBuilder::new().max_rect(button));
             let dots = egui::Button::new("···").wrap_mode(egui::TextWrapMode::Extend);
             if child.add(dots).on_hover_text("Settings").clicked() {
@@ -331,10 +357,59 @@ pub(super) fn tree_rows(
                 actions.push(TreeAction::Move(*dragged, Some(id)));
             }
         }
+        // The highlighted row is the one the menu belongs to, unless it is one of a marked
+        // group, which the menu then acts on as a whole.
+        let in_group = marked.len() > 1 && marked.contains(&id);
+        if response.secondary_clicked() && !in_group {
+            actions.push(TreeAction::Select(id));
+        }
+        let group = if in_group { multi } else { None };
         response.context_menu(|ui| {
+            if let Some((rows, sessions)) = group {
+                if sessions > 0 && ui.button(format!("Connect {sessions} sessions")).clicked() {
+                    actions.push(TreeAction::Open(id));
+                    ui.close();
+                }
+                ui.separator();
+                if ui.button(format!("Copy {rows}")).clicked() {
+                    actions.push(TreeAction::Copy(id));
+                    ui.close();
+                }
+                if ui
+                    .add_enabled(can_paste, egui::Button::new("Paste"))
+                    .clicked()
+                {
+                    actions.push(TreeAction::Paste(id, None));
+                    ui.close();
+                }
+                if ui.button(format!("Duplicate {rows}")).clicked() {
+                    actions.push(TreeAction::Duplicate(id));
+                    ui.close();
+                }
+                ui.separator();
+                let delete = RichText::new(format!("Delete {rows}…")).color(chrome.danger);
+                if ui.button(delete).clicked() {
+                    actions.push(TreeAction::AskDelete(id));
+                    ui.close();
+                }
+                return;
+            }
             if let Node::Session(_) = node {
                 if ui.button("Connect").clicked() {
                     actions.push(TreeAction::Open(id));
+                    ui.close();
+                }
+            }
+            if let Node::Folder(folder) = node {
+                let any = folder
+                    .children
+                    .iter()
+                    .any(|c| matches!(c, Node::Session(_)));
+                if ui
+                    .add_enabled(any, egui::Button::new("Connect all"))
+                    .clicked()
+                {
+                    actions.push(TreeAction::ConnectAll(id));
                     ui.close();
                 }
             }
@@ -401,6 +476,7 @@ pub(super) fn tree_rows(
                     chrome,
                     selected,
                     marked,
+                    multi,
                     can_paste,
                     scroll_to,
                     renaming,
@@ -415,6 +491,18 @@ pub(super) fn tree_rows(
             }
         }
     }
+}
+
+/// What the quick connect box takes, one form per line.
+fn quick_connect_help() -> String {
+    let serial = if cfg!(target_os = "windows") {
+        "COM3"
+    } else {
+        "/dev/ttyUSB0"
+    };
+    format!(
+        "Quick connect takes:\nuser@host:port\nssh://user@host:port\ntelnet://host\nraw://host:port\n[2001:db8::1]:22\n{serial}  (serial port)"
+    )
 }
 
 impl App {
@@ -466,6 +554,10 @@ impl App {
                 .hint_text("user@host:port")
                 .desired_width(f32::INFINITY),
         );
+        let response = response.on_hover_text(quick_connect_help());
+        if response.changed() {
+            self.quick_connect_error = None;
+        }
         if std::mem::take(&mut self.focus_sidebar) {
             response.request_focus();
         }
@@ -490,7 +582,13 @@ impl App {
                 });
                 self.quick_connect_to(&text);
                 self.quick_connect.clear();
+            } else if !text.trim().is_empty() {
+                self.quick_connect_error = Some(quick_connect_problem(&text));
+                response.request_focus();
             }
+        }
+        if let Some(problem) = self.quick_connect_error {
+            ui.label(RichText::new(problem).color(chrome.danger).small());
         }
         self.status_messages(ui, chrome);
         ui.add_space(6.0);
@@ -514,14 +612,29 @@ impl App {
     }
 
     pub(super) fn has_settings_notice(&self) -> bool {
-        self.held_elsewhere || self.config_error.is_some() || self.save_error.is_some()
+        self.held_elsewhere
+            || self.takeover_note.is_some()
+            || self.config_error.is_some()
+            || self.save_error.is_some()
     }
 
     /// Why changes are not being saved. It sits across the top of the window, so it is seen
     /// with the sidebar hidden too.
     pub(super) fn settings_notice(&mut self, ui: &mut Ui, chrome: &Chrome) {
         let mut try_again = false;
-        if self.held_elsewhere {
+        let mut reload = false;
+        if self.reload_waiting {
+            ui.horizontal_wrapped(|ui| {
+                ui.label(
+                    RichText::new(
+                        "The other window has closed. Changes made here are not saved. Reloading \
+                         the settings reads the file again and drops them.",
+                    )
+                    .color(chrome.danger),
+                );
+                reload = ui.button("Reload settings").clicked();
+            });
+        } else if self.held_elsewhere {
             ui.horizontal_wrapped(|ui| {
                 ui.label(
                     RichText::new(
@@ -533,11 +646,83 @@ impl App {
                 try_again = ui.button("Try again").clicked();
             });
         }
-        for message in self.config_error.iter().chain(self.save_error.iter()) {
-            ui.label(RichText::new(message).color(chrome.danger));
+        let mut open_file = false;
+        let mut show_folder = false;
+        let mut retry_config = false;
+        if self.config_error.is_some() {
+            ui.horizontal_wrapped(|ui| {
+                ui.label(
+                    RichText::new(
+                        "Your settings file could not be read, so your sessions are not shown. \
+                         They are still in the file. Nothing will be saved until this is fixed.",
+                    )
+                    .color(chrome.danger),
+                );
+                open_file = ui.button("Open file").clicked();
+                show_folder = ui.button("Show in folder").clicked();
+                retry_config = ui.button("Try again").clicked();
+            });
+        }
+        let mut try_now = false;
+        if self.save_error.is_some() {
+            let since = self.unsaved_since.as_ref().map_or(String::new(), |t| {
+                format!(" If you quit now, changes since {t} are lost.")
+            });
+            ui.horizontal_wrapped(|ui| {
+                ui.label(
+                    RichText::new(format!(
+                        "Your changes are not saved yet. linecon0 can't write its settings file \
+                         and will keep trying.{since}"
+                    ))
+                    .color(chrome.danger),
+                );
+                try_now = ui.button("Try now").clicked();
+                show_folder |= ui.button("Show in folder").clicked();
+            });
+            ui.label(
+                RichText::new(format!(
+                    "{}. {}",
+                    capitalized(&self.save_failure_reason().unwrap_or_default()),
+                    self.save_failure_detail()
+                ))
+                .color(chrome.muted)
+                .small(),
+            );
+        }
+        if let Some(note) = self.takeover_note.clone() {
+            ui.horizontal_wrapped(|ui| {
+                ui.label(RichText::new(note).color(chrome.muted));
+                if ui.button("Dismiss").clicked() {
+                    self.takeover_note = None;
+                }
+            });
+        }
+        if reload {
+            self.reload_settings();
         }
         if try_again {
             self.retake_lock(true);
+        }
+        if try_now {
+            self.save_now_or_retry();
+        }
+        if show_folder && self.save_error.is_some() {
+            if let Some(dir) = self.location.config_file().parent() {
+                self.reveal(dir);
+            }
+        }
+        if let Some(problem) = self.config_error.clone() {
+            if open_file {
+                self.reveal(&problem.path);
+            }
+            if show_folder && self.save_error.is_none() {
+                if let Some(dir) = problem.path.parent() {
+                    self.reveal(dir);
+                }
+            }
+        }
+        if retry_config {
+            self.retry_config();
         }
     }
 
@@ -555,26 +740,71 @@ impl App {
                 None => (String::new(), false),
             };
             let group = self.group_for(id);
+            let mut sessions = 0;
+            let mut folders = 0;
+            let mut open_now = 0;
+            let mut any_folder = false;
+            for g in &group {
+                match self.config.find(*g) {
+                    Some(Node::Folder(f)) => {
+                        any_folder = true;
+                        tally(
+                            &f.children,
+                            &open,
+                            &mut sessions,
+                            &mut folders,
+                            &mut open_now,
+                        );
+                    }
+                    Some(Node::Session(_)) => {
+                        sessions += 1;
+                        open_now += usize::from(open.contains(g));
+                    }
+                    None => {}
+                }
+            }
+            let sessions_text = plural(sessions, "session");
             let question = if group.len() > 1 {
-                let folders = group
-                    .iter()
-                    .any(|g| matches!(self.config.find(*g), Some(Node::Folder(_))));
-                if folders {
-                    format!("Delete these {} items and everything in them?", group.len())
+                if any_folder && sessions > 0 {
+                    format!(
+                        "Delete these {} items and the {sessions_text} in them?",
+                        group.len()
+                    )
+                } else if any_folder {
+                    format!("Delete these {} items?", group.len())
                 } else {
                     format!("Delete these {} sessions?", group.len())
                 }
             } else if is_folder {
-                format!("Delete {name} and everything in it?")
+                match (sessions, folders) {
+                    (0, 0) => format!("Delete {name}?"),
+                    (0, _) => format!("Delete {name} and the {} in it?", plural(folders, "folder")),
+                    (_, 0) => format!("Delete {name} and the {sessions_text} in it?"),
+                    _ => format!(
+                        "Delete {name} and the {sessions_text} in {}?",
+                        plural(folders, "folder")
+                    ),
+                }
             } else {
                 format!("Delete {name}?")
             };
+            let open_line = (any_folder && open_now > 0).then(|| {
+                if open_now == 1 {
+                    "1 of them is open. Their tabs stay open.".to_string()
+                } else {
+                    format!("{open_now} of them are open. Their tabs stay open.")
+                }
+            });
             // Read first: the modal takes Escape for itself.
             let keep_key = ui.input(|i| i.key_pressed(Key::Escape));
             egui::Modal::new(egui::Id::unique("linecon-confirm-delete")).show(ui.ctx(), |ui| {
                 ui.set_width(340.0);
                 ui.label(RichText::new(question).size(15.0));
                 ui.add_space(4.0);
+                if let Some(line) = &open_line {
+                    ui.label(RichText::new(line).color(chrome.muted));
+                    ui.add_space(4.0);
+                }
                 ui.label(RichText::new("This cannot be undone.").color(chrome.muted));
                 ui.add_space(12.0);
                 ui.horizontal(|ui| {
@@ -593,10 +823,43 @@ impl App {
                 });
             });
         }
+        if let Some(id) = self.pending_connect_all {
+            let ids = self.direct_sessions(id);
+            let keep_key = ui.input(|i| i.key_pressed(Key::Escape));
+            egui::Modal::new(egui::Id::unique("linecon-confirm-connect-all")).show(
+                ui.ctx(),
+                |ui| {
+                    ui.set_width(340.0);
+                    ui.label(RichText::new(format!("Open {} sessions?", ids.len())).size(15.0));
+                    ui.add_space(12.0);
+                    ui.horizontal(|ui| {
+                        if ui.button("Open").clicked() {
+                            actions.push(TreeAction::ConnectAllNow(id));
+                        }
+                        let cancel = ui.button("Cancel");
+                        // Enter takes the harmless answer.
+                        if ui.memory(|m| m.focused().is_none()) {
+                            cancel.request_focus();
+                        }
+                        if cancel.clicked() || keep_key {
+                            self.pending_connect_all = None;
+                        }
+                    });
+                },
+            );
+        }
         egui::ScrollArea::vertical()
             .auto_shrink([false, false])
             .show(ui, |ui| {
                 // Out and back, not cloned: this runs every frame, over every session.
+                let multi = (self.marked.len() > 1).then(|| {
+                    let sessions = self
+                        .marked
+                        .iter()
+                        .filter(|m| matches!(self.config.find(**m), Some(Node::Session(_))))
+                        .count();
+                    (self.group_for(self.marked[0]).len(), sessions)
+                });
                 let nodes = std::mem::take(&mut self.config.nodes);
                 tree_rows(
                     ui,
@@ -606,6 +869,7 @@ impl App {
                     chrome,
                     self.selected_node,
                     &self.marked,
+                    multi,
                     self.copied_rows.is_some(),
                     self.scroll_to_node.take(),
                     &mut self.renaming,
@@ -619,7 +883,7 @@ impl App {
                     },
                 );
                 self.config.nodes = nodes;
-                if self.config.nodes.is_empty() {
+                if self.config.nodes.is_empty() && self.config_error.is_none() {
                     ui.add_space(12.0);
                     ui.label(RichText::new("No saved sessions yet.").color(chrome.muted));
                 }
@@ -631,6 +895,29 @@ impl App {
                 if below.clicked() {
                     self.selected_node = None;
                 }
+                let can_paste = self.copied_rows.is_some();
+                below.context_menu(|ui| {
+                    if ui.button("New session").clicked() {
+                        actions.push(TreeAction::NewSession(None));
+                        ui.close();
+                    }
+                    if ui.button("New folder").clicked() {
+                        actions.push(TreeAction::NewFolder(None));
+                        ui.close();
+                    }
+                    if ui
+                        .add_enabled(can_paste, egui::Button::new("Paste"))
+                        .clicked()
+                    {
+                        actions.push(TreeAction::PasteTopLevel);
+                        ui.close();
+                    }
+                    ui.separator();
+                    if ui.button("Import SSH config…").clicked() {
+                        actions.push(TreeAction::ImportSshConfig);
+                        ui.close();
+                    }
+                });
                 // Dropping on empty space moves back to the top level.
                 let rest = ui.allocate_response(ui.available_size(), Sense::click());
                 if let Some(payload) = rest.dnd_release_payload::<Id>() {
@@ -713,9 +1000,11 @@ impl App {
     }
 
     pub(super) fn add_folder_in_selection(&mut self) {
-        if let Some(id) = self.config.add_folder(self.selected_folder(), "New folder") {
+        let parent = self.selected_folder();
+        let name = self.config.free_name(parent, "New folder");
+        if let Some(id) = self.config.add_folder(parent, &name) {
             self.reveal_in_tree(id);
-            self.renaming = Some((id, "New folder".to_string()));
+            self.renaming = Some((id, name));
             self.dirty = true;
         }
     }
@@ -750,7 +1039,29 @@ impl App {
                 }
                 self.selected_node = Some(id);
             }
-            TreeAction::Open(id) => self.open_saved(id),
+            TreeAction::Open(id) => {
+                // On a marked row, every marked session opens.
+                let rows: Vec<Id> = if self.marked.len() > 1 && self.marked.contains(&id) {
+                    self.marked
+                        .iter()
+                        .copied()
+                        .filter(|m| matches!(self.config.find(*m), Some(Node::Session(_))))
+                        .collect()
+                } else {
+                    vec![id]
+                };
+                for row in rows {
+                    self.open_saved(row);
+                }
+            }
+            TreeAction::ConnectAll(id) => {
+                if self.direct_sessions(id).len() > CONNECT_ALL_ASKS_ABOVE {
+                    self.pending_connect_all = Some(id);
+                } else {
+                    self.connect_all(id);
+                }
+            }
+            TreeAction::ConnectAllNow(id) => self.connect_all(id),
             TreeAction::Toggle(id) => {
                 if let Some(Node::Folder(folder)) = self.config.find_mut(id) {
                     folder.collapsed = !folder.collapsed;
@@ -760,7 +1071,13 @@ impl App {
             TreeAction::Inspect(id) => self.inspector = Some(InspectTarget::Node(id)),
             TreeAction::StartRename(id, name) => self.renaming = Some((id, name)),
             TreeAction::FinishRename(id, name) => {
+                if self.config.name_taken_beside(id, &name) {
+                    // Stay in the box so the name can be changed; Esc still cancels.
+                    self.info = Some(format!("{name} is already used here"));
+                    return;
+                }
                 self.renaming = None;
+                self.info = None;
                 if !name.trim().is_empty() {
                     match self.config.find_mut(id) {
                         Some(Node::Folder(f)) => f.name = name,
@@ -775,9 +1092,10 @@ impl App {
                 self.start_new_session(parent, in_manager);
             }
             TreeAction::NewFolder(parent) => {
-                if let Some(id) = self.config.add_folder(parent, "New folder") {
+                let name = self.config.free_name(parent, "New folder");
+                if let Some(id) = self.config.add_folder(parent, &name) {
                     self.reveal_in_tree(id);
-                    self.renaming = Some((id, "New folder".to_string()));
+                    self.renaming = Some((id, name));
                     self.dirty = true;
                 }
             }
@@ -835,6 +1153,12 @@ impl App {
                 let parent = self.folder_at(id);
                 self.paste_rows(&rows, parent);
             }
+            TreeAction::PasteTopLevel => {
+                if let Some((rows, _)) = self.copied_rows.clone() {
+                    self.paste_rows(&rows, None);
+                }
+            }
+            TreeAction::ImportSshConfig => self.run_command(ctx, Command::ImportSshConfig),
             TreeAction::Duplicate(id) => {
                 let rows = self.group_for(id);
                 for row in rows {
@@ -844,6 +1168,34 @@ impl App {
                 }
             }
             TreeAction::Key(id, key, base) => self.tree_key(ctx, id, key, base),
+        }
+    }
+
+    /// The sessions directly in a folder, in the order shown.
+    fn direct_sessions(&self, id: Id) -> Vec<Id> {
+        match self.config.find(id) {
+            Some(Node::Folder(f)) => f
+                .children
+                .iter()
+                .filter(|c| matches!(c, Node::Session(_)))
+                .map(|c| c.id())
+                .collect(),
+            _ => Vec::new(),
+        }
+    }
+
+    /// Opens each session directly in the folder in its own tab, and leaves the first showing
+    /// with the keyboard on it.
+    fn connect_all(&mut self, id: Id) {
+        self.pending_connect_all = None;
+        let first = self.tabs().len();
+        for session in self.direct_sessions(id) {
+            self.open_saved(session);
+        }
+        if self.tabs().len() > first {
+            self.set_active_tab(first);
+            self.claim_keyboard = Some(self.tabs()[first].focused);
+            self.claim_fresh = true;
         }
     }
 
@@ -918,9 +1270,60 @@ impl App {
     }
 }
 
+fn capitalized(text: &str) -> String {
+    let mut chars = text.chars();
+    chars
+        .next()
+        .map_or_else(String::new, |c| c.to_uppercase().chain(chars).collect())
+}
+
+/// Past this many sessions, opening a folder's sessions asks first.
+const CONNECT_ALL_ASKS_ABOVE: usize = 10;
+
+/// "1 session", "2 sessions".
+fn plural(n: usize, word: &str) -> String {
+    if n == 1 {
+        format!("{n} {word}")
+    } else {
+        format!("{n} {word}s")
+    }
+}
+
+/// Counts what is inside a folder: its sessions at any depth, the folders in it, and how many
+/// of those sessions are open in a tab.
+fn tally(
+    nodes: &[Node],
+    open: &HashSet<Id>,
+    sessions: &mut usize,
+    folders: &mut usize,
+    open_now: &mut usize,
+) {
+    for node in nodes {
+        match node {
+            Node::Session(s) => {
+                *sessions += 1;
+                *open_now += usize::from(open.contains(&s.id));
+            }
+            Node::Folder(f) => {
+                *folders += 1;
+                tally(&f.children, open, sessions, folders, open_now);
+            }
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_protocol_tag_stays_clear_of_the_settings_button() {
+        let row = Rect::from_min_size(pos2(0.0, 0.0), vec2(240.0, 26.0));
+        assert!(
+            tag_anchor(row).x <= settings_button_rect(row).left(),
+            "the tag is drawn under the button"
+        );
+    }
 
     fn target(protocol: Protocol, host: &str, port: Option<u16>) -> Target {
         Target {

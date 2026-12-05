@@ -131,6 +131,25 @@ def get_clipboard():
     return subprocess.run(["pbpaste"], capture_output=True).stdout.decode(errors="replace").rstrip("\r\n")
 
 
+def wait_clipboard_change(timeout=10.0):
+    """Reads the clipboard once it no longer holds SENTINEL, or when the time runs out.
+
+    The copy happens in the app after the click, so on a slow machine it can land after a
+    fixed sleep. Waiting is not looser: the caller still compares the text exactly, and a
+    copy that never happens still reads SENTINEL and fails. The delay is printed when it
+    passes 2 seconds, so a slow copy shows up in the log before it turns into a failure.
+    """
+    start = time.monotonic()
+    got = get_clipboard()
+    while got == SENTINEL and time.monotonic() - start < timeout:
+        time.sleep(0.25)
+        got = get_clipboard()
+    waited = time.monotonic() - start
+    if waited > 2:
+        print(f"INFO  the copy took {waited:.1f}s to reach the clipboard", flush=True)
+    return got
+
+
 def screenshot(path, region=None):
     cmd = ["screencapture", "-x"]
     if region:
@@ -302,7 +321,8 @@ class Checks:
 
     def clipboard(self, name, wanted):
         time.sleep(1)
-        got = get_clipboard()
+        # A copy can land late on a slow machine; the clear check reads the sentinel at once.
+        got = get_clipboard() if wanted == SENTINEL else wait_clipboard_change()
         self.check(name, got == wanted, f"clipboard {wanted!r}", f"clipboard {got!r}")
 
 
