@@ -14,11 +14,12 @@ impl App {
         let pane = Pane::offline(spec, Arc::new(|| {}));
         pane.shared.core.lock().unwrap().feed(output);
         let id = self.add_pane(pane);
-        self.tabs.push(Tab {
+        self.tabs_mut().push(Tab {
             layout: Layout::Leaf(id),
             focused: id,
+            zoomed: None,
         });
-        self.active_tab = self.tabs.len() - 1;
+        self.set_active_tab(self.tabs().len() - 1);
     }
 
     pub fn split_demo(&mut self, output: &[u8]) {
@@ -27,7 +28,7 @@ impl App {
         let pane = Pane::offline(spec, Arc::new(|| {}));
         pane.shared.core.lock().unwrap().feed(output);
         let new = self.add_pane(pane);
-        let tab = &mut self.tabs[self.active_tab];
+        let tab = self.current_tab_mut().expect("a tab in front");
         tab.layout.split(focused, new, false);
     }
 
@@ -37,6 +38,32 @@ impl App {
 
     pub fn inspect(&mut self, id: Id) {
         self.inspector = Some(InspectTarget::Node(id));
+    }
+
+    /// What the settings are open on: `None` when closed, `Some(None)` for the global
+    /// settings, `Some(Some(id))` for a folder or session.
+    pub fn settings_open_for_test(&self) -> Option<Option<Id>> {
+        self.inspector.map(|t| match t {
+            InspectTarget::Root => None,
+            InspectTarget::Node(id) => Some(id),
+        })
+    }
+
+    /// The focused pane's terminal size, as (columns, rows).
+    pub fn focused_size_for_test(&self) -> (usize, usize) {
+        let id = self.focused_pane().expect("a focused pane");
+        let size = self.panes[&id].pane.shared.core.lock().unwrap().size();
+        (size.cols, size.rows)
+    }
+
+    /// Where the settings sheet was drawn last frame.
+    pub fn settings_sheet_rect_for_test(&self, ctx: &egui::Context) -> Option<egui::Rect> {
+        self.inspector?;
+        ctx.data(|d| d.get_temp::<egui::Rect>(egui::Id::unique(sheet::SHEET_ID)))
+    }
+
+    pub fn config_mut_for_test(&mut self) -> &mut Config {
+        &mut self.config
     }
 
     pub fn config_for_test(&self) -> &Config {
@@ -72,6 +99,7 @@ impl App {
             sha256: String::new(),
             can_install,
             page: String::new(),
+            companion: None,
         });
     }
 
@@ -85,8 +113,20 @@ impl App {
         self.finish_update_step(UpdateEvent::Checked { manual, result });
     }
 
-    /// Delivers the outcome of an install, as the install thread would.
+    /// Waits for the running update thread to report, and leaves what it sent waiting
+    /// for the next frame to pick up.
+    pub fn hold_update_thread_result_for_test(&mut self) {
+        let rx = self.update_rx.take().expect("no update thread is running");
+        let event = rx.recv().expect("the update thread sent nothing");
+        let (tx, rx) = std::sync::mpsc::channel();
+        tx.send(event).expect("the channel is open");
+        self.update_rx = Some(rx);
+    }
+
+    /// Delivers the outcome of an install, as the install thread would. Like a real
+    /// delivery, it takes the channel, so an earlier thread's result is not read later.
     pub fn finish_update_install_for_test(&mut self, result: Result<(), String>) {
+        self.update_rx = None;
         self.offer_update("0.0.2", true);
         let UpdateState::Offered(offer) =
             std::mem::replace(&mut self.update_state, UpdateState::Idle)
@@ -105,6 +145,32 @@ impl App {
             unreachable!()
         };
         self.update_state = UpdateState::Installed(offer);
+    }
+
+    pub fn change_passphrase_open_for_test(&self) -> bool {
+        self.change_passphrase.is_some()
+    }
+
+    pub fn change_passphrase_error_for_test(&self) -> Option<String> {
+        self.change_passphrase
+            .as_ref()
+            .and_then(|c| c.error.clone())
+    }
+
+    pub fn export_snippets_into_for_test(&mut self, dir: &std::path::Path) {
+        self.export_snippets_into(dir);
+    }
+
+    pub fn palette_labels_for_test(&self) -> Vec<String> {
+        self.palette_items().into_iter().map(|i| i.label).collect()
+    }
+
+    pub fn info_for_test(&self) -> Option<&str> {
+        self.info.as_deref()
+    }
+
+    pub fn import_snippets_for_test(&mut self, snippets: Vec<linecon_config::Snippet>) {
+        self.import_snippets(snippets);
     }
 
     pub fn show_info_for_test(&mut self, text: &str) {
@@ -127,8 +193,17 @@ impl App {
         self.panes[&self.focused_pane().unwrap()].quick
     }
 
+    /// The window whose drawing pass last drew the overlays.
+    pub fn overlay_window_for_test(&self) -> Option<usize> {
+        self.overlay_drawn_in
+    }
+
     pub fn palette_open_for_test(&self) -> bool {
         self.palette.is_some()
+    }
+
+    pub fn palette_selected_for_test(&self) -> Option<usize> {
+        self.palette.as_ref().map(|(_, selected)| *selected)
     }
 
     pub fn open_connection_finder_with(&mut self, query: &str) {
@@ -151,6 +226,21 @@ impl App {
         *shared.failure.lock().unwrap() = Some(failure);
     }
 
+    /// Closes the focused pane with the engine's reason for failing to open.
+    pub fn demo_closed_reason(&mut self, reason: &str) {
+        let id = self.focused_pane().unwrap();
+        *self.panes[&id].pane.shared.status.lock().unwrap() = Status::Closed {
+            reason: Some(reason.into()),
+        };
+    }
+
+    /// The device the focused pane will open.
+    pub fn focused_serial_line_for_test(&self) -> Option<String> {
+        let id = self.focused_pane()?;
+        let line = self.panes[&id].pane.spec.settings.get("SerialLine");
+        line.map(str::to_string)
+    }
+
     pub fn demo_pending(&mut self, pending: Pending) {
         let id = self.focused_pane().unwrap();
         *self.panes[&id].pane.shared.pending.lock().unwrap() = Some(pending);
@@ -164,6 +254,36 @@ impl App {
 
     pub fn remember_ticked_for_test(&self) -> bool {
         self.panes[&self.focused_pane().unwrap()].remember_login
+    }
+
+    pub fn set_focused_auto_reconnect_for_test(&mut self) {
+        let id = self.focused_pane().unwrap();
+        self.panes.get_mut(&id).unwrap().pane.spec.auto_reconnect = true;
+    }
+
+    pub fn focused_retry_pending_for_test(&self) -> bool {
+        self.panes[&self.focused_pane().unwrap()]
+            .pane
+            .reconnect_at
+            .is_some()
+    }
+
+    /// Drops the question the focused pane is showing, as answering it would.
+    pub fn clear_focused_pending_for_test(&mut self) {
+        let id = self.focused_pane().unwrap();
+        *self.panes[&id].pane.shared.pending.lock().unwrap() = None;
+    }
+
+    /// Makes the focused pane look like it connects through a jump host.
+    pub fn set_focused_jump_host_for_test(&mut self) {
+        let id = self.focused_pane().unwrap();
+        self.panes
+            .get_mut(&id)
+            .unwrap()
+            .pane
+            .spec
+            .settings
+            .set("ProxyHost", "bastion.example");
     }
 
     pub fn quick_open(&mut self, text: &str) {
@@ -181,9 +301,36 @@ impl App {
         self.open_in_new_tab(spec);
     }
 
+    /// Like `quick_open`, logging from the start as the root's settings say.
+    pub fn quick_open_logged(&mut self, text: &str) {
+        let (target, user) = parse_quick_connect(text).unwrap();
+        let spec = self.spec_for(&target.host.clone(), None, &target, &user);
+        self.open_in_new_tab(spec);
+    }
+
+    pub fn settings_section_for_test(&self) -> String {
+        format!("{:?}", self.settings_section)
+    }
+
+    pub fn start_focused_log_for_test(&self) -> Result<std::path::PathBuf, String> {
+        self.panes[&self.focused_pane().unwrap()].pane.start_log()
+    }
+
     pub fn focused_log_for_test(&self) -> (bool, Option<std::path::PathBuf>) {
         let entry = &self.panes[&self.focused_pane().unwrap()];
         (entry.pane.is_logging(), entry.pane.log_file())
+    }
+
+    pub fn folder_pick_asked_for_test(&self) -> bool {
+        self.folder_pick_asked
+    }
+
+    pub fn set_root_log_dir_for_test(&mut self, dir: &str) {
+        self.set_log_dir(InspectTarget::Root, dir.to_string());
+    }
+
+    pub fn root_log_dir_for_test(&self) -> Option<String> {
+        self.config.settings.log_dir.clone()
     }
 
     pub fn revealed_for_test(&self) -> Option<std::path::PathBuf> {
@@ -205,6 +352,34 @@ impl App {
     pub fn demo_files(&mut self, sftp: SftpPane) {
         let id = self.focused_pane().unwrap();
         self.panes.get_mut(&id).unwrap().sftp = Some(sftp);
+    }
+
+    /// True while the focused pane's file browser has a command in flight.
+    pub fn files_pane_busy(&self) -> bool {
+        let id = self.focused_pane().unwrap();
+        self.panes[&id]
+            .sftp
+            .as_ref()
+            .is_some_and(|s| s.state.lock().unwrap().busy)
+    }
+
+    pub fn files_open(&self) -> bool {
+        let id = self.focused_pane().unwrap();
+        self.panes.get(&id).unwrap().sftp.is_some()
+    }
+
+    /// Open the rename form on the focused pane's file browser.
+    pub fn demo_start_rename(&mut self, name: &str) {
+        let id = self.focused_pane().unwrap();
+        let sftp = self.panes.get_mut(&id).unwrap().sftp.as_mut().unwrap();
+        sftp.renaming = Some((name.into(), name.into()));
+    }
+
+    /// (new folder form open, rename form open) on the focused pane's file browser.
+    pub fn files_forms_open(&self) -> (bool, bool) {
+        let id = self.focused_pane().unwrap();
+        let sftp = self.panes.get(&id).unwrap().sftp.as_ref().unwrap();
+        (sftp.new_folder.is_some(), sftp.renaming.is_some())
     }
 
     pub fn set_focused_agent_access(&mut self, access: Access) {
@@ -230,16 +405,53 @@ impl App {
             .is_some_and(|id| ctx.memory(|m| m.has_focus(terminal_id(id))))
     }
 
+    /// True once the focused pane's session has ended.
+    pub fn focused_pane_closed_for_test(&self) -> bool {
+        self.focused_pane()
+            .and_then(|id| self.panes.get(&id))
+            .is_some_and(|e| matches!(e.pane.status(), crate::pane::Status::Closed { .. }))
+    }
+
     pub fn open_manager_for_test(&mut self) {
         self.manager_open = true;
+    }
+
+    pub fn proposal_area_for_test(&self) -> (egui::Rect, f32) {
+        (self.proposal_area, self.proposal_card_right)
     }
 
     pub fn agent_log_for_test(&self) -> std::path::PathBuf {
         self.agent_log_file()
     }
 
+    /// "New folder" at the top level, as the sidebar "+" menu does it; the new folder's id.
+    pub fn new_folder_for_test(&mut self) -> Id {
+        self.apply_tree_action(
+            &egui::Context::default(),
+            sidebar::TreeAction::NewFolder(None),
+        );
+        self.renaming.as_ref().map(|(id, _)| *id).unwrap()
+    }
+
+    /// Press Enter in the sidebar's rename box with `name` typed.
+    pub fn finish_rename_for_test(&mut self, id: Id, name: &str) {
+        self.apply_tree_action(
+            &egui::Context::default(),
+            sidebar::TreeAction::FinishRename(id, name.to_string()),
+        );
+    }
+
+    pub fn start_rename_for_test(&mut self, id: Id) {
+        let name = self.config.find(id).map(|n| n.name().to_string());
+        self.renaming = name.map(|n| (id, n));
+    }
+
     pub fn renaming_for_test(&self) -> bool {
         self.renaming.is_some()
+    }
+
+    pub fn marked_for_test(&self) -> Vec<Id> {
+        self.marked.clone()
     }
 
     pub fn selected_for_test(&self) -> Option<Id> {
@@ -250,6 +462,10 @@ impl App {
         self.sidebar_open
     }
 
+    pub fn set_approve_hold_for_test(&mut self, hold: std::time::Duration) {
+        self.approve_hold = hold;
+    }
+
     pub fn hide_sidebar_for_test(&mut self) {
         self.sidebar_open = false;
     }
@@ -258,16 +474,73 @@ impl App {
         self.unlock = Some(Unlock::default());
     }
 
+    pub fn unlock_open_for_test(&self) -> bool {
+        self.unlock.is_some()
+    }
+
     pub fn unlock_error_for_test(&self) -> Option<String> {
         self.unlock.as_ref().and_then(|u| u.error.clone())
+    }
+
+    pub fn unlock_vault_for_test(&mut self, passphrase: &str) {
+        self.vault.lock().unwrap().unlock(passphrase).unwrap();
     }
 
     pub fn vault_locked_for_test(&self) -> bool {
         self.vault.lock().unwrap().is_locked()
     }
 
+    /// The ratio of every split in the active tab, outermost first.
+    pub fn split_ratios_for_test(&self) -> Vec<f32> {
+        fn walk(layout: &Layout, out: &mut Vec<f32>) {
+            if let Layout::Split { ratio, a, b, .. } = layout {
+                out.push(*ratio);
+                walk(a, out);
+                walk(b, out);
+            }
+        }
+        let mut out = Vec::new();
+        if let Some(tab) = self.current_tab() {
+            walk(&tab.layout, &mut out);
+        }
+        out
+    }
+
+    /// Every menu entry's label with the key it shows, or nothing.
+    pub fn session_menu_hints_for_test(&self) -> Vec<(String, String)> {
+        menus::menu_columns(false, false)
+            .into_iter()
+            .flat_map(|(_, entries)| entries)
+            .flatten()
+            .map(|e| {
+                (
+                    e.label.to_string(),
+                    e.shortcut.map(|c| c.text()).unwrap_or_default(),
+                )
+            })
+            .collect()
+    }
+
+    pub fn zoomed_for_test(&self) -> bool {
+        self.current_tab().is_some_and(|t| t.zoom().is_some())
+    }
+
+    pub fn focused_pane_for_test(&self) -> Option<PaneId> {
+        self.focused_pane()
+    }
+
+    pub fn error_for_test(&self) -> Option<String> {
+        self.error.clone()
+    }
+
+    pub fn ask_paste_for_test(&mut self, text: &str) {
+        if let Some(id) = self.focused_pane() {
+            self.paste_confirm = Some((id, text.to_string()));
+        }
+    }
+
     pub fn tab_count_for_test(&self) -> usize {
-        self.tabs.len()
+        self.tabs().len()
     }
 
     pub fn tab_title_for_test(&self) -> Option<String> {
@@ -295,13 +568,38 @@ impl App {
     pub fn save_for_test(&mut self) {
         self.save_if_needed();
         match self.saver.wait(std::time::Duration::from_secs(10)) {
-            Some(Ok(())) => {
-                self.save_error = None;
-                self.last_failed_save = None;
-            }
+            Some(Ok(())) => self.save_recovered(),
             Some(Err(e)) => self.save_failed(e),
             None => {}
         }
+    }
+
+    /// Waits for a save already handed to the saver's thread, without starting one.
+    pub fn wait_for_save_for_test(&mut self) {
+        let _ = self.saver.wait(std::time::Duration::from_secs(10));
+    }
+
+    pub fn unsaved_ask_pending_for_test(&self) -> bool {
+        self.unsaved.is_some()
+    }
+
+    pub fn set_unsaved_copy_path_for_test(&mut self, path: &std::path::Path) {
+        if let Some(ask) = &mut self.unsaved {
+            ask.copy_path = path.display().to_string();
+        }
+    }
+
+    pub fn config_has_folder_for_test(&self, name: &str) -> bool {
+        self.config.nodes.iter().any(|n| n.name() == name)
+    }
+
+    pub fn can_save_for_test(&self) -> bool {
+        self.can_save()
+    }
+
+    /// The save made when the program stops or restarts.
+    pub fn save_now_for_test(&mut self) {
+        self.save_now();
     }
 
     pub fn config_error_clear_for_test(&mut self) {
@@ -319,6 +617,47 @@ impl App {
     pub fn open_search_for_test(&mut self) {
         let id = self.focused_pane().unwrap();
         self.panes.get_mut(&id).unwrap().search.open = true;
+    }
+
+    /// Writes output into the focused pane as if the device had sent it.
+    pub fn feed_focused_for_test(&mut self, output: &[u8]) {
+        let id = self.focused_pane().unwrap();
+        self.panes[&id]
+            .pane
+            .shared
+            .core
+            .lock()
+            .unwrap()
+            .feed(output);
+    }
+
+    /// Opens the search with some text, for the layout tests.
+    pub fn search_for_test(&mut self, query: &str) {
+        let id = self.focused_pane().unwrap();
+        let entry = self.panes.get_mut(&id).unwrap();
+        entry.search.open = true;
+        entry.search.query = query.into();
+        entry.search.current = None;
+        crate::terminal_view::search_step(&entry.pane, &mut entry.search, false);
+    }
+
+    /// The focused pane's search bar and current match, as last drawn.
+    pub fn search_rects_for_test(&self) -> (Option<egui::Rect>, Option<egui::Rect>) {
+        let search = &self.panes[&self.focused_pane().unwrap()].search;
+        (search.bar, search.match_rect)
+    }
+
+    /// Takes the keyboard out of the search box, as a click in the terminal would.
+    pub fn blur_search_for_test(&self, ctx: &egui::Context) {
+        let id = self.focused_pane().unwrap();
+        ctx.memory_mut(|m| m.surrender_focus(super::panes::search_field_id(id)));
+    }
+
+    /// How many matches the focused pane marks on screen.
+    pub fn marked_matches_for_test(&self) -> usize {
+        let entry = &self.panes[&self.focused_pane().unwrap()];
+        let core = entry.pane.shared.core.lock().unwrap();
+        crate::terminal_view::visible_matches(&core.term, &entry.search).len()
     }
 
     pub fn search_open_for_test(&self) -> bool {
@@ -421,7 +760,7 @@ impl App {
     /// Every tab's panes exist, and every pane belongs to exactly one tab.
     pub fn assert_tabs_consistent(&self) {
         let mut seen = Vec::new();
-        for tab in &self.tabs {
+        for tab in self.windows.iter().flat_map(|w| &w.tabs) {
             let mut ids = Vec::new();
             tab.layout.panes(&mut ids);
             assert!(
@@ -437,7 +776,7 @@ impl App {
     }
 
     pub fn break_a_tab_for_test(&mut self) {
-        let tab = &mut self.tabs[self.active_tab];
+        let tab = self.current_tab_mut().expect("a tab in front");
         tab.layout = Layout::Leaf(9999);
         tab.focused = 9999;
     }
@@ -464,22 +803,211 @@ impl App {
 
     pub fn close_tab_for_test(&mut self, index: usize) {
         let mut panes = Vec::new();
-        self.tabs[index].layout.panes(&mut panes);
+        self.tabs()[index].layout.panes(&mut panes);
         for pane in panes {
             self.close_pane(pane);
         }
     }
 
     pub fn set_active_tab_for_test(&mut self, index: usize) {
-        self.active_tab = index;
+        self.set_active_tab(index);
     }
 
     pub fn active_tab_for_test(&self) -> usize {
-        self.active_tab
+        self.active_tab()
+    }
+
+    /// Each tab's name, left to right.
+    pub fn tab_names_for_test(&self) -> Vec<String> {
+        self.tabs()
+            .iter()
+            .map(|tab| self.panes[&tab.focused].pane.spec.name.clone())
+            .collect()
+    }
+
+    /// Each window's tab names, main window first.
+    pub fn window_tabs_for_test(&self) -> Vec<Vec<String>> {
+        self.windows
+            .iter()
+            .map(|w| {
+                w.tabs
+                    .iter()
+                    .map(|tab| self.panes[&tab.focused].pane.spec.name.clone())
+                    .collect()
+            })
+            .collect()
+    }
+
+    /// Each tab of a window: its panes and the one focused.
+    pub fn window_panes_for_test(&self, window: usize) -> Vec<(Vec<PaneId>, PaneId)> {
+        self.windows[window]
+            .tabs
+            .iter()
+            .map(|tab| {
+                let mut panes = Vec::new();
+                tab.layout.panes(&mut panes);
+                (panes, tab.focused)
+            })
+            .collect()
+    }
+
+    /// Whether a pane draws its output less often, being out of view.
+    pub fn pane_out_of_view_for_test(&self, id: PaneId) -> bool {
+        self.panes[&id]
+            .pane
+            .shared
+            .out_of_view
+            .load(std::sync::atomic::Ordering::Relaxed)
+    }
+
+    /// Whether a pane's screen shows `text`.
+    pub fn pane_screen_contains_for_test(&self, id: PaneId, text: &str) -> bool {
+        let core = self.panes[&id].pane.shared.core.lock().unwrap();
+        core.visible_lines().iter().any(|line| line.contains(text))
+    }
+
+    /// Every pane shows what is sent to it, so a test can see broadcast keys arrive.
+    pub fn local_echo_everywhere_for_test(&self) {
+        for entry in self.panes.values() {
+            entry
+                .pane
+                .shared
+                .local_echo
+                .store(true, std::sync::atomic::Ordering::SeqCst);
+        }
+    }
+
+    /// What has been typed into the focused pane's login card.
+    pub fn focused_answers_for_test(&self) -> Vec<String> {
+        self.panes[&self.focused_pane().unwrap()].answers.clone()
+    }
+
+    /// The focused pane's file browser, if open.
+    pub fn focused_files_for_test(&self) -> Option<&SftpPane> {
+        self.panes[&self.focused_pane().unwrap()].sftp.as_ref()
+    }
+
+    pub fn front_window_for_test(&self) -> usize {
+        self.front()
+    }
+
+    /// As if `command` were chosen from the native menu bar while `drawn` is being drawn.
+    pub fn choose_native_menu_for_test(
+        &mut self,
+        ctx: &egui::Context,
+        drawn: usize,
+        command: Command,
+    ) {
+        self.current = drawn;
+        self.run_menu_commands(ctx, vec![command]);
+        self.current = self.front();
+    }
+
+    pub fn remembered_sessions_for_test(&self) -> Vec<Id> {
+        self.remembered_now().open_sessions
+    }
+
+    pub fn bring_to_front_for_test(&mut self, window: usize) {
+        self.bring_to_front(window);
+    }
+
+    pub fn window_title_for_test(&self, window: usize) -> String {
+        self.window_title(window)
+    }
+
+    pub fn tab_dragging_for_test(&self) -> bool {
+        self.tab_drag.is_some()
+    }
+
+    /// A tab of window `src` held over window `dst`'s row at `slot`, as the pointer would
+    /// put it there. It stays there until `release_tab_drag_for_test`.
+    pub fn drag_tab_onto_row_for_test(&mut self, src: usize, tab: usize, dst: usize, slot: usize) {
+        self.tab_drag = Some(super::TabDrag {
+            window: src,
+            tab,
+            grab: egui::Vec2::ZERO,
+            last_pos: None,
+            target: super::DropTarget::Row { window: dst, slot },
+            pinned: Some(false),
+        });
+    }
+
+    /// Holds tab `tab` of window `src` over the `side` edge ("left", "right", "top" or
+    /// "bottom") of `pane` in window `dst`, until `release_tab_drag_for_test`.
+    pub fn drag_tab_onto_pane_for_test(
+        &mut self,
+        src: usize,
+        tab: usize,
+        dst: usize,
+        pane: PaneId,
+        side: &str,
+    ) {
+        let side = match side {
+            "left" => super::windows::Side::Left,
+            "right" => super::windows::Side::Right,
+            "top" => super::windows::Side::Top,
+            "bottom" => super::windows::Side::Bottom,
+            other => panic!("no side {other}"),
+        };
+        self.tab_drag = Some(super::TabDrag {
+            window: src,
+            tab,
+            grab: egui::Vec2::ZERO,
+            last_pos: None,
+            target: super::DropTarget::PaneEdge {
+                window: dst,
+                pane,
+                side,
+            },
+            pinned: Some(false),
+        });
+    }
+
+    /// Each pane of window `window`'s tab in front, and where it was last drawn.
+    pub fn window_pane_rects_for_test(&self, window: usize) -> Vec<(PaneId, egui::Rect)> {
+        self.windows[window].panes.clone()
+    }
+
+    /// Where tab `tab` of window `src` would land with the pointer at `pos` in that window,
+    /// as the drop target's debug text.
+    pub fn drop_target_for_test(&mut self, src: usize, tab: usize, pos: egui::Pos2) -> String {
+        let drag = super::TabDrag {
+            window: src,
+            tab,
+            grab: egui::Vec2::ZERO,
+            last_pos: None,
+            target: super::DropTarget::Nothing,
+            pinned: None,
+        };
+        let current = std::mem::replace(&mut self.current, src);
+        let places = self.windows[src].row.clone();
+        let target = self.drop_target(&drag, Some(pos), &places);
+        self.current = current;
+        format!("{target:?}")
+    }
+
+    /// Lets go of the tab held by `drag_tab_onto_row_for_test`.
+    pub fn release_tab_drag_for_test(&mut self) {
+        if let Some(drag) = self.tab_drag.as_mut() {
+            drag.pinned = Some(true);
+        }
+    }
+
+    /// Sets where each window is on screen, as the windows would report it.
+    pub fn set_window_screens_for_test(&mut self, screens: Vec<Option<egui::Rect>>) {
+        for (window, screen) in self.windows.iter_mut().zip(screens) {
+            window.screen = screen;
+        }
+    }
+
+    /// The window other than `source` under `point` on screen, `Some(None)` for none, or
+    /// `None` when window positions are not known.
+    pub fn window_under_for_test(&self, source: usize, point: egui::Pos2) -> Option<Option<usize>> {
+        self.window_under(source, point)
     }
 
     pub fn tab_count(&self) -> usize {
-        self.tabs.len()
+        self.tabs().len()
     }
 
     pub fn pane_count(&self) -> usize {
@@ -490,4 +1018,40 @@ impl App {
         let id = self.focused_pane().unwrap();
         self.close_pane(id);
     }
+
+    /// Sets every pane live, as if each session were connected.
+    pub fn set_all_live_for_test(&mut self) {
+        for entry in self.panes.values() {
+            *entry.pane.shared.status.lock().unwrap() = Status::Live;
+        }
+    }
+
+    pub fn close_ask_pending_for_test(&self) -> bool {
+        self.close_ask.is_some()
+    }
+
+    pub fn quitting_for_test(&self) -> bool {
+        self.quitting
+    }
+
+    pub fn quit_for_test(&mut self) {
+        self.ask_to_close(&egui::Context::default(), CloseAsk::Quit);
+    }
+}
+
+pub fn log_folder_problem_for_test(dir: &std::path::Path) -> Option<String> {
+    super::inspector::log_folder_problem(dir)
+}
+
+/// Asks for the folder check answer, counting how often `check` really ran.
+pub fn cached_log_folder_problem_for_test(
+    ctx: &egui::Context,
+    shown: &str,
+    runs: &std::sync::Arc<std::sync::atomic::AtomicUsize>,
+) -> Option<String> {
+    let runs = runs.clone();
+    super::inspector::cached_log_folder_problem(ctx, egui::Id::unique("test"), shown, move |p| {
+        runs.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+        Some(format!("checked {}", p.display()))
+    })
 }

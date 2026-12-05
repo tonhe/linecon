@@ -12,6 +12,22 @@ behind. On Windows the quick connect box is found by its screen reader name.
 Known gap: on Windows, Ctrl+V with an empty clipboard sends nothing. egui-winit turns Ctrl+V
 into a paste and drops the key when there is no text to paste.
 
+## Launch check (Windows)
+
+`windows_launch.py` starts a portable copy through the shell's open action from `pythonw`,
+which has no console, the same call Explorer makes on a double-click. It watches every
+top-level window shown during startup (a window event hook plus a list of windows every
+10 ms) until the main window has been up for a second, and fails, naming the window's class,
+title and process, if any other window shows. Then it runs `--help` from bash and checks the
+text appears there and bash gets exit code 0. It needs build 26100 or later (windows-2025 in
+CI); older Windows ignores the manifest setting it checks (#462).
+
+    python tests/desktop/windows_launch.py target/release/linecon.exe launch-screen.png
+
+`steps.py` is shared by the scripts that use it: `LINECON_DESKTOP_REPEAT=N` runs the script N
+times, and `LINECON_DESKTOP_BREAK=<step name>` turns one step's result around to prove the
+script can fail there. The normal CI run sets neither.
+
 ## Dialog and mouse checks (Windows)
 
 `windows_dialogs.py` runs after the key checks. It starts an unprivileged OpenSSH server on a

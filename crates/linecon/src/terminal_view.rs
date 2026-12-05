@@ -4,7 +4,7 @@ use alacritty_terminal::grid::{Dimensions, Scroll};
 use alacritty_terminal::index::{Boundary, Column, Direction, Line, Point, Side};
 use alacritty_terminal::selection::{Selection, SelectionType};
 use alacritty_terminal::term::cell::Flags;
-use alacritty_terminal::term::search::RegexSearch;
+use alacritty_terminal::term::search::{RegexIter, RegexSearch};
 use alacritty_terminal::term::TermMode;
 use alacritty_terminal::vte::ansi::{Color, CursorShape, NamedColor};
 use egui::{
@@ -28,6 +28,114 @@ pub struct Search {
     /// Grid range of the current match, for highlighting.
     pub current: Option<(Point, Point)>,
     pub no_match: bool,
+    /// The text is not a pattern that can be read (only with `regex` on).
+    pub bad_pattern: bool,
+    /// Read the text as a regular expression instead of exactly as typed.
+    pub regex: bool,
+    /// Capital letters must match capital letters.
+    pub match_case: bool,
+    /// Where the bar was drawn and where the current match is, last frame.
+    pub bar: Option<Rect>,
+    pub match_rect: Option<Rect>,
+}
+
+/// Room kept between the search bar and the pane's edges.
+const BAR_MARGIN: f32 = 8.0;
+const BAR_WIDTH: f32 = 308.0;
+const BAR_HEIGHT: f32 = 38.0;
+
+/// Where the search bar goes in a pane: the top right corner, as wide as fits inside the
+/// pane, and the bottom right instead when the current match is under it.
+pub fn search_bar_rect(pane: Rect, current: Option<Rect>) -> Rect {
+    let width = BAR_WIDTH.min((pane.width() - 2.0 * BAR_MARGIN).max(0.0));
+    let at = |top: f32| {
+        Rect::from_min_size(
+            pos2(pane.right() - BAR_MARGIN - width, top),
+            vec2(width, BAR_HEIGHT),
+        )
+    };
+    let top = at(pane.top() + BAR_MARGIN);
+    match current {
+        Some(m) if m.intersects(top.expand(2.0)) => at(pane.bottom() - BAR_MARGIN - BAR_HEIGHT),
+        _ => top,
+    }
+}
+
+/// Screen rectangle of the current match's first line, if it is on screen.
+pub fn match_rect(
+    pane: &Pane,
+    rect: Rect,
+    font_size: f32,
+    ui: &Ui,
+    search: &Search,
+) -> Option<Rect> {
+    let (start, end) = search.current?;
+    let cell = cell_size(ui, &mono_font(font_size, false, false));
+    let core = pane.shared.core.lock().unwrap();
+    let row = start.line.0 + core.term.grid().display_offset() as i32;
+    if row < 0 || row >= core.term.screen_lines() as i32 {
+        return None;
+    }
+    let last = if end.line == start.line {
+        end.column.0
+    } else {
+        core.term.last_column().0
+    };
+    let origin = pos2(rect.left() + PADDING, rect.top() + PADDING);
+    Some(Rect::from_min_max(
+        pos2(
+            origin.x + start.column.0 as f32 * cell.x,
+            origin.y + row as f32 * cell.y,
+        ),
+        pos2(
+            origin.x + (last + 1) as f32 * cell.x,
+            origin.y + (row + 1) as f32 * cell.y,
+        ),
+    ))
+}
+
+/// The pattern the search engine is given for the typed text. It is escaped unless the
+/// pattern toggle is on, and its case rule is stated outright, because the engine would
+/// otherwise decide by itself from whether the text has a capital letter.
+fn search_pattern(search: &Search) -> String {
+    let case = if search.match_case { "(?-i)" } else { "(?i)" };
+    if search.regex {
+        return format!("{case}{}", search.query);
+    }
+    let mut out = String::from(case);
+    for c in search.query.chars() {
+        if "\\.+*?()|[]{}^$#&-~".contains(c) {
+            out.push('\\');
+        }
+        out.push(c);
+    }
+    out
+}
+
+/// Most matches marked at once, so a pattern that matches everything stays cheap.
+const MAX_MARKS: usize = 1000;
+
+/// Every match of the search in the lines on screen, in order.
+pub fn visible_matches<T>(
+    term: &alacritty_terminal::Term<T>,
+    search: &Search,
+) -> Vec<(Point, Point)> {
+    if search.query.is_empty() {
+        return Vec::new();
+    }
+    let Ok(mut regex) = RegexSearch::new(&search_pattern(search)) else {
+        return Vec::new();
+    };
+    let offset = term.grid().display_offset() as i32;
+    let start = Point::new(Line(-offset), Column(0));
+    let end = Point::new(
+        Line(term.screen_lines() as i32 - 1 - offset),
+        term.last_column(),
+    );
+    RegexIter::new(start, end, Direction::Right, term, &mut regex)
+        .take(MAX_MARKS)
+        .map(|m| (*m.start(), *m.end()))
+        .collect()
 }
 
 /// What the view wants the app to do.
@@ -43,11 +151,18 @@ pub struct ViewOutput {
 /// Only keys that do something here. Others go to the device: Ctrl+Shift+6 is how Cisco
 /// gear is escaped from.
 fn is_app_shortcut(key: egui::Key, m: Modifiers) -> bool {
-    use egui::Key::{B, C, D, E, F, I, K, O, P, R, S, T, V, W};
+    use egui::Key::{Pause, B, C, D, E, F, I, J, K, O, P, R, S, T, V, W};
     if cfg!(target_os = "macos") {
         m.mac_cmd
     } else {
-        m.ctrl && m.shift && matches!(key, B | C | D | E | F | I | K | O | P | R | S | T | V | W)
+        // Ctrl+Break is Send Break, as in PuTTY.
+        (m.ctrl && !m.shift && key == Pause)
+            || (m.ctrl
+                && m.shift
+                && matches!(
+                    key,
+                    B | C | D | E | F | I | J | K | O | P | R | S | T | V | W
+                ))
     }
 }
 
@@ -161,6 +276,13 @@ pub fn show(
     let selection = content.selection;
     let cursor = content.cursor;
     let mode = content.mode;
+    // Every match on screen gets a quiet mark while the bar is open; the current one stays
+    // strong.
+    let marks = if search.open {
+        visible_matches(term, search)
+    } else {
+        Vec::new()
+    };
     let mut run = String::new();
     let mut run_start = 0usize;
     let mut run_line = i32::MIN;
@@ -229,6 +351,10 @@ pub fn show(
         let in_match = search
             .current
             .is_some_and(|(a, b)| a <= point && point <= b);
+        let marked = !in_match && {
+            let first = marks.partition_point(|&(_, end)| end < point);
+            marks.get(first).is_some_and(|&(start, _)| start <= point)
+        };
         let width_cells = if c.flags.contains(Flags::WIDE_CHAR) {
             2.0
         } else {
@@ -242,6 +368,12 @@ pub fn show(
             fg = theme.background;
         } else if selected {
             painter.rect_filled(cell_rect, CornerRadius::ZERO, to_color32(theme.selection));
+        } else if marked {
+            painter.rect_filled(
+                cell_rect,
+                CornerRadius::ZERO,
+                to_color32(theme.ansi[3]).gamma_multiply(0.35),
+            );
         } else if !is_default_bg {
             painter.rect_filled(cell_rect, CornerRadius::ZERO, to_color32(bg));
         }
@@ -752,12 +884,13 @@ fn handle_mouse(
 /// Finds the next match from the current one, scrolling it into view.
 pub fn search_step(pane: &Pane, search: &mut Search, forward: bool) {
     search.no_match = false;
+    search.bad_pattern = false;
     let previous = search.current.take();
     if search.query.is_empty() {
         return;
     }
-    let Ok(mut regex) = RegexSearch::new(&search.query) else {
-        search.no_match = true;
+    let Ok(mut regex) = RegexSearch::new(&search_pattern(search)) else {
+        search.bad_pattern = true;
         return;
     };
     let mut core = pane.shared.core.lock().unwrap();
@@ -846,6 +979,17 @@ mod tests {
             for key in [egui::Key::C, egui::Key::V, egui::Key::P, egui::Key::D] {
                 assert!(is_app_shortcut(key, ctrl_shift), "{key:?}");
             }
+        }
+    }
+
+    /// Send Break's keys are the program's, so they never reach the device as typed text.
+    #[test]
+    fn send_break_keys_are_kept_from_the_device() {
+        let ctrl_shift = Modifiers::CTRL | Modifiers::SHIFT;
+        if cfg!(target_os = "macos") {
+            assert!(is_app_shortcut(egui::Key::J, Modifiers::MAC_CMD));
+        } else {
+            assert!(is_app_shortcut(egui::Key::J, ctrl_shift));
         }
     }
 
