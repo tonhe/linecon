@@ -175,6 +175,10 @@ impl App {
             .unwrap_or_else(|| self.config.resolve_root());
         let font_size = resolved.font_size.value as f32;
         let highlight = resolved.highlight_keywords.value;
+        let prefs = terminal_view::Prefs {
+            right_click: resolved.right_click.value,
+            backspace_key: resolved.backspace_key.value,
+        };
         let is_focused_pane = self.focused_pane() == Some(id);
         let overlay_open = self.palette.is_some()
             || self.inspector.is_some()
@@ -249,6 +253,7 @@ impl App {
             &theme,
             font_size,
             highlight,
+            prefs,
             focused,
             &entry.search,
             &mut entry.anchor,

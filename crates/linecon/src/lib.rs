@@ -5,6 +5,7 @@
 //! `src/main.rs` and, for Windows shells, `src/bin/linecon-cli.rs`.
 
 mod app;
+mod caps_lock;
 mod cli;
 #[cfg(not(target_os = "macos"))]
 mod cpu_paint;
@@ -89,6 +90,20 @@ fn renderers() -> [eframe::Renderer; 2] {
         [Wgpu, Glow]
     } else {
         [Glow, Wgpu]
+    }
+}
+
+/// Tells macOS not to merge windows into a system tab bar under the title bar. linecon has its
+/// own tabs, and the system bar would show a second row with a doubled name.
+#[cfg(target_os = "macos")]
+fn opt_out_of_system_window_tabs() {
+    use objc2::runtime::Bool;
+    use objc2::{class, msg_send};
+    #[link(name = "AppKit", kind = "framework")]
+    extern "C" {}
+    // SAFETY: a class method on NSWindow that takes one BOOL and returns nothing.
+    unsafe {
+        let _: () = msg_send![class!(NSWindow), setAllowsAutomaticWindowTabbing: Bool::NO];
     }
 }
 
@@ -185,6 +200,8 @@ fn run_window(smoke: Option<std::path::PathBuf>, open: Option<String>) -> i32 {
         let location = location.clone();
         let smoke = smoke.clone();
         let open = open.clone();
+        #[cfg(target_os = "macos")]
+        opt_out_of_system_window_tabs();
         let result = eframe::run_native(
             "linecon",
             options,
