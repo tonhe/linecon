@@ -236,7 +236,7 @@ def paste_checks(window, device):
     set_clipboard_text(many)
     device.take()
     keyboard.send_keys("+{INSERT}", pause=0.05)
-    hit = wait_text(window, "Paste 2 lines?")
+    hit = wait_text(window, "Paste 2 lines")
     device.record("a multi-line paste asks first", bool(hit), f": {hit[:1]}")
     if not hit:
         screenshot("press-paste-card-missing.png")
@@ -244,12 +244,12 @@ def paste_checks(window, device):
     time.sleep(1)
     device.record("nothing is sent while the paste card is open", device.take() == b"")
     press(window, "Cancel")
-    device.record("the paste card closes on Cancel", wait_gone(window, "Paste 2 lines?"))
+    device.record("the paste card closes on Cancel", wait_gone(window, "Paste 2 lines"))
     time.sleep(1)
     device.record("cancelling a multi-line paste sends nothing", device.take() == b"")
 
     keyboard.send_keys("+{INSERT}", pause=0.05)
-    hit = wait_text(window, "Paste 2 lines?")
+    hit = wait_text(window, "Paste 2 lines")
     device.record("the paste card shows again", bool(hit))
     if not hit:
         return
