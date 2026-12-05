@@ -280,10 +280,9 @@ def run_once(binary, steps):
         code(ESCAPE)
         time.sleep(1)
 
-        # The Session Manager opens as the window in front. It is a window of its own, and
-        # eframe gives only the main window an accessibility tree, so from here the window is
-        # all there is to see. That its search has the keyboard is checked in ui_tests.rs
-        # (the_session_manager_opens_with_the_keyboard_in_its_search).
+        # The Session Manager opens as a window of its own, in front, with the keyboard in its
+        # search. The search is only there to find if that window has an accessibility tree
+        # of its own (the eframe patch in vendor/eframe).
         chord("o", "command down")
         end = time.time() + 10
         title = osascript(FOCUSED_WINDOW % app.pid)
@@ -292,6 +291,13 @@ def run_once(binary, steps):
             title = osascript(FOCUSED_WINDOW % app.pid)
         steps.check("Command+O opens the Session Manager in front", title == "linecon0 sessions",
                     "the window 'linecon0 sessions' in front", repr(title))
+        end = time.time() + 10
+        role, name, _ = focused(app.pid)
+        while (role, name) != ("AXTextField", "Search sessions") and time.time() < end:
+            time.sleep(0.5)
+            role, name, _ = focused(app.pid)
+        steps.check("the Session Manager's search has the keyboard", (role, name) == ("AXTextField", "Search sessions"),
+                    "the text field 'Search sessions'", f"{role or 'nothing'} {name!r}")
         if len(sys.argv) > 2:
             steps_module.screenshot(os.path.abspath(sys.argv[2]))
     finally:
