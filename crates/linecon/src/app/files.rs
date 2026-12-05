@@ -215,6 +215,73 @@ pub(super) fn files_body(ui: &mut Ui, pane: super::PaneId, sftp: &mut SftpPane, 
                 .size(12.0),
         );
     }
+    // The list as a whole takes the keyboard, so the terminal behind it stops hearing keys.
+    let list_id = ui.scope_id().with("linecon-files-list");
+    let list = ui.interact(
+        ui.available_rect_before_wrap(),
+        list_id,
+        Sense::focusable_noninteractive(),
+    );
+    list.widget_info(|| egui::WidgetInfo::labeled(egui::Role::List, true, "File list"));
+    if std::mem::take(&mut sftp.focus_list) {
+        list.request_focus();
+    }
+    let mut scroll_to_selected = false;
+    if list.has_focus() {
+        ui.memory_mut(|m| {
+            m.set_focus_lock_filter(
+                list_id,
+                egui::EventFilter {
+                    vertical_arrows: true,
+                    ..Default::default()
+                },
+            );
+        });
+        let no_form =
+            sftp.new_folder.is_none() && sftp.renaming.is_none() && sftp.confirm_delete.is_none();
+        let at = sftp
+            .selected
+            .as_ref()
+            .and_then(|name| entries.iter().position(|e| e.name == *name));
+        let press = |key: Key| ui.input_mut(|i| i.consume_key(egui::Modifiers::NONE, key));
+        if press(Key::Escape) {
+            ui.memory_mut(|m| m.surrender_focus(list_id));
+        } else if no_form && !entries.is_empty() {
+            let last = entries.len() - 1;
+            let moved = if press(Key::ArrowDown) {
+                Some(at.map_or(0, |at| (at + 1).min(last)))
+            } else if press(Key::ArrowUp) {
+                Some(at.map_or(0, |at| at.saturating_sub(1)))
+            } else if press(Key::Home) {
+                Some(0)
+            } else if press(Key::End) {
+                Some(last)
+            } else {
+                None
+            };
+            if let Some(to) = moved {
+                sftp.selected = Some(entries[to].name.clone());
+                scroll_to_selected = true;
+            }
+            if let Some(entry) = at.map(|at| &entries[at]) {
+                if press(Key::Enter) {
+                    if entry.attrs.is_dir() {
+                        sftp.list(&linecon_engine::sftp::join(&path, &entry.name));
+                    } else {
+                        sftp.download(&entry.name, &downloads_dir());
+                    }
+                } else if press(Key::F2) {
+                    sftp.renaming = Some((entry.name.clone(), entry.name.clone()));
+                } else if press(Key::Delete) {
+                    sftp.confirm_delete = Some((entry.name.clone(), entry.attrs.is_dir()));
+                }
+            }
+        }
+        if no_form && press(Key::Backspace) {
+            sftp.list(&linecon_engine::sftp::parent(&path));
+        }
+    }
+    let list_focused = list.has_focus();
     egui::ScrollArea::vertical()
         .auto_shrink([false, false])
         .show(ui, |ui| {
@@ -235,7 +302,14 @@ pub(super) fn files_body(ui: &mut Ui, pane: super::PaneId, sftp: &mut SftpPane, 
                 row.widget_info(|| {
                     egui::WidgetInfo::selected(egui::Role::Button, true, marked, &entry.name)
                 });
-                if marked {
+                let on_row = sftp.selected.as_deref() == Some(entry.name.as_str());
+                if row.clicked() || row.secondary_clicked() {
+                    sftp.selected = Some(entry.name.clone());
+                }
+                if on_row && scroll_to_selected {
+                    ui.scroll_to_rect(rect, None);
+                }
+                if marked || (on_row && list_focused) {
                     ui.painter().rect_filled(rect, 5, chrome.selected);
                 } else if row.hovered() {
                     ui.painter().rect_filled(rect, 5, chrome.hover);
@@ -575,6 +649,19 @@ impl App {
             } else {
                 sftp.download(name, &dir);
             }
+        }
+    }
+
+    /// Opens the focused pane's file browser if it is closed, and gives its list the keyboard.
+    pub(super) fn focus_files(&mut self) {
+        let Some(id) = self.focused_pane() else {
+            return;
+        };
+        if self.panes.get(&id).is_some_and(|e| e.sftp.is_none()) {
+            self.toggle_files();
+        }
+        if let Some(sftp) = self.panes.get_mut(&id).and_then(|e| e.sftp.as_mut()) {
+            sftp.focus_list = true;
         }
     }
 

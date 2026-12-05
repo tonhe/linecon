@@ -222,6 +222,11 @@ pub(super) fn menu_columns(updates: bool, passphrase: bool) -> Vec<MenuColumn> {
                 Command::ToggleFiles,
             ),
             item(
+                "Focus Files",
+                Some(Chord::Command("G")),
+                Command::FocusFiles,
+            ),
+            item(
                 "Session Settings",
                 Some(Chord::Command("I")),
                 Command::SessionSettings,
@@ -359,7 +364,7 @@ impl App {
             | Command::PreviousPane
             | Command::Search
             | Command::ClosePane => pane.is_some(),
-            Command::ToggleFiles => {
+            Command::ToggleFiles | Command::FocusFiles => {
                 pane.is_some_and(|e| e.pane.spec.settings.get("Protocol") == Some("ssh"))
             }
             Command::MovePaneToNewTab => self.current_tab().is_some_and(|tab| {
