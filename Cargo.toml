@@ -1,6 +1,7 @@
 [workspace]
 resolver = "2"
 members = ["crates/*"]
+exclude = ["vendor/eframe"]
 
 [workspace.package]
 version = "0.0.1"
@@ -13,3 +14,8 @@ rust-version = "1.99"
 lto = "thin"
 strip = true
 codegen-units = 4
+
+# eframe 0.37.0 with one change: windows other than the main one get an accessibility tree.
+# See vendor/eframe/LINECON.md and docs/DECISIONS.md for when to drop it.
+[patch.crates-io]
+eframe = { path = "vendor/eframe" }
