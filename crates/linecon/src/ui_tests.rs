@@ -12956,6 +12956,7 @@ fn hidden(text: &str) -> PromptField {
     PromptField {
         text: text.into(),
         echo: false,
+        hover: None,
     }
 }
 
@@ -12977,6 +12978,7 @@ fn remembering_a_username_and_password_prompt_saves_both_and_reconnect_answers_i
         PromptField {
             text: "Username: ".into(),
             echo: true,
+            hover: None,
         },
         hidden("Password: "),
     ];

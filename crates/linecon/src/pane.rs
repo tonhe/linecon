@@ -1149,6 +1149,7 @@ mod tests {
             fields: vec![PromptField {
                 text: text.into(),
                 echo,
+                hover: None,
             }],
         };
         let password = ask("admin@sw1's password: ", false);
