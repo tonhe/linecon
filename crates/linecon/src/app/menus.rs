@@ -174,6 +174,13 @@ pub(super) fn menu_columns(updates: bool, passphrase: bool) -> Vec<MenuColumn> {
         vec![
             item("Copy", Some(Chord::Command("C")), Command::Copy),
             item("Paste", Some(Chord::Command("V")), Command::Paste),
+            None,
+            item("Clear Scrollback", None, Command::ClearScrollback),
+            item(
+                "Clear Screen and Scrollback",
+                None,
+                Command::ClearScreenAndScrollback,
+            ),
         ],
     ));
     columns.push((
@@ -342,6 +349,8 @@ impl App {
             Command::ToggleSidebar | Command::FocusSidebar => !self.config.use_session_manager,
             Command::Reconnect
             | Command::SendBreak
+            | Command::ClearScrollback
+            | Command::ClearScreenAndScrollback
             | Command::ToggleLogging
             | Command::OpenCurrentLog
             | Command::SplitRight
