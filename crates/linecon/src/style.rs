@@ -172,11 +172,15 @@ pub fn apply(ctx: &egui::Context, theme: &Theme) {
     });
 }
 
+/// The terminal's own families: the chosen font first, then the built-in one.
+pub const MONO_REGULAR: &str = "mono-regular";
 pub const MONO_BOLD: &str = "mono-bold";
 pub const MONO_ITALIC: &str = "mono-italic";
 pub const MONO_BOLD_ITALIC: &str = "mono-bold-italic";
 
-pub fn install_fonts(ctx: &egui::Context) {
+/// Installs the app's fonts. `term` is the font chosen for the terminal, if any; the rest of
+/// the window always uses the built-in fonts.
+pub fn install_fonts(ctx: &egui::Context, term: Option<&crate::fonts::TermFaces>) {
     let mut fonts = FontDefinitions::default();
     let mut add = |name: &str, bytes: &'static [u8]| {
         fonts
@@ -209,12 +213,26 @@ pub fn install_fonts(ctx: &egui::Context) {
     let mono = families.get_mut(&FontFamily::Monospace).unwrap();
     mono.insert(0, "jetbrains".to_string());
     let fallback = mono.clone();
-    for (family, font) in [
-        (MONO_BOLD, "jetbrains-bold"),
-        (MONO_ITALIC, "jetbrains-italic"),
-        (MONO_BOLD_ITALIC, "jetbrains-bold-italic"),
-    ] {
-        let mut list = vec![font.to_string()];
+    let chosen = term.map(|t| [&t.regular, &t.bold, &t.italic, &t.bold_italic]);
+    for (i, (family, font)) in [
+        (MONO_REGULAR, None),
+        (MONO_BOLD, Some("jetbrains-bold")),
+        (MONO_ITALIC, Some("jetbrains-italic")),
+        (MONO_BOLD_ITALIC, Some("jetbrains-bold-italic")),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let mut list = Vec::new();
+        if let Some(faces) = chosen {
+            // A glyph the chosen font lacks comes from the built-in font.
+            let name = format!("term-{family}");
+            let mut data = FontData::from_owned(faces[i].bytes.clone());
+            data.index = faces[i].index;
+            fonts.font_data.insert(name.clone(), data.into());
+            list.push(name);
+        }
+        list.extend(font.map(str::to_string));
         list.extend(fallback.iter().cloned());
         families.insert(FontFamily::Name(family.into()), list);
     }
