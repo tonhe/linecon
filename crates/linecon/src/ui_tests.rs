@@ -6422,7 +6422,13 @@ fn a_drag_selects_from_the_press_point() {
     let mut anchor: Option<Point> = None;
     let shown = pane.clone();
     let pane_id = egui::Id::unique("pane");
+    let fonts = std::cell::Cell::new(false);
     let mut h = Harness::new_ui(|ui| {
+        // The terminal draws with the app's own fonts, which take effect from the next frame.
+        if !fonts.replace(true) {
+            crate::style::install_fonts(ui.ctx(), None);
+            return;
+        }
         let area = ui.max_rect();
         let font = egui::FontId::monospace(14.0);
         cell.set(cell_size(ui, &font));
@@ -12636,4 +12642,103 @@ fn every_divider_key_is_shown_in_the_session_menu() {
             "{label} shows its key"
         );
     }
+}
+
+/// The fixed-width fonts "installed" for the terminal font tests: JetBrains Mono, regular and
+/// bold, standing in for a font on the system.
+fn installed_fonts() -> crate::fonts::SystemFonts {
+    let mut db = fontdb::Database::new();
+    db.load_font_data(include_bytes!("../assets/fonts/JetBrainsMono-Regular.ttf").to_vec());
+    db.load_font_data(include_bytes!("../assets/fonts/JetBrainsMono-Bold.ttf").to_vec());
+    crate::fonts::SystemFonts::from_database(db)
+}
+
+/// The first font the terminal draws a family with.
+fn terminal_font_of(h: &Harness<'static, App>, family: &str) -> String {
+    let family = egui::FontFamily::Name(family.into());
+    h.ctx
+        .fonts(|f| f.definitions().families[&family][0].clone())
+}
+
+#[test]
+fn the_terminal_font_can_be_chosen_from_the_installed_ones() {
+    use egui::accesskit::Role;
+    let mut app = App::new(location());
+    app.set_system_fonts_for_test(installed_fonts());
+    let mut h = harness(app);
+    h.run_steps(3);
+    assert_eq!(
+        terminal_font_of(&h, crate::style::MONO_REGULAR),
+        "jetbrains"
+    );
+    h.state_mut().inspect_root_for_test();
+    h.run_steps(3);
+    h.get_by_label("Terminal").click();
+    h.run_steps(3);
+    row_control(&h, Role::ComboBox, "Font").click();
+    h.run_steps(3);
+    h.get_by_label("JetBrains Mono").click();
+    h.run_steps(3);
+    assert_eq!(
+        h.state().config.terminal_font.as_deref(),
+        Some("JetBrains Mono")
+    );
+    assert_eq!(
+        terminal_font_of(&h, crate::style::MONO_REGULAR),
+        "term-mono-regular"
+    );
+
+    row_control(&h, Role::ComboBox, "Font").click();
+    h.run_steps(3);
+    h.get_by_label(crate::app::BUILT_IN_FONT).click();
+    h.run_steps(3);
+    assert_eq!(h.state().config.terminal_font, None);
+    assert_eq!(
+        terminal_font_of(&h, crate::style::MONO_REGULAR),
+        "jetbrains"
+    );
+}
+
+#[test]
+fn a_saved_terminal_font_is_used_from_the_start() {
+    let mut app = App::new(location());
+    app.set_system_fonts_for_test(installed_fonts());
+    app.config.terminal_font = Some("JetBrains Mono".into());
+    let mut h = harness(app);
+    h.run_steps(3);
+    for family in [
+        crate::style::MONO_REGULAR,
+        crate::style::MONO_BOLD,
+        crate::style::MONO_ITALIC,
+        crate::style::MONO_BOLD_ITALIC,
+    ] {
+        assert_eq!(terminal_font_of(&h, family), format!("term-{family}"));
+    }
+}
+
+#[test]
+fn a_saved_terminal_font_that_is_not_installed_falls_back_and_says_so() {
+    let mut app = App::new(location());
+    app.set_system_fonts_for_test(installed_fonts());
+    app.config.terminal_font = Some("Missing Mono".into());
+    let mut h = harness(app);
+    h.run_steps(3);
+    assert_eq!(
+        terminal_font_of(&h, crate::style::MONO_REGULAR),
+        "jetbrains"
+    );
+    h.state_mut().inspect_root_for_test();
+    h.run_steps(3);
+    h.get_by_label("Terminal").click();
+    h.run_steps(3);
+    assert!(h
+        .query_by_label(
+            "Missing Mono is not installed on this computer, so the built-in font is used."
+        )
+        .is_some());
+    // The choice is kept, for when the font is installed again.
+    assert_eq!(
+        h.state().config.terminal_font.as_deref(),
+        Some("Missing Mono")
+    );
 }

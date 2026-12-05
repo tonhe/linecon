@@ -32,6 +32,14 @@ impl App {
         tab.layout.split(focused, new, false);
     }
 
+    /// Stands in for the fonts installed on this computer.
+    pub fn set_system_fonts_for_test(&mut self, fonts: crate::fonts::SystemFonts) {
+        let cell = std::sync::OnceLock::new();
+        let _ = cell.set(fonts);
+        self.system_fonts = Arc::new(cell);
+        self.font_scan_started = true;
+    }
+
     pub fn inspect_root_for_test(&mut self) {
         self.inspector = Some(InspectTarget::Root);
     }
