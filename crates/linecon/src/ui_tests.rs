@@ -8807,11 +8807,13 @@ fn sheet_follows_a_window_resize() {
     assert_eq!(open_size, closed_size);
 }
 
-/// Deleting a login asks first, over the sheet, and the sheet stays on Logins either way.
+/// Deleting a login that is in use asks first, over the sheet, and the sheet stays on Logins
+/// either way. The logins here are the default login, so the question is asked.
 #[test]
 fn sheet_stays_under_its_own_dialogs() {
     let mut app = sample().app;
     let login = app.config.add_identity("Lab login", "netops");
+    app.config.settings.identity = Some(login);
     app.inspect_root_for_test();
     let mut h = harness(app);
     h.run_steps(3);
@@ -8820,17 +8822,19 @@ fn sheet_stays_under_its_own_dialogs() {
     h.run_steps(3);
     h.get_by_label("Delete login").click();
     h.run_steps(3);
-    h.get_by_label("Delete Lab login?");
+    h.get_by_label("Delete the login \"Lab login\"?");
     assert!(
         h.state().config.identity(login).is_some(),
         "deleted unasked"
     );
-    h.get_by_label("Keep").click();
+    h.get_by_label("Cancel").click();
     h.run_steps(3);
-    assert!(h.query_by_label("Delete Lab login?").is_none());
+    assert!(h
+        .query_by_label("Delete the login \"Lab login\"?")
+        .is_none());
     assert!(
         h.state().config.identity(login).is_some(),
-        "Keep deleted it"
+        "Cancel deleted it"
     );
     assert_eq!(h.state().settings_open_for_test(), Some(None));
     assert_eq!(current_section(&h), "Logins");
@@ -8843,15 +8847,16 @@ fn sheet_stays_under_its_own_dialogs() {
     assert_eq!(current_section(&h), "Logins");
     // Esc answers the question, and leaves the sheet open.
     let login = h.state_mut().config.add_identity("Spare", "netops");
+    h.state_mut().config.settings.identity = Some(login);
     h.run_steps(3);
     h.get_by_label("Spare").click();
     h.run_steps(3);
     h.get_by_label("Delete login").click();
     h.run_steps(3);
-    h.get_by_label("Delete Spare?");
+    h.get_by_label("Delete the login \"Spare\"?");
     h.key_press(egui::Key::Escape);
     h.run_steps(3);
-    assert!(h.query_by_label("Delete Spare?").is_none());
+    assert!(h.query_by_label("Delete the login \"Spare\"?").is_none());
     assert!(h.state().config.identity(login).is_some(), "Esc deleted it");
     assert_eq!(h.state().settings_open_for_test(), Some(None));
 }
