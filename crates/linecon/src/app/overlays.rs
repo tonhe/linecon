@@ -22,14 +22,21 @@ pub(super) struct Unlock {
     pub(super) then_open: Option<Id>,
     /// Asking whether to start again with no saved passwords.
     pub(super) confirm_reset: bool,
-    /// A password waiting to be stored once the vault is open.
-    pub(super) then_save: Option<(Id, Zeroizing<String>, Option<PaneId>)>,
+    /// A secret waiting to be stored once the vault is open.
+    pub(super) then_save: Option<ThenSave>,
     /// The vault file being opened. Deriving its key takes a deliberate second or so.
     pub(super) opening: Option<
         std::sync::mpsc::Receiver<
             Result<linecon_config::secrets::EncryptedFile, linecon_config::secrets::SecretError>,
         >,
     >,
+}
+
+/// A secret for a login, held until the vault is open: the login, the secret, and the pane
+/// that should use it on reconnect.
+pub(super) enum ThenSave {
+    Password(Id, Zeroizing<String>, Option<PaneId>),
+    KeyPassphrase(Id, Zeroizing<String>, Option<PaneId>),
 }
 
 /// The change passphrase dialog: the current passphrase, then the new one twice.
@@ -1033,12 +1040,22 @@ impl App {
         if cancel {
             ctx.memory_mut(|m| m.surrender_focus(egui::Id::unique("linecon-unlock-input")));
             let unlocked = !self.vault.lock().unwrap().is_locked();
-            if let Some((identity, password, pane)) = unlock.then_save.take() {
-                if unlocked {
-                    self.save_password(identity, password, pane);
-                } else {
-                    self.info = Some("The password was not saved.".to_string());
+            match unlock.then_save.take() {
+                Some(ThenSave::Password(identity, password, pane)) => {
+                    if unlocked {
+                        self.save_password(identity, password, pane);
+                    } else {
+                        self.info = Some("The password was not saved.".to_string());
+                    }
                 }
+                Some(ThenSave::KeyPassphrase(identity, passphrase, pane)) => {
+                    if unlocked {
+                        self.save_key_passphrase(identity, passphrase, pane);
+                    } else {
+                        self.info = Some("The key passphrase was not saved.".to_string());
+                    }
+                }
+                None => {}
             }
             // Skipping still opens the session; the device's prompt is the fallback.
             if let Some(id) = unlock.then_open {

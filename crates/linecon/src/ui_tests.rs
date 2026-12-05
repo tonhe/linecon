@@ -1843,7 +1843,11 @@ impl linecon_config::secrets::SecretStore for ReadOnlyStore {
     ) -> Result<Option<zeroize::Zeroizing<String>>, linecon_config::secrets::SecretError> {
         Ok(None)
     }
-    fn set(&mut self, _key: &str, _value: &str) -> Result<(), linecon_config::secrets::SecretError> {
+    fn set(
+        &mut self,
+        _key: &str,
+        _value: &str,
+    ) -> Result<(), linecon_config::secrets::SecretError> {
         Err(linecon_config::secrets::SecretError::Unavailable(
             "the store is read-only".into(),
         ))
@@ -6296,7 +6300,12 @@ fn a_saved_key_passphrase_connects_without_asking() {
     let (good, stale) = (&keys[0], &keys[1]);
     for key in [&good.0, &good.1] {
         let (first, asked, _) = open(key, Some(saved("sesame")));
-        assert_eq!(asked, 0, "{}: the saved passphrase was not used", key.display());
+        assert_eq!(
+            asked,
+            0,
+            "{}: the saved passphrase was not used",
+            key.display()
+        );
         let (_second, asked, _) = open(key, None);
         assert_eq!(asked, 0, "{}: a later tab asked again", key.display());
         drop(first);
@@ -6304,7 +6313,11 @@ fn a_saved_key_passphrase_connects_without_asking() {
     for key in [&stale.0, &stale.1] {
         let (_pane, asked, failed_note) = open(key, Some(saved("wrong")));
         assert_eq!(asked, 1, "{}: the stale saved passphrase", key.display());
-        assert!(failed_note, "{}: the prompt did not say the saved one failed", key.display());
+        assert!(
+            failed_note,
+            "{}: the prompt did not say the saved one failed",
+            key.display()
+        );
     }
     let _ = std::fs::remove_dir_all(&dir);
 }
@@ -12030,6 +12043,96 @@ fn the_unlock_prompt_says_why_it_appeared_and_what_skip_does() {
     );
 }
 
+/// Turns the locked app's login into one with only a saved key passphrase.
+fn key_only_login(app: &mut App, marker: bool) -> Id {
+    let who = app.config.settings.identity.unwrap();
+    let login = app.config.identity_mut(who).unwrap();
+    login.has_password = false;
+    login.has_key_passphrase = marker;
+    login.key_file = "/keys/id_ed25519".into();
+    who
+}
+
+#[test]
+fn a_saved_key_passphrase_asks_to_unlock_saved_passwords() {
+    let (mut app, ssh, ..) = locked_app_with_sessions();
+    key_only_login(&mut app, true);
+    app.open_saved_for_test(ssh);
+    assert!(app.unlock_open_for_test());
+    let mut h = harness(app);
+    h.run_steps(2);
+    assert!(h.query_by_label_contains("saved key passphrase").is_some());
+    assert!(h
+        .query_by_label_contains("asks for the key passphrase there")
+        .is_some());
+}
+
+#[test]
+fn a_key_file_without_a_saved_passphrase_does_not_ask_to_unlock() {
+    let (mut app, ssh, ..) = locked_app_with_sessions();
+    key_only_login(&mut app, false);
+    app.open_saved_for_test(ssh);
+    assert!(!app.unlock_open_for_test());
+    assert_eq!(app.tab_count_for_test(), 1);
+}
+
+#[test]
+fn a_saved_key_passphrase_through_a_jump_host_does_not_ask_to_unlock() {
+    let (mut app, ssh, ..) = locked_app_with_sessions();
+    key_only_login(&mut app, true);
+    app.config.overrides_mut(ssh).unwrap().jump_host = Some("ops@bastion".into());
+    app.open_saved_for_test(ssh);
+    assert!(!app.unlock_open_for_test());
+    assert_eq!(app.tab_count_for_test(), 1);
+}
+
+fn locked_key_save_harness() -> (Harness<'static, App>, Id) {
+    let (mut app, ssh, ..) = locked_app_with_sessions();
+    let who = key_only_login(&mut app, false);
+    app.add_demo_tab("sw1", Some(ssh), b"");
+    app.demo_remember_key("sesame");
+    let mut h = harness(app);
+    h.state_mut().set_focused_live_for_test(true);
+    h.run_steps(3);
+    (h, who)
+}
+
+#[test]
+fn a_ticked_key_passphrase_waits_for_the_vault_to_unlock() {
+    let (mut h, who) = locked_key_save_harness();
+    assert!(h
+        .query_by_label_contains("needed to store this key passphrase")
+        .is_some());
+    h.get_by_role(egui::accesskit::Role::PasswordInput)
+        .type_text("right");
+    h.run_steps(2);
+    h.get_by_label("Unlock").click();
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(20);
+    while h.state().unlock_open_for_test() {
+        assert!(std::time::Instant::now() < deadline, "never unlocked");
+        h.step();
+        std::thread::sleep(std::time::Duration::from_millis(20));
+    }
+    let app = h.state();
+    let login = app.config.identity(who).unwrap().clone();
+    assert!(login.has_key_passphrase);
+    assert_eq!(
+        app.vault_get(&login.key_passphrase_secret_key()).as_deref(),
+        Some("sesame")
+    );
+}
+
+#[test]
+fn skipping_the_unlock_leaves_the_key_passphrase_unsaved() {
+    let (mut h, who) = locked_key_save_harness();
+    h.get_by_label("Skip").click();
+    h.run_steps(3);
+    assert!(h
+        .query_by_label_contains("The key passphrase was not saved")
+        .is_some());
+    let app = h.state();
+    assert!(!app.config.identity(who).unwrap().has_key_passphrase);
+}
 #[test]
 fn unlock_is_disabled_until_something_is_typed() {
     use egui_kittest::kittest::NodeT;

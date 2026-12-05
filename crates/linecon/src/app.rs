@@ -1574,32 +1574,49 @@ impl App {
         // over to a password prompt the user thought they had dealt with.
         // Only a connection that can use the password is worth asking for: serial never
         // does, and Telnet or Raw only through a jump host.
-        let needs_vault = self
+        // A saved key passphrase likewise, for SSH straight to the device: it is never
+        // used through a jump host.
+        let (needs_password, needs_key) = self
             .config
             .resolve(id)
             .zip(self.config.session(id))
-            .is_some_and(|(r, s)| {
+            .map(|(r, s)| {
                 let uses_password = match s.target.protocol {
                     Protocol::Ssh => true,
                     Protocol::Telnet | Protocol::Raw => !r.jump_host.value.is_empty(),
                     Protocol::Serial => false,
                 };
-                uses_password && r.identity(&self.config).is_some_and(|i| i.has_password)
-            });
-        if needs_vault && self.vault.lock().unwrap().is_locked() {
+                let uses_key = s.target.protocol == Protocol::Ssh && r.jump_host.value.is_empty();
+                let login = r.identity(&self.config);
+                (
+                    uses_password && login.is_some_and(|i| i.has_password),
+                    uses_key
+                        && login.is_some_and(|i| i.has_key_passphrase && !i.key_file.is_empty()),
+                )
+            })
+            .unwrap_or_default();
+        if (needs_password || needs_key) && self.vault.lock().unwrap().is_locked() {
             let name = self
                 .config
                 .session(id)
                 .map(|s| s.name.clone())
                 .unwrap_or_default();
-            self.unlock = Some(Unlock {
-                then_open: Some(id),
-                ..Unlock::because(
+            let (why, skip) = if needs_password {
+                (
                     format!(
                         "{name} signs in with a saved password, and saved passwords are locked."
                     ),
                     "Skip opens the session and asks for the password there.",
                 )
+            } else {
+                (
+                    format!("{name} uses a saved key passphrase, and saved passwords are locked."),
+                    "Skip opens the session and asks for the key passphrase there.",
+                )
+            };
+            self.unlock = Some(Unlock {
+                then_open: Some(id),
+                ..Unlock::because(why, skip)
             });
             return;
         }

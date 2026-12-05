@@ -489,7 +489,11 @@ impl Pane {
             if self.shared.saved_key_failed.load(Ordering::SeqCst) {
                 return None;
             }
-            let saved = self.spec.key_passphrase.as_ref().and_then(|lookup| lookup());
+            let saved = self
+                .spec
+                .key_passphrase
+                .as_ref()
+                .and_then(|lookup| lookup());
             from_saved = saved.is_some();
             saved
         });
@@ -509,7 +513,11 @@ impl Pane {
                 settings.set("PublicKeyFile", out.display().to_string());
                 if let Some(passphrase) = passphrase {
                     // Kept for later tabs once this one connects.
-                    self.shared.key_candidate.lock().unwrap().get_or_insert(passphrase);
+                    self.shared
+                        .key_candidate
+                        .lock()
+                        .unwrap()
+                        .get_or_insert(passphrase);
                 }
                 true
             }

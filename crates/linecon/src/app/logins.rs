@@ -37,9 +37,7 @@ impl App {
         let keys: Vec<PaneId> = self
             .panes
             .iter()
-            .filter(|(_, e)| {
-                e.pending_key_passphrase.is_some() && e.pane.status() == Status::Live
-            })
+            .filter(|(_, e)| e.pending_key_passphrase.is_some() && e.pane.status() == Status::Live)
             .map(|(id, _)| *id)
             .collect();
         for id in keys {
@@ -256,7 +254,7 @@ impl App {
     ) {
         if self.vault.lock().unwrap().is_locked() {
             self.unlock = Some(Unlock {
-                then_save: Some((identity, password, pane)),
+                then_save: Some(ThenSave::Password(identity, password, pane)),
                 ..Unlock::because(
                     "The passphrase is needed to store this password.",
                     "Skip leaves the password unsaved.",
@@ -294,6 +292,16 @@ impl App {
         passphrase: Zeroizing<String>,
         pane: Option<PaneId>,
     ) {
+        if self.vault.lock().unwrap().is_locked() {
+            self.unlock = Some(Unlock {
+                then_save: Some(ThenSave::KeyPassphrase(identity, passphrase, pane)),
+                ..Unlock::because(
+                    "The passphrase is needed to store this key passphrase.",
+                    "Skip leaves the key passphrase unsaved.",
+                )
+            });
+            return;
+        }
         let Some(key) = self
             .config
             .identity(identity)
