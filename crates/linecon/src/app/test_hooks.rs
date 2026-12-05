@@ -46,6 +46,10 @@ impl App {
         self.font_scan_started = true;
     }
 
+    pub fn known_hosts_file_for_test(&self) -> std::path::PathBuf {
+        self.location.known_hosts_file()
+    }
+
     pub fn inspect_root_for_test(&mut self) {
         self.inspector = Some(InspectTarget::Root);
     }

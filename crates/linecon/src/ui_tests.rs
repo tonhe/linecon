@@ -268,6 +268,7 @@ fn prompts_and_host_keys_appear_as_cards() {
             .into(),
         known_types: Vec::new(),
         changed: false,
+        forgotten: false,
     }));
     let mut h = harness(s.app);
     h.run_steps(3);
@@ -303,6 +304,7 @@ fn two_panes_asking_for_a_host_key_at_once_do_not_clash() {
                 .into(),
             known_types: Vec::new(),
             changed: false,
+            forgotten: false,
         })
     });
     let mut h = harness(s.app);
@@ -2755,6 +2757,7 @@ fn a_host_known_with_a_different_key_says_so() {
         description: "The host key is not cached for this server".into(),
         known_types: vec!["ssh-ed25519".into()],
         changed: false,
+        forgotten: false,
     }));
     let mut h = harness(s.app);
     h.run_steps(3);
@@ -3679,6 +3682,7 @@ fn host_key_prompt(known_types: Vec<String>, changed: bool) -> HostKeyPrompt {
         description: "The fingerprint is:\n  ssh-ed25519 255 SHA256:abcdef".into(),
         known_types,
         changed,
+        forgotten: false,
     }
 }
 
@@ -3712,6 +3716,138 @@ fn enter_never_trusts_a_changed_key() {
     }
 }
 
+/// A key made with ssh-keygen, as PuTTY stores it, and the fingerprint ssh-keygen gives it.
+const ED25519_KEY: &str = "0x2ed6c25c3d564cbff378acc2643f961ada289a2477c656ad17bfa9b4614f6a5a,0x20a7667929119282d116f059fa3097e5f44f6bcbfd81fdb8d9fb9d219dc746d1";
+const ED25519_FINGERPRINT: &str = "SHA256:9LDzacnRwJvKZWDJqqrYNKYmVtzR7XQp0mJs+E702vc";
+
+fn remember_keys(app: &App, lines: &str) -> std::path::PathBuf {
+    let path = app.known_hosts_file_for_test();
+    std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+    std::fs::write(&path, lines).unwrap();
+    path
+}
+
+fn reopened(path: &std::path::Path) -> linecon_engine::hostkeys::KnownHostsFile {
+    linecon_engine::hostkeys::KnownHostsFile::open(path).unwrap()
+}
+
+/// The global SSH settings list every remembered key with its fingerprint, find one by
+/// host, and forget it only once the question is answered.
+#[test]
+fn remembered_host_keys_are_listed_searched_and_forgotten() {
+    use linecon_engine::hostkeys::HostKeyStore;
+    let mut app = App::new(location());
+    let path = remember_keys(
+        &app,
+        &format!("10.20.0.2 22 ssh-ed25519 {ED25519_KEY}\nedge-rtr1 2222 ssh-ed25519 0x1,0x2\n"),
+    );
+    app.inspect_root_for_test();
+    let mut h = harness(app);
+    h.run_steps(3);
+    h.get_by_label("SSH").click();
+    h.run_steps(3);
+    h.get_by_label("Remembered host keys");
+    h.get_by_label("10.20.0.2:22");
+    h.get_by_label("edge-rtr1:2222");
+    h.get_by_label_contains(ED25519_FINGERPRINT);
+    // Where the file is, and a way to it.
+    h.get_by_label_contains(&path.display().to_string());
+    h.get_by_label("Show in folder").click();
+    h.run_steps(2);
+    assert_eq!(
+        h.state().revealed_for_test().as_deref(),
+        Some(path.as_path())
+    );
+
+    h.get_by_label("Search host keys").focus();
+    h.run_steps(1);
+    h.get_by_label("Search host keys").type_text("10.20");
+    h.run_steps(3);
+    assert!(h.query_by_label("edge-rtr1:2222").is_none());
+    assert_eq!(h.get_all_by_label("Forget").count(), 1);
+
+    // Cancel keeps it.
+    h.get_by_label("Forget").scroll_to_me();
+    h.run();
+    h.get_by_label("Forget").click();
+    h.run_steps(3);
+    h.get_by_label_contains("Forget the host key for 10.20.0.2:22?");
+    h.get_by_label("Cancel").click();
+    h.run_steps(3);
+    assert!(h.query_by_label_contains("Forget the host key").is_none());
+    assert_eq!(
+        reopened(&path).check("10.20.0.2", 22, "ssh-ed25519", ED25519_KEY),
+        linecon_engine::hostkeys::HostKeyLookup::Match
+    );
+
+    h.get_by_label("Forget").scroll_to_me();
+    h.run();
+    h.get_by_label("Forget").click();
+    h.run_steps(3);
+    h.get_by_label("Forget key").click();
+    h.run_steps(3);
+    let store = reopened(&path);
+    assert_eq!(
+        store.check("10.20.0.2", 22, "ssh-ed25519", ED25519_KEY),
+        linecon_engine::hostkeys::HostKeyLookup::Unknown
+    );
+    assert!(store.forgotten("10.20.0.2", 22));
+    assert_eq!(
+        store.check("edge-rtr1", 2222, "ssh-ed25519", "0x1,0x2"),
+        linecon_engine::hostkeys::HostKeyLookup::Match
+    );
+    assert!(h.query_by_label("10.20.0.2:22").is_none());
+}
+
+/// A session's SSH settings show the key remembered for its own host, with a way to forget it.
+#[test]
+fn a_session_can_forget_its_own_host_key() {
+    use linecon_engine::hostkeys::HostKeyStore;
+    let mut s = sample();
+    let path = remember_keys(
+        &s.app,
+        &format!("10.20.0.2 22 ssh-ed25519 {ED25519_KEY}\n10.20.0.3 22 ssh-ed25519 0x1,0x2\n"),
+    );
+    s.app.inspect(s.core_sw);
+    let mut h = harness(s.app);
+    h.run_steps(3);
+    // The first is the section; the protocol picker has one too.
+    h.get_all_by_label("SSH").next().unwrap().click();
+    h.run_steps(3);
+    h.get_by_label_contains(ED25519_FINGERPRINT);
+    // Only this session's host.
+    assert!(h.query_by_label("10.20.0.3:22").is_none());
+    h.get_by_label("Forget host key").scroll_to_me();
+    h.run();
+    h.get_by_label("Forget host key").click();
+    h.run_steps(3);
+    h.get_by_label("Forget key").click();
+    h.run_steps(3);
+    h.get_by_label_contains("No host key is remembered for 10.20.0.2:22");
+    let store = reopened(&path);
+    assert!(store.forgotten("10.20.0.2", 22));
+    assert_eq!(
+        store.check("10.20.0.3", 22, "ssh-ed25519", "0x1,0x2"),
+        linecon_engine::hostkeys::HostKeyLookup::Match
+    );
+}
+
+/// After a forget, the question says why it is asked, and Enter does not trust the key.
+#[test]
+fn a_forgotten_host_is_asked_about_with_cancel_first() {
+    let mut s = sample();
+    s.app.add_demo_tab("core-sw1", Some(s.core_sw), b"");
+    s.app.demo_pending(Pending::HostKey(HostKeyPrompt {
+        forgotten: true,
+        ..host_key_prompt(Vec::new(), false)
+    }));
+    let mut h = harness(s.app);
+    h.run_steps(3);
+    h.get_by_label("This host's key was forgotten");
+    assert!(has_keyboard(&h, "Cancel"));
+    assert!(!has_keyboard(&h, "Trust and remember"));
+}
+
 /// Typing in a field stays in that field when a question arrives.
 #[test]
 fn a_host_key_question_does_not_take_a_field_from_the_user() {
@@ -3732,6 +3868,11 @@ fn only_a_host_with_nothing_remembered_counts_as_new() {
     assert!(host_key_prompt(Vec::new(), false).is_new_host());
     assert!(!host_key_prompt(Vec::new(), true).is_new_host());
     assert!(!host_key_prompt(vec!["ssh-rsa".into()], false).is_new_host());
+    let forgotten = HostKeyPrompt {
+        forgotten: true,
+        ..host_key_prompt(Vec::new(), false)
+    };
+    assert!(!forgotten.is_new_host(), "a forgotten host asks again");
     assert_eq!(
         host_key_prompt(Vec::new(), false).fingerprint(),
         "ssh-ed25519 255 SHA256:abcdef"
@@ -8228,6 +8369,7 @@ fn the_host_key_card_fits_a_small_window() {
             .into(),
         known_types: vec!["ssh-rsa".into()],
         changed: true,
+        forgotten: false,
     }));
     let size = egui::vec2(560.0, 380.0);
     let mut h = Harness::builder()

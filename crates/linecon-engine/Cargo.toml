@@ -8,6 +8,7 @@ repository.workspace = true
 
 [dependencies]
 zeroize = { version = "1", features = ["std"] }
+sha2 = "0.11"
 linecon-putty-sys = { path = "../linecon-putty-sys" }
 
 [target.'cfg(unix)'.dev-dependencies]
