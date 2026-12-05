@@ -88,6 +88,8 @@ pub struct State {
     pub busy: bool,
     pub error: Option<String>,
     pub info: Option<String>,
+    /// The folder a finished download landed in, for "Show in folder".
+    pub saved_dir: Option<PathBuf>,
     pub progress: Option<Progress>,
     pub question: Option<Question>,
 }
@@ -117,6 +119,8 @@ pub struct SftpPane {
     pub confirm_overwrite: Option<PathBuf>,
     /// Closing was asked for while a transfer runs; waiting for the answer.
     pub confirm_close: bool,
+    /// A folder the panel asked the window to show in the file manager.
+    pub reveal: Option<PathBuf>,
 }
 
 struct WindowAuth {
@@ -249,6 +253,7 @@ impl SftpPane {
             confirm_delete: None,
             confirm_overwrite: None,
             confirm_close: false,
+            reveal: None,
         }
     }
 
@@ -275,6 +280,7 @@ impl SftpPane {
             confirm_delete: None,
             confirm_overwrite: None,
             confirm_close: false,
+            reveal: None,
         }
     }
 
@@ -416,22 +422,28 @@ fn worker(
             let mut s = state.lock().unwrap();
             s.error = None;
             s.info = None;
+            s.saved_dir = None;
         }
         let current = state.lock().unwrap().path.clone();
         let result: io::Result<Option<String>> = match command {
             Command::List(path) => refresh(&mut sftp, &state, &path).map(|()| None),
             Command::Download { remote, local } => {
-                download(&mut sftp, &remote, &local, &state, &cancel, &repaint, None)
-                    .map(|size| Some(format!("Saved {} ({size} bytes)", local.display())))
+                download(&mut sftp, &remote, &local, &state, &cancel, &repaint, None).map(|size| {
+                    state.lock().unwrap().saved_dir = local.parent().map(Path::to_path_buf);
+                    Some(saved_notice(&local, size))
+                })
             }
-            Command::DownloadFolder { remote, local } => {
-                download_folder(&mut sftp, &remote, &local, &state, &cancel, &repaint)
-                    .map(|count| Some(format!("Saved {count} files to {}", local.display())))
-            }
+            Command::DownloadFolder { remote, local } => download_folder(
+                &mut sftp, &remote, &local, &state, &cancel, &repaint,
+            )
+            .map(|count| {
+                state.lock().unwrap().saved_dir = Some(local.clone());
+                Some(saved_folder_notice(&local, count))
+            }),
             Command::Upload { local, remote } => {
                 upload(&mut sftp, &local, &remote, &state, &cancel, &repaint).and_then(|size| {
                     refresh(&mut sftp, &state, &current)?;
-                    Ok(Some(format!("Uploaded {remote} ({size} bytes)")))
+                    Ok(Some(uploaded_notice(&remote, size)))
                 })
             }
             Command::Mkdir(path) => sftp
@@ -466,6 +478,45 @@ fn worker(
         }
         finish(&state, &repaint);
     }
+}
+
+pub fn human_size(bytes: u64) -> String {
+    const UNITS: [&str; 4] = ["KB", "MB", "GB", "TB"];
+    if bytes < 1024 {
+        return format!("{bytes} B");
+    }
+    let mut value = bytes as f64 / 1024.0;
+    let mut unit = 0;
+    while value >= 1024.0 && unit + 1 < UNITS.len() {
+        value /= 1024.0;
+        unit += 1;
+    }
+    format!("{value:.1} {}", UNITS[unit])
+}
+
+fn last_name(path: &Path) -> String {
+    path.file_name().map_or_else(
+        || path.display().to_string(),
+        |n| n.to_string_lossy().into_owned(),
+    )
+}
+
+/// "Saved name (25.0 MB) to Downloads": names, not paths, and a size a person can read.
+fn saved_notice(local: &Path, size: u64) -> String {
+    let place = local
+        .parent()
+        .map_or_else(String::new, |p| format!(" to {}", last_name(p)));
+    format!("Saved {} ({}){place}", last_name(local), human_size(size))
+}
+
+fn saved_folder_notice(local: &Path, count: usize) -> String {
+    let files = if count == 1 { "file" } else { "files" };
+    format!("Saved {count} {files} to {}", last_name(local))
+}
+
+fn uploaded_notice(remote: &str, size: u64) -> String {
+    let name = remote.rsplit('/').next().unwrap_or(remote);
+    format!("Uploaded {name} ({})", human_size(size))
 }
 
 fn finish(state: &Mutex<State>, repaint: &Repaint) {
@@ -679,6 +730,21 @@ fn upload(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_saved_notice_reads_the_size_and_names_the_places() {
+        let text = saved_notice(Path::new("/home/a/Downloads/image (1).bin"), 26_214_400);
+        assert_eq!(text, "Saved image (1).bin (25.0 MB) to Downloads");
+        assert!(!text.contains("26214400") && !text.contains("/home"));
+        assert_eq!(
+            uploaded_notice("/var/tmp/image.bin", 26_214_400),
+            "Uploaded image.bin (25.0 MB)"
+        );
+        assert_eq!(
+            saved_folder_notice(Path::new("/home/a/Downloads/logs"), 1),
+            "Saved 1 file to logs"
+        );
+    }
     use linecon_engine::PromptField;
     use zeroize::Zeroizing;
 
