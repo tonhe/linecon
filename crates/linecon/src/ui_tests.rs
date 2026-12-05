@@ -13025,6 +13025,9 @@ fn an_unused_imported_scheme_can_be_removed_from_the_global_settings() {
     // The drop made it the global theme, so put the global theme back first.
     h.state_mut().config.settings.theme = None;
     h.run_steps(2);
+    let remove = h.get_by_label("Remove");
+    remove.scroll_to_me();
+    h.run_steps(3);
     h.get_by_label("Remove").click();
     h.run_steps(3);
     assert!(
@@ -13096,8 +13099,11 @@ fn built_in_themes_are_not_offered_for_removal() {
     h.get_by_label("Terminal").click();
     h.run_steps(3);
     assert!(h.query_by_label("Remove").is_none());
+    let folder = h.get_by_label("Open themes folder");
+    folder.scroll_to_me();
+    h.run_steps(3);
     h.get_by_label("Open themes folder").click();
-    h.run_steps(2);
+    h.run_steps(3);
     assert_eq!(
         h.state().revealed_for_test(),
         Some(h.state().themes_dir_for_test())
