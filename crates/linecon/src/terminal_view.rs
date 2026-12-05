@@ -232,7 +232,7 @@ pub fn show(
     pane: &Pane,
     theme: &Theme,
     font_size: f32,
-    highlight: bool,
+    highlight: Option<&crate::highlight::Matcher>,
     prefs: Prefs,
     focused: bool,
     search: &Search,
@@ -310,10 +310,10 @@ pub fn show(
     let mut run_color = Color32::TRANSPARENT;
     let mut run_y = origin.y;
     // The tones of what is on screen, row by row, when highlighting is on.
-    let tones: Vec<Vec<Option<crate::highlight::Tone>>> = if highlight {
+    let tones: Vec<Vec<Option<crate::highlight::Tone>>> = if let Some(matcher) = highlight {
         visible_rows(term, display_offset)
             .iter()
-            .map(|row| crate::highlight::row_tones(row))
+            .map(|row| crate::highlight::row_tones(row, matcher))
             .collect()
     } else {
         Vec::new()

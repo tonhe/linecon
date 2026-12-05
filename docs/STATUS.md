@@ -66,6 +66,7 @@
 - Imports from ~/.ssh/config, PuTTY and KiTTY (registry, .reg, portable files) and SecureCRT, by palette
   or by dropping files on the window. SecureCRT passwords go to the secret store, and other tools' stored passwords are not imported. Snippets with folder scope.
   A SecureCRT XML export nested more than 128 levels deep is refused, names and settings longer than 512 bytes are cut, a folder path is held to 512 bytes, and a long ssh config imports in linear time.
+- The SecureCRT passphrase prompt names the import file, reads correctly for one password, does nothing until a passphrase is typed, stays open with "Checking N passwords" while it works, clears its wrong-passphrase message when the field changes, and takes Esc only when it has the keyboard. A skipped prompt comes back with "Decrypt imported passwords" in the palette (#251 to #256).
   A file dropped on the window is refused over 32 MB unread, as File > Import does.
   Importing a file again asks before adding sessions that are already there (same name, address and user): Skip existing is the default, Import as copies puts them in a numbered folder, and nothing is changed or deleted.
 
@@ -78,6 +79,7 @@
 
 - SFTP file browser on request (Ctrl+Shift+S): list, Open and Download on folders (whole folder, links skipped), download, upload by drop, mkdir, rename, delete. Closing it during a transfer asks first. Long file names are cut in the middle before the size column; hover shows the full name.
 - Command line: `linecon ssh` also takes `user@host`, `host:port` (`[2001:db8::1]:2222` for IPv6) and `-p <port>`, and `telnet` takes `host:port` and `-p`. An option linecon does not know stops the command with `unknown option ...` (and the nearest real one) and exit code 2, instead of being ignored.
+- Command line: a wrong command now prints one line saying what was wrong (for example `ssh needs a user`, `99999 is not a port (1 to 65535)`, `unknown command shh`) and a pointer to `linecon --help`, with exit code 2, instead of the whole usage text. `linecon help` prints the usage on stdout like `-h` and `--help`, and the usage lists all three.
 
 - SFTP file browser on request (Ctrl+Shift+S): list, download, upload by drop, mkdir, rename, delete. Closing it during a transfer asks first.
 - SFTP file browser on request (Ctrl+Shift+S): list, download, upload by drop, mkdir, rename, delete. Long file names are cut in the middle before the size column; hover shows the full name.
@@ -103,6 +105,7 @@
   Explorer does and watching every window shown (`tests/desktop/windows_launch.py`).
 
 - Optional highlighting of link states and addresses in device output, per session.
+- "Customize…" under that setting lists the words it colours, grouped as good, warning and bad, with a box for each, separate boxes for IP and MAC addresses, a field to add your own word or phrase in a group, a sample line that shows the result, and "Reset to defaults". The choices are saved only when changed, so older versions are unaffected until then (#277).
 
 - Updates from GitHub releases: opt-in checks, an Ed25519-signed manifest, a built-in key, and rollback. Tested against
   a local host. The key is in place from v0.0.1-alpha.18. A real update with restart, alpha.28 to alpha.29, worked on
@@ -119,6 +122,8 @@
 - A font size or keepalive interval read from a file is held to the range the settings window offers (font 8 to 40, keepalive 0 to 3600 seconds), so an out-of-range value no longer crashes the window or stops keepalives.
 - The terminal font can be chosen in global settings, Terminal, from the fixed-width fonts installed on the computer (#310). The bundled JetBrains Mono stays the default, and the session file only gets a terminal_font entry once another font is chosen. A chosen font that is no longer installed falls back to the bundled one, and the settings say so.
 - Session and global settings open as a sheet over the window instead of a side panel, so the terminal keeps its size. Esc, Done or a click outside closes it and gives the keyboard back to the terminal, or to the sidebar row when no tab is open. Keys typed in the sheet no longer reach the device.
+- Sidebar rows can be put in order: drag a row between two others (a line shows where it lands), drop on a folder's middle to move into it, "Sort by name" in a folder's or the top level's menu, and Alt+Up/Down move the focused row among its neighbours. A drag shows a ghost with the name (or "3 sessions"), dims the row, outlines the targets and shows a not-allowed cursor where nothing takes it; Esc cancels. The list scrolls when a row is dragged near its edge, and a "Move to top level" strip and menu item reach the top level (#241, #242, #243).
+- The file browser's notice after a transfer reads "Saved name (25.0 MB) to Downloads" instead of a full path and raw bytes, shows the full path on hover, and has "Show in folder" and "Dismiss" buttons (#215).
 - The settings sheet lists its sections down the left side: Connection, Terminal, Logging and SSH, plus Serial for serial sessions, Snippets for folders and global settings, and Logins for global settings. Only the settings scroll, and the sheet reopens on the section you last used.
 - A session's settings show SSH only for SSH sessions, and a serial session no longer shows a Login picker it would never use. Reconnect automatically moved from SSH to Connection, since it works for Telnet, Raw and serial sessions too. Saved settings are unchanged.
 - The settings sheet's header says what you are editing: a session's protocol, address and folder, how many sessions a folder holds, or that global settings apply to every session that does not set its own. A folder's Connection section has a Name field that renames it, and global settings no longer tag every row "default".
@@ -136,6 +141,7 @@
 - The host key question fits a small window: the fingerprint comes first, the text scrolls, and the three buttons wrap instead of running off the card.
 - The login prompt card stays inside the window: a long banner scrolls, many fields scroll, and Continue and Cancel stay in view.
 - A port forward that fails to start (a port already in use, or a remote forward the server refuses) shows a notice in the terminal. Other engine log lines stay out.
+- The Terminal page of global settings no longer jumps when the installed fonts finish loading: the "Looking for installed fonts" note sits beside the font list, so a click aimed a moment earlier still lands (#538).
 - A failed update install keeps the update card open with what went wrong, that nothing was changed, and Try again, Open download page and Close (#345).
 - The Jump host field suggests saved SSH sessions by name and address as you type. The stored text is still `user@host:port` (#339).
 - Send Break has a shortcut: Ctrl+Shift+J (Cmd+J on macOS), shown in the Session menu and the command palette. Holding the keys sends one break, not a stream, and the keys are not sent to the device (#309).
