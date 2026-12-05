@@ -13176,6 +13176,76 @@ fn every_divider_key_is_shown_in_the_session_menu() {
     }
 }
 
+/// Opens a tab on an offline pane standing in for a device, and returns the pane. The bell
+/// tests hand it output themselves, so they never wait on a connection.
+fn open_bell_device(h: &mut Harness<'static, App>) -> crate::app::PaneId {
+    h.state_mut().add_demo_tab("device", None, b"ready\r\n");
+    h.run_steps(2);
+    h.state().focused_pane_for_test().unwrap()
+}
+
+/// The device rings the bell, the way a session hands its pane output, and the app runs a few
+/// frames to act on it.
+fn ring(h: &mut Harness<'static, App>, pane: crate::app::PaneId) {
+    h.state_mut().device_sends_for_test(pane, b"\x07rung\r\n");
+    h.run_steps(3);
+}
+
+/// A device's bell, rung while its tab is in the background (#305).
+#[test]
+fn a_bell_in_a_background_tab_marks_the_tab_until_it_is_seen() {
+    let mut h = harness(App::new(location()));
+    h.run_steps(3);
+    let pane = open_bell_device(&mut h);
+    h.state_mut().add_demo_tab("in front", None, b"");
+    h.run_steps(3);
+    assert!(h.query_by_label("bell").is_none());
+    ring(&mut h, pane);
+    assert!(
+        h.query_by_label("bell").is_some(),
+        "the background tab shows no sign of the bell"
+    );
+    h.state_mut().set_active_tab_for_test(0);
+    h.run_steps(3);
+    assert!(
+        h.query_by_label("bell").is_none(),
+        "the mark stayed once seen"
+    );
+}
+
+#[test]
+fn with_the_bell_off_a_background_tab_is_not_marked() {
+    let mut h = harness(App::new(location()));
+    h.run_steps(3);
+    h.state_mut().config.bell = linecon_config::Bell::Off;
+    let pane = open_bell_device(&mut h);
+    h.state_mut().add_demo_tab("in front", None, b"");
+    h.run_steps(3);
+    ring(&mut h, pane);
+    assert!(h.query_by_label("bell").is_none());
+    assert!(!h.state().bell_flashed_for_test());
+}
+
+#[test]
+fn a_bell_in_the_tab_in_front_flashes_without_a_mark() {
+    let mut h = harness(App::new(location()));
+    h.run_steps(3);
+    let pane = open_bell_device(&mut h);
+    assert!(!h.state().bell_flashed_for_test());
+    ring(&mut h, pane);
+    assert!(h.state().bell_flashed_for_test(), "no flash");
+    assert!(h.query_by_label("bell").is_none(), "marked though in sight");
+}
+
+#[test]
+fn the_bell_setting_is_in_the_global_settings() {
+    let mut h = harness(App::new(location()));
+    h.run_steps(3);
+    h.state_mut().inspect_root_for_test();
+    h.run_steps(3);
+    assert!(h.query_by_label("Terminal bell").is_some());
+}
+
 const CAMPBELL_SCHEME: &str = r##"{"name":"Campbell","foreground":"#CCCCCC","background":"#0C0C0C",
       "cursorColor":"#FFFFFF","selectionBackground":"#FFFFFF",
       "black":"#0C0C0C","red":"#C50F1F","green":"#13A10E","yellow":"#C19C00","blue":"#0037DA",

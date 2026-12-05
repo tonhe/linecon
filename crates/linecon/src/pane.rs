@@ -268,6 +268,8 @@ pub struct PaneShared {
     /// Not on screen in the window in front, so its output is drawn less often. Set by the
     /// app each frame.
     pub out_of_view: AtomicBool,
+    /// The device rang the bell since the app last looked.
+    pub bell: AtomicBool,
     /// A log that could not start or stopped on a write error, for the window to show once.
     log_problem: Mutex<Option<String>>,
     log_problem_dismissed: AtomicBool,
@@ -300,6 +302,7 @@ impl PaneShared {
             log_wanted: AtomicBool::new(log_wanted),
             last_log: Mutex::new(None),
             out_of_view: AtomicBool::new(false),
+            bell: AtomicBool::new(false),
             log_problem: Mutex::new(None),
             log_problem_dismissed: AtomicBool::new(false),
         }
@@ -326,6 +329,23 @@ impl PaneShared {
     fn set_log_problem(&self, text: String) {
         self.log_problem_dismissed.store(false, Ordering::SeqCst);
         *self.log_problem.lock().unwrap() = Some(text);
+    }
+
+    /// Takes what the device sent: logs it, draws it, and keeps any title, clipboard text or
+    /// bell for the app. Returns the terminal's answers to send back, and whether it rang.
+    pub(crate) fn take_output(&self, data: &[u8]) -> (Vec<u8>, bool) {
+        self.log_output(data);
+        let out = self.core.lock().unwrap().feed(data);
+        if let Some(title) = out.title {
+            *self.title.lock().unwrap() = title;
+        }
+        if let Some(text) = out.clipboard {
+            *self.clipboard.lock().unwrap() = Some(text);
+        }
+        if out.bell {
+            self.bell.store(true, Ordering::Relaxed);
+        }
+        (out.replies, out.bell)
     }
 
     fn log_output(&self, data: &[u8]) {
@@ -879,16 +899,12 @@ fn pump(session: Arc<Session>, shared: Arc<PaneShared>, spec: PaneSpec, repaint:
         };
         match event {
             Event::Output { data, .. } => {
-                shared.log_output(&data);
-                let out = shared.core.lock().unwrap().feed(&data);
-                if !out.replies.is_empty() {
-                    session.send(&out.replies);
+                let (replies, bell) = shared.take_output(&data);
+                if !replies.is_empty() {
+                    session.send(&replies);
                 }
-                if let Some(title) = out.title {
-                    *shared.title.lock().unwrap() = title;
-                }
-                if let Some(text) = out.clipboard {
-                    *shared.clipboard.lock().unwrap() = Some(text);
+                if bell {
+                    repaint();
                 }
             }
             Event::Started | Event::SendOk => {

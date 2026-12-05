@@ -15,7 +15,7 @@ use egui::{
 use linecon_config::secrets::Vault;
 use linecon_config::Snippet;
 use linecon_config::{
-    Appearance, Config, ConfigLocation, FlowControl, Id, Inherited, Node, Overrides, Parity,
+    Appearance, Bell, Config, ConfigLocation, FlowControl, Id, Inherited, Node, Overrides, Parity,
     Protocol, Resolved, Source, Target,
 };
 use linecon_engine::algorithms::{AlgorithmClass, CIPHERS, HOST_KEYS, KEX};
@@ -391,6 +391,12 @@ struct PaneEntry {
     stale_key_ticked: bool,
     /// The key passphrase to save if the session goes live.
     pending_key_passphrase: Option<Zeroizing<String>>,
+    /// The pane flashes until then, for the bell.
+    bell_flash: Option<Instant>,
+    /// When the bell last flashed or asked for attention, to hold back a stream of bells.
+    bell_last: Option<Instant>,
+    /// The bell rang out of sight and the pane has not been seen since.
+    bell_unseen: bool,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
@@ -1662,6 +1668,9 @@ impl App {
             remember_key: false,
             stale_key_ticked: false,
             pending_key_passphrase: None,
+            bell_flash: None,
+            bell_last: None,
+            bell_unseen: false,
         };
         self.panes.insert(id, entry);
         id
@@ -2442,6 +2451,7 @@ impl App {
         // Between frames, commands and overlays act on the window in front.
         self.current = self.front();
         self.mark_out_of_view();
+        self.ring_bells(&ctx);
 
         // The sidebar shows where you are as you change tabs and panes.
         let focused_session = self.snippet_scope();
