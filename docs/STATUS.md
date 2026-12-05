@@ -28,6 +28,8 @@
   Dropped near the edge of a pane, in its own window or another, a tab's panes split that pane
   on that side instead, and the tab closes. The half it will take is shaded while hovering.
   Not yet in the macOS menu bar. Tested headlessly only.
+  Panes not on screen in the window in front (windows behind it, tabs behind others) redraw
+  their output about 20 times a second at most, so busy windows in the back do not slow typing.
 
 - Saved identities: username, key file, agent and password, inherited through folders. Passwords
   use the OS store, or a passphrase-encrypted file in portable mode, and are answered once.

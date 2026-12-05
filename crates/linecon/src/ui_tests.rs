@@ -5282,6 +5282,30 @@ fn two_windows_and_a_session() -> Harness<'static, App> {
     h
 }
 
+/// Only the panes on screen in the window in front draw every change. The others, in the
+/// window behind or in a tab behind, are marked to draw less often.
+#[test]
+fn tab_window_panes_out_of_view_are_marked() {
+    let mut h = two_windows_and_a_session();
+    let alpha = h.state().window_panes_for_test(0)[0].0[0];
+    let bravo = h.state().window_panes_for_test(1)[0].0[0];
+    h.state_mut().bring_to_front_for_test(1);
+    h.run_steps(2);
+    assert!(h.state().pane_out_of_view_for_test(alpha));
+    assert!(!h.state().pane_out_of_view_for_test(bravo));
+    h.state_mut().bring_to_front_for_test(0);
+    h.run_steps(2);
+    assert!(!h.state().pane_out_of_view_for_test(alpha));
+    assert!(h.state().pane_out_of_view_for_test(bravo));
+    // A second tab in the main window puts alpha behind it.
+    h.state_mut().add_demo_tab("charlie", None, b"");
+    h.run_steps(2);
+    let charlie = h.state().window_panes_for_test(0)[1].0[0];
+    assert_eq!(h.state().front_window_for_test(), 0);
+    assert!(h.state().pane_out_of_view_for_test(alpha));
+    assert!(!h.state().pane_out_of_view_for_test(charlie));
+}
+
 /// Brings a window to the front by clicking its tab, as a user would.
 fn click_tab(h: &mut Harness<'static, App>, tab: &str) {
     h.get_all_by_label(tab).next().unwrap().click();

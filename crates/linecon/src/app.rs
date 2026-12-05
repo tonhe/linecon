@@ -1590,6 +1590,7 @@ impl App {
         self.drop_empty_windows();
         // Between frames, commands and overlays act on the window in front.
         self.current = self.front();
+        self.mark_out_of_view();
 
         // The sidebar shows where you are as you change tabs and panes.
         let focused_session = self.snippet_scope();
