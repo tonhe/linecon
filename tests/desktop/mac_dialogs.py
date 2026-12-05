@@ -203,6 +203,11 @@ class Window:
     def texts(self):
         return [t for _, texts, _ in self.elements() for t in texts]
 
+    def count(self, text):
+        """How many elements show this text. A label can carry it as both its name and its
+        value, so counting texts would count it twice."""
+        return sum(1 for _, texts, _ in self.elements() if text in texts)
+
     def frame(self):
         out = subprocess.run(["osascript", "-e", FRAME % self.pid], capture_output=True, text=True).stdout
         return tuple(float(n) for n in out.strip().split(","))

@@ -229,12 +229,12 @@ def run_once(binary, steps):
             steps.check(f"the menu shows {entry[0]}'s shortcut", ok, shortcut_text(entry), seen)
 
         # New Tab opens the picker. Pressed once it is open; a second run would close it again.
-        before = window.texts().count("New tab")
+        before = window.count("New tab")
         chord("t", "command down")
         time.sleep(1.5)
-        after = window.texts().count("New tab")
+        after = window.count("New tab")
         steps.check("Command+T opens the new tab picker once", after == before + 1,
-                    f"{before + 1} 'New tab' texts", f"{after}")
+                    f"{before + 1} elements showing 'New tab'", f"{after}")
         code(ESCAPE)
         time.sleep(1)
 
@@ -261,10 +261,10 @@ def run_once(binary, steps):
 
         # Session Settings opens the settings once. With no session they are the global ones,
         # in a sheet with one "Close settings" button; a second press would close it again.
-        before = window.texts().count("Close settings")
+        before = window.count("Close settings")
         chord("i", "command down")
         time.sleep(1.5)
-        after = window.texts().count("Close settings")
+        after = window.count("Close settings")
         steps.check("Command+I opens Session Settings once", before == 0 and after == 1,
                     "one 'Close settings' button", f"{before} before, {after} after")
         code(ESCAPE)
