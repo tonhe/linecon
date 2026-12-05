@@ -14944,6 +14944,33 @@ fn layout_restore_does_not_remember_a_quick_serial_pane() {
 }
 
 #[test]
+fn layout_restore_counts_a_quick_serial_pane_it_did_not_keep() {
+    let (place, _) = left_a_layout();
+    {
+        let mut app = App::new(place.clone());
+        app.quick_open("admin@192.0.2.20");
+        // A tab split in two serial panes, and a third serial pane on its own tab.
+        app.quick_open("/dev/ttyUSB7");
+        app.split_focused_for_test();
+        app.quick_open("/dev/ttyUSB8");
+        app.save_before_exit();
+    }
+    let mut h = harness(App::new(place.clone()));
+    h.run();
+    assert_eq!(
+        h.state().reopen_not_kept_for_test().as_deref(),
+        Some("3 serial quick connections were not kept")
+    );
+    // Untaken, the offer and its count last to the next start.
+    h.state_mut().save_before_exit();
+    let h = harness(App::new(place));
+    assert_eq!(
+        h.state().reopen_not_kept_for_test().as_deref(),
+        Some("3 serial quick connections were not kept")
+    );
+}
+
+#[test]
 fn layout_restore_says_what_was_not_kept() {
     let (place, [_, b, c]) = left_a_layout();
     {
