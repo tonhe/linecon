@@ -756,7 +756,11 @@ fn pump(session: Arc<Session>, shared: Arc<PaneShared>, spec: PaneSpec, repaint:
                     session.answer_weak(false);
                 }
             }
-            Event::Log(_) => {}
+            Event::Log(line) => {
+                if let Some(notice) = forward_failure_notice(&line) {
+                    shared.core.lock().unwrap().feed(notice.as_bytes());
+                }
+            }
             Event::Fatal(reason) => {
                 weak_reason.get_or_insert(reason);
             }
@@ -909,5 +913,72 @@ mod tests {
             false,
             false
         ));
+    }
+}
+
+/// The terminal notice for an engine log line that says a port forward did not start, or
+/// None for every other log line, which stay out of the terminal.
+pub(crate) fn forward_failure_notice(line: &str) -> Option<String> {
+    let line = line.trim();
+    let failed =
+        (line.starts_with("Local ") && line.contains("forwarding") && line.contains(" failed: "))
+            || (line.starts_with("Remote port forwarding from ") && line.ends_with(" refused"))
+            || line.starts_with("Failed to listen on port ")
+            || line.starts_with("Service lookup failed for ");
+    failed.then(|| {
+        // Host names can come from an imported session, so nothing that could steer the
+        // terminal gets through.
+        let line: String = line.chars().filter(|c| !c.is_control()).collect();
+        match line.strip_prefix("Remote port forwarding from ") {
+            Some(rest) => format!(
+                "\r\n[linecon0: the server refused port forward {}]\r\n",
+                rest.trim_end_matches(" refused")
+            ),
+            None => format!("\r\n[linecon0: port forward failed: {line}]\r\n"),
+        }
+    })
+}
+
+#[cfg(test)]
+mod forward_notice_tests {
+    use super::forward_failure_notice as notice;
+
+    #[test]
+    fn a_local_forward_that_cannot_listen_is_reported() {
+        let n = notice("Local port 8080 forwarding to 10.20.0.5:80 failed: Address already in use");
+        assert!(n.unwrap().contains(
+            "[linecon0: port forward failed: Local port 8080 forwarding to 10.20.0.5:80 failed: Address already in use]"
+        ));
+    }
+
+    #[test]
+    fn a_refused_remote_forward_is_reported() {
+        let n = notice("Remote port forwarding from 9000 refused").unwrap();
+        assert!(n.contains("[linecon0: the server refused port forward 9000]"));
+    }
+
+    #[test]
+    fn control_characters_in_a_host_name_never_reach_the_terminal() {
+        let n = notice("Local port 8080 forwarding to a\x1b[2Jb:80 failed: refused\x07").unwrap();
+        let body = n
+            .strip_prefix("\r\n")
+            .unwrap()
+            .strip_suffix("\r\n")
+            .unwrap();
+        assert!(!body.chars().any(char::is_control), "{body:?}");
+        let r = notice("Remote port forwarding from \x1b[2J9000 refused").unwrap();
+        let body = r
+            .strip_prefix("\r\n")
+            .unwrap()
+            .strip_suffix("\r\n")
+            .unwrap();
+        assert!(!body.chars().any(char::is_control), "{body:?}");
+    }
+
+    #[test]
+    fn other_log_lines_and_working_forwards_stay_out() {
+        assert!(notice("Local port 8080 forwarding to 10.20.0.5:80").is_none());
+        assert!(notice("Remote port forwarding from 9000 enabled").is_none());
+        assert!(notice("Server version: SSH-2.0-OpenSSH").is_none());
     }
 }
