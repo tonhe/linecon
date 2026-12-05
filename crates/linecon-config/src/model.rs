@@ -206,11 +206,30 @@ pub struct Identity {
     pub use_agent: bool,
     /// True if a password has been saved for this identity.
     pub has_password: bool,
+    /// True if the passphrase for `key_file` has been saved, under
+    /// [`Identity::key_passphrase_secret_key`]. Left out of the file when
+    /// false, so configs without a saved passphrase stay byte for byte the same.
+    #[serde(skip_serializing_if = "is_false")]
+    pub has_key_passphrase: bool,
+}
+
+fn is_false(value: &bool) -> bool {
+    !*value
 }
 
 impl Identity {
     pub fn secret_key(&self) -> String {
         format!("identity-{}", self.id)
+    }
+
+    /// Where the saved key passphrase lives in the secret store.
+    pub fn key_passphrase_secret_key(&self) -> String {
+        format!("identity-{}-key", self.id)
+    }
+
+    /// A saved passphrase only counts while there is a key file to open.
+    pub fn uses_saved_key_passphrase(&self) -> bool {
+        self.has_key_passphrase && !self.key_file.is_empty()
     }
 }
 

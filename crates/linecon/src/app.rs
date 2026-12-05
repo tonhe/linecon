@@ -382,6 +382,13 @@ struct PaneEntry {
     ticked_for: Refusal,
     /// What to save if the device accepts it.
     pending_login: Option<PendingLogin>,
+    /// "Remember this passphrase" is ticked on the key prompt card.
+    remember_key: bool,
+    /// The box was ticked for the user because the saved passphrase failed; done once, so
+    /// unticking it sticks.
+    stale_key_ticked: bool,
+    /// The key passphrase to save if the session goes live.
+    pending_key_passphrase: Option<Zeroizing<String>>,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
@@ -416,6 +423,7 @@ pub(crate) enum Command {
     SplitRight,
     SplitDown,
     ClosePane,
+    MovePaneToNewTab,
     NextTab,
     /// Moves the active tab one place along the tab bar.
     MoveTabLeft,
@@ -584,6 +592,9 @@ pub struct App {
     change_passphrase: Option<overlays::ChangePassphrase>,
     /// The login a Delete is waiting on an answer for.
     delete_login_ask: Option<Id>,
+    /// Saved key passphrases whose login changed key file while saved passwords were
+    /// locked, removed once they are unlocked.
+    stale_key_passphrases: Vec<String>,
     /// Passwords being typed into identity forms, by identity.
     password_drafts: HashMap<Id, Zeroizing<String>>,
     error: Option<String>,
@@ -602,6 +613,9 @@ pub struct App {
     update_state: UpdateState,
     update_rx: Option<std::sync::mpsc::Receiver<UpdateEvent>>,
     update_started: bool,
+    /// Frames leave the update thread's result unread, so a test can hold it.
+    #[cfg(test)]
+    update_results_paused: bool,
     /// The message `info` held last frame and when it appeared, so it can fade.
     info_shown: Option<(String, Instant)>,
     /// The windows tabs live in; the main window is first and always there.
@@ -975,6 +989,8 @@ impl App {
             update_state: UpdateState::Idle,
             update_rx: None,
             update_started: false,
+            #[cfg(test)]
+            update_results_paused: false,
             info_shown: None,
             windows: vec![windows::TabWindow::new(0)],
             current: 0,
@@ -1052,6 +1068,7 @@ impl App {
             unlock: None,
             change_passphrase: None,
             delete_login_ask: None,
+            stale_key_passphrases: Vec::new(),
             password_drafts: HashMap::new(),
         };
         let remembered = remembered::load(&app.location);
@@ -1519,6 +1536,16 @@ impl App {
                         Arc::new(move || vault.lock().unwrap().get(&key));
                     lookup
                 }),
+            key_passphrase: r
+                .identity(&self.config)
+                .filter(|i| i.uses_saved_key_passphrase())
+                .map(|identity| {
+                    let vault = self.vault.clone();
+                    let key = identity.key_passphrase_secret_key();
+                    let lookup: crate::pane::PasswordLookup =
+                        Arc::new(move || vault.lock().unwrap().get(&key));
+                    lookup
+                }),
         }
     }
 
@@ -1538,6 +1565,9 @@ impl App {
             remember_login: false,
             ticked_for: Refusal::None,
             pending_login: None,
+            remember_key: false,
+            stale_key_ticked: false,
+            pending_key_passphrase: None,
         };
         self.panes.insert(id, entry);
         id
@@ -1561,32 +1591,49 @@ impl App {
         // over to a password prompt the user thought they had dealt with.
         // Only a connection that can use the password is worth asking for: serial never
         // does, and Telnet or Raw only through a jump host.
-        let needs_vault = self
+        // A saved key passphrase likewise, for SSH straight to the device: it is never
+        // used through a jump host.
+        let (needs_password, needs_key) = self
             .config
             .resolve(id)
             .zip(self.config.session(id))
-            .is_some_and(|(r, s)| {
+            .map(|(r, s)| {
                 let uses_password = match s.target.protocol {
                     Protocol::Ssh => true,
                     Protocol::Telnet | Protocol::Raw => !r.jump_host.value.is_empty(),
                     Protocol::Serial => false,
                 };
-                uses_password && r.identity(&self.config).is_some_and(|i| i.has_password)
-            });
-        if needs_vault && self.vault.lock().unwrap().is_locked() {
+                let uses_key = s.target.protocol == Protocol::Ssh && r.jump_host.value.is_empty();
+                let login = r.identity(&self.config);
+                (
+                    uses_password && login.is_some_and(|i| i.has_password),
+                    uses_key
+                        && login.is_some_and(|i| i.has_key_passphrase && !i.key_file.is_empty()),
+                )
+            })
+            .unwrap_or_default();
+        if (needs_password || needs_key) && self.vault.lock().unwrap().is_locked() {
             let name = self
                 .config
                 .session(id)
                 .map(|s| s.name.clone())
                 .unwrap_or_default();
-            self.unlock = Some(Unlock {
-                then_open: Some(id),
-                ..Unlock::because(
+            let (why, skip) = if needs_password {
+                (
                     format!(
                         "{name} signs in with a saved password, and saved passwords are locked."
                     ),
                     "Skip opens the session and asks for the password there.",
                 )
+            } else {
+                (
+                    format!("{name} uses a saved key passphrase, and saved passwords are locked."),
+                    "Skip opens the session and asks for the key passphrase there.",
+                )
+            };
+            self.unlock = Some(Unlock {
+                then_open: Some(id),
+                ..Unlock::because(why, skip)
             });
             return;
         }
@@ -1678,6 +1725,11 @@ impl App {
             Command::ClosePane => {
                 if let Some(id) = focused {
                     self.ask_to_close(ctx, CloseAsk::Pane(id));
+                }
+            }
+            Command::MovePaneToNewTab => {
+                if let Some(id) = focused {
+                    self.break_pane(id);
                 }
             }
             Command::NextTab => {

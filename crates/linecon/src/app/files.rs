@@ -490,6 +490,7 @@ impl App {
         entry.sftp = Some(SftpPane::open(
             spec.settings.clone(),
             spec.password.clone(),
+            spec.key_passphrase.clone(),
             spec.accept_weak,
             spec.trust_new_host_keys,
             repaint,
