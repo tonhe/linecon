@@ -3714,10 +3714,7 @@ fn a_rename_to_a_name_beside_it_is_refused_and_the_box_stays_open() {
     app.finish_rename_for_test(site, "lab");
     assert!(app.renaming_for_test(), "the box must stay open");
     assert_eq!(app.config_for_test().find(site).unwrap().name(), "site");
-    assert_eq!(
-        app.info_for_test().map(String::as_str),
-        Some("lab is already used here")
-    );
+    assert_eq!(app.info_for_test(), Some("lab is already used here"));
     // Keeping its own name is not a clash.
     app.finish_rename_for_test(lab, "lab");
     assert!(app.config_for_test().find(lab).is_some());

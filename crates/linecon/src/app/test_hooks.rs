@@ -365,10 +365,6 @@ impl App {
         self.renaming = name.map(|n| (id, n));
     }
 
-    pub fn info_for_test(&self) -> Option<&String> {
-        self.info.as_ref()
-    }
-
     pub fn renaming_for_test(&self) -> bool {
         self.renaming.is_some()
     }
