@@ -1726,6 +1726,18 @@ fn the_key_prompt_label_shows_the_full_key_path_on_hover() {
     h.get_by_label_contains("/home/sam/.ssh/keys/lab/id_ed25519");
 }
 
+/// PuTTY's own wording puts the whole path in the label. The card shows "Passphrase" and keeps
+/// the path for hover, in the terminal and in the file browser alike (#312).
+#[test]
+fn a_putty_key_prompt_gets_the_short_label_and_the_path_on_hover() {
+    let mut h = key_login_harness(putty_key_prompt(), "/keys/id_ed25519", |_| {});
+    assert!(h.query_by_label_contains("Passphrase for key").is_none());
+    assert!(h.query_by_label_contains("lab@bench").is_none());
+    h.get_all_by_value("Passphrase").next().unwrap().hover();
+    h.run_steps(8);
+    h.get_by_label("lab@bench");
+}
+
 fn is_ticked(h: &Harness<'_, App>, label: &str) -> bool {
     use egui_kittest::kittest::NodeT;
     h.get_by_label(label).accesskit_node().toggled() == Some(egui::accesskit::Toggled::True)

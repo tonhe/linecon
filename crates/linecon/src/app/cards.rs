@@ -59,6 +59,22 @@ pub(super) fn entry_policy(
         .unwrap_or_else(linecon_engine::algorithms::AlgorithmPolicy::legacy)
 }
 
+/// The label for a prompt field and its hover text. PuTTY asks for a key's passphrase with the
+/// whole path in the label, which wraps in a narrow pane, so that becomes "Passphrase" with the
+/// path on hover.
+fn field_label(field: &linecon_engine::PromptField) -> (String, Option<String>) {
+    let text = field.text.trim_end_matches([' ', ':']);
+    if field.hover.is_none() {
+        if let Some(path) = text
+            .strip_prefix("Passphrase for key \"")
+            .and_then(|rest| rest.strip_suffix('"'))
+        {
+            return ("Passphrase".to_string(), Some(path.to_string()));
+        }
+    }
+    (text.to_string(), field.hover.clone())
+}
+
 /// Is this field asking for a password? Passphrases and one-time codes are not
 /// things to save as a login.
 pub(super) fn is_password_field(field: &linecon_engine::PromptField) -> bool {
@@ -136,8 +152,9 @@ pub(super) fn prompt_card(
         .auto_shrink([false, true])
         .show(ui, |ui| {
             for (index, field) in prompt.fields.iter().enumerate() {
-                let mut label = ui.label(field.text.trim_end_matches([' ', ':']));
-                if let Some(hover) = &field.hover {
+                let (text, hover) = field_label(field);
+                let mut label = ui.label(text);
+                if let Some(hover) = hover {
                     label = label.on_hover_text(hover);
                 }
                 let label = label.id;
