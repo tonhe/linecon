@@ -214,8 +214,6 @@ fn flush_run(
     text.clear();
 }
 
-/// Draws one pane and handles its input if it has focus.
-#[allow(clippy::too_many_arguments)]
 /// Settings that change what a key or a click does, followed live.
 #[derive(Debug, Clone, Copy, Default)]
 pub struct Prefs {
@@ -223,6 +221,7 @@ pub struct Prefs {
     pub backspace_key: linecon_config::BackspaceKey,
 }
 
+/// Draws one pane and handles its input if it has focus.
 #[allow(clippy::too_many_arguments)]
 pub fn show(
     ui: &mut Ui,
