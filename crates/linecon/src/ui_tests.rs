@@ -3397,6 +3397,43 @@ fn the_close_pane_command_asks_for_a_connected_session_and_can_be_turned_off() {
     assert_eq!(h.state().tab_count(), 0, "closed without a question");
 }
 
+/// The keyboard sits in the terminal when the question comes up. Return must take Cancel,
+/// and Shift+Tab then Return must reach Close, with nothing going to the session.
+#[test]
+fn the_close_question_takes_the_keyboard_from_the_terminal() {
+    let mut app = App::new(location());
+    app.add_demo_tab("core-sw1", None, b"");
+    app.set_all_live_for_test();
+    let mut h = harness(app);
+    h.run_steps(3);
+    h.state_mut()
+        .run_command_for_test(&egui::Context::default(), crate::app::Command::ClosePane);
+    h.run_steps(3);
+    assert!(
+        has_keyboard(&h, "Cancel"),
+        "Cancel does not have the keyboard"
+    );
+    h.key_press(egui::Key::Enter);
+    h.run_steps(3);
+    assert!(
+        !h.state().close_ask_pending_for_test(),
+        "Return did not answer"
+    );
+    assert_eq!(h.state().tab_count(), 1, "Return closed the session");
+    h.state_mut()
+        .run_command_for_test(&egui::Context::default(), crate::app::Command::ClosePane);
+    h.run_steps(3);
+    h.key_press_modifiers(egui::Modifiers::SHIFT, egui::Key::Tab);
+    h.run_steps(2);
+    h.key_press(egui::Key::Enter);
+    h.run_steps(3);
+    assert_eq!(
+        h.state().tab_count(),
+        0,
+        "Shift+Tab then Return did not close"
+    );
+}
+
 #[test]
 fn the_close_question_can_be_turned_back_on_in_settings() {
     let mut app = App::new(location());

@@ -128,6 +128,8 @@ impl App {
         let mut skip = ctx.data(|d| d.get_temp::<bool>(skip_id)).unwrap_or(false);
         let mut confirmed = false;
         let mut cancelled = cancel_key;
+        // The keyboard may still be in a terminal, which lets go of it while this is open.
+        let idle = !self.other_widget_has_focus(ctx);
         egui::Modal::new(egui::Id::unique("linecon-close-ask")).show(ctx, |ui| {
             ui.set_width(340.0);
             ui.label(RichText::new(question).size(15.0));
@@ -141,7 +143,7 @@ impl App {
                 }
                 let cancel = ui.button("Cancel");
                 // Enter takes the harmless answer.
-                if ui.memory(|m| m.focused().is_none()) {
+                if idle {
                     cancel.request_focus();
                 }
                 if cancel.clicked() {
