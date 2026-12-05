@@ -73,6 +73,35 @@ fn tag_anchor(row: Rect) -> egui::Pos2 {
     pos2(settings_button_rect(row).left() - 4.0, row.center().y)
 }
 
+/// What a session row needs to say where it connects: the login and serial speed it
+/// inherits from the folders above it, and whether there is room to print it.
+#[derive(Clone, Copy)]
+pub(super) struct RowInfo<'a> {
+    pub identity: Option<Id>,
+    pub baud: Option<u32>,
+    pub user_of: &'a dyn Fn(Id) -> Option<String>,
+    /// True in the manager window, where the address is printed in the row.
+    pub wide: bool,
+}
+
+/// Where a session connects, such as `admin@10.0.0.1`, `10.0.0.9:2003` or
+/// `/dev/ttyUSB0 9600`. The port shows only when it is not the protocol's default.
+pub(super) fn target_text(target: &Target, user: Option<&str>, baud: u32) -> String {
+    if target.protocol == Protocol::Serial {
+        return format!("{} {baud}", target.line);
+    }
+    let mut text = String::new();
+    if let Some(user) = user.filter(|u| !u.is_empty() && target.protocol == Protocol::Ssh) {
+        text.push_str(user);
+        text.push('@');
+    }
+    text.push_str(&target.host);
+    if let Some(port) = target.port.filter(|p| *p != target.protocol.default_port()) {
+        text.push_str(&format!(":{port}"));
+    }
+    text
+}
+
 #[allow(clippy::too_many_arguments)]
 pub(super) fn tree_rows(
     ui: &mut Ui,
@@ -87,12 +116,25 @@ pub(super) fn tree_rows(
     renaming: &mut Option<(Id, String)>,
     actions: &mut Vec<TreeAction>,
     base: egui::Id,
+    info: RowInfo,
 ) {
     for node in nodes {
         let id = node.id();
         let (rect, _) = ui.allocate_exact_size(vec2(ui.available_width(), 26.0), Sense::hover());
         // A known id, so the keyboard can move focus to the next row.
-        let response = ui.interact(rect, row_id(base, id), Sense::click_and_drag());
+        let mut response = ui.interact(rect, row_id(base, id), Sense::click_and_drag());
+        let address = match node {
+            Node::Session(session) => {
+                let identity = session.settings.identity.or(info.identity);
+                let user = identity.and_then(info.user_of);
+                let baud = session.settings.serial_baud.or(info.baud).unwrap_or(9600);
+                Some(target_text(&session.target, user.as_deref(), baud))
+            }
+            Node::Folder(_) => None,
+        };
+        if let Some(text) = &address {
+            response = response.on_hover_text(text);
+        }
         response.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, node.name()));
         let indent = 6.0 + depth as f32 * 14.0;
         if selected == Some(id) || marked.contains(&id) {
@@ -173,13 +215,45 @@ pub(super) fn tree_rows(
                     Protocol::Serial => "serial",
                     Protocol::Raw => "raw",
                 };
-                ui.painter().text(
-                    tag_anchor(rect),
-                    Align2::RIGHT_CENTER,
-                    tag,
+                let tag_galley = ui.painter().layout_no_wrap(
+                    tag.to_string(),
                     FontId::proportional(11.0),
                     chrome.muted,
                 );
+                let tag_right = tag_anchor(rect).x;
+                if let (true, Some(address)) = (info.wide, &address) {
+                    let name_end = text_x
+                        + ui.painter()
+                            .layout_no_wrap(
+                                node.name().to_string(),
+                                FontId::proportional(13.5),
+                                color,
+                            )
+                            .size()
+                            .x;
+                    // Clear of the name and the tag; the tag already stays clear of the button.
+                    let from = name_end + 16.0;
+                    let to = tag_right - tag_galley.size().x - 8.0;
+                    if to - from > 30.0 {
+                        let mut job = egui::text::LayoutJob::simple_singleline(
+                            address.clone(),
+                            FontId::proportional(12.0),
+                            chrome.muted,
+                        );
+                        job.wrap.max_width = to - from;
+                        job.wrap.max_rows = 1;
+                        job.wrap.break_anywhere = true;
+                        job.wrap.overflow_character = Some('…');
+                        let galley = ui.painter().layout_job(job);
+                        let at = pos2(from, y - galley.size().y / 2.0);
+                        ui.painter().galley(at, galley, chrome.muted);
+                    }
+                }
+                let at = pos2(
+                    tag_right - tag_galley.size().x,
+                    y - tag_galley.size().y / 2.0,
+                );
+                ui.painter().galley(at, tag_galley, chrome.muted);
             }
         }
 
@@ -342,6 +416,11 @@ pub(super) fn tree_rows(
                     renaming,
                     actions,
                     base,
+                    RowInfo {
+                        identity: folder.settings.identity.or(info.identity),
+                        baud: folder.settings.serial_baud.or(info.baud),
+                        ..info
+                    },
                 );
             }
         }
@@ -425,7 +504,7 @@ impl App {
         }
         self.status_messages(ui, chrome);
         ui.add_space(6.0);
-        self.session_tree(ui, chrome);
+        self.session_tree(ui, chrome, false);
     }
 
     /// Errors and what just happened.
@@ -473,7 +552,7 @@ impl App {
     }
 
     /// The folders and sessions, wherever they are being shown.
-    pub(super) fn session_tree(&mut self, ui: &mut Ui, chrome: &Chrome) {
+    pub(super) fn session_tree(&mut self, ui: &mut Ui, chrome: &Chrome, wide: bool) {
         let open: HashSet<Id> = self
             .panes
             .values()
@@ -542,6 +621,12 @@ impl App {
                     &mut self.renaming,
                     &mut actions,
                     ui.scope_id(),
+                    RowInfo {
+                        identity: self.config.settings.identity,
+                        baud: self.config.settings.serial_baud,
+                        user_of: &|id| self.config.identity(id).map(|i| i.username.clone()),
+                        wide,
+                    },
                 );
                 self.config.nodes = nodes;
                 if self.config.nodes.is_empty() {
@@ -854,5 +939,40 @@ mod tests {
             tag_anchor(row).x <= settings_button_rect(row).left(),
             "the tag is drawn under the button"
         );
+    }
+
+    fn target(protocol: Protocol, host: &str, port: Option<u16>) -> Target {
+        Target {
+            protocol,
+            host: host.into(),
+            port,
+            line: String::new(),
+        }
+    }
+
+    #[test]
+    fn a_row_says_where_it_connects() {
+        let ssh = target(Protocol::Ssh, "10.0.0.1", None);
+        assert_eq!(target_text(&ssh, Some("admin"), 9600), "admin@10.0.0.1");
+        assert_eq!(target_text(&ssh, None, 9600), "10.0.0.1");
+        // The default port is left out, any other is shown.
+        let ssh22 = target(Protocol::Ssh, "10.0.0.1", Some(22));
+        assert_eq!(target_text(&ssh22, Some("admin"), 9600), "admin@10.0.0.1");
+        let ssh2222 = target(Protocol::Ssh, "10.0.0.1", Some(2222));
+        assert_eq!(
+            target_text(&ssh2222, Some("admin"), 9600),
+            "admin@10.0.0.1:2222"
+        );
+        // Telnet has no login in the address.
+        let telnet = target(Protocol::Telnet, "10.0.0.9", Some(2003));
+        assert_eq!(target_text(&telnet, Some("admin"), 9600), "10.0.0.9:2003");
+        let telnet23 = target(Protocol::Telnet, "10.0.0.9", Some(23));
+        assert_eq!(target_text(&telnet23, None, 9600), "10.0.0.9");
+        let serial = Target {
+            protocol: Protocol::Serial,
+            line: "COM3".into(),
+            ..Default::default()
+        };
+        assert_eq!(target_text(&serial, Some("admin"), 115200), "COM3 115200");
     }
 }
