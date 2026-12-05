@@ -296,14 +296,29 @@ impl App {
                             close = Some(Close::Connect(id));
                         }
                     }
-                    let status = if self.save_error.is_some() || !self.can_save() {
-                        RichText::new("Not saved").color(chrome.danger)
+                    let failure = self.save_failure_reason();
+                    let status = if let Some(reason) = &failure {
+                        RichText::new(format!("Not saved: {reason}. Trying again."))
+                            .color(chrome.danger)
+                    } else if !self.can_save() {
+                        RichText::new(if self.held_elsewhere {
+                            "Not saved: another window has the settings"
+                        } else {
+                            "Not saved: the settings file could not be read"
+                        })
+                        .color(chrome.danger)
                     } else if self.saving() {
                         RichText::new("Saving…").color(chrome.muted)
                     } else {
                         RichText::new("Changes are saved as you type").color(chrome.muted)
                     };
-                    ui.label(status.size(12.0));
+                    let label = ui.label(status.size(12.0));
+                    if failure.is_some() {
+                        label.on_hover_text(self.save_failure_detail());
+                        if ui.button("Try now").clicked() {
+                            self.save_now_or_retry();
+                        }
+                    }
                     ui.with_layout(UiLayout::right_to_left(Align::Center), |ui| {
                         if ui
                             .add(egui::Button::new("Done").fill(chrome.selected))
