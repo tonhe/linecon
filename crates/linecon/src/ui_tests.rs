@@ -5718,7 +5718,6 @@ fn tab_window_names_tell_apart() {
     );
 }
 
-/// The menu row's Window menu lists the other windows too.
 /// What the macOS menu bar's `Move Tab to Window` submenu lists after the last frame.
 fn native_moves() -> Vec<(u64, String)> {
     crate::native_menu::shown_moves()
@@ -5815,6 +5814,7 @@ fn native_menu_ids_name_their_commands() {
     assert!(command_for("move-tab-to-x", &fixed).is_none());
 }
 
+/// The menu row's Window menu lists the other windows too.
 #[test]
 fn tab_window_menu_row_moves_to_window() {
     if cfg!(target_os = "macos") {
