@@ -5376,6 +5376,34 @@ fn backspace_key_is_a_terminal_setting_that_applies_to_the_session() {
 }
 
 #[test]
+fn window_appearance_is_in_global_settings_and_the_palette_marks_it() {
+    let mut app = sample().app;
+    app.inspect_root_for_test();
+    let mut h = harness(app);
+    h.run_steps(3);
+    h.get_by_label("Terminal").click();
+    h.run_steps(3);
+    let marked = |h: &Harness<'static, App>| -> Vec<String> {
+        h.state()
+            .palette_labels_for_test()
+            .into_iter()
+            .filter(|l| l.starts_with("Appearance: ") && l.ends_with("(in use)"))
+            .collect()
+    };
+    assert_eq!(marked(&h), ["Appearance: follow theme (in use)"]);
+    let dark = h.get_by_label("Dark");
+    dark.scroll_to_me();
+    h.run_steps(3);
+    h.get_by_label("Dark").click();
+    h.run_steps(3);
+    assert_eq!(
+        h.state().config_for_test().appearance,
+        linecon_config::Appearance::Dark
+    );
+    assert_eq!(marked(&h), ["Appearance: dark (in use)"]);
+}
+
+#[test]
 fn quick_ctrl_insert_copies_and_ctrl_v_with_a_picture_still_reaches_the_peer() {
     use std::io::{Read, Write};
     if cfg!(target_os = "macos") {
