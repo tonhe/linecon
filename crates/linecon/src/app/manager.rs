@@ -153,7 +153,7 @@ impl App {
                 ui.set_min_size(ui.available_size());
                 let query = self.manager_search.trim().to_lowercase();
                 if query.is_empty() {
-                    self.session_tree(ui, chrome);
+                    self.session_tree(ui, chrome, true);
                 } else {
                     self.search_results(ui, &query, chrome);
                 }
