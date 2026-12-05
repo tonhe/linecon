@@ -46,6 +46,7 @@ mod overlays;
 mod panes;
 mod remembered;
 mod saver;
+mod secret_field;
 mod sidebar;
 #[cfg(test)]
 mod test_hooks;
@@ -58,6 +59,7 @@ use files::*;
 use imported_passwords::*;
 use logins::*;
 use overlays::*;
+use secret_field::*;
 use updates::*;
 mod transfer;
 mod updates;

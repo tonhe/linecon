@@ -257,6 +257,7 @@ fn prompts_and_host_keys_appear_as_cards() {
         name: Some("SSH password".into()),
         instruction: None,
         from_server: false,
+        error: None,
         fields: vec![PromptField {
             text: "admin@10.20.0.2's password: ".into(),
             echo: false,
@@ -1357,6 +1358,7 @@ fn password_prompt_harness(jump: bool) -> Harness<'static, App> {
         name: None,
         instruction: None,
         from_server: false,
+        error: None,
         fields: vec![PromptField {
             text: "admin@sw1's password: ".into(),
             echo: false,
@@ -1365,6 +1367,79 @@ fn password_prompt_harness(jump: bool) -> Harness<'static, App> {
     let mut h = harness(s.app);
     h.run_steps(3);
     h
+}
+
+#[test]
+fn a_hidden_prompt_field_has_a_show_button_that_flips() {
+    let mut h = password_prompt_harness(false);
+    h.get_by_label("Show password").click();
+    h.run_steps(3);
+    assert!(h.query_by_label("Show password").is_none());
+    h.get_by_label("Hide password").click();
+    h.run_steps(3);
+    h.get_by_label("Show password");
+}
+
+#[test]
+fn the_show_button_goes_back_to_hidden_after_the_prompt_closes() {
+    let mut h = password_prompt_harness(false);
+    h.get_by_label("Show password").click();
+    h.run_steps(3);
+    h.get_by_label("Hide password");
+    h.state_mut().clear_focused_pending_for_test();
+    h.run_steps(3);
+    assert!(h.query_by_label("Hide password").is_none());
+    h.state_mut().demo_pending(Pending::Prompt(Prompt {
+        name: None,
+        instruction: None,
+        from_server: false,
+        error: None,
+        fields: vec![PromptField {
+            text: "admin@sw1's password: ".into(),
+            echo: false,
+        }],
+    }));
+    h.run_steps(3);
+    h.get_by_label("Show password");
+}
+
+#[test]
+fn an_echoed_prompt_field_has_no_show_button() {
+    let mut s = sample();
+    s.app.add_demo_tab("core-sw1", Some(s.core_sw), b"");
+    s.app.demo_pending(Pending::Prompt(Prompt {
+        name: None,
+        instruction: None,
+        from_server: false,
+        error: None,
+        fields: vec![PromptField {
+            text: "login: ".into(),
+            echo: true,
+        }],
+    }));
+    let mut h = harness(s.app);
+    h.run_steps(3);
+    assert!(h.query_by_label("Show password").is_none());
+}
+
+#[test]
+fn a_wrong_key_passphrase_is_an_error_apart_from_the_help_text() {
+    let mut s = sample();
+    s.app.add_demo_tab("core-sw1", Some(s.core_sw), b"");
+    s.app.demo_pending(Pending::Prompt(Prompt {
+        name: Some("SSH key passphrase".into()),
+        instruction: Some("This key is protected by a passphrase.".into()),
+        from_server: false,
+        error: Some("That passphrase does not open this key.".into()),
+        fields: vec![PromptField {
+            text: "Passphrase".into(),
+            echo: false,
+        }],
+    }));
+    let mut h = harness(s.app);
+    h.run_steps(3);
+    h.get_by_label_contains("This key is protected by a passphrase.");
+    h.get_by_label_contains("That passphrase does not open this key.");
 }
 
 #[test]
@@ -1389,6 +1464,7 @@ fn enter_answers_the_password_prompt() {
         name: None,
         instruction: None,
         from_server: false,
+        error: None,
         fields: vec![PromptField {
             text: "admin@sw1's password: ".into(),
             echo: false,
@@ -1830,7 +1906,7 @@ fn a_securecrt_passphrase_is_asked_for_and_can_be_retried() {
     h.run_steps(1);
     h.get_by_label("Decrypt").click();
     run_until_passwords_settle(&mut h);
-    h.get_by_label("That passphrase does not open them.");
+    h.get_by_label("⚠ That passphrase does not open them.");
     h.get_by_role(egui::accesskit::Role::PasswordInput)
         .type_text("config phrase");
     h.run_steps(1);
@@ -2234,7 +2310,11 @@ fn an_encrypted_openssh_key_asks_before_connecting() {
     let mut pane = Pane::new(spec, std::sync::Arc::new(|| {}));
     pane.connect();
     let question = |pane: &Pane| match &*pane.shared.pending.lock().unwrap() {
-        Some(Pending::Prompt(p)) => Some(p.instruction.clone().unwrap_or_default()),
+        Some(Pending::Prompt(p)) => Some(format!(
+            "{} {}",
+            p.instruction.clone().unwrap_or_default(),
+            p.error.clone().unwrap_or_default()
+        )),
         _ => None,
     };
     assert!(question(&pane).expect("a question").contains("protected"));
@@ -4686,7 +4766,7 @@ fn a_key_passphrase_is_never_sent_as_a_password() {
         let pending = pane.shared.pending.lock().unwrap().clone();
         match pending {
             Some(Pending::HostKey(_)) => pane.answer_hostkey(HostKeyVerdict::AcceptOnce),
-            Some(Pending::Prompt(p)) if p.fields[0].text.starts_with("Passphrase for") => {
+            Some(Pending::Prompt(p)) if p.fields[0].text == "Passphrase" => {
                 assert!(!converted, "asked for the passphrase twice: {p:?}");
                 converted = true;
                 pane.answer_prompt(&["sesame"]);

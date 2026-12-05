@@ -2,7 +2,7 @@
 //! bytes between them.
 
 use std::net::ToSocketAddrs;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
@@ -370,17 +370,15 @@ impl Pane {
             return true;
         };
         let passphrase = self.shared.key_passphrase.lock().unwrap().clone();
-        let ask = |note: &str| {
+        let ask = |error: Option<&str>| {
             self.shared.asking_for_key.store(true, Ordering::SeqCst);
-            *self.shared.pending.lock().unwrap() = Some(Pending::Prompt(Prompt {
-                name: Some("SSH key passphrase".to_string()),
-                instruction: Some(note.to_string()),
-                from_server: false,
-                fields: vec![PromptField {
-                    text: format!("Passphrase for {path}: "),
-                    echo: false,
-                }],
-            }));
+            let host = settings.get("HostName").unwrap_or_default();
+            *self.shared.pending.lock().unwrap() = Some(Pending::Prompt(key_prompt(
+                &path,
+                &self.spec.name,
+                host,
+                error,
+            )));
         };
         match crate::openssh_keys::prepare(&path, passphrase.as_ref().map(|p| p.as_str())) {
             Prepared::AsIs => true,
@@ -389,15 +387,12 @@ impl Pane {
                 true
             }
             Prepared::NeedsPassphrase => {
-                ask(
-                    "This OpenSSH key is protected. It is converted once for PuTTY, keeping the \
-                     same passphrase.",
-                );
+                ask(None);
                 false
             }
             Prepared::WrongPassphrase => {
                 *self.shared.key_passphrase.lock().unwrap() = None;
-                ask("That passphrase does not open this key.");
+                ask(Some("That passphrase does not open this key."));
                 false
             }
             Prepared::Failed(reason) => {
@@ -735,6 +730,31 @@ fn pump(session: Arc<Session>, shared: Arc<PaneShared>, spec: PaneSpec, repaint:
     shared.close_log();
 }
 
+/// The question asked for a protected key: what is asked, for which session, and what happens to
+/// the answer. A wrong answer comes back as `error`, shown apart from the help text.
+fn key_prompt(path: &str, session: &str, host: &str, error: Option<&str>) -> Prompt {
+    let file = Path::new(path)
+        .file_name()
+        .map_or_else(|| path.to_string(), |n| n.to_string_lossy().into_owned());
+    let target = if host.is_empty() || host == session {
+        session.to_string()
+    } else {
+        format!("{session} ({host})")
+    };
+    Prompt {
+        name: Some("SSH key passphrase".to_string()),
+        instruction: Some(format!(
+            "The key {file} for {target} is protected by a passphrase. Your key file is not changed."
+        )),
+        from_server: false,
+        error: error.map(str::to_string),
+        fields: vec![PromptField {
+            text: "Passphrase".to_string(),
+            echo: false,
+        }],
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -746,11 +766,38 @@ mod tests {
             name: None,
             instruction: None,
             from_server: false,
+            error: None,
             fields: vec![PromptField {
                 text: text.to_string(),
                 echo,
             }],
         }
+    }
+
+    #[test]
+    fn the_key_prompt_names_the_key_and_the_session_and_not_putty() {
+        let p = key_prompt(
+            "/home/sam/.ssh/keys/lab/id_ed25519_core",
+            "core-sw1",
+            "10.0.0.1",
+            None,
+        );
+        let text = p.instruction.unwrap();
+        assert!(text.contains("id_ed25519_core"), "{text}");
+        assert!(!text.contains("/home/sam"), "{text}");
+        assert!(
+            text.contains("core-sw1") && text.contains("10.0.0.1"),
+            "{text}"
+        );
+        assert!(
+            !text.contains("PuTTY") && !text.contains("converted"),
+            "{text}"
+        );
+        assert_eq!(p.fields[0].text, "Passphrase");
+        assert!(p.error.is_none());
+        let p = key_prompt("id", "core-sw1", "core-sw1", Some("nope"));
+        assert_eq!(p.error.as_deref(), Some("nope"));
+        assert!(!p.instruction.unwrap().contains("core-sw1 (core-sw1)"));
     }
 
     #[test]
