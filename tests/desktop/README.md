@@ -57,7 +57,8 @@ each shortcut in `crates/linecon/src/app/menus.rs` shows on its item. A mismatch
 `menus.rs` says and what the menu shows. Then it presses the main shortcuts once each:
 Command+T opens the new tab picker, Command+K opens the finder with the keyboard in it,
 Command+V and Command+C paste into and copy from that field, Command+I opens Session Settings,
-and Command+O opens the Session Manager with its search focused.
+and Command+O brings the Session Manager window to the front. Its search having the keyboard
+is checked in `ui_tests.rs`, as eframe gives only the main window an accessibility tree.
 
     python3 tests/desktop/mac_menus.py target/release/linecon menus-screen.png   # uses mac_dialogs.py's helpers; needs Accessibility
 

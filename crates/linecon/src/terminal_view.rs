@@ -146,6 +146,8 @@ pub struct ViewOutput {
     pub typed: Vec<u8>,
     /// A multi-line paste waiting for confirmation.
     pub paste_to_confirm: Option<String>,
+    /// A command picked from the right-click menu, for this pane.
+    pub menu_command: Option<crate::app::Command>,
 }
 
 /// Only keys that do something here. Others go to the device: Ctrl+Shift+6 is how Cisco
@@ -182,7 +184,7 @@ pub fn size_for(rect: Rect, cell: egui::Vec2) -> TermSize {
 
 fn mono_font(size: f32, bold: bool, italic: bool) -> FontId {
     let family = match (bold, italic) {
-        (false, false) => FontFamily::Monospace,
+        (false, false) => FontFamily::Name(style::MONO_REGULAR.into()),
         (true, false) => FontFamily::Name(style::MONO_BOLD.into()),
         (false, true) => FontFamily::Name(style::MONO_ITALIC.into()),
         (true, true) => FontFamily::Name(style::MONO_BOLD_ITALIC.into()),
@@ -214,6 +216,13 @@ fn flush_run(
     text.clear();
 }
 
+/// Settings that change what a key or a click does, followed live.
+#[derive(Debug, Clone, Copy, Default)]
+pub struct Prefs {
+    pub right_click: linecon_config::RightClick,
+    pub backspace_key: linecon_config::BackspaceKey,
+}
+
 /// Draws one pane and handles its input if it has focus.
 #[allow(clippy::too_many_arguments)]
 pub fn show(
@@ -224,6 +233,7 @@ pub fn show(
     theme: &Theme,
     font_size: f32,
     highlight: bool,
+    prefs: Prefs,
     focused: bool,
     search: &Search,
     selection_anchor: &mut Option<Point>,
@@ -264,9 +274,19 @@ pub fn show(
                 },
             );
         });
-        handle_keyboard(ui, pane, &mut output);
+        handle_keyboard(ui, pane, prefs, &mut output);
     }
-    handle_mouse(ui, &response, pane, rect, origin, cell, selection_anchor);
+    handle_mouse(
+        ui,
+        &response,
+        pane,
+        prefs,
+        rect,
+        origin,
+        cell,
+        selection_anchor,
+        &mut output,
+    );
 
     let core = pane.shared.core.lock().unwrap();
     let term = &core.term;
@@ -591,7 +611,7 @@ fn take_paste_request(ctx: &egui::Context, events: &[UiEvent]) -> bool {
     answered && live
 }
 
-fn handle_keyboard(ui: &mut Ui, pane: &Pane, output: &mut ViewOutput) {
+fn handle_keyboard(ui: &mut Ui, pane: &Pane, prefs: Prefs, output: &mut ViewOutput) {
     let mode = pane.shared.core.lock().unwrap().mode();
     let events = ui.ctx().input(|i| i.events.clone());
     let current_mods = ui.ctx().input(|i| i.modifiers);
@@ -695,7 +715,9 @@ fn handle_keyboard(ui: &mut Ui, pane: &Pane, output: &mut ViewOutput) {
                         continue;
                     }
                 }
-                if let Some(bytes) = keys::encode_key(key, modifiers, mode) {
+                if key == Key::Backspace {
+                    out.extend(keys::encode_backspace(modifiers, prefs.backspace_key));
+                } else if let Some(bytes) = keys::encode_key(key, modifiers, mode) {
                     out.extend(bytes);
                 } else if modifiers.alt && !modifiers.ctrl && !cfg!(target_os = "macos") {
                     // Alt+letter is ESC then the letter.
@@ -738,14 +760,18 @@ fn handle_mouse(
     ui: &mut Ui,
     response: &egui::Response,
     pane: &Pane,
+    prefs: Prefs,
     rect: Rect,
     origin: egui::Pos2,
     cell: egui::Vec2,
     anchor: &mut Option<Point>,
+    output: &mut ViewOutput,
 ) {
     let ctx = ui.ctx().clone();
     let pointer = ctx.input(|i| i.pointer.latest_pos());
     let mods = ctx.input(|i| i.modifiers);
+    let menu_chord = mods.command || mods.ctrl;
+    let menu_flag = response.id.with("menu-chord");
     let Some(pos) = pointer else { return };
     if !rect.contains(pos) && !response.dragged() && !ctx.input(|i| i.pointer.any_released()) {
         return;
@@ -871,6 +897,15 @@ fn handle_mouse(
         copy_selection(&ctx, pane);
     } else if response.clicked_by(PointerButton::Primary) {
         pane.shared.core.lock().unwrap().term.selection = None;
+    } else if response.clicked_by(PointerButton::Secondary)
+        && (prefs.right_click == linecon_config::RightClick::Menu || menu_chord)
+    {
+        // The menu itself is below; this click only gives the pane focus.
+        ctx.memory_mut(|m| m.request_focus(response.id));
+        if menu_chord {
+            let pass = ctx.cumulative_pass_nr();
+            ctx.data_mut(|d| d.insert_temp(menu_flag, pass));
+        }
     } else if response.clicked_by(PointerButton::Middle)
         || response.clicked_by(PointerButton::Secondary)
     {
@@ -879,6 +914,80 @@ fn handle_mouse(
         ctx.memory_mut(|m| m.request_focus(response.id));
         request_paste(&ctx);
     }
+    // With right-click set to paste, Ctrl+right-click (Cmd on a Mac) still opens the menu,
+    // as in PuTTY. It stays open until it closes.
+    let chord_since = ctx.data(|d| d.get_temp::<u64>(menu_flag));
+    let chord_open = chord_since.is_some();
+    if prefs.right_click == linecon_config::RightClick::Menu || chord_open {
+        response.context_menu(|ui| {
+            output.menu_command = pane_menu(ui, &ctx, pane);
+        });
+        // The menu only counts as open from the pass after the click.
+        if chord_since.is_some_and(|since| since < ctx.cumulative_pass_nr())
+            && !response.context_menu_opened()
+        {
+            ctx.data_mut(|d| d.remove::<u64>(menu_flag));
+        }
+    }
+}
+
+/// The right-click menu. Returns what the app has to do, when the pick is not the pane's own.
+fn pane_menu(ui: &mut Ui, ctx: &egui::Context, pane: &Pane) -> Option<crate::app::Command> {
+    use crate::app::Command;
+    let mut command = None;
+    let has_selection = pane
+        .shared
+        .core
+        .lock()
+        .unwrap()
+        .term
+        .selection_to_string()
+        .is_some_and(|t| !t.is_empty());
+    if ui
+        .add_enabled(has_selection, egui::Button::new("Copy"))
+        .clicked()
+    {
+        copy_selection(ctx, pane);
+        ui.close();
+    }
+    if ui.button("Paste").clicked() {
+        request_paste(ctx);
+        ui.close();
+    }
+    if ui.button("Select All").clicked() {
+        select_all(pane);
+        ui.close();
+    }
+    ui.separator();
+    for (label, pick) in [
+        ("Search", Command::Search),
+        ("Clear Scrollback", Command::ClearScrollback),
+        (
+            "Clear Screen and Scrollback",
+            Command::ClearScreenAndScrollback,
+        ),
+        ("Split Right", Command::SplitRight),
+        ("Split Down", Command::SplitDown),
+    ] {
+        if label == "Split Right" {
+            ui.separator();
+        }
+        if ui.button(label).clicked() {
+            command = Some(pick);
+            ui.close();
+        }
+    }
+    command
+}
+
+/// Selects everything the pane holds, scrollback included.
+fn select_all(pane: &Pane) {
+    let mut core = pane.shared.core.lock().unwrap();
+    let start = Point::new(core.term.topmost_line(), Column(0));
+    let end = Point::new(core.term.bottommost_line(), core.term.last_column());
+    let mut selection = Selection::new(SelectionType::Simple, start, Side::Left);
+    selection.update(end, Side::Right);
+    core.term.selection = Some(selection);
 }
 
 /// Finds the next match from the current one, scrolling it into view.

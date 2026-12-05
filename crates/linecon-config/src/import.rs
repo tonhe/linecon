@@ -6,7 +6,7 @@ use crate::securecrt_crypto::PendingPassword;
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 
-use crate::model::{Config, Id, Node, Overrides, Protocol, Snippet, Target};
+use crate::model::{BackspaceKey, Config, Id, Node, Overrides, Protocol, Snippet, Target};
 
 /// One session found in another tool's data.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
@@ -20,6 +20,8 @@ pub struct Imported {
     pub jump_host: String,
     pub baud: Option<u32>,
     pub legacy: bool,
+    /// The Backspace byte the source asked for, when it is not the default (DEL).
+    pub backspace: Option<BackspaceKey>,
     /// SecureCRT's encrypted password, if it had one.
     pub encrypted_password: String,
     /// The SecureCRT credential this login comes from, which sessions share deliberately.
@@ -262,6 +264,7 @@ pub fn apply_with_passwords(
         if session.legacy {
             settings.legacy_algorithms = Some(true);
         }
+        settings.backspace_key = session.backspace;
         children_at(&mut top, &at)
             .children
             .push(Node::Session(crate::SessionEntry {
@@ -514,6 +517,9 @@ fn putty_session(name: &str, get: &dyn Fn(&str) -> Option<String>) -> Option<Imp
         key_file: get("PublicKeyFile").unwrap_or_default(),
         ..Default::default()
     };
+    if get("BackspaceIsDelete").as_deref() == Some("0") {
+        session.backspace = Some(BackspaceKey::CtrlH);
+    }
     session.target.port = number("PortNumber")
         .and_then(|p| u16::try_from(p).ok())
         .filter(|p| *p != 0);
@@ -746,6 +752,9 @@ fn securecrt_session(
             .and_then(|p| u16::try_from(*p).ok())
             .filter(|p| *p != 0)
     };
+    if numbers.get("Backspace Sends Delete") == Some(&0) {
+        session.backspace = Some(BackspaceKey::CtrlH);
+    }
     match protocol.as_str() {
         "ssh2" | "ssh1" => {
             session.target.protocol = Protocol::Ssh;
@@ -1234,11 +1243,13 @@ pub fn import_bundle(config: &mut Config, text: &str) -> Result<BundleImport, St
         let existing = config
             .identities
             .iter()
-            // Never one with a saved password, which the file's hosts would then receive.
+            // Never one with a saved password, which the file's hosts would then receive,
+            // or a saved key passphrase, which would open the key for them without asking.
             .find(|i| {
                 i.username == identity.username
                     && i.key_file == identity.key_file
                     && !i.has_password
+                    && !i.has_key_passphrase
             })
             .map(|i| i.id);
         let id = existing.unwrap_or_else(|| {
@@ -1540,6 +1551,23 @@ mod bundle_tests {
     }
 
     #[test]
+    fn a_bundle_never_shares_a_login_with_a_saved_key_passphrase() {
+        let (mut source, ..) = sample();
+        for identity in &mut source.identities {
+            identity.has_password = false;
+            identity.has_key_passphrase = true;
+        }
+        let text = export_bundle(&source, None, true).unwrap();
+        assert!(!text.contains("has_key_passphrase"), "{text}");
+        let mut dest = source.clone();
+        let before = dest.identities.len();
+        assert_eq!(import_bundle(&mut dest, &text).unwrap().new_logins, before);
+        assert!(dest.identities[before..]
+            .iter()
+            .all(|i| !i.has_key_passphrase));
+    }
+
+    #[test]
     fn a_matching_login_with_no_saved_password_is_shared() {
         let (mut source, ..) = sample();
         for identity in &mut source.identities {
@@ -1811,6 +1839,63 @@ Match host never\n    User matched\n";
         assert_eq!(console.target.protocol, Protocol::Serial);
         assert_eq!(console.target.line, "COM3");
         assert_eq!(console.baud, Some(9600));
+        assert_eq!(core.backspace, None);
+        assert_eq!(console.backspace, None);
+    }
+
+    #[test]
+    fn putty_backspace_choice_is_carried_over() {
+        let ctrl_h = "HostName=10.9.9.9\nProtocol=ssh\nBackspaceIsDelete=0\n";
+        let s = parse_putty_file("old gear", ctrl_h).unwrap();
+        assert_eq!(s.backspace, Some(BackspaceKey::CtrlH));
+        let del = "HostName=10.9.9.9\nProtocol=ssh\nBackspaceIsDelete=1\n";
+        assert_eq!(parse_putty_file("new", del).unwrap().backspace, None);
+        let reg = "Windows Registry Editor Version 5.00\r\n\r\n[HKEY_CURRENT_USER\\Software\\SimonTatham\\PuTTY\\Sessions\\gear]\r\n\"HostName\"=\"10.9.9.9\"\r\n\"Protocol\"=\"ssh\"\r\n\"BackspaceIsDelete\"=dword:00000000\r\n";
+        assert_eq!(
+            parse_reg(reg).sessions[0].backspace,
+            Some(BackspaceKey::CtrlH)
+        );
+    }
+
+    #[test]
+    fn securecrt_backspace_choice_is_carried_over() {
+        let ctrl_h = "S:\"Protocol Name\"=SSH2\nS:\"Hostname\"=10.9.9.9\nD:\"Backspace Sends Delete\"=00000000\n";
+        let s = parse_securecrt(vec![], "old", ctrl_h).unwrap();
+        assert_eq!(s.backspace, Some(BackspaceKey::CtrlH));
+        let del = "S:\"Protocol Name\"=SSH2\nS:\"Hostname\"=10.9.9.9\nD:\"Backspace Sends Delete\"=00000001\n";
+        assert_eq!(parse_securecrt(vec![], "new", del).unwrap().backspace, None);
+        let unset = "S:\"Protocol Name\"=SSH2\nS:\"Hostname\"=10.9.9.9\n";
+        assert_eq!(
+            parse_securecrt(vec![], "none", unset).unwrap().backspace,
+            None
+        );
+    }
+
+    #[test]
+    fn an_imported_backspace_choice_lands_on_the_session() {
+        let mut config = Config::default();
+        let mut s = Imported {
+            name: "old".into(),
+            ..Default::default()
+        };
+        s.target.host = "10.9.9.9".into();
+        s.backspace = Some(BackspaceKey::CtrlH);
+        let result = ImportResult {
+            source: "PuTTY".into(),
+            sessions: vec![s],
+            skipped: 0,
+        };
+        apply(&mut config, &result).unwrap();
+        fn find(nodes: &[Node]) -> Option<&crate::SessionEntry> {
+            nodes.iter().find_map(|n| match n {
+                Node::Session(s) => Some(s),
+                Node::Folder(f) => find(&f.children),
+            })
+        }
+        assert_eq!(
+            find(&config.nodes).unwrap().settings.backspace_key,
+            Some(BackspaceKey::CtrlH)
+        );
     }
 
     #[test]
