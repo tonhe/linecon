@@ -440,12 +440,20 @@ fn a_jump_host_that_refuses_fails_the_connection() {
     );
 }
 
+/// A port nothing is using. It is picked below the range the system hands out to outgoing
+/// connections: a port that was free a moment ago could otherwise be taken by another
+/// connection (a second test run on the same machine makes many) before the forward binds it.
 fn free_port() -> u16 {
-    std::net::TcpListener::bind("127.0.0.1:0")
-        .unwrap()
-        .local_addr()
-        .unwrap()
-        .port()
+    use std::sync::atomic::{AtomicU16, Ordering};
+    static NEXT: AtomicU16 = AtomicU16::new(0);
+    let seed = std::process::id() as u16 ^ NEXT.fetch_add(97, Ordering::SeqCst);
+    for step in 0..1000u16 {
+        let port = 20_000 + (seed.wrapping_mul(31).wrapping_add(step.wrapping_mul(7))) % 10_000;
+        if std::net::TcpListener::bind(("127.0.0.1", port)).is_ok() {
+            return port;
+        }
+    }
+    panic!("no free port between 20000 and 30000");
 }
 
 fn read_banner(stream: &mut std::net::TcpStream) -> String {

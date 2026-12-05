@@ -43,6 +43,8 @@ mod logins;
 mod manager;
 mod menus;
 mod overlays;
+#[cfg(test)]
+pub(crate) use overlays::fit_place_for_test;
 mod panes;
 mod remembered;
 mod saver;
@@ -153,6 +155,15 @@ enum InspectTarget {
     Node(Id),
 }
 
+/// What is waiting for the answer to the close question.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum CloseAsk {
+    Quit,
+    Pane(PaneId),
+    /// A tab, by its first pane, since tab numbers shift.
+    Tab(PaneId),
+}
+
 #[derive(Clone, PartialEq)]
 pub(crate) enum Command {
     SplitRight,
@@ -244,10 +255,51 @@ fn take_instance_lock(location: &ConfigLocation, tries: u32) -> Option<Option<st
     None
 }
 
+/// A settings file that could not be read, split up so it can be explained.
+#[derive(Debug, Clone)]
+pub(super) struct ConfigProblem {
+    pub path: std::path::PathBuf,
+    /// Where the parser stopped, when it said.
+    pub position: Option<(usize, usize)>,
+    /// What the parser or the system said, as it said it.
+    pub detail: String,
+}
+
+impl ConfigProblem {
+    fn from_error(error: &linecon_config::StoreError) -> Self {
+        use linecon_config::StoreError;
+        match error {
+            StoreError::Damaged(path, detail) => Self {
+                path: path.clone(),
+                position: parse_position(detail),
+                detail: detail.clone(),
+            },
+            StoreError::Io(path, e) => Self {
+                path: path.clone(),
+                position: None,
+                detail: e.to_string(),
+            },
+            StoreError::Encode(e) => Self {
+                path: std::path::PathBuf::new(),
+                position: None,
+                detail: e.clone(),
+            },
+        }
+    }
+}
+
+/// The line and column in "TOML parse error at line 108, column 11".
+fn parse_position(text: &str) -> Option<(usize, usize)> {
+    let rest = text.split("at line ").nth(1)?;
+    let (line, rest) = rest.split_once(", column ")?;
+    let column: String = rest.chars().take_while(char::is_ascii_digit).collect();
+    Some((line.trim().parse().ok()?, column.parse().ok()?))
+}
+
 pub struct App {
     pub config: Config,
     location: ConfigLocation,
-    config_error: Option<String>,
+    config_error: Option<ConfigProblem>,
     save_error: Option<String>,
     last_failed_save: Option<Instant>,
     saver: saver::Saver,
@@ -255,6 +307,11 @@ pub struct App {
     _instance_lock: Option<std::fs::File>,
     /// Another window owns the settings, so this one cannot save.
     held_elsewhere: bool,
+    /// The other window has closed and this one holds the lock, but it still has edits that
+    /// reading the file again would drop, so it waits to be told.
+    reload_waiting: bool,
+    /// What happened when this window took over, shown in the top notice until dismissed.
+    takeover_note: Option<String>,
     last_lock_try: Instant,
     vault: Arc<Mutex<Vault>>,
     agent_view: Arc<AgentView>,
@@ -333,6 +390,10 @@ pub struct App {
     selected_node: Option<Id>,
     /// Panes to close once drawing has finished.
     closing: Vec<PaneId>,
+    /// A close or quit waiting for the answer to "connected sessions will be lost".
+    close_ask: Option<CloseAsk>,
+    /// Set once a quit is decided, so the window's close request goes through.
+    quitting: bool,
     last_focus: Option<egui::Id>,
     last_focused_session: Option<Id>,
     pending_delete: Option<Id>,
@@ -351,6 +412,8 @@ pub struct App {
     folder_pick_asked: bool,
     /// An agent's proposal being changed before it is approved, and the text so far.
     proposal_edit: Option<(u64, String)>,
+    /// The proposal whose text has been scrolled to the end, so it can be approved.
+    proposal_end_seen: Option<u64>,
 }
 
 const AUTHOR: &str = "Tony Mattke";
@@ -524,7 +587,7 @@ impl App {
     pub fn new(location: ConfigLocation) -> Self {
         let (config, config_error) = match linecon_config::load(&location.config_file()) {
             Ok(config) => (config, None),
-            Err(e) => (Config::default(), Some(e.to_string())),
+            Err(e) => (Config::default(), Some(ConfigProblem::from_error(&e))),
         };
         let instance_lock = take_instance_lock(&location, LOCK_TRIES);
         crate::openssh_keys::set_cache_dir(location.config_file().with_file_name("converted-keys"));
@@ -558,6 +621,8 @@ impl App {
             saver: saver::Saver::default(),
             _instance_lock: instance_lock.flatten(),
             held_elsewhere,
+            reload_waiting: false,
+            takeover_note: None,
             last_lock_try: Instant::now(),
             error: known_hosts_error,
             info: None,
@@ -612,6 +677,8 @@ impl App {
             repaint: None,
             selected_node: None,
             closing: Vec::new(),
+            close_ask: None,
+            quitting: false,
             last_focus: None,
             last_focused_session: None,
             pending_delete: None,
@@ -623,6 +690,7 @@ impl App {
             #[cfg(test)]
             folder_pick_asked: false,
             proposal_edit: None,
+            proposal_end_seen: None,
             vault,
             agent_view: Arc::default(),
             agent_server: None,
@@ -668,17 +736,27 @@ impl App {
             return;
         };
         self._instance_lock = lock;
+        // With edits here, nothing is dropped until the person says so.
+        if self.dirty {
+            self.reload_waiting = true;
+        } else {
+            self.reload_settings();
+        }
+    }
+
+    /// The other window may have saved since this one started, so the file is read again.
+    /// Edits made here while it could not save are not kept, as keeping them would erase
+    /// what the other window saved.
+    pub(super) fn reload_settings(&mut self) {
         self.held_elsewhere = false;
-        // The other window may have saved since this one started, so the file is read again.
-        // Edits made here while it could not save are not kept, as keeping them would erase
-        // what the other window saved.
+        self.reload_waiting = false;
         let had_edits = self.dirty;
         match linecon_config::load(&self.location.config_file()) {
             Ok(config) => {
                 self.config = config;
                 self.dirty = false;
                 self.inspector = None;
-                self.info = Some(if had_edits {
+                self.takeover_note = Some(if had_edits {
                     "The other window has closed. Settings were read again from the file, and \
                      changes made here before this were not saved."
                         .to_string()
@@ -686,7 +764,28 @@ impl App {
                     "The other window has closed. This window can now save settings.".to_string()
                 });
             }
-            Err(e) => self.config_error = Some(e.to_string()),
+            Err(e) => self.config_error = Some(ConfigProblem::from_error(&e)),
+        }
+    }
+
+    /// Reads the settings file again after the person has repaired it. Edits made while it
+    /// could not be read are not kept, as keeping them would replace what is in the file.
+    pub(super) fn retry_config(&mut self) {
+        match linecon_config::load(&self.location.config_file()) {
+            Ok(config) => {
+                let had_edits = self.dirty;
+                self.config = config;
+                self.config_error = None;
+                self.dirty = false;
+                self.inspector = None;
+                self.takeover_note = Some(if had_edits {
+                    "The settings file was read. Changes made before this were not saved."
+                        .to_string()
+                } else {
+                    "The settings file was read.".to_string()
+                });
+            }
+            Err(e) => self.config_error = Some(ConfigProblem::from_error(&e)),
         }
     }
 
@@ -1129,7 +1228,7 @@ impl App {
             Command::SplitDown => self.split_focused(true),
             Command::ClosePane => {
                 if let Some(id) = focused {
-                    self.close_pane(id);
+                    self.ask_to_close(ctx, CloseAsk::Pane(id));
                 }
             }
             Command::NextTab => {
@@ -1242,7 +1341,7 @@ impl App {
                 self.manager_open = self.config.use_session_manager;
                 self.dirty = true;
             }
-            Command::Quit => ctx.send_viewport_cmd(egui::ViewportCommand::Close),
+            Command::Quit => self.ask_to_close(ctx, CloseAsk::Quit),
             Command::RunSnippet(text) => self.run_snippet(&text),
             Command::ToggleFiles => self.toggle_files(),
             Command::SessionSettings => {
@@ -1355,7 +1454,7 @@ impl App {
     }
 
     fn handle_shortcuts(&mut self, ctx: &egui::Context) {
-        if self.new_session.is_some() || self.pending_delete.is_some() {
+        if self.new_session.is_some() || self.pending_delete.is_some() || self.close_ask.is_some() {
             return;
         }
         let pressed = |key: Key, mods: Modifiers| ctx.input_mut(|i| i.consume_key(mods, key));
@@ -1466,7 +1565,7 @@ impl App {
                 )
                 .show(ui, |ui| self.menu_bar(ui));
         }
-        if self.held_elsewhere {
+        if self.held_elsewhere && !self.reload_waiting {
             if self.last_lock_try.elapsed() >= LOCK_RECHECK {
                 self.retake_lock(false);
             }
@@ -1607,6 +1706,8 @@ impl App {
         self.poll_imported_passwords();
         self.imported_passphrase_overlay(&ctx, &chrome);
         self.agent_proposal_overlay(&ctx, &chrome);
+        self.window_close_request(&ctx);
+        self.close_ask_overlay(&ctx, &chrome);
         self.about_overlay(&ctx, &chrome);
         self.session_manager(&ctx, &chrome);
         if self

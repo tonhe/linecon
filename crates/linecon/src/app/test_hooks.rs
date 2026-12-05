@@ -131,6 +131,10 @@ impl App {
         self.palette.is_some()
     }
 
+    pub fn palette_selected_for_test(&self) -> Option<usize> {
+        self.palette.as_ref().map(|(_, selected)| *selected)
+    }
+
     pub fn open_connection_finder_with(&mut self, query: &str) {
         self.open_connection_finder();
         self.palette = Some((query.to_string(), 0));
@@ -151,9 +155,36 @@ impl App {
         *shared.failure.lock().unwrap() = Some(failure);
     }
 
+    /// Closes the focused pane with the engine's reason for failing to open.
+    pub fn demo_closed_reason(&mut self, reason: &str) {
+        let id = self.focused_pane().unwrap();
+        *self.panes[&id].pane.shared.status.lock().unwrap() = Status::Closed {
+            reason: Some(reason.into()),
+        };
+    }
+
+    /// The device the focused pane will open.
+    pub fn focused_serial_line_for_test(&self) -> Option<String> {
+        let id = self.focused_pane()?;
+        let line = self.panes[&id].pane.spec.settings.get("SerialLine");
+        line.map(str::to_string)
+    }
+
     pub fn demo_pending(&mut self, pending: Pending) {
         let id = self.focused_pane().unwrap();
         *self.panes[&id].pane.shared.pending.lock().unwrap() = Some(pending);
+    }
+
+    /// Makes the focused pane look like it connects through a jump host.
+    pub fn set_focused_jump_host_for_test(&mut self) {
+        let id = self.focused_pane().unwrap();
+        self.panes
+            .get_mut(&id)
+            .unwrap()
+            .pane
+            .spec
+            .settings
+            .set("ProxyHost", "bastion.example");
     }
 
     pub fn quick_open(&mut self, text: &str) {
@@ -222,6 +253,20 @@ impl App {
     pub fn demo_files(&mut self, sftp: SftpPane) {
         let id = self.focused_pane().unwrap();
         self.panes.get_mut(&id).unwrap().sftp = Some(sftp);
+    }
+
+    /// Open the rename form on the focused pane's file browser.
+    pub fn demo_start_rename(&mut self, name: &str) {
+        let id = self.focused_pane().unwrap();
+        let sftp = self.panes.get_mut(&id).unwrap().sftp.as_mut().unwrap();
+        sftp.renaming = Some((name.into(), name.into()));
+    }
+
+    /// (new folder form open, rename form open) on the focused pane's file browser.
+    pub fn files_forms_open(&self) -> (bool, bool) {
+        let id = self.focused_pane().unwrap();
+        let sftp = self.panes.get(&id).unwrap().sftp.as_ref().unwrap();
+        (sftp.new_folder.is_some(), sftp.renaming.is_some())
     }
 
     pub fn set_focused_agent_access(&mut self, access: Access) {
@@ -326,6 +371,14 @@ impl App {
             Some(Err(e)) => self.save_failed(e),
             None => {}
         }
+    }
+
+    pub fn config_has_folder_for_test(&self, name: &str) -> bool {
+        self.config.nodes.iter().any(|n| n.name() == name)
+    }
+
+    pub fn can_save_for_test(&self) -> bool {
+        self.can_save()
     }
 
     pub fn config_error_clear_for_test(&mut self) {
@@ -513,6 +566,25 @@ impl App {
     pub fn close_focused(&mut self) {
         let id = self.focused_pane().unwrap();
         self.close_pane(id);
+    }
+
+    /// Sets every pane live, as if each session were connected.
+    pub fn set_all_live_for_test(&mut self) {
+        for entry in self.panes.values() {
+            *entry.pane.shared.status.lock().unwrap() = Status::Live;
+        }
+    }
+
+    pub fn close_ask_pending_for_test(&self) -> bool {
+        self.close_ask.is_some()
+    }
+
+    pub fn quitting_for_test(&self) -> bool {
+        self.quitting
+    }
+
+    pub fn quit_for_test(&mut self) {
+        self.ask_to_close(&egui::Context::default(), CloseAsk::Quit);
     }
 }
 

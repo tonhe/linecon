@@ -232,7 +232,10 @@ impl App {
                 self.save_now();
                 let started = update::program_path().and_then(|exe| update::restart(&exe));
                 match started {
-                    Ok(()) => ctx.send_viewport_cmd(egui::ViewportCommand::Close),
+                    Ok(()) => {
+                        self.quitting = true;
+                        ctx.send_viewport_cmd(egui::ViewportCommand::Close)
+                    }
                     // The update is in place either way: only the automatic start failed.
                     Err(e) => {
                         self.error = Some(format!(
