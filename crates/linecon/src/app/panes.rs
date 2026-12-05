@@ -238,6 +238,22 @@ impl App {
                 Stroke::new(2.0, chrome.danger),
                 StrokeKind::Inside,
             );
+            // Colour alone is not enough: say it, and keep the keyboard pane marked.
+            ui.painter().text(
+                rect.left_bottom() + vec2(10.0, -8.0),
+                Align2::LEFT_BOTTOM,
+                "broadcast",
+                FontId::proportional(12.0),
+                chrome.danger,
+            );
+            if multiple && is_focused_pane {
+                ui.painter().rect_stroke(
+                    rect.shrink(2.0),
+                    CornerRadius::ZERO,
+                    Stroke::new(1.0, chrome.accent),
+                    StrokeKind::Inside,
+                );
+            }
         } else if multiple && is_focused_pane {
             ui.painter().rect_stroke(
                 rect,
@@ -394,6 +410,16 @@ impl App {
                 }
             })
             .collect();
+        // Whether any pane of each tab is getting what is typed in the others.
+        let tab_broadcasts: Vec<bool> = (0..self.tabs.len())
+            .map(|index| {
+                let mut tab_panes = Vec::new();
+                self.tabs[index].layout.panes(&mut tab_panes);
+                tab_panes
+                    .iter()
+                    .any(|p| self.panes.get(p).is_some_and(|e| e.broadcast))
+            })
+            .collect();
         let dot_for = |status: &Status| match status {
             Status::Live => chrome.success,
             Status::Connecting => chrome.warning,
@@ -485,6 +511,22 @@ impl App {
                             });
                     });
                 }
+                let broadcasting = self.panes.values().filter(|e| e.broadcast).count();
+                if broadcasting > 0 {
+                    let word = if broadcasting == 1 { "pane" } else { "panes" };
+                    if ui
+                        .add(egui::Button::new(
+                            RichText::new(format!("Broadcasting to {broadcasting} {word}"))
+                                .color(chrome.danger),
+                        ))
+                        .on_hover_text("Click to turn broadcast off everywhere")
+                        .clicked()
+                    {
+                        for entry in self.panes.values_mut() {
+                            entry.broadcast = false;
+                        }
+                    }
+                }
                 ui.with_layout(egui::Layout::left_to_right(egui::Align::Center), |ui| {
                     egui::ScrollArea::horizontal()
                         .auto_shrink([false, true])
@@ -524,6 +566,13 @@ impl App {
                                                     chrome.muted
                                                 };
                                                 ui.label(RichText::new(short).color(color));
+                                                if tab_broadcasts[index] {
+                                                    ui.label(
+                                                        RichText::new("broadcast")
+                                                            .small()
+                                                            .color(chrome.danger),
+                                                    );
+                                                }
                                             });
                                         })
                                         .response

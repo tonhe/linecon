@@ -6580,6 +6580,30 @@ fn a_place_is_shortened_from_the_left_so_the_host_stays() {
     assert!(measure(&tiny) <= 60.0, "{tiny}");
 }
 
+/// Broadcast is said in words, on the tab and in one place that counts the panes and turns it off.
+#[test]
+fn broadcast_is_named_on_the_tab_and_can_be_turned_off_from_one_place() {
+    let mut app = App::new(location());
+    app.quick_open("raw://127.0.0.1:1");
+    app.quick_open("raw://127.0.0.2:1");
+    let mut h = harness(app);
+    h.run_steps(2);
+    assert!(h.query_by_label_contains("Broadcasting to").is_none());
+    let ctx = h.ctx.clone();
+    h.state_mut()
+        .run_command_for_test(&ctx, crate::app::Command::BroadcastAll);
+    h.run_steps(2);
+    assert_eq!(
+        h.query_all_by_label("broadcast").count(),
+        2,
+        "a mark on each tab"
+    );
+    h.get_by_label("Broadcasting to 2 panes").click();
+    h.run_steps(2);
+    assert!(h.query_by_label_contains("Broadcasting to").is_none());
+    assert!(h.query_by_label("broadcast").is_none());
+}
+
 /// A file browser with a few files, for the row-mark and list-position tests.
 fn files_harness() -> Harness<'static, App> {
     use crate::sftp_pane::SftpPane;
