@@ -243,6 +243,7 @@ pub(super) fn settings_rows(
     r: &Resolved,
     o: &mut Overrides,
     theme_names: &[String],
+    jump_choices: &[(String, String)],
     section: SettingsSection,
     default_log_dir: &str,
     folder_action: &mut Option<LogFolderAction>,
@@ -256,7 +257,7 @@ pub(super) fn settings_rows(
         changed |= logging_rows(ui, r, o, default_log_dir, folder_action, chrome);
     }
     if section == SettingsSection::Ssh {
-        changed |= ssh_rows(ui, r, o, chrome);
+        changed |= ssh_rows(ui, r, o, jump_choices, chrome);
     }
     if section == SettingsSection::Serial {
         changed |= serial_rows(ui, r, o, chrome);
@@ -621,7 +622,41 @@ fn logging_rows(
     changed
 }
 
-fn ssh_rows(ui: &mut Ui, r: &Resolved, o: &mut Overrides, chrome: &Chrome) -> bool {
+/// Saved SSH sessions as jump host suggestions: the label to show and the text to store.
+pub(super) fn jump_host_choices(config: &Config) -> Vec<(String, String)> {
+    fn walk(config: &Config, nodes: &[Node], out: &mut Vec<(String, String)>) {
+        for node in nodes {
+            match node {
+                Node::Folder(folder) => walk(config, &folder.children, out),
+                Node::Session(session) if session.target.protocol == Protocol::Ssh => {
+                    let user = config
+                        .resolve(session.id)
+                        .and_then(|r| r.identity(config).map(|i| i.username.clone()))
+                        .unwrap_or_default();
+                    let value = linecon_engine::settings::JumpHost {
+                        user,
+                        host: session.target.host.clone(),
+                        port: session.target.port.unwrap_or(22),
+                    }
+                    .to_string();
+                    out.push((format!("{} ({value})", session.name), value));
+                }
+                Node::Session(_) => {}
+            }
+        }
+    }
+    let mut out = Vec::new();
+    walk(config, &config.nodes, &mut out);
+    out
+}
+
+fn ssh_rows(
+    ui: &mut Ui,
+    r: &Resolved,
+    o: &mut Overrides,
+    jump_choices: &[(String, String)],
+    chrome: &Chrome,
+) -> bool {
     let mut changed = false;
     toggle_row!(
         ui,
@@ -667,18 +702,47 @@ fn ssh_rows(ui: &mut Ui, r: &Resolved, o: &mut Overrides, chrome: &Chrome) -> bo
         .jump_host
         .clone()
         .unwrap_or_else(|| r.jump_host.value.clone());
-    if ui
-        .add(
-            TextEdit::singleline(&mut jump)
-                .hint_text("None")
-                .desired_width(f32::INFINITY),
-        )
-        .labelled_by(header.label)
-        .changed()
-    {
+    let field = ui.add(
+        TextEdit::singleline(&mut jump)
+            .hint_text("None")
+            .desired_width(f32::INFINITY),
+    );
+    let field = field.labelled_by(header.label);
+    if field.changed() {
         o.jump_host = Some(jump.clone());
         changed = true;
     }
+    // The suggestions stay up while the field has focus, and for the click that takes the
+    // focus away from it.
+    let open_id = field.id.with("jump-suggestions");
+    let mut open = ui.data(|d| d.get_temp::<bool>(open_id)).unwrap_or(false);
+    if field.has_focus() {
+        open = true;
+    }
+    if open {
+        let typed = jump.trim().to_lowercase();
+        let mut picked = None;
+        for (label, value) in jump_choices
+            .iter()
+            .filter(|(label, value)| {
+                *value != jump.trim() && (typed.is_empty() || label.to_lowercase().contains(&typed))
+            })
+            .take(6)
+        {
+            if ui.selectable_label(false, label).clicked() {
+                picked = Some(value.clone());
+            }
+        }
+        if let Some(value) = picked {
+            jump = value;
+            o.jump_host = Some(jump.clone());
+            changed = true;
+        }
+        if !field.has_focus() && !ui.input(|i| i.pointer.any_down()) {
+            open = false;
+        }
+    }
+    ui.data_mut(|d| d.insert_temp(open_id, open));
     if let Err(e) = linecon_engine::settings::JumpHost::parse(&jump)
         .map(|_| ())
         .or_else(|e| {
@@ -1011,6 +1075,7 @@ impl App {
 
         let section = self.settings_section;
         let theme_names: Vec<String> = self.themes.iter().map(|t| t.name.clone()).collect();
+        let jump_choices = jump_host_choices(&self.config);
         let name_id = egui::Id::unique("linecon-settings-name");
         let mut connect = None;
         let mut changed = false;
@@ -1068,6 +1133,7 @@ impl App {
                             &resolved,
                             overrides,
                             &theme_names,
+                            &jump_choices,
                             section,
                             &default_log_dir,
                             &mut folder_action,
