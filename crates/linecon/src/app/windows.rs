@@ -592,6 +592,30 @@ impl App {
         }
     }
 
+    /// Panes in the tab in front are in view, so whatever they printed is no longer news.
+    fn mark_front_tab_seen(&mut self) {
+        let mut ids = Vec::new();
+        if let Some(tab) = self.current_tab() {
+            tab.layout.panes(&mut ids);
+        }
+        for id in ids {
+            if let Some(entry) = self.panes.get_mut(&id) {
+                entry.seen_fed = entry.pane.shared.core.lock().unwrap().fed;
+            }
+        }
+    }
+
+    /// Has a pane of this tab printed since the tab was last in front?
+    pub(super) fn tab_has_new_output(&self, tab: &Tab) -> bool {
+        let mut ids = Vec::new();
+        tab.layout.panes(&mut ids);
+        ids.iter().any(|id| {
+            self.panes
+                .get(id)
+                .is_some_and(|e| e.pane.shared.core.lock().unwrap().fed != e.seen_fed)
+        })
+    }
+
     /// A tab's name: what the device calls itself, else the session's name.
     pub(super) fn tab_title(&self, tab: &Tab) -> String {
         let Some(entry) = self.panes.get(&tab.focused) else {
@@ -630,6 +654,7 @@ impl App {
                 )
                 .show(ui, |ui| self.files_panel(ui, chrome));
         }
+        self.mark_front_tab_seen();
         if !tab_row {
             self.window_mut().row.clear();
         }

@@ -586,6 +586,10 @@ impl App {
                 }
             })
             .collect();
+        // Tabs behind the front one that have printed since they were last shown.
+        let tab_news: Vec<bool> = (0..self.tabs().len())
+            .map(|index| index != self.active_tab() && self.tab_has_new_output(&self.tabs()[index]))
+            .collect();
         // Whether any pane of each tab is getting what is typed in the others.
         let tab_broadcasts: Vec<bool> = (0..self.tabs().len())
             .map(|index| {
@@ -703,6 +707,11 @@ impl App {
                                             Status::Connecting => format!("{title} (connecting)"),
                                             Status::Closed { .. } => format!("{title} (closed)"),
                                         };
+                                        let text = if tab_news[index] {
+                                            format!("{text} (new output)")
+                                        } else {
+                                            text
+                                        };
                                         let text = if tab_bells[index] {
                                             format!("{text} (bell)")
                                         } else {
@@ -780,6 +789,14 @@ impl App {
                                                     )
                                                     .selectable(false),
                                                 );
+                                                if tab_news[index] {
+                                                    // Words as well as colour, for those who cannot tell them apart.
+                                                    ui.label(
+                                                        RichText::new("new output")
+                                                            .small()
+                                                            .color(chrome.accent),
+                                                    );
+                                                }
                                                 if tab_agents[index] != Access::None {
                                                     let (color, level) = match tab_agents[index] {
                                                         Access::Control => (
