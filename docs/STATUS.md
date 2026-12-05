@@ -135,6 +135,7 @@
 - The host key question fits a small window: the fingerprint comes first, the text scrolls, and the three buttons wrap instead of running off the card.
 - The login prompt card stays inside the window: a long banner scrolls, many fields scroll, and Continue and Cancel stay in view.
 - A port forward that fails to start (a port already in use, or a remote forward the server refuses) shows a notice in the terminal. Other engine log lines stay out.
+- The Terminal page of global settings no longer jumps when the installed fonts finish loading: the "Looking for installed fonts" note sits beside the font list, so a click aimed a moment earlier still lands (#538).
 - A failed update install keeps the update card open with what went wrong, that nothing was changed, and Try again, Open download page and Close (#345).
 - The Jump host field suggests saved SSH sessions by name and address as you type. The stored text is still `user@host:port` (#339).
 - Send Break has a shortcut: Ctrl+Shift+J (Cmd+J on macOS), shown in the Session menu and the command palette. Holding the keys sends one break, not a stream, and the keys are not sent to the device (#309).
