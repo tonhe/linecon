@@ -4319,6 +4319,53 @@ fn the_window_comes_back_as_it_was_left_without_connecting() {
 }
 
 #[test]
+fn the_reopen_offer_outlasts_opening_another_session() {
+    let place = location();
+    let (sw1, sw2);
+    {
+        let mut app = App::new(place.clone());
+        sw1 = app
+            .config
+            .add_session(None, "lab-sw1", target("127.0.0.1"))
+            .unwrap();
+        sw2 = app
+            .config
+            .add_session(None, "lab-sw2", target("127.0.0.1"))
+            .unwrap();
+        app.mark_dirty_for_test();
+        app.open_saved_for_test(sw1);
+        app.open_saved_for_test(sw2);
+        app.save_before_exit();
+    }
+    let app = App::new(place);
+    let mut h = harness(app);
+    h.run();
+    assert_eq!(
+        h.state().reopen_offer_for_test().as_deref(),
+        Some("Open lab-sw1 and lab-sw2 again")
+    );
+    h.state_mut().open_saved_for_test(sw1);
+    h.run_steps(4);
+    assert_eq!(
+        h.state().reopen_offer_for_test().as_deref(),
+        Some("Open lab-sw2 again"),
+        "the offer keeps what is not open yet"
+    );
+    assert!(h
+        .state()
+        .palette_labels_for_test()
+        .iter()
+        .any(|l| l == "Reopen last sessions"));
+    h.state_mut().open_saved_for_test(sw2);
+    h.run_steps(4);
+    assert_eq!(
+        h.state().reopen_offer_for_test(),
+        None,
+        "nothing left to offer"
+    );
+}
+
+#[test]
 fn a_second_new_folder_takes_a_name_no_row_beside_it_has() {
     let mut app = App::new(location());
     let first = app.new_folder_for_test();
