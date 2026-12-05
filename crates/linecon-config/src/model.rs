@@ -370,6 +370,24 @@ impl Config {
         usize::from(self.settings.identity == Some(id)) + count(&self.nodes, id)
     }
 
+    /// How many sessions and folders name this login directly.
+    pub fn login_use(&self, id: Id) -> (usize, usize) {
+        fn count(nodes: &[Node], id: Id, acc: &mut (usize, usize)) {
+            for n in nodes {
+                match n {
+                    Node::Folder(f) => {
+                        acc.1 += usize::from(f.settings.identity == Some(id));
+                        count(&f.children, id, acc);
+                    }
+                    Node::Session(s) => acc.0 += usize::from(s.settings.identity == Some(id)),
+                }
+            }
+        }
+        let mut acc = (0, 0);
+        count(&self.nodes, id, &mut acc);
+        acc
+    }
+
     /// Removes an identity and every reference to it, so nothing silently
     /// inherits a login that no longer exists.
     pub fn remove_identity(&mut self, id: Id) -> Option<Identity> {

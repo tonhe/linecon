@@ -1758,21 +1758,99 @@ impl App {
                         .button(RichText::new("Delete login").color(chrome.danger))
                         .clicked()
                     {
-                        if identity.has_password {
-                            if self.vault.lock().unwrap().is_locked() {
-                                self.error = Some(
-                                    "Unlock saved passwords first, so this one is not left behind."
-                                        .to_string(),
-                                );
-                                return;
-                            }
-                            let _ = self.vault.lock().unwrap().remove(&identity.secret_key());
+                        let (sessions, folders) = self.config.login_use(id);
+                        let in_use =
+                            sessions + folders > 0 || self.config.settings.identity == Some(id);
+                        if in_use || identity.has_password {
+                            self.delete_login_ask = Some(id);
+                        } else {
+                            self.delete_login(id);
                         }
-                        self.password_drafts.remove(&id);
-                        self.config.remove_identity(id);
-                        self.dirty = true;
                     }
                 });
+        }
+    }
+
+    /// Removes a login and its saved password, once the vault is open to remove it from.
+    fn delete_login(&mut self, id: Id) {
+        let Some(identity) = self.config.identity(id).cloned() else {
+            return;
+        };
+        if identity.has_password {
+            if self.vault.lock().unwrap().is_locked() {
+                self.error = Some(
+                    "Unlock saved passwords first, so this one is not left behind.".to_string(),
+                );
+                return;
+            }
+            let _ = self.vault.lock().unwrap().remove(&identity.secret_key());
+        }
+        self.password_drafts.remove(&id);
+        self.config.remove_identity(id);
+        self.dirty = true;
+    }
+
+    /// The question before a login that is in use, or has a saved password, is removed.
+    pub(super) fn delete_login_overlay(&mut self, ctx: &egui::Context, chrome: &Chrome) {
+        let Some(id) = self.delete_login_ask else {
+            return;
+        };
+        let Some(identity) = self.config.identity(id).cloned() else {
+            self.delete_login_ask = None;
+            return;
+        };
+        let (sessions, folders) = self.config.login_use(id);
+        let plural =
+            |n: usize, one: &str, many: &str| format!("{n} {}", if n == 1 { one } else { many });
+        let mut users = Vec::new();
+        if sessions > 0 {
+            users.push(plural(sessions, "session", "sessions"));
+        }
+        if folders > 0 {
+            users.push(plural(folders, "folder", "folders"));
+        }
+        let mut text = String::new();
+        if !users.is_empty() {
+            let verb = if sessions + folders == 1 {
+                "uses"
+            } else {
+                "use"
+            };
+            text = format!(
+                "{} {verb} it and will ask for a login next time.",
+                users.join(" and ")
+            );
+        }
+        if self.config.settings.identity == Some(id) {
+            text.push_str(" It is also the default login.");
+        }
+        if identity.has_password {
+            text.push_str(" Its saved password is removed too.");
+        }
+        let cancel_key = ctx.input(|i| i.key_pressed(egui::Key::Escape));
+        let mut confirmed = false;
+        let mut cancelled = cancel_key;
+        egui::Modal::new(egui::Id::unique("linecon-delete-login")).show(ctx, |ui| {
+            ui.set_width(360.0);
+            ui.label(RichText::new(format!("Delete the login \"{}\"?", identity.name)).size(15.0));
+            ui.add_space(4.0);
+            ui.label(RichText::new(text.trim()).color(chrome.muted));
+            ui.add_space(10.0);
+            ui.horizontal(|ui| {
+                let go = egui::Button::new(RichText::new("Delete").color(chrome.danger));
+                confirmed = ui.add(go).clicked();
+                let cancel = ui.button("Cancel");
+                if ui.memory(|m| m.focused().is_none()) {
+                    cancel.request_focus();
+                }
+                cancelled |= cancel.clicked();
+            });
+        });
+        if confirmed {
+            self.delete_login_ask = None;
+            self.delete_login(id);
+        } else if cancelled {
+            self.delete_login_ask = None;
         }
     }
 }
