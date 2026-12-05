@@ -427,6 +427,29 @@ fn terminal_rows(
     );
     let header = row_header(
         ui,
+        "Right-click",
+        &r.right_click,
+        o.right_click.is_some(),
+        chrome,
+    );
+    if header.clear {
+        o.right_click = None;
+        changed = true;
+    }
+    let right_click = o.right_click.unwrap_or(r.right_click.value);
+    ui.horizontal(|ui| {
+        for (value, text) in [
+            (linecon_config::RightClick::Paste, "Paste"),
+            (linecon_config::RightClick::Menu, "Menu"),
+        ] {
+            if ui.selectable_label(right_click == value, text).clicked() {
+                o.right_click = Some(value);
+                changed = true;
+            }
+        }
+    });
+    let header = row_header(
+        ui,
         "Backspace sends",
         &r.backspace_key,
         o.backspace_key.is_some(),
