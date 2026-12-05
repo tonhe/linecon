@@ -448,3 +448,13 @@ fn a_port_given_twice_is_refused() {
     assert_eq!(code, Some(2), "{err}");
     assert!(err.contains("port given twice"), "{err}");
 }
+
+#[test]
+fn short_h_is_help_like_long_help() {
+    let long = Command::new(binary()).arg("--help").output().unwrap();
+    let short = Command::new(binary()).arg("-h").output().unwrap();
+    assert_eq!(short.status.code(), Some(0), "-h should succeed");
+    assert_eq!(short.stdout, long.stdout, "-h prints the usage on stdout");
+    assert!(short.stderr.is_empty());
+    assert!(!short.stdout.is_empty());
+}

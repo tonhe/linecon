@@ -58,7 +58,11 @@ pub fn run(args: Vec<String>) -> i32 {
             }
         };
     }
-    if flags.contains(&"--help") {
+    if flags.contains(&"--help")
+        || args
+            .iter()
+            .any(|a| a == "-h" || (cfg!(windows) && a == "/?"))
+    {
         print!("{USAGE}");
         return 0;
     }
