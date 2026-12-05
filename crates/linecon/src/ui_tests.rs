@@ -12856,3 +12856,82 @@ fn remembering_a_username_and_password_prompt_saves_both_and_reconnect_answers_i
         "saved, but the same prompt asks again on reconnect"
     );
 }
+
+/// A session whose login has `old` saved, with a password prompt up that is a repeat.
+fn refused_prompt(refusal: crate::pane::Refusal) -> (Harness<'static, App>, Id) {
+    let mut s = sample();
+    s.app.use_vault(Box::<MemoryStore>::default());
+    let who = s.app.config.add_identity("netops", "netops");
+    s.app.config.overrides_mut(s.core_sw).unwrap().identity = Some(who);
+    s.app.add_demo_tab("core-sw1", Some(s.core_sw), b"");
+    s.app.demo_remember(None, Some("old"));
+    let mut h = harness(s.app);
+    h.run_steps(2);
+    h.state_mut().demo_pending(Pending::Prompt(Prompt {
+        name: None,
+        instruction: None,
+        from_server: false,
+        error: None,
+        fields: vec![hidden("netops@sw1's password: ")],
+    }));
+    h.state_mut().demo_refusal(refusal);
+    h.run_steps(3);
+    (h, who)
+}
+
+fn answer_refused_prompt(h: &mut Harness<'static, App>, password: &str) {
+    h.get_by_role(egui::accesskit::Role::PasswordInput)
+        .type_text(password);
+    h.run_steps(1);
+    h.key_press(egui::Key::Enter);
+    h.run_steps(3);
+}
+
+#[test]
+fn a_refused_saved_password_is_named_and_the_new_one_replaces_it() {
+    use crate::pane::Refusal;
+    let (mut h, who) = refused_prompt(Refusal::Saved);
+    assert!(h
+        .query_by_label("The saved password was refused. Type the current one.")
+        .is_some());
+    assert!(h.query_by_label("Update the saved password").is_some());
+    assert!(h.query_by_label("Remember this login").is_none());
+    assert!(h.state().remember_ticked_for_test(), "starts ticked");
+    answer_refused_prompt(&mut h, "new");
+    let app = h.state();
+    let login = app.config.identity(who).unwrap();
+    assert_eq!(app.vault_get(&login.secret_key()).as_deref(), Some("new"));
+}
+
+#[test]
+fn unticking_update_the_saved_password_keeps_the_old_one() {
+    use crate::pane::Refusal;
+    let (mut h, who) = refused_prompt(Refusal::Saved);
+    h.get_by_label("Update the saved password").click();
+    h.run_steps(1);
+    assert!(!h.state().remember_ticked_for_test());
+    answer_refused_prompt(&mut h, "new");
+    let app = h.state();
+    let login = app.config.identity(who).unwrap();
+    assert_eq!(app.vault_get(&login.secret_key()).as_deref(), Some("old"));
+}
+
+#[test]
+fn a_refused_typed_password_is_named_and_the_box_is_not_ticked() {
+    use crate::pane::Refusal;
+    let (h, _) = refused_prompt(Refusal::Typed);
+    assert!(h
+        .query_by_label("That password was refused. Try again.")
+        .is_some());
+    assert!(h.query_by_label("Remember this login").is_some());
+    assert!(!h.state().remember_ticked_for_test());
+}
+
+#[test]
+fn a_first_password_prompt_says_nothing_was_refused() {
+    use crate::pane::Refusal;
+    let (h, _) = refused_prompt(Refusal::None);
+    assert!(h.query_by_label_contains("was refused").is_none());
+    assert!(h.query_by_label("Remember this login").is_some());
+    assert!(!h.state().remember_ticked_for_test());
+}
