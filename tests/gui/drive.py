@@ -649,9 +649,14 @@ def right_click_paste():
 @step("search finds text in scrollback")
 def search():
     key("ctrl+shift+f")
-    # The bar has a fixed width and its box gives way to the buttons, so the hint shows
-    # cut short ("Search scroll...").
-    wait("Search scroll")
+    # The bar has a fixed width and its box gives way to the buttons, so the hint shows cut
+    # short ("Search scroll..."). The text cursor against it and the terminal text around
+    # it garble a whole-screen read, so read just the bar: the top right of the pane, which
+    # sits higher when the tab row is hidden.
+    deadline = time.time() + 15
+    while "scroll" not in search_bar_text():
+        assert time.time() < deadline, f"never saw the search bar; bar: {search_bar_text()}"
+        time.sleep(0.5)
     typed("Cisco")
     time.sleep(1)
     shot("search")
@@ -666,9 +671,12 @@ def search():
     wait("UTC|PDT|EST|PST")
     # The bar sits at the top right of the pane (or its bottom right when a match is under
     # it). Its box would still hold the word, and its case button reads "Aa".
-    right = [w[0] for w in words() if w[1] > 870]
-    assert "Aa" not in right, "search bar still open"
-    assert "Cisco" not in " ".join(w[0] for w in words() if w[1] > 870 and w[2] < 170), "search bar still open"
+    assert "Aa" not in [w[0] for w in words() if w[1] > 870], "search bar still open"
+    assert "cisco" not in search_bar_text(), "search bar still open"
+
+
+def search_bar_text():
+    return " ".join(w[0] for w in words(box=(865, 80, 320, 90))).lower()
 
 
 @step("deleting asks first, and Keep keeps it")
