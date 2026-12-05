@@ -98,6 +98,10 @@ jobs:
         run: |
           python -m pip install --quiet pywinauto==0.6.9 pillow
           python tests/desktop/windows_keys.py target/release/linecon.exe keys-screen.png
+      - name: Menu row and shortcuts in the real window (Windows)
+        if: runner.os == 'Windows'
+        shell: bash
+        run: python tests/desktop/windows_menus.py target/release/linecon.exe menus-screen.png
       - name: No console window on an Explorer launch (Windows)
         if: runner.os == 'Windows'
         shell: bash
@@ -125,6 +129,9 @@ jobs:
           # Twice in a row: the second run finds nothing left by the first.
           "$RUNNER_TEMP/dialogs-venv/bin/python" tests/desktop/mac_dialogs.py target/release/linecon dialogs-screen.png
           "$RUNNER_TEMP/dialogs-venv/bin/python" tests/desktop/mac_dialogs.py target/release/linecon dialogs-screen.png
+      - name: Menu bar and shortcuts in the real window (macOS)
+        if: runner.os == 'macOS'
+        run: '"$RUNNER_TEMP/dialogs-venv/bin/python" tests/desktop/mac_menus.py target/release/linecon menus-screen.png'
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         if: always()
         with:
@@ -133,6 +140,7 @@ jobs:
             smoke-screen.png
             keys-screen.png
             dialogs-screen.png
+            menus-screen.png
             launch-screen.png
             press-*.png
           if-no-files-found: ignore

@@ -1202,6 +1202,7 @@ impl App {
             last_pos: None,
             target: super::DropTarget::Row { window: dst, slot },
             pinned: Some(false),
+            pane: None,
         });
     }
 
@@ -1233,6 +1234,7 @@ impl App {
                 side,
             },
             pinned: Some(false),
+            pane: None,
         });
     }
 
@@ -1251,12 +1253,21 @@ impl App {
             last_pos: None,
             target: super::DropTarget::Nothing,
             pinned: None,
+            pane: None,
         };
         let current = std::mem::replace(&mut self.current, src);
         let places = self.windows[src].row.clone();
         let target = self.drop_target(&drag, Some(pos), &places);
         self.current = current;
         format!("{target:?}")
+    }
+
+    /// Makes the drag held by `drag_tab_onto_row_for_test` or `drag_tab_onto_pane_for_test`
+    /// one of `pane` alone, as its handle would.
+    pub fn hold_pane_for_test(&mut self, pane: PaneId) {
+        if let Some(drag) = self.tab_drag.as_mut() {
+            drag.pane = Some(pane);
+        }
     }
 
     /// Lets go of the tab held by `drag_tab_onto_row_for_test`.

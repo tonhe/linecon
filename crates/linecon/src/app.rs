@@ -735,6 +735,9 @@ pub struct App {
     selected_node: Option<Id>,
     /// Panes to close once drawing has finished.
     closing: Vec<PaneId>,
+    /// Picks from a pane's right-click menu, run once drawing has finished, since they
+    /// can change a tab's panes: (window, pane, command).
+    pane_menu_picks: Vec<(usize, PaneId, Command)>,
     /// A close or quit waiting for the answer to "connected sessions will be lost".
     close_ask: Option<CloseAsk>,
     /// Set once a quit is decided, so the window's close request goes through.
@@ -1108,6 +1111,7 @@ impl App {
             start_open: None,
             selected_node: None,
             closing: Vec::new(),
+            pane_menu_picks: Vec::new(),
             close_ask: None,
             quitting: false,
             last_focus: None,
@@ -1849,6 +1853,26 @@ impl App {
         }
     }
 
+    /// Runs what was picked from a pane's right-click menu, on that pane.
+    fn run_pane_menu_picks(&mut self, ctx: &egui::Context) {
+        for (window, pane, command) in std::mem::take(&mut self.pane_menu_picks) {
+            let Some(tab) = self.windows.get_mut(window).and_then(|w| {
+                let active = w.active_tab;
+                w.tabs.get_mut(active)
+            }) else {
+                continue;
+            };
+            let mut ids = Vec::new();
+            tab.layout.panes(&mut ids);
+            if !ids.contains(&pane) {
+                continue;
+            }
+            tab.focused = pane;
+            self.current = window;
+            self.run_command(ctx, command);
+        }
+    }
+
     fn run_command(&mut self, ctx: &egui::Context, command: Command) {
         let focused = self.focused_pane();
         match command {
@@ -2466,10 +2490,13 @@ impl App {
         // The tab row only shows with something to choose between.
         self.windows[0].last_rect = Some(ui.max_rect());
         self.windows[0].screen = ui.input(|i| i.viewport().inner_rect);
-        // Also while a tab from another window is dragged, as somewhere to drop it.
+        // Also while a tab from another window, or a pane of a split, is dragged, as
+        // somewhere to drop it.
         let tab_row = self.tabs().len() > 1
             || self.picking_new_tab()
-            || self.tab_drag.is_some_and(|d| d.window != 0);
+            || self
+                .tab_drag
+                .is_some_and(|d| d.window != 0 || d.pane.is_some());
         self.drawing = 0;
         self.name_main_window(&ctx);
         self.window_body(ui, &chrome, background, tab_row);
@@ -2482,6 +2509,7 @@ impl App {
             self.close_pane(id);
         }
         self.repair_tabs();
+        self.run_pane_menu_picks(&ctx);
         self.drop_empty_windows();
         // Between frames, commands and overlays act on the window in front.
         self.current = self.front();

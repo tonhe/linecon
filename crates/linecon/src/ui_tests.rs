@@ -5723,6 +5723,63 @@ fn right_click_menu_is_an_option_and_paste_stays_the_default() {
     assert!(h.query_by_label("Paste").is_some(), "the menu has Paste");
 }
 
+/// The pane's own right-click menu moves that pane out of a split into a tab of its own
+/// (#488), and has nothing to move with one pane.
+#[test]
+fn the_pane_menu_moves_the_right_clicked_pane_to_a_new_tab() {
+    use egui_kittest::kittest::NodeT;
+    let s = sample();
+    let core_sw = s.core_sw;
+    let mut app = s.app;
+    app.config.overrides_mut(core_sw).unwrap().right_click = Some(linecon_config::RightClick::Menu);
+    app.add_demo_tab("core-sw1", Some(core_sw), b"hello\r\n");
+    let mut h = harness(app);
+    h.run_steps(3);
+    right_click_terminal(&mut h);
+    assert!(
+        h.get_by_label("Move Pane to New Tab")
+            .accesskit_node()
+            .is_disabled(),
+        "one pane: nothing to move out"
+    );
+    h.key_press(egui::Key::Escape);
+    h.run_steps(2);
+
+    h.state_mut().split_demo(b"second\r\n");
+    h.run_steps(3);
+    let rects = h.state().window_pane_rects_for_test(0);
+    assert_eq!(rects.len(), 2);
+    // The pane that is not focused, so the move has to follow the click, not the focus.
+    let focused = h.state().focused_pane_for_test();
+    let (clicked, rect) = *rects.iter().find(|(id, _)| Some(*id) != focused).unwrap();
+    let at = rect.center();
+    h.hover_at(at);
+    h.run();
+    for pressed in [true, false] {
+        h.event(egui::Event::PointerButton {
+            pos: at,
+            button: egui::PointerButton::Secondary,
+            pressed,
+            modifiers: egui::Modifiers::NONE,
+        });
+        h.step();
+    }
+    h.run_steps(2);
+    h.get_by_label("Move Pane to New Tab").click();
+    h.run_steps(3);
+    assert_eq!(h.state().tab_count_for_test(), 2, "a tab of its own");
+    assert_eq!(
+        h.state().window_pane_rects_for_test(0).len(),
+        1,
+        "the new tab holds one pane"
+    );
+    assert_eq!(
+        h.state().focused_pane_for_test(),
+        Some(clicked),
+        "the pane that was right-clicked moved"
+    );
+}
+
 #[test]
 fn backspace_key_is_a_terminal_setting_that_applies_to_the_session() {
     let s = sample();
@@ -9228,6 +9285,173 @@ fn tab_window_target_closes_mid_drag() {
     answer_close_ask(&mut h);
     assert!(!h.state().tab_dragging_for_test());
     assert_eq!(h.state().window_tabs_for_test(), [vec!["alpha"]]);
+}
+
+/// Moves the pointer from `start` to `end` in eight steps, as a hand would.
+fn glide(h: &mut Harness<'static, App>, start: egui::Pos2, end: egui::Pos2) {
+    for step in 1..=8 {
+        let t = step as f32 / 8.0;
+        h.input_mut()
+            .events
+            .push(egui::Event::PointerMoved(start + (end - start) * t));
+        h.step();
+    }
+}
+
+/// Where a pane's handle is: the middle of its top edge.
+fn pane_handle(rect: egui::Rect) -> egui::Pos2 {
+    egui::pos2(rect.center().x, rect.top() + 5.0)
+}
+
+/// A pane of a split dragged by the handle on its top edge and let go on the tab row goes
+/// into a tab of its own, still the same pane. The row shows during the drag even when the
+/// window has one tab, as somewhere to drop it. A pane alone in its tab has no handle.
+#[test]
+fn dragging_a_split_pane_by_its_handle_to_the_tab_row_gives_it_its_own_tab() {
+    let mut app = App::new(location());
+    app.add_demo_tab("alpha", None, b"AAAA");
+    let mut h = harness(app);
+    h.run_steps(3);
+
+    // One pane: the same press and move is not a drag of the pane.
+    let alone = h.state().window_pane_rects_for_test(0)[0].1;
+    let at = pane_handle(alone);
+    h.input_mut().events.push(egui::Event::PointerMoved(at));
+    h.step();
+    press_pointer(&mut h, at, true);
+    glide(&mut h, at, at + egui::vec2(0.0, 80.0));
+    assert!(!h.state().tab_dragging_for_test(), "one pane has no handle");
+    press_pointer(&mut h, at + egui::vec2(0.0, 80.0), false);
+    h.run_steps(2);
+
+    h.state_mut().split_demo(b"BBBB");
+    h.run_steps(3);
+    let rects = h.state().window_pane_rects_for_test(0);
+    assert_eq!(rects.len(), 2);
+    let focused = h.state().focused_pane_for_test();
+    // The pane that is not focused, so the move has to follow the handle, not the focus.
+    let (moving, rect) = *rects.iter().find(|(id, _)| Some(*id) != focused).unwrap();
+    let staying = rects.iter().find(|(id, _)| *id != moving).unwrap().0;
+    let start = pane_handle(rect);
+    h.input_mut().events.push(egui::Event::PointerMoved(start));
+    h.step();
+    press_pointer(&mut h, start, true);
+    let middle = start + egui::vec2(0.0, 40.0);
+    glide(&mut h, start, middle);
+    h.run_steps(2);
+    assert!(
+        h.state().tab_dragging_for_test(),
+        "the handle picks the pane up"
+    );
+    // The row is up now: let go just past the right edge of the one tab.
+    let tab = h.get_by_label("alpha").rect();
+    let end = egui::pos2(tab.right() + 4.0, tab.center().y);
+    glide(&mut h, middle, end);
+    press_pointer(&mut h, end, false);
+    h.run_steps(3);
+
+    assert!(!h.state().tab_dragging_for_test());
+    assert_eq!(
+        h.state().window_panes_for_test(0),
+        [(vec![staying], staying), (vec![moving], moving)],
+        "the pane is alone in a new tab after the one it left"
+    );
+    assert_eq!(h.state().tab_title_for_test().as_deref(), Some("alpha"));
+    assert_eq!(h.state().focused_pane_for_test(), Some(moving));
+}
+
+/// A split pane let go on its own window's row lands where it was let go, before or after
+/// the tab it left, and that tab keeps its place.
+#[test]
+fn a_split_pane_dropped_on_its_own_row_lands_at_the_slot() {
+    let mut app = three_tabs();
+    app.set_active_tab_for_test(1);
+    let mut h = harness(app);
+    h.run_steps(3);
+    h.state_mut().split_demo(b"DDDD");
+    h.run_steps(3);
+    let bravo = h.state().window_panes_for_test(0)[1].0.clone();
+    let (stays, moves) = (bravo[0], bravo[1]);
+
+    // The end of the row: past charlie, which the new tab would otherwise follow.
+    h.state_mut().drag_tab_onto_row_for_test(0, 1, 0, 3);
+    h.state_mut().hold_pane_for_test(moves);
+    h.run_steps(2);
+    h.state_mut().release_tab_drag_for_test();
+    h.run_steps(3);
+    let panes = h.state().window_panes_for_test(0);
+    assert_eq!(panes.len(), 4);
+    assert_eq!(panes[1], (vec![stays], stays), "bravo keeps its place");
+    assert_eq!(panes[3], (vec![moves], moves), "the pane is last");
+    assert_eq!(h.state().tab_names_for_test()[2], "charlie");
+
+    // Into bravo's split again, then out to the front of the row.
+    h.state_mut().set_active_tab_for_test(1);
+    h.run_steps(2);
+    let tabs = h.state().window_panes_for_test(0).len();
+    h.state_mut()
+        .drag_tab_onto_pane_for_test(0, 3, 0, stays, "right");
+    h.run_steps(2);
+    h.state_mut().release_tab_drag_for_test();
+    h.run_steps(3);
+    assert_eq!(h.state().window_panes_for_test(0).len(), tabs - 1);
+    h.state_mut().drag_tab_onto_row_for_test(0, 1, 0, 0);
+    h.state_mut().hold_pane_for_test(moves);
+    h.run_steps(2);
+    h.state_mut().release_tab_drag_for_test();
+    h.run_steps(3);
+    let panes = h.state().window_panes_for_test(0);
+    assert_eq!(panes[0], (vec![moves], moves), "the pane is first");
+    assert_eq!(panes[2], (vec![stays], stays), "bravo is still after alpha");
+}
+
+/// A split pane held by its handle and let go on another window moves just that pane: on the
+/// edge of a pane there it splits that pane, on the row it becomes a tab there. The tab it
+/// left keeps its other panes.
+#[test]
+fn a_split_pane_dropped_on_another_window_moves_alone() {
+    let mut h = harness(three_tabs());
+    h.run_steps(3);
+    tear_off_by_menu(&mut h, "charlie");
+    h.state_mut().bring_to_front_for_test(0);
+    h.run_steps(2);
+    h.state_mut().set_active_tab_for_test(0);
+    h.run_steps(2);
+    h.state_mut().split_demo(b"DDDD");
+    h.run_steps(3);
+    let (alpha, _) = h.state().window_panes_for_test(0)[0].clone();
+    assert_eq!(alpha.len(), 2);
+    let (first, second) = (alpha[0], alpha[1]);
+    let charlie = h.state().window_panes_for_test(1)[0].0[0];
+
+    h.state_mut()
+        .drag_tab_onto_pane_for_test(0, 0, 1, charlie, "right");
+    h.state_mut().hold_pane_for_test(second);
+    h.run_steps(2);
+    h.state_mut().release_tab_drag_for_test();
+    h.run_steps(3);
+    let panes = h.state().window_panes_for_test(0);
+    assert_eq!(panes.len(), 2, "alpha and bravo stay");
+    assert_eq!(panes[0], (vec![first], first), "alpha keeps its other pane");
+    assert_eq!(
+        h.state().window_panes_for_test(1)[0].0,
+        [charlie, second],
+        "only the held pane joined charlie"
+    );
+
+    // Back out of charlie's split onto window 0's row, at the end.
+    h.state_mut().drag_tab_onto_row_for_test(1, 0, 0, 2);
+    h.state_mut().hold_pane_for_test(second);
+    h.run_steps(2);
+    h.state_mut().release_tab_drag_for_test();
+    h.run_steps(3);
+    let panes = h.state().window_panes_for_test(0);
+    assert_eq!(panes.len(), 3);
+    assert_eq!(panes[2], (vec![second], second));
+    assert_eq!(
+        h.state().window_panes_for_test(1),
+        [(vec![charlie], charlie)]
+    );
 }
 
 /// A tab let go on the right edge of another window's pane splits that pane: the tab's
@@ -14788,6 +15012,9 @@ fn right_click_menu_search_and_split_act_on_the_pane() {
     h.get_by_label("Split Right").click();
     h.run_steps(3);
     assert_eq!(h.state().pane_count(), before + 1);
+    // The new pane is in the tab, not left out by the layout drawn that frame.
+    assert_eq!(h.state().window_pane_rects_for_test(0).len(), 2);
+    h.state().assert_tabs_consistent();
 }
 
 #[test]
