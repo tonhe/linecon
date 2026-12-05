@@ -190,19 +190,19 @@ pub fn install_fonts(ctx: &egui::Context, term: Option<&crate::fonts::TermFaces>
     add("inter", include_bytes!("../assets/fonts/Inter-Regular.otf"));
     add(
         "jetbrains",
-        include_bytes!("../assets/fonts/JetBrainsMono-Regular.ttf"),
+        include_bytes!("../assets/fonts/JetBrainsMonoNerdFontMono-Regular.ttf"),
     );
     add(
         "jetbrains-bold",
-        include_bytes!("../assets/fonts/JetBrainsMono-Bold.ttf"),
+        include_bytes!("../assets/fonts/JetBrainsMonoNerdFontMono-Bold.ttf"),
     );
     add(
         "jetbrains-italic",
-        include_bytes!("../assets/fonts/JetBrainsMono-Italic.ttf"),
+        include_bytes!("../assets/fonts/JetBrainsMonoNerdFontMono-Italic.ttf"),
     );
     add(
         "jetbrains-bold-italic",
-        include_bytes!("../assets/fonts/JetBrainsMono-BoldItalic.ttf"),
+        include_bytes!("../assets/fonts/JetBrainsMonoNerdFontMono-BoldItalic.ttf"),
     );
 
     let families = &mut fonts.families;

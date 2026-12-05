@@ -13939,8 +13939,12 @@ fn shortened_tab_names_still_tell_tabs_apart() {
 /// bold, standing in for a font on the system.
 fn installed_fonts() -> crate::fonts::SystemFonts {
     let mut db = fontdb::Database::new();
-    db.load_font_data(include_bytes!("../assets/fonts/JetBrainsMono-Regular.ttf").to_vec());
-    db.load_font_data(include_bytes!("../assets/fonts/JetBrainsMono-Bold.ttf").to_vec());
+    db.load_font_data(
+        include_bytes!("../assets/fonts/JetBrainsMonoNerdFontMono-Regular.ttf").to_vec(),
+    );
+    db.load_font_data(
+        include_bytes!("../assets/fonts/JetBrainsMonoNerdFontMono-Bold.ttf").to_vec(),
+    );
     crate::fonts::SystemFonts::from_database(db)
 }
 
@@ -13949,6 +13953,33 @@ fn terminal_font_of(h: &Harness<'static, App>, family: &str) -> String {
     let family = egui::FontFamily::Name(family.into());
     h.ctx
         .fonts(|f| f.definitions().families[&family][0].clone())
+}
+
+#[test]
+fn prompt_symbols_draw_from_the_built_in_symbols_font() {
+    // Powerline arrow, Octicons, Devicons, Seti, Material Design, Weather.
+    let glyphs = [
+        '\u{e0b0}',
+        '\u{f418}',
+        '\u{e718}',
+        '\u{e5fa}',
+        '\u{f0001}',
+        '\u{e30d}',
+    ];
+    let h = harness(App::new(location()));
+    let mut h = h;
+    h.run_steps(3);
+    for family in [
+        egui::FontFamily::Monospace,
+        egui::FontFamily::Name(crate::style::MONO_REGULAR.into()),
+        egui::FontFamily::Name(crate::style::MONO_BOLD.into()),
+    ] {
+        for c in glyphs {
+            let id = egui::FontId::new(14.0, family.clone());
+            let has = h.ctx.fonts_mut(|f| f.has_glyph(&id, c));
+            assert!(has, "{family:?} has no glyph for U+{:04X}", c as u32);
+        }
+    }
 }
 
 #[test]
@@ -13968,11 +13999,11 @@ fn the_terminal_font_can_be_chosen_from_the_installed_ones() {
     h.run_steps(3);
     row_control(&h, Role::ComboBox, "Font").click();
     h.run_steps(3);
-    h.get_by_label("JetBrains Mono").click();
+    h.get_by_label("JetBrainsMono Nerd Font Mono").click();
     h.run_steps(3);
     assert_eq!(
         h.state().config.terminal_font.as_deref(),
-        Some("JetBrains Mono")
+        Some("JetBrainsMono Nerd Font Mono")
     );
     assert_eq!(
         terminal_font_of(&h, crate::style::MONO_REGULAR),
@@ -14005,14 +14036,14 @@ fn the_terminal_font_list_works_from_the_keyboard() {
     // The list opens on the built-in font; the installed one is next.
     press(&mut h, egui::Key::ArrowDown);
     assert!(
-        h.query_by_label("JetBrains Mono").is_some(),
+        h.query_by_label("JetBrainsMono Nerd Font Mono").is_some(),
         "Down opens the list"
     );
     press(&mut h, egui::Key::ArrowDown);
     press(&mut h, egui::Key::Enter);
     assert_eq!(
         h.state().config.terminal_font.as_deref(),
-        Some("JetBrains Mono")
+        Some("JetBrainsMono Nerd Font Mono")
     );
 }
 
@@ -14049,7 +14080,7 @@ fn the_terminal_page_does_not_move_when_the_installed_fonts_arrive() {
 fn a_saved_terminal_font_is_used_from_the_start() {
     let mut app = App::new(location());
     app.set_system_fonts_for_test(installed_fonts());
-    app.config.terminal_font = Some("JetBrains Mono".into());
+    app.config.terminal_font = Some("JetBrainsMono Nerd Font Mono".into());
     let mut h = harness(app);
     h.run_steps(3);
     for family in [

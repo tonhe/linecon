@@ -194,6 +194,39 @@ DAMAGES, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING
 FROM, OUT OF THE USE OR INABILITY TO USE THE FONT SOFTWARE OR FROM
 OTHER DEALINGS IN THE FONT SOFTWARE.
 
+NerdFonts-NOTICE.txt
+
+The terminal font is JetBrainsMono Nerd Font Mono (Regular, Bold, Italic and
+Bold Italic) from Nerd Fonts v3.5.1, https://github.com/ryanoasis/nerd-fonts.
+It is JetBrains Mono 2.304 (SIL OFL 1.1, see JetBrainsMono-OFL.txt) patched
+with icon sets. The patcher and the collection are MIT, (c) 2014 Ryan L
+McIntyre. Glyph widths and line metrics match plain JetBrains Mono.
+
+Icon sets in the font and their licences:
+
+  Codicons                https://github.com/microsoft/vscode-codicons       CC BY 4.0
+  Devicons                https://github.com/devicons/devicon                MIT
+  extraglyphs             https://github.com/source-foundry/Hack             MIT
+  Font Awesome            https://github.com/FortAwesome/Font-Awesome        CC BY 4.0
+  Font Awesome Extension  https://github.com/AndreLZGava/font-awesome-extension  MIT
+  Font Logos              https://github.com/lukas-w/font-logos              unlicensed
+  Material Design         https://github.com/Templarian/MaterialDesign-Font  Apache 2.0
+  Octicons                https://github.com/primer/octicons                 MIT
+  Seti and original       https://github.com/jesseweed/seti-ui               MIT
+  Pomicons                https://github.com/gabrielelana/pomicons           SIL OFL 1.1
+  Powerline Extra         https://github.com/ryanoasis/powerline-extra-symbols  MIT
+  Powerline Symbols       https://github.com/powerline/powerline             MIT
+  Power Symbols IEC       https://github.com/jloughry/Unicode                MIT
+  Weather Icons           https://github.com/erikflowers/weather-icons       SIL OFL 1.1
+
+Credit (CC BY 4.0, https://creativecommons.org/licenses/by/4.0/):
+  Codicons, (c) Microsoft Corporation.
+  Font Awesome Free 6.5.1, (c) Fonticons, Inc., https://fontawesome.com.
+  Both were adapted into the Nerd Fonts glyph set; no endorsement is implied.
+
+The Apache 2.0 text for Material Design is in the Apache License section of
+NOTICES.txt's crate licences.
+
 Crates
 ------
 These state their licence in their metadata:
