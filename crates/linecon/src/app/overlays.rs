@@ -188,6 +188,27 @@ impl App {
         add("Split right", &shortcut("D"), Command::SplitRight);
         add("Split down", &shortcut("E"), Command::SplitDown);
         add("Close pane", &shortcut("W"), Command::ClosePane);
+        add("Make panes equal", "", Command::MakePanesEqual);
+        add(
+            "Move divider right",
+            &menus::Chord::AltShift("ArrowRight").text(),
+            Command::MoveDivider(Direction::Right),
+        );
+        add(
+            "Move divider left",
+            &menus::Chord::AltShift("ArrowLeft").text(),
+            Command::MoveDivider(Direction::Left),
+        );
+        add(
+            "Move divider down",
+            &menus::Chord::AltShift("ArrowDown").text(),
+            Command::MoveDivider(Direction::Down),
+        );
+        add(
+            "Move divider up",
+            &menus::Chord::AltShift("ArrowUp").text(),
+            Command::MoveDivider(Direction::Up),
+        );
         add("Next tab", "Ctrl+Tab", Command::NextTab);
         add("Session manager", &shortcut("O"), Command::SessionManager);
         if self.config.use_session_manager {
@@ -313,15 +334,17 @@ impl App {
             "usernames and key paths, never passwords",
             Command::ExportSessions { with_logins: true },
         );
-        add(
-            "Export snippets to a file",
-            "share them by dropping it on a window",
-            Command::ExportSnippets,
-        );
         let scope = self
             .focused_pane()
             .and_then(|id| self.panes.get(&id))
             .and_then(|e| e.pane.spec.session_id);
+        if !self.config.snippets_for(scope).is_empty() {
+            add(
+                "Export snippets to a file",
+                "share them by dropping it on a window",
+                Command::ExportSnippets,
+            );
+        }
         for snippet in self.config.snippets_for(scope) {
             items.push(PaletteItem {
                 label: format!("Run: {}", snippet.name),

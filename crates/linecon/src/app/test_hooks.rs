@@ -39,6 +39,10 @@ impl App {
         self.inspector = Some(InspectTarget::Node(id));
     }
 
+    pub fn config_mut_for_test(&mut self) -> &mut Config {
+        &mut self.config
+    }
+
     pub fn config_for_test(&self) -> &Config {
         &self.config
     }
@@ -119,8 +123,20 @@ impl App {
         self.update_state = UpdateState::Installed(offer);
     }
 
+    pub fn export_snippets_into_for_test(&mut self, dir: &std::path::Path) {
+        self.export_snippets_into(dir);
+    }
+
+    pub fn palette_labels_for_test(&self) -> Vec<String> {
+        self.palette_items().into_iter().map(|i| i.label).collect()
+    }
+
     pub fn info_for_test(&self) -> Option<&str> {
         self.info.as_deref()
+    }
+
+    pub fn import_snippets_for_test(&mut self, snippets: Vec<linecon_config::Snippet>) {
+        self.import_snippets(snippets);
     }
 
     pub fn show_info_for_test(&mut self, text: &str) {
@@ -339,8 +355,34 @@ impl App {
         self.manager_open = true;
     }
 
+    pub fn proposal_area_for_test(&self) -> (egui::Rect, f32) {
+        (self.proposal_area, self.proposal_card_right)
+    }
+
     pub fn agent_log_for_test(&self) -> std::path::PathBuf {
         self.agent_log_file()
+    }
+
+    /// "New folder" at the top level, as the sidebar "+" menu does it; the new folder's id.
+    pub fn new_folder_for_test(&mut self) -> Id {
+        self.apply_tree_action(
+            &egui::Context::default(),
+            sidebar::TreeAction::NewFolder(None),
+        );
+        self.renaming.as_ref().map(|(id, _)| *id).unwrap()
+    }
+
+    /// Press Enter in the sidebar's rename box with `name` typed.
+    pub fn finish_rename_for_test(&mut self, id: Id, name: &str) {
+        self.apply_tree_action(
+            &egui::Context::default(),
+            sidebar::TreeAction::FinishRename(id, name.to_string()),
+        );
+    }
+
+    pub fn start_rename_for_test(&mut self, id: Id) {
+        let name = self.config.find(id).map(|n| n.name().to_string());
+        self.renaming = name.map(|n| (id, n));
     }
 
     pub fn renaming_for_test(&self) -> bool {
@@ -377,6 +419,26 @@ impl App {
 
     pub fn vault_locked_for_test(&self) -> bool {
         self.vault.lock().unwrap().is_locked()
+    }
+
+    /// The ratio of every split in the active tab, outermost first.
+    pub fn split_ratios_for_test(&self) -> Vec<f32> {
+        fn walk(layout: &Layout, out: &mut Vec<f32>) {
+            if let Layout::Split { ratio, a, b, .. } = layout {
+                out.push(*ratio);
+                walk(a, out);
+                walk(b, out);
+            }
+        }
+        let mut out = Vec::new();
+        if let Some(tab) = self.tabs.get(self.active_tab) {
+            walk(&tab.layout, &mut out);
+        }
+        out
+    }
+
+    pub fn focused_pane_for_test(&self) -> Option<PaneId> {
+        self.focused_pane()
     }
 
     pub fn error_for_test(&self) -> Option<String> {
