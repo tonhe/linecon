@@ -13790,15 +13790,9 @@ fn picking_the_appearance_already_chosen_saves_nothing() {
     dark.scroll_to_me();
     h.run_steps(3);
     h.get_by_label("Dark").click();
-    let mut tries = 0;
-    loop {
-        h.run_steps(3);
-        if h.query_by_label("Saving…").is_none() || tries > 200 {
-            break;
-        }
-        tries += 1;
-        std::thread::sleep(std::time::Duration::from_millis(10));
-    }
+    h.run_steps(3);
+    h.state_mut().save_for_test();
+    h.run_steps(3);
     assert!(
         h.query_by_label("Saving…").is_none(),
         "the first save never finished"
