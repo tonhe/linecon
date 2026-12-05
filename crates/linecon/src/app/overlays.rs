@@ -983,7 +983,7 @@ impl App {
     /// what to do and returns false, and the caller stops.
     pub(super) fn can_leave(&mut self, leave: Leave) -> bool {
         self.save_now();
-        if !self.dirty || !self.can_save() {
+        if !self.dirty {
             return true;
         }
         if self.unsaved.is_none() {
@@ -1033,12 +1033,20 @@ impl App {
         let Some(mut ask) = self.unsaved.take() else {
             return;
         };
-        let reason = self
-            .save_error
-            .as_deref()
-            .map(|e| e.trim_start_matches("Could not save settings, retrying: "))
-            .unwrap_or("the settings file could not be written")
-            .to_string();
+        let reason = if self.held_elsewhere {
+            "Another linecon0 window has the settings open, so this one cannot save them"
+                .to_string()
+        } else if self.config_error.is_some() {
+            "The settings file could not be read when linecon0 started, so nothing from this \
+             run is saved to it"
+                .to_string()
+        } else {
+            self.save_error
+                .as_deref()
+                .map(|e| e.trim_start_matches("Could not save settings, retrying: "))
+                .unwrap_or("the settings file could not be written")
+                .to_string()
+        };
         // Read first: the modal takes Escape for itself.
         let stay_key = ctx.input(|i| i.key_pressed(egui::Key::Escape));
         let mut keep_open = true;

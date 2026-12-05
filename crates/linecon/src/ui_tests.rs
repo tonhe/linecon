@@ -2563,6 +2563,22 @@ fn closing_the_window_does_not_ask_when_the_settings_are_saved() {
 }
 
 #[test]
+fn closing_the_window_asks_when_the_settings_file_could_not_be_read() {
+    let place = location();
+    std::fs::create_dir_all(&place.dir).unwrap();
+    std::fs::write(place.config_file(), b"this is [not valid settings").unwrap();
+    let mut app = App::new(place);
+    app.config.add_folder(None, "lab-sw9");
+    app.mark_dirty_for_test();
+    let mut h = harness(app);
+    h.run_steps(2);
+    ask_to_close_window(&mut h);
+    assert!(h.state().unsaved_ask_pending_for_test());
+    assert!(!h.state().quitting_for_test());
+    h.get_by_label_contains("nothing from this run is saved");
+}
+
+#[test]
 fn the_unsaved_question_can_save_a_copy_and_try_again() {
     let (app, place) = app_that_cannot_save();
     let mut h = harness(app);
