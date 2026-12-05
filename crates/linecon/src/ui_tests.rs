@@ -4715,6 +4715,155 @@ fn a_key_passphrase_is_never_sent_as_a_password() {
     let _ = std::fs::remove_dir_all(&dir);
 }
 
+/// A key passphrase typed once opens that key for every later tab until linecon0 quits. A
+/// second tab on the same key, OpenSSH or PuTTY format, connects without asking again.
+#[test]
+fn a_second_tab_on_the_same_key_does_not_ask_again() {
+    use crate::pane::{Pane, PaneSpec, Status};
+    use linecon_engine::HostKeyVerdict;
+    use std::process::Command;
+    use std::sync::Arc;
+    use std::time::{Duration, Instant};
+
+    let dir = std::env::temp_dir().join(format!("linecon-key-again-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    let openssh = dir.join("id");
+    let made = Command::new("ssh-keygen")
+        .args(["-q", "-t", "ed25519", "-N", "sesame", "-f"])
+        .arg(&openssh)
+        .status();
+    if !made.is_ok_and(|s| s.success()) {
+        eprintln!("SKIPPED: no ssh-keygen");
+        return;
+    }
+    let ppk = dir.join("id.ppk");
+    linecon_engine::convert_key(openssh.to_str().unwrap(), "sesame", ppk.to_str().unwrap())
+        .expect("convert to ppk");
+    let authorized = std::fs::read_to_string(dir.join("id.pub")).unwrap();
+    crate::openssh_keys::set_cache_dir(
+        std::env::temp_dir().join(format!("linecon-key-again-cache-{}", std::process::id())),
+    );
+
+    let docker = |args: &[&str]| -> Option<String> {
+        let out = Command::new("docker").args(args).output().ok()?;
+        out.status
+            .success()
+            .then(|| String::from_utf8_lossy(&out.stdout).trim().to_string())
+    };
+    let context = concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/../../tests/docker/legacy-sshd"
+    );
+    let name = format!("linecon-key-again-{}", std::process::id());
+    let started = docker(&["build", "-q", "-t", "linecon-legacy-sshd", context]).and_then(|_| {
+        docker(&[
+            "run",
+            "-d",
+            "--rm",
+            "--name",
+            &name,
+            "-P",
+            "linecon-legacy-sshd",
+        ])
+    });
+    if started.is_none() {
+        assert!(
+            std::env::var_os("LINECON_REQUIRE_DOCKER").is_none(),
+            "Docker is required here"
+        );
+        eprintln!("SKIPPED: no container runtime");
+        return;
+    }
+    struct Stop<'a>(&'a str);
+    impl Drop for Stop<'_> {
+        fn drop(&mut self) {
+            let _ = Command::new("docker").args(["rm", "-f", self.0]).output();
+        }
+    }
+    let _stop = Stop(&name);
+    let install = format!(
+        "mkdir -p ~lab/.ssh && printf '%s' '{authorized}' > ~lab/.ssh/authorized_keys && chown -R lab ~lab/.ssh && chmod 700 ~lab/.ssh && chmod 600 ~lab/.ssh/authorized_keys"
+    );
+    docker(&["exec", &name, "sh", "-c", &install]).expect("install the key");
+    let port: u16 = docker(&["port", &name, "2201"])
+        .and_then(|out| out.lines().next()?.rsplit(':').next()?.trim().parse().ok())
+        .expect("the container's port");
+    std::thread::sleep(Duration::from_secs(1));
+
+    let mut config = linecon_config::Config::default();
+    let who = config.add_identity("lab", "lab");
+    config.settings.identity = Some(who);
+    config.settings.legacy_algorithms = Some(true);
+    let target = Target {
+        host: "127.0.0.1".into(),
+        port: Some(port),
+        ..Default::default()
+    };
+    let resolved = config.resolve_root();
+    // Opens a tab on the key and returns it once live, with how often it asked for the
+    // passphrase.
+    let open = |key: &std::path::Path| -> (Pane, usize) {
+        let mut settings = resolved.engine_settings_for(&config, &target, "");
+        settings.set("PublicKeyFile", key.display().to_string());
+        settings.set("TryAgent", 0);
+        let spec = PaneSpec {
+            name: "lab".into(),
+            session_id: None,
+            settings,
+            policy: resolved.algorithm_policy(),
+            log: None,
+            log_at_start: false,
+            scrollback: 1000,
+            copy_on_select: true,
+            auto_reconnect: false,
+            accept_weak: true,
+            trust_new_host_keys: false,
+            password: None,
+        };
+        let mut pane = Pane::new(spec, Arc::new(|| {}));
+        let mut asked = 0;
+        let deadline = Instant::now() + Duration::from_secs(30);
+        while pane.status() != Status::Live {
+            assert!(
+                Instant::now() < deadline,
+                "{} never went live: {:?}",
+                key.display(),
+                pane.status()
+            );
+            assert!(
+                !matches!(pane.status(), Status::Closed { .. }),
+                "{} closed: {:?}",
+                key.display(),
+                pane.status()
+            );
+            pane.tick_reconnect();
+            let pending = pane.shared.pending.lock().unwrap().clone();
+            match pending {
+                Some(Pending::HostKey(_)) => pane.answer_hostkey(HostKeyVerdict::AcceptOnce),
+                Some(Pending::Prompt(p)) if p.fields[0].text.starts_with("Passphrase for") => {
+                    asked += 1;
+                    assert!(asked < 3, "asked for the passphrase again and again: {p:?}");
+                    pane.answer_prompt(&["sesame"]);
+                }
+                Some(Pending::Prompt(p)) => panic!("{}: unexpected prompt {p:?}", key.display()),
+                None => {}
+            }
+            std::thread::sleep(Duration::from_millis(20));
+        }
+        (pane, asked)
+    };
+
+    for key in [&openssh, &ppk] {
+        let (first, asked) = open(key);
+        assert_eq!(asked, 1, "{}: the first tab asks once", key.display());
+        let (_second, asked) = open(key);
+        assert_eq!(asked, 0, "{}: the second tab asked again", key.display());
+        drop(first);
+    }
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
 /// Pressing on the first letter of a word and dragging across it selects the whole word: the
 /// selection starts at the press, not where egui decides the press has become a drag.
 #[test]
