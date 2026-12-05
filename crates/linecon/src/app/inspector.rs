@@ -446,7 +446,7 @@ pub(super) fn pick_list<S: AsRef<str>>(
     let scroll = std::mem::take(&mut keys.moved);
     let combo = style(combo_box(ui, salt)).show_ui(ui, |ui| {
         for (index, entry) in entries.iter().enumerate() {
-            let row = ui.selectable_label(index == highlight, entry.as_ref());
+            let row = combo_entry(ui, index == highlight, entry.as_ref());
             if index == highlight && scroll {
                 row.scroll_to_me(None);
             }
@@ -479,6 +479,52 @@ fn type_ahead<S: AsRef<str>>(entries: &[S], highlight: usize, typed: &str) -> Op
     (0..entries.len())
         .map(|offset| (from + offset) % entries.len())
         .find(|&i| entries[i].as_ref().to_lowercase().starts_with(&prefix))
+}
+
+/// One row of a drop-down list. It is cut with "..." in the middle when it is wider than the
+/// list, which is as wide as its box, so the start and the end (the last folder of a path, say)
+/// both stay readable. The full text shows on hover and is what a screen reader hears.
+pub(super) fn combo_entry(ui: &mut Ui, selected: bool, text: &str) -> egui::Response {
+    ui.style_mut().wrap_mode = Some(egui::TextWrapMode::Truncate);
+    let room = ui.available_width() - 2.0 * ui.spacing().button_padding.x;
+    let font = egui::TextStyle::Button.resolve(ui.style());
+    let color = ui.visuals().text_color();
+    let width = |s: &str| {
+        ui.painter()
+            .layout_no_wrap(s.to_string(), font.clone(), color)
+            .size()
+            .x
+    };
+    let shown = fit_middle(text, room, width);
+    let cut = shown != text;
+    let response = ui.selectable_label(selected, shown);
+    response.widget_info(|| egui::WidgetInfo::selected(egui::Role::Button, true, selected, text));
+    if cut {
+        response.on_hover_text(text)
+    } else {
+        response
+    }
+}
+
+/// `text`, or its start and end around "..." when it is wider than `room`.
+pub(super) fn fit_middle(text: &str, room: f32, width: impl Fn(&str) -> f32) -> String {
+    if width(text) <= room {
+        return text.to_string();
+    }
+    let chars: Vec<char> = text.chars().collect();
+    for keep in (1..chars.len()).rev() {
+        let head = keep / 3;
+        let tail = keep - head;
+        let candidate: String = chars[..head]
+            .iter()
+            .chain(['.', '.', '.'].iter())
+            .chain(chars[chars.len() - tail..].iter())
+            .collect();
+        if width(&candidate) <= room {
+            return candidate;
+        }
+    }
+    "...".to_string()
 }
 
 /// The popup's own margins and border, which the list height does not include.
@@ -1092,14 +1138,32 @@ fn serial_rows(ui: &mut Ui, r: &Resolved, o: &mut Overrides, chrome: &Chrome) ->
     let mut changed = false;
     {
         let preset_label = ui.label(RichText::new("Console preset").size(13.0)).id;
+        // The preset whose line settings are the ones in force, "Custom" when none is.
+        let baud = o.serial_baud.unwrap_or(r.serial_baud.value);
+        let data_bits = o.serial_data_bits.unwrap_or(r.serial_data_bits.value);
+        let parity = o.serial_parity.unwrap_or(r.serial_parity.value);
+        let stop = o
+            .serial_stop_half_bits
+            .unwrap_or(r.serial_stop_half_bits.value);
+        let flow = o.serial_flow.unwrap_or(r.serial_flow.value);
+        let current = crate::serial_ports::CONSOLE_PRESETS.iter().position(|p| {
+            p.baud == baud
+                && p.data_bits == data_bits
+                && p.parity == parity
+                && stop == 2
+                && flow == FlowControl::None
+        });
         let presets = &crate::serial_ports::CONSOLE_PRESETS;
         let labels: Vec<&str> = presets.iter().map(|p| p.label).collect();
         let (preset, picked) = pick_list(
             ui,
             "console-preset",
-            |c| c.selected_text("Choose a cable type").width(260.0),
+            |c| {
+                c.selected_text(current.map_or("Custom", |i| presets[i].label))
+                    .width(260.0)
+            },
             &labels,
-            None,
+            current,
         );
         if let Some(preset) = picked.map(|index| &presets[index]) {
             o.serial_baud = Some(preset.baud);
@@ -2042,10 +2106,13 @@ impl App {
             }
             if forget {
                 if self.vault.lock().unwrap().is_locked() {
-                    self.unlock = Some(Unlock::because(
-                        "The passphrase is needed to remove this saved password.",
-                        "Skip leaves the password saved.",
-                    ));
+                    self.unlock = Some(Unlock {
+                        then_forget: Some(ThenForget::Password(id)),
+                        ..Unlock::because(
+                            "The passphrase is needed to remove this saved password.",
+                            "Skip leaves the password saved.",
+                        )
+                    });
                 } else {
                     let _ = self.vault.lock().unwrap().remove(&identity.secret_key());
                     edited.has_password = false;
@@ -2053,11 +2120,16 @@ impl App {
                 }
             }
             if forget_key {
+                // The copy in memory needs no unlock to go.
+                crate::key_passphrases::forget(&identity.key_file);
                 if self.vault.lock().unwrap().is_locked() {
-                    self.unlock = Some(Unlock::because(
-                        "The passphrase is needed to remove this saved key passphrase.",
-                        "Skip leaves the key passphrase saved.",
-                    ));
+                    self.unlock = Some(Unlock {
+                        then_forget: Some(ThenForget::KeyPassphrase(id)),
+                        ..Unlock::because(
+                            "The passphrase is needed to remove this saved key passphrase.",
+                            "Skip leaves the key passphrase saved.",
+                        )
+                    });
                 } else {
                     let _ = self
                         .vault
@@ -2257,5 +2329,29 @@ mod baud_tests {
         assert_eq!(parse_baud(" 9600 "), Ok(9600));
         assert!(parse_baud("0").is_err());
         assert!(parse_baud("-5").is_err());
+    }
+}
+
+#[cfg(test)]
+mod combo_entry_tests {
+    use super::fit_middle;
+
+    fn width(s: &str) -> f32 {
+        s.chars().count() as f32
+    }
+
+    #[test]
+    fn a_short_entry_is_left_alone() {
+        assert_eq!(fit_middle("Top level", 20.0, width), "Top level");
+    }
+
+    #[test]
+    fn a_long_path_keeps_its_start_and_its_last_name() {
+        let path = "Customers / Northwind Traders / Plant 2 / Building C";
+        let cut = fit_middle(path, 24.0, width);
+        assert!(width(&cut) <= 24.0, "{cut}");
+        assert!(cut.contains("..."), "{cut}");
+        assert!(cut.starts_with("Cus"), "{cut}");
+        assert!(cut.ends_with("Building C"), "{cut}");
     }
 }
