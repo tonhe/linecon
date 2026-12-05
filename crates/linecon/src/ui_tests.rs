@@ -4390,19 +4390,8 @@ fn logging_starts_and_stops_on_an_open_tab() {
     );
 }
 
-/// Logging is on by default, so a log that cannot start must be said in the window: a
-/// GUI has no terminal for a line on stderr, and the user would believe the session was
-/// being kept.
-#[test]
-fn a_log_that_cannot_start_at_connect_is_reported() {
-    use std::io::Write;
-    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
-    let port = listener.local_addr().unwrap().port();
-    std::thread::spawn(move || {
-        let (mut stream, _) = listener.accept().unwrap();
-        let _ = stream.write_all(b"sw1#");
-        std::thread::sleep(std::time::Duration::from_secs(30));
-    });
+/// A harness whose log folder is under a plain file, so no log can start. Returns the file.
+fn log_blocked() -> (Harness<'static, App>, std::path::PathBuf) {
     let location = location();
     std::fs::create_dir_all(&location.dir).unwrap();
     let blocker = location.dir.join("not-a-folder");
@@ -4411,40 +4400,108 @@ fn a_log_that_cannot_start_at_connect_is_reported() {
     app.config.settings.log_dir = Some(blocker.join("logs").to_string_lossy().into_owned());
     let mut h = harness(app);
     h.run_steps(3);
+    (h, blocker)
+}
+
+/// Opens a logged raw session to a listener that says `banner`, and waits for the banner.
+fn connect_logged(h: &mut Harness<'static, App>, banner: &'static str) {
+    use std::io::Write;
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let port = listener.local_addr().unwrap().port();
+    std::thread::spawn(move || {
+        let (mut stream, _) = listener.accept().unwrap();
+        let _ = stream.write_all(banner.as_bytes());
+        std::thread::sleep(std::time::Duration::from_secs(30));
+    });
     h.state_mut()
         .quick_open_logged(&format!("raw://127.0.0.1:{port}"));
     let deadline = std::time::Instant::now() + std::time::Duration::from_secs(20);
-    while !h.state().focused_screen_contains("sw1#") {
+    while !h.state().focused_screen_contains(banner) {
         assert!(std::time::Instant::now() < deadline, "never connected");
         h.step();
         std::thread::sleep(std::time::Duration::from_millis(20));
     }
     h.run_steps(3);
+}
+
+/// Logging is on by default, so a log that cannot start must be said in the window: a
+/// GUI has no terminal for a line on stderr, and the user would believe the session was
+/// being kept. It is shown on the pane it is about, in plain words.
+#[test]
+fn a_log_that_cannot_start_at_connect_is_reported_on_its_pane() {
+    let (mut h, _blocker) = log_blocked();
+    connect_logged(&mut h, "sw1#");
     assert!(
         !h.state().focused_log_for_test().0,
         "the log cannot be written under a file"
     );
+    h.get_by_label_contains("Not logging this session");
+    h.get_by_label_contains("not a folder");
+    h.get_by_label_contains("not-a-folder");
     assert!(
         h.query_by_label_contains("could not start the log")
-            .is_some(),
-        "the session is not being logged and nothing in the window says so"
+            .is_none(),
+        "the old one-line message is still shown"
     );
-    assert!(
-        h.query_by_label_contains("not-a-folder").is_some(),
-        "the message does not say where the log was meant to go"
-    );
-    assert!(
-        h.query_by_label_contains("127.0.0.1: could not start")
-            .is_some(),
-        "the message does not name the session"
-    );
-    // With the sidebar hidden the message must still be on screen.
+    // The sidebar and the bottom strip no longer carry it, so hiding the sidebar changes
+    // nothing: the bar is on the pane.
     h.state_mut().hide_sidebar_for_test();
     h.run_steps(3);
+    h.get_by_label_contains("Not logging this session");
+}
+
+/// The bar is the pane's own: it is dismissed with its x, Log settings opens the Logging
+/// settings, and it goes for good once logging starts.
+#[test]
+fn the_log_bar_can_be_dismissed_opens_log_settings_and_clears_when_logging_starts() {
+    let (mut h, blocker) = log_blocked();
+    connect_logged(&mut h, "sw1#");
+    h.get_by_label("Log settings").click();
+    h.run_steps(3);
+    assert_eq!(
+        h.state().settings_section_for_test(),
+        "Logging",
+        "Log settings should open the Logging settings"
+    );
+    h.get_by_label("Dismiss log warning").click();
+    h.run_steps(3);
     assert!(
-        h.query_by_label_contains("could not start the log")
-            .is_some(),
-        "hiding the sidebar hid the only place the problem was shown"
+        h.query_by_label_contains("Not logging this session")
+            .is_none(),
+        "the x did not dismiss the bar"
+    );
+    // Fix the folder and start logging: no bar, and a dismissed one does not come back.
+    std::fs::remove_file(&blocker).unwrap();
+    std::fs::create_dir_all(&blocker).unwrap();
+    h.state_mut().start_focused_log_for_test().unwrap();
+    h.run_steps(3);
+    assert!(h.state().focused_log_for_test().0);
+    assert!(h
+        .query_by_label_contains("Not logging this session")
+        .is_none());
+}
+
+/// Each failing session has its own bar, and a closed tab takes its bar with it.
+#[test]
+fn each_session_has_its_own_log_bar_and_closing_the_tab_removes_it() {
+    let (mut h, _blocker) = log_blocked();
+    connect_logged(&mut h, "sw1#");
+    h.get_by_label_contains("Not logging this session");
+    connect_logged(&mut h, "sw2#");
+    h.get_by_label_contains("Not logging this session");
+    assert_eq!(h.state().tab_count_for_test(), 2);
+    // The first tab's bar is on its own pane, not on the second.
+    h.state_mut().set_active_tab_for_test(0);
+    h.run_steps(3);
+    h.get_by_label_contains("Not logging this session");
+    h.state_mut().close_tab_for_test(1);
+    h.state_mut().close_tab_for_test(0);
+    h.run_steps(3);
+    assert!(
+        h.query_by_label_contains("Not logging this session")
+            .is_none()
+            && h.query_by_label_contains("could not start").is_none(),
+        "a message outlived its tab"
     );
 }
 
