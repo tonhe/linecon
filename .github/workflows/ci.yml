@@ -6,10 +6,10 @@ on:
     tags: ["v*"]
   pull_request:
 
-# A new push to a pull request cancels that pull request's older run. Runs on main, on tags
-# and on ci/ branches are never cancelled.
+# A new push to a pull request cancels that pull request's older run. Runs on main and on tags
+# each get their own group (the sha), so they are never cancelled.
 concurrency:
-  group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.ref }}
+  group: ${{ github.workflow }}-${{ github.event_name == 'pull_request' && github.event.pull_request.number || github.sha }}
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 env:
