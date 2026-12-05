@@ -66,6 +66,7 @@
 - A paste containing Ctrl+Z or Ctrl+O now asks for confirmation, like one with a line ending.
 - Dragging to select text starts at the point where the button went down, so a word pressed at its first letter is copied whole.
 - A font size or keepalive interval read from a file is held to the range the settings window offers (font 8 to 40, keepalive 0 to 3600 seconds), so an out-of-range value no longer crashes the window or stops keepalives.
+- A settings file that cannot be read shows a plain notice across the top with the file, line and column, and Open file, Show in folder and Try again. The file is never overwritten while it is unreadable.
 
 ## In progress
 - Fixes from real use on macOS.

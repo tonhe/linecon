@@ -454,11 +454,58 @@ impl App {
                 try_again = ui.button("Try again").clicked();
             });
         }
-        for message in self.config_error.iter().chain(self.save_error.iter()) {
+        let mut unreadable = None;
+        if let Some(message) = &self.config_error {
+            let file = self.location.config_file();
+            let name = file
+                .file_name()
+                .map_or_else(String::new, |n| n.to_string_lossy().into_owned());
+            let (place, detail) = split_parse_error(message);
+            ui.label(
+                RichText::new(
+                    "Your settings file could not be read, so your sessions are not shown. \
+                     They are still in the file. Nothing will be saved until this is fixed.",
+                )
+                .color(chrome.danger),
+            );
+            let place = place.map_or(name.clone(), |(line, column)| {
+                format!("{name}, line {line}, column {column}")
+            });
+            ui.label(RichText::new(place).color(chrome.muted));
+            if !detail.is_empty() {
+                ui.label(
+                    RichText::new(detail)
+                        .color(chrome.muted)
+                        .small()
+                        .monospace(),
+                );
+            }
+            ui.horizontal(|ui| {
+                let open = ui.button("Open file").clicked();
+                let show = ui.button("Show in folder").clicked();
+                let again = ui.button("Try again").clicked();
+                unreadable = Some((open, show, again));
+            });
+        }
+        for message in self.save_error.iter() {
             ui.label(RichText::new(message).color(chrome.danger));
         }
         if try_again {
             self.retake_lock(true);
+        }
+        if let Some((open, show, again)) = unreadable {
+            let file = self.location.config_file();
+            if open {
+                self.reveal(&file);
+            }
+            if show {
+                if let Some(dir) = file.parent() {
+                    self.reveal(dir);
+                }
+            }
+            if again {
+                self.reload_unreadable_settings();
+            }
         }
     }
 
@@ -536,7 +583,12 @@ impl App {
                 self.config.nodes = nodes;
                 if self.config.nodes.is_empty() {
                     ui.add_space(12.0);
-                    ui.label(RichText::new("No saved sessions yet.").color(chrome.muted));
+                    let text = if self.config_error.is_some() {
+                        "Sessions are not shown: the settings file could not be read."
+                    } else {
+                        "No saved sessions yet."
+                    };
+                    ui.label(RichText::new(text).color(chrome.muted));
                 }
                 // Clicking the empty space below clears the selection, back to the top level.
                 // Short of the bottom by the row spacing, or it would always need a scrollbar.
@@ -831,4 +883,19 @@ impl App {
             ctx.memory_mut(|m| m.request_focus(row_id(base, target)));
         }
     }
+}
+
+/// Splits a settings load error into the line and column the parser gave, if any, and the
+/// parser's own text.
+pub(super) fn split_parse_error(message: &str) -> (Option<(usize, usize)>, &str) {
+    let detail = message
+        .split_once("was not changed: ")
+        .map_or(message, |(_, rest)| rest);
+    let place = detail.find("line ").and_then(|at| {
+        let rest = &detail[at + 5..];
+        let (line, rest) = rest.split_once(", column ")?;
+        let column: String = rest.chars().take_while(char::is_ascii_digit).collect();
+        Some((line.parse().ok()?, column.parse().ok()?))
+    });
+    (place, detail)
 }

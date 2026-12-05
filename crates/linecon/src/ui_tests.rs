@@ -2075,6 +2075,82 @@ fn the_next_window_owns_the_settings_while_other_threads_fork() {
     );
 }
 
+/// A settings file that cannot be read is never overwritten, by autosave, by an edit or
+/// by quitting: the sessions in it are still there for the user to repair.
+#[test]
+fn a_damaged_settings_file_is_never_overwritten() {
+    let place = location();
+    std::fs::create_dir_all(&place.dir).unwrap();
+    let broken = "[[folders\nname = \"keep me\"\n";
+    std::fs::write(place.config_file(), broken).unwrap();
+    let mut app = App::new(place.clone());
+    app.config
+        .add_folder(None, "edit made after the failed load");
+    app.mark_dirty_for_test();
+    app.save_for_test();
+    app.save_now_for_test();
+    drop(app);
+    assert_eq!(
+        std::fs::read_to_string(place.config_file()).unwrap(),
+        broken
+    );
+}
+
+/// A file that cannot be read gets a plain notice with the place of the mistake and the
+/// ways forward, and Try again reads the repaired file without a restart.
+#[test]
+fn a_damaged_settings_file_gets_a_notice_with_actions() {
+    let place = location();
+    std::fs::create_dir_all(&place.dir).unwrap();
+    std::fs::write(place.config_file(), "[[folders\nname = \"x\"\n").unwrap();
+    let mut h = harness(App::new(place.clone()));
+    h.run_steps(3);
+    h.get_by_label_contains("Your settings file could not be read");
+    let name = place
+        .config_file()
+        .file_name()
+        .unwrap()
+        .to_string_lossy()
+        .into_owned();
+    h.get_by_label(&format!("{name}, line 1, column 10"));
+    h.get_by_label("Open file");
+    h.get_by_label("Show in folder");
+    assert!(h.query_by_label("No saved sessions yet.").is_none());
+    h.get_by_label("Open file").click();
+    h.run_steps(2);
+    assert_eq!(
+        h.state().revealed_for_test().as_deref(),
+        Some(place.config_file().as_path())
+    );
+    h.get_by_label("Show in folder").click();
+    h.run_steps(2);
+    assert_eq!(
+        h.state().revealed_for_test().as_deref(),
+        place.config_file().parent()
+    );
+    // Still broken: the notice stays.
+    h.get_by_label("Try again").click();
+    h.run_steps(2);
+    h.get_by_label_contains("Your settings file could not be read");
+    let mut fixed = linecon_config::Config::default();
+    fixed.add_folder(None, "repaired");
+    linecon_config::save(&place.config_file(), &fixed).unwrap();
+    h.get_by_label("Try again").click();
+    h.run_steps(3);
+    assert!(h
+        .query_by_label_contains("Your settings file could not be read")
+        .is_none());
+    h.get_by_label("repaired");
+}
+
+#[test]
+fn the_parse_error_is_split_into_place_and_detail() {
+    let text = "/x/linecon.toml is damaged and was not changed: TOML parse error at line 108, column 11\n  |\n";
+    let (place, detail) = App::split_parse_error_for_test(text);
+    assert_eq!(place, Some((108, 11)));
+    assert!(detail.starts_with("TOML parse error"));
+}
+
 /// One failure must not lose every later edit.
 #[test]
 fn a_failed_save_is_tried_again() {

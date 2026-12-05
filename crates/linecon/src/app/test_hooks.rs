@@ -313,6 +313,16 @@ impl App {
         }
     }
 
+    #[allow(clippy::type_complexity)]
+    pub fn split_parse_error_for_test(m: &str) -> (Option<(usize, usize)>, &str) {
+        super::sidebar::split_parse_error(m)
+    }
+
+    /// The save made when the program stops or restarts.
+    pub fn save_now_for_test(&mut self) {
+        self.save_now();
+    }
+
     pub fn config_error_clear_for_test(&mut self) {
         self.config_error = None;
     }

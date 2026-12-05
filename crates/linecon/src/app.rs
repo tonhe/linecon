@@ -690,6 +690,20 @@ impl App {
         }
     }
 
+    /// Reads the settings file again after the user has fixed it, without a restart.
+    pub(super) fn reload_unreadable_settings(&mut self) {
+        match linecon_config::load(&self.location.config_file()) {
+            Ok(config) => {
+                self.config = config;
+                self.config_error = None;
+                self.dirty = false;
+                self.inspector = None;
+                self.info = Some("Settings were read again from the file.".to_string());
+            }
+            Err(e) => self.config_error = Some(e.to_string()),
+        }
+    }
+
     fn save_if_needed(&mut self) {
         // A damaged file is never overwritten: the user may want to repair it. The same goes
         // for a file another window owns, as saving would erase its changes.
