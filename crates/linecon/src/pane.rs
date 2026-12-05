@@ -841,7 +841,9 @@ pub(crate) fn forward_failure_notice(line: &str) -> Option<String> {
             || line.starts_with("Failed to listen on port ")
             || line.starts_with("Service lookup failed for ");
     failed.then(|| {
-        let line = line.replace(['\r', '\n'], " ");
+        // Host names can come from an imported session, so nothing that could steer the
+        // terminal gets through.
+        let line: String = line.chars().filter(|c| !c.is_control()).collect();
         match line.strip_prefix("Remote port forwarding from ") {
             Some(rest) => format!(
                 "\r\n[linecon0: the server refused port forward {}]\r\n",
@@ -868,6 +870,16 @@ mod forward_notice_tests {
     fn a_refused_remote_forward_is_reported() {
         let n = notice("Remote port forwarding from 9000 refused").unwrap();
         assert!(n.contains("[linecon0: the server refused port forward 9000]"));
+    }
+
+    #[test]
+    fn control_characters_in_a_host_name_never_reach_the_terminal() {
+        let n = notice("Local port 8080 forwarding to a\x1b[2Jb:80 failed: refused\x07").unwrap();
+        let body = n.strip_prefix("\r\n").unwrap().strip_suffix("\r\n").unwrap();
+        assert!(!body.chars().any(char::is_control), "{body:?}");
+        let r = notice("Remote port forwarding from \x1b[2J9000 refused").unwrap();
+        let body = r.strip_prefix("\r\n").unwrap().strip_suffix("\r\n").unwrap();
+        assert!(!body.chars().any(char::is_control), "{body:?}");
     }
 
     #[test]
