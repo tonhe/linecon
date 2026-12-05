@@ -1131,6 +1131,7 @@ fn key_prompt(path: &str, session: &str, host: &str, error: Option<&str>) -> Pro
         fields: vec![PromptField {
             text: "Passphrase".to_string(),
             echo: false,
+            hover: Some(path.to_string()),
         }],
     }
 }
@@ -1148,6 +1149,7 @@ mod tests {
             fields: vec![PromptField {
                 text: text.into(),
                 echo,
+                hover: None,
             }],
         };
         let password = ask("admin@sw1's password: ", false);
@@ -1299,6 +1301,7 @@ mod tests {
             fields: vec![PromptField {
                 text: text.to_string(),
                 echo,
+                hover: None,
             }],
         }
     }
@@ -1337,6 +1340,11 @@ mod tests {
             "{text}"
         );
         assert_eq!(p.fields[0].text, "Passphrase");
+        // The full path is a hover away, not in the label.
+        assert_eq!(
+            p.fields[0].hover.as_deref(),
+            Some("/home/sam/.ssh/keys/lab/id_ed25519_core")
+        );
         assert!(p.error.is_none());
         let p = key_prompt("id", "core-sw1", "core-sw1", Some("nope"));
         assert_eq!(p.error.as_deref(), Some("nope"));
@@ -1431,6 +1439,7 @@ mod tests {
         p.fields.push(PromptField {
             text: pw.to_string(),
             echo: false,
+            hover: None,
         });
         p
     }
