@@ -92,7 +92,8 @@ tell application "System Events"
     set r to role of f
   end try
   try
-    set d to description of f
+    set t to value of attribute "AXTitle" of f
+    if t is not missing value then set d to t as text
   end try
   try
     set v to value of f as text
@@ -159,7 +160,11 @@ def click_menu(pid, menu, item):
 
 
 def focused(pid):
-    """The element holding the keyboard: (role, description, value)."""
+    """The element holding the keyboard: (role, name, value).
+
+    The name is AXTitle, where accesskit puts a node's label. System Events' "description"
+    is AXDescription, which falls back to the role's own words ("text field") when unset.
+    """
     fields = osascript(FOCUSED % pid).split("\x1f")
     return tuple(fields) if len(fields) == 3 else ("", "", "")
 
