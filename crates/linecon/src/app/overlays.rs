@@ -24,6 +24,8 @@ pub(super) struct Unlock {
     pub(super) confirm_reset: bool,
     /// A secret waiting to be stored once the vault is open.
     pub(super) then_save: Option<ThenSave>,
+    /// A saved secret waiting to be removed once the vault is open.
+    pub(super) then_forget: Option<ThenForget>,
     /// The vault file being opened. Deriving its key takes a deliberate second or so.
     pub(super) opening: Option<
         std::sync::mpsc::Receiver<
@@ -37,6 +39,13 @@ pub(super) struct Unlock {
 pub(super) enum ThenSave {
     Password(Id, Zeroizing<String>, Option<PaneId>),
     KeyPassphrase(Id, Zeroizing<String>, Option<PaneId>),
+}
+
+/// A login's saved secret the user asked to forget while the vault was locked.
+#[derive(Clone, Copy)]
+pub(super) enum ThenForget {
+    Password(Id),
+    KeyPassphrase(Id),
 }
 
 /// The change passphrase dialog: the current passphrase, then the new one twice.
@@ -85,6 +94,50 @@ impl Unlock {
 }
 
 impl App {
+    /// Removes a login's saved password or key passphrase. The vault must be open.
+    pub(super) fn forget_secret(&mut self, what: ThenForget) {
+        let (ThenForget::Password(id) | ThenForget::KeyPassphrase(id)) = what;
+        let Some(identity) = self.config.identity(id).cloned() else {
+            return;
+        };
+        let secret = match what {
+            ThenForget::Password(_) => identity.secret_key(),
+            ThenForget::KeyPassphrase(_) => {
+                crate::key_passphrases::forget(&identity.key_file);
+                identity.key_passphrase_secret_key()
+            }
+        };
+        if let Err(e) = self.vault.lock().unwrap().remove(&secret) {
+            self.error = Some(format!("Could not remove the saved secret: {e}"));
+            return;
+        }
+        if let Some(login) = self.config.identity_mut(id) {
+            match what {
+                ThenForget::Password(_) => login.has_password = false,
+                ThenForget::KeyPassphrase(_) => login.has_key_passphrase = false,
+            }
+        }
+        self.dirty = true;
+    }
+
+    /// A key passphrase stays in the vault only while its login still uses it. One can be
+    /// left behind when the key file changed while locked and the app quit before an unlock.
+    fn remove_unused_key_passphrases(&mut self) {
+        let unused: Vec<String> = self
+            .config
+            .identities
+            .iter()
+            .filter(|i| !i.has_key_passphrase)
+            .map(|i| i.key_passphrase_secret_key())
+            .collect();
+        let mut vault = self.vault.lock().unwrap();
+        for key in unused {
+            if vault.get(&key).is_some() {
+                let _ = vault.remove(&key);
+            }
+        }
+    }
+
     fn is_connected(&self, id: PaneId) -> bool {
         self.panes
             .get(&id)
@@ -1047,6 +1100,10 @@ impl App {
                 for key in std::mem::take(&mut self.stale_key_passphrases) {
                     let _ = self.vault.lock().unwrap().remove(&key);
                 }
+                if let Some(what) = unlock.then_forget.take() {
+                    self.forget_secret(what);
+                }
+                self.remove_unused_key_passphrases();
             }
             match unlock.then_save.take() {
                 Some(ThenSave::Password(identity, password, pane)) => {
