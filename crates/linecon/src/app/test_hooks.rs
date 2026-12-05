@@ -171,6 +171,18 @@ impl App {
         *self.panes[&id].pane.shared.pending.lock().unwrap() = Some(pending);
     }
 
+    /// Makes the focused pane look like it connects through a jump host.
+    pub fn set_focused_jump_host_for_test(&mut self) {
+        let id = self.focused_pane().unwrap();
+        self.panes
+            .get_mut(&id)
+            .unwrap()
+            .pane
+            .spec
+            .settings
+            .set("ProxyHost", "bastion.example");
+    }
+
     pub fn quick_open(&mut self, text: &str) {
         let (target, user) = parse_quick_connect(text).unwrap();
         let mut spec = self.spec_for(&target.host.clone(), None, &target, &user);

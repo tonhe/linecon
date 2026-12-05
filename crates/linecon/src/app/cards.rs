@@ -90,6 +90,7 @@ pub(super) fn prompt_card(
     prompt: &linecon_engine::Prompt,
     answers: &mut Vec<String>,
     remember: Option<&mut bool>,
+    via_jump_host: bool,
     terminal: egui::Id,
     chrome: &Chrome,
 ) -> CardAction {
@@ -134,6 +135,17 @@ pub(super) fn prompt_card(
         ui.add_space(2.0);
         ui.checkbox(remember, "Remember this login").on_hover_text(
             "Saved only if the device accepts it. Passwords go in the secure store.",
+        );
+    }
+    if via_jump_host {
+        ui.add_space(2.0);
+        ui.label(
+            RichText::new(
+                "Saved passwords are not used through a jump host, because either machine \
+                 could be asking.",
+            )
+            .color(chrome.muted)
+            .size(12.0),
         );
     }
     ui.add_space(6.0);
@@ -296,7 +308,8 @@ impl App {
                 match (&pending, &status) {
                     (Some(Pending::Prompt(prompt)), _) => {
                         // A jump host's prompt could be saved as the target's login, so it is not offered.
-                        let offer = entry.pane.spec.settings.get("ProxyHost").is_none()
+                        let via_jump_host = entry.pane.spec.settings.get("ProxyHost").is_some();
+                        let offer = !via_jump_host
                             && prompt
                                 .fields
                                 .iter()
@@ -307,6 +320,7 @@ impl App {
                             prompt,
                             &mut entry.answers,
                             remember,
+                            via_jump_host,
                             terminal_id(id),
                             chrome,
                         );

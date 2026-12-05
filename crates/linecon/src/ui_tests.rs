@@ -1347,6 +1347,40 @@ fn a_tab_pointing_at_a_missing_pane_repairs_itself() {
     assert_eq!(h.state().tab_count(), 1);
 }
 
+fn password_prompt_harness(jump: bool) -> Harness<'static, App> {
+    let mut s = sample();
+    s.app.add_demo_tab("core-sw1", Some(s.core_sw), b"");
+    if jump {
+        s.app.set_focused_jump_host_for_test();
+    }
+    s.app.demo_pending(Pending::Prompt(Prompt {
+        name: None,
+        instruction: None,
+        from_server: false,
+        fields: vec![PromptField {
+            text: "admin@sw1's password: ".into(),
+            echo: false,
+        }],
+    }));
+    let mut h = harness(s.app);
+    h.run_steps(3);
+    h
+}
+
+#[test]
+fn a_prompt_through_a_jump_host_says_why_the_saved_password_is_not_used() {
+    let h = password_prompt_harness(true);
+    h.get_by_label_contains("Saved passwords are not used through a jump host");
+    assert!(h.query_by_label("Remember this login").is_none());
+}
+
+#[test]
+fn a_prompt_without_a_jump_host_has_no_jump_host_line() {
+    let h = password_prompt_harness(false);
+    assert!(h.query_by_label_contains("through a jump host").is_none());
+    h.get_by_label("Remember this login");
+}
+
 #[test]
 fn enter_answers_the_password_prompt() {
     let mut s = sample();
