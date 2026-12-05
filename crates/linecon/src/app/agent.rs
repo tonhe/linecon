@@ -518,9 +518,6 @@ impl App {
         }
     }
 
-    /// A person's answer to input an agent proposed. The buttons (reachable with Tab) and
-    /// two chords answer it; plain Enter never does, so nothing typed at a device can
-    /// approve it by accident.
     /// Takes the approve and deny chords while a proposal waits. This runs before the
     /// terminals are drawn, so a terminal with the keyboard never sends them to the device.
     pub(super) fn take_decision_chords(&mut self, ctx: &egui::Context) {
@@ -539,6 +536,9 @@ impl App {
         }
     }
 
+    /// A person's answer to input an agent proposed. The buttons (reachable with Tab) and
+    /// two chords answer it; plain Enter never does, so nothing typed at a device can
+    /// approve it by accident.
     pub(super) fn agent_proposal_overlay(&mut self, ctx: &egui::Context, chrome: &Chrome) {
         let Some(proposal) = self.agent_view.next_pending() else {
             self.proposal_shown = None;
