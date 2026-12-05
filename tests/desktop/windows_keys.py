@@ -86,11 +86,17 @@ def main():
         if shot:
             screenshot(shot)
         keys("^+w")()
-        # A connected session asks first, and Enter takes Cancel: Shift+Tab reaches Close.
-        time.sleep(1)
-        keys("+{TAB}")()
-        time.sleep(0.5)
-        keys("{ENTER}")()
+        # A connected session asks first. Check the question is up, then answer it by
+        # pressing its Close button (not the title bar's, which sits above the question).
+        question = window.child_window(title_re="Close .*The session is connected.*")
+        device.record("closing a connected session asks first", question.exists(timeout=10))
+        asked = question.rectangle().top if question.exists() else None
+        if asked is not None:
+            buttons = [b for b in window.descendants(control_type="Button", title="Close")
+                       if b.rectangle().top >= asked]
+            device.record("the question has a Close button", bool(buttons))
+            if buttons:
+                buttons[0].click_input()
         device.check_closed("Ctrl+Shift+W closes the session")
     finally:
         app.kill()
