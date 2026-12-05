@@ -534,7 +534,11 @@ def run_once(binary, steps):
         chord("v", "command down")
         c.shows("the paste card shows again", "Paste 2 lines")
         c.device("Return on the paste card sends the lines", device, lambda: code(RETURN), b"conf t\rno ip route")
+        # The session is still connected, so closing its tab asks first.
         close_tab()
+        c.shows("closing the connected session's tab asks first", "The session is connected")
+        c.press("Close")
+        c.check("Close ends the raw session", device.closed.wait(10), "the connection closed", "still open")
 
         ssh_checks(c, sshd, user)
         if len(sys.argv) > 2:
