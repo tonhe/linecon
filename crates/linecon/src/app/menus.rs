@@ -236,6 +236,7 @@ pub(super) fn menu_columns(updates: bool, passphrase: bool) -> Vec<MenuColumn> {
                 Command::SplitRight,
             ),
             item("Split Down", Some(Chord::Command("E")), Command::SplitDown),
+            item("Move Pane to New Tab", None, Command::MovePaneToNewTab),
             None,
             item("Make Panes Equal", None, Command::MakePanesEqual),
             item(
@@ -351,6 +352,11 @@ impl App {
             Command::ToggleFiles => {
                 pane.is_some_and(|e| e.pane.spec.settings.get("Protocol") == Some("ssh"))
             }
+            Command::MovePaneToNewTab => self.current_tab().is_some_and(|tab| {
+                let mut ids = Vec::new();
+                tab.layout.panes(&mut ids);
+                ids.len() > 1
+            }),
             Command::MoveTabToNewWindow => self.tear_off_problem(self.current).is_none(),
             _ => true,
         }
