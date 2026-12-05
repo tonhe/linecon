@@ -284,6 +284,8 @@ pub struct Pane {
     pump: Option<std::thread::JoinHandle<()>>,
     repaint: Repaint,
     pub reconnect_at: Option<Instant>,
+    /// The person told this tab to stop retrying. Lasts until they reconnect by hand.
+    pub retry_stopped: bool,
     /// This connection fell back to SSH-1. It lasts for the one connection: an attacker who
     /// forced it once should not keep it for the life of the pane.
     on_ssh1_fallback: bool,
@@ -309,6 +311,7 @@ impl Pane {
             pump: None,
             repaint,
             reconnect_at: None,
+            retry_stopped: false,
             reconnect_attempts: 0,
             on_ssh1_fallback: false,
             starting_ssh1_fallback: false,
@@ -332,6 +335,7 @@ impl Pane {
             pump: None,
             repaint,
             reconnect_at: None,
+            retry_stopped: false,
             reconnect_attempts: 0,
             on_ssh1_fallback: false,
             starting_ssh1_fallback: false,
@@ -353,6 +357,7 @@ impl Pane {
         }
         self.stop_pump();
         self.reconnect_at = None;
+        self.retry_stopped = false;
         self.shared.stop.store(false, Ordering::SeqCst);
         if self.shared.ever_live.load(Ordering::SeqCst) {
             self.shared.core.lock().unwrap().reset_modes();
@@ -604,6 +609,13 @@ impl Pane {
         }
     }
 
+    /// Stop the countdown for this tab. The tab and its scrollback stay; the saved
+    /// auto reconnect setting is untouched, and connecting again turns retrying back on.
+    pub fn stop_retrying(&mut self) {
+        self.reconnect_at = None;
+        self.retry_stopped = true;
+    }
+
     /// Follow-up after a closure: fall back to SSH-1 if that is what the device
     /// needs, otherwise reconnect on a schedule if this session asked for that.
     pub fn tick_reconnect(&mut self) {
@@ -625,7 +637,7 @@ impl Pane {
             self.connect();
             return;
         }
-        if !self.spec.auto_reconnect {
+        if !self.spec.auto_reconnect || self.retry_stopped {
             return;
         }
         match self.status() {
