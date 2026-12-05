@@ -79,6 +79,7 @@ pub(super) enum CardAction {
     Cancel,
     HostKey(HostKeyVerdict),
     Reconnect,
+    StopRetrying,
     /// Open on this serial device for this connection only.
     UseSerialPort(String),
     Close,
@@ -426,6 +427,11 @@ impl App {
                                 if ui.button("Reconnect").clicked() {
                                     action = CardAction::Reconnect;
                                 }
+                                if entry.pane.reconnect_at.is_some()
+                                    && ui.button("Stop retrying").clicked()
+                                {
+                                    action = CardAction::StopRetrying;
+                                }
                                 if ui.button("Close").clicked() {
                                     action = CardAction::Close;
                                 }
@@ -467,6 +473,7 @@ impl App {
             }
             CardAction::HostKey(verdict) => entry.pane.answer_hostkey(verdict),
             CardAction::Reconnect => entry.pane.connect(),
+            CardAction::StopRetrying => entry.pane.stop_retrying(),
             CardAction::UseSerialPort(port) => {
                 // This connection only: the saved session keeps its device.
                 entry.pane.spec.settings.set("SerialLine", port);
