@@ -105,6 +105,16 @@ jobs:
       - name: Real key presses in the real window (macOS)
         if: runner.os == 'macOS'
         run: python3 tests/desktop/mac_keys.py target/release/linecon keys-screen.png
+      - name: Accessibility tree probe (temporary)
+        if: runner.os != 'Linux'
+        continue-on-error: true
+        shell: bash
+        run: |
+          if [ "$RUNNER_OS" = Windows ]; then
+            python tests/desktop/tree_probe.py target/release/linecon.exe
+          else
+            python3 tests/desktop/tree_probe.py target/release/linecon
+          fi
       - name: Real dialog and mouse checks in the real window (macOS)
         if: runner.os == 'macOS'
         run: |
