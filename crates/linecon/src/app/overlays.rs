@@ -448,26 +448,35 @@ impl App {
         let state = if self.config.mcp_enabled { "on" } else { "off" };
         add(server, state, Command::ToggleAgentServer);
         if self.config.mcp_enabled {
-            add(
-                "Agent access for this pane: none",
-                "",
-                Command::SetAgentAccess(Access::None),
-            );
-            add(
-                "Agent access for this pane: read",
-                "",
-                Command::SetAgentAccess(Access::Read),
-            );
-            add(
-                "Agent access for this pane: ask",
-                "can propose commands for you to approve",
-                Command::SetAgentAccess(Access::Ask),
-            );
-            add(
-                "Agent access for this pane: full control",
-                "can type without asking, until it disconnects",
-                Command::SetAgentAccess(Access::Control),
-            );
+            let level = self
+                .focused_pane()
+                .and_then(|id| self.panes.get(&id))
+                .map_or(Access::None, |e| e.agent);
+            for (name, access, what) in [
+                ("none", Access::None, ""),
+                ("read", Access::Read, ""),
+                (
+                    "ask",
+                    Access::Ask,
+                    "can propose commands for you to approve",
+                ),
+                (
+                    "full control",
+                    Access::Control,
+                    "can type without asking, until it disconnects",
+                ),
+            ] {
+                let hint = match (access == level, what.is_empty()) {
+                    (true, true) => "current".to_string(),
+                    (true, false) => format!("current, {what}"),
+                    (false, _) => what.to_string(),
+                };
+                add(
+                    &format!("Agent access for this pane: {name}"),
+                    &hint,
+                    Command::SetAgentAccess(access),
+                );
+            }
         }
         add(
             "Toggle broadcast for this pane",
@@ -786,29 +795,12 @@ impl App {
                                     let name_font = FontId::proportional(13.5);
                                     let place_font = FontId::proportional(12.0);
                                     let room = rect.width() - 16.0;
-                                    let name_full = measure(ctx, &item.label, &name_font);
-                                    let place_full = measure(ctx, &item.hint, &place_font);
-                                    let gap = 12.0;
-                                    let (name, place) = if name_full + gap + place_full <= room {
-                                        (item.label.clone(), item.hint.clone())
-                                    } else {
-                                        // The name first, kept whole while it fits; the place
-                                        // keeps at least a little room to show the host.
-                                        let name_room =
-                                            name_full.min((room - gap - 120.0).max(room * 0.5));
-                                        let name = ellipsize_end(&item.label, name_room, &|t| {
-                                            measure(ctx, t, &name_font)
-                                        });
-                                        let left = room - measure(ctx, &name, &name_font) - gap;
-                                        let place = if left < 24.0 {
-                                            String::new()
-                                        } else {
-                                            fit_place(&item.path, &item.place, left, &|t| {
-                                                measure(ctx, t, &place_font)
-                                            })
-                                        };
-                                        (name, place)
-                                    };
+                                    let (name, place) = palette_row_text(
+                                        item,
+                                        room,
+                                        &|t| measure(ctx, t, &name_font),
+                                        &|t| measure(ctx, t, &place_font),
+                                    );
                                     let clip = ui.painter().with_clip_rect(rect);
                                     clip.text(
                                         rect.left_center() + vec2(8.0, 0.0),
@@ -1576,4 +1568,56 @@ pub(crate) fn fit_place_for_test(
     measure: &dyn Fn(&str) -> f32,
 ) -> String {
     fit_place(path, host, max, measure)
+}
+
+/// What a palette row shows in the room it has: the name, kept whole while it can be, and
+/// the hint or place, cut with an ellipsis when it does not fit beside it.
+fn palette_row_text(
+    item: &PaletteItem,
+    room: f32,
+    name_width: &dyn Fn(&str) -> f32,
+    place_width: &dyn Fn(&str) -> f32,
+) -> (String, String) {
+    let gap = 12.0;
+    let name_full = name_width(&item.label);
+    let place_full = place_width(&item.hint);
+    if name_full + gap + place_full <= room {
+        return (item.label.clone(), item.hint.clone());
+    }
+    // The name first, kept whole while it fits; the place keeps at least a little room to
+    // show the host.
+    let name_room = name_full.min((room - gap - 120.0).max(room * 0.5));
+    let name = ellipsize_end(&item.label, name_room, name_width);
+    let left = room - name_width(&name) - gap;
+    let place = if left < 24.0 {
+        String::new()
+    } else if item.place.is_empty() && item.path.is_empty() {
+        // A command's hint.
+        ellipsize_end(&item.hint, left, place_width)
+    } else {
+        fit_place(&item.path, &item.place, left, place_width)
+    };
+    (name, place)
+}
+
+#[cfg(test)]
+mod row_tests {
+    use super::*;
+
+    #[test]
+    fn a_long_hint_is_cut_beside_a_whole_label() {
+        let item = PaletteItem {
+            label: "Agent access for this pane: full control".into(),
+            hint: "can type without asking, until it disconnects".into(),
+            path: String::new(),
+            place: String::new(),
+            command: Command::SetAgentAccess(crate::mcp::Access::Control),
+        };
+        let width = |t: &str| t.chars().count() as f32 * 7.0;
+        let (name, place) = palette_row_text(&item, 560.0, &width, &width);
+        assert_eq!(name, item.label);
+        assert!(!place.is_empty(), "the hint should still show, cut short");
+        assert!(place.ends_with('\u{2026}'), "{place}");
+        assert!(width(&name) + 12.0 + width(&place) <= 560.0);
+    }
 }
