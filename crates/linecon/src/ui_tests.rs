@@ -1582,6 +1582,23 @@ fn a_hidden_prompt_field_has_a_show_button_that_flips() {
     h.get_by_label("Show password");
 }
 
+/// A hidden field says so when Caps Lock is on while it has the keyboard, and not otherwise (#469).
+#[test]
+fn a_hidden_prompt_field_warns_when_caps_lock_is_on() {
+    let mut h = password_prompt_harness(false);
+    h.run_steps(3);
+    assert!(h.query_by_label("Caps Lock is on").is_none());
+    let _caps = crate::caps_lock::Forced::on();
+    h.run_steps(3);
+    let warned = h.query_by_label("Caps Lock is on").is_some();
+    // Shown text is not hidden, so it needs no warning.
+    h.get_by_label("Show password").click();
+    h.run_steps(3);
+    let warned_shown = h.query_by_label("Caps Lock is on").is_some();
+    assert!(warned, "no warning with Caps Lock on");
+    assert!(!warned_shown, "a warning over text that is on show");
+}
+
 #[test]
 fn the_show_button_goes_back_to_hidden_after_the_prompt_closes() {
     let mut h = password_prompt_harness(false);
@@ -4058,6 +4075,43 @@ fn sessions_copy_and_paste_with_the_keyboard() {
 }
 
 /// The login can be chosen while making the session, including a new one.
+/// An open dropdown list is as wide as its box, however long its entries are.
+#[test]
+fn a_dropdown_list_is_no_wider_than_its_box() {
+    use egui_kittest::kittest::NodeT;
+    let mut s = sample();
+    let mut parent = None;
+    for name in [
+        "Northwind Traders Ltd",
+        "Manufacturing plant 2",
+        "Building C with a very long name",
+    ] {
+        parent = s.app.config.add_folder(parent, name);
+    }
+    s.app.start_new_session_in_selection_for_test();
+    let mut h = harness(s.app);
+    h.run_steps(4);
+    let right_of = |n: &egui_kittest::Node<'_>| n.accesskit_node().bounding_box().unwrap().x1;
+    let combo_right = right_of(
+        &h.get(
+            egui_kittest::kittest::By::new()
+                .role(egui::accesskit::Role::ComboBox)
+                .label("Folder"),
+        ),
+    );
+    h.get_by_label("Folder").click();
+    h.run_steps(4);
+    let entries: Vec<_> = h.get_all_by_label_contains("Building C").collect();
+    assert!(!entries.is_empty(), "the long folder is not in the list");
+    for entry in entries {
+        assert!(
+            right_of(&entry) <= combo_right + 1.0,
+            "an entry reaches {} but the box ends at {combo_right}",
+            right_of(&entry)
+        );
+    }
+}
+
 #[test]
 fn a_new_session_can_pick_its_login() {
     let mut s = sample();
@@ -8128,6 +8182,16 @@ fn tab_window_title_names_active_tab() {
 }
 
 #[test]
+fn main_window_title_names_active_tab() {
+    let mut h = harness(two_tabs());
+    h.run_steps(3);
+    assert_eq!(h.state().main_title_for_test(), "bravo - linecon0");
+    click_tab(&mut h, "alpha");
+    h.run_steps(3);
+    assert_eq!(h.state().main_title_for_test(), "alpha - linecon0");
+}
+
+#[test]
 fn tab_window_drag_out_opens_window() {
     let mut h = harness(three_tabs());
     h.run_steps(3);
@@ -9043,6 +9107,43 @@ fn stored_baud(h: &Harness<'_, App>, id: Id) -> Option<u32> {
         .unwrap()
         .settings
         .serial_baud
+}
+
+/// What the Console preset box reads, found by the preset's wording or its prompt.
+fn preset_box_text(h: &Harness<'_, App>) -> String {
+    use egui_kittest::kittest::NodeT;
+    h.root()
+        .children_recursive()
+        .filter(|n| n.accesskit_node().role() == egui::accesskit::Role::ComboBox)
+        .filter(|n| n.accesskit_node().label().as_deref() == Some("Console preset"))
+        .map(|n| n.accesskit_node().value().unwrap_or_default().to_string())
+        .next()
+        .expect("the Console preset box")
+}
+
+#[test]
+fn the_console_preset_box_shows_the_preset_that_matches() {
+    let (h, _) = baud_harness();
+    // A new serial session is 9600 8N1, which is the first preset.
+    assert_eq!(preset_box_text(&h), "9600 8N1: Cisco, Juniper, Arista, HP");
+}
+
+#[test]
+fn the_console_preset_box_follows_a_picked_preset_and_reads_custom_otherwise() {
+    let (mut h, id) = baud_harness();
+    h.get_by_label("Console preset").click();
+    h.run_steps(3);
+    h.get_by_label("115200 8N1: MikroTik, Ubiquiti, Linux")
+        .click();
+    h.run_steps(4);
+    assert_eq!(stored_baud(&h, id), Some(115_200));
+    assert_eq!(preset_box_text(&h), "115200 8N1: MikroTik, Ubiquiti, Linux");
+    h.get_by_label("Baud rate").click();
+    h.key_press_modifiers(egui::Modifiers::COMMAND, egui::Key::A);
+    h.get_by_label("Baud rate").type_text("74880");
+    h.key_press(egui::Key::Enter);
+    h.run_steps(4);
+    assert_eq!(preset_box_text(&h), "Custom");
 }
 
 #[test]
@@ -12855,4 +12956,164 @@ fn every_divider_key_is_shown_in_the_session_menu() {
             "{label} shows its key"
         );
     }
+}
+
+/// Answers a prompt through the card with "Remember this login" ticked, as a person
+/// would, then lets the device accept it. Returns the app and the pane's login.
+fn remember_through_the_card(
+    fields: Vec<PromptField>,
+    username: Option<&str>,
+    password: &str,
+) -> (App, Id) {
+    use egui::accesskit::Role;
+    let mut s = sample();
+    s.app.use_vault(Box::<MemoryStore>::default());
+    let who = s.app.config.add_identity("netops", "netops");
+    s.app.config.overrides_mut(s.core_sw).unwrap().identity = Some(who);
+    s.app.add_demo_tab("core-sw1", Some(s.core_sw), b"");
+    s.app.demo_pending(Pending::Prompt(Prompt {
+        name: None,
+        instruction: None,
+        from_server: false,
+        error: None,
+        fields,
+    }));
+    let mut h = harness(s.app);
+    h.run_steps(3);
+    h.get_by_label("Remember this login").click();
+    h.run_steps(1);
+    if let Some(user) = username {
+        h.get_by_label("Username").type_text(user);
+        h.run_steps(1);
+        h.get_by_role(Role::PasswordInput).click();
+        h.run_steps(1);
+    }
+    h.get_by_role(Role::PasswordInput).type_text(password);
+    h.run_steps(1);
+    h.key_press(egui::Key::Enter);
+    h.run_steps(3);
+    (h.into_state(), who)
+}
+
+fn hidden(text: &str) -> PromptField {
+    PromptField {
+        text: text.into(),
+        echo: false,
+    }
+}
+
+#[test]
+fn remembering_a_password_prompt_saves_it_to_the_login() {
+    let (app, who) =
+        remember_through_the_card(vec![hidden("netops@sw1's password: ")], None, "hunter2");
+    let login = app.config.identity(who).unwrap();
+    assert!(login.has_password);
+    assert_eq!(
+        app.vault_get(&login.secret_key()).as_deref(),
+        Some("hunter2")
+    );
+}
+
+#[test]
+fn remembering_a_username_and_password_prompt_saves_both_and_reconnect_answers_it() {
+    let fields = vec![
+        PromptField {
+            text: "Username: ".into(),
+            echo: true,
+        },
+        hidden("Password: "),
+    ];
+    let (app, who) = remember_through_the_card(fields.clone(), Some("netops"), "hunter2");
+    let login = app.config.identity(who).unwrap();
+    assert!(login.has_password);
+    let again = Prompt {
+        name: None,
+        instruction: None,
+        from_server: false,
+        error: None,
+        fields,
+    };
+    assert!(
+        crate::pane::auto_answer_kind(&again, false, false).is_some(),
+        "saved, but the same prompt asks again on reconnect"
+    );
+}
+
+/// A session whose login has `old` saved, with a password prompt up that is a repeat.
+fn refused_prompt(refusal: crate::pane::Refusal) -> (Harness<'static, App>, Id) {
+    let mut s = sample();
+    s.app.use_vault(Box::<MemoryStore>::default());
+    let who = s.app.config.add_identity("netops", "netops");
+    s.app.config.overrides_mut(s.core_sw).unwrap().identity = Some(who);
+    s.app.add_demo_tab("core-sw1", Some(s.core_sw), b"");
+    s.app.demo_remember(None, Some("old"));
+    let mut h = harness(s.app);
+    h.run_steps(2);
+    h.state_mut().demo_pending(Pending::Prompt(Prompt {
+        name: None,
+        instruction: None,
+        from_server: false,
+        error: None,
+        fields: vec![hidden("netops@sw1's password: ")],
+    }));
+    h.state_mut().demo_refusal(refusal);
+    h.run_steps(3);
+    (h, who)
+}
+
+fn answer_refused_prompt(h: &mut Harness<'static, App>, password: &str) {
+    h.get_by_role(egui::accesskit::Role::PasswordInput)
+        .type_text(password);
+    h.run_steps(1);
+    h.key_press(egui::Key::Enter);
+    h.run_steps(3);
+}
+
+#[test]
+fn a_refused_saved_password_is_named_and_the_new_one_replaces_it() {
+    use crate::pane::Refusal;
+    let (mut h, who) = refused_prompt(Refusal::Saved);
+    assert!(h
+        .query_by_label("The saved password was refused. Type the current one.")
+        .is_some());
+    assert!(h.query_by_label("Update the saved password").is_some());
+    assert!(h.query_by_label("Remember this login").is_none());
+    assert!(h.state().remember_ticked_for_test(), "starts ticked");
+    answer_refused_prompt(&mut h, "new");
+    let app = h.state();
+    let login = app.config.identity(who).unwrap();
+    assert_eq!(app.vault_get(&login.secret_key()).as_deref(), Some("new"));
+}
+
+#[test]
+fn unticking_update_the_saved_password_keeps_the_old_one() {
+    use crate::pane::Refusal;
+    let (mut h, who) = refused_prompt(Refusal::Saved);
+    h.get_by_label("Update the saved password").click();
+    h.run_steps(1);
+    assert!(!h.state().remember_ticked_for_test());
+    answer_refused_prompt(&mut h, "new");
+    let app = h.state();
+    let login = app.config.identity(who).unwrap();
+    assert_eq!(app.vault_get(&login.secret_key()).as_deref(), Some("old"));
+}
+
+#[test]
+fn a_refused_typed_password_is_named_and_the_box_is_not_ticked() {
+    use crate::pane::Refusal;
+    let (h, _) = refused_prompt(Refusal::Typed);
+    assert!(h
+        .query_by_label("That password was refused. Try again.")
+        .is_some());
+    assert!(h.query_by_label("Remember this login").is_some());
+    assert!(!h.state().remember_ticked_for_test());
+}
+
+#[test]
+fn a_first_password_prompt_says_nothing_was_refused() {
+    use crate::pane::Refusal;
+    let (h, _) = refused_prompt(Refusal::None);
+    assert!(h.query_by_label_contains("was refused").is_none());
+    assert!(h.query_by_label("Remember this login").is_some());
+    assert!(!h.state().remember_ticked_for_test());
 }

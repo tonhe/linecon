@@ -262,6 +262,16 @@ impl App {
         *self.panes[&id].pane.shared.pending.lock().unwrap() = Some(pending);
     }
 
+    /// Marks the pending prompt as asked again, as the pane does when a password is refused.
+    pub fn demo_refusal(&mut self, refusal: crate::pane::Refusal) {
+        let id = self.focused_pane().unwrap();
+        *self.panes[&id].pane.shared.refusal.lock().unwrap() = refusal;
+    }
+
+    pub fn remember_ticked_for_test(&self) -> bool {
+        self.panes[&self.focused_pane().unwrap()].remember_login
+    }
+
     pub fn set_focused_auto_reconnect_for_test(&mut self) {
         let id = self.focused_pane().unwrap();
         self.panes.get_mut(&id).unwrap().pane.spec.auto_reconnect = true;
@@ -956,6 +966,11 @@ impl App {
 
     pub fn window_title_for_test(&self, window: usize) -> String {
         self.window_title(window)
+    }
+
+    /// The title last sent to the main window.
+    pub fn main_title_for_test(&self) -> &str {
+        &self.main_title
     }
 
     pub fn tab_dragging_for_test(&self) -> bool {
