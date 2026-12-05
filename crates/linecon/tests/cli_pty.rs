@@ -402,3 +402,13 @@ fn version_names_the_build_rather_than_a_placeholder() {
     assert!(!text.contains("Unidentified"), "{text}");
     assert!(text.contains("PuTTY "), "{text}");
 }
+
+#[test]
+fn short_h_is_help_like_long_help() {
+    let long = Command::new(binary()).arg("--help").output().unwrap();
+    let short = Command::new(binary()).arg("-h").output().unwrap();
+    assert_eq!(short.status.code(), Some(0), "-h should succeed");
+    assert_eq!(short.stdout, long.stdout, "-h prints the usage on stdout");
+    assert!(short.stderr.is_empty());
+    assert!(!short.stdout.is_empty());
+}
