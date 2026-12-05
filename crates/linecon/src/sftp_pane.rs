@@ -12,7 +12,7 @@ use linecon_engine::settings::Settings;
 use linecon_engine::sftp::{self, Auth, DirEntry, Sftp};
 use linecon_engine::{HostKeyPrompt, HostKeyVerdict, Prompt};
 
-use crate::pane::{should_auto_answer, PasswordLookup, Repaint};
+use crate::pane::{auto_answer_kind, PasswordLookup, Repaint};
 
 /// A file name from the server, made safe to create locally. A hostile server
 /// must not be able to write outside the downloads folder.
@@ -124,6 +124,7 @@ struct WindowAuth {
     repaint: Repaint,
     password: Option<PasswordLookup>,
     tried_password: bool,
+    username: Option<String>,
     through_proxy: bool,
     accept_weak: bool,
     trust_new_host_keys: bool,
@@ -155,10 +156,12 @@ impl Auth for WindowAuth {
         if prompt.fields.is_empty() {
             return Some(Vec::new());
         }
-        if should_auto_answer(prompt, self.tried_password, self.through_proxy) {
-            if let Some(saved) = self.password.as_ref().and_then(|lookup| lookup()) {
+        if let Some(kind) = auto_answer_kind(prompt, self.tried_password, self.through_proxy) {
+            let saved = self.password.as_ref().and_then(|lookup| lookup());
+            let answers = saved.and_then(|p| kind.answers(self.username.as_deref(), p.as_str()));
+            if let Some(answers) = answers {
                 self.tried_password = true;
-                return Some(vec![saved.to_string()]);
+                return Some(answers);
             }
         }
         match self.ask(Question::Prompt(prompt.clone())) {
@@ -191,6 +194,7 @@ impl SftpPane {
             let state = state.clone();
             let cancel = cancel.clone();
             let through_proxy = settings.get("ProxyHost").is_some();
+            let username = settings.get("UserName").map(str::to_string);
             std::thread::spawn(move || {
                 let mut auth = WindowAuth {
                     state: state.clone(),
@@ -198,6 +202,7 @@ impl SftpPane {
                     repaint: repaint.clone(),
                     password,
                     tried_password: false,
+                    username,
                     through_proxy,
                     accept_weak,
                     trust_new_host_keys,

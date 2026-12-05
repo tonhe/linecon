@@ -80,6 +80,7 @@
 - The Jump host field suggests saved SSH sessions by name and address as you type. The stored text is still `user@host:port` (#339).
 - Splitting a pane the same way again shares the row or column equally: three splits right give four panes of 25%.
 - Send Break has a shortcut: Ctrl+Shift+J (Cmd+J on macOS), shown in the Session menu and the command palette. Holding the keys sends one break, not a stream, and the keys are not sent to the device (#309).
+- A saved login answers a prompt that asks for the username and the password together, once per connection. A prompt with any other question still goes to the person (#374).
 
 ## In progress
 - Fixes from real use on macOS.
