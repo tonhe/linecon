@@ -254,6 +254,37 @@ macro_rules! number_row {
     }};
 }
 
+/// A drop-down list that stays beside its box and ends on a whole row. It is as tall as the
+/// room below or above the box allows (up to what it needs), and a scroll bar that stays
+/// visible shows when there are more rows. egui's own height is a fixed 200 points, which
+/// cut the last row in half in a large window and found no room at all in a small one.
+pub(super) fn combo_box(ui: &Ui, salt: &str) -> egui::ComboBox<'static> {
+    let spacing = ui.spacing();
+    let pitch = spacing.interact_size.y + spacing.item_spacing.y;
+    let screen = ui.ctx().content_rect();
+    let top = ui.cursor().min.y;
+    let box_height = spacing.interact_size.y;
+    let below = screen.bottom() - (top + box_height);
+    let above = top - screen.top();
+    let room = below.max(above) - POPUP_FRAME;
+    let height = combo_height(room, pitch, spacing.item_spacing.y);
+    egui::ComboBox::from_id_salt(salt)
+        .height(height)
+        .popup_style(egui::style::StyleModifier::new(|style| {
+            style.spacing.scroll = egui::style::ScrollStyle::solid();
+        }))
+}
+
+/// The popup's own margins and border, which the list height does not include.
+const POPUP_FRAME: f32 = 20.0;
+
+/// The tallest list that fits in `room` and ends on a whole row. Never under three rows.
+/// There is no upper cap: a long list grows to the room above or below its box.
+pub(super) fn combo_height(room: f32, pitch: f32, spacing: f32) -> f32 {
+    let rows = ((room + spacing) / pitch).floor().max(3.0);
+    rows * pitch - spacing
+}
+
 pub(super) const BAUD_PRESETS: [u32; 9] =
     [1200, 2400, 4800, 9600, 19200, 38400, 57600, 115200, 230400];
 
@@ -299,7 +330,7 @@ fn terminal_rows(
         changed = true;
     }
     let current = o.theme.clone().unwrap_or_else(|| r.theme.value.clone());
-    let combo = egui::ComboBox::from_id_salt("theme")
+    let combo = combo_box(ui, "theme")
         .selected_text(&current)
         .width(220.0)
         .show_ui(ui, |ui| {
@@ -838,7 +869,7 @@ fn serial_rows(ui: &mut Ui, r: &Resolved, o: &mut Overrides, chrome: &Chrome) ->
     let mut changed = false;
     {
         let preset_label = ui.label(RichText::new("Console preset").size(13.0)).id;
-        let preset = egui::ComboBox::from_id_salt("console-preset")
+        let preset = combo_box(ui, "console-preset")
             .selected_text("Choose a cable type")
             .width(260.0)
             .show_ui(ui, |ui| {
@@ -1281,7 +1312,7 @@ impl App {
                     let folder_label = ui
                         .label(RichText::new("Folder").size(12.0).color(chrome.muted))
                         .id;
-                    let combo = egui::ComboBox::from_id_salt("new-session-folder")
+                    let combo = combo_box(ui, "new-session-folder")
                         .selected_text(saved_in)
                         .width(ui.available_width() - 8.0)
                         .show_ui(ui, |ui| {
@@ -1516,7 +1547,7 @@ impl App {
             .find(|(id, _)| *id == current)
             .map_or(NONE_LABEL, |(_, n)| n.as_str());
         ui.horizontal(|ui| {
-            let combo = egui::ComboBox::from_id_salt("login")
+            let combo = combo_box(ui, "login")
                 .selected_text(selected)
                 .width(190.0)
                 .show_ui(ui, |ui| {
@@ -1604,7 +1635,7 @@ impl App {
             ui.label(RichText::new(LOGIN_JUMP_ONLY).color(chrome.muted));
         }
         ui.horizontal(|ui| {
-            let combo = egui::ComboBox::from_id_salt("new-session-login")
+            let combo = combo_box(ui, "new-session-login")
                 .selected_text(selected)
                 .width(ui.available_width() - 100.0)
                 .show_ui(ui, |ui| {
@@ -1853,6 +1884,27 @@ impl App {
             self.delete_login(id);
         } else if cancelled {
             self.delete_login_ask = None;
+        }
+    }
+}
+
+#[cfg(test)]
+mod combo_height_tests {
+    use super::combo_height;
+
+    /// Whatever the room, the list ends on a whole row.
+    #[test]
+    fn a_list_always_ends_on_a_whole_row() {
+        let (pitch, spacing) = (32.0, 6.0);
+        for room in [0.0, 50.0, 100.0, 199.0, 200.0, 233.0, 480.0, 1000.0] {
+            let h = combo_height(room, pitch, spacing);
+            let rows = (h + spacing) / pitch;
+            assert!(
+                (rows - rows.round()).abs() < 1e-4,
+                "room {room}: {rows} rows"
+            );
+            assert!(rows >= 3.0);
+            assert!(room < 3.0 * pitch || h <= room, "room {room}: height {h}");
         }
     }
 }
