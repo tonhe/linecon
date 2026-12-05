@@ -169,6 +169,7 @@
 - Snippet export and program import notices name what was counted and where it went, a failed export names the file and the reason, and the export item is hidden when there are no snippets.
 - The Jump host field shows `user@host:port` as its hint, says user and port are optional, and explains a mistake in a sentence.
 - Holding a file over the window outlines it and says what a drop will do: upload, import sessions, add snippets or use as a colour scheme.
+- The key passphrase prompt, in a terminal and in the file browser, says "Passphrase" and shows the key's full path when you hover the label (#312, #468).
 - A sign-in prompt answered with Remember ticked saves the username and the password to the login, and the same prompt is answered from it on reconnect (#374).
 - A password prompt that comes back says why in the warning colour: the saved password was refused, or the one just typed was. After a refused saved password, "Update the saved password" starts ticked and replaces it once the device accepts the new one.
 - The main window's title names the active session, like extra windows do, and macOS no longer adds its own tab bar under the title bar (#489, #239).
