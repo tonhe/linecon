@@ -316,7 +316,6 @@ impl App {
         self.location.dir.join("agent-log.jsonl")
     }
 
-    /// Starts or stops the agent server, and shares the current panes with it.
     /// What a pane says about agent access, and the level it stands for. Never anything
     /// the agent could not really do right now.
     pub(super) fn agent_mark(&self, id: PaneId) -> Option<(&'static str, Access)> {
@@ -349,6 +348,7 @@ impl App {
         });
     }
 
+    /// Starts or stops the agent server, and shares the current panes with it.
     pub(super) fn sync_agent_server(&mut self, ctx: &egui::Context) {
         if !self.config.mcp_enabled {
             // A window that was killed leaves its token file and port behind. With access off
@@ -366,6 +366,10 @@ impl App {
                 self.agent_view
                     .record(serde_json::json!({ "event": "access_off" }));
                 *self.agent_view.log.lock().unwrap() = None;
+                // Turning it back on must not hand a pane its old access again.
+                for entry in self.panes.values_mut() {
+                    entry.agent = Access::None;
+                }
             }
             return;
         }
