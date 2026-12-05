@@ -548,7 +548,12 @@ def files_refused():
     key("ctrl+shift+s")
     time.sleep(0.5)
     key("ctrl+shift+w")
-    time.sleep(1)
+    # Closing a connected tab asks first. The last "Close" on screen is the button; the
+    # first is in the question.
+    wait("is connected")
+    click("Close")
+    gone("is connected")
+    time.sleep(0.5)
 
 
 @step("session settings open from the row, typing replaces the field")
@@ -644,7 +649,9 @@ def right_click_paste():
 @step("search finds text in scrollback")
 def search():
     key("ctrl+shift+f")
-    wait("Search scrollback")
+    # The bar has a fixed width and its box gives way to the buttons, so the hint shows
+    # cut short ("Search scroll...").
+    wait("Search scroll")
     typed("Cisco")
     time.sleep(1)
     shot("search")
@@ -657,7 +664,11 @@ def search():
     typed("show clock")
     key("Return")
     wait("UTC|PDT|EST|PST")
-    assert "Cisco" not in " ".join(w[0] for w in words() if w[1] > 870 and w[2] < 110), "search bar still open"
+    # The bar sits at the top right of the pane (or its bottom right when a match is under
+    # it). Its box would still hold the word, and its case button reads "Aa".
+    right = [w[0] for w in words() if w[1] > 870]
+    assert "Aa" not in right, "search bar still open"
+    assert "Cisco" not in " ".join(w[0] for w in words() if w[1] > 870 and w[2] < 170), "search bar still open"
 
 
 @step("deleting asks first, and Keep keeps it")
@@ -667,10 +678,11 @@ def delete():
     time.sleep(0.5)
     shot("context-menu")
     click("Delete")
-    wait("everything")
+    # A folder's delete question says what goes with it (#418).
+    wait("cannot be undone")
     shot("delete-confirm")
     click("Keep")
-    gone("everything")
+    gone("cannot be undone")
     assert "Quick sessions" in read_config()
 
 
