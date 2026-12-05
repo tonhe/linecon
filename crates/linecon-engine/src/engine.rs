@@ -353,6 +353,12 @@ fn on_engine<T: Send + 'static>(work: impl FnOnce() -> T + Send + 'static) -> Op
     rx.recv().ok()
 }
 
+/// Whether PuTTY's random pool is set up. For tests.
+#[doc(hidden)]
+pub fn random_pool_live() -> bool {
+    on_engine(|| unsafe { sys::lc_random_pool_live() } != 0).unwrap_or(false)
+}
+
 /// Says whether this key file is one PuTTY has to have converted.
 pub fn key_format(path: &str) -> KeyFormat {
     let Ok(path) = CString::new(path) else {
