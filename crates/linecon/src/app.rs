@@ -368,6 +368,8 @@ struct PaneEntry {
     search: Search,
     anchor: Option<Point>,
     broadcast: bool,
+    /// The output count (`TermCore::fed`) when this pane was last in view.
+    seen_fed: u64,
     /// Answers being typed into a prompt card.
     answers: Vec<String>,
     /// The file browser, when opened for this pane.
@@ -1579,8 +1581,10 @@ impl App {
     fn add_pane(&mut self, pane: Pane) -> PaneId {
         let id = self.next_pane;
         self.next_pane += 1;
+        let seen_fed = pane.shared.core.lock().unwrap().fed;
         let entry = PaneEntry {
             pane,
+            seen_fed,
             search: Search::default(),
             anchor: None,
             broadcast: false,

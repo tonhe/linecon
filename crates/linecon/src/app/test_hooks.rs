@@ -659,6 +659,18 @@ impl App {
             .feed(output);
     }
 
+    /// Writes output into the focused pane of tab `index`, as if its device had sent it.
+    pub fn feed_tab_for_test(&mut self, index: usize, output: &[u8]) {
+        let id = self.tabs()[index].focused;
+        self.panes[&id]
+            .pane
+            .shared
+            .core
+            .lock()
+            .unwrap()
+            .feed(output);
+    }
+
     /// Opens the search with some text, for the layout tests.
     pub fn search_for_test(&mut self, query: &str) {
         let id = self.focused_pane().unwrap();

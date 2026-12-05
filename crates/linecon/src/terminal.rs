@@ -80,6 +80,8 @@ pub struct TermCore {
     outbox: Arc<Mutex<Outbox>>,
     size: TermSize,
     strings: StringLimit,
+    /// How many times output has arrived. A tab compares it with what was last shown.
+    pub fed: u64,
 }
 
 /// The longest operating-system command (a title, a link) let through. The parser would
@@ -197,6 +199,7 @@ impl TermCore {
             outbox,
             size,
             strings: StringLimit::default(),
+            fed: 0,
         }
     }
 
@@ -217,6 +220,9 @@ impl TermCore {
 
     pub fn feed(&mut self, data: &[u8]) -> TermOutput {
         self.release_overdue_hold();
+        if !data.is_empty() {
+            self.fed += 1;
+        }
         let mut limited = Vec::with_capacity(data.len());
         let cap = self.size.cols * self.size.rows;
         self.strings.filter(data, cap, &mut limited);
