@@ -389,6 +389,12 @@ impl App {
             }
         }
         add("Search scrollback", &shortcut("F"), Command::Search);
+        add("Clear scrollback", "", Command::ClearScrollback);
+        add(
+            "Clear screen and scrollback",
+            "",
+            Command::ClearScreenAndScrollback,
+        );
         add("Reconnect", &shortcut("R"), Command::Reconnect);
         let break_keys = shortcut("J");
         add("Send break", &break_keys, Command::SendBreak);

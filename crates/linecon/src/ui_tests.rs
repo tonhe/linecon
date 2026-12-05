@@ -13036,3 +13036,55 @@ fn a_first_password_prompt_says_nothing_was_refused() {
     assert!(h.query_by_label("Remember this login").is_some());
     assert!(!h.state().remember_ticked_for_test());
 }
+
+fn busy_demo() -> Harness<'static, App> {
+    let mut h = harness(App::new(location()));
+    h.run_steps(3);
+    let mut out = String::new();
+    for i in 0..80 {
+        out.push_str(&format!("row {i}\r\n"));
+    }
+    h.state_mut().add_demo_tab("lab", None, out.as_bytes());
+    h.run_steps(3);
+    h
+}
+
+#[test]
+fn clear_scrollback_keeps_the_screen() {
+    use crate::app::Command;
+    let mut h = busy_demo();
+    let (before, history) = h.state().focused_text_for_test(10_000);
+    assert!(history > 0 && before.contains("row 0"), "{history}");
+    let ctx = h.ctx.clone();
+    h.state_mut()
+        .run_command_for_test(&ctx, Command::ClearScrollback);
+    let (after, history) = h.state().focused_text_for_test(10_000);
+    assert_eq!(history, 0);
+    assert!(
+        !after.contains("row 0\n") && after.contains("row 79"),
+        "{after}"
+    );
+}
+
+#[test]
+fn clear_screen_and_scrollback_empties_the_pane() {
+    use crate::app::Command;
+    let mut h = busy_demo();
+    let ctx = h.ctx.clone();
+    h.state_mut()
+        .run_command_for_test(&ctx, Command::ClearScreenAndScrollback);
+    let (after, history) = h.state().focused_text_for_test(10_000);
+    assert_eq!(history, 0);
+    assert!(after.trim().is_empty(), "{after}");
+}
+
+#[test]
+fn clear_commands_are_greyed_with_no_session() {
+    use crate::app::Command;
+    let mut app = App::new(location());
+    assert!(!app.menu_enabled_for_test(&Command::ClearScrollback));
+    assert!(!app.menu_enabled_for_test(&Command::ClearScreenAndScrollback));
+    app.add_demo_tab("lab", None, b"hello");
+    assert!(app.menu_enabled_for_test(&Command::ClearScrollback));
+    assert!(app.menu_enabled_for_test(&Command::ClearScreenAndScrollback));
+}
