@@ -67,6 +67,7 @@
 - A paste containing Ctrl+Z or Ctrl+O now asks for confirmation, like one with a line ending.
 - Dragging to select text starts at the point where the button went down, so a word pressed at its first letter is copied whole.
 - A font size or keepalive interval read from a file is held to the range the settings window offers (font 8 to 40, keepalive 0 to 3600 seconds), so an out-of-range value no longer crashes the window or stops keepalives.
+- A serial session no longer shows a Login it can never use, in its settings or in New session. Telnet and Raw sessions say the login is for the jump host only (#360).
 
 ## In progress
 - Fixes from real use on macOS.

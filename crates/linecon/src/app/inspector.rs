@@ -2,6 +2,9 @@
 
 use super::*;
 
+/// Telnet and Raw use the login only for a jump host.
+const LOGIN_JUMP_ONLY: &str = "Used for the jump host only.";
+
 /// One Tab stop, as a radio group is: Tab lands on the current choice and the arrow keys
 /// change it, so reaching the host does not mean stepping over every protocol.
 fn protocol_choice(ui: &mut Ui, current: &mut Protocol) -> bool {
@@ -1389,6 +1392,16 @@ impl App {
         resolved: &Resolved,
         chrome: &Chrome,
     ) {
+        // Folders and the global settings keep the block: SSH sessions inherit from them.
+        let protocol = match target {
+            InspectTarget::Node(id) => self.config.session(id).map(|s| s.target.protocol),
+            InspectTarget::Root => None,
+        };
+        // A serial line sends no username, key or password. A login stored on the
+        // session stays in the file; it is only not shown.
+        if protocol == Some(Protocol::Serial) {
+            return;
+        }
         let overridden = match target {
             InspectTarget::Root => self.config.settings.identity,
             InspectTarget::Node(id) => self.config.overrides_mut(id).and_then(|o| o.identity),
@@ -1400,6 +1413,9 @@ impl App {
             overridden.is_some(),
             chrome,
         );
+        if protocol.is_some_and(|p| p != Protocol::Ssh) {
+            ui.label(RichText::new(LOGIN_JUMP_ONLY).color(chrome.muted));
+        }
         let mut new_choice = header.clear.then_some(None);
         let current = overridden.unwrap_or(resolved.identity.value);
         let names: Vec<(Id, String)> = self
@@ -1463,6 +1479,9 @@ impl App {
 
     /// The new session dialog's login: inherit, ask each time, a saved one, or a new one.
     fn new_session_login(&mut self, ui: &mut Ui, draft: &mut NewSessionDraft, chrome: &Chrome) {
+        if draft.target.protocol == Protocol::Serial {
+            return;
+        }
         let inherited = draft
             .parent
             .and_then(|p| self.config.resolve(p))
@@ -1495,6 +1514,9 @@ impl App {
         let label = ui
             .label(RichText::new("Login").size(12.0).color(chrome.muted))
             .id;
+        if draft.target.protocol != Protocol::Ssh {
+            ui.label(RichText::new(LOGIN_JUMP_ONLY).color(chrome.muted));
+        }
         ui.horizontal(|ui| {
             let combo = egui::ComboBox::from_id_salt("new-session-login")
                 .selected_text(selected)
