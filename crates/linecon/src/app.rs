@@ -528,6 +528,8 @@ pub struct App {
     /// Set while the settings could not be saved and the program is about to stop.
     unsaved: Option<overlays::UnsavedAsk>,
     last_failed_save: Option<Instant>,
+    /// The clock time of the first save that failed since one worked, as `14:02`.
+    unsaved_since: Option<String>,
     saver: saver::Saver,
     /// Held for as long as this window owns the config folder.
     _instance_lock: Option<std::fs::File>,
@@ -895,6 +897,7 @@ impl App {
             save_error: None,
             unsaved: None,
             last_failed_save: None,
+            unsaved_since: None,
             saver: saver::Saver::default(),
             _instance_lock: instance_lock.flatten(),
             held_elsewhere,
@@ -1127,7 +1130,11 @@ impl App {
 
     fn save_failed(&mut self, error: String) {
         self.last_failed_save = Some(Instant::now());
-        self.save_error = Some(format!("Could not save settings, retrying: {error}"));
+        self.save_error = Some(error);
+        if self.unsaved_since.is_none() {
+            let format = time::macros::format_description!("[hour]:[minute]");
+            self.unsaved_since = crate::session_log::now().format(&format).ok();
+        }
         // Tried again after a pause, with whatever has changed since.
         self.dirty = true;
     }
@@ -1135,10 +1142,7 @@ impl App {
     /// Takes in how the newest save went.
     fn check_saved(&mut self) {
         match self.saver.take_finished() {
-            Some(Ok(())) => {
-                self.last_failed_save = None;
-                self.save_error = None;
-            }
+            Some(Ok(())) => self.save_recovered(),
             Some(Err(e)) => self.save_failed(e),
             None => {}
         }
@@ -1155,11 +1159,53 @@ impl App {
         match linecon_config::save(&self.location.config_file(), &self.config) {
             Ok(()) => {
                 self.dirty = false;
-                self.last_failed_save = None;
-                self.save_error = None;
+                self.save_recovered();
             }
             Err(e) => self.save_failed(e.to_string()),
         }
+    }
+
+    /// A save worked. After failures, that is said, so nobody wonders whether it did.
+    pub(super) fn save_recovered(&mut self) {
+        self.last_failed_save = None;
+        self.unsaved_since = None;
+        if self.save_error.take().is_some() {
+            self.info = Some("Changes saved.".to_string());
+        }
+    }
+
+    /// Tries a failed save at once, instead of at the next retry.
+    pub(super) fn save_now_or_retry(&mut self) {
+        self.last_failed_save = None;
+        self.save_if_needed();
+    }
+
+    /// What went wrong with the save, in plain words where the cause is known.
+    pub(super) fn save_failure_reason(&self) -> Option<String> {
+        let error = self.save_error.as_ref()?;
+        let lower = error.to_lowercase();
+        Some(
+            if lower.contains("permission denied")
+                || lower.contains("read-only")
+                || lower.contains("access is denied")
+            {
+                "the settings file or its folder is read-only"
+            } else if lower.contains("no space") || lower.contains("disk full") {
+                "the disk is full"
+            } else {
+                "the settings file could not be written"
+            }
+            .to_string(),
+        )
+    }
+
+    /// The path and the system's own words, for a tooltip or a detail line.
+    pub(super) fn save_failure_detail(&self) -> String {
+        let error = self.save_error.clone().unwrap_or_default();
+        let file = self.location.config_file();
+        let prefix = format!("{}: ", file.display());
+        let text = error.strip_prefix(&prefix).unwrap_or(&error);
+        format!("{}: {text}", file.display())
     }
 
     /// Changes not yet on disk, for the "Saving…" note.
