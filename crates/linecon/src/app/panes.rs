@@ -300,6 +300,15 @@ impl App {
                 color,
             );
         }
+        // The pane an open approval box is about.
+        if self.proposal_target() == Some(id) {
+            ui.painter().rect_stroke(
+                rect.shrink(1.0),
+                CornerRadius::ZERO,
+                Stroke::new(3.0, chrome.warning),
+                StrokeKind::Inside,
+            );
+        }
         if broadcasting {
             ui.painter().rect_stroke(
                 rect,

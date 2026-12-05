@@ -441,6 +441,7 @@ impl App {
         };
         let state = if self.config.mcp_enabled { "on" } else { "off" };
         add(server, state, Command::ToggleAgentServer);
+        add("Agent access: show the log", "", Command::ShowAgentLog);
         if self.config.mcp_enabled {
             let level = self
                 .focused_pane()

@@ -184,6 +184,16 @@ impl AgentView {
             .cloned()
     }
 
+    /// How many requests wait for an answer.
+    pub(super) fn pending_count(&self) -> usize {
+        let proposals = self.proposals.lock().unwrap();
+        proposals
+            .list
+            .iter()
+            .filter(|p| p.status == "pending")
+            .count()
+    }
+
     /// Settles a proposal. `sent` is the text that went to the device, when the person
     /// changed it first. `secret` says the device was asking for a password when it went,
     /// read before sending: the prompt is gone afterwards.
@@ -311,7 +321,62 @@ impl Host for AgentView {
     }
 }
 
+/// The keys that answer the approval box. Never plain Enter, which is also what a
+/// terminal wants.
+fn decide_modifiers() -> egui::Modifiers {
+    if cfg!(target_os = "macos") {
+        egui::Modifiers::MAC_CMD
+    } else {
+        egui::Modifiers::CTRL | egui::Modifiers::SHIFT
+    }
+}
+
+fn decide_shortcut(key: &str) -> String {
+    if cfg!(target_os = "macos") {
+        format!("⌘{key}")
+    } else {
+        format!("Ctrl+Shift+{key}")
+    }
+}
+
 impl App {
+    /// The pane the open approval box is about.
+    pub(super) fn proposal_target(&self) -> Option<PaneId> {
+        self.agent_view.next_pending().map(|p| p.pane)
+    }
+
+    /// Brings a pane's tab and window to the front and gives the pane the keyboard.
+    pub(super) fn show_pane(&mut self, id: PaneId) {
+        let mut found = None;
+        for (w, window) in self.windows.iter().enumerate() {
+            for (t, tab) in window.tabs.iter().enumerate() {
+                let mut ids = Vec::new();
+                tab.layout.panes(&mut ids);
+                if ids.contains(&id) {
+                    found = Some((w, t));
+                }
+            }
+        }
+        if let Some((w, t)) = found {
+            self.bring_to_front(w);
+            let window = &mut self.windows[w];
+            window.active_tab = t;
+            window.tabs[t].focused = id;
+        }
+    }
+
+    /// Opens the folder of the agent log with the log selected, or the folder alone when
+    /// there is no log yet.
+    pub(super) fn show_agent_log(&mut self) {
+        let file = self.agent_log_file();
+        if file.exists() {
+            self.reveal_selecting(&file);
+        } else if let Some(dir) = file.parent() {
+            let _ = std::fs::create_dir_all(dir);
+            self.reveal(dir);
+        }
+    }
+
     pub(super) fn agent_log_file(&self) -> std::path::PathBuf {
         self.location.dir.join("agent-log.jsonl")
     }
@@ -449,8 +514,9 @@ impl App {
         }
     }
 
-    /// A person's answer to input an agent proposed. Mouse only, so that nothing typed at a
-    /// device can approve it by accident.
+    /// A person's answer to input an agent proposed. The buttons (reachable with Tab) and
+    /// two chords answer it; plain Enter never does, so nothing typed at a device can
+    /// approve it by accident.
     pub(super) fn agent_proposal_overlay(&mut self, ctx: &egui::Context, chrome: &Chrome) {
         let Some(proposal) = self.agent_view.next_pending() else {
             self.proposal_shown = None;
@@ -482,6 +548,9 @@ impl App {
         }
         let mut start_edit = false;
         let mut stop_edit = false;
+        let mut show = false;
+        let mut can_approve = false;
+        let pending = self.agent_view.pending_count();
         let screen = ctx.content_rect();
         egui::Area::new(egui::Id::unique("linecon-agent-proposal"))
             .order(egui::Order::Foreground)
@@ -570,16 +639,20 @@ impl App {
                             );
                         }
                         ui.add_space(8.0);
-                        // Buttons only: nothing typed, here or at a device, approves it.
+                        // Buttons and chords only: plain Enter, here or at a device, approves nothing.
                         ui.horizontal(|ui| {
                             let editing = self.proposal_edit.is_some();
                             let approve = if editing { "Send edited" } else { "Approve" };
-                            if ui
-                                .add_enabled(all_seen && !held, egui::Button::new(approve))
-                                .clicked()
-                            {
+                            can_approve = all_seen && !held;
+                            let ok = ui.add_enabled(
+                                all_seen && !held,
+                                egui::Button::new(approve).shortcut_text(decide_shortcut("Enter")),
+                            );
+                            if ok.clicked() {
                                 approved = Some(true);
                             }
+                            // Escape itself takes the focus off a widget, so losing it counts.
+                            let mut focused = ok.has_focus() || ok.lost_focus();
                             if editing {
                                 if ui.button("Undo changes").clicked() {
                                     stop_edit = true;
@@ -587,12 +660,43 @@ impl App {
                             } else if ui.button("Edit text").clicked() {
                                 start_edit = true;
                             }
-                            if ui.button("Deny").clicked() {
+                            let deny = ui.add(
+                                egui::Button::new("Deny")
+                                    .shortcut_text(decide_shortcut("Backspace")),
+                            );
+                            if deny.clicked() {
+                                approved = Some(false);
+                            }
+                            focused |= deny.has_focus() || deny.lost_focus();
+                            if ui.button("Show pane").clicked() {
+                                show = true;
+                            }
+                            if pending > 1 {
+                                ui.label(RichText::new(format!("1 of {pending} waiting")).weak());
+                            }
+                            // Escape denies once a person has moved onto the box; with the
+                            // keyboard in a terminal it stays the terminal's.
+                            if focused
+                                && ui.input_mut(|i| {
+                                    i.consume_key(egui::Modifiers::NONE, egui::Key::Escape)
+                                })
+                            {
                                 approved = Some(false);
                             }
                         });
                     });
             });
+        // The chords work wherever the keyboard is, but only on what is allowed.
+        let mods = decide_modifiers();
+        if ctx.input_mut(|i| i.consume_key(mods, egui::Key::Backspace)) {
+            approved = Some(false);
+        }
+        if can_approve && ctx.input_mut(|i| i.consume_key(mods, egui::Key::Enter)) {
+            approved = Some(true);
+        }
+        if show {
+            self.show_pane(proposal.pane);
+        }
         if start_edit {
             // Someone who has read to the end should not have to scroll again.
             self.proposal_scroll_end = self.proposal_end_seen == Some(proposal.id);

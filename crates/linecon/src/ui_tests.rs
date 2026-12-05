@@ -2818,7 +2818,7 @@ fn an_asking_pane_waits_for_a_person_to_decide() {
         agent_call(host.as_ref(), "get_proposal", json!({ "proposal": 1 })).1,
         "pending"
     );
-    h.get_by_label("Deny").click();
+    h.get_by_label_contains("Deny").click();
     h.run_steps(3);
     assert_eq!(
         agent_call(host.as_ref(), "get_proposal", json!({ "proposal": 1 })).1,
@@ -2831,13 +2831,13 @@ fn an_asking_pane_waits_for_a_person_to_decide() {
         json!({ "session": id, "text": "show clock\n" }),
     );
     h.run_steps(3);
-    h.get_by_label("Approve").click();
+    h.get_by_label_contains("Approve").click();
     h.run_steps(3);
     assert_eq!(
         agent_call(host.as_ref(), "get_proposal", json!({ "proposal": 2 })).1,
         "sent"
     );
-    assert!(h.query_by_label("Approve").is_none());
+    assert!(h.query_by_label_contains("Approve").is_none());
 }
 
 #[test]
@@ -5197,7 +5197,7 @@ fn a_proposal_can_be_changed_before_it_is_sent_and_every_call_is_logged() {
         agent_call(host.as_ref(), "get_proposal", json!({ "proposal": 1 })).1,
         "pending"
     );
-    h.get_by_label("Send edited").click();
+    h.get_by_label_contains("Send edited").click();
     h.run_steps(3);
     assert_eq!(
         agent_call(host.as_ref(), "get_proposal", json!({ "proposal": 1 })).1,
@@ -5255,7 +5255,7 @@ fn a_proposal_too_long_to_show_is_not_sent_on_the_first_click() {
     // the last line is below what the person can see.
     let shown = h.get_by_label_contains("reload").rect();
     assert!(shown.height() > 160.0, "{shown:?}");
-    h.get_by_label("Approve").click();
+    h.get_by_label_contains("Approve").click();
     h.run_steps(3);
     assert_ne!(
         agent_call(host.as_ref(), "get_proposal", json!({ "proposal": 1 })).1,
@@ -5273,7 +5273,7 @@ fn a_proposal_too_long_to_show_is_not_sent_on_the_first_click() {
         modifiers: Default::default(),
     });
     h.run_steps(3);
-    h.get_by_label("Approve").click();
+    h.get_by_label_contains("Approve").click();
     h.run_steps(3);
     assert_eq!(
         agent_call(host.as_ref(), "get_proposal", json!({ "proposal": 1 })).1,
@@ -5362,7 +5362,7 @@ fn editing_a_long_proposal_keeps_its_warning_count_and_scroll_honest() {
     h.run_steps(3);
     h.get_by_label("Edit text").click();
     h.run_steps(4);
-    h.get_by_label("Send edited").click();
+    h.get_by_label_contains("Send edited").click();
     h.run_steps(3);
     assert_eq!(
         agent_call(host.as_ref(), "get_proposal", json!({ "proposal": 1 })).1,
@@ -5387,10 +5387,10 @@ fn a_proposal_that_takes_the_place_of_another_is_not_approved_by_a_quick_click()
     h.state_mut()
         .set_approve_hold_for_test(std::time::Duration::from_secs(3600));
     h.run_steps(3);
-    h.get_by_label("Approve").click();
+    h.get_by_label_contains("Approve").click();
     h.run_steps(1);
     // The second proposal is in the box now, under the same pointer.
-    h.get_by_label("Approve").click();
+    h.get_by_label_contains("Approve").click();
     h.run_steps(2);
     assert_ne!(
         agent_call(host.as_ref(), "get_proposal", json!({ "proposal": 2 })).1,
@@ -5400,7 +5400,7 @@ fn a_proposal_that_takes_the_place_of_another_is_not_approved_by_a_quick_click()
     h.state_mut()
         .set_approve_hold_for_test(std::time::Duration::ZERO);
     h.run_steps(3);
-    h.get_by_label("Approve").click();
+    h.get_by_label_contains("Approve").click();
     h.run_steps(3);
     assert_eq!(
         agent_call(host.as_ref(), "get_proposal", json!({ "proposal": 2 })).1,
@@ -5447,7 +5447,7 @@ fn an_edited_answer_at_a_password_prompt_stays_out_of_the_agent_log() {
     h.get_by_role(egui::accesskit::Role::MultilineTextInput)
         .type_text("made-up-enable-word\n");
     h.run_steps(2);
-    h.get_by_label("Send edited").click();
+    h.get_by_label_contains("Send edited").click();
     h.run_steps(3);
     assert_eq!(
         agent_call(host.as_ref(), "get_proposal", json!({ "proposal": 1 })).1,
@@ -13854,4 +13854,122 @@ fn a_typed_password_says_it_is_not_saved_until_save_password_is_pressed() {
     h.get_by_label("Save password").click();
     h.run_steps(3);
     assert!(h.query_by_label("Not saved yet").is_none());
+}
+
+/// The agent log opens from the palette and from Settings (#265).
+#[test]
+fn the_agent_log_can_be_shown_from_the_palette_and_from_settings() {
+    let mut s = sample();
+    s.app
+        .add_demo_tab("core-sw1", Some(s.core_sw), SHOW_VERSION);
+    let log = s.app.agent_log_for_test();
+    std::fs::create_dir_all(log.parent().unwrap()).unwrap();
+    std::fs::write(&log, "{}\n").unwrap();
+    assert!(s
+        .app
+        .palette_hints_for_test()
+        .iter()
+        .any(|(label, _)| label == "Agent access: show the log"));
+    s.app.inspect_root_for_test();
+    let mut h = harness(s.app);
+    h.run_steps(3);
+    let button = h.get_by_label("Show the agent log");
+    button.scroll_to_me();
+    h.run_steps(2);
+    h.get_by_label("Show the agent log").click();
+    h.run_steps(2);
+    assert_eq!(
+        h.state().revealed_for_test().as_deref(),
+        Some(log.as_path())
+    );
+
+    // With no log yet the folder opens, since there is no file to select.
+    std::fs::remove_file(&log).unwrap();
+    let ctx = egui::Context::default();
+    h.state_mut()
+        .run_command_for_test(&ctx, crate::app::Command::ShowAgentLog);
+    assert_eq!(h.state().revealed_for_test().as_deref(), log.parent());
+}
+
+/// The approval box says which pane it is for, how many wait, and goes there (#264).
+#[test]
+fn the_approval_box_counts_waiting_requests_and_shows_its_pane() {
+    use serde_json::json;
+    let (mut h, host, id) = live_agent_pane();
+    agent_call(
+        host.as_ref(),
+        "send_text",
+        json!({ "session": id, "text": "show clock\n" }),
+    );
+    h.run_steps(3);
+    assert!(h.query_by_label_contains("1 of").is_none());
+    agent_call(
+        host.as_ref(),
+        "send_text",
+        json!({ "session": id, "text": "show users\n" }),
+    );
+    h.run_steps(3);
+    h.get_by_label("1 of 2 waiting");
+    assert_eq!(
+        h.state().proposal_target_for_test(),
+        h.state().focused_pane_for_test()
+    );
+
+    // Another tab comes to the front; "Show pane" goes back to the one asked about.
+    h.state_mut().add_demo_tab("other", None, b"");
+    h.run_steps(3);
+    assert_eq!(h.state().active_tab_for_test(), 1);
+    h.get_by_label("Show pane").click();
+    h.run_steps(3);
+    assert_eq!(h.state().active_tab_for_test(), 0);
+
+    h.get_by_label_contains("Deny").click();
+    h.run_steps(3);
+    assert!(h.query_by_label_contains("1 of").is_none());
+    h.get_by_label_contains("Deny").click();
+    h.run_steps(3);
+    assert_eq!(h.state().proposal_target_for_test(), None);
+}
+
+/// The approval box can be answered from the keyboard, and Enter alone never approves (#263).
+#[test]
+fn the_approval_box_answers_to_the_keyboard() {
+    use serde_json::json;
+    let (mut h, host, id) = live_agent_pane();
+    h.state_mut()
+        .set_approve_hold_for_test(std::time::Duration::ZERO);
+    let mods = if cfg!(target_os = "macos") {
+        egui::Modifiers::MAC_CMD
+    } else {
+        egui::Modifiers::CTRL | egui::Modifiers::SHIFT
+    };
+    let state = |n: u64| agent_call(host.as_ref(), "get_proposal", json!({ "proposal": n })).1;
+    for _ in 0..3 {
+        agent_call(
+            host.as_ref(),
+            "send_text",
+            json!({ "session": id, "text": "show clock\n" }),
+        );
+    }
+    h.run_steps(3);
+
+    // Plain Enter and plain Escape, with the keyboard in the terminal, decide nothing.
+    h.key_press(egui::Key::Enter);
+    h.key_press(egui::Key::Escape);
+    h.run_steps(3);
+    assert_eq!(state(1), "pending");
+
+    h.key_press_modifiers(mods, egui::Key::Backspace);
+    h.run_steps(3);
+    assert_eq!(state(1), "denied");
+    h.key_press_modifiers(mods, egui::Key::Enter);
+    h.run_steps(3);
+    assert_eq!(state(2), "sent");
+
+    // The buttons take Tab, and Escape on one of them denies.
+    h.get_by_label_contains("Deny").focus();
+    h.run_steps(2);
+    h.key_press(egui::Key::Escape);
+    h.run_steps(3);
+    assert_eq!(state(3), "denied");
 }

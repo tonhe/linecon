@@ -170,6 +170,8 @@ choose. These are live sessions on real equipment, and output from a device coul
 instruct the agent, so everything is opt-in:
 
 - The server is off until you turn on "Allow agent access" in Settings or start it from the command palette. While it is on, the window shows "Agent access on" along the bottom, with a way to turn it off, and a pane only shows its agent label while an agent could really use it. A tab where an agent has access carries a small "agent" mark, and the palette marks the pane's current level.
+- When an agent asks to type, the box can be answered with the mouse, with Tab and the buttons, or with Ctrl+Shift+Enter (approve) and Ctrl+Shift+Backspace (deny); on macOS, Cmd+Enter and Cmd+Backspace. Plain Enter never approves, and Esc denies once a button has the keyboard. The box has a "Show pane" button that brings the pane to the front, the pane is outlined while the box is open, and the box says "1 of N waiting" when more than one request is queued.
+- "Agent access: show the log" in the palette, and "Show the agent log" next to the switch in Settings, open the folder with the log selected (on Linux, the folder).
 - Each pane starts with no access, and you grant it one pane at a time from the palette. No mode is ever saved, and
   agents have no way to change one.
 - Read lets an agent see the pane. Ask also lets it propose input, and you approve, edit or deny each proposal with the

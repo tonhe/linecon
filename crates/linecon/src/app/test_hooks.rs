@@ -542,6 +542,10 @@ impl App {
         (self.proposal_area, self.proposal_card_right)
     }
 
+    pub fn proposal_target_for_test(&self) -> Option<PaneId> {
+        self.proposal_target()
+    }
+
     pub fn agent_log_for_test(&self) -> std::path::PathBuf {
         self.agent_log_file()
     }
