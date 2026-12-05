@@ -181,6 +181,10 @@ impl App {
         self.manager_open
     }
 
+    pub fn menu_enabled_for_test(&self, command: &Command) -> bool {
+        self.menu_enabled(command)
+    }
+
     pub fn run_command_for_test(&mut self, ctx: &egui::Context, command: Command) {
         self.run_command(ctx, command);
     }

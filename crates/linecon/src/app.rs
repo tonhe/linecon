@@ -414,6 +414,7 @@ pub(crate) enum Command {
     SplitRight,
     SplitDown,
     ClosePane,
+    MovePaneToNewTab,
     NextTab,
     /// Moves the active tab one place along the tab bar.
     MoveTabLeft,
@@ -1675,6 +1676,11 @@ impl App {
             Command::ClosePane => {
                 if let Some(id) = focused {
                     self.ask_to_close(ctx, CloseAsk::Pane(id));
+                }
+            }
+            Command::MovePaneToNewTab => {
+                if let Some(id) = focused {
+                    self.break_pane(id);
                 }
             }
             Command::NextTab => {
