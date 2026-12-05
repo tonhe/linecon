@@ -234,6 +234,9 @@ pub struct PaneShared {
     pub title: Mutex<String>,
     pub clipboard: Mutex<Option<String>>,
     pub local_echo: AtomicBool,
+    /// Everything sent to the device, so tests can check exactly what went out.
+    #[cfg(test)]
+    pub sent: Mutex<Vec<u8>>,
     pub stop: AtomicBool,
     /// Has this pane ever had a working connection?
     pub ever_live: AtomicBool,
@@ -285,6 +288,8 @@ impl PaneShared {
             title: Mutex::new(String::new()),
             clipboard: Mutex::new(None),
             local_echo: AtomicBool::new(false),
+            #[cfg(test)]
+            sent: Mutex::new(Vec::new()),
             stop: AtomicBool::new(false),
             ever_live: AtomicBool::new(false),
             may_retry: AtomicBool::new(false),
@@ -677,6 +682,8 @@ impl Pane {
     }
 
     pub fn send(&self, data: &[u8]) {
+        #[cfg(test)]
+        self.shared.sent.lock().unwrap().extend_from_slice(data);
         if let Some(session) = &self.session {
             session.send(data);
         }

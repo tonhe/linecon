@@ -256,6 +256,12 @@ impl App {
         self.menu_enabled(command)
     }
 
+    /// Everything the focused pane has sent to its device.
+    pub fn focused_sent_for_test(&self) -> Vec<u8> {
+        let id = self.focused_pane().expect("a focused pane");
+        self.panes[&id].pane.shared.sent.lock().unwrap().clone()
+    }
+
     pub fn run_command_for_test(&mut self, ctx: &egui::Context, command: Command) {
         self.run_command(ctx, command);
     }
@@ -639,6 +645,10 @@ impl App {
 
     pub fn proposal_area_for_test(&self) -> (egui::Rect, f32) {
         (self.proposal_area, self.proposal_card_right)
+    }
+
+    pub fn proposal_target_for_test(&self) -> Option<PaneId> {
+        self.proposal_target()
     }
 
     pub fn agent_log_for_test(&self) -> std::path::PathBuf {
