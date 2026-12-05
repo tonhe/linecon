@@ -37,6 +37,8 @@ pub struct PaneSpec {
     pub log_at_start: bool,
     pub scrollback: usize,
     pub copy_on_select: bool,
+    /// Which byte the Backspace key sends.
+    pub backspace_key: linecon_config::BackspaceKey,
     pub auto_reconnect: bool,
     /// Accept weak algorithms without asking. True when the legacy toggle is on.
     pub accept_weak: bool,
@@ -1235,6 +1237,7 @@ mod tests {
             log_at_start: false,
             scrollback: 1000,
             copy_on_select: true,
+            backspace_key: linecon_config::BackspaceKey::Delete,
             auto_reconnect: false,
             accept_weak: false,
             trust_new_host_keys: false,

@@ -434,6 +434,7 @@ fn saved_password_logs_in_without_asking() {
             log_at_start: false,
             scrollback: 1000,
             copy_on_select: true,
+            backspace_key: Default::default(),
             auto_reconnect: false,
             accept_weak: true,
             trust_new_host_keys: false,
@@ -626,6 +627,7 @@ fn a_dropped_connection_reconnects_when_asked_to() {
         log_at_start: false,
         scrollback: 1000,
         copy_on_select: true,
+        backspace_key: Default::default(),
         auto_reconnect: true,
         accept_weak: false,
         trust_new_host_keys: false,
@@ -733,6 +735,7 @@ fn legacy_toggle_reaches_an_ssh1_only_device() {
         log_at_start: false,
         scrollback: 1000,
         copy_on_select: true,
+        backspace_key: Default::default(),
         auto_reconnect: false,
         accept_weak: true,
         trust_new_host_keys: false,
@@ -778,6 +781,7 @@ fn search_finds_scrollback_and_steps_between_matches() {
         log_at_start: false,
         scrollback: 10_000,
         copy_on_select: true,
+        backspace_key: Default::default(),
         auto_reconnect: false,
         accept_weak: false,
         trust_new_host_keys: false,
@@ -852,6 +856,7 @@ fn pane_with_output(lines: &[&str]) -> crate::pane::Pane {
         log_at_start: false,
         scrollback: 1000,
         copy_on_select: true,
+        backspace_key: Default::default(),
         auto_reconnect: false,
         accept_weak: false,
         trust_new_host_keys: false,
@@ -2119,6 +2124,7 @@ fn real_devices_through_the_window_path() {
             log_at_start: false,
             scrollback: 1000,
             copy_on_select: true,
+            backspace_key: Default::default(),
             auto_reconnect: false,
             accept_weak: resolved.legacy_algorithms.value,
             trust_new_host_keys: false,
@@ -3685,6 +3691,7 @@ fn the_trust_setting_only_covers_new_hosts() {
                 log_at_start: false,
                 scrollback: 1000,
                 copy_on_select: true,
+                backspace_key: Default::default(),
                 auto_reconnect: false,
                 accept_weak: true,
                 trust_new_host_keys: true,
@@ -5296,6 +5303,33 @@ fn highlighting_is_a_terminal_setting_that_applies_at_once() {
 }
 
 #[test]
+fn backspace_key_is_a_terminal_setting_that_applies_to_the_session() {
+    let s = sample();
+    let core_sw = s.core_sw;
+    let mut app = s.app;
+    app.inspect(core_sw);
+    let mut h = harness(app);
+    h.run_steps(3);
+    h.get_by_label("Terminal").click();
+    h.run_steps(3);
+    let resolved = |h: &Harness<'static, App>| {
+        h.state()
+            .config_for_test()
+            .resolve(core_sw)
+            .unwrap()
+            .backspace_key
+            .value
+    };
+    assert_eq!(resolved(&h), linecon_config::BackspaceKey::Delete);
+    let choice = h.get_by_label("Ctrl+H (^H)");
+    choice.scroll_to_me();
+    h.run_steps(3);
+    h.get_by_label("Ctrl+H (^H)").click();
+    h.run_steps(3);
+    assert_eq!(resolved(&h), linecon_config::BackspaceKey::CtrlH);
+}
+
+#[test]
 fn quick_ctrl_insert_copies_and_ctrl_v_with_a_picture_still_reaches_the_peer() {
     use std::io::{Read, Write};
     if cfg!(target_os = "macos") {
@@ -6092,6 +6126,7 @@ fn a_key_passphrase_is_never_sent_as_a_password() {
         log_at_start: false,
         scrollback: 1000,
         copy_on_select: true,
+        backspace_key: Default::default(),
         auto_reconnect: false,
         accept_weak: true,
         trust_new_host_keys: false,
@@ -6242,6 +6277,7 @@ fn a_second_tab_on_the_same_key_does_not_ask_again() {
             log_at_start: false,
             scrollback: 1000,
             copy_on_select: true,
+            backspace_key: Default::default(),
             auto_reconnect: false,
             accept_weak: true,
             trust_new_host_keys: false,
@@ -6403,6 +6439,7 @@ fn a_saved_key_passphrase_connects_without_asking() {
             log_at_start: false,
             scrollback: 1000,
             copy_on_select: true,
+            backspace_key: Default::default(),
             auto_reconnect: false,
             accept_weak: true,
             trust_new_host_keys: false,
@@ -6486,6 +6523,7 @@ fn a_drag_selects_from_the_press_point() {
         log_at_start: false,
         scrollback: 100,
         copy_on_select: false,
+        backspace_key: Default::default(),
         auto_reconnect: false,
         accept_weak: false,
         trust_new_host_keys: false,
