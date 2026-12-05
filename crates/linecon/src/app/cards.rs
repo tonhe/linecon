@@ -60,6 +60,13 @@ pub(super) fn entry_policy(
 }
 pub(super) use crate::pane::{is_password_field, is_username_field, Refusal};
 
+/// Why the prompt card is asking, so it can say so.
+#[derive(Clone, Copy)]
+pub(super) struct CardWhy {
+    pub refusal: Refusal,
+    pub via_jump_host: bool,
+}
+
 pub(super) enum CardAction {
     None,
     Answer,
@@ -78,11 +85,14 @@ pub(super) fn prompt_card(
     prompt: &linecon_engine::Prompt,
     answers: &mut Vec<String>,
     remember: Option<&mut bool>,
-    refusal: Refusal,
-    via_jump_host: bool,
+    why: CardWhy,
     terminal: egui::Id,
     chrome: &Chrome,
 ) -> CardAction {
+    let CardWhy {
+        refusal,
+        via_jump_host,
+    } = why;
     let mut action = CardAction::None;
     answers.resize(prompt.fields.len(), String::new());
     if let Some(name) = prompt.name.as_ref().filter(|n| !n.is_empty()) {
@@ -413,8 +423,10 @@ impl App {
                             prompt,
                             &mut entry.answers,
                             remember,
-                            refusal,
-                            via_jump_host,
+                            CardWhy {
+                                refusal,
+                                via_jump_host,
+                            },
                             terminal_id(id),
                             chrome,
                         );
