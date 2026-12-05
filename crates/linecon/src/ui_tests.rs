@@ -12638,8 +12638,8 @@ fn every_divider_key_is_shown_in_the_session_menu() {
     }
 }
 
-/// A device's bell, rung while its tab is in the background (#305).
-fn ring_in_background(h: &mut Harness<'static, App>) {
+/// A raw device that sends the bell, then "rung", each time it is told to.
+fn bell_device() -> (u16, std::sync::mpsc::Sender<()>) {
     use std::io::Write;
     let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
     let port = listener.local_addr().unwrap().port();
@@ -12647,43 +12647,52 @@ fn ring_in_background(h: &mut Harness<'static, App>) {
     std::thread::spawn(move || {
         let (mut stream, _) = listener.accept().unwrap();
         stream.write_all(b"ready\r\n").unwrap();
-        if rung.recv().is_ok() {
-            stream.write_all(b"\x07").unwrap();
+        // Ends when the test drops its sender; the session stays connected until then.
+        while rung.recv().is_ok() {
+            stream.write_all(b"\x07rung\r\n").unwrap();
         }
-        // Held open, so the session stays connected.
-        let _ = rung.recv();
     });
+    (port, ring)
+}
+
+/// Opens a session on the bell device, and returns its pane once it shows "ready".
+fn open_bell_device(h: &mut Harness<'static, App>, port: u16) -> crate::app::PaneId {
     h.state_mut().quick_open(&format!("raw://127.0.0.1:{port}"));
-    run_for(h);
-    h.state_mut().add_demo_tab("in front", None, b"");
-    run_for(h);
-    assert_eq!(h.state().active_tab_for_test(), 1);
-    ring.send(()).unwrap();
-    run_for(h);
-    // Kept so the device thread does not see the channel close yet.
-    std::mem::forget(ring);
+    h.run_steps(2);
+    let pane = h.state().focused_pane_for_test().unwrap();
+    assert!(settle(h, |app| app.pane_screen_contains_for_test(pane, "ready")));
+    pane
 }
 
-fn run_for(h: &mut Harness<'static, App>) {
-    let until = std::time::Instant::now() + std::time::Duration::from_millis(600);
-    while std::time::Instant::now() < until {
-        h.step();
-        std::thread::sleep(std::time::Duration::from_millis(20));
-    }
+/// Rings the bell and waits until the pane has shown what came after it, plus a few frames
+/// for the app to act on it.
+fn ring(
+    h: &mut Harness<'static, App>,
+    device: &std::sync::mpsc::Sender<()>,
+    pane: crate::app::PaneId,
+) {
+    device.send(()).unwrap();
+    assert!(settle(h, |app| app.pane_screen_contains_for_test(pane, "rung")));
+    h.run_steps(3);
 }
 
+/// A device's bell, rung while its tab is in the background (#305).
 #[test]
 fn a_bell_in_a_background_tab_marks_the_tab_until_it_is_seen() {
+    let (port, bell) = bell_device();
     let mut h = harness(App::new(location()));
     h.run_steps(3);
+    let pane = open_bell_device(&mut h, port);
+    h.state_mut().add_demo_tab("in front", None, b"");
+    h.run_steps(3);
     assert!(h.query_by_label("bell").is_none());
-    ring_in_background(&mut h);
+    ring(&mut h, &bell, pane);
     assert!(
         h.query_by_label("bell").is_some(),
         "the background tab shows no sign of the bell"
     );
     h.state_mut().set_active_tab_for_test(0);
-    run_for(&mut h);
+    h.run_steps(3);
     assert!(
         h.query_by_label("bell").is_none(),
         "the mark stayed once seen"
@@ -12692,37 +12701,28 @@ fn a_bell_in_a_background_tab_marks_the_tab_until_it_is_seen() {
 
 #[test]
 fn with_the_bell_off_a_background_tab_is_not_marked() {
+    let (port, bell) = bell_device();
     let mut h = harness(App::new(location()));
     h.run_steps(3);
     h.state_mut().config.bell = linecon_config::Bell::Off;
-    ring_in_background(&mut h);
+    let pane = open_bell_device(&mut h, port);
+    h.state_mut().add_demo_tab("in front", None, b"");
+    h.run_steps(3);
+    ring(&mut h, &bell, pane);
     assert!(h.query_by_label("bell").is_none());
     assert!(!h.state().bell_flashed_for_test());
 }
 
 #[test]
 fn a_bell_in_the_tab_in_front_flashes_without_a_mark() {
-    use std::io::Write;
-    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
-    let port = listener.local_addr().unwrap().port();
-    let (ring, rung) = std::sync::mpsc::channel::<()>();
-    std::thread::spawn(move || {
-        let (mut stream, _) = listener.accept().unwrap();
-        if rung.recv().is_ok() {
-            stream.write_all(b"\x07").unwrap();
-        }
-        let _ = rung.recv();
-    });
+    let (port, bell) = bell_device();
     let mut h = harness(App::new(location()));
     h.run_steps(3);
-    h.state_mut().quick_open(&format!("raw://127.0.0.1:{port}"));
-    run_for(&mut h);
+    let pane = open_bell_device(&mut h, port);
     assert!(!h.state().bell_flashed_for_test());
-    ring.send(()).unwrap();
-    run_for(&mut h);
+    ring(&mut h, &bell, pane);
     assert!(h.state().bell_flashed_for_test(), "no flash");
     assert!(h.query_by_label("bell").is_none(), "marked though in sight");
-    drop(ring);
 }
 
 #[test]
