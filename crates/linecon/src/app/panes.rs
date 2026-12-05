@@ -526,9 +526,11 @@ impl App {
         let active_changed = {
             // Each window remembers its own.
             let id = egui::Id::unique("linecon-tab-bar-active").with(self.window().key);
-            let seen = ui.data_mut(|d| d.get_temp::<usize>(id));
-            ui.data_mut(|d| d.insert_temp(id, active_tab));
-            seen != Some(active_tab)
+            // The open tab is brought back into view when the room for the row changes too.
+            let room = ui.available_width();
+            let seen = ui.data_mut(|d| d.get_temp::<(usize, f32)>(id));
+            ui.data_mut(|d| d.insert_temp(id, (active_tab, room)));
+            seen.is_none_or(|(tab, was)| tab != active_tab || (was - room).abs() > 0.5)
         };
         let picking_new_tab = self.picking_new_tab();
         ui.horizontal_centered(|ui| {
@@ -577,7 +579,14 @@ impl App {
                         egui::WidgetInfo::labeled(egui::Role::Button, true, "All tabs")
                     });
                     let screen_height = ui.ctx().content_rect().height();
+                    // The list opens at the open tab, once, so it can still be scrolled.
+                    let opened_id = list.id.with("list-pass");
+                    let pass = ui.ctx().cumulative_pass_nr();
+                    let last = ui.data(|d| d.get_temp::<u64>(opened_id));
+                    let just_opened = last.is_none_or(|last| pass.saturating_sub(last) > 1);
+                    ui.data_mut(|d| d.remove::<u64>(opened_id));
                     egui::Popup::menu(&list).show(|ui| {
+                        ui.data_mut(|d| d.insert_temp(opened_id, pass));
                         // Taller than the window would put rows out of reach.
                         egui::ScrollArea::vertical()
                             .max_height((screen_height - 80.0).max(120.0))
@@ -598,6 +607,9 @@ impl App {
                                             Status::Closed { .. } => format!("{title} (closed)"),
                                         };
                                         let row = ui.selectable_label(index == active_tab, text);
+                                        if index == active_tab && just_opened {
+                                            row.scroll_to_me(Some(egui::Align::Center));
+                                        }
                                         if row.clicked() {
                                             choose = Some(index);
                                             ui.close();
