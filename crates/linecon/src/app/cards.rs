@@ -79,6 +79,8 @@ pub(super) enum CardAction {
     Cancel,
     HostKey(HostKeyVerdict),
     Reconnect,
+    /// Open on this serial device for this connection only.
+    UseSerialPort(String),
     Close,
     EnableLegacy,
 }
@@ -224,6 +226,42 @@ pub(super) fn failure_card(
     action
 }
 
+/// A serial port that would not open: what it means, what to try, and the
+/// system's own words underneath for searching.
+fn serial_open_card(
+    ui: &mut Ui,
+    open: &crate::serial_ports::OpenFailure,
+    system_text: &str,
+    chrome: &Chrome,
+) -> CardAction {
+    use crate::serial_ports::OpenProblem;
+    let mut action = CardAction::None;
+    ui.label(RichText::new("Could not open the serial port").size(15.0));
+    ui.label(open.explain());
+    ui.label(RichText::new(system_text).color(chrome.muted).size(12.0));
+    ui.add_space(6.0);
+    ui.horizontal_wrapped(|ui| {
+        if ui.button("Try again").clicked() {
+            action = CardAction::Reconnect;
+        }
+        if open.problem == OpenProblem::Missing {
+            for port in crate::serial_ports::list_ports()
+                .into_iter()
+                .filter(|p| p.name != open.port)
+                .take(3)
+            {
+                if ui.button(format!("Use {} instead", port.name)).clicked() {
+                    action = CardAction::UseSerialPort(port.name);
+                }
+            }
+        }
+        if ui.button("Close").clicked() {
+            action = CardAction::Close;
+        }
+    });
+    action
+}
+
 impl App {
     /// Questions and failures appear as a card on the pane they belong to.
     pub(super) fn connection_card(&mut self, ui: &mut Ui, id: PaneId, rect: Rect, chrome: &Chrome) {
@@ -313,6 +351,16 @@ impl App {
                     (None, Status::Closed { reason }) => {
                         if let Some(failure) = &failure {
                             action = failure_card(ui, failure, chrome);
+                        } else if let Some(open) = reason
+                            .as_deref()
+                            .and_then(crate::serial_ports::OpenFailure::parse)
+                        {
+                            action = serial_open_card(
+                                ui,
+                                &open,
+                                reason.as_deref().unwrap_or(""),
+                                chrome,
+                            );
                         } else {
                             let text = reason.as_deref().unwrap_or("Session ended");
                             ui.label(RichText::new("Disconnected").size(15.0));
@@ -373,6 +421,11 @@ impl App {
             }
             CardAction::HostKey(verdict) => entry.pane.answer_hostkey(verdict),
             CardAction::Reconnect => entry.pane.connect(),
+            CardAction::UseSerialPort(port) => {
+                // This connection only: the saved session keeps its device.
+                entry.pane.spec.settings.set("SerialLine", port);
+                entry.pane.connect();
+            }
             // Not now: this runs while the layout is being drawn.
             CardAction::Close => self.closing.push(id),
             CardAction::EnableLegacy => {
