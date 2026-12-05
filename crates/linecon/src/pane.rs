@@ -44,6 +44,8 @@ pub struct PaneSpec {
     /// Fetches the saved password when the device asks for one. Held as a lookup
     /// so the secret spends as little time in memory as possible.
     pub password: Option<PasswordLookup>,
+    /// Fetches the login's saved key passphrase, tried once when the key asks for one.
+    pub key_passphrase: Option<PasswordLookup>,
 }
 
 pub type PasswordLookup = Arc<dyn Fn() -> Option<Zeroizing<String>> + Send + Sync>;
@@ -188,6 +190,10 @@ pub struct PaneShared {
     /// The last passphrase given for the key on this connection, kept for later tabs once
     /// the session is live.
     key_candidate: Mutex<Option<Zeroizing<String>>>,
+    /// The saved key passphrase was sent on this connection.
+    saved_key_tried: AtomicBool,
+    /// The key asked again after the saved passphrase was sent: it no longer opens it.
+    saved_key_failed: AtomicBool,
     lookup_done: Mutex<Option<(u64, LookupResult)>>,
     /// The device only speaks SSH-1, and the legacy toggle allows it.
     pub wants_ssh1: AtomicBool,
@@ -222,6 +228,8 @@ impl PaneShared {
             retry_with_key: AtomicBool::new(false),
             key_passphrase: Mutex::new(None),
             key_candidate: Mutex::new(None),
+            saved_key_tried: AtomicBool::new(false),
+            saved_key_failed: AtomicBool::new(false),
             lookup_done: Mutex::new(None),
             wants_ssh1: AtomicBool::new(false),
             log: Mutex::new(None),
@@ -1064,6 +1072,7 @@ mod tests {
         let last_drawn = Arc::new(AtomicBool::new(false));
         let (watching, drawn) = (watched.clone(), last_drawn.clone());
         let spec = PaneSpec {
+            key_passphrase: None,
             name: "console".into(),
             session_id: None,
             settings: Settings::raw("127.0.0.1", port),

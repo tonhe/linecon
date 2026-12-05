@@ -1517,6 +1517,16 @@ impl App {
                         Arc::new(move || vault.lock().unwrap().get(&key));
                     lookup
                 }),
+            key_passphrase: r
+                .identity(&self.config)
+                .filter(|i| i.uses_saved_key_passphrase())
+                .map(|identity| {
+                    let vault = self.vault.clone();
+                    let key = identity.key_passphrase_secret_key();
+                    let lookup: crate::pane::PasswordLookup =
+                        Arc::new(move || vault.lock().unwrap().get(&key));
+                    lookup
+                }),
         }
     }
 

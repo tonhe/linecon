@@ -425,6 +425,7 @@ fn saved_password_logs_in_without_asking() {
 
     let run = |password: &'static str| {
         let spec = PaneSpec {
+            key_passphrase: None,
             name: "lab".into(),
             session_id: None,
             settings: settings.clone(),
@@ -616,6 +617,7 @@ fn a_dropped_connection_reconnects_when_asked_to() {
         std::thread::sleep(Duration::from_secs(30));
     });
     let spec = PaneSpec {
+        key_passphrase: None,
         name: "console".into(),
         session_id: None,
         settings: Settings::raw("127.0.0.1", port),
@@ -722,6 +724,7 @@ fn legacy_toggle_reaches_an_ssh1_only_device() {
         ..Default::default()
     };
     let spec = PaneSpec {
+        key_passphrase: None,
         name: "ancient".into(),
         session_id: None,
         settings: resolved.engine_settings(&target, "lab"),
@@ -766,6 +769,7 @@ fn search_finds_scrollback_and_steps_between_matches() {
     use std::sync::Arc;
 
     let spec = PaneSpec {
+        key_passphrase: None,
         name: "s".into(),
         session_id: None,
         settings: linecon_engine::settings::Settings::raw("demo", 1),
@@ -839,6 +843,7 @@ fn pane_with_output(lines: &[&str]) -> crate::pane::Pane {
     use crate::pane::{Pane, PaneSpec};
     use std::sync::Arc;
     let spec = PaneSpec {
+        key_passphrase: None,
         name: "s".into(),
         session_id: None,
         settings: linecon_engine::settings::Settings::raw("demo", 1),
@@ -1804,6 +1809,7 @@ fn real_devices_through_the_window_path() {
         };
         let password = password.to_string();
         let spec = PaneSpec {
+            key_passphrase: None,
             name: name.into(),
             session_id: None,
             settings: resolved.engine_settings(&target, user),
@@ -3346,6 +3352,7 @@ fn the_trust_setting_only_covers_new_hosts() {
         settings.algorithms(&AlgorithmPolicy::legacy());
         Pane::new(
             PaneSpec {
+                key_passphrase: None,
                 name: "lab".into(),
                 session_id: None,
                 settings,
@@ -5715,6 +5722,7 @@ fn a_key_passphrase_is_never_sent_as_a_password() {
     settings.set("PublicKeyFile", key.display().to_string());
     settings.set("TryAgent", 0);
     let spec = PaneSpec {
+        key_passphrase: None,
         name: "lab".into(),
         session_id: None,
         settings,
@@ -5864,6 +5872,7 @@ fn a_second_tab_on_the_same_key_does_not_ask_again() {
         settings.set("PublicKeyFile", key.display().to_string());
         settings.set("TryAgent", 0);
         let spec = PaneSpec {
+            key_passphrase: None,
             name: "lab".into(),
             session_id: None,
             settings,
@@ -5929,6 +5938,7 @@ fn a_drag_selects_from_the_press_point() {
     use alacritty_terminal::index::Point;
     use std::sync::Arc;
     let spec = PaneSpec {
+        key_passphrase: None,
         name: "s".into(),
         session_id: None,
         settings: linecon_engine::settings::Settings::raw("demo", 1),
