@@ -4621,6 +4621,16 @@ fn the_log_bar_can_be_dismissed_opens_log_settings_and_clears_when_logging_start
         "Logging",
         "Log settings should open the Logging settings"
     );
+    // The settings sheet is modal: it is open over the pane, and closes before the bar's x
+    // can be reached.
+    assert_eq!(
+        h.state().settings_open_for_test(),
+        Some(None),
+        "Log settings should open the settings sheet"
+    );
+    h.get_by_label("Close settings").click();
+    h.run_steps(3);
+    assert_eq!(h.state().settings_open_for_test(), None);
     h.get_by_label("Dismiss log warning").click();
     h.run_steps(3);
     assert!(
