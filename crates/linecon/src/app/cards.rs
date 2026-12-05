@@ -100,7 +100,15 @@ pub(super) fn prompt_card(
         ui.label(RichText::new(name).size(15.0));
     }
     if let Some(instruction) = prompt.instruction.as_ref().filter(|i| !i.is_empty()) {
-        ui.label(RichText::new(instruction).color(chrome.muted));
+        // A long banner scrolls inside the card, so the fields and buttons stay in view.
+        let room = (ui.available_height() * 0.4).clamp(48.0, 220.0);
+        egui::ScrollArea::vertical()
+            .id_salt("linecon-prompt-instruction")
+            .max_height(room)
+            .auto_shrink([false, true])
+            .show(ui, |ui| {
+                ui.label(RichText::new(instruction).color(chrome.muted));
+            });
     }
     if prompt.from_server {
         ui.label(
@@ -111,26 +119,34 @@ pub(super) fn prompt_card(
     }
     ui.add_space(4.0);
     let mut submit = false;
-    for (index, field) in prompt.fields.iter().enumerate() {
-        let label = ui.label(field.text.trim_end_matches([' ', ':'])).id;
-        let edit = TextEdit::singleline(&mut answers[index])
-            .password(!field.echo)
-            .id(egui::Id::unique(("linecon-prompt", index)))
-            .desired_width(f32::INFINITY);
-        let response = ui.add(edit).labelled_by(label);
-        // Check Enter first. It takes focus from the field, and refocusing an
-        // unfocused field below would hide that it was ever pressed.
-        if response.lost_focus() && ui.input(|i| i.key_pressed(Key::Enter)) {
-            submit = true;
-        }
-        // Whoever was typing in the terminal is now being asked something.
-        let idle = ui
-            .ctx()
-            .memory(|m| m.focused().is_none_or(|f| f == terminal));
-        if index == 0 && idle && !submit {
-            response.request_focus();
-        }
-    }
+    // Room for the checkbox and the buttons below stays reserved; many fields scroll.
+    let room = (ui.available_height() - if remember.is_some() { 80.0 } else { 56.0 }).max(60.0);
+    egui::ScrollArea::vertical()
+        .id_salt("linecon-prompt-fields")
+        .max_height(room)
+        .auto_shrink([false, true])
+        .show(ui, |ui| {
+            for (index, field) in prompt.fields.iter().enumerate() {
+                let label = ui.label(field.text.trim_end_matches([' ', ':'])).id;
+                let edit = TextEdit::singleline(&mut answers[index])
+                    .password(!field.echo)
+                    .id(egui::Id::unique(("linecon-prompt", index)))
+                    .desired_width(f32::INFINITY);
+                let response = ui.add(edit).labelled_by(label);
+                // Check Enter first. It takes focus from the field, and refocusing an
+                // unfocused field below would hide that it was ever pressed.
+                if response.lost_focus() && ui.input(|i| i.key_pressed(Key::Enter)) {
+                    submit = true;
+                }
+                // Whoever was typing in the terminal is now being asked something.
+                let idle = ui
+                    .ctx()
+                    .memory(|m| m.focused().is_none_or(|f| f == terminal));
+                if index == 0 && idle && !submit {
+                    response.request_focus();
+                }
+            }
+        });
     if let Some(remember) = remember {
         ui.add_space(2.0);
         ui.checkbox(remember, "Remember this login").on_hover_text(
