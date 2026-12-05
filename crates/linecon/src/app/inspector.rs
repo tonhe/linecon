@@ -275,9 +275,8 @@ pub(super) fn combo_box(ui: &Ui, salt: &str) -> egui::ComboBox<'static> {
 /// The popup's own margins and border, which the list height does not include.
 const POPUP_FRAME: f32 = 20.0;
 
-/// The tallest list that fits in `room` and ends on a whole row. Never under three rows,
-/// and never taller than egui's own default of 200 points plus whatever whole rows make
-/// the list show all of a dozen or so entries.
+/// The tallest list that fits in `room` and ends on a whole row. Never under three rows.
+/// There is no upper cap: a long list grows to the room above or below its box.
 pub(super) fn combo_height(room: f32, pitch: f32, spacing: f32) -> f32 {
     let rows = ((room + spacing) / pitch).floor().max(3.0);
     rows * pitch - spacing
