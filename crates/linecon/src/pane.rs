@@ -129,6 +129,9 @@ pub struct PaneShared {
     retry_with_key: AtomicBool,
     /// Used to convert the key, then to answer PuTTY when it asks for the same thing.
     key_passphrase: Mutex<Option<Zeroizing<String>>>,
+    /// The last passphrase given for the key on this connection, kept for later tabs once
+    /// the session is live.
+    key_candidate: Mutex<Option<Zeroizing<String>>>,
     lookup_done: Mutex<Option<(u64, LookupResult)>>,
     /// The device only speaks SSH-1, and the legacy toggle allows it.
     pub wants_ssh1: AtomicBool,
@@ -159,6 +162,7 @@ impl PaneShared {
             asking_for_key: AtomicBool::new(false),
             retry_with_key: AtomicBool::new(false),
             key_passphrase: Mutex::new(None),
+            key_candidate: Mutex::new(None),
             lookup_done: Mutex::new(None),
             wants_ssh1: AtomicBool::new(false),
             log: Mutex::new(None),
@@ -387,7 +391,13 @@ impl Pane {
         let Some(path) = settings.get("PublicKeyFile").map(str::to_string) else {
             return true;
         };
-        let passphrase = self.shared.key_passphrase.lock().unwrap().clone();
+        let passphrase = self
+            .shared
+            .key_passphrase
+            .lock()
+            .unwrap()
+            .clone()
+            .or_else(|| crate::key_passphrases::recall(&path));
         let ask = |note: &str| {
             self.shared.asking_for_key.store(true, Ordering::SeqCst);
             *self.shared.pending.lock().unwrap() = Some(Pending::Prompt(Prompt {
@@ -415,6 +425,7 @@ impl Pane {
             }
             Prepared::WrongPassphrase => {
                 *self.shared.key_passphrase.lock().unwrap() = None;
+                crate::key_passphrases::forget(&path);
                 ask("That passphrase does not open this key.");
                 false
             }
@@ -504,7 +515,11 @@ impl Pane {
     }
 
     pub fn answer_prompt(&self, answers: &[&str]) {
-        *self.shared.pending.lock().unwrap() = None;
+        let pending = self.shared.pending.lock().unwrap().take();
+        if matches!(&pending, Some(Pending::Prompt(p)) if is_key_prompt(p)) {
+            let answer = answers.first().copied().unwrap_or_default();
+            *self.shared.key_candidate.lock().unwrap() = Some(Zeroizing::new(answer.to_string()));
+        }
         if self.shared.asking_for_key.swap(false, Ordering::SeqCst) {
             let answer = answers.first().copied().unwrap_or_default();
             *self.shared.key_passphrase.lock().unwrap() = Some(Zeroizing::new(answer.to_string()));
@@ -519,6 +534,7 @@ impl Pane {
 
     pub fn cancel_prompt(&self) {
         *self.shared.pending.lock().unwrap() = None;
+        *self.shared.key_candidate.lock().unwrap() = None;
         if self.shared.asking_for_key.swap(false, Ordering::SeqCst) {
             *self.shared.status.lock().unwrap() = Status::Closed {
                 reason: Some("the key's passphrase was not given".to_string()),
@@ -664,6 +680,7 @@ fn pump(session: Arc<Session>, shared: Arc<PaneShared>, spec: PaneSpec, repaint:
     let mut weak_reason = None;
     let mut sent_started = false;
     let mut tried_password = false;
+    let mut tried_known_key = false;
     let mut password_refused = false;
     while !shared.stop.load(Ordering::SeqCst) {
         let event = match session.recv_timeout(Duration::from_millis(100)) {
@@ -697,6 +714,13 @@ fn pump(session: Arc<Session>, shared: Arc<PaneShared>, spec: PaneSpec, repaint:
                     sent_started = true;
                     shared.ever_live.store(true, Ordering::SeqCst);
                     *shared.status.lock().unwrap() = Status::Live;
+                    // The key opened, so later tabs on it need not ask.
+                    let candidate = shared.key_candidate.lock().unwrap().take();
+                    if let (Some(passphrase), Some(path)) =
+                        (candidate, spec.settings.get("PublicKeyFile"))
+                    {
+                        crate::key_passphrases::remember(path, &passphrase);
+                    }
                 }
             }
             Event::EchoEdit { echo, .. } => {
@@ -715,11 +739,25 @@ fn pump(session: Arc<Session>, shared: Arc<PaneShared>, spec: PaneSpec, repaint:
                 let through_proxy = spec.settings.get("ProxyHost").is_some();
                 // PuTTY asking for the passphrase just typed for the conversion. Only that
                 // question gets it: any other prompt, a password for one, must not.
-                let key_passphrase = is_key_prompt(&prompt)
-                    .then(|| shared.key_passphrase.lock().unwrap().take())
-                    .flatten();
+                // Failing that, the one that opened this key in an earlier tab, sent once.
+                let key_path = spec.settings.get("PublicKeyFile").unwrap_or_default();
+                let key_passphrase = if is_key_prompt(&prompt) {
+                    let typed = shared.key_passphrase.lock().unwrap().take();
+                    typed.or_else(|| {
+                        if tried_known_key {
+                            // Asked again after it was sent: it no longer opens the key.
+                            crate::key_passphrases::forget(key_path);
+                            return None;
+                        }
+                        tried_known_key = true;
+                        crate::key_passphrases::recall(key_path)
+                    })
+                } else {
+                    None
+                };
                 if let Some(passphrase) = key_passphrase {
                     session.answer_prompt(&[passphrase.as_str()]);
+                    *shared.key_candidate.lock().unwrap() = Some(passphrase);
                     continue;
                 }
                 let saved = spec
@@ -767,6 +805,7 @@ fn pump(session: Arc<Session>, shared: Arc<PaneShared>, spec: PaneSpec, repaint:
             Event::Closed { reason, exit_code } => {
                 // A passphrase PuTTY never asked for does not wait for a later prompt.
                 *shared.key_passphrase.lock().unwrap() = None;
+                *shared.key_candidate.lock().unwrap() = None;
                 let reason = weak_reason.take().or(reason);
                 let is_ssh = spec.settings.get("Protocol") == Some("ssh");
                 let ever_live = shared.ever_live.load(Ordering::SeqCst);
