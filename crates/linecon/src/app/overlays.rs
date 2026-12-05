@@ -678,11 +678,13 @@ impl App {
                             "Saved passwords are encrypted with this. It cannot be recovered if forgotten.",
                         ).color(chrome.muted));
                     }
-                    let edit = TextEdit::singleline(&mut *unlock.passphrase)
-                        .password(true)
-                        .id(egui::Id::unique("linecon-unlock-input"))
-                        .desired_width(f32::INFINITY);
-                    let response = ui.add_enabled(!working, edit).labelled_by(label);
+                    let response = secret_edit(
+                        ui,
+                        &mut unlock.passphrase,
+                        egui::Id::unique("linecon-unlock-input"),
+                        !working,
+                    )
+                    .labelled_by(label);
                     if !working {
                         response.request_focus();
                     }
