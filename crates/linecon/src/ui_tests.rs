@@ -8047,6 +8047,16 @@ fn tab_window_title_names_active_tab() {
 }
 
 #[test]
+fn main_window_title_names_active_tab() {
+    let mut h = harness(two_tabs());
+    h.run_steps(3);
+    assert_eq!(h.state().main_title_for_test(), "bravo - linecon0");
+    click_tab(&mut h, "alpha");
+    h.run_steps(3);
+    assert_eq!(h.state().main_title_for_test(), "alpha - linecon0");
+}
+
+#[test]
 fn tab_window_drag_out_opens_window() {
     let mut h = harness(three_tabs());
     h.run_steps(3);

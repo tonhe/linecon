@@ -625,6 +625,8 @@ pub struct App {
     /// The window whose drawing pass is running now (the main one outside any other). Unlike
     /// `current`, it is not moved to the front window between passes.
     drawing: usize,
+    /// The title last given to the main window, so it is sent only when it changes.
+    main_title: String,
     /// The window whose pass drew an overlay last, so a test can see where it appeared.
     overlay_drawn_in: Option<usize>,
     /// Whether extra windows can open: not when drawn without a GPU.
@@ -995,6 +997,7 @@ impl App {
             windows: vec![windows::TabWindow::new(0)],
             current: 0,
             drawing: 0,
+            main_title: String::new(),
             overlay_drawn_in: None,
             multi_window: true,
             front_clock: 0,
@@ -2284,6 +2287,7 @@ impl App {
             || self.picking_new_tab()
             || self.tab_drag.is_some_and(|d| d.window != 0);
         self.drawing = 0;
+        self.name_main_window(&ctx);
         self.window_body(ui, &chrome, background, tab_row);
         if pressed_in(ui) {
             self.bring_to_front(0);
