@@ -1347,6 +1347,40 @@ fn a_tab_pointing_at_a_missing_pane_repairs_itself() {
     assert_eq!(h.state().tab_count(), 1);
 }
 
+fn password_prompt_harness(jump: bool) -> Harness<'static, App> {
+    let mut s = sample();
+    s.app.add_demo_tab("core-sw1", Some(s.core_sw), b"");
+    if jump {
+        s.app.set_focused_jump_host_for_test();
+    }
+    s.app.demo_pending(Pending::Prompt(Prompt {
+        name: None,
+        instruction: None,
+        from_server: false,
+        fields: vec![PromptField {
+            text: "admin@sw1's password: ".into(),
+            echo: false,
+        }],
+    }));
+    let mut h = harness(s.app);
+    h.run_steps(3);
+    h
+}
+
+#[test]
+fn a_prompt_through_a_jump_host_says_why_the_saved_password_is_not_used() {
+    let h = password_prompt_harness(true);
+    h.get_by_label_contains("Saved passwords are not used through a jump host");
+    assert!(h.query_by_label("Remember this login").is_none());
+}
+
+#[test]
+fn a_prompt_without_a_jump_host_has_no_jump_host_line() {
+    let h = password_prompt_harness(false);
+    assert!(h.query_by_label_contains("through a jump host").is_none());
+    h.get_by_label("Remember this login");
+}
+
 #[test]
 fn enter_answers_the_password_prompt() {
     let mut s = sample();
@@ -1719,6 +1753,37 @@ fn a_refused_download_is_explained_and_no_restart_is_offered() {
     h.get_by_label_contains("nothing was installed");
     assert!(h.query_by_label("Restart now").is_none());
     assert!(h.query_by_label_contains("is ready").is_none());
+}
+
+#[test]
+fn a_failed_install_keeps_the_card_open_with_what_to_do_next() {
+    let mut h = harness(app_with_updates(Some(false)));
+    h.state_mut().hide_sidebar_for_test();
+    h.state_mut()
+        .finish_update_install_for_test(Err("the download stopped halfway".to_string()));
+    h.run_steps(3);
+    h.get_by_label_contains("could not be installed");
+    h.get_by_label_contains("the download stopped halfway");
+    h.get_by_label_contains("Nothing was changed");
+    h.get_by_label("Open download page");
+    h.get_by_label("Close");
+    h.get_by_label("Try again").click();
+    h.run_steps(3);
+    // The real install thread may already have failed again, so only the old text going
+    // away says that Try again started a new attempt.
+    assert!(
+        h.query_by_label_contains("the download stopped halfway")
+            .is_none(),
+        "Try again did not start a new attempt"
+    );
+    h.state_mut()
+        .finish_update_install_for_test(Err("still failing".to_string()));
+    h.run_steps(3);
+    h.get_by_label("Close").click();
+    h.run_steps(3);
+    assert!(h
+        .query_by_label_contains("could not be installed")
+        .is_none());
 }
 
 #[test]
@@ -3112,6 +3177,40 @@ fn settings_are_split_into_sections() {
 }
 
 #[test]
+fn the_jump_host_field_offers_saved_ssh_sessions() {
+    let mut s = sample();
+    let ops = s.app.config.add_identity("ops login", "ops");
+    let mut t = target("bastion.example");
+    t.port = Some(2222);
+    let bastion = s.app.config.add_session(None, "bastion", t).unwrap();
+    s.app.config.overrides_mut(bastion).unwrap().identity = Some(ops);
+    let id = s.core_sw;
+    s.app.inspect(id);
+    let mut h = harness(s.app);
+    h.run_steps(3);
+    h.get_all_by_label("SSH").next().unwrap().click();
+    h.run_steps(3);
+    let field = h.get_by_label("Jump host");
+    field.click();
+    h.run_steps(2);
+    h.get_by_label("Jump host").type_text("bas");
+    h.run_steps(3);
+    h.get_by_label_contains("bastion (ops@bastion.example:2222)")
+        .click();
+    h.run_steps(3);
+    assert_eq!(
+        h.state()
+            .config
+            .session(id)
+            .unwrap()
+            .settings
+            .jump_host
+            .as_deref(),
+        Some("ops@bastion.example:2222")
+    );
+}
+
+#[test]
 fn new_things_go_in_the_selected_folder_or_the_selected_sessions_folder() {
     let mut s = sample();
     let folder = s.app.config.add_folder(None, "Lab").unwrap();
@@ -3415,6 +3514,9 @@ fn a_tabs_close_button_closes_all_of_its_splits() {
         .expect("a close button")
         .click();
     h.run_steps(3);
+    // The demo sessions count as connected, so the close is asked about first.
+    h.get_by_label("Close").click();
+    h.run_steps(3);
     assert_eq!(h.state().tab_count(), 1);
     assert_eq!(
         h.state().pane_count(),
@@ -3422,6 +3524,222 @@ fn a_tabs_close_button_closes_all_of_its_splits() {
         "both halves of the split are gone"
     );
     assert_eq!(h.state().tab_title_for_test().as_deref(), Some("edge-rtr1"));
+}
+
+/// With more tabs than fit, the new-tab button stays on screen and every tab can be reached
+/// from a list.
+#[test]
+fn many_tabs_keep_the_new_tab_button_and_a_list_of_all_of_them() {
+    let mut app = App::new(location());
+    for n in 0..14 {
+        app.add_demo_tab(&format!("core-switch-{n:02}.example.net"), None, b"");
+    }
+    app.set_active_tab_for_test(0);
+    let mut h = harness(app);
+    h.run_steps(3);
+    // The sidebar has a "+" too; the tab bar's is the right-most.
+    let plus = h
+        .get_all_by_label("+")
+        .map(|n| n.rect())
+        .max_by(|a, b| a.max.x.total_cmp(&b.max.x))
+        .expect("a new-tab button");
+    assert!(
+        plus.max.x <= 1180.0,
+        "the new-tab button is off the window: {plus:?}"
+    );
+    h.get_by_label("All tabs").click();
+    h.run_steps(3);
+    for n in 0..14 {
+        let name = format!("core-switch-{n:02}.example.net");
+        assert!(
+            h.get_all_by_label_contains(&name).next().is_some(),
+            "{name} is not in the list"
+        );
+    }
+    // The list row is below the tab row, so it is the lowest match.
+    h.get_all_by_label_contains("core-switch-13.example.net")
+        .max_by(|a, b| a.rect().min.y.total_cmp(&b.rect().min.y))
+        .expect("a row for the last tab")
+        .scroll_to_me();
+    h.run_steps(3);
+    // The list is capped to the window and scrolls, so the last row needed bringing into view.
+    h.get_all_by_label_contains("core-switch-13.example.net")
+        .max_by(|a, b| a.rect().min.y.total_cmp(&b.rect().min.y))
+        .unwrap()
+        .click();
+    h.run_steps(3);
+    h.run_steps(5);
+    assert_eq!(h.state().active_tab_for_test(), 13);
+}
+
+/// Two connected sessions in one tab, and a second tab.
+fn connected_pair() -> App {
+    let mut app = App::new(location());
+    app.add_demo_tab("core-sw1", None, b"");
+    app.split_demo(b"");
+    app.add_demo_tab("edge-rtr1", None, b"");
+    app.set_all_live_for_test();
+    app.set_active_tab_for_test(0);
+    app
+}
+
+#[test]
+fn closing_a_tab_with_connected_sessions_asks_first() {
+    let mut h = harness(connected_pair());
+    h.run_steps(3);
+    h.get_all_by_label("×").next().unwrap().click();
+    h.run_steps(3);
+    assert!(h
+        .query_by_label("Close this tab? 2 sessions are connected.")
+        .is_some());
+    assert_eq!(h.state().tab_count(), 2, "nothing closes before the answer");
+    h.get_by_label("Cancel").click();
+    h.run_steps(3);
+    assert_eq!(h.state().tab_count(), 2);
+    assert_eq!(h.state().pane_count(), 3);
+    h.get_all_by_label("×").next().unwrap().click();
+    h.run_steps(3);
+    h.get_by_label("Close").click();
+    h.run_steps(3);
+    assert_eq!(h.state().tab_count(), 1);
+    assert_eq!(h.state().pane_count(), 1);
+}
+
+#[test]
+fn a_session_that_has_ended_closes_without_asking() {
+    let mut app = App::new(location());
+    app.add_demo_tab("core-sw1", None, b"");
+    app.set_focused_live_for_test(false);
+    app.add_demo_tab("edge-rtr1", None, b"");
+    app.set_active_tab_for_test(0);
+    let mut h = harness(app);
+    h.run_steps(3);
+    h.get_all_by_label("×").next().unwrap().click();
+    h.run_steps(3);
+    assert_eq!(h.state().tab_count(), 1);
+    assert!(!h.state().close_ask_pending_for_test());
+}
+
+#[test]
+fn the_close_pane_command_asks_for_a_connected_session_and_can_be_turned_off() {
+    let mut app = App::new(location());
+    app.add_demo_tab("core-sw1", None, b"");
+    app.set_all_live_for_test();
+    let mut h = harness(app);
+    h.run_steps(3);
+    h.state_mut()
+        .run_command_for_test(&egui::Context::default(), crate::app::Command::ClosePane);
+    h.run_steps(3);
+    assert!(h
+        .query_by_label("Close core-sw1? The session is connected.")
+        .is_some());
+    h.get_by_label("Don't ask again").click();
+    h.get_by_label("Close").click();
+    h.run_steps(3);
+    assert_eq!(h.state().tab_count(), 0);
+    assert!(h.state().config.skip_close_confirm);
+    h.state_mut().add_demo_tab("core-sw2", None, b"");
+    h.state_mut().set_all_live_for_test();
+    h.state_mut()
+        .run_command_for_test(&egui::Context::default(), crate::app::Command::ClosePane);
+    h.run_steps(3);
+    assert_eq!(h.state().tab_count(), 0, "closed without a question");
+}
+
+/// The keyboard sits in the terminal when the question comes up. Return must take Cancel,
+/// and Shift+Tab then Return must reach Close, with nothing going to the session.
+#[test]
+fn the_close_question_takes_the_keyboard_from_the_terminal() {
+    let mut app = App::new(location());
+    app.add_demo_tab("core-sw1", None, b"");
+    app.set_all_live_for_test();
+    let mut h = harness(app);
+    h.run_steps(3);
+    h.state_mut()
+        .run_command_for_test(&egui::Context::default(), crate::app::Command::ClosePane);
+    h.run_steps(3);
+    assert!(
+        has_keyboard(&h, "Cancel"),
+        "Cancel does not have the keyboard"
+    );
+    h.key_press(egui::Key::Enter);
+    h.run_steps(3);
+    assert!(
+        !h.state().close_ask_pending_for_test(),
+        "Return did not answer"
+    );
+    assert_eq!(h.state().tab_count(), 1, "Return closed the session");
+    h.state_mut()
+        .run_command_for_test(&egui::Context::default(), crate::app::Command::ClosePane);
+    h.run_steps(3);
+    h.key_press_modifiers(egui::Modifiers::SHIFT, egui::Key::Tab);
+    h.run_steps(2);
+    h.key_press(egui::Key::Enter);
+    h.run_steps(3);
+    assert_eq!(
+        h.state().tab_count(),
+        0,
+        "Shift+Tab then Return did not close"
+    );
+}
+
+#[test]
+fn the_close_question_can_be_turned_back_on_in_settings() {
+    let mut app = App::new(location());
+    app.config.skip_close_confirm = true;
+    app.inspect_root_for_test();
+    let mut h = harness(app);
+    h.run_steps(3);
+    h.get_by_label("Ask before closing connected sessions")
+        .click();
+    h.run_steps(3);
+    assert!(!h.state().config.skip_close_confirm);
+    h.get_by_label("Ask before closing connected sessions")
+        .click();
+    h.run_steps(3);
+    assert!(h.state().config.skip_close_confirm);
+}
+
+#[test]
+fn quitting_asks_only_while_sessions_are_connected() {
+    let mut h = harness(connected_pair());
+    h.run_steps(3);
+    h.state_mut().quit_for_test();
+    h.run_steps(3);
+    assert!(h
+        .query_by_label("Quit linecon0? 3 sessions are connected.")
+        .is_some());
+    assert!(!h.state().quitting_for_test());
+    h.get_by_label("Cancel").click();
+    h.run_steps(3);
+    assert!(!h.state().close_ask_pending_for_test());
+    assert!(!h.state().quitting_for_test());
+    h.state_mut().quit_for_test();
+    h.run_steps(3);
+    h.get_by_label("Quit").click();
+    h.run_steps(3);
+    assert!(h.state().quitting_for_test());
+
+    let mut idle = App::new(location());
+    idle.add_demo_tab("core-sw1", None, b"");
+    idle.set_focused_live_for_test(false);
+    idle.quit_for_test();
+    assert!(idle.quitting_for_test(), "nothing connected: quits at once");
+}
+
+#[test]
+fn the_window_close_button_asks_while_sessions_are_connected() {
+    let mut h = harness(connected_pair());
+    h.run_steps(2);
+    h.input_mut()
+        .viewports
+        .entry(egui::ViewportId::ROOT)
+        .or_default()
+        .events
+        .push(egui::ViewportEvent::Close);
+    h.run_steps(3);
+    assert!(h.state().close_ask_pending_for_test());
+    assert!(!h.state().quitting_for_test());
 }
 
 #[test]
@@ -3804,6 +4122,44 @@ fn a_proposal_too_long_to_show_is_not_sent_on_the_first_click() {
     );
 }
 
+/// A click meant for one proposal must not approve the next one that takes its place.
+#[test]
+fn a_proposal_that_takes_the_place_of_another_is_not_approved_by_a_quick_click() {
+    use serde_json::json;
+    let (mut h, host, id) = live_agent_pane();
+    for text in ["show clock\n", "reload\n"] {
+        let (error, answer) = agent_call(
+            host.as_ref(),
+            "send_text",
+            json!({ "session": id, "text": text }),
+        );
+        assert!(!error, "{answer}");
+    }
+    // The test decides what counts as "within the hold": an hour, then none.
+    h.state_mut()
+        .set_approve_hold_for_test(std::time::Duration::from_secs(3600));
+    h.run_steps(3);
+    h.get_by_label("Approve").click();
+    h.run_steps(1);
+    // The second proposal is in the box now, under the same pointer.
+    h.get_by_label("Approve").click();
+    h.run_steps(2);
+    assert_ne!(
+        agent_call(host.as_ref(), "get_proposal", json!({ "proposal": 2 })).1,
+        "sent",
+        "the second proposal was approved by the click meant for the first"
+    );
+    h.state_mut()
+        .set_approve_hold_for_test(std::time::Duration::ZERO);
+    h.run_steps(3);
+    h.get_by_label("Approve").click();
+    h.run_steps(3);
+    assert_eq!(
+        agent_call(host.as_ref(), "get_proposal", json!({ "proposal": 2 })).1,
+        "sent"
+    );
+}
+
 /// What a person types into a proposal at a password prompt is an answer to that prompt.
 /// The agent's own text is kept out of the log there, and the person's must be too.
 #[test]
@@ -4180,6 +4536,121 @@ fn logging_starts_and_stops_on_an_open_tab() {
     assert!(
         path.starts_with(&folder) && folder.ends_with("logs"),
         "{folder:?}"
+    );
+}
+
+/// A harness whose log folder is under a plain file, so no log can start. Returns the file.
+fn log_blocked() -> (Harness<'static, App>, std::path::PathBuf) {
+    let location = location();
+    std::fs::create_dir_all(&location.dir).unwrap();
+    let blocker = location.dir.join("not-a-folder");
+    std::fs::write(&blocker, b"").unwrap();
+    let mut app = App::new(location);
+    app.config.settings.log_dir = Some(blocker.join("logs").to_string_lossy().into_owned());
+    let mut h = harness(app);
+    h.run_steps(3);
+    (h, blocker)
+}
+
+/// Opens a logged raw session to a listener that says `banner`, and waits for the banner.
+fn connect_logged(h: &mut Harness<'static, App>, banner: &'static str) {
+    use std::io::Write;
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let port = listener.local_addr().unwrap().port();
+    std::thread::spawn(move || {
+        let (mut stream, _) = listener.accept().unwrap();
+        let _ = stream.write_all(banner.as_bytes());
+        std::thread::sleep(std::time::Duration::from_secs(30));
+    });
+    h.state_mut()
+        .quick_open_logged(&format!("raw://127.0.0.1:{port}"));
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(20);
+    while !h.state().focused_screen_contains(banner) {
+        assert!(std::time::Instant::now() < deadline, "never connected");
+        h.step();
+        std::thread::sleep(std::time::Duration::from_millis(20));
+    }
+    h.run_steps(3);
+}
+
+/// Logging is on by default, so a log that cannot start must be said in the window: a
+/// GUI has no terminal for a line on stderr, and the user would believe the session was
+/// being kept. It is shown on the pane it is about, in plain words.
+#[test]
+fn a_log_that_cannot_start_at_connect_is_reported_on_its_pane() {
+    let (mut h, _blocker) = log_blocked();
+    connect_logged(&mut h, "sw1#");
+    assert!(
+        !h.state().focused_log_for_test().0,
+        "the log cannot be written under a file"
+    );
+    h.get_by_label_contains("Not logging this session");
+    h.get_by_label_contains("not a folder");
+    h.get_by_label_contains("not-a-folder");
+    assert!(
+        h.query_by_label_contains("could not start the log")
+            .is_none(),
+        "the old one-line message is still shown"
+    );
+    // The sidebar and the bottom strip no longer carry it, so hiding the sidebar changes
+    // nothing: the bar is on the pane.
+    h.state_mut().hide_sidebar_for_test();
+    h.run_steps(3);
+    h.get_by_label_contains("Not logging this session");
+}
+
+/// The bar is the pane's own: it is dismissed with its x, Log settings opens the Logging
+/// settings, and it goes for good once logging starts.
+#[test]
+fn the_log_bar_can_be_dismissed_opens_log_settings_and_clears_when_logging_starts() {
+    let (mut h, blocker) = log_blocked();
+    connect_logged(&mut h, "sw1#");
+    h.get_by_label("Log settings").click();
+    h.run_steps(3);
+    assert_eq!(
+        h.state().settings_section_for_test(),
+        "Logging",
+        "Log settings should open the Logging settings"
+    );
+    h.get_by_label("Dismiss log warning").click();
+    h.run_steps(3);
+    assert!(
+        h.query_by_label_contains("Not logging this session")
+            .is_none(),
+        "the x did not dismiss the bar"
+    );
+    // Fix the folder and start logging: no bar, and a dismissed one does not come back.
+    std::fs::remove_file(&blocker).unwrap();
+    std::fs::create_dir_all(&blocker).unwrap();
+    h.state_mut().start_focused_log_for_test().unwrap();
+    h.run_steps(3);
+    assert!(h.state().focused_log_for_test().0);
+    assert!(h
+        .query_by_label_contains("Not logging this session")
+        .is_none());
+}
+
+/// Each failing session has its own bar, and a closed tab takes its bar with it.
+#[test]
+fn each_session_has_its_own_log_bar_and_closing_the_tab_removes_it() {
+    let (mut h, _blocker) = log_blocked();
+    connect_logged(&mut h, "sw1#");
+    h.get_by_label_contains("Not logging this session");
+    connect_logged(&mut h, "sw2#");
+    h.get_by_label_contains("Not logging this session");
+    assert_eq!(h.state().tab_count_for_test(), 2);
+    // The first tab's bar is on its own pane, not on the second.
+    h.state_mut().set_active_tab_for_test(0);
+    h.run_steps(3);
+    h.get_by_label_contains("Not logging this session");
+    h.state_mut().close_tab_for_test(1);
+    h.state_mut().close_tab_for_test(0);
+    h.run_steps(3);
+    assert!(
+        h.query_by_label_contains("Not logging this session")
+            .is_none()
+            && h.query_by_label_contains("could not start").is_none(),
+        "a message outlived its tab"
     );
 }
 
@@ -4681,6 +5152,155 @@ fn a_key_passphrase_is_never_sent_as_a_password() {
     let _ = std::fs::remove_dir_all(&dir);
 }
 
+/// A key passphrase typed once opens that key for every later tab until linecon0 quits. A
+/// second tab on the same key, OpenSSH or PuTTY format, connects without asking again.
+#[test]
+fn a_second_tab_on_the_same_key_does_not_ask_again() {
+    use crate::pane::{Pane, PaneSpec, Status};
+    use linecon_engine::HostKeyVerdict;
+    use std::process::Command;
+    use std::sync::Arc;
+    use std::time::{Duration, Instant};
+
+    let dir = std::env::temp_dir().join(format!("linecon-key-again-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    let openssh = dir.join("id");
+    let made = Command::new("ssh-keygen")
+        .args(["-q", "-t", "ed25519", "-N", "sesame", "-f"])
+        .arg(&openssh)
+        .status();
+    if !made.is_ok_and(|s| s.success()) {
+        eprintln!("SKIPPED: no ssh-keygen");
+        return;
+    }
+    let ppk = dir.join("id.ppk");
+    linecon_engine::convert_key(openssh.to_str().unwrap(), "sesame", ppk.to_str().unwrap())
+        .expect("convert to ppk");
+    let authorized = std::fs::read_to_string(dir.join("id.pub")).unwrap();
+    crate::openssh_keys::set_cache_dir(
+        std::env::temp_dir().join(format!("linecon-key-again-cache-{}", std::process::id())),
+    );
+
+    let docker = |args: &[&str]| -> Option<String> {
+        let out = Command::new("docker").args(args).output().ok()?;
+        out.status
+            .success()
+            .then(|| String::from_utf8_lossy(&out.stdout).trim().to_string())
+    };
+    let context = concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/../../tests/docker/legacy-sshd"
+    );
+    let name = format!("linecon-key-again-{}", std::process::id());
+    let started = docker(&["build", "-q", "-t", "linecon-legacy-sshd", context]).and_then(|_| {
+        docker(&[
+            "run",
+            "-d",
+            "--rm",
+            "--name",
+            &name,
+            "-P",
+            "linecon-legacy-sshd",
+        ])
+    });
+    if started.is_none() {
+        assert!(
+            std::env::var_os("LINECON_REQUIRE_DOCKER").is_none(),
+            "Docker is required here"
+        );
+        eprintln!("SKIPPED: no container runtime");
+        return;
+    }
+    struct Stop<'a>(&'a str);
+    impl Drop for Stop<'_> {
+        fn drop(&mut self) {
+            let _ = Command::new("docker").args(["rm", "-f", self.0]).output();
+        }
+    }
+    let _stop = Stop(&name);
+    let install = format!(
+        "mkdir -p ~lab/.ssh && printf '%s' '{authorized}' > ~lab/.ssh/authorized_keys && chown -R lab ~lab/.ssh && chmod 700 ~lab/.ssh && chmod 600 ~lab/.ssh/authorized_keys"
+    );
+    docker(&["exec", &name, "sh", "-c", &install]).expect("install the key");
+    let port: u16 = docker(&["port", &name, "2201"])
+        .and_then(|out| out.lines().next()?.rsplit(':').next()?.trim().parse().ok())
+        .expect("the container's port");
+    std::thread::sleep(Duration::from_secs(1));
+
+    let mut config = linecon_config::Config::default();
+    let who = config.add_identity("lab", "lab");
+    config.settings.identity = Some(who);
+    config.settings.legacy_algorithms = Some(true);
+    let target = Target {
+        host: "127.0.0.1".into(),
+        port: Some(port),
+        ..Default::default()
+    };
+    let resolved = config.resolve_root();
+    // Opens a tab on the key and returns it once live, with how often it asked for the
+    // passphrase.
+    let open = |key: &std::path::Path| -> (Pane, usize) {
+        let mut settings = resolved.engine_settings_for(&config, &target, "");
+        settings.set("PublicKeyFile", key.display().to_string());
+        settings.set("TryAgent", 0);
+        let spec = PaneSpec {
+            name: "lab".into(),
+            session_id: None,
+            settings,
+            policy: resolved.algorithm_policy(),
+            log: None,
+            log_at_start: false,
+            scrollback: 1000,
+            copy_on_select: true,
+            auto_reconnect: false,
+            accept_weak: true,
+            trust_new_host_keys: false,
+            password: None,
+        };
+        let mut pane = Pane::new(spec, Arc::new(|| {}));
+        let mut asked = 0;
+        let deadline = Instant::now() + Duration::from_secs(30);
+        while pane.status() != Status::Live {
+            assert!(
+                Instant::now() < deadline,
+                "{} never went live: {:?}",
+                key.display(),
+                pane.status()
+            );
+            assert!(
+                !matches!(pane.status(), Status::Closed { .. }),
+                "{} closed: {:?}",
+                key.display(),
+                pane.status()
+            );
+            pane.tick_reconnect();
+            let pending = pane.shared.pending.lock().unwrap().clone();
+            match pending {
+                Some(Pending::HostKey(_)) => pane.answer_hostkey(HostKeyVerdict::AcceptOnce),
+                Some(Pending::Prompt(p)) if p.fields[0].text.starts_with("Passphrase for") => {
+                    asked += 1;
+                    assert!(asked < 3, "asked for the passphrase again and again: {p:?}");
+                    pane.answer_prompt(&["sesame"]);
+                }
+                Some(Pending::Prompt(p)) => panic!("{}: unexpected prompt {p:?}", key.display()),
+                None => {}
+            }
+            std::thread::sleep(Duration::from_millis(20));
+        }
+        (pane, asked)
+    };
+
+    for key in [&openssh, &ppk] {
+        let (first, asked) = open(key);
+        assert_eq!(asked, 1, "{}: the first tab asks once", key.display());
+        let (_second, asked) = open(key);
+        assert_eq!(asked, 0, "{}: the second tab asked again", key.display());
+        drop(first);
+    }
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
 /// Pressing on the first letter of a word and dragging across it selects the whole word: the
 /// selection starts at the press, not where egui decides the press has become a drag.
 #[test]
@@ -5108,6 +5728,494 @@ fn the_log_folder_check_runs_in_the_background_once_per_path() {
     assert_eq!(runs.load(Ordering::SeqCst), 2);
 }
 
+/// Right-click on empty sidebar space, below the last row.
+fn right_click_empty_sidebar(h: &mut Harness<'static, App>) {
+    let at = egui::pos2(100.0, 690.0);
+    h.hover_at(at);
+    h.run();
+    for pressed in [true, false] {
+        h.event(egui::Event::PointerButton {
+            pos: at,
+            button: egui::PointerButton::Secondary,
+            pressed,
+            modifiers: egui::Modifiers::NONE,
+        });
+        h.run();
+    }
+    h.run_steps(2);
+}
+
+/// The highlighted row is the one the menu belongs to: a right-click selects it, and drops
+/// the marks unless the row is one of the marked.
+#[test]
+fn right_click_selects_the_row_and_keeps_a_marked_group() {
+    let s = sample();
+    let sw1 = s.core_sw;
+    let sw2 = session_named(&s.app, "core-sw2").unwrap();
+    let rtr = session_named(&s.app, "edge-rtr1").unwrap();
+    let mut h = harness(s.app);
+    h.run_steps(3);
+    h.get_by_label("core-sw1").click();
+    h.run_steps(2);
+    h.get_by_label("edge-rtr1").click_secondary();
+    h.run_steps(3);
+    assert_eq!(h.state().selected_for_test(), Some(rtr));
+    assert!(h.state().marked_for_test().is_empty());
+
+    // Two marked: a right-click on one of them leaves the group.
+    h.key_press(egui::Key::Escape);
+    h.run_steps(2);
+    h.get_by_label("core-sw1").click();
+    h.run_steps(2);
+    h.get_by_label("core-sw2")
+        .click_modifiers(egui::Modifiers::COMMAND);
+    h.run_steps(2);
+    h.get_by_label("core-sw1").click_secondary();
+    h.run_steps(3);
+    let mut marked = h.state().marked_for_test();
+    marked.sort_by_key(|id| format!("{id:?}"));
+    assert_eq!(marked.len(), 2, "the group stays marked");
+    assert!(marked.contains(&sw1) && marked.contains(&sw2));
+
+    // And on a row outside the group, the group gives way to that row.
+    h.key_press(egui::Key::Escape);
+    h.run_steps(2);
+    h.get_by_label("edge-rtr1").click_secondary();
+    h.run_steps(3);
+    assert_eq!(h.state().selected_for_test(), Some(rtr));
+    assert!(h.state().marked_for_test().is_empty());
+}
+
+/// With several rows marked the menu says how many each item takes, and leaves out what
+/// only fits one row.
+#[test]
+fn the_menu_for_marked_rows_says_how_many_and_connects_them_all() {
+    let s = sample();
+    let mut h = harness(s.app);
+    h.run_steps(3);
+    h.get_by_label("core-sw1").click();
+    h.run_steps(2);
+    h.get_by_label("core-sw2")
+        .click_modifiers(egui::Modifiers::COMMAND);
+    h.run_steps(2);
+    h.get_by_label("core-sw2").click_secondary();
+    h.run_steps(3);
+    h.get_by_label("Copy 2");
+    h.get_by_label("Duplicate 2");
+    h.get_by_label("Delete 2…");
+    assert!(h.query_by_label("Settings").is_none());
+    assert!(h.query_by_label("Rename").is_none());
+    h.get_by_label("Connect 2 sessions").click();
+    h.run_steps(3);
+    assert_eq!(h.state().tab_count_for_test(), 2, "one tab for each");
+}
+
+/// A single row keeps its short menu.
+#[test]
+fn the_menu_for_one_row_has_no_counts() {
+    let s = sample();
+    let mut h = harness(s.app);
+    h.run_steps(3);
+    h.get_by_label("core-sw1").click_secondary();
+    h.run_steps(3);
+    h.get_by_label("Connect");
+    h.get_by_label("Settings");
+    h.get_by_label("Copy");
+    h.get_by_label("Delete");
+}
+
+/// Empty sidebar space has a menu for the top level.
+#[test]
+fn right_click_on_empty_sidebar_space_has_a_top_level_menu() {
+    use egui_kittest::kittest::NodeT;
+    let mut s = sample();
+    s.app.selected_node_for_test(s.core_sw);
+    let mut h = harness(s.app);
+    h.run_steps(3);
+    let top = |h: &Harness<'static, App>| h.state().config_for_test().nodes.len();
+    let before = top(&h);
+    right_click_empty_sidebar(&mut h);
+    h.get_by_label("New session");
+    h.get_by_label("Import SSH config…");
+    assert!(
+        h.get_by_label("Paste").accesskit_node().is_disabled(),
+        "nothing copied yet"
+    );
+    h.get_by_label("New folder").click();
+    h.run_steps(3);
+    assert_eq!(top(&h), before + 1, "a folder at the top level");
+
+    // Paste puts a copy at the top level, even with a folder row selected.
+    h.get_by_label("core-sw1").click_secondary();
+    h.run_steps(2);
+    h.get_by_label("Copy").click();
+    h.run_steps(2);
+    let before = top(&h);
+    right_click_empty_sidebar(&mut h);
+    h.get_by_label("Paste").click();
+    h.run_steps(3);
+    assert_eq!(top(&h), before + 1, "the copy is at the top level");
+}
+
+/// A screen reader hears the baud rate list as "Baud rate", not as the row under it.
+#[test]
+fn the_baud_rate_list_is_named_baud_rate() {
+    use egui_kittest::kittest::NodeT;
+    let mut s = sample();
+    let bench = session_named(&s.app, "Bench console").unwrap();
+    s.app.inspect(bench);
+    let mut h = harness(s.app);
+    h.run_steps(3);
+    h.get_all_by_label("Serial").next().unwrap().click();
+    h.run_steps(3);
+    let combos: Vec<String> = h
+        .root()
+        .children_recursive()
+        .filter(|n| n.accesskit_node().role() == egui::accesskit::Role::ComboBox)
+        .map(|n| n.accesskit_node().label().unwrap_or_default().to_string())
+        .collect();
+    assert!(combos.iter().any(|l| l == "Baud rate"), "got {combos:?}");
+    assert!(!combos.iter().any(|l| l == "Parity"), "got {combos:?}");
+}
+
+/// After a wrong passphrase, "Forgot the passphrase?" offers to start again: the file is
+/// moved aside (kept), no login says it has a saved password, and sessions stay.
+#[test]
+fn forgotten_passphrase_can_start_again_without_losing_sessions() {
+    let place = location();
+    std::fs::create_dir_all(&place.dir).unwrap();
+    let mut made = linecon_config::secrets::EncryptedFile::open(&place.secrets_file(), "right")
+        .expect("create");
+    use linecon_config::secrets::SecretStore;
+    made.set("probe", "value").unwrap();
+    drop(made);
+    let before = std::fs::read(place.secrets_file()).unwrap();
+
+    let mut app = App::new(place.clone());
+    let who = app.config.add_identity("lab", "lab");
+    app.config.identity_mut(who).unwrap().has_password = true;
+    let sw1 = app
+        .config
+        .add_session(None, "sw1", target("10.0.0.1"))
+        .unwrap();
+    app.open_unlock_for_test();
+    let mut h = harness(app);
+    h.run_steps(2);
+    assert!(h.query_by_label("Forgot the passphrase?").is_none());
+
+    h.get_by_role(egui::accesskit::Role::PasswordInput)
+        .type_text("wrong");
+    h.run_steps(1);
+    h.get_by_label("Unlock").click();
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(20);
+    while h.state().unlock_error_for_test().is_none() {
+        assert!(std::time::Instant::now() < deadline, "no error shown");
+        h.step();
+        std::thread::sleep(std::time::Duration::from_millis(20));
+    }
+    h.run_steps(2);
+    h.get_by_label("Forgot the passphrase?").click();
+    h.run_steps(2);
+    assert!(h
+        .query_by_label_contains("removes all 1 saved password.")
+        .is_some());
+    // Backing out changes nothing.
+    h.get_by_label("Back").click();
+    h.run_steps(2);
+    assert!(place.secrets_file().exists());
+    h.get_by_label("Forgot the passphrase?").click();
+    h.run_steps(2);
+    h.get_by_label("Remove saved passwords").click();
+    h.run_steps(3);
+
+    assert!(!place.secrets_file().exists());
+    let kept = std::fs::read(place.dir.join("secrets.bin.old1")).unwrap();
+    assert_eq!(kept, before, "the old file must be kept as it was");
+    assert!(h.query_by_label("Unlock saved passwords").is_none());
+    let app = h.state();
+    assert!(app.config.identities.iter().all(|i| !i.has_password));
+    assert!(app.config.session(sw1).is_some());
+    let _ = std::fs::remove_dir_all(&place.dir);
+}
+
+/// A long file name is cut in the middle so it fits before the size column,
+/// and the extension stays visible.
+#[test]
+fn a_long_file_name_is_cut_in_the_middle_to_fit() {
+    let name = "cat9k_iosxe.17.09.04a.SPA.bin.partial-download-of-the-image.bin";
+    assert!(name.chars().count() >= 60);
+    let font = egui::FontId::proportional(13.0);
+    let out = std::cell::RefCell::new((String::new(), 0.0_f32, 0.0_f32, String::new()));
+    let mut harness = egui_kittest::Harness::new_ui(|ui| {
+        let mut o = out.borrow_mut();
+        let (shown, full_width, cut_width, short) = &mut *o;
+        *full_width = ui
+            .painter()
+            .layout_no_wrap(name.to_owned(), font.clone(), egui::Color32::WHITE)
+            .size()
+            .x;
+        *shown = crate::app::files::fit_name(ui, name, &font, 200.0);
+        *cut_width = ui
+            .painter()
+            .layout_no_wrap(shown.clone(), font.clone(), egui::Color32::WHITE)
+            .size()
+            .x;
+        *short = crate::app::files::fit_name(ui, "a.txt", &font, 200.0);
+    });
+    harness.run();
+    drop(harness);
+    let (shown, full_width, cut_width, short) = out.into_inner();
+    assert!(
+        full_width > 200.0,
+        "test name must be too wide to start with"
+    );
+    assert!(cut_width <= 200.0, "cut name is {cut_width} wide");
+    assert!(shown.contains('…') && shown.starts_with("cat9k") && shown.ends_with(".bin"));
+    assert_eq!(short, "a.txt");
+}
+
+fn prompt_card_fits(instruction_lines: usize, fields: usize, size: egui::Vec2) {
+    let mut s = sample();
+    s.app.add_demo_tab("core-sw1", Some(s.core_sw), b"");
+    let banner = (1..=instruction_lines)
+        .map(|n| format!("Notice line {n}: use of this system is monitored."))
+        .collect::<Vec<_>>()
+        .join("\n");
+    s.app.demo_pending(Pending::Prompt(Prompt {
+        name: Some("Sign in".into()),
+        instruction: (instruction_lines > 0).then_some(banner),
+        from_server: true,
+        fields: (1..=fields)
+            .map(|n| PromptField {
+                text: format!("Field {n}: "),
+                echo: true,
+            })
+            .collect(),
+    }));
+    let mut h = Harness::builder()
+        .with_size(size)
+        .with_pixels_per_point(2.0)
+        .with_max_steps(8)
+        .build_ui_state(|ui, app: &mut App| app.show(ui), s.app);
+    h.run_steps(3);
+    let screen = egui::Rect::from_min_size(egui::Pos2::ZERO, size);
+    for name in ["Continue", "Cancel"] {
+        let rect = h.get_by_label(name).rect();
+        assert!(
+            screen.contains_rect(rect),
+            "{name} is outside the window ({instruction_lines} lines, {fields} fields): {rect:?}"
+        );
+    }
+}
+
+#[test]
+fn the_prompt_card_keeps_its_buttons_with_a_long_banner() {
+    prompt_card_fits(40, 1, egui::vec2(1180.0, 720.0));
+}
+
+#[test]
+fn the_prompt_card_keeps_its_buttons_with_many_fields_in_a_small_window() {
+    prompt_card_fits(0, 5, egui::vec2(560.0, 380.0));
+}
+
+#[test]
+fn the_prompt_card_keeps_its_buttons_with_a_banner_in_a_small_window() {
+    prompt_card_fits(12, 2, egui::vec2(560.0, 380.0));
+}
+
+/// The paste question says which session gets the text, and how many more with broadcast on.
+#[test]
+fn paste_confirmation_names_its_target_and_the_broadcast_panes() {
+    let mut app = App::new(location());
+    app.quick_open("raw://127.0.0.1:1");
+    app.quick_open("raw://127.0.0.2:1");
+    let name = app.tab_title_for_test().unwrap();
+    app.ask_paste_for_test("a\nb\nc");
+    let mut h = harness(app);
+    h.step();
+    h.get_by_label_contains(&format!("Paste 3 lines into {name}?"));
+    // With broadcast on, the other pane is counted (and listed under the heading).
+    let ctx = h.ctx.clone();
+    h.state_mut()
+        .run_command_for_test(&ctx, crate::app::Command::BroadcastAll);
+    h.step();
+    h.get_by_label_contains(&format!("Paste 3 lines into {name} and 1 other pane?"));
+}
+
+#[test]
+fn the_host_key_card_fits_a_small_window() {
+    let mut s = sample();
+    s.app.add_demo_tab("core-sw1", Some(s.core_sw), b"");
+    s.app.demo_pending(Pending::HostKey(HostKeyPrompt {
+        key_type: "ssh-ed25519".into(),
+        key: "0x10001,0xabc".into(),
+        port: 22,
+        description: "The host key is not cached for this server:\n  10.20.0.2 (port 22)\n\
+             You have no guarantee that the server is the computer you think it is.\n\
+             The server's ed25519 key fingerprint is:\n  ssh-ed25519 255 SHA256:Qm1t9V0mB2Xk7eQe1n3Y"
+            .into(),
+        known_types: vec!["ssh-rsa".into()],
+        changed: true,
+    }));
+    let size = egui::vec2(560.0, 380.0);
+    let mut h = Harness::builder()
+        .with_size(size)
+        .with_pixels_per_point(2.0)
+        .with_max_steps(8)
+        .build_ui_state(|ui, app: &mut App| app.show(ui), s.app);
+    h.run_steps(3);
+    let screen = egui::Rect::from_min_size(egui::Pos2::ZERO, size);
+    for name in ["Trust and remember", "Connect once", "Cancel"] {
+        let rect = h.get_by_label(name).rect();
+        assert!(
+            screen.contains_rect(rect),
+            "{name} is outside the window: {rect:?}"
+        );
+    }
+    let fingerprint = h
+        .get_by_label_contains("SHA256:Qm1t9V0mB2Xk7eQe1n3Y")
+        .rect();
+    assert!(
+        screen.contains_rect(fingerprint),
+        "the fingerprint is outside the window: {fingerprint:?}"
+    );
+}
+
+/// Typing after arrowing down must put the highlight back on the first match, so Enter
+/// runs the top match and not a row the user scrolled past.
+#[test]
+fn typing_in_the_palette_moves_the_highlight_to_the_first_match() {
+    let mut app = sample().app;
+    app.open_palette("");
+    let mut h = harness(app);
+    h.run_steps(2);
+    for _ in 0..6 {
+        h.key_press(egui::Key::ArrowDown);
+        h.run_steps(1);
+    }
+    assert_eq!(h.state().palette_selected_for_test(), Some(6));
+    h.event(egui::Event::Text("theme".into()));
+    h.run_steps(3);
+    assert_eq!(
+        h.state().palette_selected_for_test(),
+        Some(0),
+        "the highlight stayed on a lower row"
+    );
+}
+
+#[test]
+fn the_palette_says_so_when_nothing_matches() {
+    let mut app = sample().app;
+    app.open_palette("zzzz");
+    let mut h = harness(app);
+    h.run_steps(3);
+    assert!(h.query_by_label("No commands or sessions match").is_some());
+    // The line is not a row: Enter does nothing and the palette stays.
+    h.key_press(egui::Key::Enter);
+    h.run_steps(2);
+    assert!(h.state().palette_open_for_test());
+
+    let mut app = sample().app;
+    app.open_connection_finder_with("two words");
+    let mut h = harness(app);
+    h.run_steps(3);
+    assert!(h
+        .query_by_label("No saved session matches. Type user@host to connect.")
+        .is_some());
+}
+
+#[test]
+fn a_click_outside_the_palette_closes_it_and_does_nothing_else() {
+    let mut app = sample().app;
+    app.open_palette("");
+    let mut h = harness(app);
+    h.run_steps(3);
+    let before = h.state().selected_for_test();
+    // Well away from the palette, on a session row in the sidebar.
+    h.get_by_label("Datacenter").click();
+    h.run_steps(3);
+    assert!(!h.state().palette_open_for_test(), "still open");
+    assert_eq!(
+        h.state().selected_for_test(),
+        before,
+        "the click also acted on what was under it"
+    );
+}
+
+#[test]
+fn the_row_under_the_mouse_becomes_the_highlighted_row() {
+    let mut app = sample().app;
+    app.open_palette("");
+    let mut h = harness(app);
+    h.run_steps(3);
+    assert_eq!(h.state().palette_selected_for_test(), Some(0));
+    h.get_by_label("Split down").hover();
+    h.run_steps(3);
+    assert_eq!(h.state().palette_selected_for_test(), Some(3));
+}
+
+#[test]
+fn a_long_session_row_stays_inside_the_palette() {
+    let mut app = App::new(location());
+    let c = &mut app.config;
+    let a = c
+        .add_folder(None, "Customers and partners and more")
+        .unwrap();
+    let b = c.add_folder(Some(a), "Northern region sites list").unwrap();
+    let d = c
+        .add_folder(Some(b), "Warehouse 14 distribution centre")
+        .unwrap();
+    c.add_session(
+        Some(d),
+        "wh14-access-switch-floor2-rack-b-stack1",
+        target("wh14-acc-f2-rb-s1.north.example.net"),
+    )
+    .unwrap();
+    app.open_connection_finder_with("wh14-access");
+    let mut h = harness(app);
+    h.run_steps(3);
+    // The sidebar lists the session too; the palette's row is the one at the right.
+    let row = h
+        .query_all_by_role_and_label(
+            egui::accesskit::Role::Button,
+            "wh14-access-switch-floor2-rack-b-stack1",
+        )
+        .max_by(|a, b| a.rect().min.x.total_cmp(&b.rect().min.x))
+        .unwrap();
+    let row_rect = row.rect();
+    assert!(row_rect.width() <= 500.0 + 1.0);
+    row.hover();
+    h.run_steps(8);
+    assert!(
+        h.query_by_label_contains("north.example.net").is_some(),
+        "the full place is not shown on hover"
+    );
+}
+
+#[test]
+fn a_place_is_shortened_from_the_left_so_the_host_stays() {
+    let measure = |s: &str| s.chars().count() as f32 * 7.0;
+    let full = crate::app::fit_place_for_test(
+        "A / B / Warehouse 14",
+        "host.example.net",
+        2000.0,
+        &measure,
+    );
+    assert_eq!(full, "A / B / Warehouse 14 \u{b7} host.example.net");
+    let cut = crate::app::fit_place_for_test(
+        "Customers / Northern / Warehouse 14",
+        "host.example.net",
+        260.0,
+        &measure,
+    );
+    assert!(cut.starts_with("\u{2026} / "), "{cut}");
+    assert!(cut.ends_with("host.example.net"), "{cut}");
+    assert!(measure(&cut) <= 260.0, "{cut}");
+    let tiny = crate::app::fit_place_for_test("Customers", "host.example.net", 60.0, &measure);
+    assert!(tiny.ends_with('\u{2026}'), "{tiny}");
+    assert!(measure(&tiny) <= 60.0, "{tiny}");
+}
+
 fn files_form_harness() -> Harness<'static, App> {
     use crate::sftp_pane::SftpPane;
     use linecon_engine::sftp::{Attrs, DirEntry};
@@ -5254,12 +6362,133 @@ fn a_second_window_takes_over_when_the_first_closes() {
     drop(first);
     h.get_by_label("Try again").click();
     h.run_steps(3);
+    // With edits here, nothing is dropped until the person asks.
     assert!(h.query_by_label("Try again").is_none());
+    h.get_by_label_contains("Changes made here are not saved");
+    assert!(h
+        .state()
+        .config_has_folder_for_test("lost in the second window"));
+    h.get_by_label("Reload settings").click();
+    h.run_steps(3);
+    assert!(h.query_by_label("Reload settings").is_none());
+    assert!(!h
+        .state()
+        .config_has_folder_for_test("lost in the second window"));
     h.state_mut().mark_dirty_for_test();
     h.state_mut().save_for_test();
     let saved = std::fs::read_to_string(shared.config_file()).unwrap();
     assert!(saved.contains("from the first window"));
     assert!(!saved.contains("lost in the second window"));
+}
+
+fn hover(h: &mut egui_kittest::Harness<'_, App>, path: Option<&str>) {
+    h.input_mut().hovered_files.push(egui::HoveredFile {
+        path: path.map(std::path::PathBuf::from),
+        mime: String::new(),
+    });
+    h.run_steps(3);
+}
+
+#[test]
+fn a_file_held_over_the_window_says_what_a_drop_will_do() {
+    let mut h = harness(App::new(location()));
+    h.run();
+    assert!(h.query_by_label_contains("Drop").is_none());
+    hover(&mut h, Some("/home/sam/notes.txt"));
+    assert!(h.query_by_label("Can't use this file here").is_some());
+    h.input_mut().hovered_files.clear();
+    h.run_steps(3);
+    assert!(
+        h.query_by_label("Can't use this file here").is_none(),
+        "the hint stayed after the drag left"
+    );
+
+    let mut h = harness(App::new(location()));
+    h.run();
+    hover(&mut h, Some("/home/sam/sessions.toml"));
+    assert!(h
+        .query_by_label("Import sessions or add snippets")
+        .is_some());
+
+    let mut h = harness(App::new(location()));
+    h.run();
+    hover(&mut h, Some("/home/sam/Dracula.itermcolors"));
+    assert!(h.query_by_label("Use as colour scheme").is_some());
+
+    let mut h = harness(App::new(location()));
+    h.run();
+    hover(&mut h, None);
+    assert!(h.query_by_label("Drop to import or upload").is_some());
+}
+
+/// With nothing edited, the second window takes over on its own, and says so even with the
+/// sidebar hidden.
+#[test]
+fn a_second_window_without_edits_takes_over_and_says_so() {
+    let shared = location();
+    let first = App::new(shared.clone());
+    let mut second = App::new(shared);
+    second.hide_sidebar_for_test();
+    let mut h = harness(second);
+    h.run_steps(2);
+    drop(first);
+    h.get_by_label("Try again").click();
+    h.run_steps(3);
+    h.get_by_label_contains("The other window has closed");
+    h.get_by_label("Dismiss").click();
+    h.run_steps(2);
+    assert!(h
+        .query_by_label_contains("The other window has closed")
+        .is_none());
+}
+
+const DAMAGED: &str = "[[folders\nname = \"x\"\n";
+
+fn damaged_location() -> ConfigLocation {
+    let place = location();
+    std::fs::create_dir_all(&place.dir).unwrap();
+    std::fs::write(place.config_file(), DAMAGED).unwrap();
+    place
+}
+
+/// A file with a mistake in it must not look like a first run, and must say what to do.
+#[test]
+fn a_damaged_settings_file_is_explained_not_shown_as_a_first_run() {
+    let place = damaged_location();
+    let mut h = harness(App::new(place.clone()));
+    h.run_steps(3);
+    h.get_by_label_contains("Your settings file could not be read");
+    h.get_by_label_contains("They are still in the file");
+    let file = place.config_file();
+    let name = file.file_name().unwrap().to_string_lossy().into_owned();
+    h.get_by_label(&format!("{name}, line 1, column 10"));
+    h.get_by_label_contains("unclosed array table");
+    h.get_by_label("Open file");
+    h.get_by_label("Show in folder");
+    h.get_by_label("Try again");
+    assert!(h.query_by_label("No saved sessions yet.").is_none());
+    h.get_by_label("Show in folder").click();
+    h.run_steps(2);
+    assert_eq!(h.state().revealed_for_test(), Some(place.dir.clone()));
+    h.get_by_label("Open file").click();
+    h.run_steps(2);
+    assert_eq!(h.state().revealed_for_test(), Some(place.config_file()));
+}
+
+#[test]
+fn try_again_reads_a_repaired_settings_file() {
+    let place = damaged_location();
+    let mut h = harness(App::new(place.clone()));
+    h.run_steps(3);
+    let mut fixed = App::new(location());
+    fixed.config.add_folder(None, "back");
+    linecon_config::save(&place.config_file(), &fixed.config).unwrap();
+    h.get_by_label("Try again").click();
+    h.run_steps(3);
+    assert!(h.query_by_label_contains("could not be read").is_none());
+    assert!(h.state().config_has_folder_for_test("back"));
+    // And saving works again.
+    assert!(h.state().can_save_for_test());
 }
 
 fn serial_session(line: &str) -> (Sample, Id) {
@@ -5397,4 +6626,79 @@ fn a_serial_port_without_access_or_in_use_says_what_to_do() {
         .demo_closed_reason("unable to open connection: Opening 'COM3': Access is denied.");
     h.run_steps(3);
     h.get_by_label("COM3 is in use by another program. Close it there and try again.");
+}
+
+fn session_of(app: &mut App, protocol: linecon_config::Protocol) -> Id {
+    app.config
+        .add_session(
+            None,
+            "dev",
+            Target {
+                protocol,
+                host: "10.0.0.1".into(),
+                line: "/dev/ttyUSB0".into(),
+                ..Default::default()
+            },
+        )
+        .unwrap()
+}
+
+#[test]
+fn a_serial_session_shows_no_login_and_telnet_says_it_is_for_the_jump_host() {
+    use linecon_config::Protocol::{Serial, Ssh, Telnet};
+    for (protocol, login, note) in [
+        (Serial, false, false),
+        (Telnet, true, true),
+        (Ssh, true, false),
+    ] {
+        let mut s = sample();
+        let login_id = s.app.config.add_identity("netops", "ops");
+        s.app.config.settings.identity = Some(login_id);
+        let id = session_of(&mut s.app, protocol);
+        s.app.inspect(id);
+        let mut h = harness(s.app);
+        h.run_steps(3);
+        assert_eq!(h.query_by_label("Login").is_some(), login, "{protocol:?}");
+        assert_eq!(
+            h.query_by_label("Used for the jump host only.").is_some(),
+            note,
+            "{protocol:?}"
+        );
+    }
+}
+
+/// Closing the file browser while a transfer runs asks first, instead of
+/// ending the transfer and leaving a half-written file.
+#[test]
+fn closing_the_file_browser_during_a_transfer_asks_first() {
+    use crate::sftp_pane::{Progress, SftpPane};
+    let mut s = sample();
+    s.app
+        .add_demo_tab("core-sw1", Some(s.core_sw), SHOW_VERSION);
+    let mut h = harness(s.app);
+    h.run_steps(2);
+    let pane = SftpPane::demo("/home/netops", Vec::new());
+    pane.state.lock().unwrap().progress = Some(Progress {
+        name: "big.bin".into(),
+        done: 10,
+        total: Some(100),
+    });
+    h.state_mut().demo_files(pane);
+    h.run_steps(3);
+    h.get_by_label("×").click();
+    h.run_steps(3);
+    assert!(
+        h.state().files_open(),
+        "the transfer was ended without asking"
+    );
+    assert!(h.query_by_label("Keep going").is_some());
+    h.get_by_label("Keep going").click();
+    h.run_steps(3);
+    assert!(h.state().files_open());
+    assert!(h.query_by_label("Keep going").is_none());
+    h.get_by_label("×").click();
+    h.run_steps(3);
+    h.get_by_label("Stop and close").click();
+    h.run_steps(3);
+    assert!(!h.state().files_open());
 }

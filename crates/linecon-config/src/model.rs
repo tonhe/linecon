@@ -239,6 +239,9 @@ pub struct Config {
     /// Browse sessions in the session manager, with no sidebar at all.
     #[serde(skip_serializing_if = "std::ops::Not::not")]
     pub use_session_manager: bool,
+    /// Close a tab, pane or the whole window without asking, even with sessions connected.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub skip_close_confirm: bool,
     /// Remember the key of a host seen for the first time without asking. A key that differs
     /// from a remembered one always asks.
     #[serde(skip_serializing_if = "std::ops::Not::not")]
@@ -261,6 +264,7 @@ impl Default for Config {
             mcp_enabled: false,
             update_checks: None,
             use_session_manager: false,
+            skip_close_confirm: false,
             trust_new_host_keys: false,
             settings: Overrides::default(),
             next_id: 1,
@@ -551,8 +555,21 @@ fn find_in_subtree(node: &Node, id: Id) -> bool {
     }
 }
 
+#[cfg(test)]
+thread_local! {
+    /// How many nodes this thread's searches by id have looked at, for tests that check
+    /// work grows in step with the config rather than faster.
+    pub(crate) static NODES_SEARCHED: std::cell::Cell<u64> = const { std::cell::Cell::new(0) };
+}
+
+fn count_searched() {
+    #[cfg(test)]
+    NODES_SEARCHED.with(|n| n.set(n.get() + 1));
+}
+
 fn find(nodes: &[Node], id: Id) -> Option<&Node> {
     for node in nodes {
+        count_searched();
         if node.id() == id {
             return Some(node);
         }
@@ -567,6 +584,7 @@ fn find(nodes: &[Node], id: Id) -> Option<&Node> {
 
 fn find_mut(nodes: &mut [Node], id: Id) -> Option<&mut Node> {
     for node in nodes {
+        count_searched();
         if node.id() == id {
             return Some(node);
         }
