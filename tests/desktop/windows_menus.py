@@ -222,6 +222,21 @@ def run_once(binary, steps):
         after = texts(window).count("Close settings")
         steps.check("Ctrl+Shift+I opens Session Settings once", before == 0 and after == 1,
                     "one 'Close settings' button", f"{before} before, {after} after")
+        keyboard.send_keys("{ESC}")
+        time.sleep(1)
+
+        # The Session Manager opens as a window of its own with the keyboard in its search. The
+        # search is only there to find if that window has an accessibility tree of its own (the
+        # eframe patch in vendor/eframe).
+        keyboard.send_keys("^+o")
+        end = time.time() + 10
+        kind, name = focused()
+        while (kind, name) != ("Edit", "Search sessions") and time.time() < end:
+            time.sleep(0.5)
+            kind, name = focused()
+        steps.check("Ctrl+Shift+O opens the Session Manager with the keyboard in its search",
+                    (kind, name) == ("Edit", "Search sessions"),
+                    "the Edit field 'Search sessions'", f"{kind or 'nothing'} {name!r}")
         if len(sys.argv) > 2:
             steps_module.screenshot(os.path.abspath(sys.argv[2]))
     finally:
