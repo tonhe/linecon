@@ -5078,10 +5078,22 @@ fn the_log_folder_check_runs_in_the_background_once_per_path() {
     assert_eq!(runs.load(Ordering::SeqCst), 2);
 }
 
-/// A screen reader hears the baud rate list as "Baud rate", not as the row under it.
+/// A screen reader hears the baud rate box as "Baud rate", not as the row under it.
 #[test]
-fn the_baud_rate_list_is_named_baud_rate() {
+fn the_baud_rate_box_is_named_baud_rate() {
     use egui_kittest::kittest::NodeT;
+    let (h, _) = baud_harness();
+    let boxes: Vec<String> = h
+        .root()
+        .children_recursive()
+        .filter(|n| n.accesskit_node().role() == egui::accesskit::Role::TextInput)
+        .map(|n| n.accesskit_node().label().unwrap_or_default().to_string())
+        .collect();
+    assert!(boxes.iter().any(|l| l == "Baud rate"), "got {boxes:?}");
+    assert!(!boxes.iter().any(|l| l == "Parity"), "got {boxes:?}");
+}
+
+fn baud_harness() -> (Harness<'static, App>, Id) {
     let mut s = sample();
     let bench = session_named(&s.app, "Bench console").unwrap();
     s.app.inspect(bench);
@@ -5089,14 +5101,49 @@ fn the_baud_rate_list_is_named_baud_rate() {
     h.run_steps(3);
     h.get_all_by_label("Serial").next().unwrap().click();
     h.run_steps(3);
-    let combos: Vec<String> = h
-        .root()
-        .children_recursive()
-        .filter(|n| n.accesskit_node().role() == egui::accesskit::Role::ComboBox)
-        .map(|n| n.accesskit_node().label().unwrap_or_default().to_string())
-        .collect();
-    assert!(combos.iter().any(|l| l == "Baud rate"), "got {combos:?}");
-    assert!(!combos.iter().any(|l| l == "Parity"), "got {combos:?}");
+    (h, bench)
+}
+
+fn stored_baud(h: &Harness<'_, App>, id: Id) -> Option<u32> {
+    h.state()
+        .config_for_test()
+        .session(id)
+        .unwrap()
+        .settings
+        .serial_baud
+}
+
+#[test]
+fn a_baud_rate_can_be_typed() {
+    let (mut h, id) = baud_harness();
+    h.get_by_label("Baud rate").click();
+    h.key_press_modifiers(egui::Modifiers::COMMAND, egui::Key::A);
+    h.get_by_label("Baud rate").type_text("74880");
+    h.key_press(egui::Key::Enter);
+    h.run_steps(4);
+    assert_eq!(stored_baud(&h, id), Some(74880));
+    assert!(h.query_by_label_contains("must be").is_none());
+}
+
+#[test]
+fn a_baud_rate_that_is_not_a_number_is_refused_with_a_message() {
+    let (mut h, id) = baud_harness();
+    for (bad, message) in [
+        ("0", "The baud rate must be above zero"),
+        ("fast", "Type the baud rate as a whole number, like 9600"),
+    ] {
+        h.get_by_label("Baud rate").click();
+        h.key_press_modifiers(egui::Modifiers::COMMAND, egui::Key::A);
+        h.get_by_label("Baud rate").type_text(bad);
+        h.key_press(egui::Key::Enter);
+        h.run_steps(4);
+        assert_eq!(stored_baud(&h, id), None, "{bad} was stored");
+        assert!(
+            h.query_by_label(message).is_some(),
+            "no message for {bad:?}"
+        );
+    }
+}
 
 fn files_form_harness() -> Harness<'static, App> {
     use crate::sftp_pane::SftpPane;

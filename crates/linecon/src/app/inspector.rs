@@ -251,8 +251,18 @@ macro_rules! number_row {
     }};
 }
 
-pub(super) const BAUD_PRESETS: [u32; 9] =
-    [1200, 2400, 4800, 9600, 19200, 38400, 57600, 115200, 230400];
+pub(super) const BAUD_PRESETS: [u32; 12] = [
+    300, 1200, 2400, 4800, 9600, 19200, 38400, 57600, 115200, 230400, 460800, 921600,
+];
+
+/// A typed baud rate: a whole number above zero, or why it is not one.
+pub(super) fn parse_baud(text: &str) -> Result<u32, &'static str> {
+    match text.trim().parse::<u32>() {
+        Ok(0) => Err("The baud rate must be above zero"),
+        Ok(rate) => Ok(rate),
+        Err(_) => Err("Type the baud rate as a whole number, like 9600"),
+    }
+}
 
 #[allow(clippy::too_many_arguments)]
 pub(super) fn settings_rows(
@@ -797,20 +807,56 @@ fn serial_rows(ui: &mut Ui, r: &Resolved, o: &mut Overrides, chrome: &Chrome) ->
             changed = true;
         }
         let baud = o.serial_baud.unwrap_or(r.serial_baud.value);
-        let combo = egui::ComboBox::from_id_salt("baud")
-            .selected_text(baud.to_string())
-            .show_ui(ui, |ui| {
-                for preset in BAUD_PRESETS {
-                    if ui
-                        .selectable_label(preset == baud, preset.to_string())
-                        .clicked()
-                    {
-                        o.serial_baud = Some(preset);
-                        changed = true;
+        // Typed, with the usual rates in a list beside it. What is stored is the same number.
+        let state_id = ui.make_persistent_id("baud-typed");
+        let (mut text, mut problem): (String, Option<&'static str>) = ui
+            .data(|d| d.get_temp(state_id))
+            .unwrap_or((baud.to_string(), None));
+        ui.horizontal(|ui| {
+            let edit = ui.add(
+                egui::TextEdit::singleline(&mut text)
+                    .id_salt("baud")
+                    .desired_width(90.0),
+            );
+            edit.clone().labelled_by(header.label);
+            if edit.changed() {
+                problem = None;
+            }
+            if edit.lost_focus() {
+                match parse_baud(&text) {
+                    Ok(rate) => {
+                        if rate != baud {
+                            o.serial_baud = Some(rate);
+                            changed = true;
+                        }
+                        text = rate.to_string();
+                        problem = None;
                     }
+                    Err(why) => problem = Some(why),
                 }
-            });
-        combo.response.labelled_by(header.label);
+            } else if !edit.has_focus() && problem.is_none() {
+                text = baud.to_string();
+            }
+            egui::ComboBox::from_id_salt("baud-presets")
+                .selected_text("Common rates")
+                .show_ui(ui, |ui| {
+                    for preset in BAUD_PRESETS {
+                        if ui
+                            .selectable_label(preset == baud, preset.to_string())
+                            .clicked()
+                        {
+                            o.serial_baud = Some(preset);
+                            text = preset.to_string();
+                            problem = None;
+                            changed = true;
+                        }
+                    }
+                });
+            if let Some(why) = problem {
+                ui.label(RichText::new(why).color(chrome.danger).small());
+            }
+        });
+        ui.data_mut(|d| d.insert_temp(state_id, (text, problem)));
         number_row!(
             ui,
             "Data bits",
@@ -1668,5 +1714,20 @@ impl App {
                     }
                 });
         }
+    }
+}
+
+#[cfg(test)]
+mod baud_tests {
+    use super::*;
+
+    #[test]
+    fn the_baud_presets_include_the_slow_and_fast_rates() {
+        for rate in [300, 460800, 921600] {
+            assert!(BAUD_PRESETS.contains(&rate));
+        }
+        assert_eq!(parse_baud(" 9600 "), Ok(9600));
+        assert!(parse_baud("0").is_err());
+        assert!(parse_baud("-5").is_err());
     }
 }
