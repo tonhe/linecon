@@ -2357,7 +2357,30 @@ fn a_delivered_install_result_is_not_undone_by_the_real_thread() {
     h.state_mut()
         .finish_update_install_for_test(Err("the download stopped halfway".to_string()));
     h.run_steps(3);
+    h.state_mut().pause_update_results_for_test();
     h.get_by_label("Try again").click();
+    h.step();
+    h.state_mut().hold_update_thread_result_for_test();
+    h.state_mut()
+        .finish_update_install_for_test(Err("still failing".to_string()));
+    h.run_steps(3);
+    h.get_by_label_contains("still failing");
+    h.get_by_label("Close");
+}
+
+/// The same, when the real thread reports before the next frame. The thread fails at once,
+/// so on a busy machine this is the usual order, and the test above once failed on it.
+#[test]
+fn a_delivered_install_result_holds_when_the_real_thread_reports_before_a_frame() {
+    let mut h = harness(app_with_updates(Some(false)));
+    h.state_mut().hide_sidebar_for_test();
+    h.state_mut()
+        .finish_update_install_for_test(Err("the download stopped halfway".to_string()));
+    h.run_steps(3);
+    h.state_mut().pause_update_results_for_test();
+    h.get_by_label("Try again").click();
+    h.step();
+    std::thread::sleep(std::time::Duration::from_millis(500));
     h.step();
     h.state_mut().hold_update_thread_result_for_test();
     h.state_mut()
