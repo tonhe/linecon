@@ -335,6 +335,15 @@ impl App {
 
         self.search_bar(ui, id, rect, font_size, chrome);
         self.connection_card(ui, id, rect, chrome);
+
+        // Last, so the rest of this pane's frame is drawn and broadcast first.
+        if let Some(command) = output.menu_command {
+            // The menu acts on the pane it was opened over.
+            if let Some(tab) = self.current_tab_mut() {
+                tab.focused = id;
+            }
+            self.run_command(&ctx, command);
+        }
     }
 
     fn log_bar(&mut self, ui: &mut Ui, id: PaneId, bar: Rect, problem: &str, chrome: &Chrome) {

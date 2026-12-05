@@ -5475,18 +5475,25 @@ fn highlighting_is_a_terminal_setting_that_applies_at_once() {
 
 /// Right-clicks the middle of the first pane of the first window.
 fn right_click_terminal(h: &mut Harness<'static, App>) {
+    right_click_terminal_with(h, egui::Modifiers::NONE);
+}
+
+fn right_click_terminal_with(h: &mut Harness<'static, App>, modifiers: egui::Modifiers) {
     let at = h.state().window_pane_rects_for_test(0)[0].1.center();
     h.hover_at(at);
     h.run();
+    // The keys are held down for the whole click, as a person's would be.
+    h.event(egui::Event::ModifiersChanged(modifiers));
     for pressed in [true, false] {
         h.event(egui::Event::PointerButton {
             pos: at,
             button: egui::PointerButton::Secondary,
             pressed,
-            modifiers: egui::Modifiers::NONE,
+            modifiers,
         });
         h.run();
     }
+    h.event(egui::Event::ModifiersChanged(egui::Modifiers::NONE));
     h.run_steps(2);
 }
 
@@ -14182,4 +14189,82 @@ fn a_typed_password_says_it_is_not_saved_until_save_password_is_pressed() {
     h.get_by_label("Save password").click();
     h.run_steps(3);
     assert!(h.query_by_label("Not saved yet").is_none());
+}
+
+fn menu_app() -> egui_kittest::Harness<'static, App> {
+    let s = sample();
+    let core_sw = s.core_sw;
+    let mut app = s.app;
+    app.add_demo_tab("core-sw1", Some(core_sw), b"hello\r\n");
+    app.config.overrides_mut(core_sw).unwrap().right_click = Some(linecon_config::RightClick::Menu);
+    let mut h = harness(app);
+    h.run_steps(3);
+    h
+}
+
+#[test]
+fn right_click_menu_has_the_whole_set() {
+    let mut h = menu_app();
+    right_click_terminal(&mut h);
+    for label in [
+        "Copy",
+        "Paste",
+        "Select All",
+        "Search",
+        "Clear Scrollback",
+        "Clear Screen and Scrollback",
+        "Split Right",
+        "Split Down",
+    ] {
+        assert!(h.query_by_label(label).is_some(), "the menu has {label}");
+    }
+}
+
+#[test]
+fn right_click_menu_select_all_selects_the_screen() {
+    let mut h = menu_app();
+    right_click_terminal(&mut h);
+    h.get_by_label("Select All").click();
+    h.run_steps(3);
+    let text = h.state().focused_selection_for_test().unwrap_or_default();
+    assert!(text.contains("hello"), "{text:?}");
+}
+
+#[test]
+fn right_click_menu_search_and_split_act_on_the_pane() {
+    let mut h = menu_app();
+    right_click_terminal(&mut h);
+    h.get_by_label("Search").click();
+    h.run_steps(3);
+    assert!(h.state().search_open_for_test());
+    right_click_terminal(&mut h);
+    let before = h.state().pane_count();
+    h.get_by_label("Split Right").click();
+    h.run_steps(3);
+    assert_eq!(h.state().pane_count(), before + 1);
+}
+
+#[test]
+fn right_click_menu_clears_the_screen() {
+    let mut h = menu_app();
+    assert!(h.state().focused_screen_contains("hello"));
+    right_click_terminal(&mut h);
+    h.get_by_label("Clear Screen and Scrollback").click();
+    h.run_steps(3);
+    assert!(!h.state().focused_screen_contains("hello"));
+}
+
+#[test]
+fn ctrl_right_click_opens_the_menu_while_right_click_pastes() {
+    let s = sample();
+    let core_sw = s.core_sw;
+    let mut app = s.app;
+    app.add_demo_tab("core-sw1", Some(core_sw), b"hello\r\n");
+    let mut h = harness(app);
+    h.run_steps(3);
+    right_click_terminal(&mut h);
+    assert!(h.query_by_label("Select All").is_none());
+    right_click_terminal_with(&mut h, egui::Modifiers::COMMAND);
+    assert!(h.query_by_label("Select All").is_some());
+    assert!(h.query_by_label("Split Down").is_some());
 }
