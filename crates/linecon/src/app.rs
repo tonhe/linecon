@@ -470,6 +470,7 @@ pub(crate) enum Command {
     /// Starts or stops logging the focused pane.
     ToggleLogging,
     OpenLogFolder,
+    ShowAgentLog,
     OpenCurrentLog,
     ToggleAgentServer,
     CheckForUpdates,
@@ -783,6 +784,8 @@ pub struct App {
     /// The proposal whose text has been scrolled to the end, so it can be approved.
     proposal_end_seen: Option<u64>,
     proposal_scroll_end: bool,
+    /// A decision typed as a chord this frame: `true` approves, `false` denies.
+    chord_decision: Option<bool>,
     proposal_area: egui::Rect,
     proposal_card_right: f32,
     /// The proposal the box showed last frame, and when that one first appeared.
@@ -1135,6 +1138,7 @@ impl App {
             proposal_edit: None,
             proposal_end_seen: None,
             proposal_scroll_end: false,
+            chord_decision: None,
             proposal_area: egui::Rect::NOTHING,
             proposal_card_right: 0.0,
             proposal_shown: None,
@@ -1540,6 +1544,35 @@ impl App {
         if let Some(o) = o {
             o.log_dir = Some(dir);
             self.dirty = true;
+        }
+    }
+
+    /// Opens the folder of a file with the file selected where the system can do that.
+    fn reveal_selecting(&mut self, file: &std::path::Path) {
+        #[cfg(test)]
+        {
+            self.revealed = Some(file.to_path_buf());
+        }
+        #[cfg(not(test))]
+        {
+            let started = if cfg!(windows) {
+                let program = linecon_config::system_tool::windows_program("explorer", false);
+                let mut arg = std::ffi::OsString::from("/select,");
+                arg.push(file);
+                std::process::Command::new(program).arg(arg).spawn()
+            } else if cfg!(target_os = "macos") {
+                std::process::Command::new("open")
+                    .arg("-R")
+                    .arg(file)
+                    .spawn()
+            } else {
+                // xdg-open cannot select a file, so the folder opens.
+                let dir = file.parent().unwrap_or(file).to_path_buf();
+                return self.reveal(&dir);
+            };
+            if let Err(e) = started {
+                self.error = Some(format!("Could not open {}: {e}", file.display()));
+            }
         }
     }
 
@@ -2111,6 +2144,7 @@ impl App {
                     None => self.info = Some("This pane has no log yet.".to_string()),
                 }
             }
+            Command::ShowAgentLog => self.show_agent_log(),
             Command::ToggleAgentServer => {
                 self.config.mcp_enabled = !self.config.mcp_enabled;
                 self.dirty = true;
@@ -2198,6 +2232,7 @@ impl App {
     }
 
     fn handle_shortcuts(&mut self, ctx: &egui::Context) {
+        self.take_decision_chords(ctx);
         if self.new_session.is_some()
             || self.pending_delete.is_some()
             || self.pending_connect_all.is_some()
