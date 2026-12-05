@@ -72,8 +72,9 @@ impl App {
     fn do_close(&mut self, ctx: &egui::Context, ask: CloseAsk) {
         match ask {
             CloseAsk::Quit => {
-                self.quitting = true;
-                ctx.send_viewport_cmd(egui::ViewportCommand::Close);
+                if self.can_leave(Leave::Quit) {
+                    self.finish_leaving(ctx, Leave::Quit);
+                }
             }
             CloseAsk::Pane(id) => self.close_pane(id),
             CloseAsk::Tab(_) => {
@@ -97,6 +98,8 @@ impl App {
         if connected > 0 && !self.config.skip_close_confirm {
             ctx.send_viewport_cmd(egui::ViewportCommand::CancelClose);
             self.close_ask = Some(CloseAsk::Quit);
+        } else if !self.can_leave(Leave::Quit) {
+            ctx.send_viewport_cmd(egui::ViewportCommand::CancelClose);
         }
     }
 
@@ -347,15 +350,17 @@ impl App {
             "usernames and key paths, never passwords",
             Command::ExportSessions { with_logins: true },
         );
-        add(
-            "Export snippets to a file",
-            "share them by dropping it on a window",
-            Command::ExportSnippets,
-        );
         let scope = self
             .focused_pane()
             .and_then(|id| self.panes.get(&id))
             .and_then(|e| e.pane.spec.session_id);
+        if !self.config.snippets_for(scope).is_empty() {
+            add(
+                "Export snippets to a file",
+                "share them by dropping it on a window",
+                Command::ExportSnippets,
+            );
+        }
         for snippet in self.config.snippets_for(scope) {
             items.push(PaletteItem {
                 label: format!("Run: {}", snippet.name),
@@ -968,6 +973,151 @@ impl App {
                     }
                 }
             }
+        }
+    }
+}
+
+/// What the program was about to do when the settings turned out not to be saved.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub(super) enum Leave {
+    Quit,
+    Restart,
+}
+
+/// The question shown when leaving would lose changes that could not be written.
+pub(super) struct UnsavedAsk {
+    leave: Leave,
+    pub(super) copy_path: String,
+    note: Option<String>,
+}
+
+impl App {
+    /// Whether the settings are safe on disk. Tries once more first. When they are not, asks
+    /// what to do and returns false, and the caller stops.
+    pub(super) fn can_leave(&mut self, leave: Leave) -> bool {
+        self.save_now();
+        if !self.dirty {
+            return true;
+        }
+        if self.unsaved.is_none() {
+            let copy_path = directories::UserDirs::new()
+                .map(|d| d.home_dir().to_path_buf())
+                .unwrap_or_default()
+                .join("linecon0-settings.toml")
+                .display()
+                .to_string();
+            self.unsaved = Some(UnsavedAsk {
+                leave,
+                copy_path,
+                note: None,
+            });
+        }
+        false
+    }
+
+    pub(super) fn restart_after_update(&mut self, ctx: &egui::Context) {
+        let started = update::program_path().and_then(|exe| update::restart(&exe));
+        match started {
+            Ok(()) => {
+                self.quitting = true;
+                ctx.send_viewport_cmd(egui::ViewportCommand::Close)
+            }
+            // The update is in place either way: only the automatic start failed.
+            Err(e) => {
+                self.error = Some(format!(
+                    "Updated, but could not start the new version ({e}). Close linecon0 \
+                     and open it again to finish."
+                ))
+            }
+        }
+    }
+
+    fn finish_leaving(&mut self, ctx: &egui::Context, leave: Leave) {
+        match leave {
+            Leave::Quit => {
+                self.quitting = true;
+                ctx.send_viewport_cmd(egui::ViewportCommand::Close);
+            }
+            Leave::Restart => self.restart_after_update(ctx),
+        }
+    }
+
+    pub(super) fn unsaved_overlay(&mut self, ctx: &egui::Context, chrome: &Chrome) {
+        let Some(mut ask) = self.unsaved.take() else {
+            return;
+        };
+        let reason = if self.held_elsewhere {
+            "Another linecon0 window has the settings open, so this one cannot save them"
+                .to_string()
+        } else if self.config_error.is_some() {
+            "The settings file could not be read when linecon0 started, so nothing from this \
+             run is saved to it"
+                .to_string()
+        } else {
+            self.save_error
+                .as_deref()
+                .map(|e| e.trim_start_matches("Could not save settings, retrying: "))
+                .unwrap_or("the settings file could not be written")
+                .to_string()
+        };
+        // Read first: the modal takes Escape for itself.
+        let stay_key = ctx.input(|i| i.key_pressed(egui::Key::Escape));
+        let mut keep_open = true;
+        let mut quit_anyway = false;
+        let mut try_again = false;
+        let mut save_copy = false;
+        egui::Modal::new(egui::Id::unique("linecon-unsaved")).show(ctx, |ui| {
+            ui.set_width(420.0);
+            ui.label(RichText::new("Your latest changes could not be saved").size(15.0));
+            ui.add_space(4.0);
+            ui.label(RichText::new(format!("{reason}.")).color(chrome.muted));
+            ui.add_space(8.0);
+            ui.label("Save a copy somewhere that works:");
+            ui.add(
+                egui::TextEdit::singleline(&mut ask.copy_path)
+                    .desired_width(f32::INFINITY)
+                    .hint_text("Path of the file to write"),
+            );
+            if let Some(note) = &ask.note {
+                ui.label(RichText::new(note).color(chrome.muted));
+            }
+            ui.add_space(10.0);
+            ui.horizontal(|ui| {
+                let again = ui.button("Try again");
+                if ui.memory(|m| m.focused().is_none()) {
+                    again.request_focus();
+                }
+                try_again = again.clicked();
+                save_copy = ui.button("Save a copy").clicked();
+                let quit = egui::Button::new(RichText::new("Quit anyway").color(chrome.danger));
+                quit_anyway = ui.add(quit).clicked();
+                if ui.button("Cancel").clicked() || stay_key {
+                    keep_open = false;
+                }
+            });
+        });
+        if save_copy {
+            let path = std::path::PathBuf::from(ask.copy_path.trim());
+            ask.note = Some(match linecon_config::save(&path, &self.config) {
+                Ok(()) => format!("Saved a copy to {}.", path.display()),
+                Err(e) => format!("Could not save the copy: {e}."),
+            });
+        }
+        if try_again {
+            self.last_failed_save = None;
+            self.save_now();
+            if !self.dirty {
+                self.finish_leaving(ctx, ask.leave);
+                return;
+            }
+            ask.note = Some("Still could not save.".to_string());
+        }
+        if quit_anyway {
+            self.finish_leaving(ctx, ask.leave);
+            return;
+        }
+        if keep_open {
+            self.unsaved = Some(ask);
         }
     }
 }

@@ -354,7 +354,7 @@ struct PaneEntry {
     pending_login: Option<PendingLogin>,
 }
 
-#[derive(Clone, Copy, PartialEq, Eq)]
+#[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
 enum InspectTarget {
     Root,
     Node(Id),
@@ -520,6 +520,8 @@ pub struct App {
     location: ConfigLocation,
     config_error: Option<ConfigProblem>,
     save_error: Option<String>,
+    /// Set while the settings could not be saved and the program is about to stop.
+    unsaved: Option<overlays::UnsavedAsk>,
     last_failed_save: Option<Instant>,
     saver: saver::Saver,
     /// Held for as long as this window owns the config folder.
@@ -642,6 +644,8 @@ pub struct App {
     /// The proposal whose text has been scrolled to the end, so it can be approved.
     proposal_end_seen: Option<u64>,
     proposal_scroll_end: bool,
+    proposal_area: egui::Rect,
+    proposal_card_right: f32,
     /// The proposal the box showed last frame, and when that one first appeared.
     proposal_shown: Option<(u64, Option<std::time::Instant>)>,
     /// How long Approve stays off after the shown proposal changes. Tests set it.
@@ -876,6 +880,7 @@ impl App {
             location,
             config_error,
             save_error: None,
+            unsaved: None,
             last_failed_save: None,
             saver: saver::Saver::default(),
             _instance_lock: instance_lock.flatten(),
@@ -954,6 +959,8 @@ impl App {
             proposal_edit: None,
             proposal_end_seen: None,
             proposal_scroll_end: false,
+            proposal_area: egui::Rect::NOTHING,
+            proposal_card_right: 0.0,
             proposal_shown: None,
             approve_hold: agent::APPROVE_HOLD,
             vault,
@@ -1572,8 +1579,21 @@ impl App {
             }
             Command::Search => {
                 if let Some(entry) = focused.and_then(|id| self.panes.get_mut(&id)) {
-                    entry.search.open = !entry.search.open;
-                    ctx.memory_mut(|m| m.request_focus(egui::Id::unique("linecon-search")));
+                    // Open already: the keyboard goes to the box with its text selected,
+                    // as in a browser. Esc and the close button are what close it.
+                    entry.search.open = true;
+                    let field = panes::search_field_id(focused.unwrap());
+                    let len = entry.search.query.chars().count();
+                    let mut state =
+                        egui::text_edit::TextEditState::load(ctx, field).unwrap_or_default();
+                    state
+                        .cursor
+                        .set_char_range(Some(egui::text::CCursorRange::two(
+                            egui::text::CCursor::new(0),
+                            egui::text::CCursor::new(len),
+                        )));
+                    state.store(ctx, field);
+                    ctx.memory_mut(|m| m.request_focus(field));
                 }
             }
             Command::GlobalSettings => self.inspector = Some(InspectTarget::Root),
@@ -1804,6 +1824,14 @@ impl App {
             }
         }
         // The menu names one key for each direction.
+        for (key, direction) in [
+            (Key::ArrowDown, Direction::Down),
+            (Key::ArrowUp, Direction::Up),
+        ] {
+            if pressed(key, Modifiers::ALT | Modifiers::SHIFT) {
+                self.run_command(ctx, Command::MoveDivider(direction));
+            }
+        }
         if pressed(Key::ArrowDown, Modifiers::ALT) {
             self.run_command(ctx, Command::NextPane);
         }
@@ -2069,6 +2097,7 @@ impl App {
         self.delete_login_overlay(&ctx, &chrome);
         self.window_close_request(&ctx);
         self.close_ask_overlay(&ctx, &chrome);
+        self.unsaved_overlay(&ctx, &chrome);
         self.about_overlay(&ctx, &chrome);
         self.session_manager(&ctx, &chrome);
         if self
