@@ -281,6 +281,7 @@ fn prompts_and_host_keys_appear_as_cards() {
         fields: vec![PromptField {
             text: "admin@10.20.0.2's password: ".into(),
             echo: false,
+            hover: None,
         }],
     }));
     h.run_steps(3);
@@ -1564,6 +1565,7 @@ fn password_prompt_harness(jump: bool) -> Harness<'static, App> {
         fields: vec![PromptField {
             text: "admin@sw1's password: ".into(),
             echo: false,
+            hover: None,
         }],
     }));
     let mut h = harness(s.app);
@@ -1616,6 +1618,7 @@ fn the_show_button_goes_back_to_hidden_after_the_prompt_closes() {
         fields: vec![PromptField {
             text: "admin@sw1's password: ".into(),
             echo: false,
+            hover: None,
         }],
     }));
     h.run_steps(3);
@@ -1634,6 +1637,7 @@ fn an_echoed_prompt_field_has_no_show_button() {
         fields: vec![PromptField {
             text: "login: ".into(),
             echo: true,
+            hover: None,
         }],
     }));
     let mut h = harness(s.app);
@@ -1653,6 +1657,7 @@ fn a_wrong_key_passphrase_is_an_error_apart_from_the_help_text() {
         fields: vec![PromptField {
             text: "Passphrase".into(),
             echo: false,
+            hover: None,
         }],
     }));
     let mut h = harness(s.app);
@@ -1704,6 +1709,7 @@ fn converted_key_prompt() -> Prompt {
         fields: vec![PromptField {
             text: "Passphrase".into(),
             echo: false,
+            hover: None,
         }],
     }
 }
@@ -1717,8 +1723,36 @@ fn putty_key_prompt() -> Prompt {
         fields: vec![PromptField {
             text: "Passphrase for key \"lab@bench\": ".into(),
             echo: false,
+            hover: None,
         }],
     }
+}
+
+/// The key prompt's label is short; hovering it shows the whole path (#468).
+#[test]
+fn the_key_prompt_label_shows_the_full_key_path_on_hover() {
+    let mut prompt = converted_key_prompt();
+    prompt.fields[0].hover = Some("/home/sam/.ssh/keys/lab/id_ed25519".into());
+    let mut h = key_login_harness(prompt, "/keys/id_ed25519", |_| {});
+    assert!(h
+        .query_by_label_contains("/home/sam/.ssh/keys/lab/id_ed25519")
+        .is_none());
+    // The label is the one node with this value that is not the field itself.
+    h.get_all_by_value("Passphrase").next().unwrap().hover();
+    h.run_steps(8);
+    h.get_by_label_contains("/home/sam/.ssh/keys/lab/id_ed25519");
+}
+
+/// PuTTY's own wording puts the whole path in the label. The card shows "Passphrase" and keeps
+/// the path for hover, in the terminal and in the file browser alike (#312).
+#[test]
+fn a_putty_key_prompt_gets_the_short_label_and_the_path_on_hover() {
+    let mut h = key_login_harness(putty_key_prompt(), "/keys/id_ed25519", |_| {});
+    assert!(h.query_by_label_contains("Passphrase for key").is_none());
+    assert!(h.query_by_label_contains("lab@bench").is_none());
+    h.get_all_by_value("Passphrase").next().unwrap().hover();
+    h.run_steps(8);
+    h.get_by_label("lab@bench");
 }
 
 fn is_ticked(h: &Harness<'_, App>, label: &str) -> bool {
@@ -1767,6 +1801,7 @@ fn a_password_prompt_offers_the_login_not_the_passphrase() {
         fields: vec![PromptField {
             text: "lab@10.20.0.2's password: ".into(),
             echo: false,
+            hover: None,
         }],
     };
     let h = key_login_harness(password, "/keys/id_ed25519", |_| {});
@@ -1970,6 +2005,7 @@ fn enter_answers_the_password_prompt() {
         fields: vec![PromptField {
             text: "admin@sw1's password: ".into(),
             echo: false,
+            hover: None,
         }],
     }));
     let mut h = harness(s.app);
@@ -7633,6 +7669,7 @@ fn prompt_card_fits(instruction_lines: usize, fields: usize, size: egui::Vec2) {
             .map(|n| PromptField {
                 text: format!("Field {n}: "),
                 echo: true,
+                hover: None,
             })
             .collect(),
         error: None,
@@ -8921,6 +8958,7 @@ fn tab_window_move_keeps_prompt_card_text() {
         fields: vec![PromptField {
             text: "Username: ".into(),
             echo: true,
+            hover: None,
         }],
     }));
     let mut h = harness(app);
@@ -13027,6 +13065,7 @@ fn hidden(text: &str) -> PromptField {
     PromptField {
         text: text.into(),
         echo: false,
+        hover: None,
     }
 }
 
@@ -13048,6 +13087,7 @@ fn remembering_a_username_and_password_prompt_saves_both_and_reconnect_answers_i
         PromptField {
             text: "Username: ".into(),
             echo: true,
+            hover: None,
         },
         hidden("Password: "),
     ];

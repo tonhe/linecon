@@ -698,6 +698,7 @@ mod tests {
             fields: vec![PromptField {
                 text: format!("Passphrase for key \"{path}\": "),
                 echo: false,
+                hover: None,
             }],
         }
     }
