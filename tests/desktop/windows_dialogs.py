@@ -357,7 +357,7 @@ def main():
 
     app = Application(backend="uia").start(exe, timeout=30, wait_for_idle=False)
     try:
-        window = app.window(title="linecon0")
+        window = app.window(title_re="(.* - )?linecon0$")
         window.wait("visible ready", timeout=60)
         window.set_focus()
 
