@@ -810,6 +810,7 @@ fn serial_rows(ui: &mut Ui, r: &Resolved, o: &mut Overrides, chrome: &Chrome) ->
                     }
                 }
             });
+        combo.response.labelled_by(header.label);
         number_row!(
             ui,
             "Data bits",
@@ -843,7 +844,6 @@ fn serial_rows(ui: &mut Ui, r: &Resolved, o: &mut Overrides, chrome: &Chrome) ->
                 }
             }
         });
-        combo.response.labelled_by(header.label);
         let header = row_header(
             ui,
             "Flow control",
