@@ -598,33 +598,29 @@ fn font_row(ui: &mut Ui, font: FontRow, chrome: &Chrome) -> bool {
         .chosen
         .clone()
         .unwrap_or_else(|| BUILT_IN_FONT.to_string());
-    let combo = combo_box(ui, "terminal-font")
-        .selected_text(&shown)
-        .width(220.0)
-        .show_ui(ui, |ui| {
-            if ui
-                .selectable_label(font.chosen.is_none(), BUILT_IN_FONT)
-                .clicked()
-            {
-                *font.chosen = None;
-                changed = true;
-            }
-            match font.families {
-                None => {
-                    ui.label(RichText::new("Looking for installed fonts…").color(chrome.muted));
-                }
-                Some(families) => {
-                    for name in families {
-                        let on = font.chosen.as_deref() == Some(name.as_str());
-                        if ui.selectable_label(on, name).clicked() {
-                            *font.chosen = Some(name.clone());
-                            changed = true;
-                        }
-                    }
-                }
-            }
-        });
-    combo.response.labelled_by(label.id);
+    let families = font.families.unwrap_or_default();
+    let labels: Vec<&str> = std::iter::once(BUILT_IN_FONT)
+        .chain(families.iter().map(String::as_str))
+        .collect();
+    let at = match font.chosen.as_deref() {
+        None => Some(0),
+        Some(name) => families.iter().position(|f| f == name).map(|i| i + 1),
+    };
+    let (combo, picked) = pick_list(
+        ui,
+        "terminal-font",
+        |c| c.selected_text(&shown).width(220.0),
+        &labels,
+        at,
+    );
+    if let Some(index) = picked {
+        *font.chosen = index.checked_sub(1).map(|i| families[i].clone());
+        changed = true;
+    }
+    combo.labelled_by(label.id);
+    if font.families.is_none() {
+        ui.label(RichText::new("Looking for installed fonts…").color(chrome.muted));
+    }
     if font.missing {
         if let Some(name) = font.chosen.as_deref() {
             ui.label(

@@ -13336,6 +13336,32 @@ fn the_terminal_font_can_be_chosen_from_the_installed_ones() {
 }
 
 #[test]
+fn the_terminal_font_list_works_from_the_keyboard() {
+    use egui::accesskit::Role;
+    let mut app = App::new(location());
+    app.set_system_fonts_for_test(installed_fonts());
+    app.inspect_root_for_test();
+    let mut h = harness(app);
+    h.run_steps(3);
+    h.get_by_label("Terminal").click();
+    h.run_steps(3);
+    row_control(&h, Role::ComboBox, "Font").focus();
+    h.run_steps(2);
+    // The list opens on the built-in font; the installed one is next.
+    press(&mut h, egui::Key::ArrowDown);
+    assert!(
+        h.query_by_label("JetBrains Mono").is_some(),
+        "Down opens the list"
+    );
+    press(&mut h, egui::Key::ArrowDown);
+    press(&mut h, egui::Key::Enter);
+    assert_eq!(
+        h.state().config.terminal_font.as_deref(),
+        Some("JetBrains Mono")
+    );
+}
+
+#[test]
 fn a_saved_terminal_font_is_used_from_the_start() {
     let mut app = App::new(location());
     app.set_system_fonts_for_test(installed_fonts());
