@@ -382,7 +382,12 @@ def main():
         device.record("dragging over a word copies exactly that word", got == "beta", f": clipboard {got!r}")
 
         set_clipboard(SENTINEL)
-        mouse.double_click(coords=(cell_x(g, 14, 0.5), cell_y(g, 0)))
+        # Rest the pointer on the word first, as the drag does: the window sees the pointer
+        # over the terminal for a frame before the two clicks arrive.
+        word = (cell_x(g, 14, 0.5), cell_y(g, 0))
+        mouse.move(coords=word)
+        time.sleep(0.5)
+        mouse.double_click(coords=word)
         time.sleep(1)
         got = get_clipboard()
         device.record("double-clicking a word copies that word", got == "gamma", f": clipboard {got!r}")
