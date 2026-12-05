@@ -892,6 +892,33 @@ fn handle_mouse(
             press_side,
         ));
     } else if response.dragged_by(PointerButton::Primary) && anchor.is_some() {
+        // With the pointer above or below the pane the view scrolls that way, faster the
+        // further out the pointer is, and the selection follows the edge row.
+        let past = if pos.y < rect.top() {
+            rect.top() - pos.y
+        } else if pos.y > rect.bottom() {
+            rect.bottom() - pos.y
+        } else {
+            0.0
+        };
+        let mut point = point;
+        if past != 0.0 {
+            let key = response.id.with("drag-scroll");
+            let dt = ctx.input(|i| i.stable_dt).min(0.1);
+            let owed =
+                ctx.data(|d| d.get_temp::<f32>(key)).unwrap_or(0.0) + (past / cell.y) * 8.0 * dt;
+            let whole = owed.trunc();
+            ctx.data_mut(|d| d.insert_temp(key, owed - whole));
+            let mut core = pane.shared.core.lock().unwrap();
+            if whole != 0.0 {
+                core.scroll(Scroll::Delta(whole as i32));
+            }
+            let now = core.term.grid().display_offset() as i32;
+            let edge = if past > 0.0 { 0 } else { size.rows as i32 - 1 };
+            point = Point::new(Line(edge - now), point.column);
+            drop(core);
+            ctx.request_repaint();
+        }
         if let Some(selection) = pane.shared.core.lock().unwrap().term.selection.as_mut() {
             selection.update(point, side);
         }
