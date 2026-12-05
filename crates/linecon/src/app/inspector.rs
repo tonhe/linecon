@@ -2,6 +2,9 @@
 
 use super::*;
 
+/// Telnet and Raw use the login only for a jump host.
+const LOGIN_JUMP_ONLY: &str = "Used for the jump host only.";
+
 /// One Tab stop, as a radio group is: Tab lands on the current choice and the arrow keys
 /// change it, so reaching the host does not mean stepping over every protocol.
 fn protocol_choice(ui: &mut Ui, current: &mut Protocol) -> bool {
@@ -100,15 +103,32 @@ pub(super) fn target_editor(
     if target.protocol == Protocol::Serial {
         let line_label = label(ui, "Serial device");
         let ports = crate::serial_ports::list_ports();
-        if !ports.is_empty() {
+        if ports.is_empty() {
+            ui.label(
+                RichText::new("No serial adapters found. Plug one in, or type the device name.")
+                    .size(12.0)
+                    .color(chrome.muted),
+            );
+        } else {
             ui.horizontal_wrapped(|ui| {
-                for port in ports {
-                    if ui.selectable_label(target.line == port, &port).clicked() {
-                        target.line = port;
+                for port in &ports {
+                    if ui
+                        .selectable_label(target.line == port.name, &port.label)
+                        .clicked()
+                    {
+                        target.line.clone_from(&port.name);
                         changed = true;
                     }
                 }
             });
+        }
+        let saved = target.line.trim();
+        if !saved.is_empty() && !ports.iter().any(|p| p.name == saved) {
+            ui.label(
+                RichText::new(format!("{saved} is not plugged in."))
+                    .size(12.0)
+                    .color(chrome.muted),
+            );
         }
         changed |= ui
             .add(
@@ -234,6 +254,37 @@ macro_rules! number_row {
     }};
 }
 
+/// A drop-down list that stays beside its box and ends on a whole row. It is as tall as the
+/// room below or above the box allows (up to what it needs), and a scroll bar that stays
+/// visible shows when there are more rows. egui's own height is a fixed 200 points, which
+/// cut the last row in half in a large window and found no room at all in a small one.
+pub(super) fn combo_box(ui: &Ui, salt: &str) -> egui::ComboBox<'static> {
+    let spacing = ui.spacing();
+    let pitch = spacing.interact_size.y + spacing.item_spacing.y;
+    let screen = ui.ctx().content_rect();
+    let top = ui.cursor().min.y;
+    let box_height = spacing.interact_size.y;
+    let below = screen.bottom() - (top + box_height);
+    let above = top - screen.top();
+    let room = below.max(above) - POPUP_FRAME;
+    let height = combo_height(room, pitch, spacing.item_spacing.y);
+    egui::ComboBox::from_id_salt(salt)
+        .height(height)
+        .popup_style(egui::style::StyleModifier::new(|style| {
+            style.spacing.scroll = egui::style::ScrollStyle::solid();
+        }))
+}
+
+/// The popup's own margins and border, which the list height does not include.
+const POPUP_FRAME: f32 = 20.0;
+
+/// The tallest list that fits in `room` and ends on a whole row. Never under three rows.
+/// There is no upper cap: a long list grows to the room above or below its box.
+pub(super) fn combo_height(room: f32, pitch: f32, spacing: f32) -> f32 {
+    let rows = ((room + spacing) / pitch).floor().max(3.0);
+    rows * pitch - spacing
+}
+
 pub(super) const BAUD_PRESETS: [u32; 9] =
     [1200, 2400, 4800, 9600, 19200, 38400, 57600, 115200, 230400];
 
@@ -243,6 +294,7 @@ pub(super) fn settings_rows(
     r: &Resolved,
     o: &mut Overrides,
     theme_names: &[String],
+    jump_choices: &[(String, String)],
     section: SettingsSection,
     default_log_dir: &str,
     folder_action: &mut Option<LogFolderAction>,
@@ -256,7 +308,7 @@ pub(super) fn settings_rows(
         changed |= logging_rows(ui, r, o, default_log_dir, folder_action, chrome);
     }
     if section == SettingsSection::Ssh {
-        changed |= ssh_rows(ui, r, o, chrome);
+        changed |= ssh_rows(ui, r, o, jump_choices, chrome);
     }
     if section == SettingsSection::Serial {
         changed |= serial_rows(ui, r, o, chrome);
@@ -278,7 +330,7 @@ fn terminal_rows(
         changed = true;
     }
     let current = o.theme.clone().unwrap_or_else(|| r.theme.value.clone());
-    let combo = egui::ComboBox::from_id_salt("theme")
+    let combo = combo_box(ui, "theme")
         .selected_text(&current)
         .width(220.0)
         .show_ui(ui, |ui| {
@@ -621,7 +673,41 @@ fn logging_rows(
     changed
 }
 
-fn ssh_rows(ui: &mut Ui, r: &Resolved, o: &mut Overrides, chrome: &Chrome) -> bool {
+/// Saved SSH sessions as jump host suggestions: the label to show and the text to store.
+pub(super) fn jump_host_choices(config: &Config) -> Vec<(String, String)> {
+    fn walk(config: &Config, nodes: &[Node], out: &mut Vec<(String, String)>) {
+        for node in nodes {
+            match node {
+                Node::Folder(folder) => walk(config, &folder.children, out),
+                Node::Session(session) if session.target.protocol == Protocol::Ssh => {
+                    let user = config
+                        .resolve(session.id)
+                        .and_then(|r| r.identity(config).map(|i| i.username.clone()))
+                        .unwrap_or_default();
+                    let value = linecon_engine::settings::JumpHost {
+                        user,
+                        host: session.target.host.clone(),
+                        port: session.target.port.unwrap_or(22),
+                    }
+                    .to_string();
+                    out.push((format!("{} ({value})", session.name), value));
+                }
+                Node::Session(_) => {}
+            }
+        }
+    }
+    let mut out = Vec::new();
+    walk(config, &config.nodes, &mut out);
+    out
+}
+
+fn ssh_rows(
+    ui: &mut Ui,
+    r: &Resolved,
+    o: &mut Overrides,
+    jump_choices: &[(String, String)],
+    chrome: &Chrome,
+) -> bool {
     let mut changed = false;
     toggle_row!(
         ui,
@@ -667,18 +753,49 @@ fn ssh_rows(ui: &mut Ui, r: &Resolved, o: &mut Overrides, chrome: &Chrome) -> bo
         .jump_host
         .clone()
         .unwrap_or_else(|| r.jump_host.value.clone());
-    if ui
-        .add(
-            TextEdit::singleline(&mut jump)
-                .hint_text("None")
-                .desired_width(f32::INFINITY),
-        )
+    let field = ui.add(
+        TextEdit::singleline(&mut jump)
+            .hint_text("user@host:port")
+            .desired_width(f32::INFINITY),
+    );
+    let field = field
         .labelled_by(header.label)
-        .changed()
-    {
+        .on_hover_text("Connect through this host first. User and port are optional.");
+    if field.changed() {
         o.jump_host = Some(jump.clone());
         changed = true;
     }
+    // The suggestions stay up while the field has focus, and for the click that takes the
+    // focus away from it.
+    let open_id = field.id.with("jump-suggestions");
+    let mut open = ui.data(|d| d.get_temp::<bool>(open_id)).unwrap_or(false);
+    if field.has_focus() {
+        open = true;
+    }
+    if open {
+        let typed = jump.trim().to_lowercase();
+        let mut picked = None;
+        for (label, value) in jump_choices
+            .iter()
+            .filter(|(label, value)| {
+                *value != jump.trim() && (typed.is_empty() || label.to_lowercase().contains(&typed))
+            })
+            .take(6)
+        {
+            if ui.selectable_label(false, label).clicked() {
+                picked = Some(value.clone());
+            }
+        }
+        if let Some(value) = picked {
+            jump = value;
+            o.jump_host = Some(jump.clone());
+            changed = true;
+        }
+        if !field.has_focus() && !ui.input(|i| i.pointer.any_down()) {
+            open = false;
+        }
+    }
+    ui.data_mut(|d| d.insert_temp(open_id, open));
     if let Err(e) = linecon_engine::settings::JumpHost::parse(&jump)
         .map(|_| ())
         .or_else(|e| {
@@ -752,7 +869,7 @@ fn serial_rows(ui: &mut Ui, r: &Resolved, o: &mut Overrides, chrome: &Chrome) ->
     let mut changed = false;
     {
         let preset_label = ui.label(RichText::new("Console preset").size(13.0)).id;
-        let preset = egui::ComboBox::from_id_salt("console-preset")
+        let preset = combo_box(ui, "console-preset")
             .selected_text("Choose a cable type")
             .width(260.0)
             .show_ui(ui, |ui| {
@@ -793,6 +910,7 @@ fn serial_rows(ui: &mut Ui, r: &Resolved, o: &mut Overrides, chrome: &Chrome) ->
                     }
                 }
             });
+        combo.response.labelled_by(header.label);
         number_row!(
             ui,
             "Data bits",
@@ -826,7 +944,6 @@ fn serial_rows(ui: &mut Ui, r: &Resolved, o: &mut Overrides, chrome: &Chrome) ->
                 }
             }
         });
-        combo.response.labelled_by(header.label);
         let header = row_header(
             ui,
             "Flow control",
@@ -1011,6 +1128,7 @@ impl App {
 
         let section = self.settings_section;
         let theme_names: Vec<String> = self.themes.iter().map(|t| t.name.clone()).collect();
+        let jump_choices = jump_host_choices(&self.config);
         let name_id = egui::Id::unique("linecon-settings-name");
         let mut connect = None;
         let mut changed = false;
@@ -1086,6 +1204,7 @@ impl App {
                             &resolved,
                             overrides,
                             &theme_names,
+                            &jump_choices,
                             section,
                             &default_log_dir,
                             &mut folder_action,
@@ -1193,7 +1312,7 @@ impl App {
                     let folder_label = ui
                         .label(RichText::new("Folder").size(12.0).color(chrome.muted))
                         .id;
-                    let combo = egui::ComboBox::from_id_salt("new-session-folder")
+                    let combo = combo_box(ui, "new-session-folder")
                         .selected_text(saved_in)
                         .width(ui.available_width() - 8.0)
                         .show_ui(ui, |ui| {
@@ -1390,6 +1509,16 @@ impl App {
         resolved: &Resolved,
         chrome: &Chrome,
     ) {
+        // Folders and the global settings keep the block: SSH sessions inherit from them.
+        let protocol = match target {
+            InspectTarget::Node(id) => self.config.session(id).map(|s| s.target.protocol),
+            InspectTarget::Root => None,
+        };
+        // A serial line sends no username, key or password. A login stored on the
+        // session stays in the file; it is only not shown.
+        if protocol == Some(Protocol::Serial) {
+            return;
+        }
         let overridden = match target {
             InspectTarget::Root => self.config.settings.identity,
             InspectTarget::Node(id) => self.config.overrides_mut(id).and_then(|o| o.identity),
@@ -1401,6 +1530,9 @@ impl App {
             overridden.is_some(),
             chrome,
         );
+        if protocol.is_some_and(|p| p != Protocol::Ssh) {
+            ui.label(RichText::new(LOGIN_JUMP_ONLY).color(chrome.muted));
+        }
         let mut new_choice = header.clear.then_some(None);
         let current = overridden.unwrap_or(resolved.identity.value);
         let names: Vec<(Id, String)> = self
@@ -1415,7 +1547,7 @@ impl App {
             .find(|(id, _)| *id == current)
             .map_or(NONE_LABEL, |(_, n)| n.as_str());
         ui.horizontal(|ui| {
-            let combo = egui::ComboBox::from_id_salt("login")
+            let combo = combo_box(ui, "login")
                 .selected_text(selected)
                 .width(190.0)
                 .show_ui(ui, |ui| {
@@ -1464,6 +1596,9 @@ impl App {
 
     /// The new session dialog's login: inherit, ask each time, a saved one, or a new one.
     fn new_session_login(&mut self, ui: &mut Ui, draft: &mut NewSessionDraft, chrome: &Chrome) {
+        if draft.target.protocol == Protocol::Serial {
+            return;
+        }
         let inherited = draft
             .parent
             .and_then(|p| self.config.resolve(p))
@@ -1496,8 +1631,11 @@ impl App {
         let label = ui
             .label(RichText::new("Login").size(12.0).color(chrome.muted))
             .id;
+        if draft.target.protocol != Protocol::Ssh {
+            ui.label(RichText::new(LOGIN_JUMP_ONLY).color(chrome.muted));
+        }
         ui.horizontal(|ui| {
-            let combo = egui::ComboBox::from_id_salt("new-session-login")
+            let combo = combo_box(ui, "new-session-login")
                 .selected_text(selected)
                 .width(ui.available_width() - 100.0)
                 .show_ui(ui, |ui| {
@@ -1653,21 +1791,120 @@ impl App {
                         .button(RichText::new("Delete login").color(chrome.danger))
                         .clicked()
                     {
-                        if identity.has_password {
-                            if self.vault.lock().unwrap().is_locked() {
-                                self.error = Some(
-                                    "Unlock saved passwords first, so this one is not left behind."
-                                        .to_string(),
-                                );
-                                return;
-                            }
-                            let _ = self.vault.lock().unwrap().remove(&identity.secret_key());
+                        let (sessions, folders) = self.config.login_use(id);
+                        let in_use =
+                            sessions + folders > 0 || self.config.settings.identity == Some(id);
+                        if in_use || identity.has_password {
+                            self.delete_login_ask = Some(id);
+                        } else {
+                            self.delete_login(id);
                         }
-                        self.password_drafts.remove(&id);
-                        self.config.remove_identity(id);
-                        self.dirty = true;
                     }
                 });
+        }
+    }
+
+    /// Removes a login and its saved password, once the vault is open to remove it from.
+    fn delete_login(&mut self, id: Id) {
+        let Some(identity) = self.config.identity(id).cloned() else {
+            return;
+        };
+        if identity.has_password {
+            if self.vault.lock().unwrap().is_locked() {
+                self.error = Some(
+                    "Unlock saved passwords first, so this one is not left behind.".to_string(),
+                );
+                return;
+            }
+            let _ = self.vault.lock().unwrap().remove(&identity.secret_key());
+        }
+        self.password_drafts.remove(&id);
+        self.config.remove_identity(id);
+        self.dirty = true;
+    }
+
+    /// The question before a login that is in use, or has a saved password, is removed.
+    pub(super) fn delete_login_overlay(&mut self, ctx: &egui::Context, chrome: &Chrome) {
+        let Some(id) = self.delete_login_ask else {
+            return;
+        };
+        let Some(identity) = self.config.identity(id).cloned() else {
+            self.delete_login_ask = None;
+            return;
+        };
+        let (sessions, folders) = self.config.login_use(id);
+        let plural =
+            |n: usize, one: &str, many: &str| format!("{n} {}", if n == 1 { one } else { many });
+        let mut users = Vec::new();
+        if sessions > 0 {
+            users.push(plural(sessions, "session", "sessions"));
+        }
+        if folders > 0 {
+            users.push(plural(folders, "folder", "folders"));
+        }
+        let mut text = String::new();
+        if !users.is_empty() {
+            let verb = if sessions + folders == 1 {
+                "uses"
+            } else {
+                "use"
+            };
+            text = format!(
+                "{} {verb} it and will ask for a login next time.",
+                users.join(" and ")
+            );
+        }
+        if self.config.settings.identity == Some(id) {
+            text.push_str(" It is also the default login.");
+        }
+        if identity.has_password {
+            text.push_str(" Its saved password is removed too.");
+        }
+        let cancel_key = ctx.input(|i| i.key_pressed(egui::Key::Escape));
+        let mut confirmed = false;
+        let mut cancelled = cancel_key;
+        egui::Modal::new(egui::Id::unique("linecon-delete-login")).show(ctx, |ui| {
+            ui.set_width(360.0);
+            ui.label(RichText::new(format!("Delete the login \"{}\"?", identity.name)).size(15.0));
+            ui.add_space(4.0);
+            ui.label(RichText::new(text.trim()).color(chrome.muted));
+            ui.add_space(10.0);
+            ui.horizontal(|ui| {
+                let go = egui::Button::new(RichText::new("Delete").color(chrome.danger));
+                confirmed = ui.add(go).clicked();
+                let cancel = ui.button("Cancel");
+                if ui.memory(|m| m.focused().is_none()) {
+                    cancel.request_focus();
+                }
+                cancelled |= cancel.clicked();
+            });
+        });
+        if confirmed {
+            self.delete_login_ask = None;
+            self.delete_login(id);
+        } else if cancelled {
+            self.delete_login_ask = None;
+        }
+    }
+}
+
+#[cfg(test)]
+mod combo_height_tests {
+    use super::combo_height;
+
+    /// Whatever the room, the list ends on a whole row.
+    #[test]
+    fn a_list_always_ends_on_a_whole_row() {
+        let (pitch, spacing) = (32.0, 6.0);
+        for room in [0.0, 50.0, 100.0, 199.0, 200.0, 233.0, 480.0, 1000.0] {
+            let h = combo_height(room, pitch, spacing);
+            let rows = (h + spacing) / pitch;
+            assert!(
+                (rows - rows.round()).abs() < 1e-4,
+                "room {room}: {rows} rows"
+            );
+            assert!(rows >= 3.0);
+            assert!(room < 3.0 * pitch || h <= room, "room {room}: height {h}");
         }
     }
 }

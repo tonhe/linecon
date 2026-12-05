@@ -2,7 +2,7 @@ use serde::{Deserialize, Serialize};
 
 pub type Id = u64;
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize, Default)]
 #[serde(rename_all = "lowercase")]
 pub enum Protocol {
     #[default]
@@ -370,6 +370,24 @@ impl Config {
         usize::from(self.settings.identity == Some(id)) + count(&self.nodes, id)
     }
 
+    /// How many sessions and folders name this login directly.
+    pub fn login_use(&self, id: Id) -> (usize, usize) {
+        fn count(nodes: &[Node], id: Id, acc: &mut (usize, usize)) {
+            for n in nodes {
+                match n {
+                    Node::Folder(f) => {
+                        acc.1 += usize::from(f.settings.identity == Some(id));
+                        count(&f.children, id, acc);
+                    }
+                    Node::Session(s) => acc.0 += usize::from(s.settings.identity == Some(id)),
+                }
+            }
+        }
+        let mut acc = (0, 0);
+        count(&self.nodes, id, &mut acc);
+        acc
+    }
+
     /// Removes an identity and every reference to it, so nothing silently
     /// inherits a login that no longer exists.
     pub fn remove_identity(&mut self, id: Id) -> Option<Identity> {
@@ -537,8 +555,21 @@ fn find_in_subtree(node: &Node, id: Id) -> bool {
     }
 }
 
+#[cfg(test)]
+thread_local! {
+    /// How many nodes this thread's searches by id have looked at, for tests that check
+    /// work grows in step with the config rather than faster.
+    pub(crate) static NODES_SEARCHED: std::cell::Cell<u64> = const { std::cell::Cell::new(0) };
+}
+
+fn count_searched() {
+    #[cfg(test)]
+    NODES_SEARCHED.with(|n| n.set(n.get() + 1));
+}
+
 fn find(nodes: &[Node], id: Id) -> Option<&Node> {
     for node in nodes {
+        count_searched();
         if node.id() == id {
             return Some(node);
         }
@@ -553,6 +584,7 @@ fn find(nodes: &[Node], id: Id) -> Option<&Node> {
 
 fn find_mut(nodes: &mut [Node], id: Id) -> Option<&mut Node> {
     for node in nodes {
+        count_searched();
         if node.id() == id {
             return Some(node);
         }
