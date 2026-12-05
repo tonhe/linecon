@@ -5793,9 +5793,10 @@ fn right_click_on_empty_sidebar_space_has_a_top_level_menu() {
     assert_eq!(top(&h), before + 1, "the copy is at the top level");
 }
 
-/// A screen reader hears the baud rate list as "Baud rate", not as the row under it.
+/// A screen reader hears the baud rate box as "Baud rate", the list of usual rates as
+/// "Common baud rates", and no list is left without a name.
 #[test]
-fn the_baud_rate_list_is_named_baud_rate() {
+fn the_baud_rate_controls_are_named() {
     use egui_kittest::kittest::NodeT;
     let mut s = sample();
     let bench = session_named(&s.app, "Bench console").unwrap();
@@ -5804,13 +5805,21 @@ fn the_baud_rate_list_is_named_baud_rate() {
     h.run_steps(3);
     h.get_all_by_label("Serial").next().unwrap().click();
     h.run_steps(3);
-    let combos: Vec<String> = h
-        .root()
-        .children_recursive()
-        .filter(|n| n.accesskit_node().role() == egui::accesskit::Role::ComboBox)
-        .map(|n| n.accesskit_node().label().unwrap_or_default().to_string())
-        .collect();
-    assert!(combos.iter().any(|l| l == "Baud rate"), "got {combos:?}");
+    let labelled = |role: Option<egui::accesskit::Role>| -> Vec<String> {
+        h.root()
+            .children_recursive()
+            .filter(|n| role.is_none_or(|r| n.accesskit_node().role() == r))
+            .map(|n| n.accesskit_node().label().unwrap_or_default().to_string())
+            .collect()
+    };
+    let all = labelled(None);
+    let combos = labelled(Some(egui::accesskit::Role::ComboBox));
+    assert!(all.iter().any(|l| l == "Baud rate"), "got {all:?}");
+    assert!(
+        combos.iter().any(|l| l == "Common baud rates"),
+        "got {combos:?}"
+    );
+    assert!(combos.iter().all(|l| !l.is_empty()), "got {combos:?}");
     assert!(!combos.iter().any(|l| l == "Parity"), "got {combos:?}");
 }
 

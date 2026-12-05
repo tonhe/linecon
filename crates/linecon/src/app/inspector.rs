@@ -904,7 +904,7 @@ fn serial_rows(ui: &mut Ui, r: &Resolved, o: &mut Overrides, chrome: &Chrome) ->
             } else if !edit.has_focus() && problem.is_none() {
                 text = baud.to_string();
             }
-            egui::ComboBox::from_id_salt("baud-presets")
+            let presets = egui::ComboBox::from_id_salt("baud-presets")
                 .selected_text("Common rates")
                 .show_ui(ui, |ui| {
                     for preset in BAUD_PRESETS {
@@ -919,6 +919,9 @@ fn serial_rows(ui: &mut Ui, r: &Resolved, o: &mut Overrides, chrome: &Chrome) ->
                         }
                     }
                 });
+            presets.response.widget_info(|| {
+                egui::WidgetInfo::labeled(egui::WidgetType::ComboBox, true, "Common baud rates")
+            });
             if let Some(why) = problem {
                 ui.label(RichText::new(why).color(chrome.danger).small());
             }
