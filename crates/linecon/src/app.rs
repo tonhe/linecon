@@ -739,6 +739,8 @@ pub struct App {
     /// Set once a quit is decided, so the window's close request goes through.
     quitting: bool,
     last_focus: Option<egui::Id>,
+    /// A sidebar row had the keyboard in the last frame.
+    tree_row_focused: bool,
     last_focused_session: Option<Id>,
     pending_delete: Option<Id>,
     /// An imported colour scheme the owner asked to remove while sessions or folders use it.
@@ -1096,6 +1098,7 @@ impl App {
             close_ask: None,
             quitting: false,
             last_focus: None,
+            tree_row_focused: false,
             last_focused_session: None,
             pending_delete: None,
             pending_theme_removal: None,
@@ -2185,10 +2188,12 @@ impl App {
                 self.run_command(ctx, Command::MoveDivider(direction));
             }
         }
-        if pressed(Key::ArrowDown, Modifiers::ALT) {
+        // With a sidebar row focused the same keys move the row.
+        let row_has_keys = std::mem::take(&mut self.tree_row_focused);
+        if !row_has_keys && pressed(Key::ArrowDown, Modifiers::ALT) {
             self.run_command(ctx, Command::NextPane);
         }
-        if pressed(Key::ArrowUp, Modifiers::ALT) {
+        if !row_has_keys && pressed(Key::ArrowUp, Modifiers::ALT) {
             self.run_command(ctx, Command::PreviousPane);
         }
     }
