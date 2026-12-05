@@ -2,6 +2,7 @@
 
 ## Done
 - Opening a session from the sidebar, a menu or the editor puts the keyboard in its terminal; a prompt that comes first keeps it until it closes.
+- In the session list the telnet, serial or raw tag keeps clear of the "···" settings button, so it can be read on the hovered and selected row.
 - PuTTY shim and engine: SSH, Telnet, serial and raw through one event API.
 - CI builds and tests macOS arm64/x64, Linux x64/arm64 and Windows x64.
 - Releases are listed at https://github.com/tonhe/linecon/releases, newest first.
@@ -14,10 +15,13 @@
 - Session tree with inheritance and provenance, config persistence, portable mode. Rows copy, paste and duplicate
   (Ctrl+C / Ctrl+V or right-click). New sessions go beside the selected one and can pick or make their login.
 - Terminal window: sidebar, tabs, splits, palette, inspector, cards, themes and import, session
-  logs, broadcast, search, auto-reconnect. Tested headlessly only.
+  logs, broadcast, search, auto-reconnect. Quit, close tab and close pane ask while a session is connected. Tested headlessly only.
+  logs, broadcast, search, auto-reconnect. Tested headlessly only. With more tabs than fit, the row scrolls
+  (mouse wheel), the open tab stays in view, "+" stays at the right, and the all-tabs button lists every tab.
 
 - Saved identities: username, key file, agent and password, inherited through folders. Passwords
-  use the OS store, or a passphrase-encrypted file in portable mode, and are answered once.
+  use the OS store, or a passphrase-encrypted file in portable mode, and are answered once. A forgotten passphrase can be given up: "Forgot the passphrase?" in the
+  unlock prompt, after a confirmation, moves the file aside (kept) and clears the saved-password marks.
 
 - Jump hosts through PuTTY's SSH proxy, with each hop's legacy settings, port forwards (local, remote,
   dynamic) and ssh-agent login, tested against the Docker server. Changed host keys block. New hosts can be trusted
@@ -25,6 +29,7 @@
 
 - Machines with no GPU paint with the processor directly. Forced with `LINECON_RENDERER=cpu`.
 
+- Palette: typing puts the highlight on the first match, the mouse moves the highlight, a click outside closes it, an empty result says so, and long session names and folder paths are cut with an ellipsis and shown in full on hover.
 - Imports from ~/.ssh/config, PuTTY and KiTTY (registry, .reg, portable files) and SecureCRT, by palette
   or by dropping files on the window. SecureCRT passwords go to the secret store, and other tools' stored passwords are not imported. Snippets with folder scope.
   A SecureCRT XML export nested more than 128 levels deep is refused, names and settings longer than 512 bytes are cut, a folder path is held to 512 bytes, and a long ssh config imports in linear time.
@@ -34,7 +39,8 @@
 
 - Serial port discovery and console presets. The device list says what each adapter is (maker and model on Linux, the Device Manager name on Windows), and the field says when no adapter is found or the saved one is not plugged in. A serial port that will not open (missing, no access, in use) says so in plain words and offers the other ports. Algorithm order chosen by the user is what PuTTY negotiates.
 
-- SFTP file browser on request (Ctrl+Shift+S): list, download, upload by drop, mkdir, rename, delete.
+- SFTP file browser on request (Ctrl+Shift+S): list, download, upload by drop, mkdir, rename, delete. Closing it during a transfer asks first.
+- SFTP file browser on request (Ctrl+Shift+S): list, download, upload by drop, mkdir, rename, delete. Long file names are cut in the middle before the size column; hover shows the full name.
 - File browser: New folder and Rename take the keyboard when opened (Rename selects the name up to the extension); Enter confirms, Esc cancels.
 
 - MCP server: off by default, loopback with a token, per-pane read or control that is never saved.
@@ -68,6 +74,15 @@
 - Dragging to select text starts at the point where the button went down, so a word pressed at its first letter is copied whole.
 - A font size or keepalive interval read from a file is held to the range the settings window offers (font 8 to 40, keepalive 0 to 3600 seconds), so an out-of-range value no longer crashes the window or stops keepalives.
 - Quick connect says why it did not connect (bad port, raw needs a port, unknown scheme) and keeps the text. Hovering the box lists the forms it takes. The welcome text wraps in a narrow window (#328, #329, #330).
+- The host key question fits a small window: the fingerprint comes first, the text scrolls, and the three buttons wrap instead of running off the card.
+- The login prompt card stays inside the window: a long banner scrolls, many fields scroll, and Continue and Cancel stay in view.
+- A port forward that fails to start (a port already in use, or a remote forward the server refuses) shows a notice in the terminal. Other engine log lines stay out.
+- A failed update install keeps the update card open with what went wrong, that nothing was changed, and Try again, Open download page and Close (#345).
+- The Jump host field suggests saved SSH sessions by name and address as you type. The stored text is still `user@host:port` (#339).
+- Splitting a pane the same way again shares the row or column equally: three splits right give four panes of 25%.
+- Send Break has a shortcut: Ctrl+Shift+J (Cmd+J on macOS), shown in the Session menu and the command palette. Holding the keys sends one break, not a stream, and the keys are not sent to the device (#309).
+- A saved login answers a prompt that asks for the username and the password together, once per connection. A prompt with any other question still goes to the person (#374).
+- A serial session no longer shows a Login it can never use, in its settings or in New session. Telnet and Raw sessions say the login is for the jump host only (#360).
 
 ## In progress
 - Fixes from real use on macOS.
@@ -82,6 +97,8 @@
 - On Windows, CI drives the host-key card, the password prompt, a refused connection, drag select, double-click and clearing a selection with real input (`tests/desktop/windows_dialogs.py`). On macOS the same checks run, plus the multi-line paste warning (`tests/desktop/mac_dialogs.py`, against a throwaway local account and sshd). The update offer is not automated on either. Drag anchors about 6 px late (#92).
 - OpenSSH private keys are converted once for PuTTY, kept beside the settings. Keys PuTTY cannot import, such as hardware-backed
   ones, still need an agent.
+- A key passphrase that opened a key is kept in memory until linecon0 quits, so later tabs and splits on the same key
+  don't ask again. It is never written to disk, and it is dropped when the key file changes. The file browser still asks.
 - PuTTY does not read ~/.ssh/config. Use the import command.
 - Windows and macOS do not run the Docker legacy test, because hosted runners lack a Linux
   container runtime. They run the loopback tests, and the protocol code is shared.
@@ -92,4 +109,7 @@
 - Pageant and the 1Password agent are untested.
 - Importers are tested against samples written from the formats, not exports from real installs.
 - MCP is tested with its own client code and has not been run against a real MCP client.
+- `linecon0 -h` prints the usage and exits 0, like `--help` (and `/?` on Windows).
 - Saved passwords are not used through a jump host, because the prompt may be the jump host's. The prompt card says so (#338).
+- Saved passwords are not used through a jump host, because the prompt may be the jump host's.
+- Holding a file over the window outlines it and says what a drop will do: upload, import sessions, add snippets or use as a colour scheme.
