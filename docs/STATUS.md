@@ -168,3 +168,4 @@
 - The Jump host field shows `user@host:port` as its hint, says user and port are optional, and explains a mistake in a sentence.
 - Holding a file over the window outlines it and says what a drop will do: upload, import sessions, add snippets or use as a colour scheme.
 - A pane can be moved out of a split into a tab of its own, still connected, from the Session menu, the palette and the tab's right-click menu. The drop preview says Split when a drop will split a pane (#488).
+- Choosing a theme in the palette says "Global theme is now ..." and names the open session when it keeps another theme, and from where. Dropping a colour scheme says it was added or updated and made the global theme (#285, #288).
