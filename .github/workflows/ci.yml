@@ -6,6 +6,12 @@ on:
     tags: ["v*"]
   pull_request:
 
+# A new push to a pull request cancels that pull request's older run. Runs on main and on tags
+# each get their own group (the sha), so they are never cancelled.
+concurrency:
+  group: ${{ github.workflow }}-${{ github.event_name == 'pull_request' && github.event.pull_request.number || github.sha }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
 env:
   CARGO_TERM_COLOR: always
   # Empty except when building a tag, so release binaries name their release.
@@ -45,13 +51,13 @@ jobs:
     name: ${{ matrix.name }}
     strategy:
       fail-fast: false
+      # macOS runners are scarce, and macos-15-intel the scarcest. A pull request builds on
+      # macOS arm64 only; macOS x64 builds on main and on tags, before any release.
       matrix:
-        include:
-          - { name: linux-x64, os: ubuntu-22.04, require_docker: "1" }
-          - { name: linux-arm64, os: ubuntu-22.04-arm, require_docker: "1" }
-          - { name: macos-arm64, os: macos-15 }
-          - { name: macos-x64, os: macos-15-intel }
-          - { name: windows-x64, os: windows-2022 }
+        include: >-
+          ${{ fromJSON(format('[{0}{1}]',
+          '{"name":"linux-x64","os":"ubuntu-22.04","require_docker":"1"},{"name":"linux-arm64","os":"ubuntu-22.04-arm","require_docker":"1"},{"name":"macos-arm64","os":"macos-15"},{"name":"windows-x64","os":"windows-2022"}',
+          github.event_name == 'pull_request' && '' || ',{"name":"macos-x64","os":"macos-15-intel"}')) }}
     runs-on: ${{ matrix.os }}
     env:
       LINECON_REQUIRE_DOCKER: ${{ matrix.require_docker }}
