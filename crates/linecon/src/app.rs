@@ -181,6 +181,82 @@ impl Layout {
         }
     }
 
+    /// Where every pane sits in a 1 by 1 square, as (left, top, right, bottom).
+    fn rects(&self, at: [f32; 4], out: &mut Vec<(PaneId, [f32; 4])>) {
+        match self {
+            Layout::Leaf(id) => out.push((*id, at)),
+            Layout::Split {
+                vertical,
+                ratio,
+                a,
+                b,
+            } => {
+                let [l, t, r, bt] = at;
+                if *vertical {
+                    let y = t + (bt - t) * ratio;
+                    a.rects([l, t, r, y], out);
+                    b.rects([l, y, r, bt], out);
+                } else {
+                    let x = l + (r - l) * ratio;
+                    a.rects([l, t, x, bt], out);
+                    b.rects([x, t, r, bt], out);
+                }
+            }
+        }
+    }
+
+    /// The pane next to `from` in a direction: the closest one that shares some of its edge,
+    /// preferring the one level with the middle of `from`. None at the edge.
+    fn neighbour(&self, from: PaneId, direction: Direction) -> Option<PaneId> {
+        const EPS: f32 = 1e-4;
+        let mut all = Vec::new();
+        self.rects([0.0, 0.0, 1.0, 1.0], &mut all);
+        let (_, me) = *all.iter().find(|(id, _)| *id == from)?;
+        let horizontal = matches!(direction, Direction::Left | Direction::Right);
+        // Position along the direction of travel (start, end), and across it.
+        let along = |r: &[f32; 4]| {
+            if horizontal {
+                (r[0], r[2])
+            } else {
+                (r[1], r[3])
+            }
+        };
+        let across = |r: &[f32; 4]| {
+            if horizontal {
+                (r[1], r[3])
+            } else {
+                (r[0], r[2])
+            }
+        };
+        let forward = matches!(direction, Direction::Right | Direction::Down);
+        let middle = (across(&me).0 + across(&me).1) / 2.0;
+        all.iter()
+            .filter(|(id, r)| {
+                let gap = if forward {
+                    along(r).0 - along(&me).1
+                } else {
+                    along(&me).0 - along(r).1
+                };
+                let overlap = across(r).1.min(across(&me).1) - across(r).0.max(across(&me).0);
+                *id != from && gap > -EPS && overlap > EPS
+            })
+            .min_by(|(_, x), (_, y)| {
+                let gap = |r: &[f32; 4]| {
+                    if forward {
+                        along(r).0 - along(&me).1
+                    } else {
+                        along(&me).0 - along(r).1
+                    }
+                };
+                let off = |r: &[f32; 4]| (((across(r).0 + across(r).1) / 2.0) - middle).abs();
+                (gap(x) + EPS)
+                    .partial_cmp(&(gap(y) + EPS))
+                    .unwrap()
+                    .then(off(x).partial_cmp(&off(y)).unwrap())
+            })
+            .map(|(id, _)| *id)
+    }
+
     /// Moves the divider nearest to a pane that runs the given way, by `delta` of its
     /// split, keeping both sides at least a tenth. False if the pane has no such divider.
     fn move_divider(&mut self, target: PaneId, vertical: bool, delta: f32) -> bool {
@@ -246,6 +322,15 @@ impl Layout {
 struct Tab {
     layout: Layout,
     focused: PaneId,
+    /// The pane filling the whole tab for now, while the rest are hidden.
+    zoomed: Option<PaneId>,
+}
+
+impl Tab {
+    /// The zoomed pane, if the zoom still holds: it must be the focused one.
+    fn zoom(&self) -> Option<PaneId> {
+        self.zoomed.filter(|id| *id == self.focused)
+    }
 }
 
 struct PaneEntry {
@@ -296,6 +381,8 @@ enum CloseAsk {
 pub(crate) enum Command {
     MakePanesEqual,
     MoveDivider(Direction),
+    ZoomPane,
+    FocusPane(Direction),
     SplitRight,
     SplitDown,
     ClosePane,
@@ -1337,6 +1424,7 @@ impl App {
         self.tabs.push(Tab {
             layout: Layout::Leaf(id),
             focused: id,
+            zoomed: None,
         });
         self.active_tab = self.tabs.len() - 1;
         self.claim_keyboard = Some(id);
@@ -1376,6 +1464,7 @@ impl App {
         let tab = &mut self.tabs[self.active_tab];
         tab.layout.split(focused, new, vertical);
         tab.focused = new;
+        tab.zoomed = None;
         // Like a new tab, the new pane gets the keyboard from whatever had it.
         self.claim_keyboard = Some(new);
         self.claim_fresh = true;
@@ -1546,6 +1635,25 @@ impl App {
                     Some((String::new(), 0))
                 };
                 self.palette_connections_only = false;
+            }
+            Command::ZoomPane => {
+                if let Some(tab) = self.tabs.get_mut(self.active_tab) {
+                    let mut panes = Vec::new();
+                    tab.layout.panes(&mut panes);
+                    tab.zoomed = match tab.zoom() {
+                        Some(_) => None,
+                        None if panes.len() > 1 => Some(tab.focused),
+                        None => None,
+                    };
+                }
+            }
+            Command::FocusPane(direction) => {
+                if let Some(tab) = self.tabs.get_mut(self.active_tab) {
+                    if let Some(next) = tab.layout.neighbour(tab.focused, direction) {
+                        tab.focused = next;
+                        tab.zoomed = None;
+                    }
+                }
             }
             Command::MakePanesEqual => {
                 if let Some(tab) = self.tabs.get_mut(self.active_tab) {
@@ -1754,6 +1862,7 @@ impl App {
             if let Some(pos) = panes.iter().position(|p| *p == tab.focused) {
                 let step = if forward { 1 } else { panes.len() - 1 };
                 tab.focused = panes[(pos + step) % panes.len()];
+                tab.zoomed = None;
             }
         }
     }
@@ -1935,6 +2044,16 @@ impl App {
             .rect_filled(central, CornerRadius::ZERO, background);
         if self.tabs.is_empty() || self.picking_new_tab {
             self.empty_state(ui, central, &chrome);
+        } else if let Some(id) = self.tabs.get(self.active_tab).and_then(|t| t.zoom()) {
+            self.draw_pane(ui, id, central, &chrome);
+            let badge = RichText::new("Zoomed").small().color(chrome.muted);
+            ui.painter().text(
+                central.right_top() + vec2(-8.0, 6.0),
+                Align2::RIGHT_TOP,
+                badge.text(),
+                FontId::proportional(11.0),
+                chrome.muted,
+            );
         } else if let Some(layout) = self.tabs.get(self.active_tab).map(|t| t.layout.clone()) {
             // The copy only carries divider positions back. Nothing may change the
             // set of panes while drawing: closes wait in `closing` until afterwards.
@@ -2233,5 +2352,41 @@ mod tests {
             assert!((share(&l, id, false) - 0.25).abs() < 1e-5, "pane {id}");
             assert!((share(&l, id, true) - 0.5).abs() < 1e-5, "pane {id}");
         }
+    }
+
+    #[test]
+    fn focus_goes_to_the_pane_next_to_it_in_that_direction() {
+        // 1 | (2 over 3)
+        let l = two_by_two();
+        use Direction::*;
+        assert_eq!(l.neighbour(1, Right), Some(2));
+        assert_eq!(l.neighbour(3, Left), Some(1));
+        assert_eq!(l.neighbour(3, Up), Some(2));
+        assert_eq!(l.neighbour(2, Down), Some(3));
+        // Nothing past an edge, and nothing above a pane that spans the height.
+        assert_eq!(l.neighbour(2, Right), None);
+        assert_eq!(l.neighbour(1, Left), None);
+        assert_eq!(l.neighbour(1, Up), None);
+        assert_eq!(l.neighbour(2, Up), None);
+        assert_eq!(l.neighbour(3, Down), None);
+    }
+
+    #[test]
+    fn focus_prefers_the_pane_level_with_the_middle() {
+        // (1 over 2) | (3 over 4), the left column split low, so pane 2 is short.
+        let mut l = Layout::Leaf(1);
+        assert!(l.split(1, 3, false));
+        assert!(l.split(1, 2, true));
+        assert!(l.split(3, 4, true));
+        let Layout::Split { a, .. } = &mut l else {
+            panic!("a split");
+        };
+        let Layout::Split { ratio, .. } = &mut **a else {
+            panic!("a split");
+        };
+        *ratio = 0.8;
+        // Pane 3 spans down to the middle: the middle of 3 is level with pane 1, not 2.
+        assert_eq!(l.neighbour(3, Direction::Left), Some(1));
+        assert_eq!(l.neighbour(4, Direction::Left), Some(2));
     }
 }
