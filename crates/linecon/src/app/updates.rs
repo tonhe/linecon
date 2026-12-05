@@ -68,6 +68,10 @@ impl App {
             self.update_started = true;
             self.start_update_check(false);
         }
+        #[cfg(test)]
+        if self.update_results_paused {
+            return;
+        }
         let Some(event) = self.update_rx.as_ref().and_then(|rx| rx.try_recv().ok()) else {
             return;
         };

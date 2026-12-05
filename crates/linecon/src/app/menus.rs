@@ -141,6 +141,7 @@ pub(super) fn menu_columns(updates: bool, passphrase: bool) -> Vec<MenuColumn> {
     }
     let mut file = vec![
         item("New Tab", Some(Chord::Command("T")), Command::NewTab),
+        item("Reopen Last Sessions", None, Command::ReopenLastSessions),
         item(
             "Find or Connect…",
             Some(Chord::Command("K")),
@@ -173,6 +174,13 @@ pub(super) fn menu_columns(updates: bool, passphrase: bool) -> Vec<MenuColumn> {
         vec![
             item("Copy", Some(Chord::Command("C")), Command::Copy),
             item("Paste", Some(Chord::Command("V")), Command::Paste),
+            None,
+            item("Clear Scrollback", None, Command::ClearScrollback),
+            item(
+                "Clear Screen and Scrollback",
+                None,
+                Command::ClearScreenAndScrollback,
+            ),
         ],
     ));
     columns.push((
@@ -236,6 +244,7 @@ pub(super) fn menu_columns(updates: bool, passphrase: bool) -> Vec<MenuColumn> {
                 Command::SplitRight,
             ),
             item("Split Down", Some(Chord::Command("E")), Command::SplitDown),
+            item("Move Pane to New Tab", None, Command::MovePaneToNewTab),
             None,
             item("Make Panes Equal", None, Command::MakePanesEqual),
             item(
@@ -340,6 +349,8 @@ impl App {
             Command::ToggleSidebar | Command::FocusSidebar => !self.config.use_session_manager,
             Command::Reconnect
             | Command::SendBreak
+            | Command::ClearScrollback
+            | Command::ClearScreenAndScrollback
             | Command::ToggleLogging
             | Command::OpenCurrentLog
             | Command::SplitRight
@@ -351,6 +362,12 @@ impl App {
             Command::ToggleFiles => {
                 pane.is_some_and(|e| e.pane.spec.settings.get("Protocol") == Some("ssh"))
             }
+            Command::MovePaneToNewTab => self.current_tab().is_some_and(|tab| {
+                let mut ids = Vec::new();
+                tab.layout.panes(&mut ids);
+                ids.len() > 1
+            }),
+            Command::ReopenLastSessions => self.reopen_offer_available(),
             Command::MoveTabToNewWindow => self.tear_off_problem(self.current).is_none(),
             _ => true,
         }

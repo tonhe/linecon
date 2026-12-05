@@ -44,6 +44,8 @@ pub struct PaneSpec {
     /// Fetches the saved password when the device asks for one. Held as a lookup
     /// so the secret spends as little time in memory as possible.
     pub password: Option<PasswordLookup>,
+    /// Fetches the login's saved key passphrase, tried once when the key asks for one.
+    pub key_passphrase: Option<PasswordLookup>,
 }
 
 pub type PasswordLookup = Arc<dyn Fn() -> Option<Zeroizing<String>> + Send + Sync>;
@@ -77,12 +79,24 @@ fn probe_unless_stopped(
 }
 
 /// PuTTY's own question for the passphrase of the key it was given.
-fn is_key_prompt(prompt: &Prompt) -> bool {
+pub(crate) fn is_key_prompt(prompt: &Prompt) -> bool {
     !prompt.from_server
         && prompt.fields.len() == 1
         && !prompt.fields[0].echo
         && prompt.fields[0].text.starts_with("Passphrase for key \"")
 }
+
+/// Is this the key file's passphrase being asked for, by PuTTY or by the conversion of
+/// an OpenSSH key?
+pub fn is_key_passphrase_prompt(prompt: &Prompt) -> bool {
+    is_key_prompt(prompt)
+        || (!prompt.from_server
+            && prompt.name.as_deref() == Some(KEY_PROMPT_NAME)
+            && prompt.fields.len() == 1
+            && !prompt.fields[0].echo)
+}
+
+const KEY_PROMPT_NAME: &str = "SSH key passphrase";
 
 /// What the saved login can answer.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -137,6 +151,40 @@ pub fn auto_answer_kind(
     }
 }
 
+/// Is this field asking for a password? Passphrases and one-time codes are not
+/// things to save as a login.
+pub fn is_password_field(field: &linecon_engine::PromptField) -> bool {
+    !field.echo && field.text.to_lowercase().contains("password")
+}
+
+/// Is this field asking for a username?
+pub fn is_username_field(field: &linecon_engine::PromptField) -> bool {
+    field.echo && {
+        let text = field.text.to_lowercase();
+        text.contains("login") || text.contains("user")
+    }
+}
+
+/// Why a prompt that goes to the user is being asked again. Only a hidden password field
+/// counts. The same question after the user answered it means their answer was refused;
+/// otherwise, if the saved password was sent, that one was.
+pub fn refusal_of(prompt: &Prompt, answered: &[String], saved_sent: bool) -> Refusal {
+    if !prompt.fields.iter().any(is_password_field) {
+        return Refusal::None;
+    }
+    let same = !answered.is_empty()
+        && answered.len() == prompt.fields.len()
+        && answered
+            .iter()
+            .zip(&prompt.fields)
+            .all(|(a, f)| *a == f.text);
+    match (same, saved_sent) {
+        (true, _) => Refusal::Typed,
+        (false, true) => Refusal::Saved,
+        (false, false) => Refusal::None,
+    }
+}
+
 /// The answers the saved login gives to this prompt, if any. The password is looked up
 /// only once the prompt is one we will answer, so a locked store is not asked for
 /// passphrase or code prompts, or after the saved password was already tried.
@@ -157,6 +205,18 @@ pub enum Status {
     Connecting,
     Live,
     Closed { reason: Option<String> },
+}
+
+/// Why a password prompt on screen is a repeat.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum Refusal {
+    /// The first time this is asked.
+    #[default]
+    None,
+    /// The saved password was sent and the device refused it.
+    Saved,
+    /// The password the user typed for this same question was refused.
+    Typed,
 }
 
 /// A question the user has to answer before the session can go on.
@@ -181,6 +241,10 @@ pub struct PaneShared {
     pub may_retry: AtomicBool,
     /// The card on screen is asking for an OpenSSH key's passphrase, not PuTTY.
     asking_for_key: AtomicBool,
+    /// Why the prompt now pending is being asked again, if it is.
+    pub refusal: Mutex<Refusal>,
+    /// The questions the user last answered on this connection.
+    answered: Mutex<Vec<String>>,
     /// Answered, so connect again.
     retry_with_key: AtomicBool,
     /// Used to convert the key, then to answer PuTTY when it asks for the same thing.
@@ -188,6 +252,10 @@ pub struct PaneShared {
     /// The last passphrase given for the key on this connection, kept for later tabs once
     /// the session is live.
     key_candidate: Mutex<Option<Zeroizing<String>>>,
+    /// The saved key passphrase was sent on this connection.
+    saved_key_tried: AtomicBool,
+    /// The key asked again after the saved passphrase was sent: it no longer opens it.
+    pub(crate) saved_key_failed: AtomicBool,
     lookup_done: Mutex<Option<(u64, LookupResult)>>,
     /// The device only speaks SSH-1, and the legacy toggle allows it.
     pub wants_ssh1: AtomicBool,
@@ -200,6 +268,8 @@ pub struct PaneShared {
     /// Not on screen in the window in front, so its output is drawn less often. Set by the
     /// app each frame.
     pub out_of_view: AtomicBool,
+    /// The device rang the bell since the app last looked.
+    pub bell: AtomicBool,
     /// A log that could not start or stopped on a write error, for the window to show once.
     log_problem: Mutex<Option<String>>,
     log_problem_dismissed: AtomicBool,
@@ -219,15 +289,20 @@ impl PaneShared {
             ever_live: AtomicBool::new(false),
             may_retry: AtomicBool::new(false),
             asking_for_key: AtomicBool::new(false),
+            refusal: Mutex::new(Refusal::None),
+            answered: Mutex::new(Vec::new()),
             retry_with_key: AtomicBool::new(false),
             key_passphrase: Mutex::new(None),
             key_candidate: Mutex::new(None),
+            saved_key_tried: AtomicBool::new(false),
+            saved_key_failed: AtomicBool::new(false),
             lookup_done: Mutex::new(None),
             wants_ssh1: AtomicBool::new(false),
             log: Mutex::new(None),
             log_wanted: AtomicBool::new(log_wanted),
             last_log: Mutex::new(None),
             out_of_view: AtomicBool::new(false),
+            bell: AtomicBool::new(false),
             log_problem: Mutex::new(None),
             log_problem_dismissed: AtomicBool::new(false),
         }
@@ -254,6 +329,23 @@ impl PaneShared {
     fn set_log_problem(&self, text: String) {
         self.log_problem_dismissed.store(false, Ordering::SeqCst);
         *self.log_problem.lock().unwrap() = Some(text);
+    }
+
+    /// Takes what the device sent: logs it, draws it, and keeps any title, clipboard text or
+    /// bell for the app. Returns the terminal's answers to send back, and whether it rang.
+    pub(crate) fn take_output(&self, data: &[u8]) -> (Vec<u8>, bool) {
+        self.log_output(data);
+        let out = self.core.lock().unwrap().feed(data);
+        if let Some(title) = out.title {
+            *self.title.lock().unwrap() = title;
+        }
+        if let Some(text) = out.clipboard {
+            *self.clipboard.lock().unwrap() = Some(text);
+        }
+        if out.bell {
+            self.bell.store(true, Ordering::Relaxed);
+        }
+        (out.replies, out.bell)
     }
 
     fn log_output(&self, data: &[u8]) {
@@ -369,6 +461,8 @@ impl Pane {
         }
         *self.shared.status.lock().unwrap() = Status::Connecting;
         *self.shared.pending.lock().unwrap() = None;
+        *self.shared.refusal.lock().unwrap() = Refusal::None;
+        self.shared.answered.lock().unwrap().clear();
         *self.shared.failure.lock().unwrap() = None;
 
         let mut settings = self.spec.settings.clone();
@@ -463,6 +557,20 @@ impl Pane {
             .unwrap()
             .clone()
             .or_else(|| crate::key_passphrases::recall(&path));
+        // Failing those, the one saved with the login, unless it has already failed.
+        let mut from_saved = false;
+        let passphrase = passphrase.or_else(|| {
+            if self.shared.saved_key_failed.load(Ordering::SeqCst) {
+                return None;
+            }
+            let saved = self
+                .spec
+                .key_passphrase
+                .as_ref()
+                .and_then(|lookup| lookup());
+            from_saved = saved.is_some();
+            saved
+        });
         let ask = |error: Option<&str>| {
             self.shared.asking_for_key.store(true, Ordering::SeqCst);
             let host = settings.get("HostName").unwrap_or_default();
@@ -477,6 +585,14 @@ impl Pane {
             Prepared::AsIs => true,
             Prepared::Converted(out) => {
                 settings.set("PublicKeyFile", out.display().to_string());
+                if let Some(passphrase) = passphrase {
+                    // Kept for later tabs once this one connects.
+                    self.shared
+                        .key_candidate
+                        .lock()
+                        .unwrap()
+                        .get_or_insert(passphrase);
+                }
                 true
             }
             Prepared::NeedsPassphrase => {
@@ -486,7 +602,14 @@ impl Pane {
             Prepared::WrongPassphrase => {
                 *self.shared.key_passphrase.lock().unwrap() = None;
                 crate::key_passphrases::forget(&path);
-                ask(Some("That passphrase does not open this key."));
+                if from_saved {
+                    // The saved one is kept: the card says it failed and typing a new
+                    // one replaces it.
+                    self.shared.saved_key_failed.store(true, Ordering::SeqCst);
+                    ask(None);
+                } else {
+                    ask(Some("That passphrase does not open this key."));
+                }
                 false
             }
             Prepared::Failed(reason) => {
@@ -548,6 +671,11 @@ impl Pane {
         self.shared.status.lock().unwrap().clone()
     }
 
+    /// The saved key passphrase was sent and the key asked again.
+    pub fn saved_key_failed(&self) -> bool {
+        self.shared.saved_key_failed.load(Ordering::SeqCst)
+    }
+
     pub fn send(&self, data: &[u8]) {
         if let Some(session) = &self.session {
             session.send(data);
@@ -576,6 +704,11 @@ impl Pane {
 
     pub fn answer_prompt(&self, answers: &[&str]) {
         let pending = self.shared.pending.lock().unwrap().take();
+        if let Some(Pending::Prompt(prompt)) = &pending {
+            *self.shared.answered.lock().unwrap() =
+                prompt.fields.iter().map(|f| f.text.clone()).collect();
+        }
+        *self.shared.refusal.lock().unwrap() = Refusal::None;
         if matches!(&pending, Some(Pending::Prompt(p)) if is_key_prompt(p)) {
             let answer = answers.first().copied().unwrap_or_default();
             *self.shared.key_candidate.lock().unwrap() = Some(Zeroizing::new(answer.to_string()));
@@ -594,6 +727,7 @@ impl Pane {
 
     pub fn cancel_prompt(&self) {
         *self.shared.pending.lock().unwrap() = None;
+        *self.shared.refusal.lock().unwrap() = Refusal::None;
         *self.shared.key_candidate.lock().unwrap() = None;
         if self.shared.asking_for_key.swap(false, Ordering::SeqCst) {
             *self.shared.status.lock().unwrap() = Status::Closed {
@@ -765,16 +899,12 @@ fn pump(session: Arc<Session>, shared: Arc<PaneShared>, spec: PaneSpec, repaint:
         };
         match event {
             Event::Output { data, .. } => {
-                shared.log_output(&data);
-                let out = shared.core.lock().unwrap().feed(&data);
-                if !out.replies.is_empty() {
-                    session.send(&out.replies);
+                let (replies, bell) = shared.take_output(&data);
+                if !replies.is_empty() {
+                    session.send(&replies);
                 }
-                if let Some(title) = out.title {
-                    *shared.title.lock().unwrap() = title;
-                }
-                if let Some(text) = out.clipboard {
-                    *shared.clipboard.lock().unwrap() = Some(text);
+                if bell {
+                    repaint();
                 }
             }
             Event::Started | Event::SendOk => {
@@ -782,7 +912,10 @@ fn pump(session: Arc<Session>, shared: Arc<PaneShared>, spec: PaneSpec, repaint:
                     sent_started = true;
                     shared.ever_live.store(true, Ordering::SeqCst);
                     *shared.status.lock().unwrap() = Status::Live;
-                    // The key opened, so later tabs on it need not ask.
+                    // The key opened, so later tabs on it need not ask, and a reconnect may
+                    // send the saved passphrase again.
+                    shared.saved_key_tried.store(false, Ordering::SeqCst);
+                    shared.saved_key_failed.store(false, Ordering::SeqCst);
                     let candidate = shared.key_candidate.lock().unwrap().take();
                     if let (Some(passphrase), Some(path)) =
                         (candidate, spec.settings.get("PublicKeyFile"))
@@ -815,10 +948,23 @@ fn pump(session: Arc<Session>, shared: Arc<PaneShared>, spec: PaneSpec, repaint:
                         if tried_known_key {
                             // Asked again after it was sent: it no longer opens the key.
                             crate::key_passphrases::forget(key_path);
+                            if shared.saved_key_tried.load(Ordering::SeqCst) {
+                                shared.saved_key_failed.store(true, Ordering::SeqCst);
+                            }
                             return None;
                         }
                         tried_known_key = true;
-                        crate::key_passphrases::recall(key_path)
+                        crate::key_passphrases::recall(key_path).or_else(|| {
+                            if shared.saved_key_failed.load(Ordering::SeqCst) {
+                                return None;
+                            }
+                            // The one saved with the login, sent once.
+                            let saved = spec.key_passphrase.as_ref().and_then(|lookup| lookup());
+                            if saved.is_some() {
+                                shared.saved_key_tried.store(true, Ordering::SeqCst);
+                            }
+                            saved
+                        })
                     })
                 } else {
                     None
@@ -842,6 +988,9 @@ fn pump(session: Arc<Session>, shared: Arc<PaneShared>, spec: PaneSpec, repaint:
                 } else {
                     // Asked again after the saved one was sent: it was refused.
                     password_refused |= tried_password;
+                    let refusal =
+                        refusal_of(&prompt, &shared.answered.lock().unwrap(), tried_password);
+                    *shared.refusal.lock().unwrap() = refusal;
                     *shared.pending.lock().unwrap() = Some(Pending::Prompt(prompt));
                 }
             }
@@ -989,7 +1138,7 @@ fn key_prompt(path: &str, session: &str, host: &str, error: Option<&str>) -> Pro
         format!("{session} ({host})")
     };
     Prompt {
-        name: Some("SSH key passphrase".to_string()),
+        name: Some(KEY_PROMPT_NAME.to_string()),
         instruction: Some(format!(
             "The key {file} for {target} is protected by a passphrase. Your key file is not changed."
         )),
@@ -998,12 +1147,43 @@ fn key_prompt(path: &str, session: &str, host: &str, error: Option<&str>) -> Pro
         fields: vec![PromptField {
             text: "Passphrase".to_string(),
             echo: false,
+            hover: Some(path.to_string()),
         }],
     }
 }
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn a_repeated_password_question_says_whose_answer_was_refused() {
+        use super::*;
+        let ask = |text: &str, echo: bool| Prompt {
+            name: None,
+            instruction: None,
+            from_server: false,
+            error: None,
+            fields: vec![PromptField {
+                text: text.into(),
+                echo,
+                hover: None,
+            }],
+        };
+        let password = ask("admin@sw1's password: ", false);
+        let answered = vec!["admin@sw1's password: ".to_string()];
+        // The first time, with nothing saved.
+        assert_eq!(refusal_of(&password, &[], false), Refusal::None);
+        // The saved one was sent.
+        assert_eq!(refusal_of(&password, &[], true), Refusal::Saved);
+        // The user answered this same question.
+        assert_eq!(refusal_of(&password, &answered, false), Refusal::Typed);
+        assert_eq!(refusal_of(&password, &answered, true), Refusal::Typed);
+        // A different question, or one with a visible field, is not a refusal.
+        let other = ask("Verification code: ", false);
+        assert_eq!(refusal_of(&other, &answered, true), Refusal::None);
+        let shown = ask("Password: ", true);
+        assert_eq!(refusal_of(&shown, &[], true), Refusal::None);
+    }
+
     use super::*;
 
     #[test]
@@ -1064,6 +1244,7 @@ mod tests {
         let last_drawn = Arc::new(AtomicBool::new(false));
         let (watching, drawn) = (watched.clone(), last_drawn.clone());
         let spec = PaneSpec {
+            key_passphrase: None,
             name: "console".into(),
             session_id: None,
             settings: Settings::raw("127.0.0.1", port),
@@ -1136,6 +1317,7 @@ mod tests {
             fields: vec![PromptField {
                 text: text.to_string(),
                 echo,
+                hover: None,
             }],
         }
     }
@@ -1174,6 +1356,11 @@ mod tests {
             "{text}"
         );
         assert_eq!(p.fields[0].text, "Passphrase");
+        // The full path is a hover away, not in the label.
+        assert_eq!(
+            p.fields[0].hover.as_deref(),
+            Some("/home/sam/.ssh/keys/lab/id_ed25519_core")
+        );
         assert!(p.error.is_none());
         let p = key_prompt("id", "core-sw1", "core-sw1", Some("nope"));
         assert_eq!(p.error.as_deref(), Some("nope"));
@@ -1268,6 +1455,7 @@ mod tests {
         p.fields.push(PromptField {
             text: pw.to_string(),
             echo: false,
+            hover: None,
         });
         p
     }
