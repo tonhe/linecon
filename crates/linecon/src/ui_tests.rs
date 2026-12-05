@@ -13759,3 +13759,54 @@ fn a_typed_password_says_it_is_not_saved_until_save_password_is_pressed() {
     h.run_steps(3);
     assert!(h.query_by_label("Not saved yet").is_none());
 }
+
+#[test]
+fn picking_the_protocol_a_session_already_has_saves_nothing() {
+    use egui::accesskit::Role;
+    let mut s = sample();
+    let id = s.core_sw;
+    s.app.inspect(id);
+    let mut h = harness(s.app);
+    h.run_steps(3);
+    h.get_by_label("Changes are saved as you type");
+    h.get_by_role_and_label(Role::RadioButton, "SSH").click();
+    h.run_steps(3);
+    assert!(
+        h.query_by_label("Saving…").is_none(),
+        "choosing the current protocol was taken for an edit"
+    );
+    h.get_by_label("Changes are saved as you type");
+}
+
+#[test]
+fn picking_the_appearance_already_chosen_saves_nothing() {
+    let mut app = sample().app;
+    app.inspect_root_for_test();
+    let mut h = harness(app);
+    h.run_steps(3);
+    h.get_by_label("Terminal").click();
+    h.run_steps(3);
+    let dark = h.get_by_label("Dark");
+    dark.scroll_to_me();
+    h.run_steps(3);
+    h.get_by_label("Dark").click();
+    let mut tries = 0;
+    loop {
+        h.run_steps(3);
+        if h.query_by_label("Saving…").is_none() || tries > 200 {
+            break;
+        }
+        tries += 1;
+        std::thread::sleep(std::time::Duration::from_millis(10));
+    }
+    assert!(
+        h.query_by_label("Saving…").is_none(),
+        "the first save never finished"
+    );
+    h.get_by_label("Dark").click();
+    h.run_steps(3);
+    assert!(
+        h.query_by_label("Saving…").is_none(),
+        "choosing the current appearance was taken for an edit"
+    );
+}

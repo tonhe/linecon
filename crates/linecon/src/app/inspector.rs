@@ -41,7 +41,7 @@ fn protocol_choice(ui: &mut Ui, current: &mut Protocol, label: egui::Id) -> bool
                         egui::accesskit::Toggled::False
                     });
                 });
-                if response.clicked() {
+                if response.clicked() && *current != protocol {
                     *current = protocol;
                     changed = true;
                 }
@@ -145,6 +145,7 @@ pub(super) fn target_editor(
                     if ui
                         .selectable_label(target.line == port.name, &port.label)
                         .clicked()
+                        && target.line != port.name
                     {
                         target.line.clone_from(&port.name);
                         changed = true;
@@ -446,6 +447,7 @@ fn font_row(ui: &mut Ui, font: FontRow, chrome: &Chrome) -> bool {
             if ui
                 .selectable_label(font.chosen.is_none(), BUILT_IN_FONT)
                 .clicked()
+                && font.chosen.is_some()
             {
                 *font.chosen = None;
                 changed = true;
@@ -457,7 +459,7 @@ fn font_row(ui: &mut Ui, font: FontRow, chrome: &Chrome) -> bool {
                 Some(families) => {
                     for name in families {
                         let on = font.chosen.as_deref() == Some(name.as_str());
-                        if ui.selectable_label(on, name).clicked() {
+                        if ui.selectable_label(on, name).clicked() && !on {
                             *font.chosen = Some(name.clone());
                             changed = true;
                         }
@@ -499,7 +501,9 @@ fn terminal_rows(
         .width(220.0)
         .show_ui(ui, |ui| {
             for name in theme_names {
-                if ui.selectable_label(*name == current, name).clicked() {
+                if ui.selectable_label(*name == current, name).clicked()
+                    && o.theme.as_ref() != Some(name)
+                {
                     o.theme = Some(name.clone());
                     changed = true;
                 }
@@ -552,7 +556,9 @@ fn terminal_rows(
             (linecon_config::RightClick::Paste, "Paste"),
             (linecon_config::RightClick::Menu, "Menu"),
         ] {
-            if ui.selectable_label(right_click == value, text).clicked() {
+            if ui.selectable_label(right_click == value, text).clicked()
+                && o.right_click != Some(value)
+            {
                 o.right_click = Some(value);
                 changed = true;
             }
@@ -575,7 +581,9 @@ fn terminal_rows(
             (linecon_config::BackspaceKey::Delete, "Delete (^?)"),
             (linecon_config::BackspaceKey::CtrlH, "Ctrl+H (^H)"),
         ] {
-            if ui.selectable_label(backspace == value, text).clicked() {
+            if ui.selectable_label(backspace == value, text).clicked()
+                && o.backspace_key != Some(value)
+            {
                 o.backspace_key = Some(value);
                 changed = true;
             }
@@ -868,7 +876,7 @@ fn logging_rows(
             (linecon_config::LogRotate::Daily, "Each day"),
             (linecon_config::LogRotate::Hourly, "Each hour"),
         ] {
-            if ui.selectable_label(rotate == value, text).clicked() {
+            if ui.selectable_label(rotate == value, text).clicked() && o.log_rotate != Some(value) {
                 o.log_rotate = Some(value);
                 changed = true;
             }
@@ -1173,6 +1181,7 @@ fn serial_rows(ui: &mut Ui, r: &Resolved, o: &mut Overrides, chrome: &Chrome) ->
                         if ui
                             .selectable_label(preset == baud, preset.to_string())
                             .clicked()
+                            && o.serial_baud != Some(preset)
                         {
                             o.serial_baud = Some(preset);
                             text = preset.to_string();
@@ -1216,7 +1225,9 @@ fn serial_rows(ui: &mut Ui, r: &Resolved, o: &mut Overrides, chrome: &Chrome) ->
                 (Parity::Odd, "Odd"),
                 (Parity::Even, "Even"),
             ] {
-                if ui.selectable_label(parity == value, text).clicked() {
+                if ui.selectable_label(parity == value, text).clicked()
+                    && o.serial_parity != Some(value)
+                {
                     o.serial_parity = Some(value);
                     changed = true;
                 }
@@ -1240,7 +1251,9 @@ fn serial_rows(ui: &mut Ui, r: &Resolved, o: &mut Overrides, chrome: &Chrome) ->
                 (FlowControl::XonXoff, "XON/XOFF"),
                 (FlowControl::RtsCts, "RTS/CTS"),
             ] {
-                if ui.selectable_label(flow == value, text).clicked() {
+                if ui.selectable_label(flow == value, text).clicked()
+                    && o.serial_flow != Some(value)
+                {
                     o.serial_flow = Some(value);
                     changed = true;
                 }
@@ -1542,6 +1555,7 @@ impl App {
                     if ui
                         .selectable_label(self.config.appearance == value, text)
                         .clicked()
+                        && self.config.appearance != value
                     {
                         self.config.appearance = value;
                         changed = true;
