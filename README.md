@@ -71,6 +71,7 @@ Sessions can be browsed in the sidebar or in the session manager window. The Vie
 can switch too. The session manager removes the sidebar altogether, and the sidebar items in the View menu are greyed out then. Items that need a session (Reconnect, Send Break, Split and so on) are greyed out until one is open, and File Browser until the session is SSH.
 The on or off items (Sidebar, Log Session, and the pair of Sessions in ... choices) show a check mark in a gutter to the left of the label while they are on. Every item in the menu leaves the gutter, so the labels line up.
 On macOS the menu bar greys out and marks the same items, and follows each change as it happens.
+Hovering a session shows where it connects, such as `admin@10.0.0.1` or `/dev/ttyUSB0 9600`, and the manager window prints that in the row.
 
 | Shortcut (Cmd on macOS) | |
 |---|---|
@@ -84,7 +85,7 @@ On macOS the menu bar greys out and marks the same items, and follows each chang
 | Ctrl+Shift+S | File browser |
 | Ctrl+Shift+D / E | Split right / down |
 | Ctrl+Shift+W | Close pane |
-| Ctrl+Shift+F | Search scrollback |
+| Ctrl+Shift+F | Search scrollback (text as typed, any case; `Aa` matches case, `.*` reads a pattern) |
 | Ctrl+Shift+C / V | Copy / paste (right-click also pastes, and selecting copies) |
 | Ctrl+Shift+R | Reconnect |
 | Alt+arrows | Move between panes |
@@ -106,6 +107,7 @@ per folder or session like any other setting:
 - **File name**: `%S` session, `%H` host, `%P` port, `%U` user, `%F` folder, `%Y` `%M` `%D` `%h` `%m` `%s` `%t` the
   date and time. A `/` makes folders, so `%F/%S/%Y-%M-%D` keeps a folder per session and a file per day. The default is
   `%S-%Y%M%D-%h%m%s`, a file per connection.
+  A name that Windows reserves for a device (COM1, NUL, CON and so on) gets an underscore in front.
 - **Add to a log with the same name**, or replace it.
 - **Text or raw**: by default the log holds what the screen showed, without colours, and with a pager's `--More--`
   and anything rubbed out removed. Raw keeps every byte as the device sent it.
@@ -126,6 +128,10 @@ Export everything from the command palette, or one folder by right-clicking it, 
 [docs/session-format.md](docs/session-format.md). Drop that file on another window to import it. Folders and
 inherited settings come along, usernames and key paths only if you ask, and passwords never.
 
+Only one window can save the settings. A second window shows a notice across the top, can still open saved sessions, and
+checks every few seconds (or on "Try again") whether the first has closed. When it takes over, it reads the settings
+file again and drops any changes made while it could not save.
+
 ## Agent access
 
 linecon0 can act as an [MCP](https://modelcontextprotocol.io) server so an AI agent can work in sessions you
@@ -136,7 +142,7 @@ instruct the agent, so everything is opt-in:
 - Each pane starts with no access, and you grant it one pane at a time from the palette. No mode is ever saved, and
   agents have no way to change one.
 - Read lets an agent see the pane. Ask also lets it propose input, and you approve, edit or deny each proposal with the
-  mouse. Proposals expire after five minutes or on disconnect.
+  mouse. The box shows the line and byte count, and Approve stays off until the end of a long text has been scrolled into view. Proposals expire after five minutes or on disconnect.
 - Every agent call, reads and refused calls included, is added to `agent-log.jsonl` in the settings folder, one JSON object per line. Each entry carries the time. Text sent at a password prompt is not kept, and the log starts over at 10 MiB.
   It records what was proposed, sent and decided, and that a screen was read, never what was on it.
   Values after words such as `password`, `secret`, `key-string` and `community` are written as `<redacted>`.
