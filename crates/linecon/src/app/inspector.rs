@@ -1758,11 +1758,19 @@ impl App {
         }
     }
 
-    /// Removes a login and any password saved for it.
+    /// Removes a login and any password or key passphrase saved for it.
     fn forget_login(&mut self, id: Id) {
         if let Some(identity) = self.config.identity(id).cloned() {
             if identity.has_password {
                 let _ = self.vault.lock().unwrap().remove(&identity.secret_key());
+            }
+            if identity.has_key_passphrase {
+                let _ = self
+                    .vault
+                    .lock()
+                    .unwrap()
+                    .remove(&identity.key_passphrase_secret_key());
+                crate::key_passphrases::forget(&identity.key_file);
             }
         }
         self.password_drafts.remove(&id);
@@ -1800,6 +1808,17 @@ impl App {
                 &mut edited.key_file,
                 "None",
             );
+            let mut forget_key = false;
+            if identity.has_key_passphrase {
+                ui.horizontal(|ui| {
+                    let location = self.vault.lock().unwrap().location();
+                    ui.label(
+                        RichText::new(format!("Key passphrase saved in {location}"))
+                            .color(chrome.success),
+                    );
+                    forget_key = ui.button("Forget passphrase").clicked();
+                });
+            }
             changed |= ui
                 .checkbox(&mut edited.use_agent, "Use SSH agent")
                 .changed();
@@ -1847,10 +1866,43 @@ impl App {
                     changed = true;
                 }
             }
+            if forget_key {
+                if self.vault.lock().unwrap().is_locked() {
+                    self.unlock = Some(Unlock::because(
+                        "The passphrase is needed to remove this saved key passphrase.",
+                        "Skip leaves the key passphrase saved.",
+                    ));
+                } else {
+                    let _ = self
+                        .vault
+                        .lock()
+                        .unwrap()
+                        .remove(&identity.key_passphrase_secret_key());
+                    crate::key_passphrases::forget(&identity.key_file);
+                    edited.has_key_passphrase = false;
+                    changed = true;
+                }
+            }
+            // A saved passphrase belongs to the key file it opened, so a new key file
+            // drops it. While locked it is removed once saved passwords are unlocked.
+            if edited.key_file != identity.key_file && identity.has_key_passphrase {
+                let key = identity.key_passphrase_secret_key();
+                if self.vault.lock().unwrap().is_locked() {
+                    if !self.stale_key_passphrases.contains(&key) {
+                        self.stale_key_passphrases.push(key);
+                    }
+                } else {
+                    let _ = self.vault.lock().unwrap().remove(&key);
+                }
+                edited.has_key_passphrase = false;
+            }
             if changed {
-                // Saving a password above may have changed this flag.
-                let saved = self.config.identity(id).is_some_and(|i| i.has_password);
+                // Saving a password above may have changed these flags.
+                let current = self.config.identity(id);
+                let saved = current.is_some_and(|i| i.has_password);
+                let saved_key = current.is_some_and(|i| i.has_key_passphrase);
                 edited.has_password = edited.has_password && (saved || forget);
+                edited.has_key_passphrase = edited.has_key_passphrase && saved_key;
                 if let Some(slot) = self.config.identity_mut(id) {
                     *slot = edited;
                 }
@@ -1891,7 +1943,7 @@ impl App {
                         let (sessions, folders) = self.config.login_use(id);
                         let in_use =
                             sessions + folders > 0 || self.config.settings.identity == Some(id);
-                        if in_use || identity.has_password {
+                        if in_use || identity.has_password || identity.has_key_passphrase {
                             self.delete_login_ask = Some(id);
                         } else {
                             self.delete_login(id);
@@ -1906,18 +1958,14 @@ impl App {
         let Some(identity) = self.config.identity(id).cloned() else {
             return;
         };
-        if identity.has_password {
-            if self.vault.lock().unwrap().is_locked() {
-                self.error = Some(
-                    "Unlock saved passwords first, so this one is not left behind.".to_string(),
-                );
-                return;
-            }
-            let _ = self.vault.lock().unwrap().remove(&identity.secret_key());
+        if (identity.has_password || identity.has_key_passphrase)
+            && self.vault.lock().unwrap().is_locked()
+        {
+            self.error =
+                Some("Unlock saved passwords first, so this one is not left behind.".to_string());
+            return;
         }
-        self.password_drafts.remove(&id);
-        self.config.remove_identity(id);
-        self.dirty = true;
+        self.forget_login(id);
     }
 
     /// The question before a login that is in use, or has a saved password, is removed.
@@ -1954,8 +2002,13 @@ impl App {
         if self.config.settings.identity == Some(id) {
             text.push_str(" It is also the default login.");
         }
-        if identity.has_password {
-            text.push_str(" Its saved password is removed too.");
+        match (identity.has_password, identity.has_key_passphrase) {
+            (true, true) => {
+                text.push_str(" Its saved password and saved key passphrase are removed too.")
+            }
+            (true, false) => text.push_str(" Its saved password is removed too."),
+            (false, true) => text.push_str(" Its saved key passphrase is removed too."),
+            (false, false) => {}
         }
         let cancel_key = ctx.input(|i| i.key_pressed(egui::Key::Escape));
         let mut confirmed = false;
