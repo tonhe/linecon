@@ -114,6 +114,8 @@ pub struct SftpPane {
     pub renaming: Option<(String, String)>,
     pub confirm_delete: Option<(String, bool)>,
     pub confirm_overwrite: Option<PathBuf>,
+    /// Closing was asked for while a transfer runs; waiting for the answer.
+    pub confirm_close: bool,
 }
 
 struct WindowAuth {
@@ -214,6 +216,7 @@ impl SftpPane {
             renaming: None,
             confirm_delete: None,
             confirm_overwrite: None,
+            confirm_close: false,
         }
     }
 
@@ -239,7 +242,13 @@ impl SftpPane {
             renaming: None,
             confirm_delete: None,
             confirm_overwrite: None,
+            confirm_close: false,
         }
+    }
+
+    /// A download or upload is running.
+    pub fn transferring(&self) -> bool {
+        self.state.lock().unwrap().progress.is_some()
     }
 
     fn send(&self, command: Command) {

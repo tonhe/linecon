@@ -334,6 +334,32 @@ impl App {
         });
         if close {
             if let Some(entry) = self.panes.get_mut(&id) {
+                match entry.sftp.as_mut() {
+                    Some(sftp) if sftp.transferring() => sftp.confirm_close = true,
+                    _ => entry.sftp = None,
+                }
+            }
+            return;
+        }
+        let mut stop = false;
+        if let Some(sftp) = self.panes.get_mut(&id).and_then(|e| e.sftp.as_mut()) {
+            if sftp.confirm_close && !sftp.transferring() {
+                sftp.confirm_close = false;
+            }
+            if sftp.confirm_close {
+                ui.label("A transfer is still running. Stop it and close?");
+                ui.horizontal(|ui| {
+                    if ui.button("Stop and close").clicked() {
+                        stop = true;
+                    }
+                    if ui.button("Keep going").clicked() {
+                        sftp.confirm_close = false;
+                    }
+                });
+            }
+        }
+        if stop {
+            if let Some(entry) = self.panes.get_mut(&id) {
                 entry.sftp = None;
             }
             return;
@@ -349,7 +375,12 @@ impl App {
         let Some(entry) = self.focused_pane().and_then(|id| self.panes.get_mut(&id)) else {
             return;
         };
-        if entry.sftp.take().is_some() {
+        if let Some(sftp) = entry.sftp.as_mut() {
+            if sftp.transferring() {
+                sftp.confirm_close = true;
+            } else {
+                entry.sftp = None;
+            }
             return;
         }
         if entry.pane.spec.settings.get("Protocol") != Some("ssh") {
