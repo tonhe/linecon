@@ -7,6 +7,8 @@
 mod app;
 mod caps_lock;
 mod cli;
+#[cfg(any(not(target_os = "macos"), test))]
+mod click_times;
 #[cfg(not(target_os = "macos"))]
 mod cpu_paint;
 #[cfg(not(target_os = "macos"))]
