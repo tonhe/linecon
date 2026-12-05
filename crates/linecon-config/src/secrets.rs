@@ -348,6 +348,26 @@ impl Vault {
         &self.file
     }
 
+    /// Moves the encrypted file to a new name beside it, for a forgotten passphrase.
+    /// The old file is kept, never deleted. Afterwards `is_new` is true, so the next
+    /// unlock chooses a fresh passphrase.
+    pub fn set_aside(&self) -> Result<PathBuf, SecretError> {
+        let name = self
+            .file
+            .file_name()
+            .map(|n| n.to_string_lossy().into_owned())
+            .unwrap_or_default();
+        for n in 1u32.. {
+            let to = self.file.with_file_name(format!("{name}.old{n}"));
+            if to.exists() {
+                continue;
+            }
+            std::fs::rename(&self.file, &to).map_err(SecretError::Io)?;
+            return Ok(to);
+        }
+        unreachable!("ran out of numbers")
+    }
+
     pub fn unlock_with(&mut self, opened: EncryptedFile) {
         self.store = Some(Box::new(opened));
     }
@@ -394,6 +414,25 @@ mod tests {
             Err(SecretError::BadPassphrase)
         ));
         assert!(again.is_locked());
+    }
+
+    #[test]
+    fn set_aside_keeps_the_old_file_and_makes_the_vault_new() {
+        let path = temp_path("aside");
+        let mut vault = Vault::new(true, path.clone());
+        vault.unlock("pass").unwrap();
+        vault.set("k", "v").unwrap();
+        let before = fs::read(&path).unwrap();
+        let first = vault.set_aside().unwrap();
+        assert!(vault.is_new());
+        assert_eq!(fs::read(&first).unwrap(), before);
+        // A second round goes to another name and does not overwrite the first.
+        let mut again = Vault::new(true, path.clone());
+        again.unlock("other").unwrap();
+        again.set("k", "w").unwrap();
+        let second = again.set_aside().unwrap();
+        assert_ne!(first, second);
+        assert_eq!(fs::read(&first).unwrap(), before);
     }
 
     /// The Windows store works on a hosted runner. The others need a logged-in

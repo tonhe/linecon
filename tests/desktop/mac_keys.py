@@ -16,7 +16,7 @@ import time
 from fake_device import FakeDevice
 
 # Key codes for keys System Events cannot type as text.
-RETURN, DELETE, FORWARD_DELETE, ESCAPE, UP = 36, 51, 117, 53, 126
+TAB, RETURN, DELETE, FORWARD_DELETE, ESCAPE, UP = 48, 36, 51, 117, 53, 126
 
 
 def events(script):
@@ -73,6 +73,11 @@ def main():
         if shot:
             subprocess.run(["screencapture", "-x", shot])
         chord("w", "command down")
+        # A connected session asks first, and Return takes Cancel: Shift+Tab reaches Close.
+        time.sleep(1)
+        code(TAB, "shift down")
+        time.sleep(0.5)
+        code(RETURN)
         device.check_closed("Command+W closes the session")
     finally:
         app.kill()
