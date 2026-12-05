@@ -101,6 +101,16 @@ tell application "System Events"
 end tell
 """
 
+FOCUSED_WINDOW = """
+tell application "System Events"
+  try
+    return title of (value of attribute "AXFocusedWindow" of (first process whose unix id is %d))
+  on error
+    return ""
+  end try
+end tell
+"""
+
 FRONT = 'tell application "System Events" to return name of first process whose frontmost is true'
 
 run = {}
@@ -270,18 +280,18 @@ def run_once(binary, steps):
         code(ESCAPE)
         time.sleep(1)
 
-        # The Session Manager opens with its search holding the keyboard.
-        # It is a window of its own, and AccessKit builds a new window's tree only once
-        # something asks for it, so the first answer can be the bare window.
+        # The Session Manager opens as the window in front. It is a window of its own, and
+        # eframe gives only the main window an accessibility tree, so from here the window is
+        # all there is to see. That its search has the keyboard is checked in ui_tests.rs
+        # (the_session_manager_opens_with_the_keyboard_in_its_search).
         chord("o", "command down")
         end = time.time() + 10
-        role, name, _ = focused(app.pid)
-        while name != "Search sessions" and time.time() < end:
+        title = osascript(FOCUSED_WINDOW % app.pid)
+        while title != "linecon0 sessions" and time.time() < end:
             time.sleep(0.5)
-            role, name, _ = focused(app.pid)
-        steps.check("Command+O opens the Session Manager with its search focused",
-                    name == "Search sessions", "'Search sessions' with the keyboard",
-                    f"{role or 'nothing'} {name!r}")
+            title = osascript(FOCUSED_WINDOW % app.pid)
+        steps.check("Command+O opens the Session Manager in front", title == "linecon0 sessions",
+                    "the window 'linecon0 sessions' in front", repr(title))
         if len(sys.argv) > 2:
             steps_module.screenshot(os.path.abspath(sys.argv[2]))
     finally:
