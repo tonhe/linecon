@@ -209,6 +209,20 @@ impl App {
         self.panes.get_mut(&id).unwrap().sftp = Some(sftp);
     }
 
+    /// Open the rename form on the focused pane's file browser.
+    pub fn demo_start_rename(&mut self, name: &str) {
+        let id = self.focused_pane().unwrap();
+        let sftp = self.panes.get_mut(&id).unwrap().sftp.as_mut().unwrap();
+        sftp.renaming = Some((name.into(), name.into()));
+    }
+
+    /// (new folder form open, rename form open) on the focused pane's file browser.
+    pub fn files_forms_open(&self) -> (bool, bool) {
+        let id = self.focused_pane().unwrap();
+        let sftp = self.panes.get(&id).unwrap().sftp.as_ref().unwrap();
+        (sftp.new_folder.is_some(), sftp.renaming.is_some())
+    }
+
     pub fn set_focused_agent_access(&mut self, access: Access) {
         let id = self.focused_pane().unwrap();
         self.panes.get_mut(&id).unwrap().agent = access;

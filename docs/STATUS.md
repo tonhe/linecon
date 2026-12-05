@@ -35,6 +35,7 @@
 - Serial port discovery and console presets. Algorithm order chosen by the user is what PuTTY negotiates.
 
 - SFTP file browser on request (Ctrl+Shift+S): list, download, upload by drop, mkdir, rename, delete.
+- File browser: New folder and Rename take the keyboard when opened (Rename selects the name up to the extension); Enter confirms, Esc cancels.
 
 - MCP server: off by default, loopback with a token, per-pane read or control that is never saved.
 

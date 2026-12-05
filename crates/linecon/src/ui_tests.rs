@@ -4940,6 +4940,112 @@ fn the_log_folder_check_runs_in_the_background_once_per_path() {
     assert_eq!(runs.load(Ordering::SeqCst), 2);
 }
 
+fn files_form_harness() -> Harness<'static, App> {
+    use crate::sftp_pane::SftpPane;
+    use linecon_engine::sftp::{Attrs, DirEntry};
+    let mut s = sample();
+    s.app
+        .add_demo_tab("core-sw1", Some(s.core_sw), SHOW_VERSION);
+    let mut h = harness(s.app);
+    h.run_steps(2);
+    h.state_mut().demo_files(SftpPane::demo(
+        "/home/netops",
+        vec![DirEntry {
+            name: "running-config.txt".into(),
+            attrs: Attrs {
+                size: Some(10),
+                permissions: Some(0o100644),
+                modified: None,
+            },
+        }],
+    ));
+    h.run_steps(3);
+    h
+}
+
+#[test]
+fn file_browser_new_folder_takes_the_keyboard_enter_confirms_esc_cancels() {
+    let mut h = files_form_harness();
+    h.get_by_label("New folder").click();
+    h.run_steps(3);
+    assert!(
+        has_keyboard(&h, "Folder name"),
+        "the folder name field must have the keyboard"
+    );
+    h.key_press(egui::Key::Escape);
+    h.run_steps(3);
+    assert_eq!(
+        h.state().files_forms_open(),
+        (false, false),
+        "Esc must cancel"
+    );
+    h.get_by_label("New folder").click();
+    h.run_steps(3);
+    h.get_by_label("Folder name").type_text("logs");
+    h.run_steps(2);
+    h.key_press(egui::Key::Enter);
+    h.run_steps(3);
+    assert_eq!(
+        h.state().files_forms_open(),
+        (false, false),
+        "Enter must create and close"
+    );
+}
+
+#[test]
+fn file_browser_form_takes_the_keyboard_in_each_pane_that_opens_one() {
+    use crate::sftp_pane::SftpPane;
+    let mut h = files_form_harness();
+    h.state_mut().demo_start_rename("running-config.txt");
+    h.run_steps(3);
+    assert!(has_keyboard(&h, "Rename running-config.txt"));
+    // A second tab with its own browser and a form already open: its field takes the
+    // keyboard too, even though the first pane's form had been focused.
+    h.ctx.memory_mut(|m| {
+        if let Some(id) = m.focused() {
+            m.surrender_focus(id);
+        }
+    });
+    h.state_mut().add_demo_tab("edge-rtr1", None, SHOW_VERSION);
+    h.state_mut()
+        .demo_files(SftpPane::demo("/home/netops", Vec::new()));
+    h.state_mut().demo_start_rename("startup-config.txt");
+    h.run_steps(3);
+    assert!(
+        has_keyboard(&h, "Rename startup-config.txt"),
+        "the second pane's rename field must have the keyboard"
+    );
+}
+
+#[test]
+fn file_browser_rename_takes_the_keyboard_enter_confirms_esc_cancels() {
+    let mut h = files_form_harness();
+    h.state_mut().demo_start_rename("running-config.txt");
+    h.run_steps(3);
+    assert!(
+        has_keyboard(&h, "Rename running-config.txt"),
+        "the rename field must have the keyboard"
+    );
+    h.key_press(egui::Key::Escape);
+    h.run_steps(3);
+    assert_eq!(
+        h.state().files_forms_open(),
+        (false, false),
+        "Esc must cancel"
+    );
+    h.state_mut().demo_start_rename("running-config.txt");
+    h.run_steps(3);
+    h.get_by_label("Rename running-config.txt").type_text("x");
+    h.run_steps(2);
+    h.key_press(egui::Key::Enter);
+    h.run_steps(3);
+    assert_eq!(
+        h.state().files_forms_open(),
+        (false, false),
+        "Enter must rename and close"
+    );
+}
+
 const OTHER_WINDOW_NOTICE: &str = "Another linecon0 window has these settings open";
 
 /// A window that cannot save says so across the top, with the sidebar hidden as well, and
