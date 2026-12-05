@@ -920,7 +920,7 @@ fn serial_rows(ui: &mut Ui, r: &Resolved, o: &mut Overrides, chrome: &Chrome) ->
                     }
                 });
             presets.response.widget_info(|| {
-                egui::WidgetInfo::labeled(egui::WidgetType::ComboBox, true, "Common baud rates")
+                egui::WidgetInfo::labeled(egui::Role::ComboBox, true, "Common baud rates")
             });
             if let Some(why) = problem {
                 ui.label(RichText::new(why).color(chrome.danger).small());
