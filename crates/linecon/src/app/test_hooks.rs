@@ -39,6 +39,10 @@ impl App {
         self.inspector = Some(InspectTarget::Node(id));
     }
 
+    pub fn config_mut_for_test(&mut self) -> &mut Config {
+        &mut self.config
+    }
+
     pub fn config_for_test(&self) -> &Config {
         &self.config
     }
@@ -119,8 +123,20 @@ impl App {
         self.update_state = UpdateState::Installed(offer);
     }
 
+    pub fn export_snippets_into_for_test(&mut self, dir: &std::path::Path) {
+        self.export_snippets_into(dir);
+    }
+
+    pub fn palette_labels_for_test(&self) -> Vec<String> {
+        self.palette_items().into_iter().map(|i| i.label).collect()
+    }
+
     pub fn info_for_test(&self) -> Option<&str> {
         self.info.as_deref()
+    }
+
+    pub fn import_snippets_for_test(&mut self, snippets: Vec<linecon_config::Snippet>) {
+        self.import_snippets(snippets);
     }
 
     pub fn show_info_for_test(&mut self, text: &str) {
@@ -189,6 +205,18 @@ impl App {
     pub fn demo_pending(&mut self, pending: Pending) {
         let id = self.focused_pane().unwrap();
         *self.panes[&id].pane.shared.pending.lock().unwrap() = Some(pending);
+    }
+
+    pub fn set_focused_auto_reconnect_for_test(&mut self) {
+        let id = self.focused_pane().unwrap();
+        self.panes.get_mut(&id).unwrap().pane.spec.auto_reconnect = true;
+    }
+
+    pub fn focused_retry_pending_for_test(&self) -> bool {
+        self.panes[&self.focused_pane().unwrap()]
+            .pane
+            .reconnect_at
+            .is_some()
     }
 
     /// Drops the question the focused pane is showing, as answering it would.
@@ -339,8 +367,34 @@ impl App {
         self.manager_open = true;
     }
 
+    pub fn proposal_area_for_test(&self) -> (egui::Rect, f32) {
+        (self.proposal_area, self.proposal_card_right)
+    }
+
     pub fn agent_log_for_test(&self) -> std::path::PathBuf {
         self.agent_log_file()
+    }
+
+    /// "New folder" at the top level, as the sidebar "+" menu does it; the new folder's id.
+    pub fn new_folder_for_test(&mut self) -> Id {
+        self.apply_tree_action(
+            &egui::Context::default(),
+            sidebar::TreeAction::NewFolder(None),
+        );
+        self.renaming.as_ref().map(|(id, _)| *id).unwrap()
+    }
+
+    /// Press Enter in the sidebar's rename box with `name` typed.
+    pub fn finish_rename_for_test(&mut self, id: Id, name: &str) {
+        self.apply_tree_action(
+            &egui::Context::default(),
+            sidebar::TreeAction::FinishRename(id, name.to_string()),
+        );
+    }
+
+    pub fn start_rename_for_test(&mut self, id: Id) {
+        let name = self.config.find(id).map(|n| n.name().to_string());
+        self.renaming = name.map(|n| (id, n));
     }
 
     pub fn renaming_for_test(&self) -> bool {
@@ -391,6 +445,26 @@ impl App {
         self.vault.lock().unwrap().is_locked()
     }
 
+    /// The ratio of every split in the active tab, outermost first.
+    pub fn split_ratios_for_test(&self) -> Vec<f32> {
+        fn walk(layout: &Layout, out: &mut Vec<f32>) {
+            if let Layout::Split { ratio, a, b, .. } = layout {
+                out.push(*ratio);
+                walk(a, out);
+                walk(b, out);
+            }
+        }
+        let mut out = Vec::new();
+        if let Some(tab) = self.tabs.get(self.active_tab) {
+            walk(&tab.layout, &mut out);
+        }
+        out
+    }
+
+    pub fn focused_pane_for_test(&self) -> Option<PaneId> {
+        self.focused_pane()
+    }
+
     pub fn error_for_test(&self) -> Option<String> {
         self.error.clone()
     }
@@ -439,6 +513,16 @@ impl App {
         }
     }
 
+    pub fn unsaved_ask_pending_for_test(&self) -> bool {
+        self.unsaved.is_some()
+    }
+
+    pub fn set_unsaved_copy_path_for_test(&mut self, path: &std::path::Path) {
+        if let Some(ask) = &mut self.unsaved {
+            ask.copy_path = path.display().to_string();
+        }
+    }
+
     pub fn config_has_folder_for_test(&self, name: &str) -> bool {
         self.config.nodes.iter().any(|n| n.name() == name)
     }
@@ -467,6 +551,47 @@ impl App {
     pub fn open_search_for_test(&mut self) {
         let id = self.focused_pane().unwrap();
         self.panes.get_mut(&id).unwrap().search.open = true;
+    }
+
+    /// Writes output into the focused pane as if the device had sent it.
+    pub fn feed_focused_for_test(&mut self, output: &[u8]) {
+        let id = self.focused_pane().unwrap();
+        self.panes[&id]
+            .pane
+            .shared
+            .core
+            .lock()
+            .unwrap()
+            .feed(output);
+    }
+
+    /// Opens the search with some text, for the layout tests.
+    pub fn search_for_test(&mut self, query: &str) {
+        let id = self.focused_pane().unwrap();
+        let entry = self.panes.get_mut(&id).unwrap();
+        entry.search.open = true;
+        entry.search.query = query.into();
+        entry.search.current = None;
+        crate::terminal_view::search_step(&entry.pane, &mut entry.search, false);
+    }
+
+    /// The focused pane's search bar and current match, as last drawn.
+    pub fn search_rects_for_test(&self) -> (Option<egui::Rect>, Option<egui::Rect>) {
+        let search = &self.panes[&self.focused_pane().unwrap()].search;
+        (search.bar, search.match_rect)
+    }
+
+    /// Takes the keyboard out of the search box, as a click in the terminal would.
+    pub fn blur_search_for_test(&self, ctx: &egui::Context) {
+        let id = self.focused_pane().unwrap();
+        ctx.memory_mut(|m| m.surrender_focus(super::panes::search_field_id(id)));
+    }
+
+    /// How many matches the focused pane marks on screen.
+    pub fn marked_matches_for_test(&self) -> usize {
+        let entry = &self.panes[&self.focused_pane().unwrap()];
+        let core = entry.pane.shared.core.lock().unwrap();
+        crate::terminal_view::visible_matches(&core.term, &entry.search).len()
     }
 
     pub fn search_open_for_test(&self) -> bool {

@@ -70,6 +70,9 @@ mod updates;
 
 pub type PaneId = u64;
 
+/// How far one key press moves a divider, as a share of its split.
+const DIVIDER_STEP: f32 = 0.05;
+
 #[derive(Debug, Clone, PartialEq)]
 pub enum Layout {
     Leaf(PaneId),
@@ -180,6 +183,51 @@ impl Layout {
         }
     }
 
+    /// Moves the divider nearest to a pane that runs the given way, by `delta` of its
+    /// split, keeping both sides at least a tenth. False if the pane has no such divider.
+    fn move_divider(&mut self, target: PaneId, vertical: bool, delta: f32) -> bool {
+        let Layout::Split {
+            vertical: v,
+            ratio,
+            a,
+            b,
+        } = self
+        else {
+            return false;
+        };
+        let mut inside = Vec::new();
+        a.panes(&mut inside);
+        let child = if inside.contains(&target) { a } else { b };
+        if child.move_divider(target, vertical, delta) {
+            return true;
+        }
+        if *v != vertical {
+            return false;
+        }
+        *ratio = (*ratio + delta).clamp(0.1, 0.9);
+        true
+    }
+
+    /// Evens out every run of splits in the layout.
+    fn make_equal(&mut self) {
+        if let Layout::Split { vertical, .. } = self {
+            let dir = *vertical;
+            self.equalize(dir);
+            self.equal_parts(dir);
+        }
+    }
+
+    /// Goes through a run of splits going `dir` and evens out whatever hangs off it.
+    fn equal_parts(&mut self, dir: bool) {
+        match self {
+            Layout::Split { vertical, a, b, .. } if *vertical == dir => {
+                a.equal_parts(dir);
+                b.equal_parts(dir);
+            }
+            _ => self.make_equal(),
+        }
+    }
+
     /// Removes a pane, collapsing its parent. Returns false if this whole
     /// layout was that pane.
     fn remove(&mut self, target: PaneId) -> bool {
@@ -223,10 +271,18 @@ struct PaneEntry {
     pending_login: Option<PendingLogin>,
 }
 
-#[derive(Clone, Copy, PartialEq, Eq)]
+#[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
 enum InspectTarget {
     Root,
     Node(Id),
+}
+
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub(crate) enum Direction {
+    Left,
+    Right,
+    Up,
+    Down,
 }
 
 /// What is waiting for the answer to the close question.
@@ -240,6 +296,8 @@ enum CloseAsk {
 
 #[derive(Clone, PartialEq)]
 pub(crate) enum Command {
+    MakePanesEqual,
+    MoveDivider(Direction),
     SplitRight,
     SplitDown,
     ClosePane,
@@ -379,6 +437,8 @@ pub struct App {
     location: ConfigLocation,
     config_error: Option<ConfigProblem>,
     save_error: Option<String>,
+    /// Set while the settings could not be saved and the program is about to stop.
+    unsaved: Option<overlays::UnsavedAsk>,
     last_failed_save: Option<Instant>,
     saver: saver::Saver,
     /// Held for as long as this window owns the config folder.
@@ -501,6 +561,8 @@ pub struct App {
     /// The proposal whose text has been scrolled to the end, so it can be approved.
     proposal_end_seen: Option<u64>,
     proposal_scroll_end: bool,
+    proposal_area: egui::Rect,
+    proposal_card_right: f32,
     /// The proposal the box showed last frame, and when that one first appeared.
     proposal_shown: Option<(u64, Option<std::time::Instant>)>,
     /// How long Approve stays off after the shown proposal changes. Tests set it.
@@ -735,6 +797,7 @@ impl App {
             location,
             config_error,
             save_error: None,
+            unsaved: None,
             last_failed_save: None,
             saver: saver::Saver::default(),
             _instance_lock: instance_lock.flatten(),
@@ -813,6 +876,8 @@ impl App {
             proposal_edit: None,
             proposal_end_seen: None,
             proposal_scroll_end: false,
+            proposal_area: egui::Rect::NOTHING,
+            proposal_card_right: 0.0,
             proposal_shown: None,
             approve_hold: agent::APPROVE_HOLD,
             vault,
@@ -1448,8 +1513,21 @@ impl App {
             }
             Command::Search => {
                 if let Some(entry) = focused.and_then(|id| self.panes.get_mut(&id)) {
-                    entry.search.open = !entry.search.open;
-                    ctx.memory_mut(|m| m.request_focus(egui::Id::unique("linecon-search")));
+                    // Open already: the keyboard goes to the box with its text selected,
+                    // as in a browser. Esc and the close button are what close it.
+                    entry.search.open = true;
+                    let field = panes::search_field_id(focused.unwrap());
+                    let len = entry.search.query.chars().count();
+                    let mut state =
+                        egui::text_edit::TextEditState::load(ctx, field).unwrap_or_default();
+                    state
+                        .cursor
+                        .set_char_range(Some(egui::text::CCursorRange::two(
+                            egui::text::CCursor::new(0),
+                            egui::text::CCursor::new(len),
+                        )));
+                    state.store(ctx, field);
+                    ctx.memory_mut(|m| m.request_focus(field));
                 }
             }
             Command::GlobalSettings => self.inspector = Some(InspectTarget::Root),
@@ -1488,6 +1566,22 @@ impl App {
                     Some((String::new(), 0))
                 };
                 self.palette_connections_only = false;
+            }
+            Command::MakePanesEqual => {
+                if let Some(tab) = self.tabs.get_mut(self.active_tab) {
+                    tab.layout.make_equal();
+                }
+            }
+            Command::MoveDivider(direction) => {
+                if let Some(tab) = self.tabs.get_mut(self.active_tab) {
+                    let (vertical, delta) = match direction {
+                        Direction::Left => (false, -DIVIDER_STEP),
+                        Direction::Right => (false, DIVIDER_STEP),
+                        Direction::Up => (true, -DIVIDER_STEP),
+                        Direction::Down => (true, DIVIDER_STEP),
+                    };
+                    tab.layout.move_divider(tab.focused, vertical, delta);
+                }
             }
             Command::NextPane => self.step_pane(true),
             Command::PreviousPane => self.step_pane(false),
@@ -1649,6 +1743,14 @@ impl App {
             }
         }
         // The menu names one key for each direction.
+        for (key, direction) in [
+            (Key::ArrowDown, Direction::Down),
+            (Key::ArrowUp, Direction::Up),
+        ] {
+            if pressed(key, Modifiers::ALT | Modifiers::SHIFT) {
+                self.run_command(ctx, Command::MoveDivider(direction));
+            }
+        }
         if pressed(Key::ArrowDown, Modifiers::ALT) {
             self.run_command(ctx, Command::NextPane);
         }
@@ -1903,6 +2005,7 @@ impl App {
         self.delete_login_overlay(&ctx, &chrome);
         self.window_close_request(&ctx);
         self.close_ask_overlay(&ctx, &chrome);
+        self.unsaved_overlay(&ctx, &chrome);
         self.about_overlay(&ctx, &chrome);
         self.session_manager(&ctx, &chrome);
         if self
@@ -2083,5 +2186,75 @@ mod tests {
             assert!((share(&l, id, false) - 0.7 / 3.0).abs() < 1e-5, "pane {id}");
         }
         assert!((share(&l, 3, false) - 0.3).abs() < 1e-5);
+    }
+
+    fn two_by_two() -> Layout {
+        // 1 | (2 over 3), then 4 beside 1.
+        let mut l = Layout::Leaf(1);
+        assert!(l.split(1, 2, false));
+        assert!(l.split(2, 3, true));
+        l
+    }
+
+    #[test]
+    fn a_divider_moves_a_step_and_stops_before_the_edge() {
+        let mut l = two_by_two();
+        assert!(l.move_divider(1, false, 0.05));
+        let Layout::Split { ratio, .. } = &l else {
+            panic!("a split");
+        };
+        assert!((ratio - 0.55).abs() < 1e-5);
+        for _ in 0..20 {
+            l.move_divider(1, false, 0.05);
+        }
+        let Layout::Split { ratio, .. } = &l else {
+            panic!("a split");
+        };
+        assert!((ratio - 0.9).abs() < 1e-5, "{ratio}");
+    }
+
+    #[test]
+    fn a_pane_moves_the_nearest_divider_going_its_way() {
+        let mut l = two_by_two();
+        // Pane 3 sits under pane 2, so up and down move their divider, not the outer one.
+        assert!(l.move_divider(3, true, -0.1));
+        // Left and right reach past it to the outer divider.
+        assert!(l.move_divider(3, false, 0.1));
+        let Layout::Split { ratio, b, .. } = &l else {
+            panic!("a split");
+        };
+        assert!((ratio - 0.6).abs() < 1e-5);
+        let Layout::Split { ratio, .. } = &**b else {
+            panic!("a split");
+        };
+        assert!((ratio - 0.4).abs() < 1e-5);
+        // Pane 1 has no divider going up or down.
+        assert!(!l.move_divider(1, true, 0.1));
+    }
+
+    #[test]
+    fn making_panes_equal_evens_every_run_in_the_tab() {
+        let mut l = Layout::Leaf(1);
+        for new in 2..=4 {
+            assert!(l.split(new - 1, new, false));
+        }
+        assert!(l.split(4, 5, true));
+        // Drag everything out of shape.
+        fn skew(l: &mut Layout) {
+            if let Layout::Split { ratio, a, b, .. } = l {
+                *ratio = 0.8;
+                skew(a);
+                skew(b);
+            }
+        }
+        skew(&mut l);
+        l.make_equal();
+        for id in 1..=3 {
+            assert!((share(&l, id, false) - 0.25).abs() < 1e-5, "pane {id}");
+        }
+        for id in [4, 5] {
+            assert!((share(&l, id, false) - 0.25).abs() < 1e-5, "pane {id}");
+            assert!((share(&l, id, true) - 0.5).abs() < 1e-5, "pane {id}");
+        }
     }
 }
