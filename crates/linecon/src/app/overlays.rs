@@ -480,6 +480,13 @@ impl App {
             Command::SessionSettings,
         );
         add("Global settings", &shortcut(","), Command::GlobalSettings);
+        if self.imported_prompt_skipped() {
+            add(
+                "Decrypt imported passwords",
+                "skipped earlier",
+                Command::DecryptImported,
+            );
+        }
         if self.vault.lock().unwrap().uses_file() {
             add(
                 "Change passphrase…",

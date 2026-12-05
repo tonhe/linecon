@@ -458,6 +458,7 @@ pub(crate) enum Command {
     GlobalSettings,
     /// Changes the passphrase of the encrypted file that holds saved passwords.
     ChangePassphrase,
+    DecryptImported,
     SetTheme(String),
     /// Sets the theme on one saved session itself, not on its folder or the global settings.
     SetSessionTheme(Id, String),
@@ -1937,6 +1938,7 @@ impl App {
             }
             Command::GlobalSettings => self.inspector = Some(InspectTarget::Root),
             Command::ChangePassphrase => self.ask_to_change_passphrase(),
+            Command::DecryptImported => self.ask_for_imported_passphrase_again(),
             Command::SetTheme(name) => self.set_global_theme(name),
             Command::SetSessionTheme(id, name) => self.set_session_theme(id, name),
             Command::SetAppearance(appearance) => {
