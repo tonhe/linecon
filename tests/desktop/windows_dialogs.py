@@ -65,6 +65,7 @@ def wait_clipboard_change(timeout=10.0):
         time.sleep(0.25)
         got = get_clipboard()
     waited = time.monotonic() - start
+    wait_clipboard_change.waited = waited
     if waited > 2:
         print(f"INFO  the copy took {waited:.1f}s to reach the clipboard", flush=True)
     return got
@@ -357,7 +358,7 @@ def main():
 
     app = Application(backend="uia").start(exe, timeout=30, wait_for_idle=False)
     try:
-        window = app.window(title="linecon0")
+        window = app.window(title_re="(.* - )?linecon0$")
         window.wait("visible ready", timeout=60)
         window.set_focus()
 
@@ -406,10 +407,20 @@ def main():
         word = (cell_x(g, 14, 0.5), cell_y(g, 0))
         mouse.move(coords=word)
         time.sleep(0.5)
+        clicked_at = time.monotonic()
         mouse.double_click(coords=word)
+        click_took = time.monotonic() - clicked_at
         time.sleep(1)
         got = wait_clipboard_change()
-        device.record("double-clicking a word copies that word", got == "gamma", f": clipboard {got!r}")
+        # The app counts a double-click from its frame times, so a stalled frame between the
+        # two clicks (over 0.3 s) reads as two single clicks. These numbers tell that apart
+        # from a slow copy when the check fails.
+        device.record(
+            "double-clicking a word copies that word",
+            got == "gamma",
+            f": clipboard {got!r}, double_click call took {click_took:.2f}s, "
+            f"waited {wait_clipboard_change.waited:.1f}s for the clipboard",
+        )
 
         set_clipboard(SENTINEL)
         mouse.click(coords=(cell_x(g, 3, 0.5), cell_y(g, 1)))
