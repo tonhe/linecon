@@ -76,6 +76,8 @@ There is no settings dialog or toolbar. A right-hand inspector opens for one nod
 and shows each value's source; a command palette reaches everything else. Theme files are
 imported by dropping them on the window, which avoids a file dialog dependency.
 
+The inspector has since become a settings sheet; see 2026-12-04 below.
+
 ## 2026-11-03: Ctrl+C and friends go to the device
 
 egui's window layer turns Ctrl+C, X and V into clipboard events and swallows the key. A
@@ -269,3 +271,16 @@ reconnect on their own: a device should not see a login nobody asked for.
 Browse beside the log folder uses `rfd` with its portal backend on Linux (no GTK) and the native chooser on Windows and
 macOS. A chooser that looks like the rest of the desktop is worth one small dependency (MIT), and the same one can serve
 the SSH key file field later. Logging stays on by default; this only shows where the logs go.
+
+## 2026-12-04: Settings open in a sheet, not a docked panel
+
+The right-hand inspector took width from the terminal, so opening it resized the terminal and the device redrew its
+screen for a window nobody had changed. Settings now open in one sheet centred over the window, for a session, a
+folder or the global settings. The terminal keeps its size and keeps drawing underneath. The sheet opens only when
+asked for (a row's Settings, the menu or the palette), has one flat list of sections, saves as you type, and
+closes with Esc, Done, the close button or a click outside. The docked panel is gone, not kept as an option.
+
+Principle IV rules out default docked panels and sprawling settings dialogs. One sheet that is never open by default,
+with a flat section list and no dialogs nested to move between pages, is read as within it: the default view is still
+the terminal and the sidebar, and every setting is one level deep. Each value still shows where it comes from, as
+principle V asks.

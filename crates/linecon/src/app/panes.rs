@@ -127,6 +127,7 @@ impl App {
         let highlight = resolved.highlight_keywords.value;
         let is_focused_pane = self.focused_pane() == Some(id);
         let overlay_open = self.palette.is_some()
+            || self.inspector.is_some()
             || self.paste_confirm.is_some()
             || self.unlock.is_some()
             || self.about_open

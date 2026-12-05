@@ -310,6 +310,63 @@ fn serial_open_card(
 impl App {
     /// Questions and failures appear as a card on the pane they belong to.
     pub(super) fn connection_card(&mut self, ui: &mut Ui, id: PaneId, rect: Rect, chrome: &Chrome) {
+        let Some(entry) = self.panes.get(&id) else {
+            return;
+        };
+        let asking = entry.pane.shared.pending.lock().unwrap().is_some();
+        let visible = asking || matches!(entry.pane.status(), Status::Closed { .. });
+        if !visible {
+            return;
+        }
+        let wide = (rect.width() - 40.0).clamp(200.0, 620.0);
+        let card_rect = Rect::from_min_size(
+            pos2(rect.center().x - wide / 2.0, rect.top() + 24.0),
+            vec2(wide, (rect.height() - 40.0).max(40.0)),
+        );
+        // The settings sheet would cover a question and keep it from being answered, so
+        // the question is drawn over the sheet instead, once the sheet is drawn.
+        if asking && self.inspector.is_some() && !self.manager_open {
+            self.sheet_prompts.push((id, card_rect));
+            return;
+        }
+        let mut child = ui.new_child(UiBuilder::new().max_rect(card_rect));
+        child.set_max_width(wide);
+        self.card_contents(&mut child, id, wide, chrome);
+    }
+
+    /// Questions raised while the settings sheet is open, each in a dialog over it, where
+    /// the pane would show them.
+    pub(super) fn sheet_prompt_cards(&mut self, ctx: &egui::Context, chrome: &Chrome) {
+        for (id, card_rect) in std::mem::take(&mut self.sheet_prompts) {
+            let area_id = egui::Id::unique("linecon-sheet-prompt").with(id);
+            // The question takes the keyboard from the sheet when it first appears, so its
+            // own default answer gets it.
+            let pass = ctx.cumulative_pass_nr();
+            let shown_last = ctx.data(|d| d.get_temp::<u64>(area_id));
+            if shown_last != Some(pass.saturating_sub(1)) && shown_last != Some(pass) {
+                ctx.memory_mut(|m| {
+                    if let Some(held) = m.focused() {
+                        m.surrender_focus(held);
+                    }
+                });
+            }
+            ctx.data_mut(|d| d.insert_temp(area_id, pass));
+            let area = egui::Modal::default_area(area_id)
+                .anchor(Align2::LEFT_TOP, card_rect.min.to_vec2())
+                .default_width(card_rect.width());
+            egui::Modal::new(area_id)
+                .area(area)
+                .frame(Frame::NONE)
+                .backdrop_color(Color32::TRANSPARENT)
+                .show(ctx, |ui| {
+                    ui.set_max_width(card_rect.width());
+                    self.card_contents(ui, id, card_rect.width(), chrome);
+                });
+        }
+    }
+
+    /// The card itself: the question or failure, and what its answers do.
+    fn card_contents(&mut self, ui: &mut Ui, id: PaneId, wide: f32, chrome: &Chrome) {
         let Some(entry) = self.panes.get_mut(&id) else {
             return;
         };
@@ -318,25 +375,14 @@ impl App {
         let failure = entry.pane.shared.failure.lock().unwrap().clone();
 
         let mut action = CardAction::None;
-        let wide = (rect.width() - 40.0).clamp(200.0, 620.0);
-        let card_rect = Rect::from_min_size(
-            pos2(rect.center().x - wide / 2.0, rect.top() + 24.0),
-            vec2(wide, (rect.height() - 40.0).max(40.0)),
-        );
-        let visible = pending.is_some() || matches!(status, Status::Closed { .. });
-        if !visible {
-            return;
-        }
         let shadow = ui.visuals().popup_shadow;
-        let mut child = ui.new_child(UiBuilder::new().max_rect(card_rect));
-        child.set_max_width(wide);
         Frame::new()
             .fill(chrome.raised)
             .stroke(Stroke::new(1.0, chrome.border))
             .corner_radius(10)
             .inner_margin(Margin::same(16))
             .shadow(shadow)
-            .show(&mut child, |ui| {
+            .show(ui, |ui| {
                 ui.set_width(wide - 34.0);
                 match (&pending, &status) {
                     (Some(Pending::Prompt(prompt)), _) => {
