@@ -98,6 +98,9 @@ pub fn is_key_passphrase_prompt(prompt: &Prompt) -> bool {
 
 const KEY_PROMPT_NAME: &str = "SSH key passphrase";
 
+/// Said when a typed passphrase does not open the key.
+pub(crate) const KEY_PASSPHRASE_WRONG: &str = "That passphrase does not open this key.";
+
 /// What the saved login can answer.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum AutoAnswer {
@@ -613,7 +616,7 @@ impl Pane {
                     self.shared.saved_key_failed.store(true, Ordering::SeqCst);
                     ask(None);
                 } else {
-                    ask(Some("That passphrase does not open this key."));
+                    ask(Some(KEY_PASSPHRASE_WRONG));
                 }
                 false
             }
@@ -1135,7 +1138,7 @@ impl FrameGate {
 
 /// The question asked for a protected key: what is asked, for which session, and what happens to
 /// the answer. A wrong answer comes back as `error`, shown apart from the help text.
-fn key_prompt(path: &str, session: &str, host: &str, error: Option<&str>) -> Prompt {
+pub(crate) fn key_prompt(path: &str, session: &str, host: &str, error: Option<&str>) -> Prompt {
     let file = Path::new(path)
         .file_name()
         .map_or_else(|| path.to_string(), |n| n.to_string_lossy().into_owned());
