@@ -429,6 +429,7 @@ impl App {
         let break_keys = shortcut("J");
         add("Send break", &break_keys, Command::SendBreak);
         add("File browser (SFTP)", &shortcut("S"), Command::ToggleFiles);
+        add("Focus file browser", &shortcut("G"), Command::FocusFiles);
         let logging = self
             .focused_pane()
             .and_then(|id| self.panes.get(&id))

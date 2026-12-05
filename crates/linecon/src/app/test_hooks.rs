@@ -417,6 +417,19 @@ impl App {
             .is_some_and(|s| s.state.lock().unwrap().busy)
     }
 
+    /// True while the focused pane's file browser has its Rename form open.
+    pub fn files_pane_renaming(&self) -> bool {
+        let id = self.focused_pane().unwrap();
+        self.panes[&id]
+            .sftp
+            .as_ref()
+            .is_some_and(|s| s.renaming.is_some())
+    }
+
+    pub fn other_widget_has_focus_for_test(&self, ctx: &egui::Context) -> bool {
+        self.other_widget_has_focus(ctx)
+    }
+
     pub fn files_open(&self) -> bool {
         let id = self.focused_pane().unwrap();
         self.panes.get(&id).unwrap().sftp.is_some()

@@ -117,6 +117,10 @@ pub struct SftpPane {
     pub confirm_overwrite: Option<PathBuf>,
     /// Closing was asked for while a transfer runs; waiting for the answer.
     pub confirm_close: bool,
+    /// The row the keyboard is on, by name.
+    pub selected: Option<String>,
+    /// The file list was asked to take the keyboard (Focus Files).
+    pub focus_list: bool,
 }
 
 struct WindowAuth {
@@ -249,6 +253,8 @@ impl SftpPane {
             confirm_delete: None,
             confirm_overwrite: None,
             confirm_close: false,
+            selected: None,
+            focus_list: false,
         }
     }
 
@@ -275,6 +281,8 @@ impl SftpPane {
             confirm_delete: None,
             confirm_overwrite: None,
             confirm_close: false,
+            selected: None,
+            focus_list: false,
         }
     }
 
