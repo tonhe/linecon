@@ -12,7 +12,7 @@ use linecon_engine::settings::Settings;
 use linecon_engine::sftp::{self, Auth, DirEntry, Sftp};
 use linecon_engine::{HostKeyPrompt, HostKeyVerdict, Prompt};
 
-use crate::pane::{auto_answer_kind, PasswordLookup, Repaint};
+use crate::pane::{auto_answer_kind, is_key_prompt, PasswordLookup, Repaint};
 
 /// A file name from the server, made safe to create locally. A hostile server
 /// must not be able to write outside the downloads folder.
@@ -125,6 +125,10 @@ struct WindowAuth {
     repaint: Repaint,
     password: Option<PasswordLookup>,
     tried_password: bool,
+    /// The login's key file, and the passphrase saved for it with the login.
+    key_path: String,
+    key_passphrase: Option<PasswordLookup>,
+    tried_key: bool,
     username: Option<String>,
     through_proxy: bool,
     accept_weak: bool,
@@ -165,6 +169,20 @@ impl Auth for WindowAuth {
                 return Some(answers);
             }
         }
+        // The key's passphrase from an earlier tab, else the one saved with the login,
+        // sent once. Asked again, it no longer opens the key, so the user is asked.
+        if is_key_prompt(prompt) {
+            if self.tried_key {
+                crate::key_passphrases::forget(&self.key_path);
+            } else {
+                self.tried_key = true;
+                let known = crate::key_passphrases::recall(&self.key_path)
+                    .or_else(|| self.key_passphrase.as_ref().and_then(|lookup| lookup()));
+                if let Some(passphrase) = known {
+                    return Some(vec![passphrase.to_string()]);
+                }
+            }
+        }
         match self.ask(Question::Prompt(prompt.clone())) {
             Some(Answer::Prompt(answers)) => answers,
             _ => None,
@@ -180,6 +198,7 @@ impl SftpPane {
     pub fn open(
         settings: Settings,
         password: Option<PasswordLookup>,
+        key_passphrase: Option<PasswordLookup>,
         accept_weak: bool,
         trust_new_host_keys: bool,
         repaint: Repaint,
@@ -196,6 +215,10 @@ impl SftpPane {
             let cancel = cancel.clone();
             let through_proxy = settings.get("ProxyHost").is_some();
             let username = settings.get("UserName").map(str::to_string);
+            let key_path = settings
+                .get("PublicKeyFile")
+                .unwrap_or_default()
+                .to_string();
             std::thread::spawn(move || {
                 let mut auth = WindowAuth {
                     state: state.clone(),
@@ -203,6 +226,9 @@ impl SftpPane {
                     repaint: repaint.clone(),
                     password,
                     tried_password: false,
+                    key_path,
+                    key_passphrase,
+                    tried_key: false,
                     username,
                     through_proxy,
                     accept_weak,
@@ -653,6 +679,91 @@ fn upload(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use linecon_engine::PromptField;
+    use zeroize::Zeroizing;
+
+    /// A key file of its own, so the in-run copy of its passphrase is this test's alone.
+    fn key_file(name: &str) -> String {
+        let path = std::env::temp_dir().join(format!("linecon-sftp-{}-{name}", std::process::id()));
+        std::fs::write(&path, "key").unwrap();
+        path.display().to_string()
+    }
+
+    fn key_prompt(path: &str) -> Prompt {
+        Prompt {
+            name: None,
+            instruction: None,
+            from_server: false,
+            error: None,
+            fields: vec![PromptField {
+                text: format!("Passphrase for key \"{path}\": "),
+                echo: false,
+            }],
+        }
+    }
+
+    /// The panel's auth with one typed answer already waiting, as if the user had
+    /// answered the question it shows.
+    fn window_auth(key_path: &str, saved: Option<&str>) -> WindowAuth {
+        let (answers, answer_rx) = mpsc::channel();
+        answers
+            .send(Answer::Prompt(Some(vec!["typed".to_string()])))
+            .unwrap();
+        // Kept open so the waiting answer is the only one.
+        std::mem::forget(answers);
+        let saved = saved.map(|s| Zeroizing::new(s.to_string()));
+        WindowAuth {
+            state: Arc::default(),
+            answers: answer_rx,
+            repaint: Arc::new(|| {}),
+            password: None,
+            tried_password: false,
+            key_path: key_path.to_string(),
+            key_passphrase: saved.map(|s| -> PasswordLookup { Arc::new(move || Some(s.clone())) }),
+            tried_key: false,
+            username: None,
+            through_proxy: false,
+            accept_weak: false,
+            trust_new_host_keys: false,
+        }
+    }
+
+    #[test]
+    fn a_key_prompt_takes_the_passphrase_from_this_run_first_then_asks() {
+        let path = key_file("run");
+        crate::key_passphrases::remember(&path, "from this run");
+        let mut auth = window_auth(&path, Some("saved"));
+        let prompt = key_prompt(&path);
+        assert_eq!(
+            auth.prompt(&prompt),
+            Some(vec!["from this run".to_string()])
+        );
+        assert_eq!(auth.prompt(&prompt), Some(vec!["typed".to_string()]));
+        // It no longer opened the key, so it is not offered to the next tab.
+        assert!(crate::key_passphrases::recall(&path).is_none());
+        let _ = std::fs::remove_file(path);
+    }
+
+    #[test]
+    fn a_key_prompt_takes_the_saved_passphrase_once_then_asks() {
+        let path = key_file("saved");
+        let mut auth = window_auth(&path, Some("saved"));
+        let prompt = key_prompt(&path);
+        assert_eq!(auth.prompt(&prompt), Some(vec!["saved".to_string()]));
+        assert_eq!(auth.prompt(&prompt), Some(vec!["typed".to_string()]));
+        let _ = std::fs::remove_file(path);
+    }
+
+    #[test]
+    fn a_key_prompt_with_nothing_saved_asks() {
+        let path = key_file("none");
+        let mut auth = window_auth(&path, None);
+        assert_eq!(
+            auth.prompt(&key_prompt(&path)),
+            Some(vec!["typed".to_string()])
+        );
+        let _ = std::fs::remove_file(path);
+    }
 
     fn entry(name: &str, mode: u32) -> DirEntry {
         DirEntry {

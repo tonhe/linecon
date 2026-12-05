@@ -113,14 +113,26 @@ impl App {
         self.finish_update_step(UpdateEvent::Checked { manual, result });
     }
 
+    /// Stops frames reading what the update thread sends, until
+    /// `hold_update_thread_result_for_test`. Call it before the thread starts: a thread that
+    /// fails at once can report before the next frame, which would read it first.
+    pub fn pause_update_results_for_test(&mut self) {
+        self.update_results_paused = true;
+    }
+
     /// Waits for the running update thread to report, and leaves what it sent waiting
-    /// for the next frame to pick up.
+    /// for the next frame to pick up. Needs `pause_update_results_for_test` first.
     pub fn hold_update_thread_result_for_test(&mut self) {
+        assert!(
+            self.update_results_paused,
+            "pause the update results before the thread starts"
+        );
         let rx = self.update_rx.take().expect("no update thread is running");
         let event = rx.recv().expect("the update thread sent nothing");
         let (tx, rx) = std::sync::mpsc::channel();
         tx.send(event).expect("the channel is open");
         self.update_rx = Some(rx);
+        self.update_results_paused = false;
     }
 
     /// Delivers the outcome of an install, as the install thread would. Like a real
@@ -179,6 +191,10 @@ impl App {
 
     pub fn manager_open_for_test(&self) -> bool {
         self.manager_open
+    }
+
+    pub fn menu_enabled_for_test(&self, command: &Command) -> bool {
+        self.menu_enabled(command)
     }
 
     pub fn run_command_for_test(&mut self, ctx: &egui::Context, command: Command) {
@@ -690,6 +706,32 @@ impl App {
         });
     }
 
+    /// Acts as if the user answered a key prompt with "Remember this passphrase" ticked.
+    pub fn demo_remember_key(&mut self, passphrase: &str) {
+        let id = self.focused_pane().unwrap();
+        let entry = self.panes.get_mut(&id).unwrap();
+        entry.remember_key = true;
+        entry.pending_key_passphrase = Some(Zeroizing::new(passphrase.to_string()));
+    }
+
+    /// Acts as if the focused pane sent the saved key passphrase and it did not open the key.
+    pub fn demo_saved_key_failed(&mut self) {
+        let id = self.focused_pane().unwrap();
+        self.panes[&id]
+            .pane
+            .shared
+            .saved_key_failed
+            .store(true, std::sync::atomic::Ordering::SeqCst);
+    }
+
+    pub fn focused_spec_has_key_passphrase_for_test(&self) -> bool {
+        self.panes[&self.focused_pane().unwrap()]
+            .pane
+            .spec
+            .key_passphrase
+            .is_some()
+    }
+
     pub fn demo_set_settings(&mut self, settings: Settings) {
         let id = self.focused_pane().unwrap();
         self.panes.get_mut(&id).unwrap().pane.spec.settings = settings;
@@ -712,6 +754,17 @@ impl App {
         self.quick_open(text);
         let id = self.focused_pane().unwrap();
         self.panes.get_mut(&id).unwrap().quick = true;
+    }
+
+    /// Makes the focused pane a quick connection: typed in, with no saved session.
+    pub fn mark_focused_quick_for_test(&mut self) {
+        let id = self.focused_pane().unwrap();
+        let entry = self.panes.get_mut(&id).unwrap();
+        entry.quick = true;
+        entry.pane.spec.session_id = None;
+        // Still at a prompt, so not yet Live: a Live quick pane is saved as
+        // a session on the next frame.
+        *entry.pane.shared.status.lock().unwrap() = Status::Connecting;
     }
 
     pub fn quick_folder_sessions(&self) -> Vec<String> {
