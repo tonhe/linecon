@@ -344,6 +344,11 @@ impl App {
                 };
                 let selected = index == self.active_tab && !self.picking_new_tab;
                 let short: String = title.chars().take(24).collect();
+                let short = if self.tabs[index].zoom().is_some() {
+                    format!("[zoom] {short}")
+                } else {
+                    short
+                };
                 let dot = match status {
                     Status::Live => chrome.success,
                     Status::Connecting => chrome.warning,

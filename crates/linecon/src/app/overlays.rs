@@ -38,6 +38,19 @@ impl App {
         add("Split right", &shortcut("D"), Command::SplitRight);
         add("Split down", &shortcut("E"), Command::SplitDown);
         add("Close pane", &shortcut("W"), Command::ClosePane);
+        add("Zoom pane", &shortcut("Z"), Command::ZoomPane);
+        for (label, key, direction) in [
+            ("left", "ArrowLeft", Direction::Left),
+            ("right", "ArrowRight", Direction::Right),
+            ("up", "ArrowUp", Direction::Up),
+            ("down", "ArrowDown", Direction::Down),
+        ] {
+            add(
+                &format!("Focus pane {label}"),
+                &menus::Chord::CommandAlt(key).text(),
+                Command::FocusPane(direction),
+            );
+        }
         add("Make panes equal", "", Command::MakePanesEqual);
         add(
             "Move divider right",

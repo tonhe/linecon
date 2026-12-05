@@ -17,6 +17,7 @@ impl App {
         self.tabs.push(Tab {
             layout: Layout::Leaf(id),
             focused: id,
+            zoomed: None,
         });
         self.active_tab = self.tabs.len() - 1;
     }
@@ -318,6 +319,27 @@ impl App {
             walk(&tab.layout, &mut out);
         }
         out
+    }
+
+    /// Every menu entry's label with the key it shows, or nothing.
+    pub fn session_menu_hints_for_test(&self) -> Vec<(String, String)> {
+        menus::menu_columns(false)
+            .into_iter()
+            .flat_map(|(_, entries)| entries)
+            .flatten()
+            .map(|e| {
+                (
+                    e.label.to_string(),
+                    e.shortcut.map(|c| c.text()).unwrap_or_default(),
+                )
+            })
+            .collect()
+    }
+
+    pub fn zoomed_for_test(&self) -> bool {
+        self.tabs
+            .get(self.active_tab)
+            .is_some_and(|t| t.zoom().is_some())
     }
 
     pub fn focused_pane_for_test(&self) -> Option<PaneId> {
