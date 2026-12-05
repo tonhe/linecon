@@ -514,14 +514,29 @@ impl App {
     }
 
     pub(super) fn has_settings_notice(&self) -> bool {
-        self.held_elsewhere || self.config_error.is_some() || self.save_error.is_some()
+        self.held_elsewhere
+            || self.takeover_note.is_some()
+            || self.config_error.is_some()
+            || self.save_error.is_some()
     }
 
     /// Why changes are not being saved. It sits across the top of the window, so it is seen
     /// with the sidebar hidden too.
     pub(super) fn settings_notice(&mut self, ui: &mut Ui, chrome: &Chrome) {
         let mut try_again = false;
-        if self.held_elsewhere {
+        let mut reload = false;
+        if self.reload_waiting {
+            ui.horizontal_wrapped(|ui| {
+                ui.label(
+                    RichText::new(
+                        "The other window has closed. Changes made here are not saved. Reloading \
+                         the settings reads the file again and drops them.",
+                    )
+                    .color(chrome.danger),
+                );
+                reload = ui.button("Reload settings").clicked();
+            });
+        } else if self.held_elsewhere {
             ui.horizontal_wrapped(|ui| {
                 ui.label(
                     RichText::new(
@@ -535,6 +550,17 @@ impl App {
         }
         for message in self.config_error.iter().chain(self.save_error.iter()) {
             ui.label(RichText::new(message).color(chrome.danger));
+        }
+        if let Some(note) = self.takeover_note.clone() {
+            ui.horizontal_wrapped(|ui| {
+                ui.label(RichText::new(note).color(chrome.muted));
+                if ui.button("Dismiss").clicked() {
+                    self.takeover_note = None;
+                }
+            });
+        }
+        if reload {
+            self.reload_settings();
         }
         if try_again {
             self.retake_lock(true);
