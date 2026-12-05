@@ -171,7 +171,6 @@ instruct the agent, so everything is opt-in:
   agents have no way to change one.
 - Read lets an agent see the pane. Ask also lets it propose input, and you approve, edit or deny each proposal with the
   mouse. The box shows the line and byte count, and Approve stays off until the end of a long text has been scrolled into view. While editing, the count follows the edited text, Send edited follows the same rule, and opening the editor after reading to the end keeps the end in view. When one proposal takes the place of another, Approve stays off for half a second so a click meant for the first cannot approve the second. Proposals expire after five minutes or on disconnect. The text area fills the card width, so its scroll bar stays at the card edge.
-
 - Every agent call, reads and refused calls included, is added to `agent-log.jsonl` in the settings folder, one JSON object per line. Each entry carries the time. Text sent at a password prompt is not kept, and the log starts over at 10 MiB.
   It records what was proposed, sent and decided, and that a screen was read, never what was on it.
   Values after words such as `password`, `secret`, `key-string` and `community` are written as `<redacted>`.
