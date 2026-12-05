@@ -5358,7 +5358,7 @@ fn a_second_tab_on_the_same_key_does_not_ask_again() {
             let pending = pane.shared.pending.lock().unwrap().clone();
             match pending {
                 Some(Pending::HostKey(_)) => pane.answer_hostkey(HostKeyVerdict::AcceptOnce),
-                Some(Pending::Prompt(p)) if p.fields[0].text.starts_with("Passphrase for") => {
+                Some(Pending::Prompt(p)) if p.name.as_deref() == Some("SSH key passphrase") => {
                     asked += 1;
                     assert!(asked < 3, "asked for the passphrase again and again: {p:?}");
                     pane.answer_prompt(&["sesame"]);
