@@ -111,7 +111,12 @@ impl RememberedNode {
             } => match (a.prune(config, p), b.prune(config, p)) {
                 (Some(a), Some(b)) => Some(Self::Split {
                     vertical: *vertical,
-                    ratio: *ratio,
+                    // A hand-edited or damaged file can hold anything; keep what a drag allows.
+                    ratio: if ratio.is_finite() {
+                        ratio.clamp(0.1, 0.9)
+                    } else {
+                        0.5
+                    },
                     a: Box::new(a),
                     b: Box::new(b),
                 }),
@@ -249,6 +254,11 @@ impl App {
             Some("serial") => ("serial", Protocol::Serial),
             _ => ("ssh", Protocol::Ssh),
         };
+        if protocol.1 == Protocol::Serial {
+            // Only the line is kept for a quick pane, so the baud rate and the other serial
+            // settings would be lost on the way back. Better not to offer a wrong one.
+            return None;
+        }
         let host = settings.get("HostName").unwrap_or_default().to_string();
         let line = settings.get("SerialLine").unwrap_or_default().to_string();
         if host.is_empty() && line.is_empty() {

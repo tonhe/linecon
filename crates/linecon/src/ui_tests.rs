@@ -13185,6 +13185,44 @@ fn layout_restore_quick_connection_by_host_and_user() {
 }
 
 #[test]
+fn layout_restore_clamps_a_split_ratio_from_the_file() {
+    for (written, kept) in [(5.0, "h0.90"), (-1.0, "h0.10")] {
+        let (place, [a, _, _]) = left_a_layout();
+        {
+            let mut app = App::new(place.clone());
+            app.open_saved_for_test(a);
+            app.split_focused_for_test();
+            app.set_outer_ratio_for_test(written);
+            app.save_before_exit();
+        }
+        let mut h = harness(App::new(place));
+        h.run();
+        h.state_mut().take_reopen_offer_for_test();
+        h.run_steps(8);
+        let shapes = h.state().tab_shapes_for_test();
+        assert!(
+            shapes
+                .iter()
+                .all(|s| !s.starts_with("h5") && !s.starts_with("h-")),
+            "{shapes:?}"
+        );
+        assert!(shapes.iter().any(|s| s.starts_with(kept)), "{shapes:?}");
+    }
+}
+
+#[test]
+fn layout_restore_does_not_remember_a_quick_serial_pane() {
+    let place = location();
+    {
+        let mut app = App::new(place.clone());
+        app.quick_open("/dev/ttyUSB7");
+        app.save_before_exit();
+        let text = app.remembered_text_for_test();
+        assert!(!text.contains("ttyUSB7"), "{text}");
+    }
+}
+
+#[test]
 fn layout_restore_says_what_was_not_kept() {
     let (place, [_, b, c]) = left_a_layout();
     {
