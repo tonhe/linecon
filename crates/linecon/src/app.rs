@@ -369,6 +369,8 @@ struct PaneEntry {
     search: Search,
     anchor: Option<Point>,
     broadcast: bool,
+    /// The output count (`TermCore::fed`) when this pane was last in view.
+    seen_fed: u64,
     /// Answers being typed into a prompt card.
     answers: Vec<String>,
     /// The file browser, when opened for this pane.
@@ -466,9 +468,11 @@ pub(crate) enum Command {
     SetAppearance(Appearance),
     RunSnippet(String),
     ToggleFiles,
+    FocusFiles,
     /// Starts or stops logging the focused pane.
     ToggleLogging,
     OpenLogFolder,
+    ShowAgentLog,
     OpenCurrentLog,
     ToggleAgentServer,
     CheckForUpdates,
@@ -734,6 +738,9 @@ pub struct App {
     selected_node: Option<Id>,
     /// Panes to close once drawing has finished.
     closing: Vec<PaneId>,
+    /// Picks from a pane's right-click menu, run once drawing has finished, since they
+    /// can change a tab's panes: (window, pane, command).
+    pane_menu_picks: Vec<(usize, PaneId, Command)>,
     /// A close or quit waiting for the answer to "connected sessions will be lost".
     close_ask: Option<CloseAsk>,
     /// Set once a quit is decided, so the window's close request goes through.
@@ -758,6 +765,18 @@ pub struct App {
     /// What was last opened with the system, in tests, where nothing is.
     #[cfg(test)]
     revealed: Option<std::path::PathBuf>,
+    /// The folder last picked in "Download to...", kept for the rest of the run.
+    last_download_dir: Option<std::path::PathBuf>,
+    /// A "Download to..." chooser that is open: the pane, row and kind it is for, and its channel.
+    download_pick: Option<(
+        PaneId,
+        String,
+        bool,
+        std::sync::mpsc::Receiver<std::path::PathBuf>,
+    )>,
+    /// What the folder chooser answers in tests, which cannot show one.
+    #[cfg(test)]
+    chosen_download_folder_for_test: Option<std::path::PathBuf>,
     /// A folder chooser that is open: where its answer goes, and the channel it answers on.
     folder_pick: Option<(InspectTarget, std::sync::mpsc::Receiver<std::path::PathBuf>)>,
     #[cfg(test)]
@@ -767,6 +786,8 @@ pub struct App {
     /// The proposal whose text has been scrolled to the end, so it can be approved.
     proposal_end_seen: Option<u64>,
     proposal_scroll_end: bool,
+    /// A decision typed as a chord this frame: `true` approves, `false` denies.
+    chord_decision: Option<bool>,
     proposal_area: egui::Rect,
     proposal_card_right: f32,
     /// The proposal the box showed last frame, and when that one first appeared.
@@ -1095,6 +1116,7 @@ impl App {
             start_open: None,
             selected_node: None,
             closing: Vec::new(),
+            pane_menu_picks: Vec::new(),
             close_ask: None,
             quitting: false,
             last_focus: None,
@@ -1108,12 +1130,17 @@ impl App {
             copied_rows: None,
             #[cfg(test)]
             revealed: None,
+            last_download_dir: None,
+            download_pick: None,
+            #[cfg(test)]
+            chosen_download_folder_for_test: None,
             folder_pick: None,
             #[cfg(test)]
             folder_pick_asked: false,
             proposal_edit: None,
             proposal_end_seen: None,
             proposal_scroll_end: false,
+            chord_decision: None,
             proposal_area: egui::Rect::NOTHING,
             proposal_card_right: 0.0,
             proposal_shown: None,
@@ -1522,6 +1549,35 @@ impl App {
         }
     }
 
+    /// Opens the folder of a file with the file selected where the system can do that.
+    fn reveal_selecting(&mut self, file: &std::path::Path) {
+        #[cfg(test)]
+        {
+            self.revealed = Some(file.to_path_buf());
+        }
+        #[cfg(not(test))]
+        {
+            let started = if cfg!(windows) {
+                let program = linecon_config::system_tool::windows_program("explorer", false);
+                let mut arg = std::ffi::OsString::from("/select,");
+                arg.push(file);
+                std::process::Command::new(program).arg(arg).spawn()
+            } else if cfg!(target_os = "macos") {
+                std::process::Command::new("open")
+                    .arg("-R")
+                    .arg(file)
+                    .spawn()
+            } else {
+                // xdg-open cannot select a file, so the folder opens.
+                let dir = file.parent().unwrap_or(file).to_path_buf();
+                return self.reveal(&dir);
+            };
+            if let Err(e) = started {
+                self.error = Some(format!("Could not open {}: {e}", file.display()));
+            }
+        }
+    }
+
     /// Opens a file or folder with whatever the system opens it with.
     fn reveal(&mut self, path: &std::path::Path) {
         #[cfg(test)]
@@ -1657,8 +1713,10 @@ impl App {
     fn add_pane(&mut self, pane: Pane) -> PaneId {
         let id = self.next_pane;
         self.next_pane += 1;
+        let seen_fed = pane.shared.core.lock().unwrap().fed;
         let entry = PaneEntry {
             pane,
+            seen_fed,
             search: Search::default(),
             anchor: None,
             broadcast: false,
@@ -1829,6 +1887,26 @@ impl App {
                 true
             });
             window.active_tab = window.active_tab.min(window.tabs.len().saturating_sub(1));
+        }
+    }
+
+    /// Runs what was picked from a pane's right-click menu, on that pane.
+    fn run_pane_menu_picks(&mut self, ctx: &egui::Context) {
+        for (window, pane, command) in std::mem::take(&mut self.pane_menu_picks) {
+            let Some(tab) = self.windows.get_mut(window).and_then(|w| {
+                let active = w.active_tab;
+                w.tabs.get_mut(active)
+            }) else {
+                continue;
+            };
+            let mut ids = Vec::new();
+            tab.layout.panes(&mut ids);
+            if !ids.contains(&pane) {
+                continue;
+            }
+            tab.focused = pane;
+            self.current = window;
+            self.run_command(ctx, command);
         }
     }
 
@@ -2040,6 +2118,7 @@ impl App {
 
             Command::RunSnippet(text) => self.run_snippet(&text),
             Command::ToggleFiles => self.toggle_files(),
+            Command::FocusFiles => self.focus_files(),
             Command::SessionSettings => {
                 // An open sheet stays as it is, and another dialog keeps the keyboard.
                 if self.inspector.is_some()
@@ -2069,6 +2148,7 @@ impl App {
                     None => self.info = Some("This pane has no log yet.".to_string()),
                 }
             }
+            Command::ShowAgentLog => self.show_agent_log(),
             Command::ToggleAgentServer => {
                 self.config.mcp_enabled = !self.config.mcp_enabled;
                 self.dirty = true;
@@ -2156,6 +2236,7 @@ impl App {
     }
 
     fn handle_shortcuts(&mut self, ctx: &egui::Context) {
+        self.take_decision_chords(ctx);
         if self.new_session.is_some()
             || self.pending_delete.is_some()
             || self.pending_connect_all.is_some()
@@ -2448,10 +2529,13 @@ impl App {
         // The tab row only shows with something to choose between.
         self.windows[0].last_rect = Some(ui.max_rect());
         self.windows[0].screen = ui.input(|i| i.viewport().inner_rect);
-        // Also while a tab from another window is dragged, as somewhere to drop it.
+        // Also while a tab from another window, or a pane of a split, is dragged, as
+        // somewhere to drop it.
         let tab_row = self.tabs().len() > 1
             || self.picking_new_tab()
-            || self.tab_drag.is_some_and(|d| d.window != 0);
+            || self
+                .tab_drag
+                .is_some_and(|d| d.window != 0 || d.pane.is_some());
         self.drawing = 0;
         self.name_main_window(&ctx);
         self.window_body(ui, &chrome, background, tab_row);
@@ -2464,6 +2548,7 @@ impl App {
             self.close_pane(id);
         }
         self.repair_tabs();
+        self.run_pane_menu_picks(&ctx);
         self.drop_empty_windows();
         // Between frames, commands and overlays act on the window in front.
         self.current = self.front();
@@ -2548,6 +2633,7 @@ impl App {
 
 impl eframe::App for App {
     fn ui(&mut self, ui: &mut Ui, _frame: &mut eframe::Frame) {
+        self.take_picked_download_folder(ui.ctx());
         self.show(ui);
     }
 

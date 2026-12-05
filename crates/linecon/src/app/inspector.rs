@@ -1664,6 +1664,9 @@ impl App {
                     )
                     .color(chrome.muted),
                 );
+                if ui.button("Show the agent log").clicked() {
+                    self.show_agent_log();
+                }
                 ui.separator();
                 // Stored the other way round, so an old file means "ask".
                 let mut ask = !self.config.skip_close_confirm;

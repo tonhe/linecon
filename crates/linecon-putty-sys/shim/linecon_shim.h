@@ -74,6 +74,8 @@ int lc_engine_init(const lc_callbacks *cb);
 void lc_engine_run(void);  /* returns after lc_engine_stop() */
 void lc_engine_stop(void);
 void lc_engine_wake(void); /* thread-safe */
+/* Whether PuTTY's random pool is set up. */
+int lc_random_pool_live(void);
 
 /* Settings use PuTTY's saved-session vocabulary (HostName, Protocol, ...). */
 lc_session *lc_session_open(const lc_setting *settings, size_t n, void *user,

@@ -429,6 +429,7 @@ impl App {
         let break_keys = shortcut("J");
         add("Send break", &break_keys, Command::SendBreak);
         add("File browser (SFTP)", &shortcut("S"), Command::ToggleFiles);
+        add("Focus file browser", &shortcut("G"), Command::FocusFiles);
         let logging = self
             .focused_pane()
             .and_then(|id| self.panes.get(&id))
@@ -447,6 +448,7 @@ impl App {
         };
         let state = if self.config.mcp_enabled { "on" } else { "off" };
         add(server, state, Command::ToggleAgentServer);
+        add("Agent access: show the log", "", Command::ShowAgentLog);
         if self.config.mcp_enabled {
             let level = self
                 .focused_pane()
