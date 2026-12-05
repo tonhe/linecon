@@ -119,6 +119,8 @@ pub struct SftpPane {
     pub confirm_overwrite: Option<PathBuf>,
     /// Closing was asked for while a transfer runs; waiting for the answer.
     pub confirm_close: bool,
+    /// What the path box holds while it is being typed in.
+    pub path_text: String,
     /// The row the keyboard is on, by name.
     pub selected: Option<String>,
     /// The file list was asked to take the keyboard (Focus Files).
@@ -261,6 +263,7 @@ impl SftpPane {
             confirm_delete: None,
             confirm_overwrite: None,
             confirm_close: false,
+            path_text: String::new(),
             selected: None,
             focus_list: false,
             pick_folder: None,
@@ -292,6 +295,7 @@ impl SftpPane {
             confirm_delete: None,
             confirm_overwrite: None,
             confirm_close: false,
+            path_text: String::new(),
             selected: None,
             focus_list: false,
             pick_folder: None,

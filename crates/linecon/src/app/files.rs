@@ -141,12 +141,25 @@ pub(super) fn files_body(ui: &mut Ui, pane: super::PaneId, sftp: &mut SftpPane, 
         return;
     }
 
-    ui.label(
-        RichText::new(&path)
-            .monospace()
-            .size(12.0)
-            .color(chrome.muted),
+    // The path is a box: type or paste one and press Enter to go there, or select and copy it.
+    let path_id = ui.scope_id().with("linecon-files-path");
+    if !ui.memory(|m| m.has_focus(path_id)) {
+        sftp.path_text.clone_from(&path);
+    }
+    let path_box = ui.add(
+        TextEdit::singleline(&mut sftp.path_text)
+            .id(path_id)
+            .font(egui::TextStyle::Monospace)
+            .desired_width(f32::INFINITY),
     );
+    ui.ctx()
+        .accesskit_node_builder(path_box.id, |node| node.set_label("Path"));
+    if path_box.lost_focus() && ui.input(|i| i.key_pressed(Key::Enter)) {
+        let typed = sftp.path_text.trim().to_string();
+        if !typed.is_empty() && typed != path {
+            sftp.list(&typed);
+        }
+    }
     ui.horizontal(|ui| {
         if ui.button("Up").clicked() {
             sftp.list(&linecon_engine::sftp::parent(&path));
