@@ -539,6 +539,8 @@ pub struct App {
     last_focus: Option<egui::Id>,
     last_focused_session: Option<Id>,
     pending_delete: Option<Id>,
+    /// A folder whose sessions are about to open all at once, waiting on the answer.
+    pending_connect_all: Option<Id>,
     /// Rows chosen with Ctrl or Shift as well as the selected one. Moving or deleting any of
     /// them takes them all.
     marked: Vec<Id>,
@@ -862,6 +864,7 @@ impl App {
             last_focus: None,
             last_focused_session: None,
             pending_delete: None,
+            pending_connect_all: None,
             marked: Vec::new(),
             copied_rows: None,
             #[cfg(test)]
@@ -1695,6 +1698,7 @@ impl App {
     fn handle_shortcuts(&mut self, ctx: &egui::Context) {
         if self.new_session.is_some()
             || self.pending_delete.is_some()
+            || self.pending_connect_all.is_some()
             || self.pending_import.is_some()
             || self.close_ask.is_some()
         {
