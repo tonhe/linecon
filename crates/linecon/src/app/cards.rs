@@ -549,8 +549,16 @@ impl App {
                                     .color(chrome.muted),
                                 );
                             }
+                            if entry.pane.retry_stopped {
+                                ui.label(
+                                    RichText::new(
+                                        "Auto reconnect stopped for this tab. Reconnect to start again.",
+                                    )
+                                    .color(chrome.muted),
+                                );
+                            }
                             ui.add_space(6.0);
-                            ui.horizontal(|ui| {
+                            ui.horizontal_wrapped(|ui| {
                                 if ui.button("Reconnect").clicked() {
                                     action = CardAction::Reconnect;
                                 }
