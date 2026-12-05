@@ -15039,6 +15039,37 @@ fn ctrl_right_click_opens_the_menu_while_right_click_pastes() {
     assert!(h.query_by_label("Split Down").is_some());
 }
 
+/// A file's menu can send it to a folder of the person's choosing.
+#[test]
+fn a_files_menu_can_download_to_a_chosen_folder() {
+    let mut h = files_harness();
+    let dir = std::path::PathBuf::from("/home/netops/projects");
+    h.state_mut().choose_download_folder_for_test(&dir);
+    h.get_by_label("vlan.dat").click_secondary();
+    h.run_steps(3);
+    h.get_by_label("Download");
+    h.get_by_label("Download to...").click();
+    h.run_steps(3);
+    assert!(h.state().files_pane_busy(), "the download did not start");
+    assert_eq!(h.state().last_download_dir_for_test(), Some(dir.as_path()));
+}
+
+/// A browser that could not connect says why in plain words and can try again.
+#[test]
+fn a_failed_connection_offers_try_again_and_says_when_sftp_is_missing() {
+    let mut h = files_harness();
+    h.state_mut()
+        .files_pane_fail_connect("Could not open SFTP: the server refused the sftp subsystem");
+    h.run_steps(3);
+    h.get_by_label("This device doesn't offer SFTP, so its files can't be browsed here.");
+    h.get_by_label("Try again").click();
+    h.run_steps(3);
+    assert!(
+        h.query_by_label("Try again").is_none(),
+        "the old failure is still showing"
+    );
+}
+
 /// A finished download says where it went and offers to show it.
 #[test]
 fn a_finished_download_offers_show_in_folder_and_can_be_dismissed() {

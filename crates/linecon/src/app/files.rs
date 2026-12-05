@@ -30,6 +30,17 @@ fn focus_form_field(
     }
 }
 
+/// A short plain sentence for the failures people meet most, so the panel says what to
+/// do about it. The server's own words stay in the hover text.
+fn friendly_error(error: &str) -> Option<&'static str> {
+    let lower = error.to_lowercase();
+    if lower.contains("subsystem") {
+        Some("This device doesn't offer SFTP, so its files can't be browsed here.")
+    } else {
+        None
+    }
+}
+
 pub(super) fn downloads_dir() -> std::path::PathBuf {
     directories::UserDirs::new()
         .and_then(|d| d.download_dir().map(ToOwned::to_owned))
@@ -111,11 +122,21 @@ pub(super) fn files_body(ui: &mut Ui, pane: super::PaneId, sftp: &mut SftpPane, 
     }
 
     if let Some(error) = &error {
-        ui.label(RichText::new(error).color(chrome.danger).size(12.0));
+        match friendly_error(error).filter(|_| !connected) {
+            Some(plain) => {
+                ui.label(RichText::new(plain).color(chrome.danger).size(12.0))
+                    .on_hover_text(error);
+            }
+            None => {
+                ui.label(RichText::new(error).color(chrome.danger).size(12.0));
+            }
+        }
     }
     if !connected {
         if busy {
             ui.label(RichText::new("Connecting...").color(chrome.muted));
+        } else if error.is_some() && ui.button("Try again").clicked() {
+            sftp.retry = true;
         }
         return;
     }
@@ -269,6 +290,10 @@ pub(super) fn files_body(ui: &mut Ui, pane: super::PaneId, sftp: &mut SftpPane, 
                         }
                     } else if ui.button("Download").clicked() {
                         sftp.download(&entry.name, &downloads_dir());
+                        ui.close();
+                    }
+                    if ui.button("Download to...").clicked() {
+                        sftp.pick_folder = Some((entry.name.clone(), is_dir));
                         ui.close();
                     }
                     if ui.button("Rename").clicked() {
@@ -468,8 +493,88 @@ impl App {
             return;
         };
         files_body(ui, id, sftp, chrome);
-        if let Some(dir) = sftp.reveal.take() {
+        let reveal = sftp.reveal.take();
+        let pick = sftp.pick_folder.take();
+        let retry = std::mem::take(&mut sftp.retry);
+        if let Some(dir) = reveal {
             self.reveal(&dir);
+        }
+        if let Some((name, is_dir)) = pick {
+            self.download_to_chosen_folder(ui.ctx(), id, &name, is_dir);
+        }
+        if retry {
+            if let Some(entry) = self.panes.get_mut(&id) {
+                entry.sftp = None;
+            }
+            self.toggle_files();
+        }
+    }
+
+    /// Asks for a folder, starting where the last one was. The chooser runs on its own thread
+    /// so the window keeps drawing; `take_picked_download_folder` collects the answer.
+    fn download_to_chosen_folder(
+        &mut self,
+        ctx: &egui::Context,
+        id: PaneId,
+        name: &str,
+        is_dir: bool,
+    ) {
+        if self.download_pick.is_some() {
+            return;
+        }
+        #[cfg(test)]
+        {
+            let _ = ctx;
+            if let Some(dir) = self.chosen_download_folder_for_test.take() {
+                self.download_into(id, name, is_dir, dir);
+            }
+        }
+        #[cfg(not(test))]
+        {
+            let start = self.last_download_dir.clone().unwrap_or_else(downloads_dir);
+            let (tx, rx) = std::sync::mpsc::channel();
+            let ctx = ctx.clone();
+            std::thread::spawn(move || {
+                let mut dialog = rfd::FileDialog::new().set_title("Download to");
+                if start.is_dir() {
+                    dialog = dialog.set_directory(&start);
+                }
+                if let Some(path) = dialog.pick_folder() {
+                    let _ = tx.send(path);
+                }
+                ctx.request_repaint();
+            });
+            self.download_pick = Some((id, name.to_string(), is_dir, rx));
+        }
+    }
+
+    /// Starts the download the chooser was opened for, if it has answered. The answer is
+    /// dropped when the pane or its file browser is gone by then.
+    pub(super) fn take_picked_download_folder(&mut self, ctx: &egui::Context) {
+        let Some((id, name, is_dir, rx)) = &self.download_pick else {
+            return;
+        };
+        match rx.try_recv() {
+            Ok(dir) => {
+                let (id, name, is_dir) = (*id, name.clone(), *is_dir);
+                self.download_pick = None;
+                self.download_into(id, &name, is_dir, dir);
+            }
+            Err(std::sync::mpsc::TryRecvError::Disconnected) => self.download_pick = None,
+            Err(std::sync::mpsc::TryRecvError::Empty) => {
+                ctx.request_repaint_after(std::time::Duration::from_millis(200));
+            }
+        }
+    }
+
+    fn download_into(&mut self, id: PaneId, name: &str, is_dir: bool, dir: std::path::PathBuf) {
+        self.last_download_dir = Some(dir.clone());
+        if let Some(sftp) = self.panes.get(&id).and_then(|e| e.sftp.as_ref()) {
+            if is_dir {
+                sftp.download_folder(name, &dir);
+            } else {
+                sftp.download(name, &dir);
+            }
         }
     }
 
