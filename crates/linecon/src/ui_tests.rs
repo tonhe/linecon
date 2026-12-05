@@ -5334,3 +5334,47 @@ fn a_serial_port_without_access_or_in_use_says_what_to_do() {
     h.run_steps(3);
     h.get_by_label("COM3 is in use by another program. Close it there and try again.");
 }
+
+#[test]
+fn starting_with_a_saved_session_name_opens_it_in_a_tab() {
+    let mut app = App::new(location());
+    app.config
+        .add_session(None, "core-sw1", target("127.0.0.1"))
+        .unwrap();
+    app.open_on_start("core-sw1");
+    assert_eq!(app.tab_count_for_test(), 1);
+    assert_eq!(app.tab_title_for_test().as_deref(), Some("core-sw1"));
+}
+
+#[test]
+fn starting_with_an_ssh_link_opens_an_unsaved_host() {
+    let mut app = App::new(location());
+    app.open_on_start("ssh://admin@sw1.example.net:2222");
+    assert_eq!(app.tab_count_for_test(), 1);
+    assert_eq!(app.tab_title_for_test().as_deref(), Some("sw1.example.net"));
+}
+
+#[test]
+fn starting_with_an_unknown_name_says_so_and_connects_to_nothing() {
+    let mut app = App::new(location());
+    app.open_on_start("no-such-session");
+    assert_eq!(app.tab_count_for_test(), 0);
+    assert!(
+        app.error_for_test()
+            .is_some_and(|e| e.contains("no-such-session") && e.contains("No saved session")),
+        "{:?}",
+        app.error_for_test()
+    );
+}
+
+#[test]
+fn the_session_asked_for_at_start_opens_on_the_first_frame() {
+    let mut app = App::new(location());
+    app.config
+        .add_session(None, "core-sw1", target("127.0.0.1"))
+        .unwrap();
+    app.set_start_open("core-sw1");
+    let mut h = harness(app);
+    h.run_steps(2);
+    assert_eq!(h.state().tab_count_for_test(), 1);
+}

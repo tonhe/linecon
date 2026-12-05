@@ -304,6 +304,10 @@ impl App {
         self.vault.lock().unwrap().is_locked()
     }
 
+    pub fn error_for_test(&self) -> Option<String> {
+        self.error.clone()
+    }
+
     pub fn tab_count_for_test(&self) -> usize {
         self.tabs.len()
     }
