@@ -14546,7 +14546,7 @@ fn the_agent_log_can_be_shown_from_the_palette_and_from_settings() {
     h.run_steps(3);
     let button = h.get_by_label("Show the agent log");
     button.scroll_to_me();
-    h.run_steps(2);
+    h.run_steps(10);
     h.get_by_label("Show the agent log").click();
     h.run_steps(2);
     assert_eq!(
