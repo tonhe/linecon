@@ -5450,6 +5450,135 @@ fn the_log_folder_check_runs_in_the_background_once_per_path() {
     assert_eq!(runs.load(Ordering::SeqCst), 2);
 }
 
+/// Right-click on empty sidebar space, below the last row.
+fn right_click_empty_sidebar(h: &mut Harness<'static, App>) {
+    let at = egui::pos2(100.0, 690.0);
+    h.hover_at(at);
+    h.run();
+    for pressed in [true, false] {
+        h.event(egui::Event::PointerButton {
+            pos: at,
+            button: egui::PointerButton::Secondary,
+            pressed,
+            modifiers: egui::Modifiers::NONE,
+        });
+        h.run();
+    }
+    h.run_steps(2);
+}
+
+/// The highlighted row is the one the menu belongs to: a right-click selects it, and drops
+/// the marks unless the row is one of the marked.
+#[test]
+fn right_click_selects_the_row_and_keeps_a_marked_group() {
+    let s = sample();
+    let sw1 = s.core_sw;
+    let sw2 = session_named(&s.app, "core-sw2").unwrap();
+    let rtr = session_named(&s.app, "edge-rtr1").unwrap();
+    let mut h = harness(s.app);
+    h.run_steps(3);
+    h.get_by_label("core-sw1").click();
+    h.run_steps(2);
+    h.get_by_label("edge-rtr1").click_secondary();
+    h.run_steps(3);
+    assert_eq!(h.state().selected_for_test(), Some(rtr));
+    assert!(h.state().marked_for_test().is_empty());
+
+    // Two marked: a right-click on one of them leaves the group.
+    h.key_press(egui::Key::Escape);
+    h.run_steps(2);
+    h.get_by_label("core-sw1").click();
+    h.run_steps(2);
+    h.get_by_label("core-sw2")
+        .click_modifiers(egui::Modifiers::COMMAND);
+    h.run_steps(2);
+    h.get_by_label("core-sw1").click_secondary();
+    h.run_steps(3);
+    let mut marked = h.state().marked_for_test();
+    marked.sort_by_key(|id| format!("{id:?}"));
+    assert_eq!(marked.len(), 2, "the group stays marked");
+    assert!(marked.contains(&sw1) && marked.contains(&sw2));
+
+    // And on a row outside the group, the group gives way to that row.
+    h.key_press(egui::Key::Escape);
+    h.run_steps(2);
+    h.get_by_label("edge-rtr1").click_secondary();
+    h.run_steps(3);
+    assert_eq!(h.state().selected_for_test(), Some(rtr));
+    assert!(h.state().marked_for_test().is_empty());
+}
+
+/// With several rows marked the menu says how many each item takes, and leaves out what
+/// only fits one row.
+#[test]
+fn the_menu_for_marked_rows_says_how_many_and_connects_them_all() {
+    let s = sample();
+    let mut h = harness(s.app);
+    h.run_steps(3);
+    h.get_by_label("core-sw1").click();
+    h.run_steps(2);
+    h.get_by_label("core-sw2")
+        .click_modifiers(egui::Modifiers::COMMAND);
+    h.run_steps(2);
+    h.get_by_label("core-sw2").click_secondary();
+    h.run_steps(3);
+    h.get_by_label("Copy 2");
+    h.get_by_label("Duplicate 2");
+    h.get_by_label("Delete 2…");
+    assert!(h.query_by_label("Settings").is_none());
+    assert!(h.query_by_label("Rename").is_none());
+    h.get_by_label("Connect 2 sessions").click();
+    h.run_steps(3);
+    assert_eq!(h.state().tab_count_for_test(), 2, "one tab for each");
+}
+
+/// A single row keeps its short menu.
+#[test]
+fn the_menu_for_one_row_has_no_counts() {
+    let s = sample();
+    let mut h = harness(s.app);
+    h.run_steps(3);
+    h.get_by_label("core-sw1").click_secondary();
+    h.run_steps(3);
+    h.get_by_label("Connect");
+    h.get_by_label("Settings");
+    h.get_by_label("Copy");
+    h.get_by_label("Delete");
+}
+
+/// Empty sidebar space has a menu for the top level.
+#[test]
+fn right_click_on_empty_sidebar_space_has_a_top_level_menu() {
+    use egui_kittest::kittest::NodeT;
+    let mut s = sample();
+    s.app.selected_node_for_test(s.core_sw);
+    let mut h = harness(s.app);
+    h.run_steps(3);
+    let top = |h: &Harness<'static, App>| h.state().config_for_test().nodes.len();
+    let before = top(&h);
+    right_click_empty_sidebar(&mut h);
+    h.get_by_label("New session");
+    h.get_by_label("Import SSH config…");
+    assert!(
+        h.get_by_label("Paste").accesskit_node().is_disabled(),
+        "nothing copied yet"
+    );
+    h.get_by_label("New folder").click();
+    h.run_steps(3);
+    assert_eq!(top(&h), before + 1, "a folder at the top level");
+
+    // Paste puts a copy at the top level, even with a folder row selected.
+    h.get_by_label("core-sw1").click_secondary();
+    h.run_steps(2);
+    h.get_by_label("Copy").click();
+    h.run_steps(2);
+    let before = top(&h);
+    right_click_empty_sidebar(&mut h);
+    h.get_by_label("Paste").click();
+    h.run_steps(3);
+    assert_eq!(top(&h), before + 1, "the copy is at the top level");
+}
+
 /// A screen reader hears the baud rate list as "Baud rate", not as the row under it.
 #[test]
 fn the_baud_rate_list_is_named_baud_rate() {
