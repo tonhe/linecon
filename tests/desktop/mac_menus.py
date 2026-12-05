@@ -35,8 +35,9 @@ NAMED = {"Tab": ("\t", 48), "ArrowRight": ("", 124), "ArrowLeft": ("", 123
 # AXMenuItemCmdModifiers: 0 is Command alone; 1 Shift, 2 Option, 4 Control, 8 no Command.
 MODIFIERS = {"Command": 0, "Ctrl": 4 | 8, "Alt": 2 | 8, "AltShift": 1 | 2 | 8, "CommandAlt": 2}
 
-# Copy and Paste leave their keys to the text fields, so they name the shortcut in the label.
-WINDOW_KEYS = {"Copy", "Paste"}
+# The commands whose keys the window keeps (window_handles_keys in menus.rs): their menu items
+# name the shortcut in the label and claim no key.
+HANDLED = re.compile(r"fn window_handles_keys\(.*?matches!\(command,([^)]*)\)", re.S)
 
 SYMBOLS = {"Command": "⌘", "Ctrl": "⌃", "Alt": "⌥", "AltShift": "⌥⇧", "CommandAlt": "⌘⌥"}
 
@@ -113,13 +114,20 @@ def osascript(source):
     return done.stdout.rstrip("\n")
 
 
-def expected_shortcuts():
-    """Every menu item with a shortcut in menus.rs: (label, kind, key, command)."""
+def read_menus():
+    """Every menu item with a shortcut in menus.rs, (label, kind, key, command), and the
+    commands whose keys the window keeps."""
     with open(MENUS_RS, encoding="utf-8") as f:
-        found = ENTRY.findall(f.read())
-    if not found:
+        source = f.read()
+    found = ENTRY.findall(source)
+    handled = HANDLED.search(source)
+    if not found or not handled:
         raise RuntimeError(f"no shortcuts found in {MENUS_RS}; has its layout changed?")
+    WINDOW_KEYS.update(re.findall(r"Command::(\w+)", handled.group(1)))
     return found
+
+
+WINDOW_KEYS = set()
 
 
 def menu_items(pid):
@@ -194,7 +202,7 @@ def run_once(binary, steps):
     shutil.copy(binary, exe)
     open(os.path.join(home, "linecon.portable"), "w").close()
     run.update(home=home, settings_before=os.path.exists(USER_SETTINGS))
-    expected = expected_shortcuts()
+    expected = read_menus()
 
     app = subprocess.Popen([exe])
     window = Window(app.pid)
