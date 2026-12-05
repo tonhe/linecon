@@ -476,6 +476,7 @@ pub(crate) enum Command {
     /// Find a saved session, or connect to something new.
     FindConnection,
     NewTab,
+    ReopenLastSessions,
     OpenPalette,
     OpenUrl(&'static str),
     About,
@@ -1875,6 +1876,7 @@ impl App {
                     self.open_new_tab_picker();
                 }
             }
+            Command::ReopenLastSessions => self.reopen_last_sessions(),
             Command::OpenPalette => {
                 self.palette = if self.palette.is_some() && !self.palette_connections_only {
                     None
@@ -2268,9 +2270,6 @@ impl App {
         self.import_dropped_themes(&ctx);
         self.show_drop_hint(&ctx, &chrome);
         self.continue_reopening();
-        if !self.tabs().is_empty() {
-            self.reopen_offer.clear();
-        }
         for entry in self.panes.values_mut() {
             entry.pane.tick_reconnect();
             if entry.pane.reconnect_at.is_some() {

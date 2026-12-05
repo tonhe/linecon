@@ -323,6 +323,9 @@ impl App {
         };
         add("Find or connect", &shortcut("K"), Command::FindConnection);
         add("New tab", &shortcut("T"), Command::NewTab);
+        if !self.pending_reopen().is_empty() {
+            add("Reopen last sessions", "", Command::ReopenLastSessions);
+        }
         add("Split right", &shortcut("D"), Command::SplitRight);
         add("Split down", &shortcut("E"), Command::SplitDown);
         add("Move pane to new tab", "", Command::MovePaneToNewTab);

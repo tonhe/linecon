@@ -419,6 +419,10 @@ impl App {
         self.selected_node = Some(id);
     }
 
+    pub fn reopen_offer_for_test(&self) -> Option<String> {
+        self.reopen_offer_text()
+    }
+
     pub fn open_saved_for_test(&mut self, id: Id) {
         self.open_saved(id);
     }
