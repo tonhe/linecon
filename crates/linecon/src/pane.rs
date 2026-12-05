@@ -79,7 +79,7 @@ fn probe_unless_stopped(
 }
 
 /// PuTTY's own question for the passphrase of the key it was given.
-fn is_key_prompt(prompt: &Prompt) -> bool {
+pub(crate) fn is_key_prompt(prompt: &Prompt) -> bool {
     !prompt.from_server
         && prompt.fields.len() == 1
         && !prompt.fields[0].echo

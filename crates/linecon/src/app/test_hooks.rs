@@ -697,13 +697,6 @@ impl App {
         entry.pending_key_passphrase = Some(Zeroizing::new(passphrase.to_string()));
     }
 
-    pub fn identity_has_key_passphrase_for_test(&self, id: Id) -> bool {
-        self.config
-            .identities
-            .iter()
-            .any(|i| i.id == id && i.has_key_passphrase)
-    }
-
     /// Acts as if the focused pane sent the saved key passphrase and it did not open the key.
     pub fn demo_saved_key_failed(&mut self) {
         let id = self.focused_pane().unwrap();
@@ -712,12 +705,6 @@ impl App {
             .shared
             .saved_key_failed
             .store(true, std::sync::atomic::Ordering::SeqCst);
-    }
-
-    pub fn focused_saved_key_failed_for_test(&self) -> bool {
-        self.panes[&self.focused_pane().unwrap()]
-            .pane
-            .saved_key_failed()
     }
 
     pub fn focused_spec_has_key_passphrase_for_test(&self) -> bool {

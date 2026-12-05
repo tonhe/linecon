@@ -1104,6 +1104,7 @@ fn file_browser_moves_files_against_the_legacy_server() {
         Some(Arc::new(|| {
             Some(Zeroizing::new("lab-password".to_string()))
         })),
+        None,
         true,
         false,
         Arc::new(|| {}),
