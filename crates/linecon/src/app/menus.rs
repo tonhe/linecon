@@ -62,6 +62,13 @@ impl Chord {
     }
 }
 
+/// Whether the events hold a press of `key` that is not an auto-repeat.
+pub(super) fn has_fresh_press(events: &[egui::Event], key: Key) -> bool {
+    events.iter().any(
+        |e| matches!(e, egui::Event::Key { key: k, pressed: true, repeat: false, .. } if *k == key),
+    )
+}
+
 fn arrow_name(key: &str) -> &str {
     key.strip_prefix("Arrow").unwrap_or(key)
 }
@@ -354,6 +361,25 @@ mod tests {
         assert!(chords.contains(&Chord::Ctrl("Tab")));
         assert!(chords.contains(&Chord::Alt("ArrowRight")));
         assert!(chords.contains(&Chord::Alt("ArrowLeft")));
+    }
+
+    fn press(repeat: bool) -> egui::Event {
+        egui::Event::Key {
+            key: Key::J,
+            physical_key: None,
+            pressed: true,
+            repeat,
+            modifiers: Modifiers::CTRL | Modifiers::SHIFT,
+        }
+    }
+
+    /// A held Send Break key sends one break, not a stream.
+    #[test]
+    fn a_repeated_key_is_not_a_fresh_press() {
+        assert!(has_fresh_press(&[press(false)], Key::J));
+        assert!(!has_fresh_press(&[press(true)], Key::J));
+        assert!(!has_fresh_press(&[], Key::J));
+        assert!(!has_fresh_press(&[press(false)], Key::K));
     }
 
     #[test]

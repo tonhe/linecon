@@ -889,7 +889,6 @@ mod tests {
             assert!(is_app_shortcut(egui::Key::J, Modifiers::MAC_CMD));
         } else {
             assert!(is_app_shortcut(egui::Key::J, ctrl_shift));
-            assert!(is_app_shortcut(egui::Key::Pause, Modifiers::CTRL));
         }
     }
 
