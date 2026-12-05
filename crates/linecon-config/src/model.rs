@@ -88,6 +88,44 @@ pub struct Target {
     pub line: String,
 }
 
+/// How a highlighted word is coloured.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
+#[serde(rename_all = "lowercase")]
+pub enum KeywordGroup {
+    /// Up, connected, established.
+    Good,
+    /// Administratively down, standby, blocking.
+    Warn,
+    /// Down, failed, err-disabled.
+    #[default]
+    Bad,
+}
+
+/// A word or phrase the user added to the highlighting.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Default)]
+pub struct CustomKeyword {
+    pub word: String,
+    pub group: KeywordGroup,
+}
+
+/// What the highlighting colours, beyond or instead of its built-in list. The default is the
+/// built-in list with addresses on.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Default)]
+pub struct Keywords {
+    /// Built-in words switched off, in lower case.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub off: Vec<String>,
+    /// Words and phrases added.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub added: Vec<CustomKeyword>,
+    /// Leave IP addresses alone.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub no_ip: bool,
+    /// Leave MAC addresses alone.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub no_mac: bool,
+}
+
 /// Inheritable settings. `None` means "inherit".
 ///
 /// Add new fields through the `inheritable!` list in `resolve.rs`.
@@ -113,6 +151,9 @@ pub struct Overrides {
     /// Colors link states and addresses in what a device prints.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub highlight_keywords: Option<bool>,
+    /// Which words and addresses the highlighting colours.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub highlight_words: Option<Keywords>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub jump_host: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]

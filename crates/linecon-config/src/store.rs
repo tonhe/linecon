@@ -113,6 +113,31 @@ mod tests {
     }
 
     #[test]
+    fn highlight_words_round_trip_and_are_absent_until_set() {
+        let path = temp_path("words");
+        let mut config = sample();
+        save(&path, &config).unwrap();
+        let text = fs::read_to_string(&path).unwrap();
+        assert!(!text.contains("highlight_words"), "{text}");
+        config.settings.highlight_words = Some(Keywords {
+            off: vec!["up".into()],
+            added: vec![CustomKeyword {
+                word: "flapping".into(),
+                group: KeywordGroup::Warn,
+            }],
+            no_ip: false,
+            no_mac: true,
+        });
+        save(&path, &config).unwrap();
+        assert_eq!(load(&path).unwrap(), config);
+        // A file with only some of the fields reads, and leaves the rest at their defaults.
+        fs::write(&path, "[settings.highlight_words]\nno_ip = true\n").unwrap();
+        let loaded = load(&path).unwrap();
+        let words = loaded.settings.highlight_words.unwrap();
+        assert!(words.no_ip && !words.no_mac && words.off.is_empty() && words.added.is_empty());
+    }
+
+    #[test]
     fn missing_file_is_an_empty_tree() {
         assert_eq!(load(&temp_path("missing")).unwrap(), Config::default());
     }

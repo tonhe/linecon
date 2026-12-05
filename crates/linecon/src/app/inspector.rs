@@ -402,11 +402,12 @@ pub(super) fn settings_rows(
     default_log_dir: &str,
     folder_action: &mut Option<LogFolderAction>,
     font: Option<FontRow>,
+    palette: &super::keyword_list::Palette,
     chrome: &Chrome,
 ) -> bool {
     let mut changed = false;
     if section == SettingsSection::Terminal {
-        changed |= terminal_rows(ui, r, o, theme_names, font, chrome);
+        changed |= terminal_rows(ui, r, o, theme_names, font, palette, chrome);
     }
     if section == SettingsSection::Logging {
         changed |= logging_rows(ui, r, o, default_log_dir, folder_action, chrome);
@@ -485,6 +486,7 @@ fn terminal_rows(
     o: &mut Overrides,
     theme_names: &[String],
     font: Option<FontRow>,
+    palette: &super::keyword_list::Palette,
     chrome: &Chrome,
 ) -> bool {
     let mut changed = false;
@@ -589,6 +591,15 @@ fn terminal_rows(
         chrome,
         changed
     );
+    if super::keyword_list::keyword_list(
+        ui,
+        &r.highlight_words,
+        &mut o.highlight_words,
+        palette,
+        chrome,
+    ) {
+        changed = true;
+    }
     changed
 }
 
@@ -1418,6 +1429,7 @@ impl App {
         let section = self.settings_section;
         ui.data_mut(|d| d.insert_temp(rows_untagged_id(), target == InspectTarget::Root));
         let theme_names: Vec<String> = self.themes.iter().map(|t| t.name.clone()).collect();
+        let palette = super::keyword_list::Palette::of(&self.theme_named(&resolved.theme.value));
         let jump_choices = jump_host_choices(&self.config);
         let default_log_dir = self.location.logs_dir().display().to_string();
         let mut folder_action = None;
@@ -1522,6 +1534,7 @@ impl App {
                             &default_log_dir,
                             &mut folder_action,
                             font,
+                            &palette,
                             chrome,
                         )
                     })
