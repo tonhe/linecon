@@ -107,6 +107,14 @@ impl App {
         self.update_state = UpdateState::Installed(offer);
     }
 
+    pub fn info_for_test(&self) -> Option<&str> {
+        self.info.as_deref()
+    }
+
+    pub fn import_snippets_for_test(&mut self, snippets: Vec<linecon_config::Snippet>) {
+        self.import_snippets(snippets);
+    }
+
     pub fn show_info_for_test(&mut self, text: &str) {
         self.info = Some(text.to_string());
     }

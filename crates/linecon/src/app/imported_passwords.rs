@@ -26,6 +26,15 @@ pub(super) struct ImportedPasswords {
     pub(super) tried_passphrase: bool,
 }
 
+/// "1 imported password was skipped. That session will ask." and its plural.
+fn unsaved_notice(n: usize, what: &str) -> String {
+    if n == 1 {
+        format!("1 imported password was {what}. That session will ask.")
+    } else {
+        format!("{n} imported passwords were {what}. Those sessions will ask.")
+    }
+}
+
 impl App {
     /// Salted passwords take a moment each, so this happens away from the window.
     pub(super) fn decrypt_imported_passwords(
@@ -74,9 +83,7 @@ impl App {
                 let dropped = self.imported_passwords.ready.len();
                 self.imported_passwords.ready.clear();
                 self.imported_passwords.asked_to_unlock = false;
-                self.info = Some(format!(
-                    "{dropped} imported passwords were not saved. Those sessions will ask."
-                ));
+                self.info = Some(unsaved_notice(dropped, "not saved"));
             }
             return;
         }
@@ -196,9 +203,7 @@ impl App {
                 state.passphrase = Zeroizing::new(String::new());
                 state.wrong_passphrase = false;
                 state.tried_passphrase = false;
-                self.info = Some(format!(
-                    "{count} imported passwords were skipped. Those sessions will ask."
-                ));
+                self.info = Some(unsaved_notice(count, "skipped"));
             }
             None => {}
         }

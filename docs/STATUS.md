@@ -91,3 +91,4 @@
 - Importers are tested against samples written from the formats, not exports from real installs.
 - MCP is tested with its own client code and has not been run against a real MCP client.
 - Saved passwords are not used through a jump host, because the prompt may be the jump host's.
+- Notices that carry a count read as one for one: "Imported 1 session and 1 login", "Added 1 snippet".
