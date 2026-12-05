@@ -59,7 +59,7 @@
   dynamic) and ssh-agent login, tested against the Docker server. Changed host keys block. New hosts can be trusted
   automatically by a global setting; a changed key still asks.
 
-- Machines with no GPU paint with the processor directly. Forced with `LINECON_RENDERER=cpu`.
+- Machines with no GPU paint with the processor directly. Forced with `LINECON_RENDERER=cpu`. In that window a quick double-click still selects a word when a frame is slow to draw.
 
 - Palette: typing puts the highlight on the first match, the mouse moves the highlight, a click outside closes it, an empty result says so, and long session names and folder paths are cut with an ellipsis and shown in full on hover.
 - Imports from ~/.ssh/config, PuTTY and KiTTY (registry, .reg, portable files) and SecureCRT, by palette
