@@ -71,7 +71,10 @@ sign_and_notarize() {
 }
 case "$name" in
   windows-*)
+    # The window program keeps the name older versions update from; the console one
+    # for shells sits next to it (#462).
     cp target/release/linecon.exe "dist/linecon-$name.exe"
+    cp target/release/linecon-cli.exe "dist/linecon-$name-cli.exe"
     ;;
   macos-*)
     # CFBundleVersion only allows digits and dots, so no prerelease suffix.

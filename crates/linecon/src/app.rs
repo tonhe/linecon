@@ -36,19 +36,27 @@ use crate::update;
 
 mod agent;
 mod cards;
-mod files;
+pub(crate) mod files;
 mod imported_passwords;
 mod inspector;
 mod logins;
 mod manager;
 mod menus;
 mod overlays;
+#[cfg(test)]
+pub(crate) use overlays::fit_place_for_test;
+#[cfg(test)]
+pub(crate) use overlays::unlock_error_text;
 mod panes;
 mod remembered;
 mod saver;
+mod secret_field;
+mod sheet;
 mod sidebar;
 #[cfg(test)]
 mod test_hooks;
+#[cfg(test)]
+pub use test_hooks::{cached_log_folder_problem_for_test, log_folder_problem_for_test};
 
 use agent::*;
 use cards::*;
@@ -56,11 +64,17 @@ use files::*;
 use imported_passwords::*;
 use logins::*;
 use overlays::*;
+use secret_field::*;
 use updates::*;
 mod transfer;
 mod updates;
+mod windows;
+use windows::{focus_gained, pressed_in, DropTarget, TabDrag};
 
 pub type PaneId = u64;
+
+/// How far one key press moves a divider, as a share of its split.
+const DIVIDER_STEP: f32 = 0.05;
 
 #[derive(Debug, Clone, PartialEq)]
 pub enum Layout {
@@ -84,7 +98,7 @@ impl Layout {
         }
     }
 
-    fn split(&mut self, target: PaneId, new: PaneId, vertical: bool) -> bool {
+    fn split_in(&mut self, target: PaneId, new: PaneId, vertical: bool) -> bool {
         match self {
             Layout::Leaf(id) if *id == target => {
                 *self = Layout::Split {
@@ -97,8 +111,222 @@ impl Layout {
             }
             Layout::Leaf(_) => false,
             Layout::Split { a, b, .. } => {
-                a.split(target, new, vertical) || b.split(target, new, vertical)
+                a.split_in(target, new, vertical) || b.split_in(target, new, vertical)
             }
+        }
+    }
+
+    /// Splits `target` with `new` on one side of it: first (left or above) or second.
+    fn put_beside(&mut self, target: PaneId, new: &Layout, vertical: bool, first: bool) -> bool {
+        match self {
+            Layout::Leaf(id) if *id == target => {
+                let old = Box::new(Layout::Leaf(target));
+                let new = Box::new(new.clone());
+                let (a, b) = if first { (new, old) } else { (old, new) };
+                *self = Layout::Split {
+                    vertical,
+                    ratio: 0.5,
+                    a,
+                    b,
+                };
+                true
+            }
+            Layout::Leaf(_) => false,
+            Layout::Split { a, b, .. } => {
+                a.put_beside(target, new, vertical, first)
+                    || b.put_beside(target, new, vertical, first)
+            }
+        }
+    }
+
+    /// Splits a pane. When its row (or column) already runs the same way, every pane in
+    /// that run gets an equal share, instead of only the split pane being halved.
+    fn split(&mut self, target: PaneId, new: PaneId, vertical: bool) -> bool {
+        let done = self.split_in(target, new, vertical);
+        if done {
+            self.even_out(new, vertical);
+        }
+        done
+    }
+
+    /// Evens out the run of same-way splits the new pane's parent belongs to, and nothing else.
+    fn even_out(&mut self, new: PaneId, vertical: bool) {
+        if self.run_reaches(new, vertical) {
+            self.equalize(vertical);
+        } else if let Layout::Split { a, b, .. } = self {
+            // Not this run: the one that holds the new pane is further down.
+            let mut inside = Vec::new();
+            a.panes(&mut inside);
+            if inside.contains(&new) {
+                a.even_out(new, vertical);
+            } else {
+                b.even_out(new, vertical);
+            }
+        }
+    }
+
+    /// Whether this is a split going `vertical`, and the new pane's parent is reached from it
+    /// without leaving that direction: that makes this the top of the new pane's run.
+    fn run_reaches(&self, new: PaneId, vertical: bool) -> bool {
+        let Layout::Split {
+            vertical: v, a, b, ..
+        } = self
+        else {
+            return false;
+        };
+        if *v != vertical {
+            return false;
+        }
+        if matches!(**a, Layout::Leaf(id) if id == new)
+            || matches!(**b, Layout::Leaf(id) if id == new)
+        {
+            return true;
+        }
+        let mut inside = Vec::new();
+        a.panes(&mut inside);
+        if inside.contains(&new) {
+            a.run_reaches(new, vertical)
+        } else {
+            b.run_reaches(new, vertical)
+        }
+    }
+
+    /// Sets the ratios in a run of splits going one way, keeping its shape, so each part
+    /// gets the same share. Returns how many parts the run has.
+    fn equalize(&mut self, vertical: bool) -> usize {
+        match self {
+            Layout::Split {
+                vertical: v,
+                ratio,
+                a,
+                b,
+            } if *v == vertical => {
+                let (left, right) = (a.equalize(vertical), b.equalize(vertical));
+                *ratio = left as f32 / (left + right) as f32;
+                left + right
+            }
+            _ => 1,
+        }
+    }
+
+    /// Where every pane sits in a 1 by 1 square, as (left, top, right, bottom).
+    fn rects(&self, at: [f32; 4], out: &mut Vec<(PaneId, [f32; 4])>) {
+        match self {
+            Layout::Leaf(id) => out.push((*id, at)),
+            Layout::Split {
+                vertical,
+                ratio,
+                a,
+                b,
+            } => {
+                let [l, t, r, bt] = at;
+                if *vertical {
+                    let y = t + (bt - t) * ratio;
+                    a.rects([l, t, r, y], out);
+                    b.rects([l, y, r, bt], out);
+                } else {
+                    let x = l + (r - l) * ratio;
+                    a.rects([l, t, x, bt], out);
+                    b.rects([x, t, r, bt], out);
+                }
+            }
+        }
+    }
+
+    /// The pane next to `from` in a direction: the closest one that shares some of its edge,
+    /// preferring the one level with the middle of `from`. None at the edge.
+    fn neighbour(&self, from: PaneId, direction: Direction) -> Option<PaneId> {
+        const EPS: f32 = 1e-4;
+        let mut all = Vec::new();
+        self.rects([0.0, 0.0, 1.0, 1.0], &mut all);
+        let (_, me) = *all.iter().find(|(id, _)| *id == from)?;
+        let horizontal = matches!(direction, Direction::Left | Direction::Right);
+        // Position along the direction of travel (start, end), and across it.
+        let along = |r: &[f32; 4]| {
+            if horizontal {
+                (r[0], r[2])
+            } else {
+                (r[1], r[3])
+            }
+        };
+        let across = |r: &[f32; 4]| {
+            if horizontal {
+                (r[1], r[3])
+            } else {
+                (r[0], r[2])
+            }
+        };
+        let forward = matches!(direction, Direction::Right | Direction::Down);
+        let middle = (across(&me).0 + across(&me).1) / 2.0;
+        all.iter()
+            .filter(|(id, r)| {
+                let gap = if forward {
+                    along(r).0 - along(&me).1
+                } else {
+                    along(&me).0 - along(r).1
+                };
+                let overlap = across(r).1.min(across(&me).1) - across(r).0.max(across(&me).0);
+                *id != from && gap > -EPS && overlap > EPS
+            })
+            .min_by(|(_, x), (_, y)| {
+                let gap = |r: &[f32; 4]| {
+                    if forward {
+                        along(r).0 - along(&me).1
+                    } else {
+                        along(&me).0 - along(r).1
+                    }
+                };
+                let off = |r: &[f32; 4]| (((across(r).0 + across(r).1) / 2.0) - middle).abs();
+                (gap(x) + EPS)
+                    .partial_cmp(&(gap(y) + EPS))
+                    .unwrap()
+                    .then(off(x).partial_cmp(&off(y)).unwrap())
+            })
+            .map(|(id, _)| *id)
+    }
+
+    /// Moves the divider nearest to a pane that runs the given way, by `delta` of its
+    /// split, keeping both sides at least a tenth. False if the pane has no such divider.
+    fn move_divider(&mut self, target: PaneId, vertical: bool, delta: f32) -> bool {
+        let Layout::Split {
+            vertical: v,
+            ratio,
+            a,
+            b,
+        } = self
+        else {
+            return false;
+        };
+        let mut inside = Vec::new();
+        a.panes(&mut inside);
+        let child = if inside.contains(&target) { a } else { b };
+        if child.move_divider(target, vertical, delta) {
+            return true;
+        }
+        if *v != vertical {
+            return false;
+        }
+        *ratio = (*ratio + delta).clamp(0.1, 0.9);
+        true
+    }
+
+    /// Evens out every run of splits in the layout.
+    fn make_equal(&mut self) {
+        if let Layout::Split { vertical, .. } = self {
+            let dir = *vertical;
+            self.equalize(dir);
+            self.equal_parts(dir);
+        }
+    }
+
+    /// Goes through a run of splits going `dir` and evens out whatever hangs off it.
+    fn equal_parts(&mut self, dir: bool) {
+        match self {
+            Layout::Split { vertical, a, b, .. } if *vertical == dir => {
+                a.equal_parts(dir);
+                b.equal_parts(dir);
+            }
+            _ => self.make_equal(),
         }
     }
 
@@ -122,6 +350,15 @@ impl Layout {
 struct Tab {
     layout: Layout,
     focused: PaneId,
+    /// The pane filling the whole tab for now, while the rest are hidden.
+    zoomed: Option<PaneId>,
+}
+
+impl Tab {
+    /// The zoomed pane, if the zoom still holds: it must be the focused one.
+    fn zoom(&self) -> Option<PaneId> {
+        self.zoomed.filter(|id| *id == self.focused)
+    }
 }
 
 struct PaneEntry {
@@ -145,18 +382,45 @@ struct PaneEntry {
     pending_login: Option<PendingLogin>,
 }
 
-#[derive(Clone, Copy, PartialEq, Eq)]
+#[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
 enum InspectTarget {
     Root,
     Node(Id),
 }
 
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub(crate) enum Direction {
+    Left,
+    Right,
+    Up,
+    Down,
+}
+
+/// What is waiting for the answer to the close question.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum CloseAsk {
+    Quit,
+    Pane(PaneId),
+    /// A tab, by its first pane, since tab numbers shift.
+    Tab(PaneId),
+}
+
 #[derive(Clone, PartialEq)]
 pub(crate) enum Command {
+    MakePanesEqual,
+    MoveDivider(Direction),
+    ZoomPane,
+    FocusPane(Direction),
     SplitRight,
     SplitDown,
     ClosePane,
     NextTab,
+    /// Moves the active tab one place along the tab bar.
+    MoveTabLeft,
+    MoveTabRight,
+    MoveTabToNewWindow,
+    /// Moves the active tab to the open window with this key.
+    MoveTabToWindow(u64),
     NextPane,
     PreviousPane,
     Copy,
@@ -170,6 +434,8 @@ pub(crate) enum Command {
     Reconnect,
     Search,
     GlobalSettings,
+    /// Changes the passphrase of the encrypted file that holds saved passwords.
+    ChangePassphrase,
     SetTheme(String),
     SetAppearance(Appearance),
     RunSnippet(String),
@@ -201,12 +467,18 @@ pub(crate) enum Command {
     OpenPalette,
     OpenUrl(&'static str),
     About,
+    /// Forget the opened saved passwords, so the next one needed asks again.
+    LockPasswords,
     Quit,
     SessionManager,
     ToggleSessionManagerPreference,
+    ShowSessionsInSidebar,
+    ShowSessionsInWindow,
 }
 
 const SAVE_RETRY: Duration = Duration::from_secs(5);
+/// How often a window that could not take the settings asks again.
+const LOCK_RECHECK: Duration = Duration::from_secs(3);
 /// A taken lock is asked for this many times, this far apart, before another window is believed to hold it.
 const LOCK_TRIES: u32 = 10;
 const LOCK_RETRY_GAP: Duration = Duration::from_millis(20);
@@ -214,7 +486,7 @@ const LOCK_RETRY_GAP: Duration = Duration::from_millis(20);
 /// Only one window at a time can own the config folder. The lock goes when the process does,
 /// however it ends. `None` means another window holds it. A place where locks do not work at
 /// all, such as some network drives, must not stop every save, so that counts as ours.
-fn take_instance_lock(location: &ConfigLocation) -> Option<Option<std::fs::File>> {
+fn take_instance_lock(location: &ConfigLocation, tries: u32) -> Option<Option<std::fs::File>> {
     let path = location.config_file().with_file_name("instance.lock");
     let opened = path
         .parent()
@@ -226,11 +498,11 @@ fn take_instance_lock(location: &ConfigLocation) -> Option<Option<std::fs::File>
     // A program started on another thread just as the last window closed can hold a copy of
     // its lock file for a few milliseconds, so a taken lock is asked for again briefly
     // before it is believed.
-    for attempt in 0..LOCK_TRIES {
+    for attempt in 0..tries {
         match file.try_lock() {
             Ok(()) => return Some(Some(file)),
             Err(std::fs::TryLockError::WouldBlock) => {
-                if attempt + 1 < LOCK_TRIES {
+                if attempt + 1 < tries {
                     std::thread::sleep(LOCK_RETRY_GAP);
                 }
             }
@@ -240,20 +512,76 @@ fn take_instance_lock(location: &ConfigLocation) -> Option<Option<std::fs::File>
     None
 }
 
+/// A settings file that could not be read, split up so it can be explained.
+#[derive(Debug, Clone)]
+pub(super) struct ConfigProblem {
+    pub path: std::path::PathBuf,
+    /// Where the parser stopped, when it said.
+    pub position: Option<(usize, usize)>,
+    /// What the parser or the system said, as it said it.
+    pub detail: String,
+}
+
+impl ConfigProblem {
+    fn from_error(error: &linecon_config::StoreError) -> Self {
+        use linecon_config::StoreError;
+        match error {
+            StoreError::Damaged(path, detail) => Self {
+                path: path.clone(),
+                position: parse_position(detail),
+                detail: detail.clone(),
+            },
+            StoreError::Io(path, e) => Self {
+                path: path.clone(),
+                position: None,
+                detail: e.to_string(),
+            },
+            StoreError::Encode(e) => Self {
+                path: std::path::PathBuf::new(),
+                position: None,
+                detail: e.clone(),
+            },
+        }
+    }
+}
+
+/// The line and column in "TOML parse error at line 108, column 11".
+fn parse_position(text: &str) -> Option<(usize, usize)> {
+    let rest = text.split("at line ").nth(1)?;
+    let (line, rest) = rest.split_once(", column ")?;
+    let column: String = rest.chars().take_while(char::is_ascii_digit).collect();
+    Some((line.trim().parse().ok()?, column.parse().ok()?))
+}
+
 pub struct App {
     pub config: Config,
     location: ConfigLocation,
-    config_error: Option<String>,
+    config_error: Option<ConfigProblem>,
     save_error: Option<String>,
+    /// Set while the settings could not be saved and the program is about to stop.
+    unsaved: Option<overlays::UnsavedAsk>,
     last_failed_save: Option<Instant>,
+    /// The clock time of the first save that failed since one worked, as `14:02`.
+    unsaved_since: Option<String>,
     saver: saver::Saver,
     /// Held for as long as this window owns the config folder.
     _instance_lock: Option<std::fs::File>,
+    /// Another window owns the settings, so this one cannot save.
+    held_elsewhere: bool,
+    /// The other window has closed and this one holds the lock, but it still has edits that
+    /// reading the file again would drop, so it waits to be told.
+    reload_waiting: bool,
+    /// What happened when this window took over, shown in the top notice until dismissed.
+    takeover_note: Option<String>,
+    last_lock_try: Instant,
     vault: Arc<Mutex<Vault>>,
     agent_view: Arc<AgentView>,
     agent_server: Option<McpServer>,
     /// Passphrase being typed, with the session to open once it is settled.
     unlock: Option<Unlock>,
+    change_passphrase: Option<overlays::ChangePassphrase>,
+    /// The login a Delete is waiting on an answer for.
+    delete_login_ask: Option<Id>,
     /// Passwords being typed into identity forms, by identity.
     password_drafts: HashMap<Id, Zeroizing<String>>,
     error: Option<String>,
@@ -274,24 +602,38 @@ pub struct App {
     update_started: bool,
     /// The message `info` held last frame and when it appeared, so it can fade.
     info_shown: Option<(String, Instant)>,
-    tabs: Vec<Tab>,
-    active_tab: usize,
+    /// The windows tabs live in; the main window is first and always there.
+    windows: Vec<windows::TabWindow>,
+    /// The window being drawn; between frames, the one in front.
+    current: usize,
+    /// The window whose drawing pass is running now (the main one outside any other). Unlike
+    /// `current`, it is not moved to the front window between passes.
+    drawing: usize,
+    /// The window whose pass drew an overlay last, so a test can see where it appeared.
+    overlay_drawn_in: Option<usize>,
+    /// Whether extra windows can open: not when drawn without a GPU.
+    multi_window: bool,
+    /// Counts each time a window comes to the front, for `TabWindow::front_seen`.
+    front_clock: u64,
+    /// The last extra window's key: keys are never reused.
+    next_window_key: u64,
     panes: HashMap<PaneId, PaneEntry>,
     next_pane: PaneId,
     sidebar_open: bool,
     /// Set by Focus Sidebar; the sidebar takes the keyboard on its next frame.
     focus_sidebar: bool,
+    /// The tab being dragged by its label.
+    tab_drag: Option<windows::TabDrag>,
     /// Saved sessions open last time, offered on the empty window until taken up.
     reopen_offer: Vec<Id>,
     /// Those still to open, after the offer was taken.
     reopening: Vec<Id>,
     quick_connect: String,
+    /// Why the last Enter in the quick connect box did nothing. Cleared on the next edit.
+    quick_connect_error: Option<&'static str>,
     palette: Option<(String, usize)>,
     /// The palette is only finding connections, not commands.
     palette_connections_only: bool,
-    /// A new tab that has not been given a connection yet. It only becomes a real tab once
-    /// something is chosen, so closing it leaves nothing behind.
-    picking_new_tab: bool,
     about_open: bool,
     manager_open: bool,
     manager_search: String,
@@ -316,19 +658,35 @@ pub struct App {
     software_rendering: bool,
     last_frame_end: Instant,
     inspector: Option<InspectTarget>,
+    /// The sheet was drawn last frame.
+    sheet_open: bool,
+    /// Where the keyboard goes back to when the sheet closes. None gives it to the terminal.
+    sheet_return_focus: Option<egui::Id>,
     renaming: Option<(Id, String)>,
     paste_confirm: Option<(PaneId, String)>,
+    /// An import with sessions that are already here, and their positions in it.
+    pending_import: Option<(linecon_config::import::ImportResult, Vec<usize>)>,
     themes: Vec<Theme>,
     applied_chrome: Option<String>,
     fonts_installed: bool,
     dirty: bool,
     repaint: Option<Repaint>,
+    /// `--open`'s session, opened on the first frame so its connection can wake the window.
+    start_open: Option<String>,
     selected_node: Option<Id>,
     /// Panes to close once drawing has finished.
     closing: Vec<PaneId>,
+    /// A close or quit waiting for the answer to "connected sessions will be lost".
+    close_ask: Option<CloseAsk>,
+    /// Set once a quit is decided, so the window's close request goes through.
+    quitting: bool,
     last_focus: Option<egui::Id>,
     last_focused_session: Option<Id>,
     pending_delete: Option<Id>,
+    /// Questions to draw over the settings sheet this frame, and where.
+    sheet_prompts: Vec<(PaneId, Rect)>,
+    /// A folder whose sessions are about to open all at once, waiting on the answer.
+    pending_connect_all: Option<Id>,
     /// Rows chosen with Ctrl or Shift as well as the selected one. Moving or deleting any of
     /// them takes them all.
     marked: Vec<Id>,
@@ -338,8 +696,21 @@ pub struct App {
     /// What was last opened with the system, in tests, where nothing is.
     #[cfg(test)]
     revealed: Option<std::path::PathBuf>,
+    /// A folder chooser that is open: where its answer goes, and the channel it answers on.
+    folder_pick: Option<(InspectTarget, std::sync::mpsc::Receiver<std::path::PathBuf>)>,
+    #[cfg(test)]
+    folder_pick_asked: bool,
     /// An agent's proposal being changed before it is approved, and the text so far.
     proposal_edit: Option<(u64, String)>,
+    /// The proposal whose text has been scrolled to the end, so it can be approved.
+    proposal_end_seen: Option<u64>,
+    proposal_scroll_end: bool,
+    proposal_area: egui::Rect,
+    proposal_card_right: f32,
+    /// The proposal the box showed last frame, and when that one first appeared.
+    proposal_shown: Option<(u64, Option<std::time::Instant>)>,
+    /// How long Approve stays off after the shown proposal changes. Tests set it.
+    approve_hold: Duration,
 }
 
 const AUTHOR: &str = "Tony Mattke";
@@ -419,17 +790,25 @@ fn terminal_id(pane: PaneId) -> egui::Id {
     egui::Id::unique(("linecon-terminal", pane))
 }
 
-/// Parses `[proto://][user@]host[:port]` and bare serial devices.
-/// A native menu's title, and each item's label, keys and index into its list of commands.
-#[cfg(target_os = "macos")]
-pub type NativeMenu = (&'static str, Vec<Option<(String, Option<String>, usize)>>);
+/// One native menu item: its label, its keys, its index into the list of commands, and
+/// whether it can carry a check mark. Only the macOS menu bar reads them all.
+#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+pub struct NativeItem {
+    pub label: String,
+    pub keys: Option<String>,
+    pub index: usize,
+    pub check: bool,
+}
+
+/// A native menu's title and its items. `None` is a separator.
+pub type NativeMenu = (&'static str, Vec<Option<NativeItem>>);
 
 /// The menus, for the native menu bar to show.
-#[cfg(target_os = "macos")]
-pub fn native_menu_items(updates: bool) -> Vec<NativeMenu> {
+#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+pub fn native_menu_items(updates: bool, passphrase: bool) -> Vec<NativeMenu> {
     let mut chosen = crate::native_menu::COMMANDS.lock().unwrap();
     chosen.clear();
-    menus::menu_columns(updates)
+    menus::menu_columns(updates, passphrase)
         .into_iter()
         .map(|(title, entries)| {
             let entries = entries
@@ -445,12 +824,14 @@ pub fn native_menu_items(updates: bool) -> Vec<NativeMenu> {
                             }
                             _ => entry.label.to_string(),
                         };
+                        let check = menus::menu_checkable(&entry.command);
                         chosen.push(entry.command);
-                        (
+                        NativeItem {
                             label,
-                            shown.map(|chord| chord.accelerator()),
-                            chosen.len() - 1,
-                        )
+                            keys: shown.map(|chord| chord.accelerator()),
+                            index: chosen.len() - 1,
+                            check,
+                        }
                     })
                 })
                 .collect();
@@ -509,21 +890,42 @@ pub fn parse_quick_connect(text: &str) -> Option<(Target, String)> {
     Some((target, user.to_string()))
 }
 
+/// Why `parse_quick_connect` turned this text down, in a few words for the box.
+pub fn quick_connect_problem(text: &str) -> &'static str {
+    let text = text.trim();
+    if let Some((scheme, _)) = text.split_once("://") {
+        if !["ssh", "telnet", "raw"].contains(&scheme) {
+            return "Use ssh://, telnet:// or raw://";
+        }
+    }
+    let rest = text.split_once("://").map_or(text, |(_, r)| r);
+    let host_port = rest.rsplit_once('@').map_or(rest, |(_, h)| h);
+    let tail = match host_port.strip_prefix('[') {
+        Some(v6) => match v6.split_once(']') {
+            Some((_, tail)) => tail,
+            None => return "Close the IPv6 address with ]",
+        },
+        None => host_port.split_once(':').map_or("", |(_, p)| p),
+    };
+    let tail = tail.strip_prefix(':').unwrap_or(tail);
+    if !tail.is_empty() && tail.parse::<u16>().is_err() {
+        return "The port must be a number from 0 to 65535";
+    }
+    if text.starts_with("raw://") && tail.is_empty() {
+        return "raw:// needs a port, like raw://host:2000";
+    }
+    "Type a host, user@host:port, or a serial port"
+}
+
 impl App {
     pub fn new(location: ConfigLocation) -> Self {
-        let (config, mut config_error) = match linecon_config::load(&location.config_file()) {
+        let (config, config_error) = match linecon_config::load(&location.config_file()) {
             Ok(config) => (config, None),
-            Err(e) => (Config::default(), Some(e.to_string())),
+            Err(e) => (Config::default(), Some(ConfigProblem::from_error(&e))),
         };
-        let instance_lock = take_instance_lock(&location);
+        let instance_lock = take_instance_lock(&location, LOCK_TRIES);
         crate::openssh_keys::set_cache_dir(location.config_file().with_file_name("converted-keys"));
-        if instance_lock.is_none() && config_error.is_none() {
-            config_error = Some(
-                "Another linecon0 window has these settings open, so changes here will not be \
-                 saved."
-                    .to_string(),
-            );
-        }
+        let held_elsewhere = instance_lock.is_none();
         // Without this file a changed host key looks like a new one, so that gets said.
         let known_hosts_error =
             match linecon_engine::hostkeys::KnownHostsFile::open(&location.known_hosts_file()) {
@@ -549,9 +951,15 @@ impl App {
             location,
             config_error,
             save_error: None,
+            unsaved: None,
             last_failed_save: None,
+            unsaved_since: None,
             saver: saver::Saver::default(),
             _instance_lock: instance_lock.flatten(),
+            held_elsewhere,
+            reload_waiting: false,
+            takeover_note: None,
+            last_lock_try: Instant::now(),
             error: known_hosts_error,
             info: None,
             // Tests turn this on themselves, and never reach the network by accident.
@@ -566,18 +974,24 @@ impl App {
             update_rx: None,
             update_started: false,
             info_shown: None,
-            tabs: Vec::new(),
-            active_tab: 0,
+            windows: vec![windows::TabWindow::new(0)],
+            current: 0,
+            drawing: 0,
+            overlay_drawn_in: None,
+            multi_window: true,
+            front_clock: 0,
+            next_window_key: 0,
             panes: HashMap::new(),
             next_pane: 1,
             sidebar_open: true,
             focus_sidebar: false,
+            tab_drag: None,
             reopen_offer: Vec::new(),
             reopening: Vec::new(),
             quick_connect: String::new(),
+            quick_connect_error: None,
             palette: None,
             palette_connections_only: false,
-            picking_new_tab: false,
             about_open: false,
             manager_open: false,
             manager_search: String::new(),
@@ -586,7 +1000,7 @@ impl App {
             manager_pick: 0,
             manager_enter: false,
             new_session: None,
-            settings_section: inspector::SettingsSection::General,
+            settings_section: inspector::SettingsSection::Connection,
             settings_wants_focus: false,
             scroll_to_node: None,
             manager_position: None,
@@ -596,32 +1010,73 @@ impl App {
             software_rendering: false,
             last_frame_end: Instant::now(),
             inspector: None,
+            sheet_open: false,
+            sheet_return_focus: None,
             renaming: None,
             paste_confirm: None,
+            pending_import: None,
             themes,
             applied_chrome: None,
             fonts_installed: false,
             dirty: false,
             repaint: None,
+            start_open: None,
             selected_node: None,
             closing: Vec::new(),
+            close_ask: None,
+            quitting: false,
             last_focus: None,
             last_focused_session: None,
             pending_delete: None,
+            sheet_prompts: Vec::new(),
+            pending_connect_all: None,
             marked: Vec::new(),
             copied_rows: None,
             #[cfg(test)]
             revealed: None,
+            folder_pick: None,
+            #[cfg(test)]
+            folder_pick_asked: false,
             proposal_edit: None,
+            proposal_end_seen: None,
+            proposal_scroll_end: false,
+            proposal_area: egui::Rect::NOTHING,
+            proposal_card_right: 0.0,
+            proposal_shown: None,
+            approve_hold: agent::APPROVE_HOLD,
             vault,
             agent_view: Arc::default(),
             agent_server: None,
             unlock: None,
+            change_passphrase: None,
+            delete_login_ask: None,
             password_drafts: HashMap::new(),
         };
         let remembered = remembered::load(&app.location);
         app.restore_remembered(remembered);
         app
+    }
+
+    /// What `--open` asked for: a saved session by name, or an `ssh://`, `telnet://` or
+    /// `raw://` link for a host that is not saved. A name that matches nothing says so
+    /// instead of being taken for a host.
+    pub fn set_start_open(&mut self, what: &str) {
+        self.start_open = Some(what.to_string());
+    }
+
+    pub fn open_on_start(&mut self, what: &str) {
+        fn find(nodes: &[Node], name: &str) -> Option<Id> {
+            nodes.iter().find_map(|node| match node {
+                Node::Session(s) if s.name == name => Some(s.id),
+                Node::Folder(f) => find(&f.children, name),
+                Node::Session(_) => None,
+            })
+        }
+        if let Some(id) = find(&self.config.nodes, what) {
+            self.open_saved(id);
+        } else if !what.contains("://") || !self.quick_connect_to(what) {
+            self.error = Some(format!("No saved session named \"{what}\"."));
+        }
     }
 
     /// Saves shortly after a change, so typing in a field is not a disk write per key.
@@ -640,10 +1095,81 @@ impl App {
         }
     }
 
+    /// False for a damaged file (the user may want to repair it) and for a file another
+    /// window owns, as saving would erase its changes.
+    pub(super) fn can_save(&self) -> bool {
+        self.config_error.is_none() && !self.held_elsewhere
+    }
+
+    /// Asks again for the settings once the other window may have closed. With `patient`
+    /// the lock is asked for a few times, as for a window that is just starting.
+    fn retake_lock(&mut self, patient: bool) {
+        self.last_lock_try = Instant::now();
+        if !self.held_elsewhere {
+            return;
+        }
+        let tries = if patient { LOCK_TRIES } else { 1 };
+        let Some(lock) = take_instance_lock(&self.location, tries) else {
+            return;
+        };
+        self._instance_lock = lock;
+        // With edits here, nothing is dropped until the person says so.
+        if self.dirty {
+            self.reload_waiting = true;
+        } else {
+            self.reload_settings();
+        }
+    }
+
+    /// The other window may have saved since this one started, so the file is read again.
+    /// Edits made here while it could not save are not kept, as keeping them would erase
+    /// what the other window saved.
+    pub(super) fn reload_settings(&mut self) {
+        self.held_elsewhere = false;
+        self.reload_waiting = false;
+        let had_edits = self.dirty;
+        match linecon_config::load(&self.location.config_file()) {
+            Ok(config) => {
+                self.config = config;
+                self.dirty = false;
+                self.inspector = None;
+                self.takeover_note = Some(if had_edits {
+                    "The other window has closed. Settings were read again from the file, and \
+                     changes made here before this were not saved."
+                        .to_string()
+                } else {
+                    "The other window has closed. This window can now save settings.".to_string()
+                });
+            }
+            Err(e) => self.config_error = Some(ConfigProblem::from_error(&e)),
+        }
+    }
+
+    /// Reads the settings file again after the person has repaired it. Edits made while it
+    /// could not be read are not kept, as keeping them would replace what is in the file.
+    pub(super) fn retry_config(&mut self) {
+        match linecon_config::load(&self.location.config_file()) {
+            Ok(config) => {
+                let had_edits = self.dirty;
+                self.config = config;
+                self.config_error = None;
+                self.dirty = false;
+                self.inspector = None;
+                self.takeover_note = Some(if had_edits {
+                    "The settings file was read. Changes made before this were not saved."
+                        .to_string()
+                } else {
+                    "The settings file was read.".to_string()
+                });
+            }
+            Err(e) => self.config_error = Some(ConfigProblem::from_error(&e)),
+        }
+    }
+
     fn save_if_needed(&mut self) {
         // A damaged file is never overwritten: the user may want to repair it. The same goes
         // for a file another window owns, as saving would erase its changes.
-        if !self.dirty || self.config_error.is_some() {
+        if !self.dirty || !self.can_save() {
             return;
         }
         // A failed save is tried again, since a full disk or a locked file can clear up.
@@ -666,7 +1192,11 @@ impl App {
 
     fn save_failed(&mut self, error: String) {
         self.last_failed_save = Some(Instant::now());
-        self.save_error = Some(format!("Could not save settings, retrying: {error}"));
+        self.save_error = Some(error);
+        if self.unsaved_since.is_none() {
+            let format = time::macros::format_description!("[hour]:[minute]");
+            self.unsaved_since = crate::session_log::now().format(&format).ok();
+        }
         // Tried again after a pause, with whatever has changed since.
         self.dirty = true;
     }
@@ -674,10 +1204,7 @@ impl App {
     /// Takes in how the newest save went.
     fn check_saved(&mut self) {
         match self.saver.take_finished() {
-            Some(Ok(())) => {
-                self.last_failed_save = None;
-                self.save_error = None;
-            }
+            Some(Ok(())) => self.save_recovered(),
             Some(Err(e)) => self.save_failed(e),
             None => {}
         }
@@ -688,17 +1215,59 @@ impl App {
         if let Some(Err(e)) = self.saver.wait(Duration::from_secs(10)) {
             self.save_failed(e);
         }
-        if !self.dirty || self.config_error.is_some() {
+        if !self.dirty || !self.can_save() {
             return;
         }
         match linecon_config::save(&self.location.config_file(), &self.config) {
             Ok(()) => {
                 self.dirty = false;
-                self.last_failed_save = None;
-                self.save_error = None;
+                self.save_recovered();
             }
             Err(e) => self.save_failed(e.to_string()),
         }
+    }
+
+    /// A save worked. After failures, that is said, so nobody wonders whether it did.
+    pub(super) fn save_recovered(&mut self) {
+        self.last_failed_save = None;
+        self.unsaved_since = None;
+        if self.save_error.take().is_some() {
+            self.info = Some("Changes saved.".to_string());
+        }
+    }
+
+    /// Tries a failed save at once, instead of at the next retry.
+    pub(super) fn save_now_or_retry(&mut self) {
+        self.last_failed_save = None;
+        self.save_if_needed();
+    }
+
+    /// What went wrong with the save, in plain words where the cause is known.
+    pub(super) fn save_failure_reason(&self) -> Option<String> {
+        let error = self.save_error.as_ref()?;
+        let lower = error.to_lowercase();
+        Some(
+            if lower.contains("permission denied")
+                || lower.contains("read-only")
+                || lower.contains("access is denied")
+            {
+                "the settings file or its folder is read-only"
+            } else if lower.contains("no space") || lower.contains("disk full") {
+                "the disk is full"
+            } else {
+                "the settings file could not be written"
+            }
+            .to_string(),
+        )
+    }
+
+    /// The path and the system's own words, for a tooltip or a detail line.
+    pub(super) fn save_failure_detail(&self) -> String {
+        let error = self.save_error.clone().unwrap_or_default();
+        let file = self.location.config_file();
+        let prefix = format!("{}: ", file.display());
+        let text = error.strip_prefix(&prefix).unwrap_or(&error);
+        format!("{}: {text}", file.display())
     }
 
     /// Changes not yet on disk, for the "Saving…" note.
@@ -707,7 +1276,7 @@ impl App {
     }
 
     fn focused_pane(&self) -> Option<PaneId> {
-        self.tabs.get(self.active_tab).map(|t| t.focused)
+        self.current_tab().map(|t| t.focused)
     }
 
     fn theme_named(&self, name: &str) -> Theme {
@@ -759,6 +1328,76 @@ impl App {
         })
     }
 
+    /// Opens the system's folder chooser for the log folder of `target`. It runs on its own
+    /// thread so the window keeps drawing; `take_picked_log_folder` collects the answer.
+    fn browse_log_folder(
+        &mut self,
+        ctx: &egui::Context,
+        target: InspectTarget,
+        resolved: &linecon_config::Resolved,
+    ) {
+        if self.folder_pick.is_some() {
+            return;
+        }
+        #[cfg(test)]
+        {
+            let _ = (ctx, resolved);
+            self.folder_pick_asked = true;
+            let _ = target;
+        }
+        #[cfg(not(test))]
+        {
+            let start = if resolved.log_dir.value.is_empty() {
+                self.location.logs_dir()
+            } else {
+                resolved.log_dir.value.clone().into()
+            };
+            let (tx, rx) = std::sync::mpsc::channel();
+            let ctx = ctx.clone();
+            std::thread::spawn(move || {
+                let mut dialog = rfd::FileDialog::new().set_title("Log folder");
+                if start.is_dir() {
+                    dialog = dialog.set_directory(&start);
+                }
+                if let Some(path) = dialog.pick_folder() {
+                    let _ = tx.send(path);
+                }
+                ctx.request_repaint();
+            });
+            self.folder_pick = Some((target, rx));
+        }
+    }
+
+    /// Stores the folder the chooser returned, if it has returned one.
+    fn take_picked_log_folder(&mut self, ctx: &egui::Context) {
+        let Some((target, rx)) = &self.folder_pick else {
+            return;
+        };
+        let target = *target;
+        match rx.try_recv() {
+            Ok(path) => {
+                self.folder_pick = None;
+                self.set_log_dir(target, path.display().to_string());
+            }
+            Err(std::sync::mpsc::TryRecvError::Disconnected) => self.folder_pick = None,
+            Err(std::sync::mpsc::TryRecvError::Empty) => {
+                ctx.request_repaint_after(std::time::Duration::from_millis(200));
+            }
+        }
+    }
+
+    /// Sets the log folder of the root settings or of one session or folder.
+    fn set_log_dir(&mut self, target: InspectTarget, dir: String) {
+        let o = match target {
+            InspectTarget::Root => Some(&mut self.config.settings),
+            InspectTarget::Node(id) => self.config.overrides_mut(id),
+        };
+        if let Some(o) = o {
+            o.log_dir = Some(dir);
+            self.dirty = true;
+        }
+    }
+
     /// Opens a file or folder with whatever the system opens it with.
     fn reveal(&mut self, path: &std::path::Path) {
         #[cfg(test)]
@@ -768,11 +1407,11 @@ impl App {
         #[cfg(not(test))]
         {
             let program = if cfg!(windows) {
-                "explorer"
+                linecon_config::system_tool::windows_program("explorer", false)
             } else if cfg!(target_os = "macos") {
-                "open"
+                "open".to_string()
             } else {
-                "xdg-open"
+                "xdg-open".to_string()
             };
             let started = std::process::Command::new(program)
                 .arg(path)
@@ -904,11 +1543,12 @@ impl App {
     fn open_in_new_tab(&mut self, spec: PaneSpec) {
         let repaint = self.repaint.clone().unwrap_or_else(|| Arc::new(|| {}));
         let id = self.add_pane(Pane::new(spec, repaint));
-        self.tabs.push(Tab {
+        self.tabs_mut().push(Tab {
             layout: Layout::Leaf(id),
             focused: id,
+            zoomed: None,
         });
-        self.active_tab = self.tabs.len() - 1;
+        self.set_active_tab(self.tabs().len() - 1);
         self.claim_keyboard = Some(id);
         self.claim_fresh = true;
     }
@@ -916,15 +1556,34 @@ impl App {
     fn open_saved(&mut self, id: Id) {
         // A saved password needs the vault open first; asking now beats failing
         // over to a password prompt the user thought they had dealt with.
+        // Only a connection that can use the password is worth asking for: serial never
+        // does, and Telnet or Raw only through a jump host.
         let needs_vault = self
             .config
             .resolve(id)
-            .and_then(|r| r.identity(&self.config).map(|i| i.has_password))
-            .unwrap_or(false);
+            .zip(self.config.session(id))
+            .is_some_and(|(r, s)| {
+                let uses_password = match s.target.protocol {
+                    Protocol::Ssh => true,
+                    Protocol::Telnet | Protocol::Raw => !r.jump_host.value.is_empty(),
+                    Protocol::Serial => false,
+                };
+                uses_password && r.identity(&self.config).is_some_and(|i| i.has_password)
+            });
         if needs_vault && self.vault.lock().unwrap().is_locked() {
+            let name = self
+                .config
+                .session(id)
+                .map(|s| s.name.clone())
+                .unwrap_or_default();
             self.unlock = Some(Unlock {
                 then_open: Some(id),
-                ..Default::default()
+                ..Unlock::because(
+                    format!(
+                        "{name} signs in with a saved password, and saved passwords are locked."
+                    ),
+                    "Skip opens the session and asks for the password there.",
+                )
             });
             return;
         }
@@ -943,9 +1602,10 @@ impl App {
         };
         let repaint = self.repaint.clone().unwrap_or_else(|| Arc::new(|| {}));
         let new = self.add_pane(Pane::new(spec, repaint));
-        let tab = &mut self.tabs[self.active_tab];
+        let tab = self.current_tab_mut().expect("a tab in front");
         tab.layout.split(focused, new, vertical);
         tab.focused = new;
+        tab.zoomed = None;
         // Like a new tab, the new pane gets the keyboard from whatever had it.
         self.claim_keyboard = Some(new);
         self.claim_fresh = true;
@@ -957,26 +1617,29 @@ impl App {
             self.claim_keyboard = None;
         }
         let mut empty = None;
-        for (index, tab) in self.tabs.iter_mut().enumerate() {
-            let mut panes = Vec::new();
-            tab.layout.panes(&mut panes);
-            if panes.contains(&id) {
-                if !tab.layout.remove(id) {
-                    empty = Some(index);
-                } else if tab.focused == id {
-                    let mut left = Vec::new();
-                    tab.layout.panes(&mut left);
-                    tab.focused = left[0];
+        for (w, window) in self.windows.iter_mut().enumerate() {
+            for (index, tab) in window.tabs.iter_mut().enumerate() {
+                let mut panes = Vec::new();
+                tab.layout.panes(&mut panes);
+                if panes.contains(&id) {
+                    if !tab.layout.remove(id) {
+                        empty = Some((w, index));
+                    } else if tab.focused == id {
+                        let mut left = Vec::new();
+                        tab.layout.panes(&mut left);
+                        tab.focused = left[0];
+                    }
                 }
             }
         }
-        if let Some(index) = empty {
-            self.tabs.remove(index);
+        if let Some((w, index)) = empty {
+            let window = &mut self.windows[w];
+            window.tabs.remove(index);
             // Stay on the same tab, since typing goes wherever this points.
-            if index < self.active_tab {
-                self.active_tab -= 1;
+            if index < window.active_tab {
+                window.active_tab -= 1;
             }
-            self.active_tab = self.active_tab.min(self.tabs.len().saturating_sub(1));
+            window.active_tab = window.active_tab.min(window.tabs.len().saturating_sub(1));
         }
     }
 
@@ -984,22 +1647,24 @@ impl App {
     /// that no longer exists would be blank and impossible to close.
     fn repair_tabs(&mut self) {
         let panes = &self.panes;
-        self.tabs.retain_mut(|tab| {
-            let mut ids = Vec::new();
-            tab.layout.panes(&mut ids);
-            for id in ids.iter().filter(|id| !panes.contains_key(id)) {
-                if !tab.layout.remove(*id) {
-                    return false;
+        for window in &mut self.windows {
+            window.tabs.retain_mut(|tab| {
+                let mut ids = Vec::new();
+                tab.layout.panes(&mut ids);
+                for id in ids.iter().filter(|id| !panes.contains_key(id)) {
+                    if !tab.layout.remove(*id) {
+                        return false;
+                    }
                 }
-            }
-            let mut left = Vec::new();
-            tab.layout.panes(&mut left);
-            if !left.contains(&tab.focused) {
-                tab.focused = left[0];
-            }
-            true
-        });
-        self.active_tab = self.active_tab.min(self.tabs.len().saturating_sub(1));
+                let mut left = Vec::new();
+                tab.layout.panes(&mut left);
+                if !left.contains(&tab.focused) {
+                    tab.focused = left[0];
+                }
+                true
+            });
+            window.active_tab = window.active_tab.min(window.tabs.len().saturating_sub(1));
+        }
     }
 
     fn run_command(&mut self, ctx: &egui::Context, command: Command) {
@@ -1009,12 +1674,31 @@ impl App {
             Command::SplitDown => self.split_focused(true),
             Command::ClosePane => {
                 if let Some(id) = focused {
-                    self.close_pane(id);
+                    self.ask_to_close(ctx, CloseAsk::Pane(id));
                 }
             }
             Command::NextTab => {
-                if !self.tabs.is_empty() {
-                    self.active_tab = (self.active_tab + 1) % self.tabs.len();
+                if !self.tabs().is_empty() {
+                    self.set_active_tab((self.active_tab() + 1) % self.tabs().len());
+                }
+            }
+            Command::MoveTabLeft => {
+                if self.active_tab() > 0 && self.active_tab() < self.tabs().len() {
+                    self.move_tab(self.active_tab(), self.active_tab() - 1);
+                }
+            }
+            Command::MoveTabRight => {
+                if self.active_tab() + 1 < self.tabs().len() {
+                    self.move_tab(self.active_tab(), self.active_tab() + 1);
+                }
+            }
+            Command::MoveTabToNewWindow => {
+                self.tear_off(self.current, self.active_tab(), None);
+            }
+            Command::MoveTabToWindow(key) => {
+                if let Some(dst) = self.windows.iter().position(|w| w.key == key) {
+                    let slot = self.windows[dst].tabs.len();
+                    self.move_tab_to_window(self.current, self.active_tab(), dst, slot);
                 }
             }
             // There is nothing to toggle when the session manager replaces it.
@@ -1063,11 +1747,25 @@ impl App {
             }
             Command::Search => {
                 if let Some(entry) = focused.and_then(|id| self.panes.get_mut(&id)) {
-                    entry.search.open = !entry.search.open;
-                    ctx.memory_mut(|m| m.request_focus(egui::Id::unique("linecon-search")));
+                    // Open already: the keyboard goes to the box with its text selected,
+                    // as in a browser. Esc and the close button are what close it.
+                    entry.search.open = true;
+                    let field = panes::search_field_id(focused.unwrap());
+                    let len = entry.search.query.chars().count();
+                    let mut state =
+                        egui::text_edit::TextEditState::load(ctx, field).unwrap_or_default();
+                    state
+                        .cursor
+                        .set_char_range(Some(egui::text::CCursorRange::two(
+                            egui::text::CCursor::new(0),
+                            egui::text::CCursor::new(len),
+                        )));
+                    state.store(ctx, field);
+                    ctx.memory_mut(|m| m.request_focus(field));
                 }
             }
             Command::GlobalSettings => self.inspector = Some(InspectTarget::Root),
+            Command::ChangePassphrase => self.ask_to_change_passphrase(),
             Command::SetTheme(name) => {
                 self.config.settings.theme = Some(name);
                 self.dirty = true;
@@ -1089,9 +1787,9 @@ impl App {
                 }
             }
             Command::NewTab => {
-                if self.picking_new_tab {
+                if self.picking_new_tab() {
                     self.palette = None;
-                    self.picking_new_tab = false;
+                    self.set_picking_new_tab(false);
                 } else {
                     self.open_new_tab_picker();
                 }
@@ -1103,6 +1801,41 @@ impl App {
                     Some((String::new(), 0))
                 };
                 self.palette_connections_only = false;
+            }
+            Command::ZoomPane => {
+                if let Some(tab) = self.current_tab_mut() {
+                    let mut panes = Vec::new();
+                    tab.layout.panes(&mut panes);
+                    tab.zoomed = match tab.zoom() {
+                        Some(_) => None,
+                        None if panes.len() > 1 => Some(tab.focused),
+                        None => None,
+                    };
+                }
+            }
+            Command::FocusPane(direction) => {
+                if let Some(tab) = self.current_tab_mut() {
+                    if let Some(next) = tab.layout.neighbour(tab.focused, direction) {
+                        tab.focused = next;
+                        tab.zoomed = None;
+                    }
+                }
+            }
+            Command::MakePanesEqual => {
+                if let Some(tab) = self.current_tab_mut() {
+                    tab.layout.make_equal();
+                }
+            }
+            Command::MoveDivider(direction) => {
+                if let Some(tab) = self.current_tab_mut() {
+                    let (vertical, delta) = match direction {
+                        Direction::Left => (false, -DIVIDER_STEP),
+                        Direction::Right => (false, DIVIDER_STEP),
+                        Direction::Up => (true, -DIVIDER_STEP),
+                        Direction::Down => (true, DIVIDER_STEP),
+                    };
+                    tab.layout.move_divider(tab.focused, vertical, delta);
+                }
             }
             Command::NextPane => self.step_pane(true),
             Command::PreviousPane => self.step_pane(false),
@@ -1116,19 +1849,31 @@ impl App {
             }
             Command::OpenUrl(url) => ctx.open_url(egui::OpenUrl::new_tab(url)),
             Command::About => self.about_open = true,
+            Command::LockPasswords => {
+                self.vault.lock().unwrap().lock();
+                self.info = Some("Saved passwords are locked.".to_string());
+            }
             Command::SessionManager => self.manager_open = !self.manager_open,
             Command::ToggleSessionManagerPreference => {
-                self.config.use_session_manager = !self.config.use_session_manager;
-                self.manager_open = self.config.use_session_manager;
-                self.dirty = true;
+                let window = !self.config.use_session_manager;
+                self.set_sessions_in_window(window);
             }
-            Command::Quit => ctx.send_viewport_cmd(egui::ViewportCommand::Close),
+            Command::ShowSessionsInSidebar => self.set_sessions_in_window(false),
+            Command::ShowSessionsInWindow => self.set_sessions_in_window(true),
+            Command::Quit => self.ask_to_close(ctx, CloseAsk::Quit),
+
             Command::RunSnippet(text) => self.run_snippet(&text),
             Command::ToggleFiles => self.toggle_files(),
             Command::SessionSettings => {
+                // An open sheet stays as it is, and another dialog keeps the keyboard.
+                if self.inspector.is_some()
+                    || self.new_session.is_some()
+                    || self.pending_delete.is_some()
+                {
+                    return;
+                }
                 let scope = self.snippet_scope();
                 self.inspector = Some(scope.map_or(InspectTarget::Root, InspectTarget::Node));
-                self.settings_section = inspector::SettingsSection::General;
                 self.settings_wants_focus = true;
             }
             Command::ExportSnippets => self.export_snippets(),
@@ -1235,23 +1980,38 @@ impl App {
     }
 
     fn handle_shortcuts(&mut self, ctx: &egui::Context) {
-        if self.new_session.is_some() || self.pending_delete.is_some() {
+        if self.new_session.is_some()
+            || self.pending_delete.is_some()
+            || self.pending_connect_all.is_some()
+            || self.pending_import.is_some()
+            || self.close_ask.is_some()
+        {
             return;
         }
         let pressed = |key: Key, mods: Modifiers| ctx.input_mut(|i| i.consume_key(mods, key));
-        let entries = menus::menu_columns(self.update_key.is_some());
+        let entries = self.menu_columns();
         for entry in entries.into_iter().flat_map(|(_, e)| e).flatten() {
             let Some(chord) = entry.shortcut else {
                 continue;
             };
-            if chord
-                .key()
-                .is_some_and(|key| pressed(key, chord.modifiers()))
-            {
+            let Some(key) = chord.key() else { continue };
+            // A held key repeats. One break is what is wanted, since a stream of them
+            // during a boot drops the device into its monitor.
+            let fresh = !matches!(entry.command, Command::SendBreak)
+                || ctx.input(|i| menus::has_fresh_press(&i.events, key));
+            if pressed(key, chord.modifiers()) && fresh {
                 self.run_command(ctx, entry.command);
             }
         }
         // The menu names one key for each direction.
+        for (key, direction) in [
+            (Key::ArrowDown, Direction::Down),
+            (Key::ArrowUp, Direction::Up),
+        ] {
+            if pressed(key, Modifiers::ALT | Modifiers::SHIFT) {
+                self.run_command(ctx, Command::MoveDivider(direction));
+            }
+        }
         if pressed(Key::ArrowDown, Modifiers::ALT) {
             self.run_command(ctx, Command::NextPane);
         }
@@ -1260,15 +2020,52 @@ impl App {
         }
     }
 
+    /// Puts the tab at `from` at `to`. The active tab stays the same tab, wherever it lands,
+    /// so typing keeps going to the device it was going to.
+    fn move_tab(&mut self, from: usize, to: usize) {
+        if from >= self.tabs().len() || to >= self.tabs().len() || from == to {
+            return;
+        }
+        let tab = self.tabs_mut().remove(from);
+        self.tabs_mut().insert(to, tab);
+        let active = self.active_tab();
+        self.set_active_tab(if active == from {
+            to
+        } else if from < active && to >= active {
+            active - 1
+        } else if from > active && to <= active {
+            active + 1
+        } else {
+            active
+        });
+    }
+
+    /// Puts the sessions in the separate window or in the sidebar. Choosing where they
+    /// already are changes nothing.
+    fn set_sessions_in_window(&mut self, window: bool) {
+        if self.config.use_session_manager == window {
+            return;
+        }
+        self.config.use_session_manager = window;
+        self.manager_open = window;
+        self.dirty = true;
+    }
+
     fn step_pane(&mut self, forward: bool) {
-        if let Some(tab) = self.tabs.get_mut(self.active_tab) {
+        if let Some(tab) = self.current_tab_mut() {
             let mut panes = Vec::new();
             tab.layout.panes(&mut panes);
             if let Some(pos) = panes.iter().position(|p| *p == tab.focused) {
                 let step = if forward { 1 } else { panes.len() - 1 };
                 tab.focused = panes[(pos + step) % panes.len()];
+                tab.zoomed = None;
             }
         }
+    }
+
+    /// True when saved passwords are kept in the encrypted file, which has a passphrase.
+    pub fn vault_uses_file(&self) -> bool {
+        self.vault.lock().unwrap().uses_file()
     }
 
     pub fn set_renderer_info(&mut self, info: String) {
@@ -1308,6 +2105,9 @@ impl App {
             let repaint_ctx = ctx.clone();
             self.repaint = Some(Arc::new(move || repaint_ctx.request_repaint()));
         }
+        if let Some(what) = self.start_open.take() {
+            self.open_on_start(&what);
+        }
         if !self.fonts_installed {
             style::install_fonts(&ctx);
             self.fonts_installed = true;
@@ -1321,12 +2121,33 @@ impl App {
             self.applied_chrome = Some(chrome_theme.name.clone());
         }
         let chrome = Chrome::from_theme(&chrome_theme);
+        let background = style::color(chrome_theme.background);
 
+        // The main window is drawn first, then any others. Each one is `current` while drawn.
+        self.current = 0;
+        if !ctx.embed_viewports() && focus_gained(&ctx) {
+            self.bring_to_front(0);
+        }
+        // The sheet has closed: the widget it took the keyboard from gets it back once nothing
+        // in front stops it taking it. egui keeps a closed modal in front for one more frame.
+        if !self.sheet_open && self.sheet_return_focus.is_some() {
+            if ctx.input(|i| i.pointer.any_pressed()) {
+                self.sheet_return_focus = None;
+            } else if ctx.memory(|m| m.top_modal_layer()).is_none() {
+                let id = self.sheet_return_focus.take().unwrap();
+                ctx.memory_mut(|m| m.request_focus(id));
+            }
+        }
         self.check_saved();
-        self.handle_shortcuts(&ctx);
+        if self.front() == 0 {
+            self.handle_shortcuts(&ctx);
+            // A command may have moved a tab out, which makes the new window current.
+            self.current = 0;
+        }
         self.import_dropped_themes(&ctx);
+        self.show_drop_hint(&ctx, &chrome);
         self.continue_reopening();
-        if !self.tabs.is_empty() {
+        if !self.tabs().is_empty() {
             self.reopen_offer.clear();
         }
         for entry in self.panes.values_mut() {
@@ -1345,10 +2166,26 @@ impl App {
                         .inner_margin(Margin::symmetric(6, 1)),
                 )
                 .show(ui, |ui| self.menu_bar(ui));
+            self.current = 0;
+        }
+        if self.held_elsewhere && !self.reload_waiting {
+            if self.last_lock_try.elapsed() >= LOCK_RECHECK {
+                self.retake_lock(false);
+            }
+            ctx.request_repaint_after(LOCK_RECHECK);
+        }
+        if self.has_settings_notice() {
+            Panel::top("settings-notice")
+                .frame(
+                    Frame::new()
+                        .fill(chrome.sidebar)
+                        .inner_margin(Margin::symmetric(10, 5)),
+                )
+                .show(ui, |ui| self.settings_notice(ui, &chrome));
         }
         let use_sidebar = !self.config.use_session_manager;
-        if !use_sidebar && self.has_status_messages() {
-            // These normally live in the sidebar, and must not go unseen.
+        if !(use_sidebar && self.sidebar_open) && self.has_status_messages() {
+            // These normally live in the sidebar, and must not go unseen when it is not showing.
             Panel::bottom("status")
                 .frame(
                     Frame::new()
@@ -1384,63 +2221,28 @@ impl App {
                 )
                 .show(ui, |ui| self.sidebar(ui, &chrome));
         }
-        if self.inspector.is_some() && !self.manager_open {
-            Panel::right("inspector")
-                .resizable(true)
-                .default_size(330.0)
-                .size_range(280.0..=560.0)
-                .frame(
-                    Frame::new()
-                        .fill(chrome.sidebar)
-                        .inner_margin(Margin::same(14)),
-                )
-                .show(ui, |ui| self.inspector_panel(ui, &chrome));
+        // The tab row only shows with something to choose between.
+        self.windows[0].last_rect = Some(ui.max_rect());
+        self.windows[0].screen = ui.input(|i| i.viewport().inner_rect);
+        // Also while a tab from another window is dragged, as somewhere to drop it.
+        let tab_row = self.tabs().len() > 1
+            || self.picking_new_tab()
+            || self.tab_drag.is_some_and(|d| d.window != 0);
+        self.drawing = 0;
+        self.window_body(ui, &chrome, background, tab_row);
+        if pressed_in(ui) {
+            self.bring_to_front(0);
         }
-        if self
-            .focused_pane()
-            .and_then(|id| self.panes.get(&id))
-            .is_some_and(|e| e.sftp.is_some())
-        {
-            Panel::right("files")
-                .resizable(true)
-                .default_size(320.0)
-                .size_range(240.0..=600.0)
-                .frame(
-                    Frame::new()
-                        .fill(chrome.sidebar)
-                        .inner_margin(Margin::same(12)),
-                )
-                .show(ui, |ui| self.files_panel(ui, &chrome));
-        }
-        if self.tabs.len() > 1 || self.picking_new_tab {
-            Panel::top("tabs")
-                .exact_size(34.0)
-                .frame(
-                    Frame::new()
-                        .fill(chrome.sidebar)
-                        .inner_margin(Margin::symmetric(8, 4)),
-                )
-                .show(ui, |ui| self.tab_bar(ui, &chrome));
-        }
-
-        let central = ui.available_rect_before_wrap();
-        let background = style::color(chrome_theme.background);
-        ui.painter()
-            .rect_filled(central, CornerRadius::ZERO, background);
-        if self.tabs.is_empty() || self.picking_new_tab {
-            self.empty_state(ui, central, &chrome);
-        } else if let Some(layout) = self.tabs.get(self.active_tab).map(|t| t.layout.clone()) {
-            // The copy only carries divider positions back. Nothing may change the
-            // set of panes while drawing: closes wait in `closing` until afterwards.
-            let layout = self.draw_layout(ui, &layout, central, &chrome);
-            if let Some(tab) = self.tabs.get_mut(self.active_tab) {
-                tab.layout = layout;
-            }
-        }
+        self.extra_windows(&ctx, &chrome, background);
+        self.drawing = 0;
         for id in std::mem::take(&mut self.closing) {
             self.close_pane(id);
         }
         self.repair_tabs();
+        self.drop_empty_windows();
+        // Between frames, commands and overlays act on the window in front.
+        self.current = self.front();
+        self.mark_out_of_view();
 
         // The sidebar shows where you are as you change tabs and panes.
         let focused_session = self.snippet_scope();
@@ -1454,9 +2256,11 @@ impl App {
         self.expire_info(&ctx);
         self.select_all_on_focus(&ctx);
         self.sync_agent_server(&ctx);
-        self.palette_overlay(&ctx, &chrome);
-        self.paste_overlay(&ctx, &chrome);
-        self.unlock_overlay(&ctx, &chrome);
+        // Overlays belong to the window in front. When that is not the main window, its own
+        // pass draws them, so they open where the user asked for them.
+        if self.current == 0 {
+            self.front_overlays_a(&ctx, &chrome);
+        }
         self.focus_last_frame = ctx.memory(|m| m.focused());
         // A field closed by this click or key keeps the keyboard until a frame has been drawn
         // without it. Waiting for the next key to draw that frame would lose the key.
@@ -1470,21 +2274,49 @@ impl App {
             ctx.request_repaint();
         }
         self.poll_imported_passwords();
-        self.imported_passphrase_overlay(&ctx, &chrome);
-        self.agent_proposal_overlay(&ctx, &chrome);
-        self.about_overlay(&ctx, &chrome);
+        self.window_close_request(&ctx);
+        if self.current == 0 {
+            self.front_overlays_b(&ctx, &chrome);
+        }
         self.session_manager(&ctx, &chrome);
+        self.poll_native_menu(&ctx);
+        self.poll_updates();
+        self.save_after_pause(&ctx);
+        self.refresh_native_menu();
+    }
+}
+
+impl App {
+    /// The palette, the paste question and the vault unlock box.
+    pub(super) fn front_overlays_a(&mut self, ctx: &egui::Context, chrome: &Chrome) {
+        self.overlay_drawn_in = Some(self.drawing);
+        if !self.manager_open {
+            self.settings_sheet(ctx, chrome);
+        }
+        self.sheet_prompt_cards(ctx, chrome);
+        self.palette_overlay(ctx, chrome);
+        self.paste_overlay(ctx, chrome);
+        self.import_again_overlay(ctx, chrome);
+        self.unlock_overlay(ctx, chrome);
+        self.change_passphrase_overlay(ctx, chrome);
+    }
+
+    /// The other overlays that open over the window in front.
+    pub(super) fn front_overlays_b(&mut self, ctx: &egui::Context, chrome: &Chrome) {
+        self.imported_passphrase_overlay(ctx, chrome);
+        self.agent_proposal_overlay(ctx, chrome);
+        self.delete_login_overlay(ctx, chrome);
+        self.close_ask_overlay(ctx, chrome);
+        self.unsaved_overlay(ctx, chrome);
+        self.about_overlay(ctx, chrome);
         if self
             .new_session
             .as_ref()
             .is_some_and(|d| !d.in_manager || !self.manager_open)
         {
-            self.new_session_dialog(&ctx, &chrome);
+            self.new_session_dialog(ctx, chrome);
         }
-        self.poll_native_menu(&ctx);
-        self.poll_updates();
-        self.update_overlay(&ctx, &chrome);
-        self.save_after_pause(&ctx);
+        self.update_overlay(ctx, chrome);
     }
 }
 
@@ -1571,5 +2403,192 @@ mod tests {
         assert!(l.remove(1));
         assert_eq!(l, Layout::Leaf(3));
         assert!(!l.remove(3));
+    }
+
+    /// How much of the width (or height, for `vertical`) a pane gets, as a fraction.
+    fn share(layout: &Layout, id: PaneId, vertical: bool) -> f32 {
+        match layout {
+            Layout::Leaf(_) => 1.0,
+            Layout::Split {
+                vertical: v,
+                ratio,
+                a,
+                b,
+            } => {
+                let mut in_a = Vec::new();
+                a.panes(&mut in_a);
+                let (child, part) = if in_a.contains(&id) {
+                    (a, *ratio)
+                } else {
+                    (b, 1.0 - *ratio)
+                };
+                share(child, id, vertical) * if *v == vertical { part } else { 1.0 }
+            }
+        }
+    }
+
+    #[test]
+    fn splitting_the_same_way_again_shares_the_space_equally() {
+        let mut l = Layout::Leaf(1);
+        for new in 2..=4 {
+            assert!(l.split(new - 1, new, false));
+        }
+        for id in 1..=4 {
+            assert!((share(&l, id, false) - 0.25).abs() < 1e-5, "pane {id}");
+        }
+    }
+
+    #[test]
+    fn splitting_a_middle_pane_the_same_way_shares_equally_too() {
+        let mut l = Layout::Leaf(1);
+        assert!(l.split(1, 2, false));
+        assert!(l.split(2, 3, false));
+        assert!(l.split(1, 4, false));
+        for id in 1..=4 {
+            assert!((share(&l, id, false) - 0.25).abs() < 1e-5, "pane {id}");
+        }
+    }
+
+    #[test]
+    fn splitting_the_other_way_halves_only_that_pane() {
+        let mut l = Layout::Leaf(1);
+        assert!(l.split(1, 2, false));
+        assert!(l.split(2, 3, true));
+        assert!((share(&l, 1, false) - 0.5).abs() < 1e-5);
+        assert!((share(&l, 2, false) - 0.5).abs() < 1e-5);
+        assert!((share(&l, 2, true) - 0.5).abs() < 1e-5);
+        assert!((share(&l, 3, true) - 0.5).abs() < 1e-5);
+    }
+
+    #[test]
+    fn evening_out_touches_only_the_run_the_new_pane_is_in() {
+        // Side by side: a column of panes 1 and 2, then pane 3, with the divider dragged.
+        let mut l = Layout::Leaf(1);
+        assert!(l.split(1, 3, false));
+        assert!(l.split(1, 2, true));
+        let Layout::Split { ratio, .. } = &mut l else {
+            panic!("a split");
+        };
+        *ratio = 0.7;
+        // Splitting pane 1 side by side again, twice, evens only the run inside the column.
+        assert!(l.split(1, 4, false));
+        let Layout::Split { ratio, .. } = &l else {
+            panic!("a split");
+        };
+        assert!(
+            (ratio - 0.7).abs() < 1e-5,
+            "the dragged divider moved to {ratio}"
+        );
+        assert!(l.split(1, 5, false));
+        for id in [1, 4, 5] {
+            assert!((share(&l, id, false) - 0.7 / 3.0).abs() < 1e-5, "pane {id}");
+        }
+        assert!((share(&l, 3, false) - 0.3).abs() < 1e-5);
+    }
+
+    fn two_by_two() -> Layout {
+        // 1 | (2 over 3), then 4 beside 1.
+        let mut l = Layout::Leaf(1);
+        assert!(l.split(1, 2, false));
+        assert!(l.split(2, 3, true));
+        l
+    }
+
+    #[test]
+    fn a_divider_moves_a_step_and_stops_before_the_edge() {
+        let mut l = two_by_two();
+        assert!(l.move_divider(1, false, 0.05));
+        let Layout::Split { ratio, .. } = &l else {
+            panic!("a split");
+        };
+        assert!((ratio - 0.55).abs() < 1e-5);
+        for _ in 0..20 {
+            l.move_divider(1, false, 0.05);
+        }
+        let Layout::Split { ratio, .. } = &l else {
+            panic!("a split");
+        };
+        assert!((ratio - 0.9).abs() < 1e-5, "{ratio}");
+    }
+
+    #[test]
+    fn a_pane_moves_the_nearest_divider_going_its_way() {
+        let mut l = two_by_two();
+        // Pane 3 sits under pane 2, so up and down move their divider, not the outer one.
+        assert!(l.move_divider(3, true, -0.1));
+        // Left and right reach past it to the outer divider.
+        assert!(l.move_divider(3, false, 0.1));
+        let Layout::Split { ratio, b, .. } = &l else {
+            panic!("a split");
+        };
+        assert!((ratio - 0.6).abs() < 1e-5);
+        let Layout::Split { ratio, .. } = &**b else {
+            panic!("a split");
+        };
+        assert!((ratio - 0.4).abs() < 1e-5);
+        // Pane 1 has no divider going up or down.
+        assert!(!l.move_divider(1, true, 0.1));
+    }
+
+    #[test]
+    fn making_panes_equal_evens_every_run_in_the_tab() {
+        let mut l = Layout::Leaf(1);
+        for new in 2..=4 {
+            assert!(l.split(new - 1, new, false));
+        }
+        assert!(l.split(4, 5, true));
+        // Drag everything out of shape.
+        fn skew(l: &mut Layout) {
+            if let Layout::Split { ratio, a, b, .. } = l {
+                *ratio = 0.8;
+                skew(a);
+                skew(b);
+            }
+        }
+        skew(&mut l);
+        l.make_equal();
+        for id in 1..=3 {
+            assert!((share(&l, id, false) - 0.25).abs() < 1e-5, "pane {id}");
+        }
+        for id in [4, 5] {
+            assert!((share(&l, id, false) - 0.25).abs() < 1e-5, "pane {id}");
+            assert!((share(&l, id, true) - 0.5).abs() < 1e-5, "pane {id}");
+        }
+    }
+
+    #[test]
+    fn focus_goes_to_the_pane_next_to_it_in_that_direction() {
+        // 1 | (2 over 3)
+        let l = two_by_two();
+        use Direction::*;
+        assert_eq!(l.neighbour(1, Right), Some(2));
+        assert_eq!(l.neighbour(3, Left), Some(1));
+        assert_eq!(l.neighbour(3, Up), Some(2));
+        assert_eq!(l.neighbour(2, Down), Some(3));
+        // Nothing past an edge, and nothing above a pane that spans the height.
+        assert_eq!(l.neighbour(2, Right), None);
+        assert_eq!(l.neighbour(1, Left), None);
+        assert_eq!(l.neighbour(1, Up), None);
+        assert_eq!(l.neighbour(2, Up), None);
+        assert_eq!(l.neighbour(3, Down), None);
+    }
+
+    #[test]
+    fn focus_prefers_the_pane_level_with_the_middle() {
+        // (1 over 2) | (3 over 4), the left column split low, so pane 2 is short.
+        let mut l = Layout::Leaf(1);
+        assert!(l.split(1, 3, false));
+        assert!(l.split(1, 2, true));
+        assert!(l.split(3, 4, true));
+        let Layout::Split { a, .. } = &mut l else {
+            panic!("a split");
+        };
+        let Layout::Split { ratio, .. } = &mut **a else {
+            panic!("a split");
+        };
+        *ratio = 0.8;
+        // Pane 3 spans down to the middle: the middle of 3 is level with pane 1, not 2.
+        assert_eq!(l.neighbour(3, Direction::Left), Some(1));
+        assert_eq!(l.neighbour(4, Direction::Left), Some(2));
     }
 }

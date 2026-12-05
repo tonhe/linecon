@@ -20,6 +20,9 @@ pub(super) struct Proposal {
 /// How long a proposal waits. Past this, what it was meant for may have moved on.
 pub(super) const PROPOSAL_LIFETIME: Duration = Duration::from_secs(300);
 
+/// How long Approve stays off after a different proposal takes the box.
+pub(super) const APPROVE_HOLD: Duration = Duration::from_millis(500);
+
 pub(super) const MAX_PENDING_PROPOSALS: usize = 5;
 
 pub(super) const MAX_REMEMBERED_PROPOSALS: usize = 100;
@@ -126,7 +129,7 @@ impl AgentView {
     }
 
     /// True when the pane is showing a password prompt.
-    fn pane_wants_secret(&self, id: u64) -> bool {
+    pub(super) fn pane_wants_secret(&self, id: u64) -> bool {
         let panes = self.panes.lock().unwrap();
         let Some(pane) = panes.iter().find(|p| p.info.id == id) else {
             return false;
@@ -182,8 +185,15 @@ impl AgentView {
     }
 
     /// Settles a proposal. `sent` is the text that went to the device, when the person
-    /// changed it first.
-    pub(super) fn resolve_proposal(&self, id: u64, status: &'static str, sent: Option<&str>) {
+    /// changed it first. `secret` says the device was asking for a password when it went,
+    /// read before sending: the prompt is gone afterwards.
+    pub(super) fn resolve_proposal(
+        &self,
+        id: u64,
+        status: &'static str,
+        sent: Option<&str>,
+        secret: bool,
+    ) {
         let mut proposals = self.proposals.lock().unwrap();
         if let Some(proposal) = proposals.list.iter_mut().find(|p| p.id == id) {
             proposal.status = status;
@@ -191,6 +201,7 @@ impl AgentView {
         drop(proposals);
         let mut entry = serde_json::json!({ "event": "answer", "proposal": id, "answer": status });
         if let Some(text) = sent {
+            let text = if secret { "<redacted>" } else { text };
             entry["text"] = serde_json::Value::String(text.to_string());
         }
         self.record(entry);
@@ -396,8 +407,24 @@ impl App {
     /// device can approve it by accident.
     pub(super) fn agent_proposal_overlay(&mut self, ctx: &egui::Context, chrome: &Chrome) {
         let Some(proposal) = self.agent_view.next_pending() else {
+            self.proposal_shown = None;
             return;
         };
+        // When one proposal gives way to the next in the same place, a click meant for the
+        // first must not land on the second: its buttons stay off for a moment.
+        // `None` is the first proposal shown, which has nothing to be mistaken for.
+        let swapped_at = match self.proposal_shown {
+            Some((id, at)) if id == proposal.id => at,
+            previous => {
+                let at = previous.map(|_| std::time::Instant::now());
+                self.proposal_shown = Some((proposal.id, at));
+                at
+            }
+        };
+        let held = swapped_at.is_some_and(|at| at.elapsed() < self.approve_hold);
+        if held {
+            ctx.request_repaint_after(self.approve_hold);
+        }
         let mut approved = None;
         // A person can change the text first. What they approve is what is sent.
         if self
@@ -419,6 +446,7 @@ impl App {
                     .inner_margin(Margin::same(14))
                     .show(ui, |ui| {
                         ui.set_width(460.0);
+                        self.proposal_card_right = ui.max_rect().right();
                         ui.label(
                             RichText::new(format!(
                                 "An agent wants to send this to {}",
@@ -426,10 +454,29 @@ impl App {
                             ))
                             .size(15.0),
                         );
+                        let shown_text = match &self.proposal_edit {
+                            Some((_, text)) => text.as_str(),
+                            None => proposal.text.as_str(),
+                        };
+                        let lines = shown_text.lines().count().max(1);
+                        ui.label(
+                            RichText::new(format!(
+                                "{lines} line{}, {} bytes",
+                                if lines == 1 { "" } else { "s" },
+                                shown_text.len()
+                            ))
+                            .weak()
+                            .size(12.0),
+                        );
                         ui.add_space(4.0);
-                        egui::ScrollArea::vertical().max_height(160.0).show(
-                            ui,
-                            |ui| match &mut self.proposal_edit {
+                        let mut area = egui::ScrollArea::vertical()
+                            .max_height(160.0)
+                            .auto_shrink([false, true]);
+                        if std::mem::take(&mut self.proposal_scroll_end) {
+                            area = area.vertical_scroll_offset(1.0e7);
+                        }
+                        let scope = ui.scope(|ui| {
+                            area.show(ui, |ui| match &mut self.proposal_edit {
                                 Some((_, text)) => {
                                     ui.add(
                                         TextEdit::multiline(text)
@@ -445,14 +492,46 @@ impl App {
                                             .size(12.0),
                                     );
                                 }
-                            },
-                        );
+                            })
+                        });
+                        let scrolled = scope.inner;
+                        self.proposal_area = scope.response.rect;
+                        // Approving needs the whole text to have been on screen.
+                        let visible = scrolled.inner_rect.height();
+                        let end_in_view = scrolled.content_size.y <= visible + 1.0
+                            || scrolled.state.clamped_offset().y + visible
+                                >= scrolled.content_size.y - 1.0;
+                        if end_in_view && self.proposal_edit.is_none() {
+                            self.proposal_end_seen = Some(proposal.id);
+                        }
+                        let all_seen = if self.proposal_edit.is_some() {
+                            end_in_view
+                        } else {
+                            self.proposal_end_seen == Some(proposal.id)
+                        };
+                        if !all_seen {
+                            ui.label(
+                                RichText::new(format!(
+                                    "There is more below. Scroll to the end to {}.",
+                                    if self.proposal_edit.is_some() {
+                                        "send"
+                                    } else {
+                                        "approve"
+                                    }
+                                ))
+                                .color(ui.visuals().warn_fg_color)
+                                .size(12.0),
+                            );
+                        }
                         ui.add_space(8.0);
                         // Buttons only: nothing typed, here or at a device, approves it.
                         ui.horizontal(|ui| {
                             let editing = self.proposal_edit.is_some();
                             let approve = if editing { "Send edited" } else { "Approve" };
-                            if ui.button(approve).clicked() {
+                            if ui
+                                .add_enabled(all_seen && !held, egui::Button::new(approve))
+                                .clicked()
+                            {
                                 approved = Some(true);
                             }
                             if editing {
@@ -469,6 +548,8 @@ impl App {
                     });
             });
         if start_edit {
+            // Someone who has read to the end should not have to scroll again.
+            self.proposal_scroll_end = self.proposal_end_seen == Some(proposal.id);
             self.proposal_edit = Some((proposal.id, proposal.text.clone()));
         }
         if stop_edit {
@@ -482,6 +563,7 @@ impl App {
                     .map(|(_, text)| text)
                     .filter(|text| *text != proposal.text);
                 let text = edited.as_deref().unwrap_or(&proposal.text);
+                let secret = self.agent_view.pane_wants_secret(proposal.pane);
                 // Checked once more now that it matters.
                 let sent = self.panes.get(&proposal.pane).filter(|e| {
                     matches!(e.agent, Access::Ask | Access::Control)
@@ -501,12 +583,12 @@ impl App {
                     (None, _) => "expired",
                 };
                 self.agent_view
-                    .resolve_proposal(proposal.id, status, edited.as_deref());
+                    .resolve_proposal(proposal.id, status, edited.as_deref(), secret);
             }
             Some(false) => {
                 self.proposal_edit = None;
                 self.agent_view
-                    .resolve_proposal(proposal.id, "denied", None);
+                    .resolve_proposal(proposal.id, "denied", None, false);
             }
             None => {}
         }

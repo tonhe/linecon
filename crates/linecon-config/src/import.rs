@@ -64,6 +64,96 @@ impl ImportResult {
     }
 }
 
+/// What identifies a session across imports: protocol, name, address and login name.
+type SessionKey = (Protocol, String, String, Option<u16>, String, String);
+
+fn imported_key(session: &Imported) -> SessionKey {
+    let line = if is_share_path(&session.target.line) {
+        String::new()
+    } else {
+        session.target.line.clone()
+    };
+    (
+        session.target.protocol,
+        session.name.clone(),
+        session.target.host.clone(),
+        session.target.port,
+        line,
+        session.username.clone(),
+    )
+}
+
+/// True for "Imported from X" and the numbered copies, "Imported from X 2".
+fn is_import_folder(name: &str, source: &str) -> bool {
+    let base = format!("Imported from {source}");
+    match name.strip_prefix(&base) {
+        Some("") => true,
+        Some(rest) => rest
+            .strip_prefix(' ')
+            .is_some_and(|n| !n.is_empty() && n.bytes().all(|b| b.is_ascii_digit())),
+        None => false,
+    }
+}
+
+/// The positions in `result.sessions` that an earlier import of the same source already
+/// added: same name, address and user, inside a top-level "Imported from" folder.
+pub fn already_imported(config: &Config, result: &ImportResult) -> Vec<usize> {
+    fn collect(config: &Config, nodes: &[Node], keys: &mut std::collections::HashSet<SessionKey>) {
+        for node in nodes {
+            match node {
+                Node::Folder(f) => collect(config, &f.children, keys),
+                Node::Session(s) => {
+                    let user = s
+                        .settings
+                        .identity
+                        .and_then(|id| config.identity(id))
+                        .map(|i| i.username.clone())
+                        .unwrap_or_default();
+                    keys.insert((
+                        s.target.protocol,
+                        s.name.clone(),
+                        s.target.host.clone(),
+                        s.target.port,
+                        s.target.line.clone(),
+                        user,
+                    ));
+                }
+            }
+        }
+    }
+    let mut keys = std::collections::HashSet::new();
+    for node in &config.nodes {
+        if let Node::Folder(f) = node {
+            if is_import_folder(&f.name, &result.source) {
+                collect(config, &f.children, &mut keys);
+            }
+        }
+    }
+    if keys.is_empty() {
+        return Vec::new();
+    }
+    result
+        .sessions
+        .iter()
+        .enumerate()
+        .filter(|(_, s)| keys.contains(&imported_key(s)))
+        .map(|(i, _)| i)
+        .collect()
+}
+
+/// "Imported from X", or "Imported from X 2", 3 and on when that name is taken.
+fn import_folder_name(config: &Config, source: &str) -> String {
+    let base = format!("Imported from {source}");
+    let taken = |name: &str| config.nodes.iter().any(|n| n.name() == name);
+    if !taken(&base) {
+        return base;
+    }
+    (2..)
+        .map(|n| format!("{base} {n}"))
+        .find(|name| !taken(name))
+        .expect("an unused number")
+}
+
 /// Adds sessions under a new folder and returns its id. Existing entries are
 /// untouched, so importing twice gives two folders rather than altered sessions.
 pub fn apply(config: &mut Config, result: &ImportResult) -> Option<Id> {
@@ -80,7 +170,7 @@ pub fn apply_with_passwords(
     let root = config.fresh_id();
     let mut top = crate::Folder {
         id: root,
-        name: format!("Imported from {}", result.source),
+        name: import_folder_name(config, &result.source),
         ..Default::default()
     };
     // Sessions with no login of their own stop here, short of any saved one above.
@@ -562,15 +652,25 @@ pub fn read_windows_registry(kitty: bool) -> Result<ImportResult, String> {
     } else {
         r"HKCU\Software\SimonTatham\PuTTY\Sessions"
     };
-    let path = std::env::temp_dir().join(format!("linecon-reg-{}.reg", std::process::id()));
+    // A name nobody can guess, made here first so it is ours before the export writes it.
+    let path = std::env::temp_dir().join(crate::system_tool::unguessable_name(
+        "linecon-reg-",
+        ".reg",
+    )?);
+    std::fs::OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .open(&path)
+        .map_err(|e| e.to_string())?;
     use std::os::windows::process::CommandExt;
     const CREATE_NO_WINDOW: u32 = 0x0800_0000;
-    let status = std::process::Command::new("reg")
+    let status = std::process::Command::new(crate::system_tool::windows_program("reg", true))
         .args(["export", key, path.to_str().ok_or("bad temp path")?, "/y"])
         .creation_flags(CREATE_NO_WINDOW)
         .output()
         .map_err(|e| e.to_string())?;
     if !status.status.success() {
+        let _ = std::fs::remove_file(&path);
         return Err("no saved sessions were found in the registry".to_string());
     }
     let data = read_limited(&path).map_err(|e| e.to_string());
@@ -1509,36 +1609,36 @@ mod tests {
         );
     }
 
-    /// Adding the sessions of one import takes time in step with their number: ten times
-    /// the sessions costs about ten times as long, not a hundred.
+    /// Adding the sessions of one import does not search the config once for each of them,
+    /// which made a large import stall: work grew with the square of the sessions. Counted
+    /// in nodes looked at rather than timed, so a slow machine cannot fail it.
     #[test]
     fn a_large_import_is_added_without_stalling() {
-        let time = |count: usize| {
-            let result = ImportResult {
-                source: "SecureCRT".to_string(),
-                sessions: (0..count)
-                    .map(|i| Imported {
-                        name: format!("sw{i}"),
-                        target: Target {
-                            host: "sw.example".to_string(),
-                            ..Default::default()
-                        },
+        let count = 5_000;
+        let result = ImportResult {
+            source: "SecureCRT".to_string(),
+            sessions: (0..count)
+                .map(|i| Imported {
+                    name: format!("sw{i}"),
+                    folders: vec![format!("site{}", i % 10)],
+                    target: Target {
+                        host: "sw.example".to_string(),
                         ..Default::default()
-                    })
-                    .collect(),
-                ..Default::default()
-            };
-            let mut config = Config::default();
-            let start = std::time::Instant::now();
-            apply(&mut config, &result).unwrap();
-            start.elapsed()
+                    },
+                    ..Default::default()
+                })
+                .collect(),
+            ..Default::default()
         };
-        time(10_000);
-        let few = time(10_000);
-        let many = time(100_000);
+        let mut config = Config::default();
+        crate::model::NODES_SEARCHED.with(|n| n.set(0));
+        apply(&mut config, &result).unwrap();
+        let searched = crate::model::NODES_SEARCHED.with(|n| n.get());
+        // A few looks per session is in step with the import. A search of the tree for
+        // each one is millions.
         assert!(
-            many < few * 30,
-            "100000 sessions took {many:?}, 10000 took {few:?}"
+            searched < 10 * count as u64,
+            "{count} sessions looked at {searched} nodes"
         );
     }
 
@@ -2244,5 +2344,54 @@ host = "other.example"
             .expect("the import panicked");
         // Refusing the file is as good as reading it.
         assert!(matches!(outcome, Ok(1) | Err(_)), "{outcome:?}");
+    }
+
+    fn host_result(hosts: &[&str]) -> ImportResult {
+        ImportResult {
+            source: "SSH config".into(),
+            sessions: hosts
+                .iter()
+                .map(|h| Imported {
+                    name: (*h).into(),
+                    username: "ops".into(),
+                    target: Target {
+                        host: format!("{h}.example"),
+                        ..Default::default()
+                    },
+                    ..Default::default()
+                })
+                .collect(),
+            skipped: 0,
+        }
+    }
+
+    #[test]
+    fn sessions_from_an_earlier_import_are_found() {
+        let mut config = Config::default();
+        assert!(already_imported(&config, &host_result(&["sw7"])).is_empty());
+        apply(&mut config, &host_result(&["sw7", "sw8"]));
+        let again = host_result(&["sw7", "sw9", "sw8"]);
+        assert_eq!(already_imported(&config, &again), [0, 2]);
+        // A different user is a different session, and so is a different source.
+        let mut other_user = host_result(&["sw7"]);
+        other_user.sessions[0].username = "root".into();
+        assert!(already_imported(&config, &other_user).is_empty());
+        let mut other_source = host_result(&["sw7"]);
+        other_source.source = "PuTTY".into();
+        assert!(already_imported(&config, &other_source).is_empty());
+    }
+
+    #[test]
+    fn a_second_copy_gets_a_numbered_folder() {
+        let mut config = Config::default();
+        let first = apply(&mut config, &host_result(&["sw7"])).unwrap();
+        let second = apply(&mut config, &host_result(&["sw7"])).unwrap();
+        let third = apply(&mut config, &host_result(&["sw7"])).unwrap();
+        let name = |id| config.find(id).unwrap().name().to_string();
+        assert_eq!(name(first), "Imported from SSH config");
+        assert_eq!(name(second), "Imported from SSH config 2");
+        assert_eq!(name(third), "Imported from SSH config 3");
+        // Copies count as already imported too.
+        assert_eq!(already_imported(&config, &host_result(&["sw7"])), [0]);
     }
 }
