@@ -608,13 +608,23 @@ fn font_row(ui: &mut Ui, font: FontRow, chrome: &Chrome) -> bool {
         None => Some(0),
         Some(name) => families.iter().position(|f| f == name).map(|i| i + 1),
     };
-    let (combo, picked) = pick_list(
-        ui,
-        "terminal-font",
-        |c| c.selected_text(&shown).width(220.0),
-        &labels,
-        at,
-    );
+    // The note sits beside the list, not under it: the fonts arrive from a thread at any
+    // moment, and a line that comes and goes would move everything below it under the pointer.
+    let (combo, picked) = ui
+        .horizontal(|ui| {
+            let shown = pick_list(
+                ui,
+                "terminal-font",
+                |c| c.selected_text(&shown).width(220.0),
+                &labels,
+                at,
+            );
+            if font.families.is_none() {
+                ui.label(RichText::new("Looking for installed fonts…").color(chrome.muted));
+            }
+            shown
+        })
+        .inner;
     if let Some(index) = picked {
         let chosen = index.checked_sub(1).map(|i| families[i].clone());
         // Choosing what is already chosen changes nothing, so nothing is saved.
@@ -624,9 +634,6 @@ fn font_row(ui: &mut Ui, font: FontRow, chrome: &Chrome) -> bool {
         }
     }
     combo.labelled_by(label.id);
-    if font.families.is_none() {
-        ui.label(RichText::new("Looking for installed fonts…").color(chrome.muted));
-    }
     if font.missing {
         if let Some(name) = font.chosen.as_deref() {
             ui.label(
