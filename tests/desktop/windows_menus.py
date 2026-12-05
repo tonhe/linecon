@@ -225,9 +225,10 @@ def run_once(binary, steps):
         keyboard.send_keys("{ESC}")
         time.sleep(1)
 
-        # The Session Manager opens as a window of its own with the keyboard in its search. The
-        # search is only there to find if that window has an accessibility tree of its own (the
-        # eframe patch in vendor/eframe).
+        # The Session Manager opens with the keyboard in its search. With a GPU it is a window of
+        # its own, and the search is only there to find if that window has an accessibility tree
+        # (the eframe patch in vendor/eframe). The window drawn by the processor, which CI runners
+        # get, shows it inside the main window instead, so there this checks only the embedded one.
         keyboard.send_keys("^+o")
         end = time.time() + 10
         kind, name = focused()
