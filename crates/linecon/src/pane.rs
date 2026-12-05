@@ -137,6 +137,21 @@ pub fn auto_answer_kind(
     }
 }
 
+/// The answers the saved login gives to this prompt, if any. The password is looked up
+/// only once the prompt is one we will answer, so a locked store is not asked for
+/// passphrase or code prompts, or after the saved password was already tried.
+pub fn saved_answers(
+    prompt: &Prompt,
+    already_tried: bool,
+    through_proxy: bool,
+    username: Option<&str>,
+    lookup: Option<&PasswordLookup>,
+) -> Option<Vec<String>> {
+    let kind = auto_answer_kind(prompt, already_tried, through_proxy)?;
+    let password = lookup?()?;
+    kind.answers(username, password.as_str())
+}
+
 #[derive(Debug, Clone, PartialEq)]
 pub enum Status {
     Connecting,
@@ -692,11 +707,13 @@ fn pump(session: Arc<Session>, shared: Arc<PaneShared>, spec: PaneSpec, repaint:
                     session.answer_prompt(&[passphrase.as_str()]);
                     continue;
                 }
-                let saved = auto_answer_kind(&prompt, tried_password, through_proxy)
-                    .zip(spec.password.as_ref().and_then(|lookup| lookup()))
-                    .and_then(|(kind, password)| {
-                        kind.answers(spec.settings.get("UserName"), password.as_str())
-                    });
+                let saved = saved_answers(
+                    &prompt,
+                    tried_password,
+                    through_proxy,
+                    spec.settings.get("UserName"),
+                    spec.password.as_ref(),
+                );
                 if let Some(answers) = saved {
                     tried_password = true;
                     let answers: Vec<&str> = answers.iter().map(String::as_str).collect();
@@ -850,6 +867,32 @@ mod tests {
         assert!(auto_answer_kind(&prompt("login as: ", true), false, false).is_none());
         assert!(auto_answer_kind(&prompt("Passphrase for key: ", false), false, false).is_none());
         assert!(auto_answer_kind(&prompt("Verification code: ", false), false, false).is_none());
+    }
+
+    #[test]
+    fn the_saved_password_is_looked_up_only_for_a_prompt_it_answers() {
+        use std::sync::atomic::{AtomicUsize, Ordering};
+        let calls = Arc::new(AtomicUsize::new(0));
+        let counter = calls.clone();
+        let lookup: PasswordLookup = Arc::new(move || {
+            counter.fetch_add(1, Ordering::SeqCst);
+            Some(Zeroizing::new("pw".to_string()))
+        });
+        let ask = |p: &Prompt, tried, proxy| saved_answers(p, tried, proxy, None, Some(&lookup));
+        assert_eq!(
+            ask(&prompt("Passphrase for key: ", false), false, false),
+            None
+        );
+        assert_eq!(
+            ask(&prompt("Verification code: ", false), false, false),
+            None
+        );
+        let password = prompt("Password: ", false);
+        assert_eq!(ask(&password, true, false), None);
+        assert_eq!(ask(&password, false, true), None);
+        assert_eq!(calls.load(Ordering::SeqCst), 0);
+        assert_eq!(ask(&password, false, false), Some(vec!["pw".to_string()]));
+        assert_eq!(calls.load(Ordering::SeqCst), 1);
     }
 
     fn two_field(user: &str, user_echo: bool, pw: &str) -> Prompt {
