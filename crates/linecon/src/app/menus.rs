@@ -22,6 +22,8 @@ pub(super) enum Chord {
     Command(&'static str),
     Ctrl(&'static str),
     Alt(&'static str),
+    /// Alt and Shift together, which is how Windows Terminal moves a pane divider.
+    AltShift(&'static str),
 }
 
 impl Chord {
@@ -33,12 +35,16 @@ impl Chord {
             Chord::Ctrl(key) => format!("Ctrl+{key}"),
             Chord::Alt(key) if cfg!(target_os = "macos") => format!("⌥{}", arrow_name(key)),
             Chord::Alt(key) => format!("Alt+{}", arrow_name(key)),
+            Chord::AltShift(key) if cfg!(target_os = "macos") => format!("⌥⇧{}", arrow_name(key)),
+            Chord::AltShift(key) => format!("Alt+Shift+{}", arrow_name(key)),
         }
     }
 
     pub(super) fn key(self) -> Option<Key> {
         match self {
-            Chord::Command(key) | Chord::Ctrl(key) | Chord::Alt(key) => Key::from_name(key),
+            Chord::Command(key) | Chord::Ctrl(key) | Chord::Alt(key) | Chord::AltShift(key) => {
+                Key::from_name(key)
+            }
         }
     }
 
@@ -48,6 +54,7 @@ impl Chord {
             Chord::Command(_) => Modifiers::CTRL | Modifiers::SHIFT,
             Chord::Ctrl(_) => Modifiers::CTRL,
             Chord::Alt(_) => Modifiers::ALT,
+            Chord::AltShift(_) => Modifiers::ALT | Modifiers::SHIFT,
         }
     }
 
@@ -58,6 +65,7 @@ impl Chord {
             Chord::Command(key) => format!("Cmd+{key}"),
             Chord::Ctrl(key) => format!("Ctrl+{key}"),
             Chord::Alt(key) => format!("Alt+{key}"),
+            Chord::AltShift(key) => format!("Alt+Shift+{key}"),
         }
     }
 }
@@ -205,6 +213,24 @@ pub(super) fn menu_columns(updates: bool) -> Vec<MenuColumn> {
                 Command::SplitRight,
             ),
             item("Split Down", Some(Chord::Command("E")), Command::SplitDown),
+            None,
+            item("Make Panes Equal", None, Command::MakePanesEqual),
+            item(
+                "Move Divider Right",
+                Some(Chord::AltShift("ArrowRight")),
+                Command::MoveDivider(Direction::Right),
+            ),
+            item(
+                "Move Divider Left",
+                Some(Chord::AltShift("ArrowLeft")),
+                Command::MoveDivider(Direction::Left),
+            ),
+            item(
+                "Move Divider Down",
+                None,
+                Command::MoveDivider(Direction::Down),
+            ),
+            item("Move Divider Up", None, Command::MoveDivider(Direction::Up)),
             None,
             item("Next Tab", Some(Chord::Ctrl("Tab")), Command::NextTab),
             item(

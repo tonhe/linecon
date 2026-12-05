@@ -7650,3 +7650,62 @@ fn the_session_asked_for_at_start_opens_on_the_first_frame() {
     h.run_steps(2);
     assert_eq!(h.state().tab_count_for_test(), 1);
 }
+
+#[test]
+fn alt_shift_arrows_move_the_divider_and_leave_the_focus_alone() {
+    let mut s = sample();
+    s.app
+        .add_demo_tab("core-sw1", Some(s.core_sw), SHOW_VERSION);
+    s.app.split_demo(TOP);
+    let mut h = harness(s.app);
+    h.run_steps(3);
+    let focus = h.state().focused_pane_for_test();
+    assert_eq!(h.state().split_ratios_for_test(), [0.5]);
+    let both = egui::Modifiers::ALT | egui::Modifiers::SHIFT;
+    h.key_press_modifiers(both, egui::Key::ArrowRight);
+    h.run_steps(3);
+    let moved = h.state().split_ratios_for_test()[0];
+    assert!((moved - 0.55).abs() < 1e-4, "{moved}");
+    h.key_press_modifiers(both, egui::Key::ArrowLeft);
+    h.run_steps(3);
+    assert!((h.state().split_ratios_for_test()[0] - 0.5).abs() < 1e-4);
+    assert_eq!(h.state().focused_pane_for_test(), focus);
+}
+
+#[test]
+fn a_double_click_on_a_divider_makes_both_sides_equal() {
+    let mut s = sample();
+    s.app
+        .add_demo_tab("core-sw1", Some(s.core_sw), SHOW_VERSION);
+    s.app.split_demo(TOP);
+    let mut h = harness(s.app);
+    h.run_steps(3);
+    let both = egui::Modifiers::ALT | egui::Modifiers::SHIFT;
+    for _ in 0..4 {
+        h.key_press_modifiers(both, egui::Key::ArrowRight);
+        h.run_steps(2);
+    }
+    assert!(h.state().split_ratios_for_test()[0] > 0.6);
+    let handle = h.ctx.data_mut(|d| {
+        d.get_temp_mut_or_default::<Vec<egui::Rect>>(egui::Id::unique("split-handles"))
+            .last()
+            .copied()
+            .unwrap()
+    });
+    let pos = handle.center();
+    h.input_mut().events.push(egui::Event::PointerMoved(pos));
+    h.step();
+    for _ in 0..2 {
+        for pressed in [true, false] {
+            h.input_mut().events.push(egui::Event::PointerButton {
+                pos,
+                button: egui::PointerButton::Primary,
+                pressed,
+                modifiers: egui::Modifiers::NONE,
+            });
+        }
+        h.step();
+    }
+    h.run_steps(3);
+    assert!((h.state().split_ratios_for_test()[0] - 0.5).abs() < 1e-4);
+}
