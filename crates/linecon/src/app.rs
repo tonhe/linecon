@@ -1526,6 +1526,7 @@ impl App {
             log_at_start: r.logging.value,
             scrollback: r.scrollback_lines.value as usize,
             copy_on_select: r.copy_on_select.value,
+            backspace_key: r.backspace_key.value,
             auto_reconnect: r.auto_reconnect.value,
             accept_weak: r.legacy_algorithms.value,
             trust_new_host_keys: self.config.trust_new_host_keys,
