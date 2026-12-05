@@ -220,6 +220,12 @@ impl App {
         self.menu_enabled(command)
     }
 
+    /// Everything the focused pane has sent to its device.
+    pub fn focused_sent_for_test(&self) -> Vec<u8> {
+        let id = self.focused_pane().expect("a focused pane");
+        self.panes[&id].pane.shared.sent.lock().unwrap().clone()
+    }
+
     pub fn run_command_for_test(&mut self, ctx: &egui::Context, command: Command) {
         self.run_command(ctx, command);
     }

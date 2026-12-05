@@ -14645,6 +14645,46 @@ fn the_approval_box_answers_to_the_keyboard() {
     assert_eq!(state(3), "denied");
 }
 
+/// With the keyboard in the terminal, the approve and deny chords go to the
+/// approval box and never reach the device (#535 review).
+#[test]
+fn the_approval_chords_do_not_reach_the_device() {
+    use serde_json::json;
+    let (mut h, host, id) = live_agent_pane();
+    h.state_mut()
+        .set_approve_hold_for_test(std::time::Duration::ZERO);
+    let mods = if cfg!(target_os = "macos") {
+        egui::Modifiers::MAC_CMD
+    } else {
+        egui::Modifiers::CTRL | egui::Modifiers::SHIFT
+    };
+    for text in ["show clock\n", "show ver\n"] {
+        agent_call(
+            host.as_ref(),
+            "send_text",
+            json!({ "session": id, "text": text }),
+        );
+    }
+    h.run_steps(3);
+    assert!(h.state().focused_sent_for_test().is_empty());
+
+    h.key_press_modifiers(mods, egui::Key::Backspace);
+    h.run_steps(3);
+    assert!(
+        h.state().focused_sent_for_test().is_empty(),
+        "deny must send nothing"
+    );
+
+    h.key_press_modifiers(mods, egui::Key::Enter);
+    h.run_steps(3);
+    let sent = h.state().focused_sent_for_test();
+    assert_eq!(
+        String::from_utf8_lossy(&sent),
+        "show ver\r",
+        "approve sends the proposal and nothing else"
+    );
+}
+
 /// Turning agent access off takes every pane's grant with it (#533 review).
 #[test]
 fn turning_agent_access_off_and_on_does_not_bring_grants_back() {

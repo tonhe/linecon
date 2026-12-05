@@ -764,6 +764,8 @@ pub struct App {
     /// The proposal whose text has been scrolled to the end, so it can be approved.
     proposal_end_seen: Option<u64>,
     proposal_scroll_end: bool,
+    /// A decision typed as a chord this frame: `true` approves, `false` denies.
+    chord_decision: Option<bool>,
     proposal_area: egui::Rect,
     proposal_card_right: f32,
     /// The proposal the box showed last frame, and when that one first appeared.
@@ -1110,6 +1112,7 @@ impl App {
             proposal_edit: None,
             proposal_end_seen: None,
             proposal_scroll_end: false,
+            chord_decision: None,
             proposal_area: egui::Rect::NOTHING,
             proposal_card_right: 0.0,
             proposal_shown: None,
@@ -2181,6 +2184,7 @@ impl App {
     }
 
     fn handle_shortcuts(&mut self, ctx: &egui::Context) {
+        self.take_decision_chords(ctx);
         if self.new_session.is_some()
             || self.pending_delete.is_some()
             || self.pending_connect_all.is_some()

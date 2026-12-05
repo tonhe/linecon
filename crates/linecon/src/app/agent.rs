@@ -521,6 +521,24 @@ impl App {
     /// A person's answer to input an agent proposed. The buttons (reachable with Tab) and
     /// two chords answer it; plain Enter never does, so nothing typed at a device can
     /// approve it by accident.
+    /// Takes the approve and deny chords while a proposal waits. This runs before the
+    /// terminals are drawn, so a terminal with the keyboard never sends them to the device.
+    pub(super) fn take_decision_chords(&mut self, ctx: &egui::Context) {
+        if self.agent_view.next_pending().is_none() {
+            self.chord_decision = None;
+            return;
+        }
+        let mods = decide_modifiers();
+        if ctx.input_mut(|i| i.consume_key(mods, egui::Key::Backspace)) {
+            self.chord_decision = Some(false);
+        }
+        if self.chord_decision != Some(false)
+            && ctx.input_mut(|i| i.consume_key(mods, egui::Key::Enter))
+        {
+            self.chord_decision = Some(true);
+        }
+    }
+
     pub(super) fn agent_proposal_overlay(&mut self, ctx: &egui::Context, chrome: &Chrome) {
         let Some(proposal) = self.agent_view.next_pending() else {
             self.proposal_shown = None;
@@ -691,12 +709,10 @@ impl App {
                     });
             });
         // The chords work wherever the keyboard is, but only on what is allowed.
-        let mods = decide_modifiers();
-        if ctx.input_mut(|i| i.consume_key(mods, egui::Key::Backspace)) {
-            approved = Some(false);
-        }
-        if can_approve && ctx.input_mut(|i| i.consume_key(mods, egui::Key::Enter)) {
-            approved = Some(true);
+        match self.chord_decision.take() {
+            Some(false) => approved = Some(false),
+            Some(true) if can_approve => approved = Some(true),
+            _ => {}
         }
         if show {
             self.show_pane(proposal.pane);
