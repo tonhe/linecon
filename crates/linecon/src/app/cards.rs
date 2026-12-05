@@ -136,7 +136,11 @@ pub(super) fn prompt_card(
         .auto_shrink([false, true])
         .show(ui, |ui| {
             for (index, field) in prompt.fields.iter().enumerate() {
-                let label = ui.label(field.text.trim_end_matches([' ', ':'])).id;
+                let mut label = ui.label(field.text.trim_end_matches([' ', ':']));
+                if let Some(hover) = &field.hover {
+                    label = label.on_hover_text(hover);
+                }
+                let label = label.id;
                 let field_id = egui::Id::unique(("linecon-prompt", index));
                 let response = if field.echo {
                     ui.add(

@@ -165,3 +165,4 @@
 - Snippet export and program import notices name what was counted and where it went, a failed export names the file and the reason, and the export item is hidden when there are no snippets.
 - The Jump host field shows `user@host:port` as its hint, says user and port are optional, and explains a mistake in a sentence.
 - Holding a file over the window outlines it and says what a drop will do: upload, import sessions, add snippets or use as a colour scheme.
+- The key passphrase prompt shows the key's full path when you hover its "Passphrase" label (#312, #468).
