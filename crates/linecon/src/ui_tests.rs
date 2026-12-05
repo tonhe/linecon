@@ -854,8 +854,7 @@ fn the_search_bar_never_covers_the_current_match() {
     h.state_mut().add_demo_tab("s", None, b"");
     h.run_steps(3);
     // Text on the top row, out near the right edge of the window.
-    h.state_mut()
-        .feed_focused_for_test(b"\x1b[1;100HE10");
+    h.state_mut().feed_focused_for_test(b"\x1b[1;100HE10");
     h.state_mut().search_for_test("E10");
     h.run_steps(3);
     let (bar, found) = h.state().search_rects_for_test();
