@@ -181,6 +181,9 @@ impl App {
         let prefs = terminal_view::Prefs {
             right_click: resolved.right_click.value,
             backspace_key: resolved.backspace_key.value,
+            in_split: self
+                .current_tab()
+                .is_some_and(|t| matches!(t.layout, Layout::Split { .. })),
         };
         let is_focused_pane = self.focused_pane() == Some(id);
         let overlay_open = self.palette.is_some()
@@ -352,13 +355,10 @@ impl App {
         self.search_bar(ui, id, rect, font_size, chrome);
         self.connection_card(ui, id, rect, chrome);
 
-        // Last, so the rest of this pane's frame is drawn and broadcast first.
+        // The menu acts on the pane it was opened over, once drawing is done: a split or
+        // a move changes the tab's panes, and the layout being drawn would undo that.
         if let Some(command) = output.menu_command {
-            // The menu acts on the pane it was opened over.
-            if let Some(tab) = self.current_tab_mut() {
-                tab.focused = id;
-            }
-            self.run_command(&ctx, command);
+            self.pane_menu_picks.push((self.current, id, command));
         }
     }
 
