@@ -296,7 +296,7 @@ impl App {
                             close = Some(Close::Connect(id));
                         }
                     }
-                    let status = if self.save_error.is_some() {
+                    let status = if self.save_error.is_some() || !self.can_save() {
                         RichText::new("Not saved").color(chrome.danger)
                     } else if self.saving() {
                         RichText::new("Saving…").color(chrome.muted)

@@ -50,6 +50,8 @@ mod sheet;
 mod sidebar;
 #[cfg(test)]
 mod test_hooks;
+#[cfg(test)]
+pub use test_hooks::{cached_log_folder_problem_for_test, log_folder_problem_for_test};
 
 use agent::*;
 use cards::*;
@@ -208,6 +210,8 @@ pub(crate) enum Command {
 }
 
 const SAVE_RETRY: Duration = Duration::from_secs(5);
+/// How often a window that could not take the settings asks again.
+const LOCK_RECHECK: Duration = Duration::from_secs(3);
 /// A taken lock is asked for this many times, this far apart, before another window is believed to hold it.
 const LOCK_TRIES: u32 = 10;
 const LOCK_RETRY_GAP: Duration = Duration::from_millis(20);
@@ -215,7 +219,7 @@ const LOCK_RETRY_GAP: Duration = Duration::from_millis(20);
 /// Only one window at a time can own the config folder. The lock goes when the process does,
 /// however it ends. `None` means another window holds it. A place where locks do not work at
 /// all, such as some network drives, must not stop every save, so that counts as ours.
-fn take_instance_lock(location: &ConfigLocation) -> Option<Option<std::fs::File>> {
+fn take_instance_lock(location: &ConfigLocation, tries: u32) -> Option<Option<std::fs::File>> {
     let path = location.config_file().with_file_name("instance.lock");
     let opened = path
         .parent()
@@ -227,11 +231,11 @@ fn take_instance_lock(location: &ConfigLocation) -> Option<Option<std::fs::File>
     // A program started on another thread just as the last window closed can hold a copy of
     // its lock file for a few milliseconds, so a taken lock is asked for again briefly
     // before it is believed.
-    for attempt in 0..LOCK_TRIES {
+    for attempt in 0..tries {
         match file.try_lock() {
             Ok(()) => return Some(Some(file)),
             Err(std::fs::TryLockError::WouldBlock) => {
-                if attempt + 1 < LOCK_TRIES {
+                if attempt + 1 < tries {
                     std::thread::sleep(LOCK_RETRY_GAP);
                 }
             }
@@ -250,6 +254,9 @@ pub struct App {
     saver: saver::Saver,
     /// Held for as long as this window owns the config folder.
     _instance_lock: Option<std::fs::File>,
+    /// Another window owns the settings, so this one cannot save.
+    held_elsewhere: bool,
+    last_lock_try: Instant,
     vault: Arc<Mutex<Vault>>,
     agent_view: Arc<AgentView>,
     agent_server: Option<McpServer>,
@@ -343,8 +350,14 @@ pub struct App {
     /// What was last opened with the system, in tests, where nothing is.
     #[cfg(test)]
     revealed: Option<std::path::PathBuf>,
+    /// A folder chooser that is open: where its answer goes, and the channel it answers on.
+    folder_pick: Option<(InspectTarget, std::sync::mpsc::Receiver<std::path::PathBuf>)>,
+    #[cfg(test)]
+    folder_pick_asked: bool,
     /// An agent's proposal being changed before it is approved, and the text so far.
     proposal_edit: Option<(u64, String)>,
+    /// The proposal whose text has been scrolled to the end, so it can be approved.
+    proposal_end_seen: Option<u64>,
 }
 
 const AUTHOR: &str = "Tony Mattke";
@@ -516,19 +529,13 @@ pub fn parse_quick_connect(text: &str) -> Option<(Target, String)> {
 
 impl App {
     pub fn new(location: ConfigLocation) -> Self {
-        let (config, mut config_error) = match linecon_config::load(&location.config_file()) {
+        let (config, config_error) = match linecon_config::load(&location.config_file()) {
             Ok(config) => (config, None),
             Err(e) => (Config::default(), Some(e.to_string())),
         };
-        let instance_lock = take_instance_lock(&location);
+        let instance_lock = take_instance_lock(&location, LOCK_TRIES);
         crate::openssh_keys::set_cache_dir(location.config_file().with_file_name("converted-keys"));
-        if instance_lock.is_none() && config_error.is_none() {
-            config_error = Some(
-                "Another linecon0 window has these settings open, so changes here will not be \
-                 saved."
-                    .to_string(),
-            );
-        }
+        let held_elsewhere = instance_lock.is_none();
         // Without this file a changed host key looks like a new one, so that gets said.
         let known_hosts_error =
             match linecon_engine::hostkeys::KnownHostsFile::open(&location.known_hosts_file()) {
@@ -557,6 +564,8 @@ impl App {
             last_failed_save: None,
             saver: saver::Saver::default(),
             _instance_lock: instance_lock.flatten(),
+            held_elsewhere,
+            last_lock_try: Instant::now(),
             error: known_hosts_error,
             info: None,
             // Tests turn this on themselves, and never reach the network by accident.
@@ -619,7 +628,11 @@ impl App {
             copied_rows: None,
             #[cfg(test)]
             revealed: None,
+            folder_pick: None,
+            #[cfg(test)]
+            folder_pick_asked: false,
             proposal_edit: None,
+            proposal_end_seen: None,
             vault,
             agent_view: Arc::default(),
             agent_server: None,
@@ -647,10 +660,50 @@ impl App {
         }
     }
 
+    /// False for a damaged file (the user may want to repair it) and for a file another
+    /// window owns, as saving would erase its changes.
+    pub(super) fn can_save(&self) -> bool {
+        self.config_error.is_none() && !self.held_elsewhere
+    }
+
+    /// Asks again for the settings once the other window may have closed. With `patient`
+    /// the lock is asked for a few times, as for a window that is just starting.
+    fn retake_lock(&mut self, patient: bool) {
+        self.last_lock_try = Instant::now();
+        if !self.held_elsewhere {
+            return;
+        }
+        let tries = if patient { LOCK_TRIES } else { 1 };
+        let Some(lock) = take_instance_lock(&self.location, tries) else {
+            return;
+        };
+        self._instance_lock = lock;
+        self.held_elsewhere = false;
+        // The other window may have saved since this one started, so the file is read again.
+        // Edits made here while it could not save are not kept, as keeping them would erase
+        // what the other window saved.
+        let had_edits = self.dirty;
+        match linecon_config::load(&self.location.config_file()) {
+            Ok(config) => {
+                self.config = config;
+                self.dirty = false;
+                self.inspector = None;
+                self.info = Some(if had_edits {
+                    "The other window has closed. Settings were read again from the file, and \
+                     changes made here before this were not saved."
+                        .to_string()
+                } else {
+                    "The other window has closed. This window can now save settings.".to_string()
+                });
+            }
+            Err(e) => self.config_error = Some(e.to_string()),
+        }
+    }
+
     fn save_if_needed(&mut self) {
         // A damaged file is never overwritten: the user may want to repair it. The same goes
         // for a file another window owns, as saving would erase its changes.
-        if !self.dirty || self.config_error.is_some() {
+        if !self.dirty || !self.can_save() {
             return;
         }
         // A failed save is tried again, since a full disk or a locked file can clear up.
@@ -695,7 +748,7 @@ impl App {
         if let Some(Err(e)) = self.saver.wait(Duration::from_secs(10)) {
             self.save_failed(e);
         }
-        if !self.dirty || self.config_error.is_some() {
+        if !self.dirty || !self.can_save() {
             return;
         }
         match linecon_config::save(&self.location.config_file(), &self.config) {
@@ -766,6 +819,76 @@ impl App {
         })
     }
 
+    /// Opens the system's folder chooser for the log folder of `target`. It runs on its own
+    /// thread so the window keeps drawing; `take_picked_log_folder` collects the answer.
+    fn browse_log_folder(
+        &mut self,
+        ctx: &egui::Context,
+        target: InspectTarget,
+        resolved: &linecon_config::Resolved,
+    ) {
+        if self.folder_pick.is_some() {
+            return;
+        }
+        #[cfg(test)]
+        {
+            let _ = (ctx, resolved);
+            self.folder_pick_asked = true;
+            let _ = target;
+        }
+        #[cfg(not(test))]
+        {
+            let start = if resolved.log_dir.value.is_empty() {
+                self.location.logs_dir()
+            } else {
+                resolved.log_dir.value.clone().into()
+            };
+            let (tx, rx) = std::sync::mpsc::channel();
+            let ctx = ctx.clone();
+            std::thread::spawn(move || {
+                let mut dialog = rfd::FileDialog::new().set_title("Log folder");
+                if start.is_dir() {
+                    dialog = dialog.set_directory(&start);
+                }
+                if let Some(path) = dialog.pick_folder() {
+                    let _ = tx.send(path);
+                }
+                ctx.request_repaint();
+            });
+            self.folder_pick = Some((target, rx));
+        }
+    }
+
+    /// Stores the folder the chooser returned, if it has returned one.
+    fn take_picked_log_folder(&mut self, ctx: &egui::Context) {
+        let Some((target, rx)) = &self.folder_pick else {
+            return;
+        };
+        let target = *target;
+        match rx.try_recv() {
+            Ok(path) => {
+                self.folder_pick = None;
+                self.set_log_dir(target, path.display().to_string());
+            }
+            Err(std::sync::mpsc::TryRecvError::Disconnected) => self.folder_pick = None,
+            Err(std::sync::mpsc::TryRecvError::Empty) => {
+                ctx.request_repaint_after(std::time::Duration::from_millis(200));
+            }
+        }
+    }
+
+    /// Sets the log folder of the root settings or of one session or folder.
+    fn set_log_dir(&mut self, target: InspectTarget, dir: String) {
+        let o = match target {
+            InspectTarget::Root => Some(&mut self.config.settings),
+            InspectTarget::Node(id) => self.config.overrides_mut(id),
+        };
+        if let Some(o) = o {
+            o.log_dir = Some(dir);
+            self.dirty = true;
+        }
+    }
+
     /// Opens a file or folder with whatever the system opens it with.
     fn reveal(&mut self, path: &std::path::Path) {
         #[cfg(test)]
@@ -775,11 +898,11 @@ impl App {
         #[cfg(not(test))]
         {
             let program = if cfg!(windows) {
-                "explorer"
+                linecon_config::system_tool::windows_program("explorer", false)
             } else if cfg!(target_os = "macos") {
-                "open"
+                "open".to_string()
             } else {
-                "xdg-open"
+                "xdg-open".to_string()
             };
             let started = std::process::Command::new(program)
                 .arg(path)
@@ -1361,6 +1484,21 @@ impl App {
                         .inner_margin(Margin::symmetric(6, 1)),
                 )
                 .show(ui, |ui| self.menu_bar(ui));
+        }
+        if self.held_elsewhere {
+            if self.last_lock_try.elapsed() >= LOCK_RECHECK {
+                self.retake_lock(false);
+            }
+            ctx.request_repaint_after(LOCK_RECHECK);
+        }
+        if self.has_settings_notice() {
+            Panel::top("settings-notice")
+                .frame(
+                    Frame::new()
+                        .fill(chrome.sidebar)
+                        .inner_margin(Margin::symmetric(10, 5)),
+                )
+                .show(ui, |ui| self.settings_notice(ui, &chrome));
         }
         let use_sidebar = !self.config.use_session_manager;
         if !use_sidebar && self.has_status_messages() {
