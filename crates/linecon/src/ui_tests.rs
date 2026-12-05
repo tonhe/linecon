@@ -6606,6 +6606,38 @@ fn splitting_a_pane_puts_the_keyboard_in_the_new_pane() {
     assert!(h.state().keyboard_on_terminal_for_test(&h.ctx));
 }
 
+/// A pane dropped into a split can be moved out again, still connected, in a tab of its own (#488).
+#[test]
+fn move_pane_to_new_tab_takes_the_split_pane_out_and_is_off_with_one_pane() {
+    let (app, _, _) = open_focus_app();
+    let mut h = harness(app);
+    h.run();
+    let port = silent_device();
+    h.state_mut().quick_open(&format!("raw://127.0.0.1:{port}"));
+    h.run_steps(3);
+    h.get_by_label("Quick connect").click();
+    h.run_steps(2);
+    let ctx = h.ctx.clone();
+    assert!(!h
+        .state()
+        .menu_enabled_for_test(&crate::app::Command::MovePaneToNewTab));
+    h.state_mut().split_focused_for_test();
+    h.run_steps(4);
+    assert!(h
+        .state()
+        .menu_enabled_for_test(&crate::app::Command::MovePaneToNewTab));
+    let panes = h.state().pane_count();
+    let tabs = h.state().window_tabs_for_test()[0].len();
+    h.state_mut()
+        .choose_native_menu_for_test(&ctx, 0, crate::app::Command::MovePaneToNewTab);
+    h.run_steps(4);
+    assert_eq!(h.state().pane_count(), panes, "the session stayed open");
+    assert_eq!(h.state().window_tabs_for_test()[0].len(), tabs + 1);
+    assert!(!h
+        .state()
+        .menu_enabled_for_test(&crate::app::Command::MovePaneToNewTab));
+}
+
 // A fast double click can put both presses in one frame: the press that opens the session
 // must not cancel the claim it makes.
 #[test]
