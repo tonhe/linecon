@@ -86,6 +86,18 @@ fn is_key_prompt(prompt: &Prompt) -> bool {
         && prompt.fields[0].text.starts_with("Passphrase for key \"")
 }
 
+/// Is this the key file's passphrase being asked for, by PuTTY or by the conversion of
+/// an OpenSSH key?
+pub fn is_key_passphrase_prompt(prompt: &Prompt) -> bool {
+    is_key_prompt(prompt)
+        || (!prompt.from_server
+            && prompt.name.as_deref() == Some(KEY_PROMPT_NAME)
+            && prompt.fields.len() == 1
+            && !prompt.fields[0].echo)
+}
+
+const KEY_PROMPT_NAME: &str = "SSH key passphrase";
+
 /// What the saved login can answer.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum AutoAnswer {
@@ -1002,7 +1014,7 @@ fn key_prompt(path: &str, session: &str, host: &str, error: Option<&str>) -> Pro
         format!("{session} ({host})")
     };
     Prompt {
-        name: Some("SSH key passphrase".to_string()),
+        name: Some(KEY_PROMPT_NAME.to_string()),
         instruction: Some(format!(
             "The key {file} for {target} is protected by a passphrase. Your key file is not changed."
         )),

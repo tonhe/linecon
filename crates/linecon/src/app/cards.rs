@@ -86,11 +86,19 @@ pub(super) enum CardAction {
     EnableLegacy,
 }
 
+/// What the box under a prompt's fields offers to save.
+pub(super) enum Remember<'a> {
+    /// The username and password, as a login.
+    Login(&'a mut bool),
+    /// The key file's passphrase. `stale` when the saved one was sent and did not open it.
+    KeyPassphrase { tick: &'a mut bool, stale: bool },
+}
+
 pub(super) fn prompt_card(
     ui: &mut Ui,
     prompt: &linecon_engine::Prompt,
     answers: &mut Vec<String>,
-    remember: Option<&mut bool>,
+    remember: Option<Remember<'_>>,
     via_jump_host: bool,
     terminal: egui::Id,
     chrome: &Chrome,
@@ -159,11 +167,27 @@ pub(super) fn prompt_card(
                 }
             }
         });
-    if let Some(remember) = remember {
-        ui.add_space(2.0);
-        ui.checkbox(remember, "Remember this login").on_hover_text(
-            "Saved only if the device accepts it. Passwords go in the secure store.",
-        );
+    match remember {
+        Some(Remember::Login(tick)) => {
+            ui.add_space(2.0);
+            ui.checkbox(tick, "Remember this login").on_hover_text(
+                "Saved only if the device accepts it. Passwords go in the secure store.",
+            );
+        }
+        Some(Remember::KeyPassphrase { tick, stale }) => {
+            if stale {
+                ui.label(
+                    RichText::new("The saved passphrase did not open the key.")
+                        .color(chrome.danger),
+                );
+            }
+            ui.add_space(2.0);
+            ui.checkbox(tick, "Remember this passphrase").on_hover_text(
+                "Saved only if the session connects. It goes in the secure store, with this \
+                 login.",
+            );
+        }
+        None => {}
     }
     if via_jump_host {
         ui.add_space(2.0);
@@ -367,6 +391,14 @@ impl App {
 
     /// The card itself: the question or failure, and what its answers do.
     fn card_contents(&mut self, ui: &mut Ui, id: PaneId, wide: f32, chrome: &Chrome) {
+        // A key passphrase can be saved only with a saved login that names the key file.
+        let key_login = self
+            .panes
+            .get(&id)
+            .and_then(|e| e.pane.spec.session_id)
+            .and_then(|s| self.config.resolve(s))
+            .and_then(|r| r.identity(&self.config).map(|i| !i.key_file.is_empty()))
+            .unwrap_or(false);
         let Some(entry) = self.panes.get_mut(&id) else {
             return;
         };
@@ -388,12 +420,22 @@ impl App {
                     (Some(Pending::Prompt(prompt)), _) => {
                         // A jump host's prompt could be saved as the target's login, so it is not offered.
                         let via_jump_host = entry.pane.spec.settings.get("ProxyHost").is_some();
-                        let offer = !via_jump_host
-                            && prompt
-                                .fields
-                                .iter()
-                                .any(|f| is_password_field(f) || is_username_field(f));
-                        let remember = offer.then_some(&mut entry.remember_login);
+                        let remember = if via_jump_host {
+                            None
+                        } else if crate::pane::is_key_passphrase_prompt(prompt) {
+                            (key_login && !entry.quick).then(|| Remember::KeyPassphrase {
+                                tick: &mut entry.remember_key,
+                                stale: entry.pane.saved_key_failed(),
+                            })
+                        } else if prompt
+                            .fields
+                            .iter()
+                            .any(|f| is_password_field(f) || is_username_field(f))
+                        {
+                            Some(Remember::Login(&mut entry.remember_login))
+                        } else {
+                            None
+                        };
                         action = prompt_card(
                             ui,
                             prompt,
@@ -507,6 +549,13 @@ impl App {
                     }
                 } else {
                     entry.pending_login = None;
+                }
+                let key_prompt = matches!(&pending, Some(Pending::Prompt(p))
+                    if crate::pane::is_key_passphrase_prompt(p));
+                if key_prompt {
+                    entry.pending_key_passphrase = (entry.remember_key && key_login).then(|| {
+                        Zeroizing::new(entry.answers.first().cloned().unwrap_or_default())
+                    });
                 }
                 let answers: Vec<&str> = entry.answers.iter().map(String::as_str).collect();
                 entry.pane.answer_prompt(&answers);

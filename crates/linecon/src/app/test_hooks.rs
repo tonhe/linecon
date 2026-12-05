@@ -742,9 +742,15 @@ impl App {
         self.panes.get_mut(&id).unwrap().quick = true;
     }
 
+    /// Makes the focused pane a quick connection: typed in, with no saved session.
     pub fn mark_focused_quick_for_test(&mut self) {
         let id = self.focused_pane().unwrap();
-        self.panes.get_mut(&id).unwrap().quick = true;
+        let entry = self.panes.get_mut(&id).unwrap();
+        entry.quick = true;
+        entry.pane.spec.session_id = None;
+        // Still at a prompt, so not yet Live: a Live quick pane is saved as
+        // a session on the next frame.
+        *entry.pane.shared.status.lock().unwrap() = Status::Connecting;
     }
 
     pub fn quick_folder_sessions(&self) -> Vec<String> {
