@@ -1815,6 +1815,25 @@ fn a_failed_install_keeps_the_card_open_with_what_to_do_next() {
         .is_none());
 }
 
+/// A result delivered for a test replaces the real install thread's, even when that
+/// thread reports first: its late answer once closed the card in the middle of a test.
+#[test]
+fn a_delivered_install_result_is_not_undone_by_the_real_thread() {
+    let mut h = harness(app_with_updates(Some(false)));
+    h.state_mut().hide_sidebar_for_test();
+    h.state_mut()
+        .finish_update_install_for_test(Err("the download stopped halfway".to_string()));
+    h.run_steps(3);
+    h.get_by_label("Try again").click();
+    h.step();
+    h.state_mut().hold_update_thread_result_for_test();
+    h.state_mut()
+        .finish_update_install_for_test(Err("still failing".to_string()));
+    h.run_steps(3);
+    h.get_by_label_contains("still failing");
+    h.get_by_label("Close");
+}
+
 #[test]
 fn restarting_says_how_many_sessions_it_closes() {
     let mut h = harness(app_with_updates(Some(false)));
@@ -2242,6 +2261,74 @@ fn the_next_window_owns_the_settings_while_other_threads_fork() {
         failed, 0,
         "{failed} of 100 windows did not own the settings"
     );
+}
+
+/// A settings file that cannot be read is never overwritten, by autosave, by an edit or
+/// by quitting: the sessions in it are still there for the user to repair.
+#[test]
+fn a_damaged_settings_file_is_never_overwritten() {
+    let place = location();
+    std::fs::create_dir_all(&place.dir).unwrap();
+    let broken = "[[folders\nname = \"keep me\"\n";
+    std::fs::write(place.config_file(), broken).unwrap();
+    let mut app = App::new(place.clone());
+    app.config
+        .add_folder(None, "edit made after the failed load");
+    app.mark_dirty_for_test();
+    app.save_for_test();
+    app.save_now_for_test();
+    drop(app);
+    assert_eq!(
+        std::fs::read_to_string(place.config_file()).unwrap(),
+        broken
+    );
+}
+
+/// A file that cannot be read gets a plain notice with the place of the mistake and the
+/// ways forward, and Try again reads the repaired file without a restart.
+#[test]
+fn a_damaged_settings_file_gets_a_notice_with_actions() {
+    let place = location();
+    std::fs::create_dir_all(&place.dir).unwrap();
+    std::fs::write(place.config_file(), "[[folders\nname = \"x\"\n").unwrap();
+    let mut h = harness(App::new(place.clone()));
+    h.run_steps(3);
+    h.get_by_label_contains("Your settings file could not be read");
+    let name = place
+        .config_file()
+        .file_name()
+        .unwrap()
+        .to_string_lossy()
+        .into_owned();
+    h.get_by_label(&format!("{name}, line 1, column 10"));
+    h.get_by_label("Open file");
+    h.get_by_label("Show in folder");
+    assert!(h.query_by_label("No saved sessions yet.").is_none());
+    h.get_by_label("Open file").click();
+    h.run_steps(2);
+    assert_eq!(
+        h.state().revealed_for_test().as_deref(),
+        Some(place.config_file().as_path())
+    );
+    h.get_by_label("Show in folder").click();
+    h.run_steps(2);
+    assert_eq!(
+        h.state().revealed_for_test().as_deref(),
+        place.config_file().parent()
+    );
+    // Still broken: the notice stays.
+    h.get_by_label("Try again").click();
+    h.run_steps(2);
+    h.get_by_label_contains("Your settings file could not be read");
+    let mut fixed = linecon_config::Config::default();
+    fixed.add_folder(None, "repaired");
+    linecon_config::save(&place.config_file(), &fixed).unwrap();
+    h.get_by_label("Try again").click();
+    h.run_steps(3);
+    assert!(h
+        .query_by_label_contains("Your settings file could not be read")
+        .is_none());
+    h.get_by_label("repaired");
 }
 
 /// One failure must not lose every later edit.
@@ -4151,6 +4238,65 @@ fn a_proposal_too_long_to_show_is_not_sent_on_the_first_click() {
     );
 }
 
+/// Editing a long proposal: the warning names the button that is off, the count follows the
+/// edited text, and switching to the edit view after reading to the end keeps the end in view.
+#[test]
+fn editing_a_long_proposal_keeps_its_warning_count_and_scroll_honest() {
+    use serde_json::json;
+    let long = format!("show clock\n{}reload\n", "\n".repeat(60));
+    // Opening the editor before reading anything: the warning says "send", not "approve".
+    let (mut h, host, id) = live_agent_pane();
+    let (error, answer) = agent_call(
+        host.as_ref(),
+        "send_text",
+        json!({ "session": id, "text": long }),
+    );
+    assert!(!error, "{answer}");
+    h.run_steps(3);
+    h.get_by_label("Edit text").click();
+    h.run_steps(3);
+    h.get_by_label_contains("Scroll to the end to send");
+    // The count under the title follows the edited text.
+    h.get_by_role(egui::accesskit::Role::MultilineTextInput)
+        .focus();
+    h.run_steps(1);
+    h.key_press_modifiers(egui::Modifiers::COMMAND, egui::Key::A);
+    h.run_steps(1);
+    h.get_by_role(egui::accesskit::Role::MultilineTextInput)
+        .type_text("show clock");
+    h.run_steps(3);
+    h.get_by_label_contains("1 line");
+
+    // Reading to the end first, then Edit text: Send edited is on straight away.
+    let (mut h, host, id) = live_agent_pane();
+    let long = format!("show clock\n{}reload\n", "\n".repeat(60));
+    let (error, answer) = agent_call(
+        host.as_ref(),
+        "send_text",
+        json!({ "session": id, "text": long }),
+    );
+    assert!(!error, "{answer}");
+    h.run_steps(3);
+    let over = h.get_by_label_contains("reload").rect().left_top() + egui::vec2(20.0, 20.0);
+    h.hover_at(over);
+    h.event(egui::Event::MouseWheel {
+        unit: egui::MouseWheelUnit::Point,
+        delta: egui::vec2(0.0, -2000.0),
+        phase: egui::TouchPhase::Move,
+        source: egui::MouseWheelSource::Unknown,
+        modifiers: Default::default(),
+    });
+    h.run_steps(3);
+    h.get_by_label("Edit text").click();
+    h.run_steps(4);
+    h.get_by_label("Send edited").click();
+    h.run_steps(3);
+    assert_eq!(
+        agent_call(host.as_ref(), "get_proposal", json!({ "proposal": 1 })).1,
+        "sent"
+    );
+}
+
 /// A click meant for one proposal must not approve the next one that takes its place.
 #[test]
 fn a_proposal_that_takes_the_place_of_another_is_not_approved_by_a_quick_click() {
@@ -5570,6 +5716,70 @@ fn a_fast_double_click_on_a_row_puts_the_keyboard_in_the_new_terminal() {
     assert!(h.state().keyboard_on_terminal_for_test(&h.ctx));
 }
 
+/// A login used by sessions, with a saved password, and the settings open on its entry.
+fn app_with_used_login() -> (App, Id) {
+    let mut app = App::new(location());
+    app.use_vault(Box::<MemoryStore>::default());
+    let ops = app.config.add_identity("ops", "netops");
+    app.config.identity_mut(ops).unwrap().has_password = true;
+    let folder = app.config.add_folder(None, "site").unwrap();
+    app.config.overrides_mut(folder).unwrap().identity = Some(ops);
+    for name in ["sw1", "sw2"] {
+        let s = app
+            .config
+            .add_session(Some(folder), name, target("10.0.0.1"))
+            .unwrap();
+        app.config.overrides_mut(s).unwrap().identity = Some(ops);
+    }
+    app.inspect_root_for_test();
+    (app, ops)
+}
+
+#[test]
+fn deleting_a_used_login_asks_and_names_what_is_affected() {
+    let (app, ops) = app_with_used_login();
+    let mut h = harness(app);
+    h.run_steps(3);
+    h.get_by_label("ops").click();
+    h.run_steps(3);
+    h.get_by_label("Delete login").scroll_to_me();
+    h.run_steps(3);
+    h.get_by_label("Delete login").click();
+    h.run_steps(3);
+    h.get_by_label_contains("2 sessions and 1 folder use it");
+    assert!(
+        h.state().config.identity(ops).is_some(),
+        "nothing is removed before the answer"
+    );
+    h.get_by_label("Cancel").click();
+    h.run_steps(3);
+    assert!(h.state().config.identity(ops).is_some());
+    h.get_by_label("Delete login").scroll_to_me();
+    h.run_steps(3);
+    h.get_by_label("Delete login").click();
+    h.run_steps(3);
+    h.get_by_label("Delete").click();
+    h.run_steps(3);
+    assert!(h.state().config.identity(ops).is_none());
+}
+
+#[test]
+fn a_login_nothing_uses_is_deleted_without_asking() {
+    let mut app = App::new(location());
+    app.use_vault(Box::<MemoryStore>::default());
+    let spare = app.config.add_identity("spare", "x");
+    app.inspect_root_for_test();
+    let mut h = harness(app);
+    h.run_steps(3);
+    h.get_by_label("spare").click();
+    h.run_steps(3);
+    h.get_by_label("Delete login").scroll_to_me();
+    h.run_steps(3);
+    h.get_by_label("Delete login").click();
+    h.run_steps(3);
+    assert!(h.state().config.identity(spare).is_none());
+}
+
 /// The Logging section has a Browse button for the log folder and an Open button for the
 /// folder in use.
 #[test]
@@ -5691,6 +5901,195 @@ fn the_log_folder_check_runs_in_the_background_once_per_path() {
     assert_eq!(runs.load(Ordering::SeqCst), 1);
     ask("/a/c");
     assert_eq!(runs.load(Ordering::SeqCst), 2);
+}
+
+/// The View menu says where the sessions are, and greys the sidebar items when it is the window.
+#[test]
+fn the_view_menu_shows_and_follows_where_sessions_live() {
+    if cfg!(target_os = "macos") {
+        return; // native there; the marks need the native menu work
+    }
+    use egui_kittest::kittest::NodeT;
+    let mut s = sample();
+    s.app.config.use_session_manager = true;
+    let mut h = harness(s.app);
+    h.run_steps(3);
+    h.get_by_label("View").click();
+    h.run_steps(3);
+    let window = h.get_by_label_contains("Sessions in Separate Window");
+    assert_eq!(
+        window.accesskit_node().toggled(),
+        Some(egui::accesskit::Toggled::True)
+    );
+    let side = h.get_by_label_contains("Sessions in Sidebar");
+    assert_ne!(
+        side.accesskit_node().toggled(),
+        Some(egui::accesskit::Toggled::True)
+    );
+    assert!(h
+        .get_by_label_contains("Toggle Sidebar")
+        .accesskit_node()
+        .is_disabled());
+    assert!(h
+        .get_by_label_contains("Focus Sidebar")
+        .accesskit_node()
+        .is_disabled());
+    assert!(!h
+        .get_by_label_contains("Session Manager")
+        .accesskit_node()
+        .is_disabled());
+    h.get_by_label_contains("Sessions in Sidebar").click();
+    h.run_steps(3);
+    h.get_by_label("View").click();
+    h.run_steps(3);
+    assert!(!h
+        .get_by_label_contains("Toggle Sidebar")
+        .accesskit_node()
+        .is_disabled());
+    assert!(!h
+        .get_by_label_contains("Focus Sidebar")
+        .accesskit_node()
+        .is_disabled());
+    let side = h.get_by_label_contains("Sessions in Sidebar");
+    assert_eq!(
+        side.accesskit_node().toggled(),
+        Some(egui::accesskit::Toggled::True)
+    );
+}
+
+/// Menu items that need a session are greyed out until there is one, and the file browser
+/// stays greyed for a session that is not SSH.
+#[test]
+fn session_menu_items_are_greyed_without_a_session() {
+    if cfg!(target_os = "macos") {
+        return; // native there
+    }
+    use egui_kittest::kittest::NodeT;
+    let mut h = harness(App::new(location()));
+    h.run_steps(3);
+    let disabled = |h: &Harness<'_, App>, label: &str| {
+        h.get_by_label_contains(label)
+            .accesskit_node()
+            .is_disabled()
+    };
+    h.get_by_label("Session").click();
+    h.run_steps(3);
+    for label in [
+        "Reconnect",
+        "Send Break",
+        "Log Session",
+        "Split Right",
+        "Next Pane",
+    ] {
+        assert!(
+            disabled(&h, label),
+            "{label} should be greyed with no session"
+        );
+    }
+    h.key_press(egui::Key::Escape);
+    h.run_steps(3);
+    h.get_by_label("View").click();
+    h.run_steps(3);
+    assert!(disabled(&h, "Search Scrollback"));
+    assert!(disabled(&h, "File Browser"));
+    assert!(!disabled(&h, "Session Settings"));
+    h.key_press(egui::Key::Escape);
+    h.state_mut().add_demo_tab("lab", None, b"hello");
+    h.run_steps(3);
+    h.get_by_label("Session").click();
+    h.run_steps(3);
+    for label in [
+        "Reconnect",
+        "Send Break",
+        "Log Session",
+        "Split Right",
+        "Next Pane",
+    ] {
+        assert!(!disabled(&h, label), "{label} should work with a session");
+    }
+    h.key_press(egui::Key::Escape);
+    h.run_steps(3);
+    h.get_by_label("View").click();
+    h.run_steps(3);
+    assert!(!disabled(&h, "Search Scrollback"));
+    assert!(disabled(&h, "File Browser"), "the demo session is not SSH");
+}
+
+fn import_twice_file(name: &str, hosts: &str) -> std::path::PathBuf {
+    let dir = std::env::temp_dir().join(format!("linecon-twice-{name}-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let file = dir.join("config");
+    std::fs::write(&file, hosts).unwrap();
+    file
+}
+
+fn import_folders(app: &App) -> Vec<String> {
+    app.config
+        .nodes
+        .iter()
+        .map(|n| n.name().to_string())
+        .filter(|n| n.starts_with("Imported from"))
+        .collect()
+}
+
+/// Importing a file again asks first, and Skip existing adds only what is new.
+#[test]
+fn importing_a_file_again_asks_and_can_skip_what_is_here() {
+    let file = import_twice_file(
+        "skip",
+        "Host sw7\n  HostName 10.7.7.7\nHost sw8\n  HostName 10.7.7.8\n",
+    );
+    let mut app = App::new(location());
+    app.import_for_test(&file);
+    std::fs::write(
+        &file,
+        "Host sw7\n  HostName 10.7.7.7\nHost sw8\n  HostName 10.7.7.8\nHost sw9\n  HostName 10.7.7.9\n",
+    )
+    .unwrap();
+    app.import_for_test(&file);
+    let mut h = harness(app);
+    h.run_steps(3);
+    assert!(h
+        .query_by_label("sw7 and sw8 are already here. Import them again?")
+        .is_some());
+    assert!(h.query_by_label("Skip existing").is_some());
+    assert!(h.query_by_label("Import as copies").is_some());
+    assert!(h.query_by_label("Cancel").is_some());
+    assert_eq!(import_folders(h.state()).len(), 1, "added before asking");
+    h.get_by_label("Skip existing").click();
+    h.run_steps(3);
+    assert_eq!(import_folders(h.state()).len(), 2);
+    assert_eq!(
+        h.state().info_for_test(),
+        Some("Imported 1 from SSH config, 2 already here")
+    );
+    let _ = std::fs::remove_dir_all(file.parent().unwrap());
+}
+
+/// Cancel adds nothing, and copies go in a folder with a different name.
+#[test]
+fn importing_a_file_again_can_cancel_or_make_copies() {
+    let file = import_twice_file("copies", "Host sw7\n  HostName 10.7.7.7\n");
+    let mut app = App::new(location());
+    app.import_for_test(&file);
+    app.import_for_test(&file);
+    let mut h = harness(app);
+    h.run_steps(3);
+    assert!(h
+        .query_by_label("sw7 is already here. Import it again?")
+        .is_some());
+    h.get_by_label("Cancel").click();
+    h.run_steps(3);
+    assert_eq!(import_folders(h.state()).len(), 1);
+    h.state_mut().import_for_test(&file);
+    h.run_steps(3);
+    h.get_by_label("Import as copies").click();
+    h.run_steps(3);
+    assert_eq!(
+        import_folders(h.state()),
+        ["Imported from SSH config", "Imported from SSH config 2"]
+    );
+    let _ = std::fs::remove_dir_all(file.parent().unwrap());
 }
 
 /// Right-click on empty sidebar space, below the last row.
@@ -6555,6 +6954,23 @@ fn try_again_reads_a_repaired_settings_file() {
     assert!(h.state().config_has_folder_for_test("back"));
     // And saving works again.
     assert!(h.state().can_save_for_test());
+}
+
+#[test]
+fn a_bad_jump_host_port_is_explained_in_a_sentence() {
+    let s = sample();
+    let id = s.core_sw;
+    let mut app = s.app;
+    app.inspect(id);
+    let mut h = harness(app);
+    h.run_steps(3);
+    h.get_all_by_label("SSH").next().unwrap().click();
+    h.run_steps(3);
+    h.get_by_label("Jump host").click();
+    h.run_steps(2);
+    h.get_by_label("Jump host").type_text("bastion.example:22x");
+    h.run_steps(3);
+    h.get_by_label("The port must be a number from 1 to 65535.");
 }
 
 fn serial_session(line: &str) -> (Sample, Id) {

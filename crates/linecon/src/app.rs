@@ -287,6 +287,8 @@ pub(crate) enum Command {
     Quit,
     SessionManager,
     ToggleSessionManagerPreference,
+    ShowSessionsInSidebar,
+    ShowSessionsInWindow,
 }
 
 const SAVE_RETRY: Duration = Duration::from_secs(5);
@@ -388,6 +390,8 @@ pub struct App {
     agent_server: Option<McpServer>,
     /// Passphrase being typed, with the session to open once it is settled.
     unlock: Option<Unlock>,
+    /// The login a Delete is waiting on an answer for.
+    delete_login_ask: Option<Id>,
     /// Passwords being typed into identity forms, by identity.
     password_drafts: HashMap<Id, Zeroizing<String>>,
     error: Option<String>,
@@ -452,6 +456,8 @@ pub struct App {
     inspector: Option<InspectTarget>,
     renaming: Option<(Id, String)>,
     paste_confirm: Option<(PaneId, String)>,
+    /// An import with sessions that are already here, and their positions in it.
+    pending_import: Option<(linecon_config::import::ImportResult, Vec<usize>)>,
     themes: Vec<Theme>,
     applied_chrome: Option<String>,
     fonts_installed: bool,
@@ -484,6 +490,7 @@ pub struct App {
     proposal_edit: Option<(u64, String)>,
     /// The proposal whose text has been scrolled to the end, so it can be approved.
     proposal_end_seen: Option<u64>,
+    proposal_scroll_end: bool,
     /// The proposal the box showed last frame, and when that one first appeared.
     proposal_shown: Option<(u64, Option<std::time::Instant>)>,
     /// How long Approve stays off after the shown proposal changes. Tests set it.
@@ -744,6 +751,7 @@ impl App {
             inspector: None,
             renaming: None,
             paste_confirm: None,
+            pending_import: None,
             themes,
             applied_chrome: None,
             fonts_installed: false,
@@ -765,12 +773,14 @@ impl App {
             folder_pick_asked: false,
             proposal_edit: None,
             proposal_end_seen: None,
+            proposal_scroll_end: false,
             proposal_shown: None,
             approve_hold: agent::APPROVE_HOLD,
             vault,
             agent_view: Arc::default(),
             agent_server: None,
             unlock: None,
+            delete_login_ask: None,
             password_drafts: HashMap::new(),
         };
         let remembered = remembered::load(&app.location);
@@ -1413,11 +1423,13 @@ impl App {
             Command::About => self.about_open = true,
             Command::SessionManager => self.manager_open = !self.manager_open,
             Command::ToggleSessionManagerPreference => {
-                self.config.use_session_manager = !self.config.use_session_manager;
-                self.manager_open = self.config.use_session_manager;
-                self.dirty = true;
+                let window = !self.config.use_session_manager;
+                self.set_sessions_in_window(window);
             }
+            Command::ShowSessionsInSidebar => self.set_sessions_in_window(false),
+            Command::ShowSessionsInWindow => self.set_sessions_in_window(true),
             Command::Quit => self.ask_to_close(ctx, CloseAsk::Quit),
+
             Command::RunSnippet(text) => self.run_snippet(&text),
             Command::ToggleFiles => self.toggle_files(),
             Command::SessionSettings => {
@@ -1530,7 +1542,11 @@ impl App {
     }
 
     fn handle_shortcuts(&mut self, ctx: &egui::Context) {
-        if self.new_session.is_some() || self.pending_delete.is_some() || self.close_ask.is_some() {
+        if self.new_session.is_some()
+            || self.pending_delete.is_some()
+            || self.pending_import.is_some()
+            || self.close_ask.is_some()
+        {
             return;
         }
         let pressed = |key: Key, mods: Modifiers| ctx.input_mut(|i| i.consume_key(mods, key));
@@ -1555,6 +1571,17 @@ impl App {
         if pressed(Key::ArrowUp, Modifiers::ALT) {
             self.run_command(ctx, Command::PreviousPane);
         }
+    }
+
+    /// Puts the sessions in the separate window or in the sidebar. Choosing where they
+    /// already are changes nothing.
+    fn set_sessions_in_window(&mut self, window: bool) {
+        if self.config.use_session_manager == window {
+            return;
+        }
+        self.config.use_session_manager = window;
+        self.manager_open = window;
+        self.dirty = true;
     }
 
     fn step_pane(&mut self, forward: bool) {
@@ -1769,6 +1796,7 @@ impl App {
         self.sync_agent_server(&ctx);
         self.palette_overlay(&ctx, &chrome);
         self.paste_overlay(&ctx, &chrome);
+        self.import_again_overlay(&ctx, &chrome);
         self.unlock_overlay(&ctx, &chrome);
         self.focus_last_frame = ctx.memory(|m| m.focused());
         // A field closed by this click or key keeps the keyboard until a frame has been drawn
@@ -1785,6 +1813,7 @@ impl App {
         self.poll_imported_passwords();
         self.imported_passphrase_overlay(&ctx, &chrome);
         self.agent_proposal_overlay(&ctx, &chrome);
+        self.delete_login_overlay(&ctx, &chrome);
         self.window_close_request(&ctx);
         self.close_ask_overlay(&ctx, &chrome);
         self.about_overlay(&ctx, &chrome);

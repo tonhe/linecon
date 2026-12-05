@@ -85,8 +85,20 @@ impl App {
         self.finish_update_step(UpdateEvent::Checked { manual, result });
     }
 
-    /// Delivers the outcome of an install, as the install thread would.
+    /// Waits for the running update thread to report, and leaves what it sent waiting
+    /// for the next frame to pick up.
+    pub fn hold_update_thread_result_for_test(&mut self) {
+        let rx = self.update_rx.take().expect("no update thread is running");
+        let event = rx.recv().expect("the update thread sent nothing");
+        let (tx, rx) = std::sync::mpsc::channel();
+        tx.send(event).expect("the channel is open");
+        self.update_rx = Some(rx);
+    }
+
+    /// Delivers the outcome of an install, as the install thread would. Like a real
+    /// delivery, it takes the channel, so an earlier thread's result is not read later.
     pub fn finish_update_install_for_test(&mut self, result: Result<(), String>) {
+        self.update_rx = None;
         self.offer_update("0.0.2", true);
         let UpdateState::Offered(offer) =
             std::mem::replace(&mut self.update_state, UpdateState::Idle)
@@ -105,6 +117,10 @@ impl App {
             unreachable!()
         };
         self.update_state = UpdateState::Installed(offer);
+    }
+
+    pub fn info_for_test(&self) -> Option<&str> {
+        self.info.as_deref()
     }
 
     pub fn show_info_for_test(&mut self, text: &str) {
@@ -407,6 +423,11 @@ impl App {
 
     pub fn can_save_for_test(&self) -> bool {
         self.can_save()
+    }
+
+    /// The save made when the program stops or restarts.
+    pub fn save_now_for_test(&mut self) {
+        self.save_now();
     }
 
     pub fn config_error_clear_for_test(&mut self) {
