@@ -5122,3 +5122,140 @@ fn a_second_window_takes_over_when_the_first_closes() {
     assert!(saved.contains("from the first window"));
     assert!(!saved.contains("lost in the second window"));
 }
+
+fn serial_session(line: &str) -> (Sample, Id) {
+    let mut s = sample();
+    let id = s
+        .app
+        .config
+        .add_session(
+            None,
+            "console",
+            Target {
+                protocol: linecon_config::Protocol::Serial,
+                line: line.into(),
+                ..Default::default()
+            },
+        )
+        .unwrap();
+    (s, id)
+}
+
+fn port(name: &str, label: &str) -> crate::serial_ports::PortInfo {
+    crate::serial_ports::PortInfo {
+        name: name.into(),
+        label: label.into(),
+    }
+}
+
+#[test]
+fn serial_settings_say_when_no_adapter_is_found() {
+    crate::serial_ports::set_ports_for_test(Some(Vec::new()));
+    let (mut s, id) = serial_session("");
+    s.app.inspect(id);
+    let mut h = harness(s.app);
+    h.run_steps(3);
+    h.get_by_label("No serial adapters found. Plug one in, or type the device name.");
+}
+
+#[test]
+fn serial_settings_say_when_the_saved_adapter_is_unplugged() {
+    crate::serial_ports::set_ports_for_test(Some(vec![port(
+        "/dev/ttyUSB1",
+        "FTDI FT232R, /dev/ttyUSB1",
+    )]));
+    let (mut s, id) = serial_session("/dev/ttyUSB0");
+    s.app.inspect(id);
+    let mut h = harness(s.app);
+    h.run_steps(3);
+    h.get_by_label("/dev/ttyUSB0 is not plugged in.");
+    assert!(h
+        .query_by_label("No serial adapters found. Plug one in, or type the device name.")
+        .is_none());
+    // Adapters stay offered, with what they are.
+    h.get_by_label("FTDI FT232R, /dev/ttyUSB1");
+}
+
+#[test]
+fn serial_settings_stay_quiet_when_the_adapter_is_there() {
+    crate::serial_ports::set_ports_for_test(Some(vec![port("/dev/ttyUSB0", "/dev/ttyUSB0")]));
+    let (mut s, id) = serial_session("/dev/ttyUSB0");
+    s.app.inspect(id);
+    let mut h = harness(s.app);
+    h.run_steps(3);
+    assert!(h
+        .query_by_label("/dev/ttyUSB0 is not plugged in.")
+        .is_none());
+}
+
+#[test]
+fn choosing_a_described_adapter_saves_the_device_name() {
+    crate::serial_ports::set_ports_for_test(Some(vec![
+        port("/dev/ttyUSB0", "FTDI FT232R, /dev/ttyUSB0"),
+        port("/dev/ttyUSB1", "Prolific PL2303, /dev/ttyUSB1"),
+    ]));
+    let (mut s, id) = serial_session("");
+    s.app.inspect(id);
+    let mut h = harness(s.app);
+    h.run_steps(3);
+    h.get_by_label("Prolific PL2303, /dev/ttyUSB1").click();
+    h.run_steps(3);
+    let saved = h
+        .state_mut()
+        .config
+        .session(id)
+        .unwrap()
+        .target
+        .line
+        .clone();
+    assert_eq!(saved, "/dev/ttyUSB1");
+}
+
+fn closed_serial_tab(app: &mut App, reason: &str) {
+    app.add_demo_tab("console", None, b"");
+    app.demo_closed_reason(reason);
+}
+
+#[test]
+fn a_missing_serial_port_says_so_and_offers_the_others() {
+    crate::serial_ports::set_ports_for_test(Some(vec![port("/dev/ttyUSB1", "FTDI, /dev/ttyUSB1")]));
+    let mut s = sample();
+    closed_serial_tab(
+        &mut s.app,
+        "unable to open connection: Opening serial port '/dev/ttyUSB7': No such file or directory",
+    );
+    let mut h = harness(s.app);
+    h.run_steps(3);
+    h.get_by_label("/dev/ttyUSB7 is not connected. Plug the adapter in and try again.");
+    // The system text stays as a second line.
+    h.get_by_label(
+        "unable to open connection: Opening serial port '/dev/ttyUSB7': No such file or directory",
+    );
+    h.get_by_label("Try again");
+    h.get_by_label("Use /dev/ttyUSB1 instead").click();
+    h.run_steps(3);
+    assert_eq!(
+        h.state_mut().focused_serial_line_for_test().as_deref(),
+        Some("/dev/ttyUSB1")
+    );
+}
+
+#[test]
+fn a_serial_port_without_access_or_in_use_says_what_to_do() {
+    crate::serial_ports::set_ports_for_test(Some(Vec::new()));
+    let mut s = sample();
+    closed_serial_tab(
+        &mut s.app,
+        "unable to open connection: Opening serial port '/dev/ttyUSB0': Permission denied",
+    );
+    let mut h = harness(s.app);
+    h.run_steps(3);
+    assert!(h
+        .query_by_label_contains("You don't have access to /dev/ttyUSB0")
+        .is_some());
+    assert!(h.query_by_label_contains("dialout or uucp").is_some());
+    h.state_mut()
+        .demo_closed_reason("unable to open connection: Opening 'COM3': Access is denied.");
+    h.run_steps(3);
+    h.get_by_label("COM3 is in use by another program. Close it there and try again.");
+}
