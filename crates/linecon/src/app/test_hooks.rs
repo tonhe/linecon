@@ -85,8 +85,20 @@ impl App {
         self.finish_update_step(UpdateEvent::Checked { manual, result });
     }
 
-    /// Delivers the outcome of an install, as the install thread would.
+    /// Waits for the running update thread to report, and leaves what it sent waiting
+    /// for the next frame to pick up.
+    pub fn hold_update_thread_result_for_test(&mut self) {
+        let rx = self.update_rx.take().expect("no update thread is running");
+        let event = rx.recv().expect("the update thread sent nothing");
+        let (tx, rx) = std::sync::mpsc::channel();
+        tx.send(event).expect("the channel is open");
+        self.update_rx = Some(rx);
+    }
+
+    /// Delivers the outcome of an install, as the install thread would. Like a real
+    /// delivery, it takes the channel, so an earlier thread's result is not read later.
     pub fn finish_update_install_for_test(&mut self, result: Result<(), String>) {
+        self.update_rx = None;
         self.offer_update("0.0.2", true);
         let UpdateState::Offered(offer) =
             std::mem::replace(&mut self.update_state, UpdateState::Idle)
@@ -105,6 +117,10 @@ impl App {
             unreachable!()
         };
         self.update_state = UpdateState::Installed(offer);
+    }
+
+    pub fn info_for_test(&self) -> Option<&str> {
+        self.info.as_deref()
     }
 
     pub fn show_info_for_test(&mut self, text: &str) {
@@ -131,6 +147,10 @@ impl App {
         self.palette.is_some()
     }
 
+    pub fn palette_selected_for_test(&self) -> Option<usize> {
+        self.palette.as_ref().map(|(_, selected)| *selected)
+    }
+
     pub fn open_connection_finder_with(&mut self, query: &str) {
         self.open_connection_finder();
         self.palette = Some((query.to_string(), 0));
@@ -151,9 +171,42 @@ impl App {
         *shared.failure.lock().unwrap() = Some(failure);
     }
 
+    /// Closes the focused pane with the engine's reason for failing to open.
+    pub fn demo_closed_reason(&mut self, reason: &str) {
+        let id = self.focused_pane().unwrap();
+        *self.panes[&id].pane.shared.status.lock().unwrap() = Status::Closed {
+            reason: Some(reason.into()),
+        };
+    }
+
+    /// The device the focused pane will open.
+    pub fn focused_serial_line_for_test(&self) -> Option<String> {
+        let id = self.focused_pane()?;
+        let line = self.panes[&id].pane.spec.settings.get("SerialLine");
+        line.map(str::to_string)
+    }
+
     pub fn demo_pending(&mut self, pending: Pending) {
         let id = self.focused_pane().unwrap();
         *self.panes[&id].pane.shared.pending.lock().unwrap() = Some(pending);
+    }
+
+    /// Drops the question the focused pane is showing, as answering it would.
+    pub fn clear_focused_pending_for_test(&mut self) {
+        let id = self.focused_pane().unwrap();
+        *self.panes[&id].pane.shared.pending.lock().unwrap() = None;
+    }
+
+    /// Makes the focused pane look like it connects through a jump host.
+    pub fn set_focused_jump_host_for_test(&mut self) {
+        let id = self.focused_pane().unwrap();
+        self.panes
+            .get_mut(&id)
+            .unwrap()
+            .pane
+            .spec
+            .settings
+            .set("ProxyHost", "bastion.example");
     }
 
     pub fn quick_open(&mut self, text: &str) {
@@ -169,6 +222,21 @@ impl App {
         let mut spec = self.spec_for(&target.host.clone(), None, &target, &user);
         spec.log_at_start = false;
         self.open_in_new_tab(spec);
+    }
+
+    /// Like `quick_open`, logging from the start as the root's settings say.
+    pub fn quick_open_logged(&mut self, text: &str) {
+        let (target, user) = parse_quick_connect(text).unwrap();
+        let spec = self.spec_for(&target.host.clone(), None, &target, &user);
+        self.open_in_new_tab(spec);
+    }
+
+    pub fn settings_section_for_test(&self) -> String {
+        format!("{:?}", self.settings_section)
+    }
+
+    pub fn start_focused_log_for_test(&self) -> Result<std::path::PathBuf, String> {
+        self.panes[&self.focused_pane().unwrap()].pane.start_log()
     }
 
     pub fn focused_log_for_test(&self) -> (bool, Option<std::path::PathBuf>) {
@@ -207,6 +275,34 @@ impl App {
     pub fn demo_files(&mut self, sftp: SftpPane) {
         let id = self.focused_pane().unwrap();
         self.panes.get_mut(&id).unwrap().sftp = Some(sftp);
+    }
+
+    /// True while the focused pane's file browser has a command in flight.
+    pub fn files_pane_busy(&self) -> bool {
+        let id = self.focused_pane().unwrap();
+        self.panes[&id]
+            .sftp
+            .as_ref()
+            .is_some_and(|s| s.state.lock().unwrap().busy)
+    }
+
+    pub fn files_open(&self) -> bool {
+        let id = self.focused_pane().unwrap();
+        self.panes.get(&id).unwrap().sftp.is_some()
+    }
+
+    /// Open the rename form on the focused pane's file browser.
+    pub fn demo_start_rename(&mut self, name: &str) {
+        let id = self.focused_pane().unwrap();
+        let sftp = self.panes.get_mut(&id).unwrap().sftp.as_mut().unwrap();
+        sftp.renaming = Some((name.into(), name.into()));
+    }
+
+    /// (new folder form open, rename form open) on the focused pane's file browser.
+    pub fn files_forms_open(&self) -> (bool, bool) {
+        let id = self.focused_pane().unwrap();
+        let sftp = self.panes.get(&id).unwrap().sftp.as_ref().unwrap();
+        (sftp.new_folder.is_some(), sftp.renaming.is_some())
     }
 
     pub fn set_focused_agent_access(&mut self, access: Access) {
@@ -251,12 +347,20 @@ impl App {
         self.renaming.is_some()
     }
 
+    pub fn marked_for_test(&self) -> Vec<Id> {
+        self.marked.clone()
+    }
+
     pub fn selected_for_test(&self) -> Option<Id> {
         self.selected_node
     }
 
     pub fn sidebar_open_for_test(&self) -> bool {
         self.sidebar_open
+    }
+
+    pub fn set_approve_hold_for_test(&mut self, hold: std::time::Duration) {
+        self.approve_hold = hold;
     }
 
     pub fn hide_sidebar_for_test(&mut self) {
@@ -285,6 +389,16 @@ impl App {
 
     pub fn vault_locked_for_test(&self) -> bool {
         self.vault.lock().unwrap().is_locked()
+    }
+
+    pub fn error_for_test(&self) -> Option<String> {
+        self.error.clone()
+    }
+
+    pub fn ask_paste_for_test(&mut self, text: &str) {
+        if let Some(id) = self.focused_pane() {
+            self.paste_confirm = Some((id, text.to_string()));
+        }
     }
 
     pub fn tab_count_for_test(&self) -> usize {
@@ -323,6 +437,19 @@ impl App {
             Some(Err(e)) => self.save_failed(e),
             None => {}
         }
+    }
+
+    pub fn config_has_folder_for_test(&self, name: &str) -> bool {
+        self.config.nodes.iter().any(|n| n.name() == name)
+    }
+
+    pub fn can_save_for_test(&self) -> bool {
+        self.can_save()
+    }
+
+    /// The save made when the program stops or restarts.
+    pub fn save_now_for_test(&mut self) {
+        self.save_now();
     }
 
     pub fn config_error_clear_for_test(&mut self) {
@@ -510,6 +637,25 @@ impl App {
     pub fn close_focused(&mut self) {
         let id = self.focused_pane().unwrap();
         self.close_pane(id);
+    }
+
+    /// Sets every pane live, as if each session were connected.
+    pub fn set_all_live_for_test(&mut self) {
+        for entry in self.panes.values() {
+            *entry.pane.shared.status.lock().unwrap() = Status::Live;
+        }
+    }
+
+    pub fn close_ask_pending_for_test(&self) -> bool {
+        self.close_ask.is_some()
+    }
+
+    pub fn quitting_for_test(&self) -> bool {
+        self.quitting
+    }
+
+    pub fn quit_for_test(&mut self) {
+        self.ask_to_close(&egui::Context::default(), CloseAsk::Quit);
     }
 }
 

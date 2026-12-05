@@ -62,15 +62,24 @@ impl Chord {
     }
 }
 
+/// Whether the events hold a press of `key` that is not an auto-repeat.
+pub(super) fn has_fresh_press(events: &[egui::Event], key: Key) -> bool {
+    events.iter().any(
+        |e| matches!(e, egui::Event::Key { key: k, pressed: true, repeat: false, .. } if *k == key),
+    )
+}
+
 fn arrow_name(key: &str) -> &str {
     key.strip_prefix("Arrow").unwrap_or(key)
 }
 
 /// Copy and paste have to reach text fields, and those only hear the keys themselves. A menu
 /// taking the keys would swallow them, so these two name their shortcut without claiming it.
+/// Send Break does the same: a native key equivalent repeats while held, and the window's own
+/// key handling can tell a repeat from a press.
 #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
 pub(super) fn window_handles_keys(command: &Command) -> bool {
-    matches!(command, Command::Copy | Command::Paste)
+    matches!(command, Command::Copy | Command::Paste | Command::SendBreak)
 }
 
 pub(super) type MenuColumn = (&'static str, Vec<Option<MenuEntry>>);
@@ -149,11 +158,14 @@ pub(super) fn menu_columns(updates: bool) -> Vec<MenuColumn> {
                 Some(Chord::Command("L")),
                 Command::FocusSidebar,
             ),
+            None,
+            item("Sessions in Sidebar", None, Command::ShowSessionsInSidebar),
             item(
-                "Switch Sidebar / Session Manager",
+                "Sessions in Separate Window",
                 None,
-                Command::ToggleSessionManagerPreference,
+                Command::ShowSessionsInWindow,
             ),
+            None,
             item(
                 "Command Palette…",
                 Some(Chord::Command("P")),
@@ -181,7 +193,7 @@ pub(super) fn menu_columns(updates: bool) -> Vec<MenuColumn> {
         "Session",
         vec![
             item("Reconnect", Some(Chord::Command("R")), Command::Reconnect),
-            item("Send Break", None, Command::SendBreak),
+            item("Send Break", Some(Chord::Command("J")), Command::SendBreak),
             None,
             item("Log Session", None, Command::ToggleLogging),
             item("Open Current Log", None, Command::OpenCurrentLog),
@@ -219,6 +231,39 @@ pub(super) fn menu_columns(updates: bool) -> Vec<MenuColumn> {
 }
 
 impl App {
+    /// Whether a menu item does anything right now. The sidebar items do nothing while the
+    /// sessions live in the separate window, the session items need an open session, and the
+    /// file browser needs an SSH one.
+    pub(super) fn menu_enabled(&self, command: &Command) -> bool {
+        let pane = self.focused_pane().and_then(|id| self.panes.get(&id));
+        match command {
+            Command::ToggleSidebar | Command::FocusSidebar => !self.config.use_session_manager,
+            Command::Reconnect
+            | Command::SendBreak
+            | Command::ToggleLogging
+            | Command::OpenCurrentLog
+            | Command::SplitRight
+            | Command::SplitDown
+            | Command::NextPane
+            | Command::PreviousPane
+            | Command::Search
+            | Command::ClosePane => pane.is_some(),
+            Command::ToggleFiles => {
+                pane.is_some_and(|e| e.pane.spec.settings.get("Protocol") == Some("ssh"))
+            }
+            _ => true,
+        }
+    }
+
+    /// Whether a menu item carries a mark: the place the sessions are shown.
+    pub(super) fn menu_checked(&self, command: &Command) -> bool {
+        match command {
+            Command::ShowSessionsInSidebar => !self.config.use_session_manager,
+            Command::ShowSessionsInWindow => self.config.use_session_manager,
+            _ => false,
+        }
+    }
+
     /// The menu row, where menus live inside the window.
     pub(super) fn menu_bar(&mut self, ui: &mut Ui) {
         let mut chosen = None;
@@ -232,11 +277,13 @@ impl App {
                                 ui.separator();
                             }
                             Some(entry) => {
-                                let mut button = egui::Button::new(entry.label);
+                                let checked = self.menu_checked(&entry.command);
+                                let mut button = egui::Button::selectable(checked, entry.label);
                                 if let Some(chord) = entry.shortcut {
                                     button = button.shortcut_text(chord.text());
                                 }
-                                if ui.add(button).clicked() {
+                                let enabled = self.menu_enabled(&entry.command);
+                                if ui.add_enabled(enabled, button).clicked() {
                                     chosen = Some(entry.command.clone());
                                     ui.close();
                                 }
@@ -342,12 +389,22 @@ mod tests {
         }
     }
 
+    /// A label that joins two things with a slash reads badly.
+    #[test]
+    fn no_menu_label_joins_two_names_with_a_slash() {
+        for (_, entries) in menu_columns(true) {
+            for entry in entries.into_iter().flatten() {
+                assert!(!entry.label.contains(" / "), "{}", entry.label);
+            }
+        }
+    }
+
     /// Everything the window has always answered to is still there.
     #[test]
     fn the_menus_name_every_shortcut() {
         let chords: Vec<Chord> = chords().into_iter().map(|(_, chord)| chord).collect();
         for key in [
-            ",", "B", "C", "D", "E", "F", "I", "K", "L", "O", "P", "R", "S", "T", "V", "W",
+            ",", "B", "C", "D", "E", "F", "I", "J", "K", "L", "O", "P", "R", "S", "T", "V", "W",
         ] {
             assert!(chords.contains(&Chord::Command(key)), "{key}");
         }
@@ -356,10 +413,30 @@ mod tests {
         assert!(chords.contains(&Chord::Alt("ArrowLeft")));
     }
 
+    fn press(repeat: bool) -> egui::Event {
+        egui::Event::Key {
+            key: Key::J,
+            physical_key: None,
+            pressed: true,
+            repeat,
+            modifiers: Modifiers::CTRL | Modifiers::SHIFT,
+        }
+    }
+
+    /// A held Send Break key sends one break, not a stream.
+    #[test]
+    fn a_repeated_key_is_not_a_fresh_press() {
+        assert!(has_fresh_press(&[press(false)], Key::J));
+        assert!(!has_fresh_press(&[press(true)], Key::J));
+        assert!(!has_fresh_press(&[], Key::J));
+        assert!(!has_fresh_press(&[press(false)], Key::K));
+    }
+
     #[test]
     fn native_menus_leave_copy_and_paste_to_the_window() {
         assert!(window_handles_keys(&Command::Copy));
         assert!(window_handles_keys(&Command::Paste));
+        assert!(window_handles_keys(&Command::SendBreak));
         assert!(!window_handles_keys(&Command::SessionSettings));
     }
 }
