@@ -463,6 +463,8 @@ pub struct App {
     fonts_installed: bool,
     dirty: bool,
     repaint: Option<Repaint>,
+    /// `--open`'s session, opened on the first frame so its connection can wake the window.
+    start_open: Option<String>,
     selected_node: Option<Id>,
     /// Panes to close once drawing has finished.
     closing: Vec<PaneId>,
@@ -757,6 +759,7 @@ impl App {
             fonts_installed: false,
             dirty: false,
             repaint: None,
+            start_open: None,
             selected_node: None,
             closing: Vec::new(),
             close_ask: None,
@@ -786,6 +789,28 @@ impl App {
         let remembered = remembered::load(&app.location);
         app.restore_remembered(remembered);
         app
+    }
+
+    /// What `--open` asked for: a saved session by name, or an `ssh://`, `telnet://` or
+    /// `raw://` link for a host that is not saved. A name that matches nothing says so
+    /// instead of being taken for a host.
+    pub fn set_start_open(&mut self, what: &str) {
+        self.start_open = Some(what.to_string());
+    }
+
+    pub fn open_on_start(&mut self, what: &str) {
+        fn find(nodes: &[Node], name: &str) -> Option<Id> {
+            nodes.iter().find_map(|node| match node {
+                Node::Session(s) if s.name == name => Some(s.id),
+                Node::Folder(f) => find(&f.children, name),
+                Node::Session(_) => None,
+            })
+        }
+        if let Some(id) = find(&self.config.nodes, what) {
+            self.open_saved(id);
+        } else if !what.contains("://") || !self.quick_connect_to(what) {
+            self.error = Some(format!("No saved session named \"{what}\"."));
+        }
     }
 
     /// Saves shortly after a change, so typing in a field is not a disk write per key.
@@ -1631,6 +1656,9 @@ impl App {
         if self.repaint.is_none() {
             let repaint_ctx = ctx.clone();
             self.repaint = Some(Arc::new(move || repaint_ctx.request_repaint()));
+        }
+        if let Some(what) = self.start_open.take() {
+            self.open_on_start(&what);
         }
         if !self.fonts_installed {
             style::install_fonts(&ctx);
