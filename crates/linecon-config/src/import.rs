@@ -562,15 +562,25 @@ pub fn read_windows_registry(kitty: bool) -> Result<ImportResult, String> {
     } else {
         r"HKCU\Software\SimonTatham\PuTTY\Sessions"
     };
-    let path = std::env::temp_dir().join(format!("linecon-reg-{}.reg", std::process::id()));
+    // A name nobody can guess, made here first so it is ours before the export writes it.
+    let path = std::env::temp_dir().join(crate::system_tool::unguessable_name(
+        "linecon-reg-",
+        ".reg",
+    )?);
+    std::fs::OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .open(&path)
+        .map_err(|e| e.to_string())?;
     use std::os::windows::process::CommandExt;
     const CREATE_NO_WINDOW: u32 = 0x0800_0000;
-    let status = std::process::Command::new("reg")
+    let status = std::process::Command::new(crate::system_tool::windows_program("reg", true))
         .args(["export", key, path.to_str().ok_or("bad temp path")?, "/y"])
         .creation_flags(CREATE_NO_WINDOW)
         .output()
         .map_err(|e| e.to_string())?;
     if !status.status.success() {
+        let _ = std::fs::remove_file(&path);
         return Err("no saved sessions were found in the registry".to_string());
     }
     let data = read_limited(&path).map_err(|e| e.to_string());
@@ -1533,12 +1543,15 @@ mod tests {
             apply(&mut config, &result).unwrap();
             start.elapsed()
         };
-        time(10_000);
-        let few = time(10_000);
-        let many = time(100_000);
+        // The fastest of several runs, so a slow moment on a shared machine does not count,
+        // and sizes big enough that the small one is not a few milliseconds of noise. Quadratic
+        // work would cost 100 times as much for ten times the sessions; the limit is 40.
+        let best = |count: usize| (0..5).map(|_| time(count)).min().unwrap();
+        let few = best(20_000);
+        let many = best(200_000);
         assert!(
-            many < few * 30,
-            "100000 sessions took {many:?}, 10000 took {few:?}"
+            many < few * 40,
+            "200000 sessions took {many:?}, 20000 took {few:?}"
         );
     }
 

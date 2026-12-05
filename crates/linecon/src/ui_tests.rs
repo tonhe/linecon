@@ -750,7 +750,82 @@ fn search_finds_scrollback_and_steps_between_matches() {
         ..Default::default()
     };
     search_step(&pane, &mut search, false);
-    assert!(search.no_match, "a bad pattern must not panic or match");
+    assert!(
+        search.no_match,
+        "unclosed bracket is plain text now and is not found"
+    );
+}
+
+/// A pane holding a few lines of device output, for the search tests.
+fn pane_with_output(lines: &[&str]) -> crate::pane::Pane {
+    use crate::pane::{Pane, PaneSpec};
+    use std::sync::Arc;
+    let spec = PaneSpec {
+        name: "s".into(),
+        session_id: None,
+        settings: linecon_engine::settings::Settings::raw("demo", 1),
+        policy: AlgorithmPolicy::modern(),
+        log: None,
+        log_at_start: false,
+        scrollback: 1000,
+        copy_on_select: true,
+        auto_reconnect: false,
+        accept_weak: false,
+        trust_new_host_keys: false,
+        password: None,
+    };
+    let pane = Pane::offline(spec, Arc::new(|| {}));
+    {
+        let mut core = pane.shared.core.lock().unwrap();
+        for line in lines {
+            core.feed(format!("{line}\r\n").as_bytes());
+        }
+    }
+    pane
+}
+
+#[test]
+fn search_reads_the_text_as_typed_and_ignores_case_unless_asked() {
+    use crate::terminal_view::{search_step, Search};
+    let pane = pane_with_output(&["Version 15.2(4)E10", "Gi1/0/1 unassigned"]);
+    let found = |query: &str| {
+        let mut search = Search {
+            query: query.into(),
+            ..Default::default()
+        };
+        search_step(&pane, &mut search, false);
+        search.current.is_some()
+    };
+    assert!(found("15.2("), "an open bracket is just a character");
+    assert!(found("15.2(4)"), "brackets are just characters");
+    assert!(!found("Gi1.0.1"), "a dot must not match a slash");
+    assert!(
+        found("Unassigned"),
+        "a capital must not make it case-sensitive"
+    );
+    assert!(found("e10"));
+
+    let with = |query: &str, regex: bool, match_case: bool| {
+        let mut search = Search {
+            query: query.into(),
+            regex,
+            match_case,
+            ..Default::default()
+        };
+        search_step(&pane, &mut search, false);
+        search
+    };
+    assert!(with("Gi1.0.1", true, false).current.is_some(), "pattern on");
+    assert!(with("Unassigned", false, true).no_match, "match case on");
+    assert!(with("unassigned", false, true).current.is_some());
+    assert!(with("UNASSIGNED", true, false).current.is_some());
+    // A pattern that cannot be read says so, not "none".
+    let bad = with("(", true, false);
+    assert!(bad.bad_pattern && !bad.no_match && bad.current.is_none());
+    assert!(
+        !with("(", false, false).bad_pattern,
+        "plain text is never a bad pattern"
+    );
 }
 
 #[test]
@@ -2469,6 +2544,35 @@ fn the_session_manager_lists_searches_and_edits() {
     assert!(!h.state().manager_open_for_test());
 }
 
+/// Hovering a session row says where it connects, in the sidebar and in the manager.
+#[test]
+fn hovering_a_session_row_shows_its_address() {
+    let mut s = sample();
+    let ops = s.app.config.add_identity("ops", "netadmin");
+    // Set on a folder above the session, so it has to be inherited.
+    let dc = s.app.config.nodes[0].id();
+    s.app.config.overrides_mut(dc).unwrap().identity = Some(ops);
+    let mut h = harness(s.app);
+    h.run_steps(2);
+    h.get_by_label("console-server").hover();
+    h.run_steps(8);
+    h.get_by_label("172.16.4.9:2003");
+    h.get_by_label("core-sw1").hover();
+    h.run_steps(8);
+    h.get_by_label("netadmin@10.20.0.2");
+    h.get_by_label("Bench console").hover();
+    h.run_steps(8);
+    h.get_by_label("/dev/ttyUSB0 9600");
+
+    h.key_press_modifiers(app_shortcut(), egui::Key::O);
+    h.run_steps(3);
+    assert!(h.state().manager_open_for_test());
+    // The sidebar still has its own row; the manager's is the later one.
+    h.get_all_by_label("core-sw2").last().unwrap().hover();
+    h.run_steps(8);
+    h.get_by_label("netadmin@10.20.0.3");
+}
+
 /// Choosing the manager means no sidebar at all, not a hidden one.
 #[test]
 fn choosing_the_session_manager_removes_the_sidebar_and_stays() {
@@ -3702,6 +3806,103 @@ fn a_proposal_can_be_changed_before_it_is_sent_and_every_call_is_logged() {
     assert!(read.get("text").is_none(), "{read}");
 }
 
+/// The approval box shows about ten lines. A proposal longer than that must not be sent on
+/// a click made before the rest of it has been on screen.
+#[test]
+fn a_proposal_too_long_to_show_is_not_sent_on_the_first_click() {
+    use serde_json::json;
+    let (mut h, host, id) = live_agent_pane();
+    let text = format!("show clock\n{}reload\n", "\n".repeat(60));
+    let (error, answer) = agent_call(
+        host.as_ref(),
+        "send_text",
+        json!({ "session": id, "text": text }),
+    );
+    assert!(!error, "{answer}");
+    h.run_steps(3);
+    // The whole text is one label, far taller than the 160 points the box gives it, so
+    // the last line is below what the person can see.
+    let shown = h.get_by_label_contains("reload").rect();
+    assert!(shown.height() > 160.0, "{shown:?}");
+    h.get_by_label("Approve").click();
+    h.run_steps(3);
+    assert_ne!(
+        agent_call(host.as_ref(), "get_proposal", json!({ "proposal": 1 })).1,
+        "sent",
+        "sent with most of the text never shown"
+    );
+    // Once the end has been scrolled into view, it can be approved.
+    let over = h.get_by_label_contains("reload").rect().left_top() + egui::vec2(20.0, 20.0);
+    h.hover_at(over);
+    h.event(egui::Event::MouseWheel {
+        unit: egui::MouseWheelUnit::Point,
+        delta: egui::vec2(0.0, -2000.0),
+        phase: egui::TouchPhase::Move,
+        source: egui::MouseWheelSource::Unknown,
+        modifiers: Default::default(),
+    });
+    h.run_steps(3);
+    h.get_by_label("Approve").click();
+    h.run_steps(3);
+    assert_eq!(
+        agent_call(host.as_ref(), "get_proposal", json!({ "proposal": 1 })).1,
+        "sent"
+    );
+}
+
+/// What a person types into a proposal at a password prompt is an answer to that prompt.
+/// The agent's own text is kept out of the log there, and the person's must be too.
+#[test]
+fn an_edited_answer_at_a_password_prompt_stays_out_of_the_agent_log() {
+    use serde_json::json;
+    let mut s = sample();
+    s.app.add_demo_tab(
+        "core-sw1",
+        Some(s.core_sw),
+        b"core-sw1>enable\r\nPassword: ",
+    );
+    s.app.config.mcp_enabled = true;
+    s.app.set_focused_live_for_test(true);
+    s.app.set_focused_agent_access(crate::mcp::Access::Ask);
+    let host = s.app.agent_host();
+    let mut h = harness(s.app);
+    h.run_steps(3);
+    let id = serde_json::from_str::<serde_json::Value>(
+        &agent_call(host.as_ref(), "list_sessions", json!({})).1,
+    )
+    .unwrap()[0]["session"]
+        .as_u64()
+        .unwrap();
+    agent_call(
+        host.as_ref(),
+        "send_text",
+        json!({ "session": id, "text": "\n" }),
+    );
+    h.run_steps(3);
+    h.get_by_label("Edit text").click();
+    h.run_steps(2);
+    h.get_by_role(egui::accesskit::Role::MultilineTextInput)
+        .focus();
+    h.run_steps(1);
+    h.key_press_modifiers(egui::Modifiers::COMMAND, egui::Key::A);
+    h.run_steps(1);
+    h.get_by_role(egui::accesskit::Role::MultilineTextInput)
+        .type_text("made-up-enable-word\n");
+    h.run_steps(2);
+    h.get_by_label("Send edited").click();
+    h.run_steps(3);
+    assert_eq!(
+        agent_call(host.as_ref(), "get_proposal", json!({ "proposal": 1 })).1,
+        "sent_edited"
+    );
+
+    let log = std::fs::read_to_string(h.state().agent_log_for_test()).unwrap();
+    assert!(
+        !log.contains("made-up-enable-word"),
+        "the answer typed at the password prompt is in the agent log"
+    );
+}
+
 /// Every control a screen reader can land on says what it is. Walks the accessibility tree
 /// of the main screens and fails on any button, field or choice with no name.
 #[test]
@@ -4592,13 +4793,56 @@ fn a_drag_selects_from_the_press_point() {
     assert_eq!(text.as_deref(), Some("beta"));
 }
 
+/// A device that accepts the connection and then says nothing, so the session
+/// stays connecting for as long as the test runs. (Nothing listening would
+/// refuse at once, and a session that has already closed by its first frame
+/// rightly does not take the keyboard: the test would then pass or fail with
+/// the machine's speed.)
+fn silent_device() -> u16 {
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let port = listener.local_addr().unwrap().port();
+    std::thread::spawn(move || {
+        let mut held = Vec::new();
+        while let Ok((stream, _)) = listener.accept() {
+            held.push(stream);
+        }
+    });
+    port
+}
+
 fn open_focus_app() -> (App, Id, &'static str) {
     let mut app = App::new(location());
-    let id = app
-        .config
-        .add_session(None, "focus-sw1", target("127.0.0.1"))
-        .unwrap();
+    let mut t = target("127.0.0.1");
+    t.port = Some(silent_device());
+    let id = app.config.add_session(None, "focus-sw1", t).unwrap();
     (app, id, "focus-sw1")
+}
+
+/// The other half of the rule: a session that has already failed by the time
+/// it is first drawn leaves the keyboard where it was.
+#[test]
+fn a_session_that_failed_at_once_leaves_the_keyboard_in_the_sidebar() {
+    let free = {
+        let l = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        l.local_addr().unwrap().port()
+    };
+    let mut app = App::new(location());
+    let mut t = target("127.0.0.1");
+    t.port = Some(free);
+    let id = app.config.add_session(None, "focus-sw1", t).unwrap();
+    let mut h = harness(app);
+    h.run();
+    h.get_by_label("focus-sw1").click();
+    h.run();
+    h.state_mut().open_saved_for_test(id);
+    // Let the refusal land before the first frame that draws the new pane.
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
+    while !h.state().focused_pane_closed_for_test() {
+        assert!(std::time::Instant::now() < deadline, "never closed");
+        std::thread::sleep(std::time::Duration::from_millis(5));
+    }
+    h.run_steps(4);
+    assert!(!h.state().keyboard_on_terminal_for_test(&h.ctx));
 }
 
 #[test]
@@ -4684,7 +4928,10 @@ fn splitting_a_pane_puts_the_keyboard_in_the_new_pane() {
     let (app, _, name) = open_focus_app();
     let mut h = harness(app);
     h.run();
-    h.state_mut().add_demo_tab("demo", None, b"hi");
+    // A session that stays up: the split copies it, and a copy that ended at
+    // once would (rightly) not take the keyboard.
+    let port = silent_device();
+    h.state_mut().quick_open(&format!("raw://127.0.0.1:{port}"));
     h.run_steps(3);
     h.get_by_label("Quick connect").click();
     h.run_steps(2);
@@ -4718,4 +4965,418 @@ fn a_fast_double_click_on_a_row_puts_the_keyboard_in_the_new_terminal() {
     h.run_steps(4);
     assert_eq!(h.state().tab_count_for_test(), 1);
     assert!(h.state().keyboard_on_terminal_for_test(&h.ctx));
+}
+
+/// The Logging section has a Browse button for the log folder and an Open button for the
+/// folder in use.
+#[test]
+fn log_folder_has_browse_and_open_buttons() {
+    let mut app = App::new(location());
+    app.inspect_root_for_test();
+    let mut h = harness(app);
+    h.run_steps(3);
+    h.get_by_label("Logging").click();
+    h.run_steps(3);
+    h.get_by_label("Browse...").click();
+    h.run_steps(3);
+    assert!(h.state().folder_pick_asked_for_test());
+    h.get_by_label("Open").click();
+    h.run_steps(3);
+    let folder = h
+        .state()
+        .revealed_for_test()
+        .expect("Open shows the folder");
+    assert!(folder.ends_with("logs"), "{folder:?}");
+    assert!(
+        folder.is_dir(),
+        "the folder is made so there is something to open"
+    );
+}
+
+/// A folder chosen in the chooser lands in the field.
+#[test]
+fn a_chosen_log_folder_is_kept() {
+    let mut app = App::new(location());
+    app.set_root_log_dir_for_test("/somewhere/logs");
+    assert_eq!(
+        app.root_log_dir_for_test().as_deref(),
+        Some("/somewhere/logs")
+    );
+}
+
+/// A log folder that is a file, or that cannot be written, is reported under the field.
+#[test]
+fn a_log_folder_that_is_a_file_is_reported() {
+    let dir = std::env::temp_dir().join(format!("linecon-logdir-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let file = dir.join("plain.txt");
+    std::fs::write(&file, b"x").unwrap();
+    let problem = crate::app::log_folder_problem_for_test(&file).expect("a file is no folder");
+    assert!(problem.contains("not a folder"), "{problem}");
+    assert!(crate::app::log_folder_problem_for_test(&dir.join("new/deeper")).is_none());
+    assert!(crate::app::log_folder_problem_for_test(&dir).is_none());
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// A folder the user cannot write to is reported, whatever its read-only flag says: the check
+/// writes and removes a probe file (mode 577 has write bits set, yet the owner cannot write). A new folder under it cannot be made either.
+#[cfg(unix)]
+#[test]
+fn a_log_folder_without_write_permission_is_reported() {
+    use std::os::unix::fs::PermissionsExt;
+    let dir = std::env::temp_dir().join(format!("linecon-logdir-perm-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(0o577)).unwrap();
+    let here = crate::app::log_folder_problem_for_test(&dir);
+    let below = crate::app::log_folder_problem_for_test(&dir.join("new/deeper"));
+    std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(0o755)).unwrap();
+    let _ = std::fs::remove_dir_all(&dir);
+    assert!(here.expect("not writable").contains("cannot be written to"));
+    assert!(below
+        .expect("not writable")
+        .contains("cannot be written to"));
+}
+
+/// Open reveals a folder only. If the typed path names a file, it is not handed to the
+/// system's default handler.
+#[test]
+fn the_open_button_never_opens_a_file() {
+    let dir = std::env::temp_dir().join(format!("linecon-open-file-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    let file = dir.join("plain.txt");
+    std::fs::write(&file, b"x").unwrap();
+    let mut app = App::new(location());
+    app.inspect_root_for_test();
+    app.set_root_log_dir_for_test(file.to_str().unwrap());
+    let mut h = harness(app);
+    h.run_steps(3);
+    h.get_by_label("Logging").click();
+    h.run_steps(3);
+    h.get_by_label("Open").click();
+    h.run_steps(3);
+    let revealed = h.state().revealed_for_test();
+    let _ = std::fs::remove_dir_all(&dir);
+    assert_eq!(revealed, None, "a file must not be opened");
+}
+
+/// The folder check touches the disk, so it runs off the UI thread and once per path.
+#[test]
+fn the_log_folder_check_runs_in_the_background_once_per_path() {
+    use std::sync::{atomic::AtomicUsize, atomic::Ordering, Arc};
+    let ctx = egui::Context::default();
+    let runs = Arc::new(AtomicUsize::new(0));
+    let ask = |path: &str| {
+        for _ in 0..500 {
+            if let Some(answer) = crate::app::cached_log_folder_problem_for_test(&ctx, path, &runs)
+            {
+                if answer.ends_with(path) {
+                    return answer;
+                }
+            }
+            std::thread::sleep(std::time::Duration::from_millis(10));
+        }
+        panic!("no answer for {path}");
+    };
+    // The first frame has no answer yet: the window did not wait.
+    assert!(crate::app::cached_log_folder_problem_for_test(&ctx, "/a/b", &runs).is_none());
+    ask("/a/b");
+    for _ in 0..5 {
+        crate::app::cached_log_folder_problem_for_test(&ctx, "/a/b", &runs);
+    }
+    assert_eq!(runs.load(Ordering::SeqCst), 1);
+    ask("/a/c");
+    assert_eq!(runs.load(Ordering::SeqCst), 2);
+}
+
+fn files_form_harness() -> Harness<'static, App> {
+    use crate::sftp_pane::SftpPane;
+    use linecon_engine::sftp::{Attrs, DirEntry};
+    let mut s = sample();
+    s.app
+        .add_demo_tab("core-sw1", Some(s.core_sw), SHOW_VERSION);
+    let mut h = harness(s.app);
+    h.run_steps(2);
+    h.state_mut().demo_files(SftpPane::demo(
+        "/home/netops",
+        vec![DirEntry {
+            name: "running-config.txt".into(),
+            attrs: Attrs {
+                size: Some(10),
+                permissions: Some(0o100644),
+                modified: None,
+            },
+        }],
+    ));
+    h.run_steps(3);
+    h
+}
+
+#[test]
+fn file_browser_new_folder_takes_the_keyboard_enter_confirms_esc_cancels() {
+    let mut h = files_form_harness();
+    h.get_by_label("New folder").click();
+    h.run_steps(3);
+    assert!(
+        has_keyboard(&h, "Folder name"),
+        "the folder name field must have the keyboard"
+    );
+    h.key_press(egui::Key::Escape);
+    h.run_steps(3);
+    assert_eq!(
+        h.state().files_forms_open(),
+        (false, false),
+        "Esc must cancel"
+    );
+    h.get_by_label("New folder").click();
+    h.run_steps(3);
+    h.get_by_label("Folder name").type_text("logs");
+    h.run_steps(2);
+    h.key_press(egui::Key::Enter);
+    h.run_steps(3);
+    assert_eq!(
+        h.state().files_forms_open(),
+        (false, false),
+        "Enter must create and close"
+    );
+}
+
+#[test]
+fn file_browser_form_takes_the_keyboard_in_each_pane_that_opens_one() {
+    use crate::sftp_pane::SftpPane;
+    let mut h = files_form_harness();
+    h.state_mut().demo_start_rename("running-config.txt");
+    h.run_steps(3);
+    assert!(has_keyboard(&h, "Rename running-config.txt"));
+    // A second tab with its own browser and a form already open: its field takes the
+    // keyboard too, even though the first pane's form had been focused.
+    h.ctx.memory_mut(|m| {
+        if let Some(id) = m.focused() {
+            m.surrender_focus(id);
+        }
+    });
+    h.state_mut().add_demo_tab("edge-rtr1", None, SHOW_VERSION);
+    h.state_mut()
+        .demo_files(SftpPane::demo("/home/netops", Vec::new()));
+    h.state_mut().demo_start_rename("startup-config.txt");
+    h.run_steps(3);
+    assert!(
+        has_keyboard(&h, "Rename startup-config.txt"),
+        "the second pane's rename field must have the keyboard"
+    );
+}
+
+#[test]
+fn file_browser_rename_takes_the_keyboard_enter_confirms_esc_cancels() {
+    let mut h = files_form_harness();
+    h.state_mut().demo_start_rename("running-config.txt");
+    h.run_steps(3);
+    assert!(
+        has_keyboard(&h, "Rename running-config.txt"),
+        "the rename field must have the keyboard"
+    );
+    h.key_press(egui::Key::Escape);
+    h.run_steps(3);
+    assert_eq!(
+        h.state().files_forms_open(),
+        (false, false),
+        "Esc must cancel"
+    );
+    h.state_mut().demo_start_rename("running-config.txt");
+    h.run_steps(3);
+    h.get_by_label("Rename running-config.txt").type_text("x");
+    h.run_steps(2);
+    h.key_press(egui::Key::Enter);
+    h.run_steps(3);
+    assert_eq!(
+        h.state().files_forms_open(),
+        (false, false),
+        "Enter must rename and close"
+    );
+}
+
+const OTHER_WINDOW_NOTICE: &str = "Another linecon0 window has these settings open";
+
+/// A window that cannot save says so across the top, with the sidebar hidden as well, and
+/// its settings panel does not claim that changes are saved.
+#[test]
+fn a_second_window_says_plainly_that_it_cannot_save() {
+    let shared = location();
+    let _first = App::new(shared.clone());
+    let mut second = App::new(shared);
+    second.hide_sidebar_for_test();
+    let mut h = harness(second);
+    h.run_steps(3);
+    h.get_by_label_contains(OTHER_WINDOW_NOTICE);
+    h.get_by_label("Try again");
+    h.state_mut().inspect_root_for_test();
+    h.run_steps(3);
+    assert!(h.query_by_label("Changes are saved").is_none());
+    h.get_by_label("Not saved");
+}
+
+/// Once the other window has closed, the second one takes over and reads the file again.
+#[test]
+fn a_second_window_takes_over_when_the_first_closes() {
+    let shared = location();
+    let mut first = App::new(shared.clone());
+    first.config.add_folder(None, "from the first window");
+    first.mark_dirty_for_test();
+    first.save_for_test();
+    let mut second = App::new(shared.clone());
+    second.config.add_folder(None, "lost in the second window");
+    second.mark_dirty_for_test();
+    let mut h = harness(second);
+    h.run_steps(2);
+    h.get_by_label("Try again").click();
+    h.run_steps(2);
+    // Still open, so still refused.
+    h.get_by_label("Try again");
+    drop(first);
+    h.get_by_label("Try again").click();
+    h.run_steps(3);
+    assert!(h.query_by_label("Try again").is_none());
+    h.state_mut().mark_dirty_for_test();
+    h.state_mut().save_for_test();
+    let saved = std::fs::read_to_string(shared.config_file()).unwrap();
+    assert!(saved.contains("from the first window"));
+    assert!(!saved.contains("lost in the second window"));
+}
+
+fn serial_session(line: &str) -> (Sample, Id) {
+    let mut s = sample();
+    let id = s
+        .app
+        .config
+        .add_session(
+            None,
+            "console",
+            Target {
+                protocol: linecon_config::Protocol::Serial,
+                line: line.into(),
+                ..Default::default()
+            },
+        )
+        .unwrap();
+    (s, id)
+}
+
+fn port(name: &str, label: &str) -> crate::serial_ports::PortInfo {
+    crate::serial_ports::PortInfo {
+        name: name.into(),
+        label: label.into(),
+    }
+}
+
+#[test]
+fn serial_settings_say_when_no_adapter_is_found() {
+    crate::serial_ports::set_ports_for_test(Some(Vec::new()));
+    let (mut s, id) = serial_session("");
+    s.app.inspect(id);
+    let mut h = harness(s.app);
+    h.run_steps(3);
+    h.get_by_label("No serial adapters found. Plug one in, or type the device name.");
+}
+
+#[test]
+fn serial_settings_say_when_the_saved_adapter_is_unplugged() {
+    crate::serial_ports::set_ports_for_test(Some(vec![port(
+        "/dev/ttyUSB1",
+        "FTDI FT232R, /dev/ttyUSB1",
+    )]));
+    let (mut s, id) = serial_session("/dev/ttyUSB0");
+    s.app.inspect(id);
+    let mut h = harness(s.app);
+    h.run_steps(3);
+    h.get_by_label("/dev/ttyUSB0 is not plugged in.");
+    assert!(h
+        .query_by_label("No serial adapters found. Plug one in, or type the device name.")
+        .is_none());
+    // Adapters stay offered, with what they are.
+    h.get_by_label("FTDI FT232R, /dev/ttyUSB1");
+}
+
+#[test]
+fn serial_settings_stay_quiet_when_the_adapter_is_there() {
+    crate::serial_ports::set_ports_for_test(Some(vec![port("/dev/ttyUSB0", "/dev/ttyUSB0")]));
+    let (mut s, id) = serial_session("/dev/ttyUSB0");
+    s.app.inspect(id);
+    let mut h = harness(s.app);
+    h.run_steps(3);
+    assert!(h
+        .query_by_label("/dev/ttyUSB0 is not plugged in.")
+        .is_none());
+}
+
+#[test]
+fn choosing_a_described_adapter_saves_the_device_name() {
+    crate::serial_ports::set_ports_for_test(Some(vec![
+        port("/dev/ttyUSB0", "FTDI FT232R, /dev/ttyUSB0"),
+        port("/dev/ttyUSB1", "Prolific PL2303, /dev/ttyUSB1"),
+    ]));
+    let (mut s, id) = serial_session("");
+    s.app.inspect(id);
+    let mut h = harness(s.app);
+    h.run_steps(3);
+    h.get_by_label("Prolific PL2303, /dev/ttyUSB1").click();
+    h.run_steps(3);
+    let saved = h
+        .state_mut()
+        .config
+        .session(id)
+        .unwrap()
+        .target
+        .line
+        .clone();
+    assert_eq!(saved, "/dev/ttyUSB1");
+}
+
+fn closed_serial_tab(app: &mut App, reason: &str) {
+    app.add_demo_tab("console", None, b"");
+    app.demo_closed_reason(reason);
+}
+
+#[test]
+fn a_missing_serial_port_says_so_and_offers_the_others() {
+    crate::serial_ports::set_ports_for_test(Some(vec![port("/dev/ttyUSB1", "FTDI, /dev/ttyUSB1")]));
+    let mut s = sample();
+    closed_serial_tab(
+        &mut s.app,
+        "unable to open connection: Opening serial port '/dev/ttyUSB7': No such file or directory",
+    );
+    let mut h = harness(s.app);
+    h.run_steps(3);
+    h.get_by_label("/dev/ttyUSB7 is not connected. Plug the adapter in and try again.");
+    // The system text stays as a second line.
+    h.get_by_label(
+        "unable to open connection: Opening serial port '/dev/ttyUSB7': No such file or directory",
+    );
+    h.get_by_label("Try again");
+    h.get_by_label("Use /dev/ttyUSB1 instead").click();
+    h.run_steps(3);
+    assert_eq!(
+        h.state_mut().focused_serial_line_for_test().as_deref(),
+        Some("/dev/ttyUSB1")
+    );
+}
+
+#[test]
+fn a_serial_port_without_access_or_in_use_says_what_to_do() {
+    crate::serial_ports::set_ports_for_test(Some(Vec::new()));
+    let mut s = sample();
+    closed_serial_tab(
+        &mut s.app,
+        "unable to open connection: Opening serial port '/dev/ttyUSB0': Permission denied",
+    );
+    let mut h = harness(s.app);
+    h.run_steps(3);
+    assert!(h
+        .query_by_label_contains("You don't have access to /dev/ttyUSB0")
+        .is_some());
+    assert!(h.query_by_label_contains("dialout or uucp").is_some());
+    h.state_mut()
+        .demo_closed_reason("unable to open connection: Opening 'COM3': Access is denied.");
+    h.run_steps(3);
+    h.get_by_label("COM3 is in use by another program. Close it there and try again.");
 }
