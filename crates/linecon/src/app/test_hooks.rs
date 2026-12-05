@@ -185,6 +185,17 @@ impl App {
         self.palette_items().into_iter().map(|i| i.label).collect()
     }
 
+    pub fn focused_agent_mark_for_test(&self) -> Option<&'static str> {
+        self.agent_mark(self.focused_pane()?).map(|(text, _)| text)
+    }
+
+    pub fn palette_hints_for_test(&self) -> Vec<(String, String)> {
+        self.palette_items()
+            .into_iter()
+            .map(|i| (i.label, i.hint))
+            .collect()
+    }
+
     pub fn info_for_test(&self) -> Option<&str> {
         self.info.as_deref()
     }

@@ -170,7 +170,7 @@ linecon0 can act as an [MCP](https://modelcontextprotocol.io) server so an AI ag
 choose. These are live sessions on real equipment, and output from a device could contain text that tries to
 instruct the agent, so everything is opt-in:
 
-- The server is off until you start it from the command palette.
+- The server is off until you turn on "Allow agent access" in Settings or start it from the command palette. While it is on, the window shows "Agent access on" along the bottom, with a way to turn it off, and a pane only shows its agent label while an agent could really use it.
 - Each pane starts with no access, and you grant it one pane at a time from the palette. No mode is ever saved, and
   agents have no way to change one.
 - Read lets an agent see the pane. Ask also lets it propose input, and you approve, edit or deny each proposal with the

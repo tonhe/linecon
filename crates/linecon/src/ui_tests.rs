@@ -1280,6 +1280,62 @@ fn agent_access_is_off_until_granted_pane_by_pane() {
     );
 }
 
+/// Agent access has a switch in Settings, shows a steady mark while it is on, and no
+/// pane claims an agent can see it once it is off (#257, #258, #261).
+#[test]
+fn agent_access_has_a_switch_a_mark_and_no_stale_pane_label() {
+    use crate::mcp::Access;
+    let mut s = sample();
+    s.app
+        .add_demo_tab("core-sw1", Some(s.core_sw), SHOW_VERSION);
+    s.app.inspect_root_for_test();
+    let mut h = harness(s.app);
+    h.run_steps(3);
+    assert!(h.query_by_label("Agent access on").is_none());
+    let switch = h.get_by_label("Allow agent access");
+    switch.scroll_to_me();
+    h.run_steps(2);
+    h.get_by_label("Allow agent access").click();
+    h.run_steps(3);
+    assert!(h.state().config.mcp_enabled);
+    h.get_by_label("Agent access on");
+    h.state_mut().set_focused_agent_access(Access::Read);
+    assert_eq!(
+        h.state().focused_agent_mark_for_test(),
+        Some("agent can read this")
+    );
+
+    // The mark offers to turn it off again, and the pane stops claiming anything.
+    h.key_press(egui::Key::Escape);
+    h.run_steps(3);
+    assert!(h.state().settings_open_for_test().is_none());
+    h.get_by_label("Agent access on").click();
+    h.run_steps(5);
+    h.get_by_label("Turn off").click();
+    h.run_steps(3);
+    assert!(!h.state().config.mcp_enabled);
+    assert!(h.query_by_label("Agent access on").is_none());
+    assert_eq!(h.state().focused_agent_mark_for_test(), None);
+}
+
+/// The palette entry says whether agent access is on (#257).
+#[test]
+fn the_agent_access_palette_entry_says_whether_it_is_on() {
+    let mut s = sample();
+    s.app
+        .add_demo_tab("core-sw1", Some(s.core_sw), SHOW_VERSION);
+    let hint = |app: &crate::app::App| {
+        app.palette_hints_for_test()
+            .into_iter()
+            .find(|(label, _)| label.starts_with("Agent access: "))
+            .unwrap()
+            .1
+    };
+    assert_eq!(hint(&s.app), "off");
+    s.app.config.mcp_enabled = true;
+    assert_eq!(hint(&s.app), "on");
+}
+
 /// Window chrome meets WCAG AA on every theme it can appear on.
 #[test]
 fn chrome_text_meets_contrast_minimums_on_every_theme() {
@@ -14514,6 +14570,19 @@ fn a_typed_password_says_it_is_not_saved_until_save_password_is_pressed() {
     h.get_by_label("Save password").click();
     h.run_steps(3);
     assert!(h.query_by_label("Not saved yet").is_none());
+}
+
+/// Turning agent access off takes every pane's grant with it (#533 review).
+#[test]
+fn turning_agent_access_off_and_on_does_not_bring_grants_back() {
+    use crate::mcp::Access;
+    let (mut h, _host, _id) = live_agent_pane();
+    h.state_mut().set_focused_agent_access(Access::Control);
+    h.state_mut().config.mcp_enabled = false;
+    h.run_steps(3);
+    h.state_mut().config.mcp_enabled = true;
+    h.run_steps(3);
+    assert_eq!(h.state().focused_agent_access_for_test(), Access::None);
 }
 
 fn menu_app() -> egui_kittest::Harness<'static, App> {

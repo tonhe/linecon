@@ -1627,6 +1627,20 @@ impl App {
                     .color(chrome.muted),
                 );
                 ui.separator();
+                if ui
+                    .checkbox(&mut self.config.mcp_enabled, "Allow agent access")
+                    .changed()
+                {
+                    changed = true;
+                }
+                ui.label(
+                    RichText::new(
+                        "Lets a local AI tool read or type in the panes you choose. Each pane \
+                         starts with no access; give it from the command palette. Off by default.",
+                    )
+                    .color(chrome.muted),
+                );
+                ui.separator();
                 // Stored the other way round, so an old file means "ask".
                 let mut ask = !self.config.skip_close_confirm;
                 if ui
