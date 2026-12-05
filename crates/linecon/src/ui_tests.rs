@@ -434,7 +434,6 @@ fn saved_password_logs_in_without_asking() {
             log_at_start: false,
             scrollback: 1000,
             copy_on_select: true,
-            backspace_key: Default::default(),
             auto_reconnect: false,
             accept_weak: true,
             trust_new_host_keys: false,
@@ -627,7 +626,6 @@ fn a_dropped_connection_reconnects_when_asked_to() {
         log_at_start: false,
         scrollback: 1000,
         copy_on_select: true,
-        backspace_key: Default::default(),
         auto_reconnect: true,
         accept_weak: false,
         trust_new_host_keys: false,
@@ -735,7 +733,6 @@ fn legacy_toggle_reaches_an_ssh1_only_device() {
         log_at_start: false,
         scrollback: 1000,
         copy_on_select: true,
-        backspace_key: Default::default(),
         auto_reconnect: false,
         accept_weak: true,
         trust_new_host_keys: false,
@@ -781,7 +778,6 @@ fn search_finds_scrollback_and_steps_between_matches() {
         log_at_start: false,
         scrollback: 10_000,
         copy_on_select: true,
-        backspace_key: Default::default(),
         auto_reconnect: false,
         accept_weak: false,
         trust_new_host_keys: false,
@@ -856,7 +852,6 @@ fn pane_with_output(lines: &[&str]) -> crate::pane::Pane {
         log_at_start: false,
         scrollback: 1000,
         copy_on_select: true,
-        backspace_key: Default::default(),
         auto_reconnect: false,
         accept_weak: false,
         trust_new_host_keys: false,
@@ -2124,7 +2119,6 @@ fn real_devices_through_the_window_path() {
             log_at_start: false,
             scrollback: 1000,
             copy_on_select: true,
-            backspace_key: Default::default(),
             auto_reconnect: false,
             accept_weak: resolved.legacy_algorithms.value,
             trust_new_host_keys: false,
@@ -3691,7 +3685,6 @@ fn the_trust_setting_only_covers_new_hosts() {
                 log_at_start: false,
                 scrollback: 1000,
                 copy_on_select: true,
-                backspace_key: Default::default(),
                 auto_reconnect: false,
                 accept_weak: true,
                 trust_new_host_keys: true,
@@ -5296,10 +5289,63 @@ fn highlighting_is_a_terminal_setting_that_applies_at_once() {
             .value
     };
     assert!(!resolved(&h), "off unless asked for");
+    h.get_by_label("Highlight states and addresses")
+        .scroll_to_me();
+    h.run_steps(3);
     h.get_by_label("Highlight states and addresses").click();
     h.run_steps(3);
     assert!(resolved(&h));
     screenshot(&mut h, "highlighting");
+}
+
+/// Right-clicks the middle of the first pane of the first window.
+fn right_click_terminal(h: &mut Harness<'static, App>) {
+    let at = h.state().window_pane_rects_for_test(0)[0].1.center();
+    h.hover_at(at);
+    h.run();
+    for pressed in [true, false] {
+        h.event(egui::Event::PointerButton {
+            pos: at,
+            button: egui::PointerButton::Secondary,
+            pressed,
+            modifiers: egui::Modifiers::NONE,
+        });
+        h.run();
+    }
+    h.run_steps(2);
+}
+
+#[test]
+fn right_click_menu_is_an_option_and_paste_stays_the_default() {
+    let s = sample();
+    let core_sw = s.core_sw;
+    let mut app = s.app;
+    app.add_demo_tab("core-sw1", Some(core_sw), b"hello\r\n");
+    let mut h = harness(app);
+    h.run_steps(3);
+    assert_eq!(
+        h.state()
+            .config_for_test()
+            .resolve(core_sw)
+            .unwrap()
+            .right_click
+            .value,
+        linecon_config::RightClick::Paste
+    );
+    right_click_terminal(&mut h);
+    assert!(
+        h.query_by_label("Copy").is_none(),
+        "no menu while right-click pastes"
+    );
+    h.state_mut()
+        .config
+        .overrides_mut(core_sw)
+        .unwrap()
+        .right_click = Some(linecon_config::RightClick::Menu);
+    h.run_steps(3);
+    right_click_terminal(&mut h);
+    assert!(h.query_by_label("Copy").is_some(), "the menu has Copy");
+    assert!(h.query_by_label("Paste").is_some(), "the menu has Paste");
 }
 
 #[test]
@@ -6126,7 +6172,6 @@ fn a_key_passphrase_is_never_sent_as_a_password() {
         log_at_start: false,
         scrollback: 1000,
         copy_on_select: true,
-        backspace_key: Default::default(),
         auto_reconnect: false,
         accept_weak: true,
         trust_new_host_keys: false,
@@ -6277,7 +6322,6 @@ fn a_second_tab_on_the_same_key_does_not_ask_again() {
             log_at_start: false,
             scrollback: 1000,
             copy_on_select: true,
-            backspace_key: Default::default(),
             auto_reconnect: false,
             accept_weak: true,
             trust_new_host_keys: false,
@@ -6439,7 +6483,6 @@ fn a_saved_key_passphrase_connects_without_asking() {
             log_at_start: false,
             scrollback: 1000,
             copy_on_select: true,
-            backspace_key: Default::default(),
             auto_reconnect: false,
             accept_weak: true,
             trust_new_host_keys: false,
@@ -6523,7 +6566,6 @@ fn a_drag_selects_from_the_press_point() {
         log_at_start: false,
         scrollback: 100,
         copy_on_select: false,
-        backspace_key: Default::default(),
         auto_reconnect: false,
         accept_weak: false,
         trust_new_host_keys: false,
@@ -6550,6 +6592,7 @@ fn a_drag_selects_from_the_press_point() {
             &theme,
             14.0,
             false,
+            Default::default(),
             true,
             &Default::default(),
             &mut anchor,
