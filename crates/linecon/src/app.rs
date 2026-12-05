@@ -86,7 +86,7 @@ impl Layout {
         }
     }
 
-    fn split(&mut self, target: PaneId, new: PaneId, vertical: bool) -> bool {
+    fn split_in(&mut self, target: PaneId, new: PaneId, vertical: bool) -> bool {
         match self {
             Layout::Leaf(id) if *id == target => {
                 *self = Layout::Split {
@@ -99,8 +99,57 @@ impl Layout {
             }
             Layout::Leaf(_) => false,
             Layout::Split { a, b, .. } => {
-                a.split(target, new, vertical) || b.split(target, new, vertical)
+                a.split_in(target, new, vertical) || b.split_in(target, new, vertical)
             }
+        }
+    }
+
+    /// Splits a pane. When its row (or column) already runs the same way, every pane in
+    /// that run gets an equal share, instead of only the split pane being halved.
+    fn split(&mut self, target: PaneId, new: PaneId, vertical: bool) -> bool {
+        let done = self.split_in(target, new, vertical);
+        if done {
+            self.even_out(new, vertical);
+        }
+        done
+    }
+
+    fn even_out(&mut self, new: PaneId, vertical: bool) {
+        let Layout::Split {
+            vertical: v, a, b, ..
+        } = self
+        else {
+            return;
+        };
+        if *v != vertical {
+            // Another direction: the run is further in.
+            a.even_out(new, vertical);
+            b.even_out(new, vertical);
+            return;
+        }
+        let mut inside = Vec::new();
+        self.panes(&mut inside);
+        if !inside.contains(&new) {
+            return;
+        }
+        self.equalize(vertical);
+    }
+
+    /// Sets the ratios in a run of splits going one way, keeping its shape, so each part
+    /// gets the same share. Returns how many parts the run has.
+    fn equalize(&mut self, vertical: bool) -> usize {
+        match self {
+            Layout::Split {
+                vertical: v,
+                ratio,
+                a,
+                b,
+            } if *v == vertical => {
+                let (left, right) = (a.equalize(vertical), b.equalize(vertical));
+                *ratio = left as f32 / (left + right) as f32;
+                left + right
+            }
+            _ => 1,
         }
     }
 
@@ -1709,5 +1758,60 @@ mod tests {
         assert!(l.remove(1));
         assert_eq!(l, Layout::Leaf(3));
         assert!(!l.remove(3));
+    }
+
+    /// How much of the width (or height, for `vertical`) a pane gets, as a fraction.
+    fn share(layout: &Layout, id: PaneId, vertical: bool) -> f32 {
+        match layout {
+            Layout::Leaf(_) => 1.0,
+            Layout::Split {
+                vertical: v,
+                ratio,
+                a,
+                b,
+            } => {
+                let mut in_a = Vec::new();
+                a.panes(&mut in_a);
+                let (child, part) = if in_a.contains(&id) {
+                    (a, *ratio)
+                } else {
+                    (b, 1.0 - *ratio)
+                };
+                share(child, id, vertical) * if *v == vertical { part } else { 1.0 }
+            }
+        }
+    }
+
+    #[test]
+    fn splitting_the_same_way_again_shares_the_space_equally() {
+        let mut l = Layout::Leaf(1);
+        for new in 2..=4 {
+            assert!(l.split(new - 1, new, false));
+        }
+        for id in 1..=4 {
+            assert!((share(&l, id, false) - 0.25).abs() < 1e-5, "pane {id}");
+        }
+    }
+
+    #[test]
+    fn splitting_a_middle_pane_the_same_way_shares_equally_too() {
+        let mut l = Layout::Leaf(1);
+        assert!(l.split(1, 2, false));
+        assert!(l.split(2, 3, false));
+        assert!(l.split(1, 4, false));
+        for id in 1..=4 {
+            assert!((share(&l, id, false) - 0.25).abs() < 1e-5, "pane {id}");
+        }
+    }
+
+    #[test]
+    fn splitting_the_other_way_halves_only_that_pane() {
+        let mut l = Layout::Leaf(1);
+        assert!(l.split(1, 2, false));
+        assert!(l.split(2, 3, true));
+        assert!((share(&l, 1, false) - 0.5).abs() < 1e-5);
+        assert!((share(&l, 2, false) - 0.5).abs() < 1e-5);
+        assert!((share(&l, 2, true) - 0.5).abs() < 1e-5);
+        assert!((share(&l, 3, true) - 0.5).abs() < 1e-5);
     }
 }
