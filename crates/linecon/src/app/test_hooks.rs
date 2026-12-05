@@ -146,6 +146,16 @@ impl App {
         self.update_state = UpdateState::Installed(offer);
     }
 
+    pub fn change_passphrase_open_for_test(&self) -> bool {
+        self.change_passphrase.is_some()
+    }
+
+    pub fn change_passphrase_error_for_test(&self) -> Option<String> {
+        self.change_passphrase
+            .as_ref()
+            .and_then(|c| c.error.clone())
+    }
+
     pub fn export_snippets_into_for_test(&mut self, dir: &std::path::Path) {
         self.export_snippets_into(dir);
     }
@@ -487,7 +497,7 @@ impl App {
 
     /// Every menu entry's label with the key it shows, or nothing.
     pub fn session_menu_hints_for_test(&self) -> Vec<(String, String)> {
-        menus::menu_columns(false)
+        menus::menu_columns(false, false)
             .into_iter()
             .flat_map(|(_, entries)| entries)
             .flatten()

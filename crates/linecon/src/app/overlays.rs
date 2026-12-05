@@ -32,6 +32,28 @@ pub(super) struct Unlock {
     >,
 }
 
+/// The change passphrase dialog: the current passphrase, then the new one twice.
+#[derive(Default)]
+pub(super) struct ChangePassphrase {
+    pub(super) current: Zeroizing<String>,
+    pub(super) new: Zeroizing<String>,
+    pub(super) repeat: Zeroizing<String>,
+    pub(super) error: Option<String>,
+    pub(super) focused: bool,
+    /// The current passphrase being checked and the new key derived, both slow on purpose.
+    pub(super) working: Option<
+        std::sync::mpsc::Receiver<
+            Result<
+                (
+                    linecon_config::secrets::EncryptedFile,
+                    linecon_config::secrets::NewPassphrase,
+                ),
+                linecon_config::secrets::SecretError,
+            >,
+        >,
+    >,
+}
+
 /// What the unlock prompt says when opening the saved passwords fails.
 pub(crate) fn unlock_error_text(e: &linecon_config::secrets::SecretError) -> String {
     use linecon_config::secrets::SecretError;
@@ -361,6 +383,13 @@ impl App {
             Command::SessionSettings,
         );
         add("Global settings", &shortcut(","), Command::GlobalSettings);
+        if self.vault.lock().unwrap().uses_file() {
+            add(
+                "Change passphrase…",
+                "for saved passwords",
+                Command::ChangePassphrase,
+            );
+        }
         add(
             "Appearance: follow theme",
             "",
@@ -694,6 +723,146 @@ impl App {
             ctx.memory_mut(|m| m.surrender_focus(egui::Id::unique("linecon-palette-input")));
         } else {
             self.palette = Some((query, selected));
+        }
+    }
+
+    /// Opens the change passphrase dialog, or says why there is nothing to change yet.
+    pub(super) fn ask_to_change_passphrase(&mut self) {
+        let vault = self.vault.lock().unwrap();
+        if !vault.uses_file() {
+            return;
+        }
+        if vault.is_new() {
+            drop(vault);
+            self.info = Some(
+                "There is no passphrase yet. One is chosen when the first password is saved."
+                    .to_string(),
+            );
+            return;
+        }
+        drop(vault);
+        self.change_passphrase = Some(ChangePassphrase::default());
+    }
+
+    pub(super) fn change_passphrase_overlay(&mut self, ctx: &egui::Context, chrome: &Chrome) {
+        let Some(mut change) = self.change_passphrase.take() else {
+            return;
+        };
+        let mut close = false;
+        if let Some(working) = &change.working {
+            match working.try_recv() {
+                Ok(Ok((opened, new))) => {
+                    change.working = None;
+                    match self.vault.lock().unwrap().change_passphrase(opened, new) {
+                        Ok(()) => {
+                            self.info =
+                                Some("The passphrase for saved passwords was changed.".to_string());
+                            close = true;
+                        }
+                        Err(e) => change.error = Some(e.to_string()),
+                    }
+                }
+                Ok(Err(e)) => {
+                    change.error = Some(unlock_error_text(&e));
+                    change.current.clear();
+                    change.working = None;
+                }
+                Err(std::sync::mpsc::TryRecvError::Empty) => {
+                    ctx.request_repaint_after(Duration::from_millis(50));
+                }
+                Err(std::sync::mpsc::TryRecvError::Disconnected) => {
+                    change.error = Some("Could not change the passphrase.".to_string());
+                    change.working = None;
+                }
+            }
+        }
+        let working = change.working.is_some();
+        let mut submit = false;
+        let first = egui::Id::unique("linecon-passphrase-current");
+        let screen = ctx.content_rect();
+        egui::Area::new(egui::Id::unique("linecon-change-passphrase"))
+            .order(egui::Order::Foreground)
+            .fixed_pos(pos2(screen.center().x - 200.0, screen.top() + 90.0))
+            .show(ctx, |ui| {
+                Frame::popup(ui.style()).fill(chrome.raised).inner_margin(Margin::same(14)).show(ui, |ui| {
+                    ui.set_width(380.0);
+                    ui.label(RichText::new("Change passphrase").size(15.0));
+                    ui.label(RichText::new(
+                        "Saved passwords stay as they are. The new passphrase cannot be recovered if forgotten.",
+                    ).color(chrome.muted));
+                    let fields: [(&str, &str, &mut Zeroizing<String>); 3] = [
+                        ("Current passphrase", "linecon-passphrase-current", &mut change.current),
+                        ("New passphrase", "linecon-passphrase-new", &mut change.new),
+                        ("New passphrase again", "linecon-passphrase-repeat", &mut change.repeat),
+                    ];
+                    for (name, id, text) in fields {
+                        let label = ui.label(name).id;
+                        let edit = TextEdit::singleline(&mut **text)
+                            .password(true)
+                            .id(egui::Id::unique(id))
+                            .desired_width(f32::INFINITY);
+                        ui.add_enabled(!working, edit).labelled_by(label);
+                    }
+                    if !change.focused {
+                        ui.memory_mut(|m| m.request_focus(first));
+                        change.focused = true;
+                    }
+                    if let Some(error) = &change.error {
+                        ui.label(RichText::new(error).color(chrome.danger));
+                    }
+                    ui.horizontal(|ui| {
+                        if working {
+                            ui.spinner();
+                            ui.label(RichText::new("Changing…").color(chrome.muted));
+                        } else {
+                            submit = ui.button("Change").clicked()
+                                || ui.input(|i| i.key_pressed(Key::Enter));
+                        }
+                        close = close
+                            || ui.button("Cancel").clicked()
+                            || ui.input(|i| i.key_pressed(Key::Escape));
+                    });
+                });
+            });
+        if submit && !working && !close {
+            if change.current.is_empty() {
+                change.error = Some("Type the current passphrase.".to_string());
+            } else if change.new.is_empty() {
+                change.error = Some("Type a new passphrase.".to_string());
+            } else if *change.new != *change.repeat {
+                change.error = Some("The new passphrases do not match.".to_string());
+                change.repeat.clear();
+            } else {
+                // Off this thread, so the window keeps drawing while the keys are derived.
+                let file = self.vault.lock().unwrap().file().to_path_buf();
+                let current = change.current.clone();
+                let new = change.new.clone();
+                let (tx, rx) = std::sync::mpsc::channel();
+                let repaint = ctx.clone();
+                std::thread::spawn(move || {
+                    let _ = tx.send(
+                        linecon_config::secrets::EncryptedFile::prepare_passphrase_change(
+                            &file, &current, &new,
+                        ),
+                    );
+                    repaint.request_repaint();
+                });
+                change.working = Some(rx);
+                change.error = None;
+            }
+        }
+        if close {
+            ctx.memory_mut(|m| {
+                for id in [
+                    "linecon-passphrase-current",
+                    "linecon-passphrase-new",
+                    "linecon-passphrase-repeat",
+                ] {
+                    m.surrender_focus(egui::Id::unique(id));
+                }
+            });
+        } else {
+            self.change_passphrase = Some(change);
         }
     }
 

@@ -123,8 +123,9 @@ pub(super) fn menu_checkable(command: &Command) -> bool {
     )
 }
 
-/// Everything the menus offer. `None` is a separator.
-pub(super) fn menu_columns(updates: bool) -> Vec<MenuColumn> {
+/// Everything the menus offer. `None` is a separator. `passphrase` is true when saved
+/// passwords are kept in the encrypted file, whose passphrase can be changed.
+pub(super) fn menu_columns(updates: bool, passphrase: bool) -> Vec<MenuColumn> {
     let mut app = vec![item("About linecon0", None, Command::About)];
     if updates {
         app.push(item("Check for Updates…", None, Command::CheckForUpdates));
@@ -135,6 +136,9 @@ pub(super) fn menu_columns(updates: bool) -> Vec<MenuColumn> {
         Some(Chord::Command(",")),
         Command::GlobalSettings,
     ));
+    if passphrase {
+        app.push(item("Change Passphrase…", None, Command::ChangePassphrase));
+    }
     let mut file = vec![
         item("New Tab", Some(Chord::Command("T")), Command::NewTab),
         item(
@@ -320,6 +324,13 @@ pub(super) fn menu_columns(updates: bool) -> Vec<MenuColumn> {
 }
 
 impl App {
+    pub(super) fn menu_columns(&self) -> Vec<MenuColumn> {
+        menu_columns(
+            self.update_key.is_some(),
+            self.vault.lock().unwrap().uses_file(),
+        )
+    }
+
     /// Whether a menu item does anything right now. The sidebar items do nothing while the
     /// sessions live in the separate window, the session items need an open session, and the
     /// file browser needs an SSH one.
@@ -363,7 +374,7 @@ impl App {
     /// The menu row, where menus live inside the window.
     pub(super) fn menu_bar(&mut self, ui: &mut Ui) {
         let mut chosen = None;
-        let columns = menu_columns(self.update_key.is_some());
+        let columns = self.menu_columns();
         let tear_off_problem = self.tear_off_problem(self.current);
         let targets = self.menu_move_targets(self.current);
         ui.horizontal_centered(|ui| {
@@ -570,7 +581,7 @@ mod tests {
     use super::*;
 
     fn chords() -> Vec<(&'static str, Chord)> {
-        menu_columns(true)
+        menu_columns(true, true)
             .into_iter()
             .flat_map(|(_, entries)| entries)
             .flatten()
@@ -591,7 +602,7 @@ mod tests {
     /// A label that joins two things with a slash reads badly.
     #[test]
     fn no_menu_label_joins_two_names_with_a_slash() {
-        for (_, entries) in menu_columns(true) {
+        for (_, entries) in menu_columns(true, true) {
             for entry in entries.into_iter().flatten() {
                 assert!(!entry.label.contains(" / "), "{}", entry.label);
             }
