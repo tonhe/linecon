@@ -1647,6 +1647,37 @@ fn a_refused_download_is_explained_and_no_restart_is_offered() {
 }
 
 #[test]
+fn a_failed_install_keeps_the_card_open_with_what_to_do_next() {
+    let mut h = harness(app_with_updates(Some(false)));
+    h.state_mut().hide_sidebar_for_test();
+    h.state_mut()
+        .finish_update_install_for_test(Err("the download stopped halfway".to_string()));
+    h.run_steps(3);
+    h.get_by_label_contains("could not be installed");
+    h.get_by_label_contains("the download stopped halfway");
+    h.get_by_label_contains("Nothing was changed");
+    h.get_by_label("Open download page");
+    h.get_by_label("Close");
+    h.get_by_label("Try again").click();
+    h.run_steps(3);
+    // The real install thread may already have failed again, so only the old text going
+    // away says that Try again started a new attempt.
+    assert!(
+        h.query_by_label_contains("the download stopped halfway")
+            .is_none(),
+        "Try again did not start a new attempt"
+    );
+    h.state_mut()
+        .finish_update_install_for_test(Err("still failing".to_string()));
+    h.run_steps(3);
+    h.get_by_label("Close").click();
+    h.run_steps(3);
+    assert!(h
+        .query_by_label_contains("could not be installed")
+        .is_none());
+}
+
+#[test]
 fn restarting_says_how_many_sessions_it_closes() {
     let mut h = harness(app_with_updates(Some(false)));
     h.state_mut().add_demo_tab("one", None, b"");
