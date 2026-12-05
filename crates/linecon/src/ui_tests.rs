@@ -7084,6 +7084,14 @@ fn tab_window_hit_test_picks_window_in_front() {
     );
 }
 
+/// The pane's session is connected, so closing it asks first: answers Close.
+fn answer_close_ask(h: &mut Harness<'static, App>) {
+    assert!(h.state().close_ask_pending_for_test());
+    h.get_by_label("Close").click();
+    h.run_steps(3);
+    assert!(!h.state().close_ask_pending_for_test());
+}
+
 /// The target window closing during a drag cancels it, and so does the source window.
 #[test]
 fn tab_window_target_closes_mid_drag() {
@@ -7097,6 +7105,7 @@ fn tab_window_target_closes_mid_drag() {
     h.state_mut()
         .choose_native_menu_for_test(&ctx, 0, crate::app::Command::ClosePane);
     h.run_steps(3);
+    answer_close_ask(&mut h);
     assert!(!h.state().tab_dragging_for_test());
     h.state_mut().release_tab_drag_for_test();
     h.run_steps(3);
@@ -7110,6 +7119,7 @@ fn tab_window_target_closes_mid_drag() {
     h.state_mut()
         .choose_native_menu_for_test(&ctx, 0, crate::app::Command::ClosePane);
     h.run_steps(3);
+    answer_close_ask(&mut h);
     assert!(!h.state().tab_dragging_for_test());
     assert_eq!(h.state().window_tabs_for_test(), [vec!["alpha"]]);
 }
