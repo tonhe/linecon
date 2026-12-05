@@ -417,6 +417,15 @@ impl App {
             .is_some_and(|s| s.state.lock().unwrap().busy)
     }
 
+    /// Makes the focused pane's file browser show a finished download in `dir`.
+    pub fn files_pane_finish_download(&mut self, notice: &str, dir: &std::path::Path) {
+        let id = self.focused_pane().unwrap();
+        let sftp = self.panes[&id].sftp.as_ref().unwrap();
+        let mut s = sftp.state.lock().unwrap();
+        s.info = Some(notice.to_string());
+        s.saved_dir = Some(dir.to_path_buf());
+    }
+
     pub fn files_open(&self) -> bool {
         let id = self.focused_pane().unwrap();
         self.panes.get(&id).unwrap().sftp.is_some()

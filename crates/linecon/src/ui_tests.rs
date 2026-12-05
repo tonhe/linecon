@@ -14508,3 +14508,24 @@ fn ctrl_right_click_opens_the_menu_while_right_click_pastes() {
     assert!(h.query_by_label("Select All").is_some());
     assert!(h.query_by_label("Split Down").is_some());
 }
+
+/// A finished download says where it went and offers to show it.
+#[test]
+fn a_finished_download_offers_show_in_folder_and_can_be_dismissed() {
+    let mut h = files_harness();
+    let dir = std::path::PathBuf::from("/home/netops/Downloads");
+    h.state_mut()
+        .files_pane_finish_download("Saved vlan.dat (25.0 MB) to Downloads", &dir);
+    h.run_steps(3);
+    h.get_by_label("Saved vlan.dat (25.0 MB) to Downloads");
+    h.get_by_label("Show in folder").click();
+    h.run_steps(3);
+    assert_eq!(
+        h.state().revealed_for_test().as_deref(),
+        Some(dir.as_path())
+    );
+    h.get_by_label("Dismiss").click();
+    h.run_steps(3);
+    assert!(h.query_by_label("Show in folder").is_none());
+    assert!(h.query_by_label_contains("Saved vlan.dat").is_none());
+}
