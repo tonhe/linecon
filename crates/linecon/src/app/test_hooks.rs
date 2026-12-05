@@ -373,6 +373,10 @@ impl App {
         self.vault.lock().unwrap().is_locked()
     }
 
+    pub fn error_for_test(&self) -> Option<String> {
+        self.error.clone()
+    }
+
     pub fn ask_paste_for_test(&mut self, text: &str) {
         if let Some(id) = self.focused_pane() {
             self.paste_confirm = Some((id, text.to_string()));
