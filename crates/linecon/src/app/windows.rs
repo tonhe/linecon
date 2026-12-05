@@ -461,6 +461,15 @@ impl App {
         }
     }
 
+    /// Gives the main window the title an extra window gets: its active tab, and the app.
+    pub(super) fn name_main_window(&mut self, ctx: &egui::Context) {
+        let title = self.window_title(0);
+        if title != self.main_title {
+            ctx.send_viewport_cmd(egui::ViewportCommand::Title(title.clone()));
+            self.main_title = title;
+        }
+    }
+
     /// A tab's name: what the device calls itself, else the session's name.
     pub(super) fn tab_title(&self, tab: &Tab) -> String {
         let Some(entry) = self.panes.get(&tab.focused) else {

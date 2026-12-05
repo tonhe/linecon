@@ -905,6 +905,11 @@ impl App {
         self.window_title(window)
     }
 
+    /// The title last sent to the main window.
+    pub fn main_title_for_test(&self) -> &str {
+        &self.main_title
+    }
+
     pub fn tab_dragging_for_test(&self) -> bool {
         self.tab_drag.is_some()
     }
