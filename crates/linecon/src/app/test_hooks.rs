@@ -87,6 +87,36 @@ impl App {
         state.running > 0 || !state.ready.is_empty()
     }
 
+    /// Leaves `n` imported passwords waiting for a passphrase, as if read from `file`.
+    pub fn lock_imports_for_test(&mut self, n: usize, file: Option<&str>) {
+        let state = &mut self.imported_passwords;
+        state.locked = (0..n as u64)
+            .map(|owner| linecon_config::securecrt_crypto::PendingPassword {
+                owner,
+                encrypted: "not a real password".to_string(),
+            })
+            .collect();
+        state.file = file.map(str::to_string);
+    }
+
+    pub fn imported_locked_for_test(&self) -> usize {
+        self.imported_passwords.locked.len()
+    }
+
+    pub fn imported_wrong_for_test(&mut self, wrong: bool) {
+        self.imported_passwords.wrong_passphrase = wrong;
+    }
+
+    /// Looks as if `n` passwords are being tried against a passphrase.
+    pub fn imported_checking_for_test(&mut self, n: usize) {
+        self.imported_passwords.checking = n;
+        self.imported_passwords.running = 1;
+    }
+
+    pub fn imported_running_for_test(&self) -> usize {
+        self.imported_passwords.running
+    }
+
     pub fn set_update_key(&mut self, key: [u8; 32]) {
         self.update_key = Some(key);
     }

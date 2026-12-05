@@ -65,6 +65,7 @@
 - Imports from ~/.ssh/config, PuTTY and KiTTY (registry, .reg, portable files) and SecureCRT, by palette
   or by dropping files on the window. SecureCRT passwords go to the secret store, and other tools' stored passwords are not imported. Snippets with folder scope.
   A SecureCRT XML export nested more than 128 levels deep is refused, names and settings longer than 512 bytes are cut, a folder path is held to 512 bytes, and a long ssh config imports in linear time.
+- The SecureCRT passphrase prompt names the import file, reads correctly for one password, does nothing until a passphrase is typed, stays open with "Checking N passwords" while it works, clears its wrong-passphrase message when the field changes, and takes Esc only when it has the keyboard. A skipped prompt comes back with "Decrypt imported passwords" in the palette (#251 to #256).
   A file dropped on the window is refused over 32 MB unread, as File > Import does.
   Importing a file again asks before adding sessions that are already there (same name, address and user): Skip existing is the default, Import as copies puts them in a numbered folder, and nothing is changed or deleted.
 

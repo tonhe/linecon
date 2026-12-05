@@ -24,6 +24,14 @@ pub(super) struct ImportedPasswords {
     pub(super) passphrase: Zeroizing<String>,
     pub(super) wrong_passphrase: bool,
     pub(super) tried_passphrase: bool,
+    /// The file the passwords came from, when they came from one.
+    pub(super) file: Option<String>,
+    /// How many passwords are being tried with the passphrase just typed.
+    pub(super) checking: usize,
+    /// Skipped for now. The prompt can be brought back until the app closes.
+    pub(super) dismissed: bool,
+    /// The field had the keyboard on the last frame drawn.
+    pub(super) keyboard: bool,
 }
 
 /// "1 imported password was skipped. That session will ask." and its plural.
@@ -33,6 +41,34 @@ fn unsaved_notice(n: usize, what: &str) -> String {
     } else {
         format!("{n} imported passwords were {what}. Those sessions will ask.")
     }
+}
+
+fn saved_notice(n: usize) -> String {
+    if n == 1 {
+        "Saved 1 imported password.".to_string()
+    } else {
+        format!("Saved {n} imported passwords.")
+    }
+}
+
+/// What the passphrase prompt says is waiting, naming the file when it is known.
+fn protected_text(count: usize, file: Option<&str>) -> String {
+    let what = match (count, file) {
+        (1, Some(f)) => format!("1 password from {f} is"),
+        (n, Some(f)) => format!("{n} passwords from {f} are"),
+        (1, None) => "1 imported password is".to_string(),
+        (n, None) => format!("{n} imported passwords are"),
+    };
+    format!(
+        "{what} protected by the passphrase set in SecureCRT. It is used once here and is not saved."
+    )
+}
+
+/// Whether the prompt for the SecureCRT passphrase should be on screen.
+pub(super) fn prompt_wanted(state: &ImportedPasswords) -> bool {
+    !state.dismissed
+        && ((!state.locked.is_empty() && state.running == 0)
+            || (state.checking > 0 && state.running > 0))
 }
 
 impl App {
@@ -68,8 +104,14 @@ impl App {
                 state.ready.extend(outcome.opened);
                 state.unreadable += outcome.unreadable;
                 state.wrong_passphrase = state.tried_passphrase && !outcome.locked.is_empty();
+                if !outcome.locked.is_empty() {
+                    state.dismissed = false;
+                }
                 state.locked.extend(outcome.locked);
             }
+        }
+        if state.running == 0 {
+            state.checking = 0;
         }
         if state.ready.is_empty() {
             self.report_imported_passwords();
@@ -113,7 +155,10 @@ impl App {
     /// Says how the passwords went once they are all dealt with.
     pub(super) fn report_imported_passwords(&mut self) {
         let state = &mut self.imported_passwords;
-        if state.running > 0 || !state.ready.is_empty() || !state.locked.is_empty() {
+        if state.running > 0
+            || !state.ready.is_empty()
+            || (!state.locked.is_empty() && !state.dismissed)
+        {
             return;
         }
         let (saved, unreadable) = (state.saved, state.unreadable);
@@ -123,7 +168,7 @@ impl App {
         state.saved = 0;
         state.unreadable = 0;
         state.tried_passphrase = false;
-        let mut message = format!("Saved {saved} imported passwords.");
+        let mut message = saved_notice(saved);
         if unreadable > 0 {
             message.push_str(&format!(
                 " {unreadable} were in an older format, so those sessions will ask."
@@ -132,14 +177,40 @@ impl App {
         self.info = Some(message);
     }
 
-    /// Asks for the passphrase set in SecureCRT, when its passwords will not open without one.
-    pub(super) fn imported_passphrase_overlay(&mut self, ctx: &egui::Context, chrome: &Chrome) {
+    /// Brings back the passphrase prompt after it was skipped.
+    pub(super) fn ask_for_imported_passphrase_again(&mut self) {
         let state = &mut self.imported_passwords;
-        if state.locked.is_empty() || state.running > 0 || self.unlock.is_some() {
+        if state.locked.is_empty() {
             return;
         }
-        let count = state.locked.len();
+        state.dismissed = false;
+        state.wrong_passphrase = false;
+    }
+
+    /// True when a skipped prompt can still be brought back.
+    pub(super) fn imported_prompt_skipped(&self) -> bool {
+        self.imported_passwords.dismissed && !self.imported_passwords.locked.is_empty()
+    }
+
+    /// Asks for the passphrase set in SecureCRT, when its passwords will not open without one.
+    pub(super) fn imported_passphrase_overlay(&mut self, ctx: &egui::Context, chrome: &Chrome) {
+        if self.unlock.is_some() || !prompt_wanted(&self.imported_passwords) {
+            self.imported_passwords.keyboard = false;
+            return;
+        }
+        let state = &mut self.imported_passwords;
+        let checking = state.checking > 0;
+        let count = if checking {
+            state.checking
+        } else {
+            state.locked.len()
+        };
         let mut decision = None;
+        let input_id = egui::Id::unique("linecon-import-passphrase-input");
+        // Whether the field had the keyboard on the last frame. egui takes focus away from a
+        // field on Esc before the frame is drawn, so this has to be remembered. Esc is for the
+        // prompt only then. A menu or the palette closing on that Esc owned it, not the prompt.
+        let had_keyboard = state.keyboard;
         let screen = ctx.content_rect();
         egui::Area::new(egui::Id::unique("linecon-import-passphrase"))
             .order(egui::Order::Foreground)
@@ -154,24 +225,23 @@ impl App {
                             .label(RichText::new("SecureCRT configuration passphrase").size(15.0));
                         ui.add_space(4.0);
                         ui.label(
-                            RichText::new(format!(
-                                "{count} imported passwords are protected by the passphrase set \
-                                 in SecureCRT. It is used once here and is not saved."
-                            ))
-                            .color(chrome.muted),
+                            RichText::new(protected_text(count, state.file.as_deref()))
+                                .color(chrome.muted),
                         );
                         ui.add_space(8.0);
-                        let input = secret_edit(
-                            ui,
-                            &mut state.passphrase,
-                            egui::Id::unique("linecon-import-passphrase-input"),
-                            true,
-                        )
-                        .labelled_by(title.id);
-                        if !input.has_focus() && !input.lost_focus() {
+                        let input = secret_edit(ui, &mut state.passphrase, input_id, !checking)
+                            .labelled_by(title.id);
+                        // Take the keyboard only when nothing else has it, so a menu or the
+                        // palette opened over the prompt keeps its own Esc and Enter.
+                        if !checking && ctx.memory(|m| m.focused().is_none()) {
                             input.request_focus();
                         }
-                        if state.wrong_passphrase {
+                        if input.changed() {
+                            state.wrong_passphrase = false;
+                        }
+                        state.keyboard = input.has_focus();
+                        let typed = !state.passphrase.is_empty();
+                        if state.wrong_passphrase && !checking {
                             ui.label(
                                 RichText::new("\u{26a0} That passphrase does not open them.")
                                     .color(chrome.danger),
@@ -179,13 +249,31 @@ impl App {
                         }
                         ui.add_space(8.0);
                         ui.horizontal(|ui| {
-                            if ui.button("Decrypt").clicked()
-                                || (input.lost_focus() && ui.input(|i| i.key_pressed(Key::Enter)))
+                            if checking {
+                                ui.spinner();
+                                ui.label(
+                                    RichText::new(format!(
+                                        "Checking {}\u{2026}",
+                                        transfer::counted(count, "password")
+                                    ))
+                                    .color(chrome.muted),
+                                );
+                            }
+                            let decrypt =
+                                ui.add_enabled(typed && !checking, egui::Button::new("Decrypt"));
+                            if decrypt.clicked()
+                                || (typed
+                                    && !checking
+                                    && input.lost_focus()
+                                    && ui.input(|i| i.key_pressed(Key::Enter)))
                             {
                                 decision = Some(true);
                             }
-                            if ui.button("Skip").clicked()
-                                || ui.input(|i| i.key_pressed(Key::Escape))
+                            let skip = ui.add_enabled(!checking, egui::Button::new("Skip"));
+                            if skip.clicked()
+                                || (!checking
+                                    && had_keyboard
+                                    && ui.input(|i| i.key_pressed(Key::Escape)))
                             {
                                 decision = Some(false);
                             }
@@ -198,10 +286,11 @@ impl App {
                 let passphrase = std::mem::take(&mut state.passphrase);
                 state.tried_passphrase = true;
                 state.wrong_passphrase = false;
+                state.checking = locked.len();
                 self.decrypt_imported_passwords(locked, passphrase);
             }
             Some(false) => {
-                state.locked.clear();
+                state.dismissed = true;
                 state.passphrase = Zeroizing::new(String::new());
                 state.wrong_passphrase = false;
                 state.tried_passphrase = false;
@@ -209,5 +298,24 @@ impl App {
             }
             None => {}
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn one_password_reads_in_the_singular() {
+        assert_eq!(
+            unsaved_notice(1, "skipped"),
+            "1 imported password was skipped. That session will ask."
+        );
+        assert_eq!(
+            unsaved_notice(1, "not saved"),
+            "1 imported password was not saved. That session will ask."
+        );
+        assert_eq!(saved_notice(1), "Saved 1 imported password.");
+        assert_eq!(saved_notice(2), "Saved 2 imported passwords.");
     }
 }

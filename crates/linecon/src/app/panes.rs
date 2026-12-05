@@ -194,7 +194,7 @@ impl App {
             || self.pending_connect_all.is_some()
             || self.pending_import.is_some()
             || self.close_ask.is_some()
-            || !self.imported_passwords.locked.is_empty();
+            || prompt_wanted(&self.imported_passwords);
         let has_pending = entry.pane.shared.pending.lock().unwrap().is_some();
         // A field that had the keyboard last frame may have just given it up on this very key,
         // which was for the field. Only these keys do that. Anything else typed once a field
