@@ -2,6 +2,12 @@
 
 use super::*;
 
+/// The search box of a pane. It has to be the same id every frame, or nothing can ask for
+/// the keyboard on it.
+pub(super) fn search_field_id(id: PaneId) -> egui::Id {
+    egui::Id::unique(("linecon-search", id))
+}
+
 impl App {
     pub(super) fn other_widget_has_focus(&self, ctx: &egui::Context) -> bool {
         let focused = ctx.memory(|m| m.focused());
@@ -269,7 +275,7 @@ impl App {
             );
         }
 
-        self.search_bar(ui, id, rect, chrome);
+        self.search_bar(ui, id, rect, font_size, chrome);
         self.connection_card(ui, id, rect, chrome);
     }
 
@@ -315,17 +321,24 @@ impl App {
         }
     }
 
-    pub(super) fn search_bar(&mut self, ui: &mut Ui, id: PaneId, rect: Rect, chrome: &Chrome) {
+    pub(super) fn search_bar(
+        &mut self,
+        ui: &mut Ui,
+        id: PaneId,
+        rect: Rect,
+        font_size: f32,
+        chrome: &Chrome,
+    ) {
         let Some(entry) = self.panes.get_mut(&id) else {
             return;
         };
         if !entry.search.open {
             return;
         }
-        let area = Rect::from_min_size(
-            pos2(rect.right() - 316.0, rect.top() + 8.0),
-            vec2(308.0, 38.0),
-        );
+        let current = terminal_view::match_rect(&entry.pane, rect, font_size, ui, &entry.search);
+        let area = terminal_view::search_bar_rect(rect, current);
+        entry.search.bar = Some(area);
+        entry.search.match_rect = current;
         let mut child = ui.new_child(UiBuilder::new().max_rect(area));
         Frame::new()
             .fill(chrome.raised)
@@ -333,35 +346,19 @@ impl App {
             .corner_radius(8)
             .inner_margin(Margin::symmetric(8, 5))
             .show(&mut child, |ui| {
-                ui.horizontal(|ui| {
-                    let edit = TextEdit::singleline(&mut entry.search.query)
-                        .id(egui::Id::unique("linecon-search"))
-                        .hint_text("Search scrollback")
-                        .desired_width(170.0)
-                        .frame(Frame::new());
-                    let response = ui.add(edit);
-                    ui.ctx().accesskit_node_builder(response.id, |node| {
-                        node.set_label("Search scrollback")
-                    });
-                    let enter = response.lost_focus() && ui.input(|i| i.key_pressed(Key::Enter));
-                    if response.changed() {
-                        entry.search.current = None;
-                        terminal_view::search_step(&entry.pane, &mut entry.search, false);
-                    }
-                    if enter {
-                        let back = ui.input(|i| i.modifiers.shift);
-                        terminal_view::search_step(&entry.pane, &mut entry.search, back);
-                        response.request_focus();
-                    }
-                    if entry.search.bad_pattern {
-                        ui.label(RichText::new("bad pattern").color(chrome.danger).small());
-                    } else if entry.search.no_match {
-                        ui.label(RichText::new("none").color(chrome.danger).small());
-                    }
+                // The bar keeps its width whatever it says, so nothing is pushed out of the
+                // pane: the buttons stay put and the text box gives way.
+                ui.set_width((area.width() - 18.0).max(0.0));
+                ui.with_layout(egui::Layout::right_to_left(Align::Center), |ui| {
+                    // A text field gives up focus on Escape before this runs.
+                    let escape = ui.input(|i| i.key_pressed(Key::Escape));
+                    let close = ui.button("×").clicked();
+                    let down = ui.button("↓").clicked();
+                    let up = ui.button("↑").clicked();
                     let mut toggled = false;
                     for (flag, text, hint) in [
-                        (&mut entry.search.match_case, "Aa", "Match case"),
                         (&mut entry.search.regex, ".*", "Read as a pattern"),
+                        (&mut entry.search.match_case, "Aa", "Match case"),
                     ] {
                         if ui
                             .selectable_label(*flag, text)
@@ -372,21 +369,37 @@ impl App {
                             toggled = true;
                         }
                     }
-                    if toggled {
+                    if entry.search.bad_pattern {
+                        ui.label(RichText::new("bad pattern").color(chrome.danger).small());
+                    } else if entry.search.no_match {
+                        ui.label(RichText::new("none").color(chrome.danger).small());
+                    }
+                    let edit = TextEdit::singleline(&mut entry.search.query)
+                        .id(search_field_id(id))
+                        .hint_text("Search scrollback")
+                        .desired_width(ui.available_width().max(20.0))
+                        .frame(Frame::new());
+                    let response = ui.add(edit);
+                    ui.ctx().accesskit_node_builder(response.id, |node| {
+                        node.set_label("Search scrollback")
+                    });
+                    let enter = response.lost_focus() && ui.input(|i| i.key_pressed(Key::Enter));
+                    if response.changed() || toggled {
                         entry.search.current = None;
                         terminal_view::search_step(&entry.pane, &mut entry.search, false);
                     }
-                    if ui.button("↑").clicked() {
+                    if enter {
+                        let back = ui.input(|i| i.modifiers.shift);
+                        terminal_view::search_step(&entry.pane, &mut entry.search, back);
+                        response.request_focus();
+                    }
+                    if up {
                         terminal_view::search_step(&entry.pane, &mut entry.search, false);
                     }
-                    if ui.button("↓").clicked() {
+                    if down {
                         terminal_view::search_step(&entry.pane, &mut entry.search, true);
                     }
-                    // A text field gives up focus on Escape before this runs.
-                    let escape = ui.input(|i| i.key_pressed(Key::Escape));
-                    if ui.button("×").clicked()
-                        || (escape && (response.has_focus() || response.lost_focus()))
-                    {
+                    if close || (escape && (response.has_focus() || response.lost_focus())) {
                         entry.search.open = false;
                         entry.search.current = None;
                     }

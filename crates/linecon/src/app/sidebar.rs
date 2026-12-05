@@ -969,9 +969,11 @@ impl App {
     }
 
     pub(super) fn add_folder_in_selection(&mut self) {
-        if let Some(id) = self.config.add_folder(self.selected_folder(), "New folder") {
+        let parent = self.selected_folder();
+        let name = self.config.free_name(parent, "New folder");
+        if let Some(id) = self.config.add_folder(parent, &name) {
             self.reveal_in_tree(id);
-            self.renaming = Some((id, "New folder".to_string()));
+            self.renaming = Some((id, name));
             self.dirty = true;
         }
     }
@@ -1038,7 +1040,13 @@ impl App {
             TreeAction::Inspect(id) => self.inspector = Some(InspectTarget::Node(id)),
             TreeAction::StartRename(id, name) => self.renaming = Some((id, name)),
             TreeAction::FinishRename(id, name) => {
+                if self.config.name_taken_beside(id, &name) {
+                    // Stay in the box so the name can be changed; Esc still cancels.
+                    self.info = Some(format!("{name} is already used here"));
+                    return;
+                }
                 self.renaming = None;
+                self.info = None;
                 if !name.trim().is_empty() {
                     match self.config.find_mut(id) {
                         Some(Node::Folder(f)) => f.name = name,
@@ -1053,9 +1061,10 @@ impl App {
                 self.start_new_session(parent, in_manager);
             }
             TreeAction::NewFolder(parent) => {
-                if let Some(id) = self.config.add_folder(parent, "New folder") {
+                let name = self.config.free_name(parent, "New folder");
+                if let Some(id) = self.config.add_folder(parent, &name) {
                     self.reveal_in_tree(id);
-                    self.renaming = Some((id, "New folder".to_string()));
+                    self.renaming = Some((id, name));
                     self.dirty = true;
                 }
             }

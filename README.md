@@ -39,7 +39,7 @@ A file browser opens on request, on the same connection settings:
 
 The row a right-click menu, the Rename form or the Delete question is about stays highlighted, and the forms open below the list so the list never moves.
 
-A folder's right-click menu starts with Open (the same as a double click) and has Download, which fetches the folder and everything in it into a folder of the same name in Downloads, with a count such as "3 of 12". Links and special files are skipped, folders nested more than 16 deep stop the download, and a name from the server that is not a plain file name is refused before anything is written. A folder that already exists locally is never replaced: the new one gets a number, like "backups (1)".
+A folder's right-click menu starts with Open (the same as a double click) and has Download, which fetches the folder and everything in it into a folder of the same name in Downloads, with a count such as "3 of 12". Links and special files are skipped, folders nested more than 16 deep stop the download, and a name from the server that is not a plain file name is refused before anything is written. A folder that already exists locally is never replaced: the new one gets a number, like "backups (1)". Two names in one remote folder that differ only by case, such as "Notes.txt" and "notes.txt", are numbered the same way, so one never overwrites the other.
 
 Early development; see [docs/STATUS.md](docs/STATUS.md).
 
@@ -88,7 +88,7 @@ or `/dev/ttyUSB0 9600`, and the manager window prints that in the row.
 | Ctrl+Shift+S | File browser |
 | Ctrl+Shift+D / E | Split right / down |
 | Ctrl+Shift+W | Close pane |
-| Ctrl+Shift+F | Search scrollback (text as typed, any case; `Aa` matches case, `.*` reads a pattern) |
+| Ctrl+Shift+F | Search scrollback (text as typed, any case; `Aa` matches case, `.*` reads a pattern). Every match on screen is marked, the current one stronger. Pressed again with the bar open, it puts the keyboard in the box with its text selected |
 | Ctrl+Shift+C / V | Copy / paste (right-click also pastes, and selecting copies) |
 | Ctrl+Shift+R | Reconnect |
 | Alt+arrows | Move between panes |
@@ -133,6 +133,8 @@ pastes a copy there with all its settings. Right-click offers Copy, Paste and Du
 selected folder, or in the folder of the selected session, and its login can be picked or made in the same dialog.
 A folder's right-click menu has Connect all, which opens the sessions directly in it, each in its own tab (it asks
 first above ten). Deleting a folder says how many sessions and folders go with it, and how many of them are open.
+A new folder, or a rename, never leaves two rows with the same name in one place: a new folder is numbered
+(New folder 2) and a rename to a name already there is refused with the box left open.
 
 Export everything from the command palette, or one folder by right-clicking it, to a readable file described in
 [docs/session-format.md](docs/session-format.md). Drop that file on another window to import it. Folders and
@@ -156,7 +158,7 @@ instruct the agent, so everything is opt-in:
 - Each pane starts with no access, and you grant it one pane at a time from the palette. No mode is ever saved, and
   agents have no way to change one.
 - Read lets an agent see the pane. Ask also lets it propose input, and you approve, edit or deny each proposal with the
-  mouse. The box shows the line and byte count, and Approve stays off until the end of a long text has been scrolled into view. While editing, the count follows the edited text, Send edited follows the same rule, and opening the editor after reading to the end keeps the end in view. When one proposal takes the place of another, Approve stays off for half a second so a click meant for the first cannot approve the second. Proposals expire after five minutes or on disconnect.
+  mouse. The box shows the line and byte count, and Approve stays off until the end of a long text has been scrolled into view. While editing, the count follows the edited text, Send edited follows the same rule, and opening the editor after reading to the end keeps the end in view. When one proposal takes the place of another, Approve stays off for half a second so a click meant for the first cannot approve the second. Proposals expire after five minutes or on disconnect. The text area fills the card width, so its scroll bar stays at the card edge.
 
 - Every agent call, reads and refused calls included, is added to `agent-log.jsonl` in the settings folder, one JSON object per line. Each entry carries the time. Text sent at a password prompt is not kept, and the log starts over at 10 MiB.
   It records what was proposed, sent and decided, and that a screen was read, never what was on it.

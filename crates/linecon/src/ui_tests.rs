@@ -516,6 +516,63 @@ fn dropping_session_files_imports_them() {
     std::fs::remove_dir_all(dir).unwrap();
 }
 
+/// A countdown to reconnect can be stopped without closing the tab and its scrollback.
+#[test]
+fn stop_retrying_keeps_the_tab_and_ends_the_countdown() {
+    use std::io::Write;
+    use std::time::{Duration, Instant};
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let port = listener.local_addr().unwrap().port();
+    let (tx, rx) = std::sync::mpsc::channel();
+    std::thread::spawn(move || {
+        let (mut first, _) = listener.accept().unwrap();
+        first.write_all(b"last words\r\n").unwrap();
+        std::thread::sleep(Duration::from_millis(200));
+        drop(first);
+        // Any later connection means it kept retrying.
+        while let Ok((stream, _)) = listener.accept() {
+            let _ = tx.send(());
+            std::mem::forget(stream);
+        }
+    });
+    let mut h = harness(App::new(location()));
+    h.run_steps(3);
+    h.state_mut().quick_open(&format!("raw://127.0.0.1:{port}"));
+    h.state_mut().set_focused_auto_reconnect_for_test();
+    let deadline = Instant::now() + Duration::from_secs(20);
+    while !h.state().focused_retry_pending_for_test() {
+        assert!(Instant::now() < deadline, "no retry was ever scheduled");
+        h.step();
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    h.run_steps(2);
+    h.get_by_label("Stop retrying").click();
+    h.run_steps(3);
+    assert!(!h.state().focused_retry_pending_for_test());
+    assert!(h.query_by_label_contains("Reconnecting in").is_none());
+    assert!(h.query_by_label("Stop retrying").is_none());
+    // Wait well past the first retry delay.
+    let until = Instant::now() + Duration::from_millis(2500);
+    while Instant::now() < until {
+        h.step();
+        std::thread::sleep(Duration::from_millis(50));
+    }
+    assert!(
+        rx.try_recv().is_err(),
+        "it reconnected after being told to stop"
+    );
+    assert_eq!(h.state().tab_count_for_test(), 1);
+    assert!(h.state().focused_screen_contains("last words"));
+    // Reconnecting by hand turns retrying back on.
+    h.get_by_label("Reconnect").click();
+    let deadline = Instant::now() + Duration::from_secs(10);
+    while rx.try_recv().is_err() {
+        assert!(Instant::now() < deadline, "Reconnect did not connect");
+        h.step();
+        std::thread::sleep(Duration::from_millis(20));
+    }
+}
+
 /// A console server dropping the connection comes back by itself.
 #[test]
 fn a_dropped_connection_reconnects_when_asked_to() {
@@ -827,6 +884,96 @@ fn search_reads_the_text_as_typed_and_ignores_case_unless_asked() {
         !with("(", false, false).bad_pattern,
         "plain text is never a bad pattern"
     );
+}
+
+#[test]
+fn the_search_bar_keeps_its_buttons_inside_whatever_it_says() {
+    let mut h = harness(App::new(location()));
+    h.run_steps(3);
+    h.state_mut().add_demo_tab("s", None, b"hello\r\n");
+    h.run_steps(3);
+    h.state_mut().search_for_test("zzz");
+    h.run_steps(3);
+    let (bar, _) = h.state().search_rects_for_test();
+    let bar = bar.expect("the bar was drawn");
+    let close = h.get_by_label("×").rect();
+    assert!(
+        bar.contains_rect(close),
+        "the close button {close:?} is outside the bar {bar:?}"
+    );
+    assert!(bar.max.x <= 1180.0, "the bar runs off the window: {bar:?}");
+}
+
+#[test]
+fn every_match_on_screen_is_marked_not_only_the_current_one() {
+    let mut h = harness(App::new(location()));
+    h.run_steps(3);
+    h.state_mut().add_demo_tab(
+        "s",
+        None,
+        b"Gi1 unset\r\nGi2 up\r\nGi3 unset\r\nGi4 UNSET\r\n",
+    );
+    h.run_steps(3);
+    h.state_mut().search_for_test("unset");
+    assert_eq!(h.state().marked_matches_for_test(), 3);
+}
+
+#[test]
+fn the_search_shortcut_with_the_bar_open_keeps_it_open_and_takes_the_keyboard() {
+    use egui_kittest::kittest::NodeT;
+    let mut h = harness(App::new(location()));
+    h.run_steps(3);
+    h.state_mut().add_demo_tab("s", None, b"up\r\n");
+    h.run_steps(3);
+    let ctx = h.ctx.clone();
+    h.state_mut().search_for_test("up");
+    h.run_steps(3);
+    h.state().blur_search_for_test(&ctx);
+    h.run_steps(2);
+    h.state_mut()
+        .run_command_for_test(&ctx, crate::app::Command::Search);
+    h.run_steps(3);
+    assert!(
+        h.state().search_open_for_test(),
+        "the shortcut closed the bar"
+    );
+    let field = h.get_by_label("Search scrollback");
+    assert!(
+        field.accesskit_node().is_focused(),
+        "the box has no keyboard"
+    );
+}
+
+#[test]
+fn the_search_bar_never_covers_the_current_match() {
+    use crate::terminal_view::search_bar_rect;
+    let mut h = harness(App::new(location()));
+    h.run_steps(3);
+    h.state_mut().add_demo_tab("s", None, b"");
+    h.run_steps(3);
+    // Text on the top row, out near the right edge of the window.
+    h.state_mut().feed_focused_for_test(b"\x1b[1;100HE10");
+    h.state_mut().search_for_test("E10");
+    h.run_steps(3);
+    let (bar, found) = h.state().search_rects_for_test();
+    let (bar, found) = (bar.unwrap(), found.expect("a match on screen"));
+    assert!(
+        found.max.x > 864.0,
+        "setup: the match is not at the right edge: {found:?}"
+    );
+    assert!(!bar.intersects(found), "bar {bar:?} covers match {found:?}");
+
+    // In a pane narrower than the bar, the bar shrinks to fit inside it.
+    let pane = egui::Rect::from_min_size(egui::pos2(100.0, 50.0), egui::vec2(200.0, 300.0));
+    let narrow = search_bar_rect(pane, None);
+    assert!(
+        pane.contains_rect(narrow),
+        "{narrow:?} spills out of {pane:?}"
+    );
+    // A match under the top bar sends it to the bottom of the pane.
+    let top = search_bar_rect(pane, None);
+    let moved = search_bar_rect(pane, Some(top));
+    assert!(moved.min.y > top.min.y && pane.contains_rect(moved));
 }
 
 #[test]
@@ -2426,6 +2573,91 @@ fn a_failed_save_is_tried_again() {
     assert!(saved.contains("kept"));
 }
 
+/// An app whose settings cannot be written, with a change waiting to be saved.
+fn app_that_cannot_save() -> (App, ConfigLocation) {
+    let place = location();
+    std::fs::create_dir_all(place.config_file()).unwrap(); // a folder in the way of the file
+    let mut app = App::new(place.clone());
+    app.config_error_clear_for_test();
+    app.config.add_folder(None, "lab-sw9");
+    app.mark_dirty_for_test();
+    (app, place)
+}
+
+fn ask_to_close_window(h: &mut Harness<'_, App>) {
+    h.input_mut()
+        .viewports
+        .entry(egui::ViewportId::ROOT)
+        .or_default()
+        .events
+        .push(egui::ViewportEvent::Close);
+    h.run_steps(3);
+}
+
+#[test]
+fn closing_the_window_asks_when_the_settings_could_not_be_saved() {
+    let (app, _place) = app_that_cannot_save();
+    let mut h = harness(app);
+    h.run_steps(2);
+    ask_to_close_window(&mut h);
+    assert!(h.state().unsaved_ask_pending_for_test());
+    assert!(!h.state().quitting_for_test());
+    h.get_by_label_contains("could not be saved");
+    h.get_by_label("Quit anyway").click();
+    h.run_steps(3);
+    assert!(h.state().quitting_for_test());
+}
+
+#[test]
+fn closing_the_window_does_not_ask_when_the_settings_are_saved() {
+    let mut app = App::new(location());
+    app.config.add_folder(None, "lab-sw9");
+    app.mark_dirty_for_test();
+    let mut h = harness(app);
+    h.run_steps(2);
+    ask_to_close_window(&mut h);
+    assert!(!h.state().unsaved_ask_pending_for_test());
+}
+
+#[test]
+fn closing_the_window_asks_when_the_settings_file_could_not_be_read() {
+    let place = location();
+    std::fs::create_dir_all(&place.dir).unwrap();
+    std::fs::write(place.config_file(), b"this is [not valid settings").unwrap();
+    let mut app = App::new(place);
+    app.config.add_folder(None, "lab-sw9");
+    app.mark_dirty_for_test();
+    let mut h = harness(app);
+    h.run_steps(2);
+    ask_to_close_window(&mut h);
+    assert!(h.state().unsaved_ask_pending_for_test());
+    assert!(!h.state().quitting_for_test());
+    h.get_by_label_contains("nothing from this run is saved");
+}
+
+#[test]
+fn the_unsaved_question_can_save_a_copy_and_try_again() {
+    let (app, place) = app_that_cannot_save();
+    let mut h = harness(app);
+    h.run_steps(2);
+    ask_to_close_window(&mut h);
+    assert!(h.state().unsaved_ask_pending_for_test());
+    let copy = place.dir.join("copy.toml");
+    h.state_mut().set_unsaved_copy_path_for_test(&copy);
+    h.run_steps(2);
+    h.get_by_label("Save a copy").click();
+    h.run_steps(3);
+    assert!(std::fs::read_to_string(&copy).unwrap().contains("lab-sw9"));
+    // The folder in the way is cleared, and trying again saves and leaves.
+    std::fs::remove_dir_all(place.config_file()).unwrap();
+    h.get_by_label("Try again").click();
+    h.run_steps(3);
+    assert!(h.state().quitting_for_test());
+    assert!(std::fs::read_to_string(place.config_file())
+        .unwrap()
+        .contains("lab-sw9"));
+}
+
 /// An OpenSSH key asks for its passphrase through the same card as any other question.
 #[test]
 fn an_encrypted_openssh_key_asks_before_connecting() {
@@ -3689,6 +3921,44 @@ fn the_window_comes_back_as_it_was_left_without_connecting() {
 }
 
 #[test]
+fn a_second_new_folder_takes_a_name_no_row_beside_it_has() {
+    let mut app = App::new(location());
+    let first = app.new_folder_for_test();
+    app.finish_rename_for_test(first, "New folder");
+    let second = app.new_folder_for_test();
+    app.finish_rename_for_test(second, "New folder 2");
+    let third = app.new_folder_for_test();
+    let name = |app: &App, id| {
+        app.config_for_test()
+            .find(id)
+            .map(|n| n.name().to_string())
+            .unwrap()
+    };
+    assert_eq!(name(&app, first), "New folder");
+    assert_eq!(name(&app, second), "New folder 2");
+    assert_eq!(name(&app, third), "New folder 3");
+}
+
+#[test]
+fn a_rename_to_a_name_beside_it_is_refused_and_the_box_stays_open() {
+    let mut app = App::new(location());
+    let lab = app.config.add_folder(None, "lab").unwrap();
+    let site = app.config.add_folder(None, "site").unwrap();
+    // The same name in another folder is fine.
+    let inner = app.config.add_folder(Some(site), "inner").unwrap();
+    app.start_rename_for_test(site);
+    app.finish_rename_for_test(site, "lab");
+    assert!(app.renaming_for_test(), "the box must stay open");
+    assert_eq!(app.config_for_test().find(site).unwrap().name(), "site");
+    assert_eq!(app.info_for_test(), Some("lab is already used here"));
+    // Keeping its own name is not a clash.
+    app.finish_rename_for_test(lab, "lab");
+    assert!(app.config_for_test().find(lab).is_some());
+    app.finish_rename_for_test(inner, "lab");
+    assert_eq!(app.config_for_test().find(inner).unwrap().name(), "lab");
+}
+
+#[test]
 fn a_damaged_window_state_is_ignored() {
     let place = location();
     std::fs::create_dir_all(&place.dir).unwrap();
@@ -3940,6 +4210,26 @@ fn the_window_close_button_asks_while_sessions_are_connected() {
     h.run_steps(3);
     assert!(h.state().close_ask_pending_for_test());
     assert!(!h.state().quitting_for_test());
+}
+
+#[test]
+fn quitting_asks_about_sessions_first_and_then_about_unsaved_settings() {
+    let (mut app, _place) = app_that_cannot_save();
+    app.add_demo_tab("core-sw1", None, b"");
+    app.set_all_live_for_test();
+    let mut h = harness(app);
+    h.run_steps(2);
+    ask_to_close_window(&mut h);
+    assert!(h.state().close_ask_pending_for_test());
+    assert!(!h.state().unsaved_ask_pending_for_test());
+    h.get_by_label("Quit").click();
+    h.run_steps(3);
+    assert!(!h.state().close_ask_pending_for_test());
+    assert!(h.state().unsaved_ask_pending_for_test());
+    assert!(!h.state().quitting_for_test());
+    h.get_by_label("Quit anyway").click();
+    h.run_steps(3);
+    assert!(h.state().quitting_for_test());
 }
 
 #[test]
@@ -4320,6 +4610,36 @@ fn a_proposal_too_long_to_show_is_not_sent_on_the_first_click() {
         agent_call(host.as_ref(), "get_proposal", json!({ "proposal": 1 })).1,
         "sent"
     );
+}
+
+/// The text of a proposal is shown in an area as wide as the card, so its scroll bar sits at the
+/// card's edge in the reading view as well as the editing view.
+#[test]
+fn the_proposal_scroll_area_fills_the_card_width() {
+    use serde_json::json;
+    let (mut h, host, id) = live_agent_pane();
+    let text = (0..80)
+        .map(|i| format!("interface Gi1/0/{i}"))
+        .collect::<Vec<_>>()
+        .join("\n");
+    let (error, answer) = agent_call(
+        host.as_ref(),
+        "send_text",
+        json!({ "session": id, "text": text }),
+    );
+    assert!(!error, "{answer}");
+    h.run_steps(3);
+    let edge = |h: &Harness<'static, App>| {
+        let (area, card_right) = h.state().proposal_area_for_test();
+        assert!(
+            (area.right() - card_right).abs() < 1.0,
+            "scroll area {area:?} should end at the card's right edge {card_right}"
+        );
+    };
+    edge(&h);
+    h.get_by_label("Edit text").click();
+    h.run_steps(3);
+    edge(&h);
 }
 
 /// Editing a long proposal: the warning names the button that is off, the count follows the
