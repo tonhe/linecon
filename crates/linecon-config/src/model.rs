@@ -241,11 +241,39 @@ pub struct Identity {
     pub has_key_passphrase: bool,
 }
 
+/// Replaces a leading `~/` with `home`. Anything else, or no known home, is left as typed.
+pub fn expand_home(path: &str, home: Option<&std::path::Path>) -> String {
+    match (path.strip_prefix("~/"), home) {
+        (Some(rest), Some(home)) => home.join(rest).display().to_string(),
+        _ => path.to_string(),
+    }
+}
+
 fn is_false(value: &bool) -> bool {
     !*value
 }
 
 impl Identity {
+    /// True for a login nothing has been entered into: still named "New login" (or unnamed),
+    /// with no username, key file, agent use or saved secret.
+    pub fn is_blank(&self) -> bool {
+        (self.name.is_empty() || self.name == "New login")
+            && self.username.is_empty()
+            && self.key_file.is_empty()
+            && !self.use_agent
+            && !self.has_password
+            && !self.has_key_passphrase
+    }
+
+    /// The key file path as the engine and the file system need it: PuTTY takes a path
+    /// literally, unlike a shell, so a leading `~/` becomes the home folder.
+    pub fn key_path(&self) -> String {
+        expand_home(
+            &self.key_file,
+            directories::BaseDirs::new().as_ref().map(|d| d.home_dir()),
+        )
+    }
+
     pub fn secret_key(&self) -> String {
         format!("identity-{}", self.id)
     }
