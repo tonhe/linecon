@@ -174,7 +174,10 @@ impl App {
             .and_then(|s| self.config.resolve(s))
             .unwrap_or_else(|| self.config.resolve_root());
         let font_size = resolved.font_size.value as f32;
-        let highlight = resolved.highlight_keywords.value;
+        let highlight = resolved
+            .highlight_keywords
+            .value
+            .then(|| crate::highlight::Matcher::new(&resolved.highlight_words.value));
         let prefs = terminal_view::Prefs {
             right_click: resolved.right_click.value,
             backspace_key: resolved.backspace_key.value,
@@ -252,7 +255,7 @@ impl App {
             &entry.pane,
             &theme,
             font_size,
-            highlight,
+            highlight.as_ref(),
             prefs,
             focused,
             &entry.search,

@@ -5569,6 +5569,91 @@ fn highlighting_is_a_terminal_setting_that_applies_at_once() {
     screenshot(&mut h, "highlighting");
 }
 
+#[test]
+fn the_highlight_word_list_can_be_changed_and_reset() {
+    let s = sample();
+    let core_sw = s.core_sw;
+    let mut app = s.app;
+    app.add_demo_tab(
+        "core-sw1",
+        Some(core_sw),
+        b"GigabitEthernet1/0/1 is up, line protocol is down\r\n",
+    );
+    app.inspect(core_sw);
+    let mut h = harness(app);
+    h.run_steps(3);
+    h.get_by_label("Terminal").click();
+    h.run_steps(3);
+    let words = |h: &Harness<'static, App>| {
+        h.state()
+            .config_for_test()
+            .resolve(core_sw)
+            .unwrap()
+            .highlight_words
+            .value
+    };
+    let own = |h: &Harness<'static, App>| match h.state().config_for_test().find(core_sw) {
+        Some(linecon_config::Node::Session(s)) => s.settings.highlight_words.clone(),
+        _ => panic!("not a session"),
+    };
+    assert_eq!(words(&h), linecon_config::Keywords::default());
+    h.get_by_label("Customize\u{2026}").scroll_to_me();
+    h.run_steps(3);
+    h.get_by_label("Customize\u{2026}").click();
+    h.run_steps(3);
+    // The built-in words are listed, each with a box, and a line shows the result.
+    h.get_by_label("Gi1/0/1 is up, line protocol is down");
+    h.get_by_label("administratively down");
+    // Switch one off.
+    h.get_by_label("up").scroll_to_me();
+    h.run_steps(3);
+    h.get_by_label("up").click();
+    h.run_steps(3);
+    assert_eq!(words(&h).off, ["up"]);
+    // Address kinds are separate boxes.
+    h.get_by_label("MAC addresses").scroll_to_me();
+    h.run_steps(3);
+    h.get_by_label("MAC addresses").click();
+    h.run_steps(3);
+    assert!(words(&h).no_mac && !words(&h).no_ip);
+    // Add a word of your own, in a group.
+    h.get_by_label("Word or phrase to add").scroll_to_me();
+    h.run_steps(3);
+    h.get_by_label("Word or phrase to add").click();
+    h.get_by_label("Word or phrase to add")
+        .type_text("flapping");
+    h.run_steps(3);
+    h.get_by_label("Warning").scroll_to_me();
+    h.run_steps(3);
+    h.get_by_label("Warning").click();
+    h.run_steps(3);
+    h.get_by_label("Add word").scroll_to_me();
+    h.run_steps(3);
+    h.get_by_label("Add word").click();
+    h.run_steps(3);
+    assert_eq!(
+        words(&h).added,
+        [linecon_config::CustomKeyword {
+            word: "flapping".into(),
+            group: linecon_config::KeywordGroup::Warn
+        }]
+    );
+    // And take it away again.
+    h.get_by_label("Remove flapping").scroll_to_me();
+    h.run_steps(3);
+    h.get_by_label("Remove flapping").click();
+    h.run_steps(3);
+    assert!(words(&h).added.is_empty());
+    // Reset puts the whole list back, and stops overriding it.
+    h.get_by_label("Reset to defaults").scroll_to_me();
+    h.run_steps(3);
+    h.get_by_label("Reset to defaults").click();
+    h.run_steps(3);
+    assert_eq!(words(&h), linecon_config::Keywords::default());
+    assert_eq!(own(&h), None);
+    screenshot(&mut h, "highlight-words");
+}
+
 /// Right-clicks the middle of the first pane of the first window.
 fn right_click_terminal(h: &mut Harness<'static, App>) {
     right_click_terminal_with(h, egui::Modifiers::NONE);
@@ -6903,7 +6988,7 @@ fn a_drag_selects_from_the_press_point() {
             &shown,
             &theme,
             14.0,
-            false,
+            None,
             Default::default(),
             true,
             &Default::default(),

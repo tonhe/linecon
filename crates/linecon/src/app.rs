@@ -39,6 +39,7 @@ mod cards;
 pub(crate) mod files;
 mod imported_passwords;
 mod inspector;
+mod keyword_list;
 mod logins;
 mod manager;
 mod menus;
