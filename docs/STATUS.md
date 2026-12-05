@@ -1,6 +1,7 @@
 # Status
 
 ## Done
+- The unlock-saved-passwords prompt says why it appeared and what Skip does, labels its field, keeps Unlock greyed while the field is empty, and reports a wrong passphrase in plain words. Serial sessions, and Telnet or Raw sessions with no jump host, no longer ask for it.
 - Opening a session from the sidebar, a menu or the editor puts the keyboard in its terminal; a prompt that comes first keeps it until it closes.
 - In the session list the telnet, serial or raw tag keeps clear of the "···" settings button, so it can be read on the hovered and selected row.
 - PuTTY shim and engine: SSH, Telnet, serial and raw through one event API.
@@ -90,6 +91,7 @@
 - A password or host key question that arrives while the settings sheet is open now shows over the sheet and can be answered there, and the sheet stays open. So does the question before deleting a login. Session settings does nothing while the sheet or the New session dialog is already open.
 - Splitting a pane the same way again shares the row or column equally: three splits right give four panes of 25%.
 - Pane dividers move from the keyboard (Alt+Shift+Left/Right/Up/Down, or the Session menu), a double-click on a divider evens out its row or column, and Session, Make Panes Equal evens every split in the tab.
+- Zoom Pane (Ctrl+Shift+Z, Cmd+Z on macOS) fills the tab with the focused pane and marks the tab; the same key, a split, or moving to another pane puts the rest back. Focus Pane Left/Right/Up/Down (Ctrl+Shift+Alt+arrows, Cmd+Option+arrows on macOS) moves to the neighbouring pane.
 - A settings file that cannot be read shows a plain notice across the top with the file, line and column, and Open file, Show in folder and Try again. The file is never overwritten while it is unreadable.
 - `linecon --open <name>` starts the window on a saved session; `--open ssh://user@host:port` on a host that is not saved. An unknown name opens the window and says so.
 - Quick connect says why it did not connect (bad port, raw needs a port, unknown scheme) and keeps the text. Hovering the box lists the forms it takes. The welcome text wraps in a narrow window (#328, #329, #330).
