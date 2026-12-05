@@ -4011,6 +4011,44 @@ fn a_proposal_too_long_to_show_is_not_sent_on_the_first_click() {
     );
 }
 
+/// A click meant for one proposal must not approve the next one that takes its place.
+#[test]
+fn a_proposal_that_takes_the_place_of_another_is_not_approved_by_a_quick_click() {
+    use serde_json::json;
+    let (mut h, host, id) = live_agent_pane();
+    for text in ["show clock\n", "reload\n"] {
+        let (error, answer) = agent_call(
+            host.as_ref(),
+            "send_text",
+            json!({ "session": id, "text": text }),
+        );
+        assert!(!error, "{answer}");
+    }
+    // The test decides what counts as "within the hold": an hour, then none.
+    h.state_mut()
+        .set_approve_hold_for_test(std::time::Duration::from_secs(3600));
+    h.run_steps(3);
+    h.get_by_label("Approve").click();
+    h.run_steps(1);
+    // The second proposal is in the box now, under the same pointer.
+    h.get_by_label("Approve").click();
+    h.run_steps(2);
+    assert_ne!(
+        agent_call(host.as_ref(), "get_proposal", json!({ "proposal": 2 })).1,
+        "sent",
+        "the second proposal was approved by the click meant for the first"
+    );
+    h.state_mut()
+        .set_approve_hold_for_test(std::time::Duration::ZERO);
+    h.run_steps(3);
+    h.get_by_label("Approve").click();
+    h.run_steps(3);
+    assert_eq!(
+        agent_call(host.as_ref(), "get_proposal", json!({ "proposal": 2 })).1,
+        "sent"
+    );
+}
+
 /// What a person types into a proposal at a password prompt is an answer to that prompt.
 /// The agent's own text is kept out of the log there, and the person's must be too.
 #[test]
