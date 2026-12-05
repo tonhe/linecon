@@ -312,15 +312,15 @@ def tab_in(window, label):
     _, left, top, width, _ = window
     for _ in range(10):
         # xdotool's top is not exactly where the window's content starts, and a window with a
-        # menu bar has its tab row lower down, so read a few one-line strips near the top.
-        # The title bar can carry the same text; the tab row is below it, so take the lowest.
-        hits = []
-        for offset in (-20, 0, 8, 25):
-            strip = words(box=(left, top + offset, width, 45), psm=7)
-            hits += [w for w in strip if re.search(label, w[0])]
-        if hits:
-            _, x, y = max(hits, key=lambda w: w[2])
-            return x, y
+        # menu bar has its tab row lower down, so read strips near the top, lowest first: the
+        # title bar can carry the same text and sits above the tab row. Neither OCR mode reads
+        # every strip, so try both.
+        for offset in (25, 8, 0, -10, -20):
+            for psm in (7, 6):
+                strip = words(box=(left, top + offset, width, 45), psm=psm)
+                hits = [w for w in strip if re.search(label, w[0])]
+                if hits:
+                    return hits[0][1], hits[0][2]
         time.sleep(0.3)
     raise AssertionError(f"no {label!r} tab in the window at {left},{top}")
 
