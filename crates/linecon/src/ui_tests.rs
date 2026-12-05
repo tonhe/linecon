@@ -8105,6 +8105,119 @@ fn the_session_asked_for_at_start_opens_on_the_first_frame() {
     assert_eq!(h.state().tab_count_for_test(), 1);
 }
 
+/// A locked-vault app with one login that has a saved password, and sessions on it.
+fn locked_app_with_sessions() -> (App, Id, Id, Id, Id) {
+    let place = location();
+    std::fs::create_dir_all(&place.dir).unwrap();
+    use linecon_config::secrets::SecretStore;
+    let mut made =
+        linecon_config::secrets::EncryptedFile::open(&place.secrets_file(), "right").unwrap();
+    made.set("probe", "v").unwrap();
+    drop(made);
+    let mut app = App::new(place);
+    let who = app.config.add_identity("netops", "netops");
+    app.config.identity_mut(who).unwrap().has_password = true;
+    app.config.settings.identity = Some(who);
+    let mk = |app: &mut App, name: &str, protocol, host: &str, line: &str| {
+        app.config
+            .add_session(
+                None,
+                name,
+                Target {
+                    protocol,
+                    host: host.into(),
+                    line: line.into(),
+                    ..Default::default()
+                },
+            )
+            .unwrap()
+    };
+    let ssh = mk(&mut app, "sw1", Protocol::Ssh, "10.0.0.1", "");
+    let serial = mk(&mut app, "console", Protocol::Serial, "", "/dev/ttyUSB0");
+    let telnet = mk(&mut app, "old", Protocol::Telnet, "10.0.0.2", "");
+    let raw = mk(&mut app, "raw", Protocol::Raw, "10.0.0.3", "");
+    (app, ssh, serial, telnet, raw)
+}
+
+#[test]
+fn a_session_that_cannot_use_the_saved_password_does_not_ask_to_unlock() {
+    for pick in 1..=3 {
+        let (mut app, _ssh, serial, telnet, raw) = locked_app_with_sessions();
+        let id = [serial, telnet, raw][pick - 1];
+        app.open_saved_for_test(id);
+        assert!(!app.unlock_open_for_test(), "case {pick} asked to unlock");
+        assert_eq!(app.tab_count_for_test(), 1, "case {pick} did not open");
+    }
+}
+
+#[test]
+fn a_telnet_session_through_a_jump_host_and_ssh_still_ask_to_unlock() {
+    let (mut app, ssh, _serial, telnet, _raw) = locked_app_with_sessions();
+    app.open_saved_for_test(ssh);
+    assert!(app.unlock_open_for_test());
+    let (mut app, _ssh, _serial, telnet2, _raw) = locked_app_with_sessions();
+    let _ = telnet;
+    app.config.overrides_mut(telnet2).unwrap().jump_host = Some("ops@bastion".into());
+    app.open_saved_for_test(telnet2);
+    assert!(app.unlock_open_for_test());
+}
+
+#[test]
+fn the_unlock_prompt_says_why_it_appeared_and_what_skip_does() {
+    let (app, ssh, ..) = locked_app_with_sessions();
+    let mut app = app;
+    app.open_saved_for_test(ssh);
+    let mut h = harness(app);
+    h.run_steps(2);
+    assert!(
+        h.query_by_label_contains("sw1 signs in").is_some(),
+        "no reason shown"
+    );
+    assert!(
+        h.query_by_label_contains("Skip opens the session")
+            .is_some(),
+        "Skip is not explained"
+    );
+    assert!(
+        h.query_by_label("Passphrase").is_some(),
+        "field has no label"
+    );
+}
+
+#[test]
+fn unlock_is_disabled_until_something_is_typed() {
+    use egui_kittest::kittest::NodeT;
+    let mut app = App::new(location());
+    app.open_unlock_for_test();
+    let mut h = harness(app);
+    h.run_steps(2);
+    assert!(h.get_by_label("Unlock").accesskit_node().is_disabled());
+    h.get_by_role(egui::accesskit::Role::PasswordInput)
+        .type_text("x");
+    h.run_steps(1);
+    assert!(!h.get_by_label("Unlock").accesskit_node().is_disabled());
+}
+
+#[test]
+fn a_wrong_passphrase_is_reported_in_plain_words() {
+    use linecon_config::secrets::SecretError;
+    for e in [
+        SecretError::BadPassphrase,
+        SecretError::Corrupt("header"),
+        SecretError::Unavailable("none".into()),
+        SecretError::Io(std::io::Error::other("disk")),
+    ] {
+        let text = crate::app::unlock_error_text(&e);
+        assert!(!text.contains("secret file"), "{text}");
+        assert!(text.chars().next().unwrap().is_uppercase(), "{text}");
+        assert!(text.ends_with('.'), "{text}");
+    }
+    assert_eq!(
+        crate::app::unlock_error_text(&SecretError::BadPassphrase),
+        "That passphrase is not right. Try again."
+    );
+}
+
 #[test]
 fn alt_shift_arrows_move_the_divider_and_leave_the_focus_alone() {
     let mut s = sample();
