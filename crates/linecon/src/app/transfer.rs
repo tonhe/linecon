@@ -15,7 +15,7 @@ fn plain_io_reason(e: &std::io::Error) -> String {
 }
 
 /// A count with its noun, so one reads as one: "1 session", "2 sessions".
-fn counted(n: usize, noun: &str) -> String {
+pub(super) fn counted(n: usize, noun: &str) -> String {
     if n == 1 {
         format!("1 {noun}")
     } else {
@@ -277,9 +277,14 @@ impl App {
                 .map(str::to_ascii_lowercase);
             if matches!(extension.as_deref(), Some("itermcolors" | "json")) {
                 match self.import_theme(&path) {
-                    Ok(name) => {
-                        self.config.settings.theme = Some(name);
+                    Ok((name, replaced)) => {
+                        let verb = if replaced { "Updated" } else { "Added" };
+                        self.config.settings.theme = Some(name.clone());
                         self.dirty = true;
+                        self.info = Some(format!(
+                            "{verb} the theme \"{name}\" and made it the global theme."
+                        ));
+                        self.error = None;
                     }
                     Err(e) => self.error = Some(format!("{}: {e}", path.display())),
                 }
@@ -317,7 +322,11 @@ impl App {
         }
     }
 
-    pub(super) fn import_theme(&mut self, path: &std::path::Path) -> Result<String, String> {
+    /// Adds a colour scheme from a file. Gives its name, and whether it replaced one of that name.
+    pub(super) fn import_theme(
+        &mut self,
+        path: &std::path::Path,
+    ) -> Result<(String, bool), String> {
         let theme = themes::import_file(path)?;
         let dir = self.location.themes_dir();
         std::fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
@@ -325,9 +334,83 @@ impl App {
             std::fs::copy(path, dir.join(file_name)).map_err(|e| e.to_string())?;
         }
         let name = theme.name.clone();
+        let before = self.themes.len();
         self.themes.retain(|t| t.name != name);
+        let replaced = self.themes.len() != before;
         self.themes.push(theme);
-        Ok(name)
+        Ok((name, replaced))
+    }
+
+    /// What uses the imported scheme `name`: sessions, folders, and the global setting.
+    pub(super) fn theme_users(&self, name: &str) -> (usize, usize, bool) {
+        let (mut sessions, mut folders) = (0, 0);
+        count_theme_users(&self.config.nodes, name, &mut sessions, &mut folders);
+        let global = self.config.settings.theme.as_deref() == Some(name);
+        (sessions, folders, global)
+    }
+
+    /// Deletes an imported scheme. What used it goes back to its inherited theme, and the
+    /// global setting back to the default, so no saved name points at nothing.
+    pub(super) fn remove_imported_theme(&mut self, name: &str) {
+        self.pending_theme_removal = None;
+        if let Err(e) = themes::remove_from_dir(&self.location.themes_dir(), name) {
+            self.error = Some(format!("Could not remove the theme \"{name}\": {e}"));
+            return;
+        }
+        let (sessions, folders, global) = self.theme_users(name);
+        self.themes.retain(|t| t.name != name);
+        clear_theme_users(&mut self.config.nodes, name);
+        if global {
+            self.config.settings.theme = None;
+        }
+        self.dirty = true;
+        let mut note = format!("Removed the theme \"{name}\".");
+        let mut went = Vec::new();
+        if sessions > 0 {
+            went.push(counted(sessions, "session"));
+        }
+        if folders > 0 {
+            went.push(counted(folders, "folder"));
+        }
+        if !went.is_empty() {
+            note += &format!(" {} went back to the inherited theme.", went.join(" and "));
+        }
+        if global {
+            note += " The global theme is back to the default.";
+        }
+        self.info = Some(note);
+        self.error = None;
+    }
+}
+
+/// How many sessions and folders have `name` set as their own theme.
+fn count_theme_users(nodes: &[Node], name: &str, sessions: &mut usize, folders: &mut usize) {
+    for node in nodes {
+        match node {
+            Node::Session(s) => *sessions += usize::from(s.settings.theme.as_deref() == Some(name)),
+            Node::Folder(f) => {
+                *folders += usize::from(f.settings.theme.as_deref() == Some(name));
+                count_theme_users(&f.children, name, sessions, folders);
+            }
+        }
+    }
+}
+
+fn clear_theme_users(nodes: &mut [Node], name: &str) {
+    for node in nodes {
+        match node {
+            Node::Session(s) => {
+                if s.settings.theme.as_deref() == Some(name) {
+                    s.settings.theme = None;
+                }
+            }
+            Node::Folder(f) => {
+                if f.settings.theme.as_deref() == Some(name) {
+                    f.settings.theme = None;
+                }
+                clear_theme_users(&mut f.children, name);
+            }
+        }
     }
 }
 

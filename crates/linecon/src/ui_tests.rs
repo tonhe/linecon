@@ -5475,18 +5475,25 @@ fn highlighting_is_a_terminal_setting_that_applies_at_once() {
 
 /// Right-clicks the middle of the first pane of the first window.
 fn right_click_terminal(h: &mut Harness<'static, App>) {
+    right_click_terminal_with(h, egui::Modifiers::NONE);
+}
+
+fn right_click_terminal_with(h: &mut Harness<'static, App>, modifiers: egui::Modifiers) {
     let at = h.state().window_pane_rects_for_test(0)[0].1.center();
     h.hover_at(at);
     h.run();
+    // The keys are held down for the whole click, as a person's would be.
+    h.event(egui::Event::ModifiersChanged(modifiers));
     for pressed in [true, false] {
         h.event(egui::Event::PointerButton {
             pos: at,
             button: egui::PointerButton::Secondary,
             pressed,
-            modifiers: egui::Modifiers::NONE,
+            modifiers,
         });
         h.run();
     }
+    h.event(egui::Event::ModifiersChanged(egui::Modifiers::NONE));
     h.run_steps(2);
 }
 
@@ -13169,6 +13176,533 @@ fn every_divider_key_is_shown_in_the_session_menu() {
     }
 }
 
+/// The theme names in the order the Theme list shows them.
+fn theme_list() -> Vec<String> {
+    crate::themes::builtin()
+        .into_iter()
+        .map(|t| t.name)
+        .collect()
+}
+
+/// Global settings open on Terminal, with `theme` chosen and the Theme box focused.
+fn theme_box_focused(theme: &str) -> Harness<'static, App> {
+    use egui::accesskit::Role;
+    let mut app = App::new(location());
+    app.config.settings.theme = Some(theme.into());
+    app.inspect_root_for_test();
+    let mut h = harness(app);
+    h.run_steps(3);
+    h.get_by_label("Terminal").click();
+    h.run_steps(3);
+    row_control(&h, Role::ComboBox, "Theme").focus();
+    h.run_steps(2);
+    h
+}
+
+fn press(h: &mut Harness<'static, App>, key: egui::Key) {
+    h.key_press(key);
+    h.run_steps(2);
+}
+
+fn chosen_theme(h: &Harness<'static, App>) -> Option<String> {
+    h.state().config.settings.theme.clone()
+}
+
+/// Whether the Theme list is open: its entries are on screen, not just the chosen one.
+fn theme_list_open(h: &Harness<'static, App>, other: &str) -> bool {
+    h.query_by_label(other).is_some()
+}
+
+#[test]
+fn a_dropdown_list_opens_and_moves_with_the_keyboard() {
+    let names = theme_list();
+    let mut h = theme_box_focused(&names[1]);
+
+    // Down opens the list on the current entry, and Up and Down move from there.
+    press(&mut h, egui::Key::ArrowDown);
+    assert!(theme_list_open(&h, &names[0]), "Down opens the list");
+    press(&mut h, egui::Key::ArrowDown);
+    press(&mut h, egui::Key::ArrowDown);
+    press(&mut h, egui::Key::ArrowUp);
+    press(&mut h, egui::Key::Enter);
+    assert_eq!(chosen_theme(&h), Some(names[2].clone()));
+    assert!(!theme_list_open(&h, &names[0]), "Enter closes the list");
+
+    // Space opens it too, and End goes to the last entry.
+    press(&mut h, egui::Key::Space);
+    assert!(theme_list_open(&h, &names[0]), "Space opens the list");
+    press(&mut h, egui::Key::End);
+    press(&mut h, egui::Key::Space);
+    assert_eq!(chosen_theme(&h), names.last().cloned());
+
+    // Enter opens it, and Home goes to the first.
+    press(&mut h, egui::Key::Enter);
+    assert!(theme_list_open(&h, &names[0]), "Enter opens the list");
+    press(&mut h, egui::Key::Home);
+    press(&mut h, egui::Key::Enter);
+    assert_eq!(chosen_theme(&h), Some(names[0].clone()));
+}
+
+#[test]
+fn typing_in_an_open_dropdown_list_jumps_to_an_entry_starting_with_it() {
+    let names = theme_list();
+    let starts = |prefix: &str| {
+        names
+            .iter()
+            .filter(|n| n.to_lowercase().starts_with(prefix))
+            .count()
+    };
+    // A name that shares its first letter with another, so one letter is not enough: type
+    // as much of it as it takes to tell it apart.
+    let (target, typed) = names
+        .iter()
+        .skip(1)
+        .filter(|n| starts(&n[..1].to_lowercase()) > 1)
+        .find_map(|n| {
+            let len = (2..=n.len()).find(|&l| starts(&n[..l].to_lowercase()) == 1)?;
+            Some((n.clone(), n[..len].to_lowercase()))
+        })
+        .expect("two themes start with the same letter");
+    let mut h = theme_box_focused(&names[0]);
+    press(&mut h, egui::Key::ArrowDown);
+    for c in typed.chars() {
+        h.event(egui::Event::Text(c.to_string()));
+        h.run_steps(2);
+    }
+    press(&mut h, egui::Key::Enter);
+    assert_eq!(chosen_theme(&h), Some(target));
+}
+
+#[test]
+fn escape_closes_a_dropdown_list_without_changing_it() {
+    let names = theme_list();
+    let mut h = theme_box_focused(&names[1]);
+    press(&mut h, egui::Key::ArrowDown);
+    press(&mut h, egui::Key::ArrowDown);
+    press(&mut h, egui::Key::Escape);
+    assert!(!theme_list_open(&h, &names[0]), "Esc closes the list");
+    assert_eq!(chosen_theme(&h), Some(names[1].clone()));
+}
+
+/// Enter in the New session dialog saves, but not while a list is open: there it picks.
+#[test]
+fn enter_in_the_new_session_folder_list_picks_a_folder_and_does_not_save() {
+    use egui::accesskit::Role;
+    use egui_kittest::kittest::NodeT;
+    let mut s = sample();
+    let folder = s.app.config.add_folder(None, "Lab").unwrap();
+    s.app.selected_node_for_test(folder);
+    s.app.start_new_session_in_selection_for_test();
+    let mut h = harness(s.app);
+    h.run_steps(4);
+    // Ready to save: a name and a host.
+    h.event(egui::Event::Text("inside".into()));
+    h.run_steps(2);
+    press(&mut h, egui::Key::Tab);
+    press(&mut h, egui::Key::Tab);
+    h.event(egui::Event::Text("10.0.0.9".into()));
+    h.run_steps(2);
+    let shown = |h: &Harness<'static, App>| {
+        row_control(h, Role::ComboBox, "Folder")
+            .accesskit_node()
+            .value()
+    };
+    assert_eq!(shown(&h).as_deref(), Some("Lab"));
+    row_control(&h, Role::ComboBox, "Folder").focus();
+    h.run_steps(2);
+    press(&mut h, egui::Key::ArrowDown);
+    press(&mut h, egui::Key::Home);
+    press(&mut h, egui::Key::Enter);
+    assert_eq!(shown(&h).as_deref(), Some("Top level"));
+    assert!(
+        session_named(h.state(), "inside").is_none(),
+        "nothing saved"
+    );
+}
+
+/// Opens a tab on an offline pane standing in for a device, and returns the pane. The bell
+/// tests hand it output themselves, so they never wait on a connection.
+fn open_bell_device(h: &mut Harness<'static, App>) -> crate::app::PaneId {
+    h.state_mut().add_demo_tab("device", None, b"ready\r\n");
+    h.run_steps(2);
+    h.state().focused_pane_for_test().unwrap()
+}
+
+/// The device rings the bell, the way a session hands its pane output, and the app runs a few
+/// frames to act on it.
+fn ring(h: &mut Harness<'static, App>, pane: crate::app::PaneId) {
+    h.state_mut().device_sends_for_test(pane, b"\x07rung\r\n");
+    h.run_steps(3);
+}
+
+/// A device's bell, rung while its tab is in the background (#305).
+#[test]
+fn a_bell_in_a_background_tab_marks_the_tab_until_it_is_seen() {
+    let mut h = harness(App::new(location()));
+    h.run_steps(3);
+    let pane = open_bell_device(&mut h);
+    h.state_mut().add_demo_tab("in front", None, b"");
+    h.run_steps(3);
+    assert!(h.query_by_label("bell").is_none());
+    ring(&mut h, pane);
+    assert!(
+        h.query_by_label("bell").is_some(),
+        "the background tab shows no sign of the bell"
+    );
+    h.state_mut().set_active_tab_for_test(0);
+    h.run_steps(3);
+    assert!(
+        h.query_by_label("bell").is_none(),
+        "the mark stayed once seen"
+    );
+}
+
+#[test]
+fn with_the_bell_off_a_background_tab_is_not_marked() {
+    let mut h = harness(App::new(location()));
+    h.run_steps(3);
+    h.state_mut().config.bell = linecon_config::Bell::Off;
+    let pane = open_bell_device(&mut h);
+    h.state_mut().add_demo_tab("in front", None, b"");
+    h.run_steps(3);
+    ring(&mut h, pane);
+    assert!(h.query_by_label("bell").is_none());
+    assert!(!h.state().bell_flashed_for_test());
+}
+
+#[test]
+fn a_bell_in_the_tab_in_front_flashes_without_a_mark() {
+    let mut h = harness(App::new(location()));
+    h.run_steps(3);
+    let pane = open_bell_device(&mut h);
+    assert!(!h.state().bell_flashed_for_test());
+    ring(&mut h, pane);
+    assert!(h.state().bell_flashed_for_test(), "no flash");
+    assert!(h.query_by_label("bell").is_none(), "marked though in sight");
+}
+
+#[test]
+fn the_bell_setting_is_in_the_global_settings() {
+    let mut h = harness(App::new(location()));
+    h.run_steps(3);
+    h.state_mut().inspect_root_for_test();
+    h.run_steps(3);
+    assert!(h.query_by_label("Terminal bell").is_some());
+}
+
+const CAMPBELL_SCHEME: &str = r##"{"name":"Campbell","foreground":"#CCCCCC","background":"#0C0C0C",
+      "cursorColor":"#FFFFFF","selectionBackground":"#FFFFFF",
+      "black":"#0C0C0C","red":"#C50F1F","green":"#13A10E","yellow":"#C19C00","blue":"#0037DA",
+      "purple":"#881798","cyan":"#3A96DD","white":"#CCCCCC","brightBlack":"#767676",
+      "brightRed":"#E74856","brightGreen":"#16C60C","brightYellow":"#F9F1A5","brightBlue":"#3B78FF",
+      "brightPurple":"#B4009E","brightCyan":"#61D6D6","brightWhite":"#F2F2F2"}"##;
+
+/// An app with the sample sessions, Campbell imported, and the global Terminal settings open.
+fn settings_with_imported_scheme(tag: &str) -> (Harness<'static, App>, Id, PathBuf) {
+    let s = sample();
+    let id = s.core_sw;
+    let dir = std::env::temp_dir().join(format!("linecon-rm-theme-{tag}-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let path = dir.join("Campbell.json");
+    std::fs::write(&path, CAMPBELL_SCHEME).unwrap();
+    let mut h = harness(s.app);
+    h.run_steps(3);
+    h.input_mut()
+        .dropped_files
+        .push(std::sync::Arc::new(Dropped(path)));
+    h.run_steps(3);
+    let ctx = h.ctx.clone();
+    h.state_mut()
+        .run_command_for_test(&ctx, crate::app::Command::GlobalSettings);
+    h.run_steps(3);
+    h.get_by_label("Terminal").click();
+    h.run_steps(3);
+    (h, id, dir)
+}
+
+/// An imported scheme nobody uses is removed with one click, and its file goes too (#287).
+#[test]
+fn an_unused_imported_scheme_can_be_removed_from_the_global_settings() {
+    let (mut h, _, dir) = settings_with_imported_scheme("unused");
+    let themes_dir = h.state().themes_dir_for_test();
+    assert!(themes_dir.join("Campbell.json").exists());
+    // The drop made it the global theme, so put the global theme back first.
+    h.state_mut().config.settings.theme = None;
+    h.run_steps(2);
+    let remove = h.get_by_label("Remove");
+    remove.scroll_to_me();
+    h.run_steps(3);
+    h.get_by_label("Remove").click();
+    h.run_steps(3);
+    assert!(
+        !themes_dir.join("Campbell.json").exists(),
+        "file is still there"
+    );
+    let labels = h.state().palette_labels_for_test();
+    assert!(!labels.iter().any(|l| l.contains("Campbell")), "{labels:?}");
+    assert_eq!(
+        h.state().info_for_test(),
+        Some("Removed the theme \"Campbell\".")
+    );
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// One in use asks first and says how many. Removing it sends them back to what they inherit.
+#[test]
+fn removing_a_scheme_in_use_asks_and_falls_back_to_the_default() {
+    let (mut h, id, dir) = settings_with_imported_scheme("inuse");
+    h.state_mut().config.overrides_mut(id).unwrap().theme = Some("Campbell".into());
+    // The drop made Campbell the global theme as well.
+    assert_eq!(h.state().config.settings.theme.as_deref(), Some("Campbell"));
+    h.get_by_label("Remove").scroll_to_me();
+    h.run_steps(3);
+    h.get_by_label("Remove").click();
+    h.run_steps(3);
+    h.get_by_label_contains("Campbell is used by the global theme, 1 session");
+    // Keeping it changes nothing.
+    h.get_by_label("Keep").scroll_to_me();
+    h.run_steps(3);
+    h.get_by_label("Keep").click();
+    h.run_steps(2);
+    assert!(h.query_by_label("Remove scheme").is_none());
+    assert_eq!(h.state().config.settings.theme.as_deref(), Some("Campbell"));
+    h.get_by_label("Remove").scroll_to_me();
+    h.run_steps(3);
+    h.get_by_label("Remove").click();
+    h.run_steps(3);
+    h.get_by_label("Remove scheme").scroll_to_me();
+    h.run_steps(3);
+    h.get_by_label("Remove scheme").click();
+    h.run_steps(3);
+    assert_eq!(h.state().config.settings.theme, None);
+    assert_eq!(h.state_mut().config.overrides_mut(id).unwrap().theme, None);
+    let resolved = h.state().config.resolve(id).unwrap().theme.value;
+    assert!(
+        h.state()
+            .palette_labels_for_test()
+            .iter()
+            .any(|l| l.contains(&resolved)),
+        "{resolved} is not a theme that exists"
+    );
+    assert_eq!(
+        h.state().info_for_test(),
+        Some("Removed the theme \"Campbell\". 1 session went back to the inherited theme. The global theme is back to the default.")
+    );
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// Built-in themes are not listed as imported, so they cannot be removed.
+#[test]
+fn built_in_themes_are_not_offered_for_removal() {
+    let mut h = harness(App::new(location()));
+    h.run_steps(3);
+    let ctx = h.ctx.clone();
+    h.state_mut()
+        .run_command_for_test(&ctx, crate::app::Command::GlobalSettings);
+    h.run_steps(3);
+    h.get_by_label("Terminal").click();
+    h.run_steps(3);
+    assert!(h.query_by_label("Remove").is_none());
+    let folder = h.get_by_label("Open themes folder");
+    folder.scroll_to_me();
+    h.run_steps(3);
+    h.get_by_label("Open themes folder").click();
+    h.run_steps(3);
+    assert_eq!(
+        h.state().revealed_for_test(),
+        Some(h.state().themes_dir_for_test())
+    );
+}
+
+/// Choosing a global theme from the palette says so (#285).
+#[test]
+fn choosing_a_theme_in_the_palette_says_it_is_the_global_one() {
+    let mut h = harness(App::new(location()));
+    h.run_steps(3);
+    h.state_mut().add_demo_tab("core-sw1", None, b"");
+    h.run_steps(3);
+    let ctx = h.ctx.clone();
+    h.state_mut()
+        .run_command_for_test(&ctx, crate::app::Command::SetTheme("Nord".into()));
+    h.run_steps(2);
+    assert_eq!(h.state().info_for_test(), Some("Global theme is now Nord."));
+}
+
+/// When the session in front keeps its own theme, the notice says where that comes from.
+#[test]
+fn the_global_theme_notice_names_a_session_that_does_not_follow_it() {
+    use linecon_config::Source;
+    let own = crate::app::global_theme_notice(
+        "Nord",
+        Some((
+            "core-sw1",
+            "Tokyo Night",
+            &Source::Folder {
+                id: Default::default(),
+                name: "Datacenter".into(),
+            },
+        )),
+    );
+    assert_eq!(
+        own,
+        "Global theme is now Nord. core-sw1 uses Tokyo Night from the folder Datacenter."
+    );
+    let session =
+        crate::app::global_theme_notice("Nord", Some(("core-sw1", "Tokyo Night", &Source::Own)));
+    assert_eq!(
+        session,
+        "Global theme is now Nord. core-sw1 uses Tokyo Night, set on the session."
+    );
+    let follows =
+        crate::app::global_theme_notice("Nord", Some(("core-sw1", "Nord", &Source::Root)));
+    assert_eq!(follows, "Global theme is now Nord.");
+}
+
+/// Dropping a colour scheme says it was added and made the global theme (#288).
+#[test]
+fn dropping_a_colour_scheme_says_what_it_did() {
+    let dir = std::env::temp_dir().join(format!("linecon-drop-theme-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let path = dir.join("Campbell.json");
+    std::fs::write(
+        &path,
+        r##"{"name":"Campbell","foreground":"#CCCCCC","background":"#0C0C0C",
+      "cursorColor":"#FFFFFF","selectionBackground":"#FFFFFF",
+      "black":"#0C0C0C","red":"#C50F1F","green":"#13A10E","yellow":"#C19C00","blue":"#0037DA",
+      "purple":"#881798","cyan":"#3A96DD","white":"#CCCCCC","brightBlack":"#767676",
+      "brightRed":"#E74856","brightGreen":"#16C60C","brightYellow":"#F9F1A5","brightBlue":"#3B78FF",
+      "brightPurple":"#B4009E","brightCyan":"#61D6D6","brightWhite":"#F2F2F2"}"##,
+    )
+    .unwrap();
+    let mut h = harness(App::new(location()));
+    h.run();
+    h.input_mut()
+        .dropped_files
+        .push(std::sync::Arc::new(Dropped(path.clone())));
+    h.run();
+    let first = h.state().info_for_test().map(str::to_owned);
+    h.input_mut()
+        .dropped_files
+        .push(std::sync::Arc::new(Dropped(path)));
+    h.run();
+    let second = h.state().info_for_test().map(str::to_owned);
+    let _ = std::fs::remove_dir_all(&dir);
+    assert_eq!(
+        first.as_deref(),
+        Some("Added the theme \"Campbell\" and made it the global theme.")
+    );
+    assert_eq!(
+        second.as_deref(),
+        Some("Updated the theme \"Campbell\" and made it the global theme.")
+    );
+}
+
+/// With a session in front, the palette offers a theme for it and a global one, and marks
+/// the one each list is using (#285).
+#[test]
+fn the_palette_offers_a_theme_for_the_session_and_a_global_one() {
+    let mut s = sample();
+    s.app.add_demo_tab("core-sw1", Some(s.core_sw), b"");
+    let mut h = harness(s.app);
+    h.run_steps(3);
+    let labels = h.state().palette_labels_for_test();
+    assert!(labels.contains(&"Theme for this session: Nord".to_string()));
+    assert!(labels.contains(&"Global theme: Nord".to_string()));
+    // The sample puts core-sw1 under a folder that uses Tokyo Night.
+    assert!(labels.contains(&"Theme for this session: Tokyo Night (in use)".to_string()));
+    let root = h.state().config.resolve_root().theme.value;
+    assert!(labels.contains(&format!("Global theme: {root} (in use)")));
+    assert!(!labels.iter().any(|l| l.starts_with("Theme: ")));
+}
+
+/// With no session in front there is nothing to set a theme on, so only global ones show.
+#[test]
+fn the_palette_offers_only_global_themes_without_a_session() {
+    let mut h = harness(App::new(location()));
+    h.run_steps(3);
+    h.state_mut().add_demo_tab("scratch", None, b"");
+    h.run_steps(3);
+    let labels = h.state().palette_labels_for_test();
+    assert!(labels.iter().any(|l| l.starts_with("Global theme: ")));
+    assert!(!labels
+        .iter()
+        .any(|l| l.starts_with("Theme for this session")));
+}
+
+/// The session command sets the session's own theme and says so.
+#[test]
+fn choosing_a_theme_for_the_session_sets_its_own_override() {
+    let mut s = sample();
+    s.app.add_demo_tab("core-sw1", Some(s.core_sw), b"");
+    let id = s.core_sw;
+    let mut h = harness(s.app);
+    h.run_steps(3);
+    let ctx = h.ctx.clone();
+    h.state_mut().run_command_for_test(
+        &ctx,
+        crate::app::Command::SetSessionTheme(id, "Nord".into()),
+    );
+    h.run_steps(2);
+    assert_eq!(
+        h.state().config.resolve(id).unwrap().theme.value,
+        "Nord".to_string()
+    );
+    assert_eq!(
+        h.state().info_for_test(),
+        Some("core-sw1 now uses the theme Nord.")
+    );
+}
+
+/// The open tab and its close button stay in view when the tab row gets narrower (#290).
+#[test]
+fn the_open_tab_stays_in_view_when_the_window_narrows() {
+    let mut app = App::new(location());
+    for n in 0..14 {
+        app.add_demo_tab(&format!("tab-{n:02}"), None, b"");
+    }
+    app.set_active_tab_for_test(13);
+    let mut h = harness(app);
+    h.run_steps(5);
+    h.set_size(egui::vec2(560.0, 380.0));
+    h.run_steps(5);
+    // The tab row is the topmost match; the all-tabs button ends the room it has.
+    let title = h
+        .get_all_by_label_contains("tab-13")
+        .min_by(|a, b| a.rect().min.y.total_cmp(&b.rect().min.y))
+        .expect("the open tab")
+        .rect();
+    let room_ends = h.get_by_label("All tabs").rect().min.x;
+    assert!(
+        title.max.x <= room_ends,
+        "the open tab {title:?} is past the end of the row at {room_ends}"
+    );
+}
+
+/// The all-tabs list opens with the open tab's row in view (#289).
+#[test]
+fn the_all_tabs_list_opens_at_the_open_tab() {
+    let mut app = App::new(location());
+    for n in 0..40 {
+        app.add_demo_tab(&format!("tab-{n:02}"), None, b"");
+    }
+    app.set_active_tab_for_test(20);
+    let mut h = harness(app);
+    h.run_steps(5);
+    h.get_by_label("All tabs").click();
+    h.run_steps(5);
+    // The list's row is the lowest match; the tab in the row above is not what is asked.
+    let row = h
+        .get_all_by_label_contains("tab-20")
+        .max_by(|a, b| a.rect().min.y.total_cmp(&b.rect().min.y))
+        .expect("a row for the open tab")
+        .rect();
+    let window = 720.0;
+    assert!(
+        row.min.y > 0.0 && row.max.y < window && row.min.y > 60.0,
+        "the open tab's row {row:?} is not in view"
+    );
+}
+
 /// Tabs named alike up to a long domain stay readable when the row shortens them (#291).
 #[test]
 fn shortened_tab_names_still_tell_tabs_apart() {
@@ -13237,6 +13771,32 @@ fn the_terminal_font_can_be_chosen_from_the_installed_ones() {
     assert_eq!(
         terminal_font_of(&h, crate::style::MONO_REGULAR),
         "jetbrains"
+    );
+}
+
+#[test]
+fn the_terminal_font_list_works_from_the_keyboard() {
+    use egui::accesskit::Role;
+    let mut app = App::new(location());
+    app.set_system_fonts_for_test(installed_fonts());
+    app.inspect_root_for_test();
+    let mut h = harness(app);
+    h.run_steps(3);
+    h.get_by_label("Terminal").click();
+    h.run_steps(3);
+    row_control(&h, Role::ComboBox, "Font").focus();
+    h.run_steps(2);
+    // The list opens on the built-in font; the installed one is next.
+    press(&mut h, egui::Key::ArrowDown);
+    assert!(
+        h.query_by_label("JetBrains Mono").is_some(),
+        "Down opens the list"
+    );
+    press(&mut h, egui::Key::ArrowDown);
+    press(&mut h, egui::Key::Enter);
+    assert_eq!(
+        h.state().config.terminal_font.as_deref(),
+        Some("JetBrains Mono")
     );
 }
 
@@ -13444,6 +14004,50 @@ fn a_first_password_prompt_says_nothing_was_refused() {
     assert!(h.query_by_label_contains("was refused").is_none());
     assert!(h.query_by_label("Remember this login").is_some());
     assert!(!h.state().remember_ticked_for_test());
+}
+
+fn busy_demo() -> Harness<'static, App> {
+    let mut h = harness(App::new(location()));
+    h.run_steps(3);
+    let mut out = String::new();
+    for i in 0..80 {
+        out.push_str(&format!("row {i}\r\n"));
+    }
+    h.state_mut().add_demo_tab("lab", None, out.as_bytes());
+    h
+}
+
+/// A raw session that answers once and drops, with auto reconnect on, until its countdown runs.
+fn dropped_with_countdown(size: egui::Vec2) -> Harness<'static, App> {
+    use std::io::Write;
+    use std::time::{Duration, Instant};
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let port = listener.local_addr().unwrap().port();
+    std::thread::spawn(move || {
+        let (mut first, _) = listener.accept().unwrap();
+        first.write_all(b"bye\r\n").unwrap();
+        std::thread::sleep(Duration::from_millis(200));
+        drop(first);
+        while let Ok((stream, _)) = listener.accept() {
+            std::mem::forget(stream);
+        }
+    });
+    let mut h = Harness::builder()
+        .with_size(size)
+        .with_pixels_per_point(2.0)
+        .with_max_steps(8)
+        .build_ui_state(|ui, app: &mut App| app.show(ui), App::new(location()));
+    h.run_steps(3);
+    h.state_mut().quick_open(&format!("raw://127.0.0.1:{port}"));
+    h.state_mut().set_focused_auto_reconnect_for_test();
+    let deadline = Instant::now() + Duration::from_secs(20);
+    while !h.state().focused_retry_pending_for_test() {
+        assert!(Instant::now() < deadline, "no retry was ever scheduled");
+        h.step();
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    h.run_steps(2);
+    h
 }
 
 /// Starts an app that left two tabs: the first one split in two and two more, the second
@@ -13710,6 +14314,73 @@ fn key_file_form(path: &str) -> Harness<'static, App> {
 }
 
 #[test]
+fn clear_scrollback_keeps_the_screen() {
+    use crate::app::Command;
+    let mut h = busy_demo();
+    let (before, history) = h.state().focused_text_for_test(10_000);
+    assert!(history > 0 && before.contains("row 0"), "{history}");
+    let ctx = h.ctx.clone();
+    h.state_mut()
+        .run_command_for_test(&ctx, Command::ClearScrollback);
+    let (after, history) = h.state().focused_text_for_test(10_000);
+    assert_eq!(history, 0);
+    assert!(
+        !after.contains("row 0\n") && after.contains("row 79"),
+        "{after}"
+    );
+}
+
+#[test]
+fn clear_screen_and_scrollback_empties_the_pane() {
+    use crate::app::Command;
+    let mut h = busy_demo();
+    let ctx = h.ctx.clone();
+    h.state_mut()
+        .run_command_for_test(&ctx, Command::ClearScreenAndScrollback);
+    let (after, history) = h.state().focused_text_for_test(10_000);
+    assert_eq!(history, 0);
+    assert!(after.trim().is_empty(), "{after}");
+}
+
+#[test]
+fn clear_commands_are_greyed_with_no_session() {
+    use crate::app::Command;
+    let mut app = App::new(location());
+    assert!(!app.menu_enabled_for_test(&Command::ClearScrollback));
+    assert!(!app.menu_enabled_for_test(&Command::ClearScreenAndScrollback));
+    app.add_demo_tab("lab", None, b"hello");
+    assert!(app.menu_enabled_for_test(&Command::ClearScrollback));
+    assert!(app.menu_enabled_for_test(&Command::ClearScreenAndScrollback));
+}
+
+#[test]
+fn the_reconnect_card_buttons_stay_inside_a_narrow_window() {
+    // The sidebar takes its share, so the pane is narrow here.
+    let h = dropped_with_countdown(egui::vec2(420.0, 380.0));
+    let pane = h.get_by_label("Quick connect").rect().right();
+    for name in ["Reconnect", "Stop retrying", "Close"] {
+        let r = h.get_by_label(name).rect();
+        assert!(
+            r.left() >= pane,
+            "{name} {r:?} is left of the pane ({pane})"
+        );
+        assert!(r.right() <= 420.0, "{name} {r:?} spills past the window");
+    }
+}
+
+#[test]
+fn stopping_the_retries_says_so_on_the_card() {
+    let mut h = dropped_with_countdown(egui::vec2(1180.0, 720.0));
+    h.get_by_label("Stop retrying").click();
+    h.run_steps(3);
+    assert!(
+        h.query_by_label_contains("Auto reconnect stopped")
+            .is_some(),
+        "the card does not say retrying was stopped"
+    );
+}
+
+#[test]
 fn a_key_file_that_is_missing_or_not_a_key_is_flagged_under_the_field() {
     let dir = std::env::temp_dir().join(format!("linecon-keycheck-{}", std::process::id()));
     std::fs::create_dir_all(&dir).unwrap();
@@ -13803,4 +14474,82 @@ fn picking_the_appearance_already_chosen_saves_nothing() {
         h.query_by_label("Saving…").is_none(),
         "choosing the current appearance was taken for an edit"
     );
+}
+
+fn menu_app() -> egui_kittest::Harness<'static, App> {
+    let s = sample();
+    let core_sw = s.core_sw;
+    let mut app = s.app;
+    app.add_demo_tab("core-sw1", Some(core_sw), b"hello\r\n");
+    app.config.overrides_mut(core_sw).unwrap().right_click = Some(linecon_config::RightClick::Menu);
+    let mut h = harness(app);
+    h.run_steps(3);
+    h
+}
+
+#[test]
+fn right_click_menu_has_the_whole_set() {
+    let mut h = menu_app();
+    right_click_terminal(&mut h);
+    for label in [
+        "Copy",
+        "Paste",
+        "Select All",
+        "Search",
+        "Clear Scrollback",
+        "Clear Screen and Scrollback",
+        "Split Right",
+        "Split Down",
+    ] {
+        assert!(h.query_by_label(label).is_some(), "the menu has {label}");
+    }
+}
+
+#[test]
+fn right_click_menu_select_all_selects_the_screen() {
+    let mut h = menu_app();
+    right_click_terminal(&mut h);
+    h.get_by_label("Select All").click();
+    h.run_steps(3);
+    let text = h.state().focused_selection_for_test().unwrap_or_default();
+    assert!(text.contains("hello"), "{text:?}");
+}
+
+#[test]
+fn right_click_menu_search_and_split_act_on_the_pane() {
+    let mut h = menu_app();
+    right_click_terminal(&mut h);
+    h.get_by_label("Search").click();
+    h.run_steps(3);
+    assert!(h.state().search_open_for_test());
+    right_click_terminal(&mut h);
+    let before = h.state().pane_count();
+    h.get_by_label("Split Right").click();
+    h.run_steps(3);
+    assert_eq!(h.state().pane_count(), before + 1);
+}
+
+#[test]
+fn right_click_menu_clears_the_screen() {
+    let mut h = menu_app();
+    assert!(h.state().focused_screen_contains("hello"));
+    right_click_terminal(&mut h);
+    h.get_by_label("Clear Screen and Scrollback").click();
+    h.run_steps(3);
+    assert!(!h.state().focused_screen_contains("hello"));
+}
+
+#[test]
+fn ctrl_right_click_opens_the_menu_while_right_click_pastes() {
+    let s = sample();
+    let core_sw = s.core_sw;
+    let mut app = s.app;
+    app.add_demo_tab("core-sw1", Some(core_sw), b"hello\r\n");
+    let mut h = harness(app);
+    h.run_steps(3);
+    right_click_terminal(&mut h);
+    assert!(h.query_by_label("Select All").is_none());
+    right_click_terminal_with(&mut h, egui::Modifiers::COMMAND);
+    assert!(h.query_by_label("Select All").is_some());
+    assert!(h.query_by_label("Split Down").is_some());
 }
