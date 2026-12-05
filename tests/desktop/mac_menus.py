@@ -30,7 +30,8 @@ ENTRY = re.compile(r'item\(\s*"([^"]+)",\s*Some\(Chord::(\w+)\("([^"]+)"\)\),\s*
 
 # Keys that are not one printable character: the character AppKit reports, and the key code.
 NAMED = {"Tab": ("\t", 48), "ArrowRight": ("", 124), "ArrowLeft": ("", 123),
-         "ArrowDown": ("", 125), "ArrowUp": ("", 126)}
+         "ArrowDown": ("", 125), "ArrowUp": ("", 126),
+         "PageUp": ("\uf72c", 116), "PageDown": ("\uf72d", 121)}
 
 # AXMenuItemCmdModifiers: 0 is Command alone; 1 Shift, 2 Option, 4 Control, 8 no Command.
 MODIFIERS = {"Command": 0, "Ctrl": 4 | 8, "Alt": 2 | 8, "AltShift": 1 | 2 | 8, "CommandAlt": 2}
@@ -157,6 +158,8 @@ def wanted(kind, key, command):
     """What the native menu should show for one shortcut: (label suffix, char, modifiers, key code)."""
     if command in WINDOW_KEYS:
         return f" ({SYMBOLS[kind]}{key})", "", "", None
+    if len(key) > 1 and key not in NAMED:
+        raise RuntimeError(f"menus.rs uses a key this check does not know: {key}; add it to NAMED")
     char, vkey = NAMED.get(key, (key, None))
     return "", char, str(MODIFIERS[kind]), vkey
 
