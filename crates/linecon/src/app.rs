@@ -86,7 +86,7 @@ impl Layout {
         }
     }
 
-    fn split(&mut self, target: PaneId, new: PaneId, vertical: bool) -> bool {
+    fn split_in(&mut self, target: PaneId, new: PaneId, vertical: bool) -> bool {
         match self {
             Layout::Leaf(id) if *id == target => {
                 *self = Layout::Split {
@@ -99,8 +99,125 @@ impl Layout {
             }
             Layout::Leaf(_) => false,
             Layout::Split { a, b, .. } => {
-                a.split(target, new, vertical) || b.split(target, new, vertical)
+                a.split_in(target, new, vertical) || b.split_in(target, new, vertical)
             }
+        }
+    }
+
+    /// Splits a pane. When its row (or column) already runs the same way, every pane in
+    /// that run gets an equal share, instead of only the split pane being halved.
+    fn split(&mut self, target: PaneId, new: PaneId, vertical: bool) -> bool {
+        let done = self.split_in(target, new, vertical);
+        if done {
+            self.even_out(new, vertical);
+        }
+        done
+    }
+
+    /// Evens out the run of same-way splits the new pane's parent belongs to, and nothing else.
+    fn even_out(&mut self, new: PaneId, vertical: bool) {
+        if self.run_reaches(new, vertical) {
+            self.equalize(vertical);
+        } else if let Layout::Split { a, b, .. } = self {
+            // Not this run: the one that holds the new pane is further down.
+            let mut inside = Vec::new();
+            a.panes(&mut inside);
+            if inside.contains(&new) {
+                a.even_out(new, vertical);
+            } else {
+                b.even_out(new, vertical);
+            }
+        }
+    }
+
+    /// Whether this is a split going `vertical`, and the new pane's parent is reached from it
+    /// without leaving that direction: that makes this the top of the new pane's run.
+    fn run_reaches(&self, new: PaneId, vertical: bool) -> bool {
+        let Layout::Split {
+            vertical: v, a, b, ..
+        } = self
+        else {
+            return false;
+        };
+        if *v != vertical {
+            return false;
+        }
+        if matches!(**a, Layout::Leaf(id) if id == new)
+            || matches!(**b, Layout::Leaf(id) if id == new)
+        {
+            return true;
+        }
+        let mut inside = Vec::new();
+        a.panes(&mut inside);
+        if inside.contains(&new) {
+            a.run_reaches(new, vertical)
+        } else {
+            b.run_reaches(new, vertical)
+        }
+    }
+
+    /// Sets the ratios in a run of splits going one way, keeping its shape, so each part
+    /// gets the same share. Returns how many parts the run has.
+    fn equalize(&mut self, vertical: bool) -> usize {
+        match self {
+            Layout::Split {
+                vertical: v,
+                ratio,
+                a,
+                b,
+            } if *v == vertical => {
+                let (left, right) = (a.equalize(vertical), b.equalize(vertical));
+                *ratio = left as f32 / (left + right) as f32;
+                left + right
+            }
+            _ => 1,
+        }
+    }
+
+    /// Moves the divider nearest to a pane that runs the given way, by `delta` of its
+    /// split, keeping both sides at least a tenth. False if the pane has no such divider.
+    fn move_divider(&mut self, target: PaneId, vertical: bool, delta: f32) -> bool {
+        let Layout::Split {
+            vertical: v,
+            ratio,
+            a,
+            b,
+        } = self
+        else {
+            return false;
+        };
+        let mut inside = Vec::new();
+        a.panes(&mut inside);
+        let child = if inside.contains(&target) { a } else { b };
+        if child.move_divider(target, vertical, delta) {
+            return true;
+        }
+        if *v != vertical {
+            return false;
+        }
+        *ratio = (*ratio + delta).clamp(0.1, 0.9);
+        true
+    }
+
+    /// Evens out every run of splits in the layout.
+    fn make_equal(&mut self) {
+        if let Layout::Split { vertical, .. } = self {
+            let dir = *vertical;
+            self.equalize(dir);
+            self.equal_parts(dir);
+        }
+    }
+
+    /// Goes through a run of splits going `dir` and evens out whatever hangs off it.
+    fn equal_parts(&mut self, dir: bool) {
+        match self {
+            Layout::Split {
+                vertical, a, b, ..
+            } if *vertical == dir => {
+                a.equal_parts(dir);
+                b.equal_parts(dir);
+            }
+            _ => self.make_equal(),
         }
     }
 
@@ -1709,6 +1826,87 @@ mod tests {
         assert!(l.remove(1));
         assert_eq!(l, Layout::Leaf(3));
         assert!(!l.remove(3));
+    }
+
+    /// How much of the width (or height, for `vertical`) a pane gets, as a fraction.
+    fn share(layout: &Layout, id: PaneId, vertical: bool) -> f32 {
+        match layout {
+            Layout::Leaf(_) => 1.0,
+            Layout::Split {
+                vertical: v,
+                ratio,
+                a,
+                b,
+            } => {
+                let mut in_a = Vec::new();
+                a.panes(&mut in_a);
+                let (child, part) = if in_a.contains(&id) {
+                    (a, *ratio)
+                } else {
+                    (b, 1.0 - *ratio)
+                };
+                share(child, id, vertical) * if *v == vertical { part } else { 1.0 }
+            }
+        }
+    }
+
+    #[test]
+    fn splitting_the_same_way_again_shares_the_space_equally() {
+        let mut l = Layout::Leaf(1);
+        for new in 2..=4 {
+            assert!(l.split(new - 1, new, false));
+        }
+        for id in 1..=4 {
+            assert!((share(&l, id, false) - 0.25).abs() < 1e-5, "pane {id}");
+        }
+    }
+
+    #[test]
+    fn splitting_a_middle_pane_the_same_way_shares_equally_too() {
+        let mut l = Layout::Leaf(1);
+        assert!(l.split(1, 2, false));
+        assert!(l.split(2, 3, false));
+        assert!(l.split(1, 4, false));
+        for id in 1..=4 {
+            assert!((share(&l, id, false) - 0.25).abs() < 1e-5, "pane {id}");
+        }
+    }
+
+    #[test]
+    fn splitting_the_other_way_halves_only_that_pane() {
+        let mut l = Layout::Leaf(1);
+        assert!(l.split(1, 2, false));
+        assert!(l.split(2, 3, true));
+        assert!((share(&l, 1, false) - 0.5).abs() < 1e-5);
+        assert!((share(&l, 2, false) - 0.5).abs() < 1e-5);
+        assert!((share(&l, 2, true) - 0.5).abs() < 1e-5);
+        assert!((share(&l, 3, true) - 0.5).abs() < 1e-5);
+    }
+
+    #[test]
+    fn evening_out_touches_only_the_run_the_new_pane_is_in() {
+        // Side by side: a column of panes 1 and 2, then pane 3, with the divider dragged.
+        let mut l = Layout::Leaf(1);
+        assert!(l.split(1, 3, false));
+        assert!(l.split(1, 2, true));
+        let Layout::Split { ratio, .. } = &mut l else {
+            panic!("a split");
+        };
+        *ratio = 0.7;
+        // Splitting pane 1 side by side again, twice, evens only the run inside the column.
+        assert!(l.split(1, 4, false));
+        let Layout::Split { ratio, .. } = &l else {
+            panic!("a split");
+        };
+        assert!(
+            (ratio - 0.7).abs() < 1e-5,
+            "the dragged divider moved to {ratio}"
+        );
+        assert!(l.split(1, 5, false));
+        for id in [1, 4, 5] {
+            assert!((share(&l, id, false) - 0.7 / 3.0).abs() < 1e-5, "pane {id}");
+        }
+        assert!((share(&l, 3, false) - 0.3).abs() < 1e-5);
     }
 
     fn two_by_two() -> Layout {

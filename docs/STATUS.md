@@ -67,6 +67,7 @@
 - A paste containing Ctrl+Z or Ctrl+O now asks for confirmation, like one with a line ending.
 - Dragging to select text starts at the point where the button went down, so a word pressed at its first letter is copied whole.
 - A font size or keepalive interval read from a file is held to the range the settings window offers (font 8 to 40, keepalive 0 to 3600 seconds), so an out-of-range value no longer crashes the window or stops keepalives.
+- Splitting a pane the same way again shares the row or column equally: three splits right give four panes of 25%.
 
 ## In progress
 - Fixes from real use on macOS.
