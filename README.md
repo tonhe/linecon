@@ -37,6 +37,10 @@ A file browser opens on request, on the same connection settings:
 
 ![SFTP file browser](docs/screenshots/files.png)
 
+The row a right-click menu, the Rename form or the Delete question is about stays highlighted, and the forms open below the list so the list never moves.
+
+A folder's right-click menu starts with Open (the same as a double click) and has Download, which fetches the folder and everything in it into a folder of the same name in Downloads, with a count such as "3 of 12". Links and special files are skipped, folders nested more than 16 deep stop the download, and a name from the server that is not a plain file name is refused before anything is written. A folder that already exists locally is never replaced: the new one gets a number, like "backups (1)".
+
 Early development; see [docs/STATUS.md](docs/STATUS.md).
 
 ## Install
@@ -67,8 +71,9 @@ Run `linecon` with no arguments for the window, or with arguments for a command-
 client (`linecon --help` lists them). A file named `linecon.portable` next to the binary
 keeps config, known hosts and logs in a `linecon-data` folder beside it.
 
-Sessions can be browsed in the sidebar or in the session manager window. The palette can switch to the session manager
-for good, which removes the sidebar altogether. Hovering a session shows where it connects, such as `admin@10.0.0.1`
+Sessions can be browsed in the sidebar or in the session manager window. The View menu has "Sessions in Sidebar" and "Sessions in Separate Window" (the one in use is marked), and the palette
+can switch too. The session manager removes the sidebar altogether, and the sidebar items in the View menu are greyed out then. Hovering a session shows where it connects, such as `admin@10.0.0.1`
+can switch too. The session manager removes the sidebar altogether, and the sidebar items in the View menu are greyed out then. Items that need a session (Reconnect, Send Break, Split and so on) are greyed out until one is open, and File Browser until the session is SSH. Hovering a session shows where it connects, such as `admin@10.0.0.1`
 or `/dev/ttyUSB0 9600`, and the manager window prints that in the row.
 
 | Shortcut (Cmd on macOS) | |
@@ -88,6 +93,8 @@ or `/dev/ttyUSB0 9600`, and the manager window prints that in the row.
 | Ctrl+Shift+R | Reconnect |
 | Alt+arrows | Move between panes |
 
+Quitting, closing a tab and closing a pane ask first while a session is connected ("Don't ask again" in the question turns it off, and Global settings, "Ask before closing connected sessions", turns it back on). A session that has already ended closes at once.
+
 Drop sessions from another tool on the window to import them: a SecureCRT XML export or Sessions folder, PuTTY or
 KiTTY `.reg` files and portable sessions, or an OpenSSH config. Folders are kept. SecureCRT passwords are decrypted
 into your OS secret store, asking for its configuration passphrase if you set one. Other tools' saved passwords are left
@@ -105,6 +112,7 @@ per folder or session like any other setting:
 - **File name**: `%S` session, `%H` host, `%P` port, `%U` user, `%F` folder, `%Y` `%M` `%D` `%h` `%m` `%s` `%t` the
   date and time. A `/` makes folders, so `%F/%S/%Y-%M-%D` keeps a folder per session and a file per day. The default is
   `%S-%Y%M%D-%h%m%s`, a file per connection.
+  If a log cannot start, or stops on a write error, the window says so.
   A name that Windows reserves for a device (COM1, NUL, CON and so on) gets an underscore in front.
 - **Add to a log with the same name**, or replace it.
 - **Text or raw**: by default the log holds what the screen showed, without colours, and with a pager's `--More--`
@@ -112,6 +120,8 @@ per folder or session like any other setting:
 - **Start of each line**: a time stamp by default, with the same fields. Clear it for none.
 - **On connect** and **On disconnect**: lines of your own, such as `== %S (%H) %Y-%M-%D %h:%m:%s`.
 - **New file** each day or each hour, or past a size.
+
+If a log cannot start or stops on a write error, that session's pane shows a bar saying so in plain words, with a Log settings button and a Dismiss button. The bar goes away once logging starts.
 
 Logs hold whatever the device printed, `show running-config` included, so treat the folder accordingly. Imported
 session files never set where logs go.
@@ -128,7 +138,11 @@ inherited settings come along, usernames and key paths only if you ask, and pass
 
 Only one window can save the settings. A second window shows a notice across the top, can still open saved sessions, and
 checks every few seconds (or on "Try again") whether the first has closed. When it takes over, it reads the settings
-file again and drops any changes made while it could not save.
+file again. If it has changes made while it could not save, it waits for "Reload settings" before dropping them.
+
+If the settings file has a mistake in it, linecon0 says so across the top instead of showing an empty first-run window.
+The file name, line and column are shown with the parser's message. The sessions are still in the file, and nothing is
+saved until it is fixed. "Open file" and "Show in folder" help with the repair, and "Try again" reads it again.
 
 ## Agent access
 
@@ -140,7 +154,8 @@ instruct the agent, so everything is opt-in:
 - Each pane starts with no access, and you grant it one pane at a time from the palette. No mode is ever saved, and
   agents have no way to change one.
 - Read lets an agent see the pane. Ask also lets it propose input, and you approve, edit or deny each proposal with the
-  mouse. The box shows the line and byte count, and Approve stays off until the end of a long text has been scrolled into view. Proposals expire after five minutes or on disconnect.
+  mouse. The box shows the line and byte count, and Approve stays off until the end of a long text has been scrolled into view. While editing, the count follows the edited text, Send edited follows the same rule, and opening the editor after reading to the end keeps the end in view. When one proposal takes the place of another, Approve stays off for half a second so a click meant for the first cannot approve the second. Proposals expire after five minutes or on disconnect.
+
 - Every agent call, reads and refused calls included, is added to `agent-log.jsonl` in the settings folder, one JSON object per line. Each entry carries the time. Text sent at a password prompt is not kept, and the log starts over at 10 MiB.
   It records what was proposed, sent and decided, and that a screen was read, never what was on it.
   Values after words such as `password`, `secret`, `key-string` and `community` are written as `<redacted>`.

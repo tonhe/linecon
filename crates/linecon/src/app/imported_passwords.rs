@@ -151,21 +151,20 @@ impl App {
                             .color(chrome.muted),
                         );
                         ui.add_space(8.0);
-                        let input = ui
-                            .add(
-                                TextEdit::singleline(&mut *state.passphrase)
-                                    .id(egui::Id::unique("linecon-import-passphrase-input"))
-                                    .password(true)
-                                    .desired_width(f32::INFINITY),
-                            )
-                            .labelled_by(title.id);
+                        let input = secret_edit(
+                            ui,
+                            &mut state.passphrase,
+                            egui::Id::unique("linecon-import-passphrase-input"),
+                            true,
+                        )
+                        .labelled_by(title.id);
                         if !input.has_focus() && !input.lost_focus() {
                             input.request_focus();
                         }
                         if state.wrong_passphrase {
                             ui.label(
-                                RichText::new("That passphrase does not open them.")
-                                    .color(chrome.muted),
+                                RichText::new("\u{26a0} That passphrase does not open them.")
+                                    .color(chrome.danger),
                             );
                         }
                         ui.add_space(8.0);
