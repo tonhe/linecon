@@ -13759,6 +13759,39 @@ fn a_first_password_prompt_says_nothing_was_refused() {
     assert!(!h.state().remember_ticked_for_test());
 }
 
+/// A raw session that answers once and drops, with auto reconnect on, until its countdown runs.
+fn dropped_with_countdown(size: egui::Vec2) -> Harness<'static, App> {
+    use std::io::Write;
+    use std::time::{Duration, Instant};
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let port = listener.local_addr().unwrap().port();
+    std::thread::spawn(move || {
+        let (mut first, _) = listener.accept().unwrap();
+        first.write_all(b"bye\r\n").unwrap();
+        std::thread::sleep(Duration::from_millis(200));
+        drop(first);
+        while let Ok((stream, _)) = listener.accept() {
+            std::mem::forget(stream);
+        }
+    });
+    let mut h = Harness::builder()
+        .with_size(size)
+        .with_pixels_per_point(2.0)
+        .with_max_steps(8)
+        .build_ui_state(|ui, app: &mut App| app.show(ui), App::new(location()));
+    h.run_steps(3);
+    h.state_mut().quick_open(&format!("raw://127.0.0.1:{port}"));
+    h.state_mut().set_focused_auto_reconnect_for_test();
+    let deadline = Instant::now() + Duration::from_secs(20);
+    while !h.state().focused_retry_pending_for_test() {
+        assert!(Instant::now() < deadline, "no retry was ever scheduled");
+        h.step();
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    h.run_steps(2);
+    h
+}
+
 /// Starts an app that left two tabs: the first one split in two and two more, the second
 /// one pane. Returns the place, and the three session ids.
 fn left_a_layout() -> (ConfigLocation, [Id; 3]) {
@@ -14020,6 +14053,33 @@ fn key_file_form(path: &str) -> Harness<'static, App> {
     h.get_by_label_contains("ops \u{b7} ").click();
     h.run_steps(3);
     h
+}
+
+#[test]
+fn the_reconnect_card_buttons_stay_inside_a_narrow_window() {
+    // The sidebar takes its share, so the pane is narrow here.
+    let h = dropped_with_countdown(egui::vec2(420.0, 380.0));
+    let pane = h.get_by_label("Quick connect").rect().right();
+    for name in ["Reconnect", "Stop retrying", "Close"] {
+        let r = h.get_by_label(name).rect();
+        assert!(
+            r.left() >= pane,
+            "{name} {r:?} is left of the pane ({pane})"
+        );
+        assert!(r.right() <= 420.0, "{name} {r:?} spills past the window");
+    }
+}
+
+#[test]
+fn stopping_the_retries_says_so_on_the_card() {
+    let mut h = dropped_with_countdown(egui::vec2(1180.0, 720.0));
+    h.get_by_label("Stop retrying").click();
+    h.run_steps(3);
+    assert!(
+        h.query_by_label_contains("Auto reconnect stopped")
+            .is_some(),
+        "the card does not say retrying was stopped"
+    );
 }
 
 #[test]
