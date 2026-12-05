@@ -1487,8 +1487,21 @@ impl App {
             }
             Command::Search => {
                 if let Some(entry) = focused.and_then(|id| self.panes.get_mut(&id)) {
-                    entry.search.open = !entry.search.open;
-                    ctx.memory_mut(|m| m.request_focus(egui::Id::unique("linecon-search")));
+                    // Open already: the keyboard goes to the box with its text selected,
+                    // as in a browser. Esc and the close button are what close it.
+                    entry.search.open = true;
+                    let field = panes::search_field_id(focused.unwrap());
+                    let len = entry.search.query.chars().count();
+                    let mut state =
+                        egui::text_edit::TextEditState::load(ctx, field).unwrap_or_default();
+                    state
+                        .cursor
+                        .set_char_range(Some(egui::text::CCursorRange::two(
+                            egui::text::CCursor::new(0),
+                            egui::text::CCursor::new(len),
+                        )));
+                    state.store(ctx, field);
+                    ctx.memory_mut(|m| m.request_focus(field));
                 }
             }
             Command::GlobalSettings => self.inspector = Some(InspectTarget::Root),
