@@ -34,6 +34,8 @@
 
 - Serial port discovery and console presets. The device list says what each adapter is (maker and model on Linux, the Device Manager name on Windows), and the field says when no adapter is found or the saved one is not plugged in. A serial port that will not open (missing, no access, in use) says so in plain words and offers the other ports. Algorithm order chosen by the user is what PuTTY negotiates.
 
+- Command line: `linecon ssh` also takes `user@host`, `host:port` (`[2001:db8::1]:2222` for IPv6) and `-p <port>`, and `telnet` takes `host:port` and `-p`. An option linecon does not know stops the command with `unknown option ...` (and the nearest real one) and exit code 2, instead of being ignored.
+
 - SFTP file browser on request (Ctrl+Shift+S): list, download, upload by drop, mkdir, rename, delete.
 - File browser: New folder and Rename take the keyboard when opened (Rename selects the name up to the extension); Enter confirms, Esc cancels.
 
