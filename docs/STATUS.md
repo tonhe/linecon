@@ -13,8 +13,23 @@
   folder field shows the real folder, has Browse and Open buttons, and says when the folder will not work.
 - Session tree with inheritance and provenance, config persistence, portable mode. Rows copy, paste and duplicate
   (Ctrl+C / Ctrl+V or right-click). New sessions go beside the selected one and can pick or make their login.
-- Terminal window: sidebar, tabs, splits, palette, inspector, cards, themes and import, session
+- Terminal window: sidebar, tabs (drag or Ctrl+Shift+PageUp/PageDown to reorder), splits, palette, inspector, cards, themes and import, session
   logs, broadcast, search, auto-reconnect. Tested headlessly only.
+- Move a tab to a new window: right-click the tab, the Window menu, the palette, or drag the tab out of its
+  window. The tab keeps its connection and splits. Needs the GPU window. Tested headlessly only.
+  The sidebar opens sessions in the main window; the palette, quick connect, the session manager
+  and the macOS menu bar act on the window in front. Sessions open in any window are offered
+  again next start, all in the main window.
+- Move a tab into another open window: right-click the tab, the Window menu or the palette, and
+  pick the window by name. An extra window left with no tabs closes; the main window stays open.
+  A tab can also be dragged onto another window's tab row, or anywhere over that window to go
+  at the end of its row. Where the system does not say where windows are, as on Wayland, a
+  dragged tab always opens a new window.
+  Dropped near the edge of a pane, in its own window or another, a tab's panes split that pane
+  on that side instead, and the tab closes. The half it will take is shaded while hovering.
+  The macOS menu bar's Window menu has Move Tab to Window too, with one item for each other
+  window, kept current as windows open and close. Tested headlessly only; the macOS menu itself
+  is checked only by the macOS build so far.
 
 - Saved identities: username, key file, agent and password, inherited through folders. Passwords
   use the OS store, or a passphrase-encrypted file in portable mode, and are answered once.

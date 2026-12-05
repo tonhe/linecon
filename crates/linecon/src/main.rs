@@ -100,8 +100,11 @@ fn run_with_processor(
         .ok()
         .and_then(|v| v.parse().ok())
         .unwrap_or(5);
+    // Drawn without a GPU there is one window only, so tabs cannot tear off.
+    let mut app = app::App::new(location.clone());
+    app.set_multi_window(false);
     cpu_window::run(
-        app::App::new(location.clone()),
+        app,
         viewport(),
         smoke.map(|file| cpu_window::Smoke {
             file: file.to_path_buf(),

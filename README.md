@@ -67,9 +67,11 @@ Run `linecon` with no arguments for the window, or with arguments for a command-
 client (`linecon --help` lists them). A file named `linecon.portable` next to the binary
 keeps config, known hosts and logs in a `linecon-data` folder beside it.
 
-Sessions can be browsed in the sidebar or in the session manager window. The palette can switch to the session manager
-for good, which removes the sidebar altogether. Hovering a session shows where it connects, such as `admin@10.0.0.1`
-or `/dev/ttyUSB0 9600`, and the manager window prints that in the row.
+Sessions can be browsed in the sidebar or in the session manager window. The View menu has "Sessions in Sidebar" and "Sessions in Separate Window" (the one in use is marked), and the palette
+can switch too. The session manager removes the sidebar altogether, and the sidebar items in the View menu are greyed out then. Items that need a session (Reconnect, Send Break, Split and so on) are greyed out until one is open, and File Browser until the session is SSH.
+The on or off items (Sidebar, Log Session, and the pair of Sessions in ... choices) show a check mark in a gutter to the left of the label while they are on. Every item in the menu leaves the gutter, so the labels line up.
+On macOS the menu bar greys out and marks the same items, and follows each change as it happens.
+Hovering a session shows where it connects, such as `admin@10.0.0.1` or `/dev/ttyUSB0 9600`, and the manager window prints that in the row.
 
 | Shortcut (Cmd on macOS) | |
 |---|---|
@@ -86,7 +88,14 @@ or `/dev/ttyUSB0 9600`, and the manager window prints that in the row.
 | Ctrl+Shift+F | Search scrollback (text as typed, any case; `Aa` matches case, `.*` reads a pattern) |
 | Ctrl+Shift+C / V | Copy / paste (right-click also pastes, and selecting copies) |
 | Ctrl+Shift+R | Reconnect |
+| Ctrl+Shift+PageUp / PageDown | Move the tab left / right (or drag the tab) |
 | Alt+arrows | Move between panes |
+
+Tabs can have windows of their own. Drag a tab out of its row, or right-click it and pick Move Tab to New Window,
+and it opens in a new window with its connection still running. Drag it onto another window's tab row to move it there,
+or onto the edge of a pane to split that pane with it. Where window positions are not known, as on Wayland, dragging a
+tab out always opens a new window; Move Tab to Window in the tab's menu, the Window menu or the macOS menu bar
+moves it to another.
 
 Drop sessions from another tool on the window to import them: a SecureCRT XML export or Sessions folder, PuTTY or
 KiTTY `.reg` files and portable sessions, or an OpenSSH config. Folders are kept. SecureCRT passwords are decrypted

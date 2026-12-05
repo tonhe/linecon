@@ -33,7 +33,7 @@ const TOP: &[u8] = b"\x1b[7m  PID USER      PR  NI    VIRT    RES  %CPU %MEM COM
   640 root      20   0   88.4m   7.7m   1.1  0.2 \x1b[1mospfd\x1b[0m\r\n\
 \r\n\x1b[38;2;255;150;50mtrue color\x1b[0m \x1b[38;5;45m256 color\x1b[0m \x1b[4munderline\x1b[0m\r\n";
 
-fn location() -> ConfigLocation {
+pub(crate) fn location() -> ConfigLocation {
     // One folder per app: tests run in parallel, and a shared config file would
     // let one test load the tree another just saved.
     static NEXT: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
@@ -97,6 +97,27 @@ fn sample() -> Sample {
     )
     .unwrap();
     Sample { app, core_sw }
+}
+
+/// Toggled and disabled state of the one menu item whose label starts with
+/// `start` (labels carry the shortcut after the name).
+fn menu_item_state(h: &Harness<'_, App>, start: &str) -> (bool, bool) {
+    use egui_kittest::kittest::{NodeT, Queryable};
+    let mut found = h.query_all_by_label_contains(start).filter(|n| {
+        n.accesskit_node()
+            .label()
+            .is_some_and(|l| l.starts_with(start))
+    });
+    let n = found.next().expect("no menu item with that label");
+    assert!(
+        found.next().is_none(),
+        "two menu items start with {start:?}"
+    );
+    let node = n.accesskit_node();
+    (
+        node.toggled() == Some(egui::accesskit::Toggled::True),
+        node.is_disabled(),
+    )
 }
 
 fn harness(app: App) -> Harness<'static, App> {
@@ -5213,6 +5234,1128 @@ fn a_place_is_shortened_from_the_left_so_the_host_stays() {
     assert!(measure(&tiny) <= 60.0, "{tiny}");
 }
 
+fn three_tabs() -> App {
+    let mut app = App::new(location());
+    app.add_demo_tab("alpha", None, b"AAAA");
+    app.add_demo_tab("bravo", None, b"BBBB");
+    app.add_demo_tab("charlie", None, b"CCCC");
+    app
+}
+
+fn press_pointer(h: &mut Harness<'static, App>, pos: egui::Pos2, pressed: bool) {
+    h.input_mut().events.push(egui::Event::PointerButton {
+        pos,
+        button: egui::PointerButton::Primary,
+        pressed,
+        modifiers: egui::Modifiers::NONE,
+    });
+    h.step();
+}
+
+/// Drags the tab named `from` to just past the left or right edge of the tab named `onto`.
+fn drag_tab(h: &mut Harness<'static, App>, from: &str, onto: &str, right_side: bool) {
+    let target = h.get_by_label(onto).rect();
+    let end = if right_side {
+        egui::pos2(target.right() - 2.0, target.center().y)
+    } else {
+        egui::pos2(target.left() + 2.0, target.center().y)
+    };
+    drag_tab_to(h, from, end);
+}
+
+/// Drags the tab named `from` to `end` and lets go there.
+fn drag_tab_to(h: &mut Harness<'static, App>, from: &str, end: egui::Pos2) {
+    start_tab_drag(h, from, end);
+    press_pointer(h, end, false);
+    h.run_steps(2);
+}
+
+/// Picks up the tab named `from` and moves it to `end` without letting go.
+fn start_tab_drag(h: &mut Harness<'static, App>, from: &str, end: egui::Pos2) {
+    let start = h.get_by_label(from).rect().center();
+    h.input_mut().events.push(egui::Event::PointerMoved(start));
+    h.step();
+    press_pointer(h, start, true);
+    for step in 1..=8 {
+        let t = step as f32 / 8.0;
+        h.input_mut()
+            .events
+            .push(egui::Event::PointerMoved(start + (end - start) * t));
+        h.step();
+    }
+}
+
+#[test]
+fn dragging_a_tab_moves_it_and_keeps_typing_on_the_active_tab() {
+    let mut app = three_tabs();
+    app.set_active_tab_for_test(1);
+    let mut h = harness(app);
+    h.run_steps(3);
+    drag_tab(&mut h, "charlie", "alpha", false);
+    assert_eq!(
+        h.state().tab_names_for_test(),
+        ["charlie", "alpha", "bravo"]
+    );
+    // bravo was active before the drag and still is.
+    assert_eq!(h.state().tab_title_for_test().as_deref(), Some("bravo"));
+    assert!(h.state().focused_screen_contains("BBBB"));
+    drag_tab(&mut h, "charlie", "bravo", true);
+    assert_eq!(
+        h.state().tab_names_for_test(),
+        ["alpha", "bravo", "charlie"]
+    );
+    assert_eq!(h.state().tab_title_for_test().as_deref(), Some("bravo"));
+}
+
+#[test]
+fn dropping_a_tab_where_it_started_changes_nothing() {
+    let mut h = harness(three_tabs());
+    h.run_steps(3);
+    drag_tab(&mut h, "bravo", "bravo", true);
+    assert_eq!(
+        h.state().tab_names_for_test(),
+        ["alpha", "bravo", "charlie"]
+    );
+    assert_eq!(h.state().tab_title_for_test().as_deref(), Some("charlie"));
+}
+
+#[test]
+fn a_click_on_a_tab_still_selects_it() {
+    let mut h = harness(three_tabs());
+    h.run_steps(3);
+    h.get_by_label("alpha").click();
+    h.run_steps(3);
+    assert_eq!(
+        h.state().tab_names_for_test(),
+        ["alpha", "bravo", "charlie"]
+    );
+    assert_eq!(h.state().tab_title_for_test().as_deref(), Some("alpha"));
+}
+
+#[test]
+fn move_tab_left_and_right_take_the_active_tab_with_them() {
+    use crate::app::Command;
+    let mut h = harness(three_tabs());
+    h.run_steps(3);
+    let ctx = h.ctx.clone();
+    h.state_mut()
+        .run_command_for_test(&ctx, Command::MoveTabLeft);
+    assert_eq!(
+        h.state().tab_names_for_test(),
+        ["alpha", "charlie", "bravo"]
+    );
+    h.state_mut()
+        .run_command_for_test(&ctx, Command::MoveTabLeft);
+    h.state_mut()
+        .run_command_for_test(&ctx, Command::MoveTabLeft);
+    // Already first: it stays put rather than wrapping round.
+    assert_eq!(
+        h.state().tab_names_for_test(),
+        ["charlie", "alpha", "bravo"]
+    );
+    assert_eq!(h.state().tab_title_for_test().as_deref(), Some("charlie"));
+    h.state_mut()
+        .run_command_for_test(&ctx, Command::MoveTabRight);
+    assert_eq!(
+        h.state().tab_names_for_test(),
+        ["alpha", "charlie", "bravo"]
+    );
+    assert_eq!(h.state().tab_title_for_test().as_deref(), Some("charlie"));
+    // Next Tab follows the new order.
+    h.state_mut().run_command_for_test(&ctx, Command::NextTab);
+    assert_eq!(h.state().tab_title_for_test().as_deref(), Some("bravo"));
+}
+
+#[test]
+fn ctrl_shift_page_up_moves_the_tab_left() {
+    let mut h = harness(three_tabs());
+    h.run_steps(3);
+    let mods = if cfg!(target_os = "macos") {
+        egui::Modifiers::MAC_CMD | egui::Modifiers::COMMAND
+    } else {
+        egui::Modifiers::CTRL | egui::Modifiers::COMMAND | egui::Modifiers::SHIFT
+    };
+    for key in [egui::Key::PageUp, egui::Key::PageUp, egui::Key::PageDown] {
+        h.event(egui::Event::Key {
+            key,
+            physical_key: Some(key),
+            pressed: true,
+            repeat: false,
+            modifiers: mods,
+        });
+        h.step();
+    }
+    assert_eq!(
+        h.state().tab_names_for_test(),
+        ["alpha", "charlie", "bravo"]
+    );
+}
+
+#[test]
+fn the_session_menu_and_palette_offer_moving_tabs() {
+    let app = three_tabs();
+    let labels = app.palette_labels_for_test();
+    assert!(labels.iter().any(|l| l == "Move tab left"), "{labels:?}");
+    assert!(labels.iter().any(|l| l == "Move tab right"), "{labels:?}");
+}
+
+fn two_tabs() -> App {
+    let mut app = App::new(location());
+    app.add_demo_tab("alpha", None, b"AAAA");
+    app.add_demo_tab("bravo", None, b"BBBB");
+    app
+}
+
+/// Right-clicks the tab named `tab` and picks `Move Tab to New Window`.
+fn tear_off_by_menu(h: &mut Harness<'static, App>, tab: &str) {
+    h.get_by_label(tab).click_secondary();
+    h.run_steps(2);
+    h.get_by_label("Move Tab to New Window").click();
+    h.run_steps(3);
+}
+
+fn is_disabled(h: &Harness<'static, App>, label: &str) -> bool {
+    use egui_kittest::kittest::NodeT;
+    h.get_by_label(label).accesskit_node().is_disabled()
+}
+
+#[test]
+fn tab_window_menu_tear_off_keeps_pane() {
+    let app = two_tabs();
+    let moved = app.window_panes_for_test(0)[1].clone();
+    let mut h = harness(app);
+    h.run_steps(3);
+    tear_off_by_menu(&mut h, "bravo");
+    assert_eq!(
+        h.state().window_tabs_for_test(),
+        [vec!["alpha"], vec!["bravo"]]
+    );
+    assert_eq!(h.state().window_panes_for_test(1), [moved]);
+    assert_eq!(h.state().front_window_for_test(), 1);
+    assert!(h.state().focused_screen_contains("BBBB"));
+    // The new window is drawn, with its tab row.
+    assert!(h.query_by_label("bravo").is_some());
+    h.state().assert_tabs_consistent();
+    screenshot(&mut h, "tab-window");
+}
+
+#[test]
+fn tab_window_split_tab_moves_whole_layout() {
+    let mut app = two_tabs();
+    app.split_demo(b"SPLIT");
+    let moved = app.window_panes_for_test(0)[1].clone();
+    assert_eq!(moved.0.len(), 2);
+    let mut h = harness(app);
+    h.run_steps(3);
+    tear_off_by_menu(&mut h, "bravo");
+    assert_eq!(h.state().window_panes_for_test(1), [moved]);
+    assert_eq!(h.state().pane_count(), 3);
+    h.state().assert_tabs_consistent();
+}
+
+#[test]
+fn tab_window_lone_tab_cannot_tear_off() {
+    let mut h = harness(two_tabs());
+    h.run_steps(3);
+    tear_off_by_menu(&mut h, "bravo");
+    // bravo is alone in its window now, and its window always shows the tab row.
+    h.get_by_label("bravo").click_secondary();
+    h.run_steps(2);
+    assert!(is_disabled(&h, "Move Tab to New Window"));
+    h.get_by_label("Move Tab to New Window").hover();
+    h.run_steps(8);
+    assert!(h.query_by_label("Only tab in this window").is_some());
+    h.key_press(egui::Key::Escape);
+    h.run_steps(2);
+    let tab = h.get_by_label("bravo").rect().center();
+    drag_tab_to(&mut h, "bravo", tab + egui::vec2(0.0, 2000.0));
+    assert_eq!(
+        h.state().window_tabs_for_test(),
+        [vec!["alpha"], vec!["bravo"]]
+    );
+}
+
+#[test]
+fn tab_window_no_gpu_turns_off_tear_off() {
+    let mut app = two_tabs();
+    app.set_multi_window(false);
+    let mut h = harness(app);
+    h.run_steps(3);
+    h.get_by_label("alpha").click_secondary();
+    h.run_steps(2);
+    assert!(is_disabled(&h, "Move Tab to New Window"));
+    h.get_by_label("Move Tab to New Window").hover();
+    h.run_steps(8);
+    assert!(h.query_by_label("Needs the GPU window").is_some());
+    h.key_press(egui::Key::Escape);
+    h.run_steps(2);
+    let labels = h.state().palette_labels_for_test();
+    assert!(
+        !labels.iter().any(|l| l == "Move tab to new window"),
+        "{labels:?}"
+    );
+    drag_tab_to(&mut h, "alpha", egui::pos2(600.0, 2000.0));
+    assert_eq!(h.state().window_tabs_for_test(), [vec!["alpha", "bravo"]]);
+}
+
+#[test]
+fn tab_window_palette_and_menu_bar() {
+    let mut h = harness(three_tabs());
+    h.run_steps(3);
+    // The Window menu moves the active tab, charlie. On macOS that menu is the native one,
+    // outside the window, so run the command its item sends.
+    if cfg!(target_os = "macos") {
+        let ctx = h.ctx.clone();
+        h.state_mut()
+            .run_command_for_test(&ctx, crate::app::Command::MoveTabToNewWindow);
+    } else {
+        h.get_by_label("Window").click();
+        h.run_steps(2);
+        h.get_by_label("Move Tab to New Window").click();
+    }
+    h.run_steps(3);
+    assert_eq!(
+        h.state().window_tabs_for_test(),
+        [vec!["alpha", "bravo"], vec!["charlie"]]
+    );
+    // charlie's window, alone, does not offer it.
+    let labels = h.state().palette_labels_for_test();
+    assert!(
+        !labels.iter().any(|l| l == "Move tab to new window"),
+        "{labels:?}"
+    );
+    // Back to the main window, where the palette moves its active tab.
+    h.get_by_label("alpha").click();
+    h.run_steps(3);
+    assert_eq!(h.state().front_window_for_test(), 0);
+    let labels = h.state().palette_labels_for_test();
+    assert!(
+        labels.iter().any(|l| l == "Move tab to new window"),
+        "{labels:?}"
+    );
+    h.state_mut().open_palette("Move tab to new window");
+    h.run_steps(2);
+    h.key_press(egui::Key::Enter);
+    h.run_steps(3);
+    assert_eq!(
+        h.state().window_tabs_for_test(),
+        [vec!["bravo"], vec!["charlie"], vec!["alpha"]]
+    );
+    assert_eq!(h.state().front_window_for_test(), 2);
+}
+
+#[test]
+fn tab_window_new_window_has_focus() {
+    let mut h = harness(two_tabs());
+    h.run_steps(3);
+    tear_off_by_menu(&mut h, "bravo");
+    h.run_steps(2);
+    assert_eq!(h.state().front_window_for_test(), 1);
+    assert_eq!(h.state().tab_title_for_test().as_deref(), Some("bravo"));
+    assert!(h.state().keyboard_on_terminal_for_test(&h.ctx));
+}
+
+#[test]
+fn tab_window_escape_cancels_drag() {
+    let mut h = harness(three_tabs());
+    h.run_steps(3);
+    let end = egui::pos2(600.0, 2000.0);
+    start_tab_drag(&mut h, "bravo", end);
+    assert!(h.state().tab_dragging_for_test());
+    h.key_press(egui::Key::Escape);
+    h.run_steps(2);
+    press_pointer(&mut h, end, false);
+    h.run_steps(2);
+    assert!(!h.state().tab_dragging_for_test());
+    assert_eq!(
+        h.state().window_tabs_for_test(),
+        [vec!["alpha", "bravo", "charlie"]]
+    );
+}
+
+#[test]
+fn tab_window_title_names_active_tab() {
+    let mut h = harness(two_tabs());
+    h.run_steps(3);
+    tear_off_by_menu(&mut h, "bravo");
+    assert_eq!(h.state().window_title_for_test(1), "bravo - linecon0");
+    assert!(h.query_by_label("bravo - linecon0").is_some());
+}
+
+#[test]
+fn tab_window_drag_out_opens_window() {
+    let mut h = harness(three_tabs());
+    h.run_steps(3);
+    drag_tab_to(&mut h, "bravo", egui::pos2(600.0, 2000.0));
+    assert_eq!(
+        h.state().window_tabs_for_test(),
+        [vec!["alpha", "charlie"], vec!["bravo"]]
+    );
+    assert_eq!(h.state().front_window_for_test(), 1);
+    assert!(!h.state().tab_dragging_for_test());
+    h.state().assert_tabs_consistent();
+}
+
+#[test]
+fn tab_window_dropped_inside_off_the_row_stays() {
+    let mut h = harness(three_tabs());
+    h.run_steps(3);
+    drag_tab_to(&mut h, "bravo", egui::pos2(600.0, 400.0));
+    assert_eq!(
+        h.state().window_tabs_for_test(),
+        [vec!["alpha", "bravo", "charlie"]]
+    );
+}
+
+/// Two tabs in the main window with `bravo` moved out to window 1, and a saved session that
+/// stays connected.
+fn two_windows_and_a_session() -> Harness<'static, App> {
+    let mut app = two_tabs();
+    let mut t = target("127.0.0.1");
+    t.port = Some(silent_device());
+    app.config.add_session(None, "focus-sw1", t).unwrap();
+    let mut h = harness(app);
+    h.run_steps(3);
+    tear_off_by_menu(&mut h, "bravo");
+    h
+}
+
+/// Brings a window to the front by clicking its tab, as a user would.
+fn click_tab(h: &mut Harness<'static, App>, tab: &str) {
+    h.get_all_by_label(tab).next().unwrap().click();
+    h.run_steps(3);
+}
+
+/// Where new sessions open (FR-010): from the sidebar in the main window, from the palette
+/// and quick connect in the window in front, from the session manager in the window with
+/// tabs that was last in front.
+#[test]
+fn tab_window_new_sessions_land_in_right_window() {
+    let mut h = two_windows_and_a_session();
+    // The sidebar is in the main window.
+    h.get_by_label("focus-sw1").click();
+    h.run_steps(2);
+    h.key_press(egui::Key::Enter);
+    h.run_steps(3);
+    assert_eq!(
+        h.state().window_tabs_for_test(),
+        [vec!["alpha", "focus-sw1"], vec!["bravo"]]
+    );
+
+    // The palette, with window 1 in front.
+    click_tab(&mut h, "bravo");
+    assert_eq!(h.state().front_window_for_test(), 1);
+    h.state_mut().open_connection_finder_with("focus-sw1");
+    h.run_steps(3);
+    h.key_press(egui::Key::Enter);
+    h.run_steps(3);
+    // Quick connect from the palette, still in window 1.
+    h.state_mut()
+        .open_connection_finder_with("admin@127.0.0.1:1");
+    h.run_steps(3);
+    h.key_press(egui::Key::Enter);
+    h.run_steps(3);
+    assert_eq!(
+        h.state().window_tabs_for_test(),
+        [
+            vec!["alpha", "focus-sw1"],
+            vec!["bravo", "focus-sw1", "127.0.0.1"]
+        ]
+    );
+}
+
+/// The session manager stays open while the user moves between windows that already had
+/// their tabs, and what it opens lands in the window in front.
+#[test]
+fn tab_window_session_manager_opens_in_window_in_front() {
+    let mut h = two_windows_and_a_session();
+    // Window 1 gets a second tab, then the main window comes back to the front.
+    click_tab(&mut h, "bravo");
+    h.state_mut().open_connection_finder_with("focus-sw1");
+    h.run_steps(3);
+    h.key_press(egui::Key::Enter);
+    h.run_steps(3);
+    // With one tab the main window has no tab strip to click.
+    h.state_mut().bring_to_front_for_test(0);
+    h.run_steps(2);
+    assert_eq!(h.state().front_window_for_test(), 0);
+    h.state_mut().open_manager_for_test();
+    h.run_steps(4);
+    // Window 1, which has more tabs than the main one, comes to the front. Nothing was
+    // opened, so the manager stays. (In the test the manager covers the tab strips.)
+    h.state_mut().bring_to_front_for_test(1);
+    h.run_steps(3);
+    assert_eq!(h.state().front_window_for_test(), 1);
+    assert!(h.state().manager_open_for_test());
+    h.get_by_label("Search sessions").focus();
+    h.run_steps(1);
+    h.get_by_label("Search sessions").type_text("focus");
+    h.run_steps(3);
+    h.get_all_by_label("focus-sw1").last().unwrap().click();
+    h.run_steps(4);
+    assert_eq!(
+        h.state().window_tabs_for_test(),
+        [vec!["alpha"], vec!["bravo", "focus-sw1", "focus-sw1"]]
+    );
+    assert!(!h.state().manager_open_for_test());
+}
+
+/// The native menu bar acts on the window in front, whichever window is being drawn when the
+/// choice arrives (T024).
+#[test]
+fn tab_window_native_menu_acts_on_window_in_front() {
+    let mut h = two_windows_and_a_session();
+    click_tab(&mut h, "bravo");
+    h.state_mut().open_connection_finder_with("focus-sw1");
+    h.run_steps(3);
+    h.key_press(egui::Key::Enter);
+    h.run_steps(3);
+    assert_eq!(
+        h.state().window_tabs_for_test(),
+        [vec!["alpha"], vec!["bravo", "focus-sw1"]]
+    );
+    let ctx = h.ctx.clone();
+    h.state_mut()
+        .choose_native_menu_for_test(&ctx, 0, crate::app::Command::MoveTabToNewWindow);
+    h.run_steps(3);
+    assert_eq!(
+        h.state().window_tabs_for_test(),
+        [vec!["alpha"], vec!["bravo"], vec!["focus-sw1"]]
+    );
+}
+
+/// The sessions to offer next time come from every window, main window first, in the same
+/// file format as before (FR-016).
+#[test]
+fn tab_window_reopen_lists_every_window() {
+    let mut app = two_tabs();
+    let mut t = target("127.0.0.1");
+    t.port = Some(silent_device());
+    let first = app
+        .config
+        .add_session(None, "focus-sw1", t.clone())
+        .unwrap();
+    let second = app.config.add_session(None, "focus-sw2", t).unwrap();
+    let mut h = harness(app);
+    h.run_steps(3);
+    tear_off_by_menu(&mut h, "bravo");
+    // Window 1 gets focus-sw2, the main window focus-sw1.
+    click_tab(&mut h, "bravo");
+    h.state_mut().open_connection_finder_with("focus-sw2");
+    h.run_steps(3);
+    h.key_press(egui::Key::Enter);
+    h.run_steps(3);
+    h.get_by_label("focus-sw1").click();
+    h.run_steps(2);
+    h.key_press(egui::Key::Enter);
+    h.run_steps(3);
+    assert_eq!(
+        h.state().window_tabs_for_test(),
+        [vec!["alpha", "focus-sw1"], vec!["bravo", "focus-sw2"]]
+    );
+    // Whichever window is in front.
+    for front in [0, 1] {
+        h.state_mut().bring_to_front_for_test(front);
+        h.run_steps(2);
+        assert_eq!(h.state().remembered_sessions_for_test(), [first, second]);
+    }
+}
+
+/// Closing the main window ends the program for every window at once (FR-007): nothing is
+/// asked, and no window drops its tabs before the exit save.
+#[test]
+fn tab_window_main_close_asks_once() {
+    let mut app = two_tabs();
+    let mut t = target("127.0.0.1");
+    t.port = Some(silent_device());
+    let session = app.config.add_session(None, "focus-sw1", t).unwrap();
+    let mut h = harness(app);
+    h.run_steps(3);
+    tear_off_by_menu(&mut h, "bravo");
+    click_tab(&mut h, "bravo");
+    h.state_mut().open_connection_finder_with("focus-sw1");
+    h.run_steps(3);
+    h.key_press(egui::Key::Enter);
+    h.run_steps(3);
+    assert_eq!(h.state().front_window_for_test(), 1);
+
+    // The main window's close request: every tab is still there for the exit save.
+    h.input_mut()
+        .viewports
+        .entry(egui::ViewportId::ROOT)
+        .or_default()
+        .events
+        .push(egui::ViewportEvent::Close);
+    h.run_steps(2);
+    assert_eq!(
+        h.state().window_tabs_for_test(),
+        [vec!["alpha"], vec!["bravo", "focus-sw1"]]
+    );
+    assert_eq!(h.state().remembered_sessions_for_test(), [session]);
+    assert!(!h.state().palette_open_for_test());
+}
+
+/// A torn-off tab goes back with `Move Tab to Window` ▸ `main window`: it joins the end of
+/// the main window's row, active, with the same panes, and the empty window closes.
+#[test]
+fn tab_window_move_to_main_closes_empty() {
+    let mut h = harness(two_tabs());
+    h.run_steps(3);
+    tear_off_by_menu(&mut h, "bravo");
+    let moved = h.state().window_panes_for_test(1)[0].clone();
+    h.get_by_label("bravo").click_secondary();
+    h.run_steps(2);
+    h.get_by_label("Move Tab to Window").hover();
+    h.run_steps(2);
+    h.get_by_label("main window").click();
+    h.run_steps(3);
+    assert_eq!(h.state().window_tabs_for_test(), [vec!["alpha", "bravo"]]);
+    assert_eq!(h.state().window_panes_for_test(0)[1], moved);
+    assert_eq!(h.state().front_window_for_test(), 0);
+    assert_eq!(h.state().tab_title_for_test().as_deref(), Some("bravo"));
+}
+
+/// Moving the main window's last tab away leaves the main window open, empty.
+#[test]
+fn tab_window_main_window_never_closes() {
+    let mut h = harness(two_tabs());
+    h.run_steps(3);
+    tear_off_by_menu(&mut h, "bravo");
+    h.state_mut().bring_to_front_for_test(0);
+    h.run_steps(2);
+    h.state_mut().open_palette("Move tab to window: bravo");
+    h.run_steps(2);
+    h.key_press(egui::Key::Enter);
+    h.run_steps(3);
+    assert_eq!(
+        h.state().window_tabs_for_test(),
+        [vec![], vec!["bravo", "alpha"]]
+    );
+    assert_eq!(h.state().front_window_for_test(), 1);
+}
+
+fn moves_listed(h: &Harness<'static, App>) -> Vec<String> {
+    h.state()
+        .palette_labels_for_test()
+        .into_iter()
+        .filter(|l| l.starts_with("Move tab to window"))
+        .collect()
+}
+
+/// Windows are named so the user can tell them apart: `main window`, then the active tab's
+/// title, with ` (2)` on a second window of the same title.
+#[test]
+fn tab_window_names_tell_apart() {
+    let mut app = App::new(location());
+    app.add_demo_tab("alpha", None, b"AAAA");
+    app.add_demo_tab("core", None, b"1111");
+    app.add_demo_tab("core", None, b"2222");
+    let mut h = harness(app);
+    h.run_steps(3);
+    // Two tabs share a name, so tear them off from the menu bar route, one at a time.
+    let ctx = h.ctx.clone();
+    for _ in 0..2 {
+        h.state_mut().bring_to_front_for_test(0);
+        h.run_steps(2);
+        h.state_mut()
+            .choose_native_menu_for_test(&ctx, 0, crate::app::Command::MoveTabToNewWindow);
+        h.run_steps(3);
+    }
+    assert_eq!(
+        h.state().window_tabs_for_test(),
+        [vec!["alpha"], vec!["core"], vec!["core"]]
+    );
+    h.state_mut().bring_to_front_for_test(0);
+    h.run_steps(2);
+    h.state_mut().open_palette("Move tab to window");
+    h.run_steps(2);
+    assert_eq!(
+        moves_listed(&h),
+        ["Move tab to window: core", "Move tab to window: core (2)"]
+    );
+    // From window 2, the other two.
+    h.state_mut().bring_to_front_for_test(2);
+    h.run_steps(2);
+    h.state_mut().open_palette("Move tab to window");
+    h.run_steps(2);
+    assert_eq!(
+        moves_listed(&h),
+        [
+            "Move tab to window: main window",
+            "Move tab to window: core"
+        ]
+    );
+}
+
+/// What the macOS menu bar's `Move Tab to Window` submenu lists after the last frame.
+fn native_moves() -> Vec<(u64, String)> {
+    crate::native_menu::shown_moves()
+}
+
+fn native_move_names() -> Vec<String> {
+    native_moves().into_iter().map(|(_, name)| name).collect()
+}
+
+/// Chooses `name` from the native `Move Tab to Window` submenu with `front` in front, by the
+/// id the menu item carries.
+fn choose_native_move(h: &mut Harness<'static, App>, front: usize, name: &str) {
+    h.state_mut().bring_to_front_for_test(front);
+    h.run_steps(2);
+    let (key, _) = native_moves()
+        .into_iter()
+        .find(|(_, n)| n == name)
+        .unwrap_or_else(|| panic!("{name} is not in {:?}", native_move_names()));
+    let command = crate::native_menu::command_for(&crate::native_menu::move_id(key), &[]).unwrap();
+    let ctx = h.ctx.clone();
+    h.state_mut()
+        .choose_native_menu_for_test(&ctx, front, command);
+    h.run_steps(3);
+}
+
+/// The macOS Window menu lists the other windows by the same names as the other menus, for
+/// the window in front, and keeps up as windows open, close and change their active tab.
+#[test]
+fn tab_window_native_menu_lists_other_windows() {
+    let mut app = App::new(location());
+    app.add_demo_tab("alpha", None, b"AAAA");
+    app.add_demo_tab("bravo", None, b"BBBB");
+    app.add_demo_tab("charlie", None, b"CCCC");
+    let mut h = harness(app);
+    h.run_steps(3);
+    assert!(
+        native_move_names().is_empty(),
+        "one window, nowhere to move to"
+    );
+
+    tear_off_by_menu(&mut h, "bravo");
+    assert_eq!(h.state().front_window_for_test(), 1);
+    assert_eq!(native_move_names(), ["main window"]);
+    h.state_mut().bring_to_front_for_test(0);
+    h.run_steps(2);
+    assert_eq!(native_move_names(), ["bravo"]);
+
+    // charlie joins bravo's window and becomes its active tab, so the name follows.
+    click_tab(&mut h, "charlie");
+    choose_native_move(&mut h, 0, "bravo");
+    assert_eq!(
+        h.state().window_tabs_for_test(),
+        [vec!["alpha"], vec!["bravo", "charlie"]]
+    );
+    h.state_mut().bring_to_front_for_test(0);
+    h.run_steps(2);
+    assert_eq!(native_move_names(), ["charlie"]);
+
+    // Both go back; the emptied window closes and the list is empty again.
+    choose_native_move(&mut h, 1, "main window");
+    choose_native_move(&mut h, 1, "main window");
+    assert_eq!(
+        h.state().window_tabs_for_test(),
+        [vec!["alpha", "charlie", "bravo"]]
+    );
+    assert!(native_move_names().is_empty());
+}
+
+/// A window with no tabs has nothing to move, so the native list is empty for it.
+#[test]
+fn tab_window_native_menu_empty_window_lists_nothing() {
+    let mut h = harness(two_tabs());
+    h.run_steps(3);
+    tear_off_by_menu(&mut h, "bravo");
+    choose_native_move(&mut h, 0, "bravo");
+    assert_eq!(
+        h.state().window_tabs_for_test(),
+        [vec![], vec!["bravo", "alpha"]]
+    );
+    h.state_mut().bring_to_front_for_test(0);
+    h.run_steps(2);
+    assert!(native_move_names().is_empty());
+}
+
+/// Native menu item ids: a number is a fixed item, `move-tab-to-<key>` a window.
+#[test]
+fn native_menu_ids_name_their_commands() {
+    use crate::app::Command;
+    use crate::native_menu::{command_for, move_id};
+    let fixed = [Command::NewTab, Command::MoveTabToNewWindow];
+    assert!(command_for("1", &fixed) == Some(Command::MoveTabToNewWindow));
+    assert!(command_for("2", &fixed).is_none());
+    assert!(command_for(&move_id(7), &fixed) == Some(Command::MoveTabToWindow(7)));
+    assert!(command_for("move-tab-to-x", &fixed).is_none());
+}
+
+/// The menu row's Window menu lists the other windows too.
+#[test]
+fn tab_window_menu_row_moves_to_window() {
+    if cfg!(target_os = "macos") {
+        return; // native there, and the window has no menu row
+    }
+    let mut h = harness(three_tabs());
+    h.run_steps(3);
+    tear_off_by_menu(&mut h, "charlie");
+    h.state_mut().bring_to_front_for_test(0);
+    h.run_steps(2);
+    h.get_by_label("Window").click();
+    h.run_steps(2);
+    h.get_by_label("Move Tab to Window").hover();
+    h.run_steps(2);
+    h.get_by_role_and_label(egui::accesskit::Role::Button, "charlie")
+        .click();
+    h.run_steps(3);
+    assert_eq!(
+        h.state().window_tabs_for_test(),
+        [vec!["alpha"], vec!["charlie", "bravo"]]
+    );
+    assert_eq!(h.state().front_window_for_test(), 1);
+}
+
+/// A tab let go over another window's tab row goes in at that place, active, and that window
+/// comes to the front. Screen positions do not exist here, so the hook sets the target.
+#[test]
+fn tab_window_drop_on_other_row() {
+    let mut h = harness(three_tabs());
+    h.run_steps(3);
+    tear_off_by_menu(&mut h, "charlie");
+    let moved = h.state().window_panes_for_test(0)[0].clone();
+    h.state_mut().drag_tab_onto_row_for_test(0, 0, 1, 0);
+    h.run_steps(2);
+    assert!(h.state().tab_dragging_for_test());
+    h.state_mut().release_tab_drag_for_test();
+    h.run_steps(3);
+    assert_eq!(
+        h.state().window_tabs_for_test(),
+        [vec!["bravo"], vec!["alpha", "charlie"]]
+    );
+    assert_eq!(h.state().window_panes_for_test(1)[0], moved);
+    assert_eq!(h.state().front_window_for_test(), 1);
+    assert_eq!(h.state().tab_title_for_test().as_deref(), Some("alpha"));
+    assert!(!h.state().tab_dragging_for_test());
+}
+
+/// A lone tab dragged back onto the main window's row: the main window shows its row while
+/// the drag is live, even with one tab, and the emptied window closes.
+#[test]
+fn tab_window_drag_back_to_main() {
+    let mut h = harness(two_tabs());
+    h.run_steps(3);
+    tear_off_by_menu(&mut h, "bravo");
+    h.state_mut().bring_to_front_for_test(0);
+    h.run_steps(2);
+    assert_eq!(h.query_all_by_label("alpha").count(), 0);
+    h.state_mut().drag_tab_onto_row_for_test(1, 0, 0, 0);
+    h.run_steps(2);
+    assert_eq!(h.query_all_by_label("alpha").count(), 1);
+    h.state_mut().release_tab_drag_for_test();
+    h.run_steps(3);
+    assert_eq!(h.state().window_tabs_for_test(), [vec!["bravo", "alpha"]]);
+    assert_eq!(h.state().front_window_for_test(), 0);
+}
+
+/// Where window positions are not known, as on Wayland, a tab let go outside its window opens
+/// a new one, even with another window open to merge into.
+#[test]
+fn tab_window_no_positions_opens_new() {
+    let mut h = harness(three_tabs());
+    h.run_steps(3);
+    tear_off_by_menu(&mut h, "charlie");
+    assert_eq!(
+        h.state()
+            .window_under_for_test(0, egui::pos2(600.0, 2000.0)),
+        None
+    );
+    drag_tab_to(&mut h, "bravo", egui::pos2(600.0, 2000.0));
+    assert_eq!(
+        h.state().window_tabs_for_test(),
+        [vec!["alpha"], vec!["charlie"], vec!["bravo"]]
+    );
+}
+
+/// The window under the pointer, from each window's place on screen: the one in front most
+/// recently where they overlap, never the source.
+#[test]
+fn tab_window_hit_test_picks_window_in_front() {
+    let mut h = harness(three_tabs());
+    h.run_steps(3);
+    tear_off_by_menu(&mut h, "charlie");
+    tear_off_by_menu(&mut h, "bravo");
+    let rect = |x: f32, y: f32| {
+        Some(egui::Rect::from_min_size(
+            egui::pos2(x, y),
+            egui::vec2(400.0, 300.0),
+        ))
+    };
+    // Main window at the top left; windows 1 and 2 overlap at (700, 300) to (800, 400).
+    h.state_mut().set_window_screens_for_test(vec![
+        rect(0.0, 0.0),
+        rect(400.0, 100.0),
+        rect(700.0, 300.0),
+    ]);
+    h.state_mut().bring_to_front_for_test(1);
+    assert_eq!(
+        h.state().window_under_for_test(0, egui::pos2(750.0, 50.0)),
+        Some(None)
+    );
+    assert_eq!(
+        h.state().window_under_for_test(0, egui::pos2(500.0, 150.0)),
+        Some(Some(1))
+    );
+    assert_eq!(
+        h.state().window_under_for_test(0, egui::pos2(750.0, 350.0)),
+        Some(Some(1))
+    );
+    h.state_mut().bring_to_front_for_test(2);
+    assert_eq!(
+        h.state().window_under_for_test(0, egui::pos2(750.0, 350.0)),
+        Some(Some(2))
+    );
+    // The source window is never the target, even under the pointer.
+    assert_eq!(
+        h.state().window_under_for_test(2, egui::pos2(750.0, 350.0)),
+        Some(Some(1))
+    );
+    // One window's place unknown: no merging at all.
+    h.state_mut()
+        .set_window_screens_for_test(vec![rect(0.0, 0.0), None, rect(700.0, 300.0)]);
+    assert_eq!(
+        h.state().window_under_for_test(0, egui::pos2(750.0, 350.0)),
+        None
+    );
+}
+
+/// The target window closing during a drag cancels it, and so does the source window.
+#[test]
+fn tab_window_target_closes_mid_drag() {
+    let mut h = harness(three_tabs());
+    h.run_steps(3);
+    tear_off_by_menu(&mut h, "charlie");
+    h.state_mut().drag_tab_onto_row_for_test(0, 0, 1, 0);
+    h.run_steps(2);
+    let ctx = h.ctx.clone();
+    h.state_mut().bring_to_front_for_test(1);
+    h.state_mut()
+        .choose_native_menu_for_test(&ctx, 0, crate::app::Command::ClosePane);
+    h.run_steps(3);
+    assert!(!h.state().tab_dragging_for_test());
+    h.state_mut().release_tab_drag_for_test();
+    h.run_steps(3);
+    assert_eq!(h.state().window_tabs_for_test(), [vec!["alpha", "bravo"]]);
+
+    // Now the source: bravo goes out, and its window closes while bravo is dragged.
+    tear_off_by_menu(&mut h, "bravo");
+    h.state_mut().drag_tab_onto_row_for_test(1, 0, 0, 0);
+    h.run_steps(2);
+    h.state_mut().bring_to_front_for_test(1);
+    h.state_mut()
+        .choose_native_menu_for_test(&ctx, 0, crate::app::Command::ClosePane);
+    h.run_steps(3);
+    assert!(!h.state().tab_dragging_for_test());
+    assert_eq!(h.state().window_tabs_for_test(), [vec!["alpha"]]);
+}
+
+/// A tab let go on the right edge of another window's pane splits that pane: the tab's
+/// panes go to the right of it, the same panes, and the tab is gone from its row.
+#[test]
+fn tab_window_drop_on_pane_edge_splits() {
+    let mut h = harness(three_tabs());
+    h.run_steps(3);
+    tear_off_by_menu(&mut h, "charlie");
+    let (alpha, alpha_focus) = h.state().window_panes_for_test(0)[0].clone();
+    let charlie = h.state().window_panes_for_test(1)[0].0.clone();
+    h.state_mut()
+        .drag_tab_onto_pane_for_test(0, 0, 1, charlie[0], "right");
+    h.run_steps(2);
+    assert!(h.state().tab_dragging_for_test());
+    h.state_mut().release_tab_drag_for_test();
+    h.run_steps(3);
+    // One tab in window 1, named for its focused pane, which is the moved one.
+    assert_eq!(
+        h.state().window_tabs_for_test(),
+        [vec!["bravo"], vec!["alpha"]]
+    );
+    let (panes, focused) = h.state().window_panes_for_test(1)[0].clone();
+    assert_eq!(panes, [charlie.clone(), alpha.clone()].concat());
+    assert_eq!(focused, alpha_focus);
+    assert_eq!(h.state().front_window_for_test(), 1);
+    assert!(!h.state().tab_dragging_for_test());
+
+    // On the top edge, the tab goes above; its window, left empty, closes.
+    let bravo = h.state().window_panes_for_test(0)[0].0.clone();
+    h.state_mut()
+        .drag_tab_onto_pane_for_test(1, 0, 0, bravo[0], "top");
+    h.run_steps(2);
+    h.state_mut().release_tab_drag_for_test();
+    h.run_steps(3);
+    assert_eq!(h.state().window_tabs_for_test(), [vec!["alpha"]]);
+    let (panes, _) = h.state().window_panes_for_test(0)[0].clone();
+    assert_eq!(panes, [charlie, alpha, bravo].concat());
+}
+
+/// Where a dragged tab lands over panes: the outer quarter of a pane in its own window splits
+/// it, unless the pane is the dragged tab's own; the middle of another window's pane puts it
+/// at the end of that window's row.
+#[test]
+fn tab_window_drop_on_own_pane_or_middle() {
+    let mut h = harness(three_tabs());
+    h.run_steps(3);
+    tear_off_by_menu(&mut h, "charlie");
+    h.state_mut().bring_to_front_for_test(0);
+    h.run_steps(3);
+    let tabs = h.state().window_panes_for_test(0);
+    let (bravo_pane, bravo_rect) = h.state().window_pane_rects_for_test(0)[0];
+    assert_eq!(tabs[1].0, [bravo_pane], "bravo is the tab in front");
+    let right_edge = egui::pos2(bravo_rect.right() - 4.0, bravo_rect.center().y);
+    // Bravo's own pane: nowhere to go.
+    assert_eq!(
+        h.state_mut().drop_target_for_test(0, 1, right_edge),
+        "Nothing"
+    );
+    // Alpha, not in front, over bravo's pane: a split.
+    assert_eq!(
+        h.state_mut().drop_target_for_test(0, 0, right_edge),
+        format!("PaneEdge {{ window: 0, pane: {bravo_pane}, side: Right }}")
+    );
+    assert_eq!(
+        h.state_mut()
+            .drop_target_for_test(0, 0, bravo_rect.center()),
+        "Nothing"
+    );
+
+    // Over the middle of window 1's pane, placed well to the right of the main window.
+    let (_, charlie_rect) = h.state().window_pane_rects_for_test(1)[0];
+    let main = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(3000.0, 2000.0));
+    let offset = egui::vec2(4000.0, 0.0);
+    h.state_mut().set_window_screens_for_test(vec![
+        Some(main),
+        Some(egui::Rect::from_min_size(
+            egui::Pos2::ZERO + offset,
+            egui::vec2(3000.0, 2000.0),
+        )),
+    ]);
+    assert_eq!(
+        h.state_mut()
+            .drop_target_for_test(0, 0, charlie_rect.center() + offset),
+        "Row { window: 1, slot: 1 }"
+    );
+}
+
+/// Half-typed answers on a login card stay with the pane when its tab moves, and the card
+/// still answers from the new window.
+#[test]
+fn tab_window_move_keeps_prompt_card_text() {
+    let mut app = two_tabs();
+    app.demo_pending(Pending::Prompt(Prompt {
+        name: None,
+        instruction: None,
+        from_server: false,
+        fields: vec![PromptField {
+            text: "Username: ".into(),
+            echo: true,
+        }],
+    }));
+    let mut h = harness(app);
+    h.run_steps(3);
+    h.get_by_role_and_label(egui::accesskit::Role::TextInput, "Username")
+        .type_text("netops");
+    h.run_steps(2);
+    assert_eq!(h.state().focused_answers_for_test(), ["netops"]);
+    tear_off_by_menu(&mut h, "bravo");
+    assert_eq!(
+        h.state().window_tabs_for_test(),
+        [vec!["alpha"], vec!["bravo"]]
+    );
+    assert_eq!(h.state().front_window_for_test(), 1);
+    assert_eq!(h.state().focused_answers_for_test(), ["netops"]);
+    assert_eq!(
+        h.get_by_role_and_label(egui::accesskit::Role::TextInput, "Username")
+            .value()
+            .as_deref(),
+        Some("netops")
+    );
+    h.get_by_label("Continue").click();
+    h.run_steps(3);
+    assert!(h.state().focused_pending_is_none());
+}
+
+/// A file browser, with a transfer running, moves with its pane and keeps going.
+#[test]
+fn tab_window_move_keeps_file_browser_and_transfer() {
+    use crate::sftp_pane::{Progress, SftpPane};
+    use linecon_engine::sftp::{Attrs, DirEntry};
+    let mut app = two_tabs();
+    app.demo_files(SftpPane::demo(
+        "/home/netops",
+        vec![DirEntry {
+            name: "running-config.txt".into(),
+            attrs: Attrs {
+                size: Some(18_204),
+                permissions: Some(0o100644),
+                modified: None,
+            },
+        }],
+    ));
+    let state = app.focused_files_for_test().unwrap().state.clone();
+    state.lock().unwrap().progress = Some(Progress {
+        name: "image.bin".into(),
+        done: 1024,
+        total: Some(4096),
+    });
+    let mut h = harness(app);
+    h.run_steps(3);
+    assert!(h.query_by_label("running-config.txt").is_some());
+    tear_off_by_menu(&mut h, "bravo");
+    assert_eq!(h.state().front_window_for_test(), 1);
+    let moved = h.state().focused_files_for_test().expect("browser moved");
+    assert!(std::sync::Arc::ptr_eq(&moved.state, &state));
+    assert!(h.query_by_label("running-config.txt").is_some());
+    assert!(h.query_by_label("image.bin").is_some());
+    // Still the same transfer: progress from the worker shows in the new window.
+    state.lock().unwrap().progress.as_mut().unwrap().name = "image.bin (resumed)".into();
+    h.run_steps(2);
+    assert!(h.query_by_label("image.bin (resumed)").is_some());
+    assert!(h.query_by_label("Cancel transfer").is_some());
+}
+
+/// The agent access chosen for a pane does not change when its tab moves.
+#[test]
+fn tab_window_move_keeps_agent_access() {
+    use crate::mcp::Access;
+    let mut app = two_tabs();
+    app.set_focused_agent_access(Access::Read);
+    let mut h = harness(app);
+    h.run_steps(3);
+    tear_off_by_menu(&mut h, "bravo");
+    assert_eq!(h.state().front_window_for_test(), 1);
+    assert_eq!(h.state().focused_agent_access_for_test(), Access::Read);
+    h.state_mut().bring_to_front_for_test(0);
+    h.run_steps(2);
+    assert_eq!(h.state().focused_agent_access_for_test(), Access::None);
+}
+
+/// Broadcast reaches panes in every window, typed from either one.
+#[test]
+fn tab_window_broadcast_reaches_both_windows() {
+    let app = two_tabs();
+    let alpha = app.window_panes_for_test(0)[0].1;
+    let bravo = app.window_panes_for_test(0)[1].1;
+    let mut h = harness(app);
+    h.run_steps(3);
+    tear_off_by_menu(&mut h, "bravo");
+    let ctx = h.ctx.clone();
+    h.state_mut()
+        .run_command_for_test(&ctx, crate::app::Command::BroadcastAll);
+    h.state().local_echo_everywhere_for_test();
+    // Typed in the new window, it reaches the main one.
+    h.run_steps(2);
+    h.event(egui::Event::Text("zq".into()));
+    h.run_steps(2);
+    assert!(h.state().pane_screen_contains_for_test(alpha, "zq"));
+    // And the other way.
+    h.state_mut().bring_to_front_for_test(0);
+    h.run_steps(2);
+    h.event(egui::Event::Text("xw".into()));
+    h.run_steps(2);
+    assert!(h.state().pane_screen_contains_for_test(bravo, "xw"));
+}
+
 fn files_form_harness() -> Harness<'static, App> {
     use crate::sftp_pane::SftpPane;
     use linecon_engine::sftp::{Attrs, DirEntry};
@@ -5502,4 +6645,330 @@ fn a_serial_port_without_access_or_in_use_says_what_to_do() {
         .demo_closed_reason("unable to open connection: Opening 'COM3': Access is denied.");
     h.run_steps(3);
     h.get_by_label("COM3 is in use by another program. Close it there and try again.");
+}
+
+/// The View menu says where the sessions are, and greys the sidebar items when it is the window.
+#[test]
+fn the_view_menu_shows_and_follows_where_sessions_live() {
+    if cfg!(target_os = "macos") {
+        return; // native there; the marks need the native menu work
+    }
+    use egui_kittest::kittest::NodeT;
+    let mut s = sample();
+    s.app.config.use_session_manager = true;
+    let mut h = harness(s.app);
+    h.run_steps(3);
+    h.get_by_label("View").click();
+    h.run_steps(3);
+    let window = h.get_by_label_contains("Sessions in Separate Window");
+    assert_eq!(
+        window.accesskit_node().toggled(),
+        Some(egui::accesskit::Toggled::True)
+    );
+    let side = h.get_by_label_contains("Sessions in Sidebar");
+    assert_ne!(
+        side.accesskit_node().toggled(),
+        Some(egui::accesskit::Toggled::True)
+    );
+    assert!(menu_item_state(&h, "Sidebar ").1);
+    assert!(h
+        .get_by_label_contains("Focus Sidebar")
+        .accesskit_node()
+        .is_disabled());
+    assert!(!h
+        .get_by_label_contains("Session Manager")
+        .accesskit_node()
+        .is_disabled());
+    h.get_by_label_contains("Sessions in Sidebar").click();
+    h.run_steps(3);
+    h.get_by_label("View").click();
+    h.run_steps(3);
+    assert!(!menu_item_state(&h, "Sidebar ").1);
+    assert!(!h
+        .get_by_label_contains("Focus Sidebar")
+        .accesskit_node()
+        .is_disabled());
+    let side = h.get_by_label_contains("Sessions in Sidebar");
+    assert_eq!(
+        side.accesskit_node().toggled(),
+        Some(egui::accesskit::Toggled::True)
+    );
+}
+
+/// Menu items that need a session are greyed out until there is one, and the file browser
+/// stays greyed for a session that is not SSH.
+#[test]
+fn session_menu_items_are_greyed_without_a_session() {
+    if cfg!(target_os = "macos") {
+        return; // native there
+    }
+    use egui_kittest::kittest::NodeT;
+    let mut h = harness(App::new(location()));
+    h.run_steps(3);
+    let disabled = |h: &Harness<'_, App>, label: &str| {
+        h.get_by_label_contains(label)
+            .accesskit_node()
+            .is_disabled()
+    };
+    h.get_by_label("Session").click();
+    h.run_steps(3);
+    for label in [
+        "Reconnect",
+        "Send Break",
+        "Log Session",
+        "Split Right",
+        "Next Pane",
+    ] {
+        assert!(
+            disabled(&h, label),
+            "{label} should be greyed with no session"
+        );
+    }
+    h.key_press(egui::Key::Escape);
+    h.run_steps(3);
+    h.get_by_label("View").click();
+    h.run_steps(3);
+    assert!(disabled(&h, "Search Scrollback"));
+    assert!(disabled(&h, "File Browser"));
+    assert!(!disabled(&h, "Session Settings"));
+    h.key_press(egui::Key::Escape);
+    h.state_mut().add_demo_tab("lab", None, b"hello");
+    h.run_steps(3);
+    h.get_by_label("Session").click();
+    h.run_steps(3);
+    for label in [
+        "Reconnect",
+        "Send Break",
+        "Log Session",
+        "Split Right",
+        "Next Pane",
+    ] {
+        assert!(!disabled(&h, label), "{label} should work with a session");
+    }
+    h.key_press(egui::Key::Escape);
+    h.run_steps(3);
+    h.get_by_label("View").click();
+    h.run_steps(3);
+    assert!(!disabled(&h, "Search Scrollback"));
+    assert!(disabled(&h, "File Browser"), "the demo session is not SSH");
+}
+
+/// On and off items carry a mark while they are on.
+#[test]
+fn on_off_menu_items_show_their_state() {
+    if cfg!(target_os = "macos") {
+        return; // native there
+    }
+    use crate::app::Command;
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let port = listener.local_addr().unwrap().port();
+    let (tx, rx) = std::sync::mpsc::channel::<Vec<u8>>();
+    std::thread::spawn(move || {
+        use std::io::Write;
+        let (mut stream, _) = listener.accept().unwrap();
+        while let Ok(data) = rx.recv() {
+            if stream.write_all(&data).is_err() {
+                break;
+            }
+        }
+    });
+    let mut app = App::new(location());
+    app.config.settings.log_name = Some("%H/test-%P".into());
+    let mut h = harness(app);
+    h.run_steps(3);
+    h.state_mut()
+        .quick_open_unlogged(&format!("raw://127.0.0.1:{port}"));
+    tx.send(b"hello\r\n".to_vec()).unwrap();
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(20);
+    while !h.state().focused_screen_contains("hello") {
+        assert!(std::time::Instant::now() < deadline, "never showed hello");
+        h.step();
+        std::thread::sleep(std::time::Duration::from_millis(20));
+    }
+    let on = |h: &Harness<'_, App>, label: &str| menu_item_state(h, label).0;
+    h.get_by_label("View").click();
+    h.run_steps(3);
+    assert!(on(&h, "Sidebar "), "the sidebar starts open");
+    h.key_press(egui::Key::Escape);
+    let ctx = h.ctx.clone();
+    h.state_mut()
+        .run_command_for_test(&ctx, Command::ToggleSidebar);
+    h.run_steps(3);
+    h.get_by_label("View").click();
+    h.run_steps(3);
+    assert!(!on(&h, "Sidebar "), "closed now");
+    h.key_press(egui::Key::Escape);
+    h.run_steps(3);
+    h.get_by_label("Session").click();
+    h.run_steps(3);
+    assert!(!on(&h, "Log Session"), "not logging yet");
+    h.key_press(egui::Key::Escape);
+    h.state_mut()
+        .run_command_for_test(&ctx, Command::ToggleLogging);
+    h.run_steps(3);
+    h.get_by_label("Session").click();
+    h.run_steps(3);
+    assert!(on(&h, "Log Session"), "logging now");
+}
+
+/// An item that is on gets a check mark in the left gutter, and its row is
+/// not filled: a filled row never means "on". Both rows' text lines up.
+#[test]
+fn a_checked_menu_item_has_a_check_and_no_filled_row() {
+    use egui_kittest::kittest::{NodeT, Queryable};
+    if cfg!(target_os = "macos") {
+        return; // native there
+    }
+    let mut h = harness(App::new(location()));
+    h.run_steps(3);
+    h.get_by_label("View").click();
+    h.run_steps(3);
+    // Only look at the pointer-free state, so no row is hovered.
+    h.input_mut().events.push(egui::Event::PointerGone);
+    h.run_steps(2);
+    let rect_of = |h: &Harness<'_, App>, label: &str| {
+        let mut found = h.query_all_by_label_contains(label).filter(|n| {
+            n.accesskit_node()
+                .label()
+                .is_some_and(|l| l.starts_with(label))
+        });
+        found.next().expect("no such item").rect()
+    };
+    let on = rect_of(&h, "Sessions in Sidebar");
+    let off = rect_of(&h, "Sessions in Separate Window");
+    assert!(menu_item_state(&h, "Sessions in Sidebar").0);
+    assert!(!menu_item_state(&h, "Sessions in Separate Window").0);
+    assert_eq!(on.left(), off.left(), "rows start at the same place");
+
+    // What was painted this frame, read from the shapes (no GPU needed).
+    fn flatten(shape: &egui::Shape, out: &mut Vec<egui::Shape>) {
+        match shape {
+            egui::Shape::Vec(v) => v.iter().for_each(|s| flatten(s, out)),
+            other => out.push(other.clone()),
+        }
+    }
+    let mut shapes = Vec::new();
+    for clipped in &h.output().shapes {
+        flatten(&clipped.shape, &mut shapes);
+    }
+    // A filled box that is about one row tall and overlaps the row: a selected or hovered fill.
+    let fills = |row: egui::Rect| {
+        shapes
+            .iter()
+            .filter(|s| match s {
+                egui::Shape::Rect(r) => {
+                    r.fill != egui::Color32::TRANSPARENT
+                        && r.rect.intersects(row)
+                        && r.rect.height() < row.height() * 2.0
+                }
+                _ => false,
+            })
+            .count()
+    };
+    // A stroke inside the gutter, at the left end of the row.
+    let marks = |row: egui::Rect| {
+        let gutter =
+            egui::Rect::from_min_size(row.left_top(), egui::vec2(row.height() + 8.0, row.height()));
+        shapes
+            .iter()
+            .filter(|s| match s {
+                egui::Shape::LineSegment { points, .. } => {
+                    points.iter().all(|p| gutter.contains(*p))
+                }
+                _ => false,
+            })
+            .count()
+    };
+    assert_eq!(fills(on), fills(off), "the checked row is filled");
+    assert_eq!(marks(off), 0, "the unchecked row has a mark");
+    assert!(marks(on) >= 2, "no check mark in the gutter");
+}
+
+/// Every item of the native menus, in order.
+fn native_items() -> Vec<crate::app::NativeItem> {
+    crate::app::native_menu_items(true)
+        .into_iter()
+        .flat_map(|(_, items)| items)
+        .flatten()
+        .collect()
+}
+
+/// The macOS menu makes check items of exactly those the window's menus can mark, so a mark
+/// shown in one shows in the other.
+#[test]
+fn native_menu_makes_check_items_of_the_items_that_carry_a_mark() {
+    let items = native_items();
+    let check = |label: &str| {
+        items
+            .iter()
+            .find(|item| item.label == label)
+            .unwrap_or_else(|| panic!("no native item {label:?}"))
+            .check
+    };
+    for label in [
+        "Log Session",
+        "Sidebar",
+        "Sessions in Sidebar",
+        "Sessions in Separate Window",
+    ] {
+        assert!(check(label), "{label} should be a check item");
+    }
+    for label in ["Send Break", "Reconnect", "New Tab", "Session Manager"] {
+        assert!(!check(label), "{label} should be a plain item");
+    }
+}
+
+/// The macOS menu greys and marks its items from the same answers as the window's menus.
+#[test]
+fn native_menu_state_follows_the_app() {
+    use crate::app::Command;
+    // Building the items lists their commands, the same list each time.
+    let items = native_items();
+    let all = crate::native_menu::COMMANDS.lock().unwrap().clone();
+    assert_eq!(all.len(), items.len());
+    // Nothing the app marks may land on an item that cannot show a mark.
+    let marks_fit = |app: &App| {
+        for (command, item) in all.iter().zip(&items) {
+            let state = app.native_item_state(command);
+            assert!(
+                item.check || !state.checked,
+                "{} is marked but plain",
+                item.label
+            );
+        }
+    };
+
+    let mut app = App::new(location());
+    let state = |app: &App, command: Command| app.native_item_state(&command);
+    assert!(!state(&app, Command::SendBreak).enabled, "no session yet");
+    assert!(
+        !state(&app, Command::ToggleLogging).enabled,
+        "no session yet"
+    );
+    assert!(state(&app, Command::NewTab).enabled);
+    assert!(
+        state(&app, Command::ToggleSidebar).checked,
+        "the sidebar starts open"
+    );
+    assert!(state(&app, Command::ShowSessionsInSidebar).checked);
+    assert!(!state(&app, Command::ShowSessionsInWindow).checked);
+    marks_fit(&app);
+
+    app.add_demo_tab("lab", None, b"hello");
+    assert!(state(&app, Command::SendBreak).enabled, "a session is open");
+    assert!(
+        state(&app, Command::ToggleLogging).enabled,
+        "a session is open"
+    );
+    marks_fit(&app);
+
+    app.config.use_session_manager = true;
+    assert!(
+        !state(&app, Command::ToggleSidebar).enabled,
+        "sessions are in the window"
+    );
+    assert!(!state(&app, Command::ToggleSidebar).checked);
+    assert!(state(&app, Command::ShowSessionsInWindow).checked);
+    assert!(!state(&app, Command::ShowSessionsInSidebar).checked);
+    marks_fit(&app);
 }
