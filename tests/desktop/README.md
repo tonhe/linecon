@@ -49,3 +49,57 @@ free loopback port with a throwaway host key and a throwaway local account made 
 Results are judged by exact clipboard contents, screen reader names and the server's own log of
 logins. Screenshots are evidence only. Drag anchors about 6 px late (linecon #92), so the drag
 starts a little left of the word.
+
+## Menu checks (macOS)
+
+`mac_menus.py` reads every item of the native menu bar through System Events and checks that
+each shortcut in `crates/linecon/src/app/menus.rs` shows on its item. A mismatch names what
+`menus.rs` says and what the menu shows. Then it presses the main shortcuts once each:
+Command+T opens the new tab picker, Command+K opens the finder with the keyboard in it,
+Command+V and Command+C paste into and copy from that field, Command+I opens Session Settings,
+and Command+O brings the Session Manager window to the front. Its search having the keyboard
+is checked in `ui_tests.rs`, as eframe gives only the main window an accessibility tree.
+
+    python3 tests/desktop/mac_menus.py target/release/linecon menus-screen.png   # uses mac_dialogs.py's helpers; needs Accessibility
+
+## Menu checks (Windows)
+
+`windows_menus.py` opens each title of the menu row the app draws, reads every item through UI
+Automation, and checks that each shortcut in `menus.rs` shows on its item as Windows spells it
+(Ctrl+Shift+T, Ctrl+Tab, Alt+Right). Each item's screen reader name is its label followed by
+its shortcut. Then it presses Ctrl+Shift+T, Ctrl+Shift+K and Ctrl+Shift+I once each, judged as
+on macOS. A window from another program in front of the app exits 2.
+
+    python tests/desktop/windows_menus.py target/release/linecon.exe menus-screen.png   # pip install pywinauto
+
+## Writing a desktop check
+
+New checks, and the macOS scripts so far, use `steps.py`. A script defines
+`run_once(binary, steps)` and, if it can leave anything behind, `leftovers()`, then ends with
+`sys.exit(steps.main(run_once, leftovers))`.
+
+- `run_once` makes its own portable copy of the binary, starts it, and calls
+  `steps.check(name, ok, expected, seen)` for each step. The first failed step stops the run.
+  It tidies up in a `finally` block.
+- `leftovers()` returns a list of what the run left behind: the portable copy, settings in the
+  user's folder, known-hosts changes, accounts, helper processes. It must be empty after every
+  run, and is checked as the last step.
+- Raise `steps.Unusable("why")` when the machine can't run the check: no Accessibility access,
+  a missing tool or package, no sudo. That is not a linecon failure.
+
+Each passed step prints `ok  <step>`. The first failed step prints
+`FAIL <step>: <expected> / <seen>` and saves a screenshot to the path given as the second
+argument.
+
+| Exit code | Meaning |
+|---|---|
+| 0 | every step passed |
+| 1 | a step failed |
+| 2 | the machine can't run the check, with one line saying why |
+
+Two settings, both unset in CI:
+
+- `LINECON_DESKTOP_REPEAT=N` runs the whole script N times, each on a fresh copy. The second
+  run proves the first left nothing behind.
+- `LINECON_DESKTOP_BREAK=<step name>` turns that step's result around, so the script must fail
+  there with exit 1. This proves the check can fail. A name that matches no step exits 2.
