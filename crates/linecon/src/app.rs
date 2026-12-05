@@ -48,6 +48,7 @@ pub(crate) use overlays::fit_place_for_test;
 mod panes;
 mod remembered;
 mod saver;
+mod secret_field;
 mod sidebar;
 #[cfg(test)]
 mod test_hooks;
@@ -60,6 +61,7 @@ use files::*;
 use imported_passwords::*;
 use logins::*;
 use overlays::*;
+use secret_field::*;
 use updates::*;
 mod transfer;
 mod updates;
@@ -287,6 +289,8 @@ pub(crate) enum Command {
     Quit,
     SessionManager,
     ToggleSessionManagerPreference,
+    ShowSessionsInSidebar,
+    ShowSessionsInWindow,
 }
 
 const SAVE_RETRY: Duration = Duration::from_secs(5);
@@ -388,6 +392,8 @@ pub struct App {
     agent_server: Option<McpServer>,
     /// Passphrase being typed, with the session to open once it is settled.
     unlock: Option<Unlock>,
+    /// The login a Delete is waiting on an answer for.
+    delete_login_ask: Option<Id>,
     /// Passwords being typed into identity forms, by identity.
     password_drafts: HashMap<Id, Zeroizing<String>>,
     error: Option<String>,
@@ -420,6 +426,8 @@ pub struct App {
     /// Those still to open, after the offer was taken.
     reopening: Vec<Id>,
     quick_connect: String,
+    /// Why the last Enter in the quick connect box did nothing. Cleared on the next edit.
+    quick_connect_error: Option<&'static str>,
     palette: Option<(String, usize)>,
     /// The palette is only finding connections, not commands.
     palette_connections_only: bool,
@@ -452,11 +460,15 @@ pub struct App {
     inspector: Option<InspectTarget>,
     renaming: Option<(Id, String)>,
     paste_confirm: Option<(PaneId, String)>,
+    /// An import with sessions that are already here, and their positions in it.
+    pending_import: Option<(linecon_config::import::ImportResult, Vec<usize>)>,
     themes: Vec<Theme>,
     applied_chrome: Option<String>,
     fonts_installed: bool,
     dirty: bool,
     repaint: Option<Repaint>,
+    /// `--open`'s session, opened on the first frame so its connection can wake the window.
+    start_open: Option<String>,
     selected_node: Option<Id>,
     /// Panes to close once drawing has finished.
     closing: Vec<PaneId>,
@@ -484,6 +496,7 @@ pub struct App {
     proposal_edit: Option<(u64, String)>,
     /// The proposal whose text has been scrolled to the end, so it can be approved.
     proposal_end_seen: Option<u64>,
+    proposal_scroll_end: bool,
     /// The proposal the box showed last frame, and when that one first appeared.
     proposal_shown: Option<(u64, Option<std::time::Instant>)>,
     /// How long Approve stays off after the shown proposal changes. Tests set it.
@@ -657,6 +670,33 @@ pub fn parse_quick_connect(text: &str) -> Option<(Target, String)> {
     Some((target, user.to_string()))
 }
 
+/// Why `parse_quick_connect` turned this text down, in a few words for the box.
+pub fn quick_connect_problem(text: &str) -> &'static str {
+    let text = text.trim();
+    if let Some((scheme, _)) = text.split_once("://") {
+        if !["ssh", "telnet", "raw"].contains(&scheme) {
+            return "Use ssh://, telnet:// or raw://";
+        }
+    }
+    let rest = text.split_once("://").map_or(text, |(_, r)| r);
+    let host_port = rest.rsplit_once('@').map_or(rest, |(_, h)| h);
+    let tail = match host_port.strip_prefix('[') {
+        Some(v6) => match v6.split_once(']') {
+            Some((_, tail)) => tail,
+            None => return "Close the IPv6 address with ]",
+        },
+        None => host_port.split_once(':').map_or("", |(_, p)| p),
+    };
+    let tail = tail.strip_prefix(':').unwrap_or(tail);
+    if !tail.is_empty() && tail.parse::<u16>().is_err() {
+        return "The port must be a number from 0 to 65535";
+    }
+    if text.starts_with("raw://") && tail.is_empty() {
+        return "raw:// needs a port, like raw://host:2000";
+    }
+    "Type a host, user@host:port, or a serial port"
+}
+
 impl App {
     pub fn new(location: ConfigLocation) -> Self {
         let (config, config_error) = match linecon_config::load(&location.config_file()) {
@@ -721,6 +761,7 @@ impl App {
             reopen_offer: Vec::new(),
             reopening: Vec::new(),
             quick_connect: String::new(),
+            quick_connect_error: None,
             palette: None,
             palette_connections_only: false,
             picking_new_tab: false,
@@ -744,11 +785,13 @@ impl App {
             inspector: None,
             renaming: None,
             paste_confirm: None,
+            pending_import: None,
             themes,
             applied_chrome: None,
             fonts_installed: false,
             dirty: false,
             repaint: None,
+            start_open: None,
             selected_node: None,
             closing: Vec::new(),
             close_ask: None,
@@ -765,17 +808,41 @@ impl App {
             folder_pick_asked: false,
             proposal_edit: None,
             proposal_end_seen: None,
+            proposal_scroll_end: false,
             proposal_shown: None,
             approve_hold: agent::APPROVE_HOLD,
             vault,
             agent_view: Arc::default(),
             agent_server: None,
             unlock: None,
+            delete_login_ask: None,
             password_drafts: HashMap::new(),
         };
         let remembered = remembered::load(&app.location);
         app.restore_remembered(remembered);
         app
+    }
+
+    /// What `--open` asked for: a saved session by name, or an `ssh://`, `telnet://` or
+    /// `raw://` link for a host that is not saved. A name that matches nothing says so
+    /// instead of being taken for a host.
+    pub fn set_start_open(&mut self, what: &str) {
+        self.start_open = Some(what.to_string());
+    }
+
+    pub fn open_on_start(&mut self, what: &str) {
+        fn find(nodes: &[Node], name: &str) -> Option<Id> {
+            nodes.iter().find_map(|node| match node {
+                Node::Session(s) if s.name == name => Some(s.id),
+                Node::Folder(f) => find(&f.children, name),
+                Node::Session(_) => None,
+            })
+        }
+        if let Some(id) = find(&self.config.nodes, what) {
+            self.open_saved(id);
+        } else if !what.contains("://") || !self.quick_connect_to(what) {
+            self.error = Some(format!("No saved session named \"{what}\"."));
+        }
     }
 
     /// Saves shortly after a change, so typing in a field is not a disk write per key.
@@ -1413,11 +1480,13 @@ impl App {
             Command::About => self.about_open = true,
             Command::SessionManager => self.manager_open = !self.manager_open,
             Command::ToggleSessionManagerPreference => {
-                self.config.use_session_manager = !self.config.use_session_manager;
-                self.manager_open = self.config.use_session_manager;
-                self.dirty = true;
+                let window = !self.config.use_session_manager;
+                self.set_sessions_in_window(window);
             }
+            Command::ShowSessionsInSidebar => self.set_sessions_in_window(false),
+            Command::ShowSessionsInWindow => self.set_sessions_in_window(true),
             Command::Quit => self.ask_to_close(ctx, CloseAsk::Quit),
+
             Command::RunSnippet(text) => self.run_snippet(&text),
             Command::ToggleFiles => self.toggle_files(),
             Command::SessionSettings => {
@@ -1530,7 +1599,11 @@ impl App {
     }
 
     fn handle_shortcuts(&mut self, ctx: &egui::Context) {
-        if self.new_session.is_some() || self.pending_delete.is_some() || self.close_ask.is_some() {
+        if self.new_session.is_some()
+            || self.pending_delete.is_some()
+            || self.pending_import.is_some()
+            || self.close_ask.is_some()
+        {
             return;
         }
         let pressed = |key: Key, mods: Modifiers| ctx.input_mut(|i| i.consume_key(mods, key));
@@ -1555,6 +1628,17 @@ impl App {
         if pressed(Key::ArrowUp, Modifiers::ALT) {
             self.run_command(ctx, Command::PreviousPane);
         }
+    }
+
+    /// Puts the sessions in the separate window or in the sidebar. Choosing where they
+    /// already are changes nothing.
+    fn set_sessions_in_window(&mut self, window: bool) {
+        if self.config.use_session_manager == window {
+            return;
+        }
+        self.config.use_session_manager = window;
+        self.manager_open = window;
+        self.dirty = true;
     }
 
     fn step_pane(&mut self, forward: bool) {
@@ -1604,6 +1688,9 @@ impl App {
         if self.repaint.is_none() {
             let repaint_ctx = ctx.clone();
             self.repaint = Some(Arc::new(move || repaint_ctx.request_repaint()));
+        }
+        if let Some(what) = self.start_open.take() {
+            self.open_on_start(&what);
         }
         if !self.fonts_installed {
             style::install_fonts(&ctx);
@@ -1769,6 +1856,7 @@ impl App {
         self.sync_agent_server(&ctx);
         self.palette_overlay(&ctx, &chrome);
         self.paste_overlay(&ctx, &chrome);
+        self.import_again_overlay(&ctx, &chrome);
         self.unlock_overlay(&ctx, &chrome);
         self.focus_last_frame = ctx.memory(|m| m.focused());
         // A field closed by this click or key keeps the keyboard until a frame has been drawn
@@ -1785,6 +1873,7 @@ impl App {
         self.poll_imported_passwords();
         self.imported_passphrase_overlay(&ctx, &chrome);
         self.agent_proposal_overlay(&ctx, &chrome);
+        self.delete_login_overlay(&ctx, &chrome);
         self.window_close_request(&ctx);
         self.close_ask_overlay(&ctx, &chrome);
         self.about_overlay(&ctx, &chrome);

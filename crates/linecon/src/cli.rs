@@ -22,7 +22,8 @@ usage:
   linecon --version
   linecon --licenses
   linecon ssh <host> [port] <user> [--legacy] [--ssh1]
-  linecon telnet <host> [port]
+  linecon ssh [user@]host[:port] [user] [-p <port>] [--legacy] [--ssh1]
+  linecon telnet <host>[:port] | <host> [port] | <host> -p <port>
   linecon raw <host> <port>
   linecon serial <line> <baud>
   linecon probe <host> [port]
@@ -77,7 +78,10 @@ pub fn run(args: Vec<String>) -> i32 {
         );
         return 0;
     }
-    let parse_port = |s: &str| s.parse::<u16>().ok();
+    if let Some(bad) = unknown_option(&args) {
+        eprintln!("{bad}");
+        return 2;
+    }
     let mut policy = if flags.contains(&"--legacy") {
         AlgorithmPolicy::legacy()
     } else {
@@ -86,33 +90,186 @@ pub fn run(args: Vec<String>) -> i32 {
     if flags.contains(&"--ssh1") {
         policy.version = SshVersion::V1;
     }
+    let (words, dash_p) = match take_dash_p(&words) {
+        Ok(found) => found,
+        Err(_) => return usage(),
+    };
+    let parse_port = |s: &str| s.parse::<u16>().ok();
     let settings = match words.as_slice() {
-        ["ssh", host, user] => ssh(host, 22, user, &policy),
-        ["ssh", host, port, user] => match parse_port(port) {
-            Some(port) => ssh(host, port, user, &policy),
-            None => return usage(),
+        ["ssh", rest @ ..] => match ssh_target(rest, dash_p) {
+            Ok((host, port, user)) => ssh(&host, port, &user, &policy),
+            Err(Refused::Twice) => {
+                eprintln!("port given twice");
+                return 2;
+            }
+            Err(Refused::Form) => return usage(),
         },
-        ["telnet", host] => Settings::telnet(host, 23),
-        ["telnet", host, port] => match parse_port(port) {
-            Some(port) => Settings::telnet(host, port),
-            None => return usage(),
+        ["telnet", rest @ ..] => match telnet_target(rest, dash_p) {
+            Ok((host, port)) => Settings::telnet(&host, port),
+            Err(Refused::Twice) => {
+                eprintln!("port given twice");
+                return 2;
+            }
+            Err(Refused::Form) => return usage(),
         },
-        ["raw", host, port] => match parse_port(port) {
+        ["raw", host, port] if dash_p.is_none() => match parse_port(port) {
             Some(port) => Settings::raw(host, port),
             None => return usage(),
         },
-        ["serial", line, baud] => match baud.parse() {
+        ["serial", line, baud] if dash_p.is_none() => match baud.parse() {
             Ok(baud) => Settings::serial(line, baud),
             Err(_) => return usage(),
         },
-        ["probe", host] => return probe(host, 22),
-        ["probe", host, port] => match parse_port(port) {
+        ["probe", host] if dash_p.is_none() => return probe(host, 22),
+        ["probe", host, port] if dash_p.is_none() => match parse_port(port) {
             Some(port) => return probe(host, port),
             None => return usage(),
         },
         _ => return usage(),
     };
     connect(&settings, &policy)
+}
+
+const OPTIONS: [&str; 5] = ["--help", "--licenses", "--version", "--legacy", "--ssh1"];
+
+/// The first option that is not one of ours, as the line to print: what it was, and the
+/// real option it is close to when there is one.
+fn unknown_option(args: &[String]) -> Option<String> {
+    let bad = args.iter().find(|a| {
+        a.starts_with("--") && !OPTIONS.contains(&a.as_str())
+            || a.starts_with('-')
+                && !a.starts_with("--")
+                && !["-p", "-h"].contains(&a.as_str())
+                && a.len() > 1
+    })?;
+    let near = OPTIONS
+        .iter()
+        .map(|o| (edit_distance(bad, o), o))
+        .filter(|(d, _)| *d <= 2)
+        .min()
+        .map(|(_, o)| *o);
+    Some(match near {
+        Some(o) => format!("unknown option {bad}; did you mean {o}?"),
+        None => format!("unknown option {bad}"),
+    })
+}
+
+fn edit_distance(a: &str, b: &str) -> usize {
+    let b: Vec<char> = b.chars().collect();
+    let mut row: Vec<usize> = (0..=b.len()).collect();
+    for (i, ca) in a.chars().enumerate() {
+        let mut diag = row[0];
+        row[0] = i + 1;
+        for (j, cb) in b.iter().enumerate() {
+            let up = row[j + 1];
+            row[j + 1] = (diag + usize::from(ca != *cb)).min(row[j] + 1).min(up + 1);
+            diag = up;
+        }
+    }
+    row[b.len()]
+}
+
+enum Refused {
+    /// Not a form we know: show the usage text.
+    Form,
+    /// The port was given in two places.
+    Twice,
+}
+
+/// Takes `-p <port>` out of the words. A `-p` with no usable number is a wrong form.
+fn take_dash_p<'a>(words: &[&'a str]) -> Result<(Vec<&'a str>, Option<u16>), Refused> {
+    let mut rest = Vec::new();
+    let mut port = None;
+    let mut it = words.iter();
+    while let Some(word) = it.next() {
+        if *word == "-p" {
+            let n = it
+                .next()
+                .and_then(|p| p.parse::<u16>().ok())
+                .ok_or(Refused::Form)?;
+            if port.replace(n).is_some() {
+                return Err(Refused::Twice);
+            }
+        } else {
+            rest.push(*word);
+        }
+    }
+    Ok((rest, port))
+}
+
+/// Splits `[user@]host[:port]`, with `[2001:db8::1]:2222` for an IPv6 address. A bare
+/// IPv6 address (more than one colon, no brackets) is all host.
+fn split_target(spec: &str) -> Option<(Option<&str>, &str, Option<u16>)> {
+    let (user, rest) = match spec.rfind('@') {
+        Some(at) => (Some(&spec[..at]).filter(|u| !u.is_empty()), &spec[at + 1..]),
+        None => (None, spec),
+    };
+    if spec.contains('@') && user.is_none() {
+        return None;
+    }
+    let (host, port) = if let Some(inner) = rest.strip_prefix('[') {
+        let (host, after) = inner.split_once(']')?;
+        match after {
+            "" => (host, None),
+            _ => (host, Some(after.strip_prefix(':')?.parse().ok()?)),
+        }
+    } else if rest.matches(':').count() == 1 {
+        let (host, port) = rest.split_once(':')?;
+        (host, Some(port.parse().ok()?))
+    } else {
+        (rest, None)
+    };
+    (!host.is_empty()).then_some((user, host, port))
+}
+
+/// `ssh <host> [port] <user>` as before, and `[user@]host[:port] [user]` with `-p`.
+fn ssh_target(rest: &[&str], dash_p: Option<u16>) -> Result<(String, u16, String), Refused> {
+    let (spec, more) = rest.split_first().ok_or(Refused::Form)?;
+    let (at_user, host, spec_port) = split_target(spec).ok_or(Refused::Form)?;
+    let mut port = spec_port;
+    let mut set_port = |p: u16| match port.replace(p) {
+        Some(_) => Err(Refused::Twice),
+        None => Ok(()),
+    };
+    if let Some(p) = dash_p {
+        set_port(p)?;
+    }
+    let mut user = at_user.map(str::to_owned);
+    match (more, at_user) {
+        ([], Some(_)) => {}
+        ([word], None) => user = Some((*word).to_owned()),
+        ([word], Some(_)) => set_port(word.parse().map_err(|_| Refused::Form)?)?,
+        ([p, word], None) => {
+            set_port(p.parse().map_err(|_| Refused::Form)?)?;
+            user = Some((*word).to_owned());
+        }
+        _ => return Err(Refused::Form),
+    }
+    let user = user.filter(|u| !u.is_empty()).ok_or(Refused::Form)?;
+    Ok((host.to_owned(), port.unwrap_or(22), user))
+}
+
+/// `telnet <host> [port]`, and `host:port` or `-p`.
+fn telnet_target(rest: &[&str], dash_p: Option<u16>) -> Result<(String, u16), Refused> {
+    let (spec, more) = rest.split_first().ok_or(Refused::Form)?;
+    let (user, host, spec_port) = split_target(spec).ok_or(Refused::Form)?;
+    if user.is_some() {
+        return Err(Refused::Form);
+    }
+    let mut port = spec_port;
+    let mut set_port = |p: u16| match port.replace(p) {
+        Some(_) => Err(Refused::Twice),
+        None => Ok(()),
+    };
+    if let Some(p) = dash_p {
+        set_port(p)?;
+    }
+    match more {
+        [] => {}
+        [word] => set_port(word.parse().map_err(|_| Refused::Form)?)?,
+        _ => return Err(Refused::Form),
+    }
+    Ok((host.to_owned(), port.unwrap_or(23)))
 }
 
 fn ssh(host: &str, port: u16, user: &str, policy: &AlgorithmPolicy) -> Settings {
@@ -501,6 +658,90 @@ mod licence_tests {
         assert!(text.contains("Permission is hereby granted"));
         assert!(text.contains("SIL OPEN FONT LICENSE"));
         assert!(text.contains("alacritty_terminal"));
+    }
+}
+
+#[cfg(test)]
+mod target_tests {
+    use super::*;
+
+    fn ssh_of(words: &[&str], p: Option<u16>) -> Option<(String, u16, String)> {
+        ssh_target(words, p).ok()
+    }
+
+    #[test]
+    fn ssh_keeps_the_old_form_and_takes_the_usual_ones() {
+        let want = |h: &str, p: u16, u: &str| Some((h.to_owned(), p, u.to_owned()));
+        assert_eq!(ssh_of(&["h", "admin"], None), want("h", 22, "admin"));
+        assert_eq!(
+            ssh_of(&["h", "2222", "admin"], None),
+            want("h", 2222, "admin")
+        );
+        assert_eq!(ssh_of(&["admin@h"], None), want("h", 22, "admin"));
+        assert_eq!(ssh_of(&["admin@h"], Some(2222)), want("h", 2222, "admin"));
+        assert_eq!(ssh_of(&["h:2222", "admin"], None), want("h", 2222, "admin"));
+        assert_eq!(ssh_of(&["admin@h:2222"], None), want("h", 2222, "admin"));
+        assert_eq!(
+            ssh_of(&["admin@[2001:db8::1]:2222"], None),
+            want("2001:db8::1", 2222, "admin")
+        );
+        assert_eq!(
+            ssh_of(&["2001:db8::1", "admin"], None),
+            want("2001:db8::1", 22, "admin")
+        );
+    }
+
+    #[test]
+    fn ssh_refuses_what_it_cannot_read() {
+        assert!(ssh_of(&["h"], None).is_none(), "no user");
+        assert!(ssh_of(&[], None).is_none());
+        assert!(ssh_of(&["@h"], None).is_none());
+        assert!(ssh_of(&["h:x", "admin"], None).is_none());
+        assert!(ssh_of(&["[::1", "admin"], None).is_none());
+        assert!(matches!(
+            ssh_target(&["a@h:1"], Some(2)),
+            Err(Refused::Twice)
+        ));
+        assert!(matches!(
+            ssh_target(&["h:1", "2", "a"], None),
+            Err(Refused::Twice)
+        ));
+    }
+
+    #[test]
+    fn telnet_takes_host_port_in_any_of_three_ways() {
+        let t = |w: &[&str], p| telnet_target(w, p).ok();
+        assert_eq!(t(&["h"], None), Some(("h".into(), 23)));
+        assert_eq!(t(&["h", "2323"], None), Some(("h".into(), 2323)));
+        assert_eq!(t(&["h:2323"], None), Some(("h".into(), 2323)));
+        assert_eq!(t(&["h"], Some(2323)), Some(("h".into(), 2323)));
+        assert!(t(&["a@h"], None).is_none());
+    }
+
+    #[test]
+    fn dash_p_needs_a_number() {
+        assert!(take_dash_p(&["ssh", "h", "-p"]).is_err());
+        assert!(take_dash_p(&["ssh", "h", "-p", "x"]).is_err());
+        let (rest, p) = take_dash_p(&["ssh", "h", "-p", "22"]).ok().unwrap();
+        assert_eq!((rest, p), (vec!["ssh", "h"], Some(22)));
+    }
+
+    #[test]
+    fn a_close_option_is_suggested() {
+        let args = |a: &[&str]| a.iter().map(|s| s.to_string()).collect::<Vec<_>>();
+        assert_eq!(
+            unknown_option(&args(&["ssh", "--legcy"])).as_deref(),
+            Some("unknown option --legcy; did you mean --legacy?")
+        );
+        assert_eq!(
+            unknown_option(&args(&["--ssh-1"])).as_deref(),
+            Some("unknown option --ssh-1; did you mean --ssh1?")
+        );
+        assert_eq!(unknown_option(&args(&["--legacy", "-p", "1"])), None);
+        assert_eq!(
+            unknown_option(&args(&["-x"])).as_deref(),
+            Some("unknown option -x")
+        );
     }
 }
 

@@ -254,6 +254,37 @@ macro_rules! number_row {
     }};
 }
 
+/// A drop-down list that stays beside its box and ends on a whole row. It is as tall as the
+/// room below or above the box allows (up to what it needs), and a scroll bar that stays
+/// visible shows when there are more rows. egui's own height is a fixed 200 points, which
+/// cut the last row in half in a large window and found no room at all in a small one.
+pub(super) fn combo_box(ui: &Ui, salt: &str) -> egui::ComboBox<'static> {
+    let spacing = ui.spacing();
+    let pitch = spacing.interact_size.y + spacing.item_spacing.y;
+    let screen = ui.ctx().content_rect();
+    let top = ui.cursor().min.y;
+    let box_height = spacing.interact_size.y;
+    let below = screen.bottom() - (top + box_height);
+    let above = top - screen.top();
+    let room = below.max(above) - POPUP_FRAME;
+    let height = combo_height(room, pitch, spacing.item_spacing.y);
+    egui::ComboBox::from_id_salt(salt)
+        .height(height)
+        .popup_style(egui::style::StyleModifier::new(|style| {
+            style.spacing.scroll = egui::style::ScrollStyle::solid();
+        }))
+}
+
+/// The popup's own margins and border, which the list height does not include.
+const POPUP_FRAME: f32 = 20.0;
+
+/// The tallest list that fits in `room` and ends on a whole row. Never under three rows.
+/// There is no upper cap: a long list grows to the room above or below its box.
+pub(super) fn combo_height(room: f32, pitch: f32, spacing: f32) -> f32 {
+    let rows = ((room + spacing) / pitch).floor().max(3.0);
+    rows * pitch - spacing
+}
+
 pub(super) const BAUD_PRESETS: [u32; 12] = [
     300, 1200, 2400, 4800, 9600, 19200, 38400, 57600, 115200, 230400, 460800, 921600,
 ];
@@ -309,7 +340,7 @@ fn terminal_rows(
         changed = true;
     }
     let current = o.theme.clone().unwrap_or_else(|| r.theme.value.clone());
-    let combo = egui::ComboBox::from_id_salt("theme")
+    let combo = combo_box(ui, "theme")
         .selected_text(&current)
         .width(220.0)
         .show_ui(ui, |ui| {
@@ -734,10 +765,12 @@ fn ssh_rows(
         .unwrap_or_else(|| r.jump_host.value.clone());
     let field = ui.add(
         TextEdit::singleline(&mut jump)
-            .hint_text("None")
+            .hint_text("user@host:port")
             .desired_width(f32::INFINITY),
     );
-    let field = field.labelled_by(header.label);
+    let field = field
+        .labelled_by(header.label)
+        .on_hover_text("Connect through this host first. User and port are optional.");
     if field.changed() {
         o.jump_host = Some(jump.clone());
         changed = true;
@@ -846,7 +879,7 @@ fn serial_rows(ui: &mut Ui, r: &Resolved, o: &mut Overrides, chrome: &Chrome) ->
     let mut changed = false;
     {
         let preset_label = ui.label(RichText::new("Console preset").size(13.0)).id;
-        let preset = egui::ComboBox::from_id_salt("console-preset")
+        let preset = combo_box(ui, "console-preset")
             .selected_text("Choose a cable type")
             .width(260.0)
             .show_ui(ui, |ui| {
@@ -904,7 +937,7 @@ fn serial_rows(ui: &mut Ui, r: &Resolved, o: &mut Overrides, chrome: &Chrome) ->
             } else if !edit.has_focus() && problem.is_none() {
                 text = baud.to_string();
             }
-            let presets = egui::ComboBox::from_id_salt("baud-presets")
+            let presets = combo_box(ui, "baud-presets")
                 .selected_text("Common rates")
                 .show_ui(ui, |ui| {
                     for preset in BAUD_PRESETS {
@@ -1333,7 +1366,7 @@ impl App {
                     let folder_label = ui
                         .label(RichText::new("Folder").size(12.0).color(chrome.muted))
                         .id;
-                    let combo = egui::ComboBox::from_id_salt("new-session-folder")
+                    let combo = combo_box(ui, "new-session-folder")
                         .selected_text(saved_in)
                         .width(ui.available_width() - 8.0)
                         .show_ui(ui, |ui| {
@@ -1568,7 +1601,7 @@ impl App {
             .find(|(id, _)| *id == current)
             .map_or(NONE_LABEL, |(_, n)| n.as_str());
         ui.horizontal(|ui| {
-            let combo = egui::ComboBox::from_id_salt("login")
+            let combo = combo_box(ui, "login")
                 .selected_text(selected)
                 .width(190.0)
                 .show_ui(ui, |ui| {
@@ -1656,7 +1689,7 @@ impl App {
             ui.label(RichText::new(LOGIN_JUMP_ONLY).color(chrome.muted));
         }
         ui.horizontal(|ui| {
-            let combo = egui::ComboBox::from_id_salt("new-session-login")
+            let combo = combo_box(ui, "new-session-login")
                 .selected_text(selected)
                 .width(ui.available_width() - 100.0)
                 .show_ui(ui, |ui| {
@@ -1812,21 +1845,120 @@ impl App {
                         .button(RichText::new("Delete login").color(chrome.danger))
                         .clicked()
                     {
-                        if identity.has_password {
-                            if self.vault.lock().unwrap().is_locked() {
-                                self.error = Some(
-                                    "Unlock saved passwords first, so this one is not left behind."
-                                        .to_string(),
-                                );
-                                return;
-                            }
-                            let _ = self.vault.lock().unwrap().remove(&identity.secret_key());
+                        let (sessions, folders) = self.config.login_use(id);
+                        let in_use =
+                            sessions + folders > 0 || self.config.settings.identity == Some(id);
+                        if in_use || identity.has_password {
+                            self.delete_login_ask = Some(id);
+                        } else {
+                            self.delete_login(id);
                         }
-                        self.password_drafts.remove(&id);
-                        self.config.remove_identity(id);
-                        self.dirty = true;
                     }
                 });
+        }
+    }
+
+    /// Removes a login and its saved password, once the vault is open to remove it from.
+    fn delete_login(&mut self, id: Id) {
+        let Some(identity) = self.config.identity(id).cloned() else {
+            return;
+        };
+        if identity.has_password {
+            if self.vault.lock().unwrap().is_locked() {
+                self.error = Some(
+                    "Unlock saved passwords first, so this one is not left behind.".to_string(),
+                );
+                return;
+            }
+            let _ = self.vault.lock().unwrap().remove(&identity.secret_key());
+        }
+        self.password_drafts.remove(&id);
+        self.config.remove_identity(id);
+        self.dirty = true;
+    }
+
+    /// The question before a login that is in use, or has a saved password, is removed.
+    pub(super) fn delete_login_overlay(&mut self, ctx: &egui::Context, chrome: &Chrome) {
+        let Some(id) = self.delete_login_ask else {
+            return;
+        };
+        let Some(identity) = self.config.identity(id).cloned() else {
+            self.delete_login_ask = None;
+            return;
+        };
+        let (sessions, folders) = self.config.login_use(id);
+        let plural =
+            |n: usize, one: &str, many: &str| format!("{n} {}", if n == 1 { one } else { many });
+        let mut users = Vec::new();
+        if sessions > 0 {
+            users.push(plural(sessions, "session", "sessions"));
+        }
+        if folders > 0 {
+            users.push(plural(folders, "folder", "folders"));
+        }
+        let mut text = String::new();
+        if !users.is_empty() {
+            let verb = if sessions + folders == 1 {
+                "uses"
+            } else {
+                "use"
+            };
+            text = format!(
+                "{} {verb} it and will ask for a login next time.",
+                users.join(" and ")
+            );
+        }
+        if self.config.settings.identity == Some(id) {
+            text.push_str(" It is also the default login.");
+        }
+        if identity.has_password {
+            text.push_str(" Its saved password is removed too.");
+        }
+        let cancel_key = ctx.input(|i| i.key_pressed(egui::Key::Escape));
+        let mut confirmed = false;
+        let mut cancelled = cancel_key;
+        egui::Modal::new(egui::Id::unique("linecon-delete-login")).show(ctx, |ui| {
+            ui.set_width(360.0);
+            ui.label(RichText::new(format!("Delete the login \"{}\"?", identity.name)).size(15.0));
+            ui.add_space(4.0);
+            ui.label(RichText::new(text.trim()).color(chrome.muted));
+            ui.add_space(10.0);
+            ui.horizontal(|ui| {
+                let go = egui::Button::new(RichText::new("Delete").color(chrome.danger));
+                confirmed = ui.add(go).clicked();
+                let cancel = ui.button("Cancel");
+                if ui.memory(|m| m.focused().is_none()) {
+                    cancel.request_focus();
+                }
+                cancelled |= cancel.clicked();
+            });
+        });
+        if confirmed {
+            self.delete_login_ask = None;
+            self.delete_login(id);
+        } else if cancelled {
+            self.delete_login_ask = None;
+        }
+    }
+}
+
+#[cfg(test)]
+mod combo_height_tests {
+    use super::combo_height;
+
+    /// Whatever the room, the list ends on a whole row.
+    #[test]
+    fn a_list_always_ends_on_a_whole_row() {
+        let (pitch, spacing) = (32.0, 6.0);
+        for room in [0.0, 50.0, 100.0, 199.0, 200.0, 233.0, 480.0, 1000.0] {
+            let h = combo_height(room, pitch, spacing);
+            let rows = (h + spacing) / pitch;
+            assert!(
+                (rows - rows.round()).abs() < 1e-4,
+                "room {room}: {rows} rows"
+            );
+            assert!(rows >= 3.0);
+            assert!(room < 3.0 * pitch || h <= room, "room {room}: height {h}");
         }
     }
 }
