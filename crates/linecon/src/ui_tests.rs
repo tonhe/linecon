@@ -12775,3 +12775,84 @@ fn every_divider_key_is_shown_in_the_session_menu() {
         );
     }
 }
+
+/// Answers a prompt through the card with "Remember this login" ticked, as a person
+/// would, then lets the device accept it. Returns the app and the pane's login.
+fn remember_through_the_card(
+    fields: Vec<PromptField>,
+    username: Option<&str>,
+    password: &str,
+) -> (App, Id) {
+    use egui::accesskit::Role;
+    let mut s = sample();
+    s.app.use_vault(Box::<MemoryStore>::default());
+    let who = s.app.config.add_identity("netops", "netops");
+    s.app.config.overrides_mut(s.core_sw).unwrap().identity = Some(who);
+    s.app.add_demo_tab("core-sw1", Some(s.core_sw), b"");
+    s.app.demo_pending(Pending::Prompt(Prompt {
+        name: None,
+        instruction: None,
+        from_server: false,
+        error: None,
+        fields,
+    }));
+    let mut h = harness(s.app);
+    h.run_steps(3);
+    h.get_by_label("Remember this login").click();
+    h.run_steps(1);
+    if let Some(user) = username {
+        h.get_by_label("Username").type_text(user);
+        h.run_steps(1);
+        h.get_by_role(Role::PasswordInput).click();
+        h.run_steps(1);
+    }
+    h.get_by_role(Role::PasswordInput).type_text(password);
+    h.run_steps(1);
+    h.key_press(egui::Key::Enter);
+    h.run_steps(3);
+    (h.into_state(), who)
+}
+
+fn hidden(text: &str) -> PromptField {
+    PromptField {
+        text: text.into(),
+        echo: false,
+    }
+}
+
+#[test]
+fn remembering_a_password_prompt_saves_it_to_the_login() {
+    let (app, who) =
+        remember_through_the_card(vec![hidden("netops@sw1's password: ")], None, "hunter2");
+    let login = app.config.identity(who).unwrap();
+    assert!(login.has_password);
+    assert_eq!(
+        app.vault_get(&login.secret_key()).as_deref(),
+        Some("hunter2")
+    );
+}
+
+#[test]
+fn remembering_a_username_and_password_prompt_saves_both_and_reconnect_answers_it() {
+    let fields = vec![
+        PromptField {
+            text: "Username: ".into(),
+            echo: true,
+        },
+        hidden("Password: "),
+    ];
+    let (app, who) = remember_through_the_card(fields.clone(), Some("netops"), "hunter2");
+    let login = app.config.identity(who).unwrap();
+    assert!(login.has_password);
+    let again = Prompt {
+        name: None,
+        instruction: None,
+        from_server: false,
+        error: None,
+        fields,
+    };
+    assert!(
+        crate::pane::auto_answer_kind(&again, false, false).is_some(),
+        "saved, but the same prompt asks again on reconnect"
+    );
+}
