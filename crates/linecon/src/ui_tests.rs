@@ -12775,3 +12775,86 @@ fn every_divider_key_is_shown_in_the_session_menu() {
         );
     }
 }
+
+/// Choosing a global theme from the palette says so (#285).
+#[test]
+fn choosing_a_theme_in_the_palette_says_it_is_the_global_one() {
+    let mut h = harness(App::new(location()));
+    h.run_steps(3);
+    h.state_mut().add_demo_tab("core-sw1", None, b"");
+    h.run_steps(3);
+    let ctx = h.ctx.clone();
+    h.state_mut()
+        .run_command_for_test(&ctx, crate::app::Command::SetTheme("Nord".into()));
+    h.run_steps(2);
+    assert_eq!(h.state().info_for_test(), Some("Global theme is now Nord."));
+}
+
+/// When the session in front keeps its own theme, the notice says where that comes from.
+#[test]
+fn the_global_theme_notice_names_a_session_that_does_not_follow_it() {
+    use linecon_config::Source;
+    let own = crate::app::global_theme_notice(
+        "Nord",
+        Some((
+            "core-sw1",
+            "Tokyo Night",
+            &Source::Folder {
+                id: Default::default(),
+                name: "Datacenter".into(),
+            },
+        )),
+    );
+    assert_eq!(
+        own,
+        "Global theme is now Nord. core-sw1 uses Tokyo Night from the folder Datacenter."
+    );
+    let session =
+        crate::app::global_theme_notice("Nord", Some(("core-sw1", "Tokyo Night", &Source::Own)));
+    assert_eq!(
+        session,
+        "Global theme is now Nord. core-sw1 uses Tokyo Night, set on the session."
+    );
+    let follows =
+        crate::app::global_theme_notice("Nord", Some(("core-sw1", "Nord", &Source::Root)));
+    assert_eq!(follows, "Global theme is now Nord.");
+}
+
+/// Dropping a colour scheme says it was added and made the global theme (#288).
+#[test]
+fn dropping_a_colour_scheme_says_what_it_did() {
+    let dir = std::env::temp_dir().join(format!("linecon-drop-theme-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let path = dir.join("Campbell.json");
+    std::fs::write(
+        &path,
+        r##"{"name":"Campbell","foreground":"#CCCCCC","background":"#0C0C0C",
+      "cursorColor":"#FFFFFF","selectionBackground":"#FFFFFF",
+      "black":"#0C0C0C","red":"#C50F1F","green":"#13A10E","yellow":"#C19C00","blue":"#0037DA",
+      "purple":"#881798","cyan":"#3A96DD","white":"#CCCCCC","brightBlack":"#767676",
+      "brightRed":"#E74856","brightGreen":"#16C60C","brightYellow":"#F9F1A5","brightBlue":"#3B78FF",
+      "brightPurple":"#B4009E","brightCyan":"#61D6D6","brightWhite":"#F2F2F2"}"##,
+    )
+    .unwrap();
+    let mut h = harness(App::new(location()));
+    h.run();
+    h.input_mut()
+        .dropped_files
+        .push(std::sync::Arc::new(Dropped(path.clone())));
+    h.run();
+    let first = h.state().info_for_test().map(str::to_owned);
+    h.input_mut()
+        .dropped_files
+        .push(std::sync::Arc::new(Dropped(path)));
+    h.run();
+    let second = h.state().info_for_test().map(str::to_owned);
+    let _ = std::fs::remove_dir_all(&dir);
+    assert_eq!(
+        first.as_deref(),
+        Some("Added the theme \"Campbell\" and made it the global theme.")
+    );
+    assert_eq!(
+        second.as_deref(),
+        Some("Updated the theme \"Campbell\" and made it the global theme.")
+    );
+}
