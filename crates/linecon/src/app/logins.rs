@@ -330,3 +330,51 @@ impl App {
         }
     }
 }
+
+/// What is wrong with the file a login names as its key, if anything. The path is kept as typed
+/// either way, since the file may be on a drive that is not mounted right now.
+pub(super) fn key_file_problem(path: &str) -> Option<&'static str> {
+    use std::io::Read;
+    let expanded = linecon_config::expand_home(
+        path,
+        directories::BaseDirs::new().as_ref().map(|d| d.home_dir()),
+    );
+    let path = expanded.as_str();
+    if path.trim().is_empty() {
+        return None;
+    }
+    let mut file = match std::fs::File::open(path) {
+        Ok(file) => file,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Some("No file at this path."),
+        Err(_) => return Some("This file can't be read."),
+    };
+    if file.metadata().is_ok_and(|m| m.is_dir()) {
+        return Some("No file at this path.");
+    }
+    let mut head = Vec::new();
+    if file.by_ref().take(4096).read_to_end(&mut head).is_err() {
+        return Some("This file can't be read.");
+    }
+    let head = String::from_utf8_lossy(&head);
+    let looks_like_key = head.trim_start().starts_with("PuTTY-User-Key-File-")
+        || (head.contains("-----BEGIN ") && head.contains("PRIVATE KEY-----"));
+    (!looks_like_key).then_some("This doesn't look like a .ppk or OpenSSH private key.")
+}
+
+#[cfg(test)]
+mod key_check_tests {
+    use super::key_file_problem;
+
+    #[test]
+    fn a_key_in_the_home_folder_is_found_through_a_leading_tilde() {
+        let Some(home) = directories::BaseDirs::new().map(|d| d.home_dir().to_path_buf()) else {
+            return;
+        };
+        let name = format!(".linecon-keycheck-{}", std::process::id());
+        let file = home.join(&name);
+        std::fs::write(&file, "-----BEGIN OPENSSH PRIVATE KEY-----\nAAAA\n").unwrap();
+        let found = key_file_problem(&format!("~/{name}"));
+        let _ = std::fs::remove_file(&file);
+        assert_eq!(found, None);
+    }
+}
