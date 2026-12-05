@@ -5,6 +5,10 @@ use super::*;
 pub(super) struct PaletteItem {
     pub(super) label: String,
     pub(super) hint: String,
+    /// For a session: its folders and then where it connects, so a long row can be cut
+    /// from the left of the folders. Empty for a command.
+    pub(super) path: String,
+    pub(super) place: String,
     pub(super) command: Command,
 }
 
@@ -52,6 +56,8 @@ impl App {
             items.push(PaletteItem {
                 label: label.to_string(),
                 hint: hint.to_string(),
+                path: String::new(),
+                place: String::new(),
                 command,
             });
         };
@@ -211,6 +217,8 @@ impl App {
                     .chars()
                     .take(40)
                     .collect(),
+                path: String::new(),
+                place: String::new(),
                 command: Command::RunSnippet(snippet.text.clone()),
             });
         }
@@ -218,6 +226,8 @@ impl App {
             items.push(PaletteItem {
                 label: format!("Theme: {}", theme.name),
                 hint: String::new(),
+                path: String::new(),
+                place: String::new(),
                 command: Command::SetTheme(theme.name.clone()),
             });
         }
@@ -251,6 +261,8 @@ impl App {
                             } else {
                                 format!("{path} \u{b7} {place}")
                             },
+                            path: path.to_string(),
+                            place: place.clone(),
                             command: Command::Open(s.id),
                         });
                     }
@@ -292,6 +304,8 @@ impl App {
         .then(|| PaletteItem {
             label: format!("Connect to {typed}"),
             hint: "new".to_string(),
+            path: String::new(),
+            place: String::new(),
             command: Command::QuickConnect(typed.to_string()),
         });
         let mut matches: Vec<&PaletteItem> = items
@@ -313,6 +327,25 @@ impl App {
         }
         selected = selected.min(matches.len().saturating_sub(1));
         let screen = ctx.content_rect();
+        // Under the palette and over everything else, so a click outside it lands here and
+        // not on whatever is below.
+        let backdrop = egui::Area::new(egui::Id::unique("linecon-palette-backdrop"))
+            .order(egui::Order::Foreground)
+            .fixed_pos(screen.min)
+            .show(ctx, |ui| {
+                ui.allocate_response(screen.size(), Sense::click())
+            });
+        if backdrop.inner.clicked() {
+            close = true;
+        }
+        let measure = |ctx: &egui::Context, text: &str, font: &FontId| -> f32 {
+            ctx.fonts_mut(|f| {
+                f.layout_no_wrap(text.to_string(), font.clone(), Color32::WHITE)
+                    .size()
+                    .x
+            })
+        };
+        let mut typed_into = false;
         egui::Area::new(egui::Id::unique("linecon-palette"))
             .order(egui::Order::Foreground)
             .fixed_pos(pos2(screen.center().x - 260.0, screen.top() + 70.0))
@@ -333,44 +366,86 @@ impl App {
                             .frame(Frame::new());
                         let response = ui.add(edit);
                         response.request_focus();
-                        if ui.input(|i| i.key_pressed(Key::Enter)) {
+                        typed_into = response.changed();
+                        if ui.input(|i| i.key_pressed(Key::Enter)) && !typed_into {
                             chosen = matches.get(selected).map(|i| i.command.clone());
                         }
                         ui.separator();
+                        if matches.is_empty() {
+                            ui.add_space(4.0);
+                            ui.label(
+                                RichText::new(if connections_only {
+                                    "No saved session matches. Type user@host to connect."
+                                } else {
+                                    "No commands or sessions match"
+                                })
+                                .color(chrome.muted),
+                            );
+                            return;
+                        }
+                        let moved = ui.input(|i| {
+                            i.events
+                                .iter()
+                                .any(|e| matches!(e, egui::Event::PointerMoved(_)))
+                        });
                         egui::ScrollArea::vertical()
                             .max_height(340.0)
                             // Otherwise it starts at the size the last, shorter list left it.
                             .min_scrolled_height((matches.len() as f32 * 34.0).min(340.0))
                             .show(ui, |ui| {
                                 for (index, item) in matches.iter().enumerate() {
-                                    let is_selected = index == selected;
                                     let (rect, row) = ui.allocate_exact_size(
                                         vec2(ui.available_width(), 28.0),
                                         Sense::click(),
                                     );
-                                    if is_selected || row.hovered() {
-                                        ui.painter().rect_filled(
-                                            rect,
-                                            6,
-                                            if is_selected {
-                                                chrome.selected
-                                            } else {
-                                                chrome.hover
-                                            },
-                                        );
+                                    // The mouse moves the one highlight, but only when it moves:
+                                    // a list that scrolls under a still pointer keeps the choice.
+                                    if moved && row.hovered() {
+                                        selected = index;
                                     }
-                                    ui.painter().text(
+                                    let is_selected = index == selected;
+                                    if is_selected {
+                                        ui.painter().rect_filled(rect, 6, chrome.selected);
+                                    }
+                                    let name_font = FontId::proportional(13.5);
+                                    let place_font = FontId::proportional(12.0);
+                                    let room = rect.width() - 16.0;
+                                    let name_full = measure(ctx, &item.label, &name_font);
+                                    let place_full = measure(ctx, &item.hint, &place_font);
+                                    let gap = 12.0;
+                                    let (name, place) = if name_full + gap + place_full <= room {
+                                        (item.label.clone(), item.hint.clone())
+                                    } else {
+                                        // The name first, kept whole while it fits; the place
+                                        // keeps at least a little room to show the host.
+                                        let name_room =
+                                            name_full.min((room - gap - 120.0).max(room * 0.5));
+                                        let name = ellipsize_end(&item.label, name_room, &|t| {
+                                            measure(ctx, t, &name_font)
+                                        });
+                                        let left = room - measure(ctx, &name, &name_font) - gap;
+                                        let place = if left < 24.0 {
+                                            String::new()
+                                        } else {
+                                            fit_place(&item.path, &item.place, left, &|t| {
+                                                measure(ctx, t, &place_font)
+                                            })
+                                        };
+                                        (name, place)
+                                    };
+                                    let clip = ui.painter().with_clip_rect(rect);
+                                    clip.text(
                                         rect.left_center() + vec2(8.0, 0.0),
                                         Align2::LEFT_CENTER,
-                                        &item.label,
-                                        FontId::proportional(13.5),
+                                        &name,
+                                        name_font,
                                         chrome.text,
                                     );
-                                    ui.painter().text(
+                                    clip.text(
                                         rect.right_center() - vec2(8.0, 0.0),
                                         Align2::RIGHT_CENTER,
-                                        &item.hint,
-                                        FontId::proportional(12.0),
+                                        &place,
+                                        place_font,
                                         chrome.muted,
                                     );
                                     row.widget_info(|| {
@@ -380,6 +455,13 @@ impl App {
                                             &item.label,
                                         )
                                     });
+                                    if name != item.label || place != item.hint {
+                                        row.clone().on_hover_text(if item.hint.is_empty() {
+                                            item.label.clone()
+                                        } else {
+                                            format!("{}\n{}", item.label, item.hint)
+                                        });
+                                    }
                                     if row.clicked() {
                                         chosen = Some(item.command.clone());
                                     }
@@ -390,6 +472,10 @@ impl App {
                             });
                     });
             });
+        // Any edit to the text puts the highlight back on the first match.
+        if typed_into {
+            selected = 0;
+        }
         if let Some(command) = chosen {
             self.run_command(ctx, command);
             close = true;
@@ -719,4 +805,61 @@ impl App {
             }
         }
     }
+}
+
+/// `text` cut to fit `max` with an ellipsis at the end.
+fn ellipsize_end(text: &str, max: f32, measure: &dyn Fn(&str) -> f32) -> String {
+    if measure(text) <= max {
+        return text.to_string();
+    }
+    let chars: Vec<char> = text.chars().collect();
+    let mut keep = chars.len();
+    while keep > 0 {
+        keep -= 1;
+        let cut: String = chars[..keep].iter().collect::<String>() + "\u{2026}";
+        if measure(&cut) <= max {
+            return cut;
+        }
+    }
+    "\u{2026}".to_string()
+}
+
+/// A session's place (folders, then host or port) shortened to `max`: the folders go from the
+/// left, so the host stays readable; only if that is not enough is the end cut.
+fn fit_place(path: &str, host: &str, max: f32, measure: &dyn Fn(&str) -> f32) -> String {
+    let join = |folders: &str| {
+        if folders.is_empty() {
+            host.to_string()
+        } else {
+            format!("{folders} \u{b7} {host}")
+        }
+    };
+    let full = join(path);
+    if measure(&full) <= max || path.is_empty() {
+        return ellipsize_end(&full, max, measure);
+    }
+    let parts: Vec<&str> = path.split(" / ").collect();
+    for skip in 1..=parts.len() {
+        let rest = parts[skip..].join(" / ");
+        let folders = if rest.is_empty() {
+            "\u{2026}".to_string()
+        } else {
+            format!("\u{2026} / {rest}")
+        };
+        let candidate = join(&folders);
+        if measure(&candidate) <= max {
+            return candidate;
+        }
+    }
+    ellipsize_end(&join("\u{2026}"), max, measure)
+}
+
+#[cfg(test)]
+pub(crate) fn fit_place_for_test(
+    path: &str,
+    host: &str,
+    max: f32,
+    measure: &dyn Fn(&str) -> f32,
+) -> String {
+    fit_place(path, host, max, measure)
 }

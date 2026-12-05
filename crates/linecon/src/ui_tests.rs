@@ -1347,6 +1347,40 @@ fn a_tab_pointing_at_a_missing_pane_repairs_itself() {
     assert_eq!(h.state().tab_count(), 1);
 }
 
+fn password_prompt_harness(jump: bool) -> Harness<'static, App> {
+    let mut s = sample();
+    s.app.add_demo_tab("core-sw1", Some(s.core_sw), b"");
+    if jump {
+        s.app.set_focused_jump_host_for_test();
+    }
+    s.app.demo_pending(Pending::Prompt(Prompt {
+        name: None,
+        instruction: None,
+        from_server: false,
+        fields: vec![PromptField {
+            text: "admin@sw1's password: ".into(),
+            echo: false,
+        }],
+    }));
+    let mut h = harness(s.app);
+    h.run_steps(3);
+    h
+}
+
+#[test]
+fn a_prompt_through_a_jump_host_says_why_the_saved_password_is_not_used() {
+    let h = password_prompt_harness(true);
+    h.get_by_label_contains("Saved passwords are not used through a jump host");
+    assert!(h.query_by_label("Remember this login").is_none());
+}
+
+#[test]
+fn a_prompt_without_a_jump_host_has_no_jump_host_line() {
+    let h = password_prompt_harness(false);
+    assert!(h.query_by_label_contains("through a jump host").is_none());
+    h.get_by_label("Remember this login");
+}
+
 #[test]
 fn enter_answers_the_password_prompt() {
     let mut s = sample();
@@ -5159,6 +5193,141 @@ fn changing_the_passphrase_keeps_saved_passwords() {
         linecon_config::secrets::EncryptedFile::open(&file, "old"),
         Err(linecon_config::secrets::SecretError::BadPassphrase)
     ));
+}
+
+/// Typing after arrowing down must put the highlight back on the first match, so Enter
+/// runs the top match and not a row the user scrolled past.
+#[test]
+fn typing_in_the_palette_moves_the_highlight_to_the_first_match() {
+    let mut app = sample().app;
+    app.open_palette("");
+    let mut h = harness(app);
+    h.run_steps(2);
+    for _ in 0..6 {
+        h.key_press(egui::Key::ArrowDown);
+        h.run_steps(1);
+    }
+    assert_eq!(h.state().palette_selected_for_test(), Some(6));
+    h.event(egui::Event::Text("theme".into()));
+    h.run_steps(3);
+    assert_eq!(
+        h.state().palette_selected_for_test(),
+        Some(0),
+        "the highlight stayed on a lower row"
+    );
+}
+
+#[test]
+fn the_palette_says_so_when_nothing_matches() {
+    let mut app = sample().app;
+    app.open_palette("zzzz");
+    let mut h = harness(app);
+    h.run_steps(3);
+    assert!(h.query_by_label("No commands or sessions match").is_some());
+    // The line is not a row: Enter does nothing and the palette stays.
+    h.key_press(egui::Key::Enter);
+    h.run_steps(2);
+    assert!(h.state().palette_open_for_test());
+
+    let mut app = sample().app;
+    app.open_connection_finder_with("two words");
+    let mut h = harness(app);
+    h.run_steps(3);
+    assert!(h
+        .query_by_label("No saved session matches. Type user@host to connect.")
+        .is_some());
+}
+
+#[test]
+fn a_click_outside_the_palette_closes_it_and_does_nothing_else() {
+    let mut app = sample().app;
+    app.open_palette("");
+    let mut h = harness(app);
+    h.run_steps(3);
+    let before = h.state().selected_for_test();
+    // Well away from the palette, on a session row in the sidebar.
+    h.get_by_label("Datacenter").click();
+    h.run_steps(3);
+    assert!(!h.state().palette_open_for_test(), "still open");
+    assert_eq!(
+        h.state().selected_for_test(),
+        before,
+        "the click also acted on what was under it"
+    );
+}
+
+#[test]
+fn the_row_under_the_mouse_becomes_the_highlighted_row() {
+    let mut app = sample().app;
+    app.open_palette("");
+    let mut h = harness(app);
+    h.run_steps(3);
+    assert_eq!(h.state().palette_selected_for_test(), Some(0));
+    h.get_by_label("Split down").hover();
+    h.run_steps(3);
+    assert_eq!(h.state().palette_selected_for_test(), Some(3));
+}
+
+#[test]
+fn a_long_session_row_stays_inside_the_palette() {
+    let mut app = App::new(location());
+    let c = &mut app.config;
+    let a = c
+        .add_folder(None, "Customers and partners and more")
+        .unwrap();
+    let b = c.add_folder(Some(a), "Northern region sites list").unwrap();
+    let d = c
+        .add_folder(Some(b), "Warehouse 14 distribution centre")
+        .unwrap();
+    c.add_session(
+        Some(d),
+        "wh14-access-switch-floor2-rack-b-stack1",
+        target("wh14-acc-f2-rb-s1.north.example.net"),
+    )
+    .unwrap();
+    app.open_connection_finder_with("wh14-access");
+    let mut h = harness(app);
+    h.run_steps(3);
+    // The sidebar lists the session too; the palette's row is the one at the right.
+    let row = h
+        .query_all_by_role_and_label(
+            egui::accesskit::Role::Button,
+            "wh14-access-switch-floor2-rack-b-stack1",
+        )
+        .max_by(|a, b| a.rect().min.x.total_cmp(&b.rect().min.x))
+        .unwrap();
+    let row_rect = row.rect();
+    assert!(row_rect.width() <= 500.0 + 1.0);
+    row.hover();
+    h.run_steps(8);
+    assert!(
+        h.query_by_label_contains("north.example.net").is_some(),
+        "the full place is not shown on hover"
+    );
+}
+
+#[test]
+fn a_place_is_shortened_from_the_left_so_the_host_stays() {
+    let measure = |s: &str| s.chars().count() as f32 * 7.0;
+    let full = crate::app::fit_place_for_test(
+        "A / B / Warehouse 14",
+        "host.example.net",
+        2000.0,
+        &measure,
+    );
+    assert_eq!(full, "A / B / Warehouse 14 \u{b7} host.example.net");
+    let cut = crate::app::fit_place_for_test(
+        "Customers / Northern / Warehouse 14",
+        "host.example.net",
+        260.0,
+        &measure,
+    );
+    assert!(cut.starts_with("\u{2026} / "), "{cut}");
+    assert!(cut.ends_with("host.example.net"), "{cut}");
+    assert!(measure(&cut) <= 260.0, "{cut}");
+    let tiny = crate::app::fit_place_for_test("Customers", "host.example.net", 60.0, &measure);
+    assert!(tiny.ends_with('\u{2026}'), "{tiny}");
+    assert!(measure(&tiny) <= 60.0, "{tiny}");
 }
 
 fn files_form_harness() -> Harness<'static, App> {

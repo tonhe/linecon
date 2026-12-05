@@ -145,6 +145,10 @@ impl App {
         self.palette.is_some()
     }
 
+    pub fn palette_selected_for_test(&self) -> Option<usize> {
+        self.palette.as_ref().map(|(_, selected)| *selected)
+    }
+
     pub fn open_connection_finder_with(&mut self, query: &str) {
         self.open_connection_finder();
         self.palette = Some((query.to_string(), 0));
@@ -183,6 +187,18 @@ impl App {
     pub fn demo_pending(&mut self, pending: Pending) {
         let id = self.focused_pane().unwrap();
         *self.panes[&id].pane.shared.pending.lock().unwrap() = Some(pending);
+    }
+
+    /// Makes the focused pane look like it connects through a jump host.
+    pub fn set_focused_jump_host_for_test(&mut self) {
+        let id = self.focused_pane().unwrap();
+        self.panes
+            .get_mut(&id)
+            .unwrap()
+            .pane
+            .spec
+            .settings
+            .set("ProxyHost", "bastion.example");
     }
 
     pub fn quick_open(&mut self, text: &str) {

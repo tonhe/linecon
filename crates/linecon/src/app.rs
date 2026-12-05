@@ -43,6 +43,8 @@ mod logins;
 mod manager;
 mod menus;
 mod overlays;
+#[cfg(test)]
+pub(crate) use overlays::fit_place_for_test;
 mod panes;
 mod remembered;
 mod saver;
