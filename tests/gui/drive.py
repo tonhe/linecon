@@ -37,8 +37,11 @@ def shot(name):
     return path
 
 
-def words(scale=3, box=(90, 57, 1100, 700)):
-    """Visible words with screen positions, from OCR of `box` (left, top, width, height)."""
+def words(scale=3, box=(90, 57, 1100, 700), psm=6):
+    """Visible words with screen positions, from OCR of `box` (left, top, width, height).
+
+    psm 6 reads a block of text; psm 7 reads one line, which is what works on a thin strip.
+    """
     left, top, width, height = box
     sh("import", "-window", "root", "/tmp/s.png")
     # Upscaled and inverted: light text on dark reads far better this way.
@@ -47,7 +50,7 @@ def words(scale=3, box=(90, 57, 1100, 700)):
         "-colorspace", "Gray", "-resize", f"{scale * 100}%", "-threshold", "45%", "-negate",
         "/tmp/o.png",
     )
-    out = sh("tesseract", "/tmp/o.png", "-", "--psm", "6", "tsv").stdout
+    out = sh("tesseract", "/tmp/o.png", "-", "--psm", str(psm), "tsv").stdout
     found = []
     for row in csv.DictReader(io.StringIO(out), delimiter="\t", quoting=csv.QUOTE_NONE):
         text = (row.get("text") or "").strip()
@@ -307,10 +310,13 @@ def drag(start, end):
 def tab_in(window, text):
     """Where a tab labelled `text` sits in the tab row of `window`."""
     _, left, top, width, _ = window
-    for _ in range(20):
-        hits = [w for w in words(box=(left, top, width, 70)) if text in w[0]]
-        if hits:
-            return hits[-1][1], hits[-1][2]
+    for _ in range(10):
+        # xdotool's top is not exactly where the window's content starts, and a window with a
+        # menu bar has its tab row lower down, so read a few one-line strips near the top.
+        for offset in (-20, 0, 8, 25):
+            hits = [w for w in words(box=(left, top + offset, width, 45), psm=7) if text in w[0]]
+            if hits:
+                return hits[-1][1], hits[-1][2]
         time.sleep(0.3)
     raise AssertionError(f"no {text!r} tab in the window at {left},{top}")
 
@@ -341,6 +347,8 @@ def tear_off_round_trips():
     typed("i=0; while :; do i=$((i+1)); echo tick$i; sleep 0.1; done")
     key("Return")
     wait("tick")
+    pointer = sh("xdotool", "getmouselocation", "--shell").stdout
+    pointer = dict(line.split("=", 1) for line in pointer.split())
     try:
         for trip in range(10):
             main = wait_windows(1)[0]
@@ -360,9 +368,13 @@ def tear_off_round_trips():
         tab_in(wait_windows(1)[0], "102")
         shot("merged-back")
     finally:
-        # Typing goes to whichever window holds the tab now.
-        main = app_windows()[0]
-        click_xy(main[1] + main[3] / 2, main[2] + main[4] / 2)
+        # Typing goes to whichever window holds the tab now. Click only if that's not the
+        # main window, so later steps find things as they left them.
+        windows = app_windows()
+        if len(windows) > 1:
+            last = windows[-1]
+            click_xy(last[1] + last[3] / 2, last[2] + last[4] / 2)
+        sh("xdotool", "mousemove", pointer["X"], pointer["Y"])
         key("ctrl+c")
         typed("exit")
         key("Return")
