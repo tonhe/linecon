@@ -13,7 +13,7 @@
   folder field shows the real folder, has Browse and Open buttons, and says when the folder will not work.
 - Session tree with inheritance and provenance, config persistence, portable mode. Rows copy, paste and duplicate
   (Ctrl+C / Ctrl+V or right-click). New sessions go beside the selected one and can pick or make their login.
-- Terminal window: sidebar, tabs, splits, palette, inspector, cards, themes and import, session
+- Terminal window: sidebar, tabs, splits, palette, settings sheet, cards, themes and import, session
   logs, broadcast, search, auto-reconnect. Tested headlessly only.
 
 - Saved identities: username, key file, agent and password, inherited through folders. Passwords
@@ -68,6 +68,12 @@
 - A paste containing Ctrl+Z or Ctrl+O now asks for confirmation, like one with a line ending.
 - Dragging to select text starts at the point where the button went down, so a word pressed at its first letter is copied whole.
 - A font size or keepalive interval read from a file is held to the range the settings window offers (font 8 to 40, keepalive 0 to 3600 seconds), so an out-of-range value no longer crashes the window or stops keepalives.
+- Session and global settings open as a sheet over the window instead of a side panel, so the terminal keeps its size. Esc, Done or a click outside closes it and gives the keyboard back to the terminal, or to the sidebar row when no tab is open. Keys typed in the sheet no longer reach the device.
+- The settings sheet lists its sections down the left side: Connection, Terminal, Logging and SSH, plus Serial for serial sessions, Snippets for folders and global settings, and Logins for global settings. Only the settings scroll, and the sheet reopens on the section you last used.
+- A session's settings show SSH only for SSH sessions, and a serial session no longer shows a Login picker it would never use. Reconnect automatically moved from SSH to Connection, since it works for Telnet, Raw and serial sessions too. Saved settings are unchanged.
+- The settings sheet's header says what you are editing: a session's protocol, address and folder, how many sessions a folder holds, or that global settings apply to every session that does not set its own. A folder's Connection section has a Name field that renames it, and global settings no longer tag every row "default".
+- The settings sheet takes the keyboard when it opens. The section list is one Tab stop and Up and Down change section, Tab stays inside the sheet, and a screen reader hears it as a dialog named after what it edits, with a list of sections.
+- A password or host key question that arrives while the settings sheet is open now shows over the sheet and can be answered there, and the sheet stays open. Deleting a saved login asks first. Session settings does nothing while the sheet or the New session dialog is already open.
 
 ## In progress
 - Fixes from real use on macOS.

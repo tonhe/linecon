@@ -39,6 +39,34 @@ impl App {
         self.inspector = Some(InspectTarget::Node(id));
     }
 
+    /// What the settings are open on: `None` when closed, `Some(None)` for the global
+    /// settings, `Some(Some(id))` for a folder or session.
+    pub fn settings_open_for_test(&self) -> Option<Option<Id>> {
+        self.inspector.map(|t| match t {
+            InspectTarget::Root => None,
+            InspectTarget::Node(id) => Some(id),
+        })
+    }
+
+    /// The focused pane's terminal size, as (columns, rows).
+    pub fn focused_size_for_test(&self) -> (usize, usize) {
+        let id = self.focused_pane().expect("a focused pane");
+        let size = self.panes[&id].pane.shared.core.lock().unwrap().size();
+        (size.cols, size.rows)
+    }
+
+    /// Where the settings sheet was drawn last frame.
+    pub fn settings_sheet_rect_for_test(&self, ctx: &egui::Context) -> Option<egui::Rect> {
+        self.inspector?;
+        ctx.data(|d| d.get_temp::<egui::Rect>(egui::Id::unique(sheet::SHEET_ID)))
+    }
+
+    /// Output from the device, as if it had just arrived on the focused pane.
+    pub fn feed_focused_for_test(&self, bytes: &[u8]) {
+        let id = self.focused_pane().expect("a focused pane");
+        self.panes[&id].pane.shared.core.lock().unwrap().feed(bytes);
+    }
+
     pub fn config_for_test(&self) -> &Config {
         &self.config
     }
@@ -358,8 +386,17 @@ impl App {
         }
     }
 
+    /// Waits for a save already handed to the saver's thread, without starting one.
+    pub fn wait_for_save_for_test(&mut self) {
+        let _ = self.saver.wait(std::time::Duration::from_secs(10));
+    }
+
     pub fn config_error_clear_for_test(&mut self) {
         self.config_error = None;
+    }
+
+    pub fn error_for_test(&self) -> Option<&String> {
+        self.error.as_ref()
     }
 
     pub fn save_error_for_test(&self) -> Option<&String> {

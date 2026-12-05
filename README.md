@@ -23,10 +23,10 @@ WebView: macOS (arm64, x64), Linux (x64, arm64) and Windows (x64).
 The default view is a terminal and a collapsible session sidebar. Everything else
 appears when you ask for it.
 
-Folders carry settings and children inherit them, and the inspector shows where each
-value comes from:
+Settings open in a sheet over the window, so the terminal keeps its size. Folders carry
+settings and children inherit them, and each value says where it comes from:
 
-![Settings showing inherited values](docs/screenshots/inspector.png)
+![Session settings in a sheet over the terminal](docs/screenshots/sheet-session.png)
 
 When a device and your settings cannot agree, you see exactly what it offered against
 what was allowed, and can allow legacy algorithms with one click:

@@ -48,6 +48,7 @@ pub(crate) use overlays::fit_place_for_test;
 mod panes;
 mod remembered;
 mod saver;
+mod sheet;
 mod sidebar;
 #[cfg(test)]
 mod test_hooks;
@@ -325,6 +326,10 @@ pub struct App {
     software_rendering: bool,
     last_frame_end: Instant,
     inspector: Option<InspectTarget>,
+    /// The sheet was drawn last frame.
+    sheet_open: bool,
+    /// Where the keyboard goes back to when the sheet closes. None gives it to the terminal.
+    sheet_return_focus: Option<egui::Id>,
     renaming: Option<(Id, String)>,
     paste_confirm: Option<(PaneId, String)>,
     themes: Vec<Theme>,
@@ -338,6 +343,10 @@ pub struct App {
     last_focus: Option<egui::Id>,
     last_focused_session: Option<Id>,
     pending_delete: Option<Id>,
+    /// A login waiting on "Delete" or "Keep".
+    pending_login_delete: Option<Id>,
+    /// Questions to draw over the settings sheet this frame, and where.
+    sheet_prompts: Vec<(PaneId, Rect)>,
     /// Rows chosen with Ctrl or Shift as well as the selected one. Moving or deleting any of
     /// them takes them all.
     marked: Vec<Id>,
@@ -597,7 +606,7 @@ impl App {
             manager_pick: 0,
             manager_enter: false,
             new_session: None,
-            settings_section: inspector::SettingsSection::General,
+            settings_section: inspector::SettingsSection::Connection,
             settings_wants_focus: false,
             scroll_to_node: None,
             manager_position: None,
@@ -607,6 +616,8 @@ impl App {
             software_rendering: false,
             last_frame_end: Instant::now(),
             inspector: None,
+            sheet_open: false,
+            sheet_return_focus: None,
             renaming: None,
             paste_confirm: None,
             themes,
@@ -619,6 +630,8 @@ impl App {
             last_focus: None,
             last_focused_session: None,
             pending_delete: None,
+            pending_login_delete: None,
+            sheet_prompts: Vec::new(),
             marked: Vec::new(),
             copied_rows: None,
             #[cfg(test)]
@@ -1251,9 +1264,15 @@ impl App {
             Command::RunSnippet(text) => self.run_snippet(&text),
             Command::ToggleFiles => self.toggle_files(),
             Command::SessionSettings => {
+                // An open sheet stays as it is, and another dialog keeps the keyboard.
+                if self.inspector.is_some()
+                    || self.new_session.is_some()
+                    || self.pending_delete.is_some()
+                {
+                    return;
+                }
                 let scope = self.snippet_scope();
                 self.inspector = Some(scope.map_or(InspectTarget::Root, InspectTarget::Node));
-                self.settings_section = inspector::SettingsSection::General;
                 self.settings_wants_focus = true;
             }
             Command::ExportSnippets => self.export_snippets(),
@@ -1447,6 +1466,16 @@ impl App {
         }
         let chrome = Chrome::from_theme(&chrome_theme);
 
+        // The sheet has closed: the widget it took the keyboard from gets it back once nothing
+        // in front stops it taking it. egui keeps a closed modal in front for one more frame.
+        if !self.sheet_open && self.sheet_return_focus.is_some() {
+            if ctx.input(|i| i.pointer.any_pressed()) {
+                self.sheet_return_focus = None;
+            } else if ctx.memory(|m| m.top_modal_layer()).is_none() {
+                let id = self.sheet_return_focus.take().unwrap();
+                ctx.memory_mut(|m| m.request_focus(id));
+            }
+        }
         self.check_saved();
         self.handle_shortcuts(&ctx);
         self.import_dropped_themes(&ctx);
@@ -1524,18 +1553,6 @@ impl App {
                 )
                 .show(ui, |ui| self.sidebar(ui, &chrome));
         }
-        if self.inspector.is_some() && !self.manager_open {
-            Panel::right("inspector")
-                .resizable(true)
-                .default_size(330.0)
-                .size_range(280.0..=560.0)
-                .frame(
-                    Frame::new()
-                        .fill(chrome.sidebar)
-                        .inner_margin(Margin::same(14)),
-                )
-                .show(ui, |ui| self.inspector_panel(ui, &chrome));
-        }
         if self
             .focused_pane()
             .and_then(|id| self.panes.get(&id))
@@ -1594,6 +1611,10 @@ impl App {
         self.expire_info(&ctx);
         self.select_all_on_focus(&ctx);
         self.sync_agent_server(&ctx);
+        if !self.manager_open {
+            self.settings_sheet(&ctx, &chrome);
+        }
+        self.sheet_prompt_cards(&ctx, &chrome);
         self.palette_overlay(&ctx, &chrome);
         self.paste_overlay(&ctx, &chrome);
         self.unlock_overlay(&ctx, &chrome);
