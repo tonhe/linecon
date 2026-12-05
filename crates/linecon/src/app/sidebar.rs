@@ -25,6 +25,10 @@ pub(super) enum TreeAction {
     /// only counts while the clipboard still holds what the copy put there.
     Paste(Id, Option<String>),
     Duplicate(Id),
+    /// Pastes copied rows at the top level.
+    PasteTopLevel,
+    /// The File menu's import of an SSH config.
+    ImportSshConfig,
     /// A navigation key on a focused row, and the id the rows are made under.
     Key(Id, Key, egui::Id),
 }
@@ -60,6 +64,17 @@ fn visible_rows(nodes: &[Node], parent: Option<Id>, out: &mut Vec<(Id, Option<Id
             Node::Session(session) => out.push((session.id, parent, None)),
         }
     }
+}
+
+/// Where the "···" settings button sits in a row.
+fn settings_button_rect(row: Rect) -> Rect {
+    Rect::from_center_size(row.right_center() - vec2(16.0, 0.0), vec2(34.0, 24.0))
+}
+
+/// Where a session's protocol tag ends (it is right-aligned there). The button's
+/// width is always kept free, so the tag does not move when the button appears.
+fn tag_anchor(row: Rect) -> egui::Pos2 {
+    pos2(settings_button_rect(row).left() - 4.0, row.center().y)
 }
 
 /// What a session row needs to say where it connects: the login and serial speed it
@@ -100,6 +115,8 @@ pub(super) fn tree_rows(
     chrome: &Chrome,
     selected: Option<Id>,
     marked: &[Id],
+    // With several rows marked: how many rows an action takes, and how many are sessions.
+    multi: Option<(usize, usize)>,
     can_paste: bool,
     scroll_to: Option<Id>,
     renaming: &mut Option<(Id, String)>,
@@ -174,6 +191,9 @@ pub(super) fn tree_rows(
             let mut child = ui.new_child(UiBuilder::new().max_rect(edit_rect));
             let name = &mut renaming.as_mut().unwrap().1;
             let response = child.add(TextEdit::singleline(name).desired_width(edit_rect.width()));
+            child
+                .ctx()
+                .accesskit_node_builder(response.id, |node| node.set_label("Name"));
             // Read before asking for focus, which clears it. Only the box's own Enter counts:
             // the one that opened it (from the "+" menu) is still down this frame, and would
             // end the rename at once.
@@ -209,7 +229,7 @@ pub(super) fn tree_rows(
                     FontId::proportional(11.0),
                     chrome.muted,
                 );
-                let tag_right = rect.right() - 6.0;
+                let tag_right = tag_anchor(rect).x;
                 if let (true, Some(address)) = (info.wide, &address) {
                     let name_end = text_x
                         + ui.painter()
@@ -220,9 +240,9 @@ pub(super) fn tree_rows(
                             )
                             .size()
                             .x;
-                    // Clear of the name, the tag and the "···" button on a hovered row.
+                    // Clear of the name and the tag; the tag already stays clear of the button.
                     let from = name_end + 16.0;
-                    let to = tag_right - tag_galley.size().x - 44.0;
+                    let to = tag_right - tag_galley.size().x - 8.0;
                     if to - from > 30.0 {
                         let mut job = egui::text::LayoutJob::simple_singleline(
                             address.clone(),
@@ -262,8 +282,11 @@ pub(super) fn tree_rows(
             });
             // The keyboard's double click: a session opens, a folder opens or closes.
             if ui.input(|i| i.key_pressed(Key::Enter)) && !is_renaming {
+                let in_group = marked.contains(&id) && multi.is_some_and(|(_, s)| s > 0);
                 actions.push(match node {
                     Node::Session(_) => TreeAction::Open(id),
+                    // With several rows marked, Enter connects them all, as the menu does.
+                    Node::Folder(_) if in_group => TreeAction::Open(id),
                     Node::Folder(_) => TreeAction::Toggle(id),
                 });
             }
@@ -290,8 +313,7 @@ pub(super) fn tree_rows(
 
         // Settings should not be something you have to know to right-click for.
         if response.hovered() || selected == Some(id) {
-            let button =
-                Rect::from_center_size(rect.right_center() - vec2(16.0, 0.0), vec2(34.0, 24.0));
+            let button = settings_button_rect(rect);
             let mut child = ui.new_child(UiBuilder::new().max_rect(button));
             let dots = egui::Button::new("···").wrap_mode(egui::TextWrapMode::Extend);
             if child.add(dots).on_hover_text("Settings").clicked() {
@@ -331,7 +353,43 @@ pub(super) fn tree_rows(
                 actions.push(TreeAction::Move(*dragged, Some(id)));
             }
         }
+        // The highlighted row is the one the menu belongs to, unless it is one of a marked
+        // group, which the menu then acts on as a whole.
+        let in_group = marked.len() > 1 && marked.contains(&id);
+        if response.secondary_clicked() && !in_group {
+            actions.push(TreeAction::Select(id));
+        }
+        let group = if in_group { multi } else { None };
         response.context_menu(|ui| {
+            if let Some((rows, sessions)) = group {
+                if sessions > 0 && ui.button(format!("Connect {sessions} sessions")).clicked() {
+                    actions.push(TreeAction::Open(id));
+                    ui.close();
+                }
+                ui.separator();
+                if ui.button(format!("Copy {rows}")).clicked() {
+                    actions.push(TreeAction::Copy(id));
+                    ui.close();
+                }
+                if ui
+                    .add_enabled(can_paste, egui::Button::new("Paste"))
+                    .clicked()
+                {
+                    actions.push(TreeAction::Paste(id, None));
+                    ui.close();
+                }
+                if ui.button(format!("Duplicate {rows}")).clicked() {
+                    actions.push(TreeAction::Duplicate(id));
+                    ui.close();
+                }
+                ui.separator();
+                let delete = RichText::new(format!("Delete {rows}…")).color(chrome.danger);
+                if ui.button(delete).clicked() {
+                    actions.push(TreeAction::AskDelete(id));
+                    ui.close();
+                }
+                return;
+            }
             if let Node::Session(_) = node {
                 if ui.button("Connect").clicked() {
                     actions.push(TreeAction::Open(id));
@@ -401,6 +459,7 @@ pub(super) fn tree_rows(
                     chrome,
                     selected,
                     marked,
+                    multi,
                     can_paste,
                     scroll_to,
                     renaming,
@@ -514,14 +573,29 @@ impl App {
     }
 
     pub(super) fn has_settings_notice(&self) -> bool {
-        self.held_elsewhere || self.config_error.is_some() || self.save_error.is_some()
+        self.held_elsewhere
+            || self.takeover_note.is_some()
+            || self.config_error.is_some()
+            || self.save_error.is_some()
     }
 
     /// Why changes are not being saved. It sits across the top of the window, so it is seen
     /// with the sidebar hidden too.
     pub(super) fn settings_notice(&mut self, ui: &mut Ui, chrome: &Chrome) {
         let mut try_again = false;
-        if self.held_elsewhere {
+        let mut reload = false;
+        if self.reload_waiting {
+            ui.horizontal_wrapped(|ui| {
+                ui.label(
+                    RichText::new(
+                        "The other window has closed. Changes made here are not saved. Reloading \
+                         the settings reads the file again and drops them.",
+                    )
+                    .color(chrome.danger),
+                );
+                reload = ui.button("Reload settings").clicked();
+            });
+        } else if self.held_elsewhere {
             ui.horizontal_wrapped(|ui| {
                 ui.label(
                     RichText::new(
@@ -533,58 +607,52 @@ impl App {
                 try_again = ui.button("Try again").clicked();
             });
         }
-        let mut unreadable = None;
-        if let Some(message) = &self.config_error {
-            let file = self.location.config_file();
-            let name = file
-                .file_name()
-                .map_or_else(String::new, |n| n.to_string_lossy().into_owned());
-            let (place, detail) = split_parse_error(message);
-            ui.label(
-                RichText::new(
-                    "Your settings file could not be read, so your sessions are not shown. \
-                     They are still in the file. Nothing will be saved until this is fixed.",
-                )
-                .color(chrome.danger),
-            );
-            let place = place.map_or(name.clone(), |(line, column)| {
-                format!("{name}, line {line}, column {column}")
-            });
-            ui.label(RichText::new(place).color(chrome.muted));
-            if !detail.is_empty() {
+        let mut open_file = false;
+        let mut show_folder = false;
+        let mut retry_config = false;
+        if self.config_error.is_some() {
+            ui.horizontal_wrapped(|ui| {
                 ui.label(
-                    RichText::new(detail)
-                        .color(chrome.muted)
-                        .small()
-                        .monospace(),
+                    RichText::new(
+                        "Your settings file could not be read, so your sessions are not shown. \
+                         They are still in the file. Nothing will be saved until this is fixed.",
+                    )
+                    .color(chrome.danger),
                 );
-            }
-            ui.horizontal(|ui| {
-                let open = ui.button("Open file").clicked();
-                let show = ui.button("Show in folder").clicked();
-                let again = ui.button("Try again").clicked();
-                unreadable = Some((open, show, again));
+                open_file = ui.button("Open file").clicked();
+                show_folder = ui.button("Show in folder").clicked();
+                retry_config = ui.button("Try again").clicked();
             });
         }
-        for message in self.save_error.iter() {
+        if let Some(message) = &self.save_error {
             ui.label(RichText::new(message).color(chrome.danger));
+        }
+        if let Some(note) = self.takeover_note.clone() {
+            ui.horizontal_wrapped(|ui| {
+                ui.label(RichText::new(note).color(chrome.muted));
+                if ui.button("Dismiss").clicked() {
+                    self.takeover_note = None;
+                }
+            });
+        }
+        if reload {
+            self.reload_settings();
         }
         if try_again {
             self.retake_lock(true);
         }
-        if let Some((open, show, again)) = unreadable {
-            let file = self.location.config_file();
-            if open {
-                self.reveal(&file);
+        if let Some(problem) = self.config_error.clone() {
+            if open_file {
+                self.reveal(&problem.path);
             }
-            if show {
-                if let Some(dir) = file.parent() {
+            if show_folder {
+                if let Some(dir) = problem.path.parent() {
                     self.reveal(dir);
                 }
             }
-            if again {
-                self.reload_unreadable_settings();
-            }
+        }
+        if retry_config {
+            self.retry_config();
         }
     }
 
@@ -644,6 +712,14 @@ impl App {
             .auto_shrink([false, false])
             .show(ui, |ui| {
                 // Out and back, not cloned: this runs every frame, over every session.
+                let multi = (self.marked.len() > 1).then(|| {
+                    let sessions = self
+                        .marked
+                        .iter()
+                        .filter(|m| matches!(self.config.find(**m), Some(Node::Session(_))))
+                        .count();
+                    (self.group_for(self.marked[0]).len(), sessions)
+                });
                 let nodes = std::mem::take(&mut self.config.nodes);
                 tree_rows(
                     ui,
@@ -653,6 +729,7 @@ impl App {
                     chrome,
                     self.selected_node,
                     &self.marked,
+                    multi,
                     self.copied_rows.is_some(),
                     self.scroll_to_node.take(),
                     &mut self.renaming,
@@ -666,14 +743,9 @@ impl App {
                     },
                 );
                 self.config.nodes = nodes;
-                if self.config.nodes.is_empty() {
+                if self.config.nodes.is_empty() && self.config_error.is_none() {
                     ui.add_space(12.0);
-                    let text = if self.config_error.is_some() {
-                        "Sessions are not shown: the settings file could not be read."
-                    } else {
-                        "No saved sessions yet."
-                    };
-                    ui.label(RichText::new(text).color(chrome.muted));
+                    ui.label(RichText::new("No saved sessions yet.").color(chrome.muted));
                 }
                 // Clicking the empty space below clears the selection, back to the top level.
                 // Short of the bottom by the row spacing, or it would always need a scrollbar.
@@ -683,6 +755,29 @@ impl App {
                 if below.clicked() {
                     self.selected_node = None;
                 }
+                let can_paste = self.copied_rows.is_some();
+                below.context_menu(|ui| {
+                    if ui.button("New session").clicked() {
+                        actions.push(TreeAction::NewSession(None));
+                        ui.close();
+                    }
+                    if ui.button("New folder").clicked() {
+                        actions.push(TreeAction::NewFolder(None));
+                        ui.close();
+                    }
+                    if ui
+                        .add_enabled(can_paste, egui::Button::new("Paste"))
+                        .clicked()
+                    {
+                        actions.push(TreeAction::PasteTopLevel);
+                        ui.close();
+                    }
+                    ui.separator();
+                    if ui.button("Import SSH config…").clicked() {
+                        actions.push(TreeAction::ImportSshConfig);
+                        ui.close();
+                    }
+                });
                 // Dropping on empty space moves back to the top level.
                 let rest = ui.allocate_response(ui.available_size(), Sense::click());
                 if let Some(payload) = rest.dnd_release_payload::<Id>() {
@@ -802,7 +897,21 @@ impl App {
                 }
                 self.selected_node = Some(id);
             }
-            TreeAction::Open(id) => self.open_saved(id),
+            TreeAction::Open(id) => {
+                // On a marked row, every marked session opens.
+                let rows: Vec<Id> = if self.marked.len() > 1 && self.marked.contains(&id) {
+                    self.marked
+                        .iter()
+                        .copied()
+                        .filter(|m| matches!(self.config.find(*m), Some(Node::Session(_))))
+                        .collect()
+                } else {
+                    vec![id]
+                };
+                for row in rows {
+                    self.open_saved(row);
+                }
+            }
             TreeAction::Toggle(id) => {
                 if let Some(Node::Folder(folder)) = self.config.find_mut(id) {
                     folder.collapsed = !folder.collapsed;
@@ -887,6 +996,12 @@ impl App {
                 let parent = self.folder_at(id);
                 self.paste_rows(&rows, parent);
             }
+            TreeAction::PasteTopLevel => {
+                if let Some((rows, _)) = self.copied_rows.clone() {
+                    self.paste_rows(&rows, None);
+                }
+            }
+            TreeAction::ImportSshConfig => self.run_command(ctx, Command::ImportSshConfig),
             TreeAction::Duplicate(id) => {
                 let rows = self.group_for(id);
                 for row in rows {
@@ -970,24 +1085,18 @@ impl App {
     }
 }
 
-/// Splits a settings load error into the line and column the parser gave, if any, and the
-/// parser's own text.
-pub(super) fn split_parse_error(message: &str) -> (Option<(usize, usize)>, &str) {
-    let detail = message
-        .split_once("was not changed: ")
-        .map_or(message, |(_, rest)| rest);
-    let place = detail.find("line ").and_then(|at| {
-        let rest = &detail[at + 5..];
-        let (line, rest) = rest.split_once(", column ")?;
-        let column: String = rest.chars().take_while(char::is_ascii_digit).collect();
-        Some((line.parse().ok()?, column.parse().ok()?))
-    });
-    (place, detail)
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_protocol_tag_stays_clear_of_the_settings_button() {
+        let row = Rect::from_min_size(pos2(0.0, 0.0), vec2(240.0, 26.0));
+        assert!(
+            tag_anchor(row).x <= settings_button_rect(row).left(),
+            "the tag is drawn under the button"
+        );
+    }
 
     fn target(protocol: Protocol, host: &str, port: Option<u16>) -> Target {
         Target {

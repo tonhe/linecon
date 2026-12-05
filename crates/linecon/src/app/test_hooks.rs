@@ -202,6 +202,21 @@ impl App {
         self.open_in_new_tab(spec);
     }
 
+    /// Like `quick_open`, logging from the start as the root's settings say.
+    pub fn quick_open_logged(&mut self, text: &str) {
+        let (target, user) = parse_quick_connect(text).unwrap();
+        let spec = self.spec_for(&target.host.clone(), None, &target, &user);
+        self.open_in_new_tab(spec);
+    }
+
+    pub fn settings_section_for_test(&self) -> String {
+        format!("{:?}", self.settings_section)
+    }
+
+    pub fn start_focused_log_for_test(&self) -> Result<std::path::PathBuf, String> {
+        self.panes[&self.focused_pane().unwrap()].pane.start_log()
+    }
+
     pub fn focused_log_for_test(&self) -> (bool, Option<std::path::PathBuf>) {
         let entry = &self.panes[&self.focused_pane().unwrap()];
         (entry.pane.is_logging(), entry.pane.log_file())
@@ -238,6 +253,11 @@ impl App {
     pub fn demo_files(&mut self, sftp: SftpPane) {
         let id = self.focused_pane().unwrap();
         self.panes.get_mut(&id).unwrap().sftp = Some(sftp);
+    }
+
+    pub fn files_open(&self) -> bool {
+        let id = self.focused_pane().unwrap();
+        self.panes.get(&id).unwrap().sftp.is_some()
     }
 
     /// Open the rename form on the focused pane's file browser.
@@ -296,12 +316,20 @@ impl App {
         self.renaming.is_some()
     }
 
+    pub fn marked_for_test(&self) -> Vec<Id> {
+        self.marked.clone()
+    }
+
     pub fn selected_for_test(&self) -> Option<Id> {
         self.selected_node
     }
 
     pub fn sidebar_open_for_test(&self) -> bool {
         self.sidebar_open
+    }
+
+    pub fn set_approve_hold_for_test(&mut self, hold: std::time::Duration) {
+        self.approve_hold = hold;
     }
 
     pub fn hide_sidebar_for_test(&mut self) {
@@ -318,6 +346,12 @@ impl App {
 
     pub fn vault_locked_for_test(&self) -> bool {
         self.vault.lock().unwrap().is_locked()
+    }
+
+    pub fn ask_paste_for_test(&mut self, text: &str) {
+        if let Some(id) = self.focused_pane() {
+            self.paste_confirm = Some((id, text.to_string()));
+        }
     }
 
     pub fn tab_count_for_test(&self) -> usize {
@@ -358,9 +392,12 @@ impl App {
         }
     }
 
-    #[allow(clippy::type_complexity)]
-    pub fn split_parse_error_for_test(m: &str) -> (Option<(usize, usize)>, &str) {
-        super::sidebar::split_parse_error(m)
+    pub fn config_has_folder_for_test(&self, name: &str) -> bool {
+        self.config.nodes.iter().any(|n| n.name() == name)
+    }
+
+    pub fn can_save_for_test(&self) -> bool {
+        self.can_save()
     }
 
     /// The save made when the program stops or restarts.
@@ -553,6 +590,25 @@ impl App {
     pub fn close_focused(&mut self) {
         let id = self.focused_pane().unwrap();
         self.close_pane(id);
+    }
+
+    /// Sets every pane live, as if each session were connected.
+    pub fn set_all_live_for_test(&mut self) {
+        for entry in self.panes.values() {
+            *entry.pane.shared.status.lock().unwrap() = Status::Live;
+        }
+    }
+
+    pub fn close_ask_pending_for_test(&self) -> bool {
+        self.close_ask.is_some()
+    }
+
+    pub fn quitting_for_test(&self) -> bool {
+        self.quitting
+    }
+
+    pub fn quit_for_test(&mut self) {
+        self.ask_to_close(&egui::Context::default(), CloseAsk::Quit);
     }
 }
 
