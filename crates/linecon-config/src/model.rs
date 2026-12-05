@@ -88,6 +88,44 @@ pub struct Target {
     pub line: String,
 }
 
+/// How a highlighted word is coloured.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
+#[serde(rename_all = "lowercase")]
+pub enum KeywordGroup {
+    /// Up, connected, established.
+    Good,
+    /// Administratively down, standby, blocking.
+    Warn,
+    /// Down, failed, err-disabled.
+    #[default]
+    Bad,
+}
+
+/// A word or phrase the user added to the highlighting.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Default)]
+pub struct CustomKeyword {
+    pub word: String,
+    pub group: KeywordGroup,
+}
+
+/// What the highlighting colours, beyond or instead of its built-in list. The default is the
+/// built-in list with addresses on.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Default)]
+pub struct Keywords {
+    /// Built-in words switched off, in lower case.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub off: Vec<String>,
+    /// Words and phrases added.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub added: Vec<CustomKeyword>,
+    /// Leave IP addresses alone.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub no_ip: bool,
+    /// Leave MAC addresses alone.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub no_mac: bool,
+}
+
 /// Inheritable settings. `None` means "inherit".
 ///
 /// Add new fields through the `inheritable!` list in `resolve.rs`.
@@ -113,6 +151,9 @@ pub struct Overrides {
     /// Colors link states and addresses in what a device prints.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub highlight_keywords: Option<bool>,
+    /// Which words and addresses the highlighting colours.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub highlight_words: Option<Keywords>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub jump_host: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -607,6 +648,29 @@ impl Config {
         true
     }
 
+    /// Where a node stands among the rows beside it.
+    pub fn index_in_parent(&self, id: Id) -> Option<usize> {
+        let siblings = match self.parent_of(id)? {
+            None => &self.nodes,
+            Some(parent) => match self.find(parent)? {
+                Node::Folder(folder) => &folder.children,
+                Node::Session(_) => return None,
+            },
+        };
+        siblings.iter().position(|n| n.id() == id)
+    }
+
+    /// Puts the rows of one folder (or the top level) in name order, ignoring case. Rows
+    /// with the same name keep the order they had. Returns false if nothing moved.
+    pub fn sort_by_name(&mut self, parent: Option<Id>) -> bool {
+        let Some(children) = self.children_mut(parent) else {
+            return false;
+        };
+        let before: Vec<Id> = children.iter().map(Node::id).collect();
+        children.sort_by_key(|n| n.name().to_lowercase());
+        children.iter().map(Node::id).ne(before)
+    }
+
     /// The folder holding a node, `Some(None)` at the top level, `None` if it is absent.
     pub fn parent_of(&self, id: Id) -> Option<Option<Id>> {
         Some(self.ancestors(id)?.last().map(|f| f.id))
@@ -755,6 +819,21 @@ mod tests {
             host: "sw1".into(),
             ..Default::default()
         }
+    }
+
+    #[test]
+    fn rows_sort_by_name_and_can_be_placed() {
+        let mut c = Config::default();
+        let b = c.add_session(None, "bravo", target()).unwrap();
+        let a = c.add_session(None, "Alpha", target()).unwrap();
+        let d = c.add_session(None, "charlie", target()).unwrap();
+        assert_eq!(c.index_in_parent(d), Some(2));
+        assert!(c.sort_by_name(None));
+        let order: Vec<Id> = c.nodes.iter().map(Node::id).collect();
+        assert_eq!(order, [a, b, d]);
+        assert!(!c.sort_by_name(None), "already in order");
+        assert!(c.move_node(d, None, 0));
+        assert_eq!(c.index_in_parent(d), Some(0));
     }
 
     /// The bell setting is only written once changed, so a file stays the same until then.

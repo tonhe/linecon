@@ -1280,6 +1280,102 @@ fn agent_access_is_off_until_granted_pane_by_pane() {
     );
 }
 
+/// Agent access has a switch in Settings, shows a steady mark while it is on, and no
+/// pane claims an agent can see it once it is off (#257, #258, #261).
+#[test]
+fn agent_access_has_a_switch_a_mark_and_no_stale_pane_label() {
+    use crate::mcp::Access;
+    let mut s = sample();
+    s.app
+        .add_demo_tab("core-sw1", Some(s.core_sw), SHOW_VERSION);
+    s.app.inspect_root_for_test();
+    let mut h = harness(s.app);
+    h.run_steps(3);
+    assert!(h.query_by_label("Agent access on").is_none());
+    let switch = h.get_by_label("Allow agent access");
+    switch.scroll_to_me();
+    h.run_steps(2);
+    h.get_by_label("Allow agent access").click();
+    h.run_steps(3);
+    assert!(h.state().config.mcp_enabled);
+    h.get_by_label("Agent access on");
+    h.state_mut().set_focused_agent_access(Access::Read);
+    assert_eq!(
+        h.state().focused_agent_mark_for_test(),
+        Some("agent can read this")
+    );
+
+    // The mark offers to turn it off again, and the pane stops claiming anything.
+    h.key_press(egui::Key::Escape);
+    h.run_steps(3);
+    assert!(h.state().settings_open_for_test().is_none());
+    h.get_by_label("Agent access on").click();
+    h.run_steps(5);
+    h.get_by_label("Turn off").click();
+    h.run_steps(3);
+    assert!(!h.state().config.mcp_enabled);
+    assert!(h.query_by_label("Agent access on").is_none());
+    assert_eq!(h.state().focused_agent_mark_for_test(), None);
+}
+
+/// The palette entry says whether agent access is on (#257).
+#[test]
+fn the_agent_access_palette_entry_says_whether_it_is_on() {
+    let mut s = sample();
+    s.app
+        .add_demo_tab("core-sw1", Some(s.core_sw), SHOW_VERSION);
+    let hint = |app: &crate::app::App| {
+        app.palette_hints_for_test()
+            .into_iter()
+            .find(|(label, _)| label.starts_with("Agent access: "))
+            .unwrap()
+            .1
+    };
+    assert_eq!(hint(&s.app), "off");
+    s.app.config.mcp_enabled = true;
+    assert_eq!(hint(&s.app), "on");
+}
+
+/// A tab says an agent can read or type in it, and the palette marks the pane's level
+/// (#259, #262).
+#[test]
+fn tabs_and_the_palette_show_the_agent_access_level() {
+    use crate::mcp::Access;
+    let mut s = sample();
+    s.app
+        .add_demo_tab("core-sw1", Some(s.core_sw), SHOW_VERSION);
+    s.app
+        .add_demo_tab("edge-rtr1", Some(s.core_sw), SHOW_VERSION);
+    s.app.config.mcp_enabled = true;
+    let mut h = harness(s.app);
+    h.run_steps(3);
+    assert!(h.query_by_label("agent").is_none());
+    // Tab 0 is not the one in front, and still carries the mark.
+    h.state_mut().set_active_tab_for_test(0);
+    h.state_mut().set_focused_agent_access(Access::Control);
+    h.state_mut().set_active_tab_for_test(1);
+    h.run_steps(3);
+    assert_eq!(h.state().tab_agent_level_for_test(0), Access::Control);
+    assert_eq!(h.state().tab_agent_level_for_test(1), Access::None);
+    h.get_by_label("agent");
+    // This pane has none, and the list says so.
+    let current = |h: &Harness<'_, App>| -> Vec<String> {
+        h.state()
+            .palette_hints_for_test()
+            .into_iter()
+            .filter(|(l, hint)| l.starts_with("Agent access for") && hint.starts_with("current"))
+            .map(|(l, _)| l)
+            .collect()
+    };
+    assert_eq!(current(&h), ["Agent access for this pane: none"]);
+    h.state_mut().set_focused_agent_access(Access::Ask);
+    assert_eq!(current(&h), ["Agent access for this pane: ask"]);
+    // Off, nothing is marked.
+    h.state_mut().config.mcp_enabled = false;
+    h.run_steps(3);
+    assert_eq!(h.state().tab_agent_level_for_test(0), Access::None);
+}
+
 /// Window chrome meets WCAG AA on every theme it can appear on.
 #[test]
 fn chrome_text_meets_contrast_minimums_on_every_theme() {
@@ -5473,9 +5569,111 @@ fn highlighting_is_a_terminal_setting_that_applies_at_once() {
     screenshot(&mut h, "highlighting");
 }
 
+#[test]
+fn the_highlight_word_list_can_be_changed_and_reset() {
+    let s = sample();
+    let core_sw = s.core_sw;
+    let mut app = s.app;
+    app.add_demo_tab(
+        "core-sw1",
+        Some(core_sw),
+        b"GigabitEthernet1/0/1 is up, line protocol is down\r\n",
+    );
+    app.inspect(core_sw);
+    let mut h = harness(app);
+    h.run_steps(3);
+    h.get_by_label("Terminal").click();
+    h.run_steps(3);
+    let words = |h: &Harness<'static, App>| {
+        h.state()
+            .config_for_test()
+            .resolve(core_sw)
+            .unwrap()
+            .highlight_words
+            .value
+    };
+    let own = |h: &Harness<'static, App>| match h.state().config_for_test().find(core_sw) {
+        Some(linecon_config::Node::Session(s)) => s.settings.highlight_words.clone(),
+        _ => panic!("not a session"),
+    };
+    assert_eq!(words(&h), linecon_config::Keywords::default());
+    h.get_by_label("Customize\u{2026}").scroll_to_me();
+    h.run_steps(3);
+    h.get_by_label("Customize\u{2026}").click();
+    h.run_steps(3);
+    // The built-in words are listed, each with a box, and a line shows the result.
+    h.get_by_label("Gi1/0/1 is up, line protocol is down");
+    h.get_by_label("administratively down");
+    // Switch one off.
+    h.get_by_label("up").scroll_to_me();
+    h.run_steps(3);
+    h.get_by_label("up").click();
+    h.run_steps(3);
+    assert_eq!(words(&h).off, ["up"]);
+    // Address kinds are separate boxes.
+    h.get_by_label("MAC addresses").scroll_to_me();
+    h.run_steps(3);
+    h.get_by_label("MAC addresses").click();
+    h.run_steps(3);
+    assert!(words(&h).no_mac && !words(&h).no_ip);
+    // Add a word of your own, in a group.
+    h.get_by_label("Word or phrase to add").scroll_to_me();
+    h.run_steps(3);
+    h.get_by_label("Word or phrase to add").click();
+    h.get_by_label("Word or phrase to add")
+        .type_text("flapping");
+    h.run_steps(3);
+    h.get_by_label("Warning").scroll_to_me();
+    h.run_steps(3);
+    h.get_by_label("Warning").click();
+    h.run_steps(3);
+    h.get_by_label("Add word").scroll_to_me();
+    h.run_steps(3);
+    h.get_by_label("Add word").click();
+    h.run_steps(3);
+    assert_eq!(
+        words(&h).added,
+        [linecon_config::CustomKeyword {
+            word: "flapping".into(),
+            group: linecon_config::KeywordGroup::Warn
+        }]
+    );
+    // And take it away again.
+    h.get_by_label("Remove flapping").scroll_to_me();
+    h.run_steps(3);
+    h.get_by_label("Remove flapping").click();
+    h.run_steps(3);
+    assert!(words(&h).added.is_empty());
+    // Reset puts the whole list back, and stops overriding it.
+    h.get_by_label("Reset to defaults").scroll_to_me();
+    h.run_steps(3);
+    h.get_by_label("Reset to defaults").click();
+    h.run_steps(3);
+    assert_eq!(words(&h), linecon_config::Keywords::default());
+    assert_eq!(own(&h), None);
+    screenshot(&mut h, "highlight-words");
+}
+
 /// Right-clicks the middle of the first pane of the first window.
 fn right_click_terminal(h: &mut Harness<'static, App>) {
     right_click_terminal_with(h, egui::Modifiers::NONE);
+}
+
+/// Presses and releases the right button one frame apart. egui takes a press held longer
+/// than `max_click_duration` (0.8 s) for a long press, not a click, and each frame is 0.25 s
+/// here, so the release must not wait on `run()`: a repaint asked for by a background thread
+/// adds frames to it.
+fn secondary_click_at(h: &mut Harness<'static, App>, at: egui::Pos2, modifiers: egui::Modifiers) {
+    for pressed in [true, false] {
+        h.event(egui::Event::PointerButton {
+            pos: at,
+            button: egui::PointerButton::Secondary,
+            pressed,
+            modifiers,
+        });
+        h.step();
+    }
+    h.run();
 }
 
 fn right_click_terminal_with(h: &mut Harness<'static, App>, modifiers: egui::Modifiers) {
@@ -5484,15 +5682,7 @@ fn right_click_terminal_with(h: &mut Harness<'static, App>, modifiers: egui::Mod
     h.run();
     // The keys are held down for the whole click, as a person's would be.
     h.event(egui::Event::ModifiersChanged(modifiers));
-    for pressed in [true, false] {
-        h.event(egui::Event::PointerButton {
-            pos: at,
-            button: egui::PointerButton::Secondary,
-            pressed,
-            modifiers,
-        });
-        h.run();
-    }
+    secondary_click_at(h, at, modifiers);
     h.event(egui::Event::ModifiersChanged(egui::Modifiers::NONE));
     h.run_steps(2);
 }
@@ -6807,7 +6997,7 @@ fn a_drag_selects_from_the_press_point() {
             &shown,
             &theme,
             14.0,
-            false,
+            None,
             Default::default(),
             true,
             &Default::default(),
@@ -7426,15 +7616,7 @@ fn right_click_empty_sidebar(h: &mut Harness<'static, App>) {
     let at = egui::pos2(100.0, 690.0);
     h.hover_at(at);
     h.run();
-    for pressed in [true, false] {
-        h.event(egui::Event::PointerButton {
-            pos: at,
-            button: egui::PointerButton::Secondary,
-            pressed,
-            modifiers: egui::Modifiers::NONE,
-        });
-        h.run();
-    }
+    secondary_click_at(h, at, egui::Modifiers::NONE);
     h.run_steps(2);
 }
 
@@ -7548,6 +7730,40 @@ fn right_click_on_empty_sidebar_space_has_a_top_level_menu() {
     h.get_by_label("Paste").click();
     h.run_steps(3);
     assert_eq!(top(&h), before + 1, "the copy is at the top level");
+}
+
+/// Something else asking for frames while the button is down, a save finishing in the
+/// background say, must not turn the right-click into a long press that opens no menu.
+#[test]
+fn a_right_click_on_empty_sidebar_space_opens_the_menu_while_other_frames_come_in() {
+    use std::sync::atomic::{AtomicU32, Ordering};
+    use std::sync::Arc;
+    let s = sample();
+    let extra = Arc::new(AtomicU32::new(2));
+    let asks = extra.clone();
+    let mut h = Harness::builder()
+        .with_size(egui::vec2(1180.0, 720.0))
+        .with_pixels_per_point(2.0)
+        .with_max_steps(8)
+        .build_ui_state(
+            move |ui, app: &mut App| {
+                app.show(ui);
+                let left = asks.load(Ordering::SeqCst);
+                if ui.input(|i| i.pointer.secondary_down()) && left > 0 {
+                    asks.store(left - 1, Ordering::SeqCst);
+                    ui.ctx().request_repaint();
+                }
+            },
+            s.app,
+        );
+    h.run_steps(3);
+    right_click_empty_sidebar(&mut h);
+    assert!(
+        extra.load(Ordering::SeqCst) < 2,
+        "a frame was asked for while the button was down"
+    );
+    h.get_by_label("New session");
+    h.get_by_label("New folder");
 }
 
 /// Deleting a folder says how much goes with it.
@@ -13800,6 +14016,35 @@ fn the_terminal_font_list_works_from_the_keyboard() {
     );
 }
 
+/// The installed fonts arrive from a thread at any moment. When they do, the Terminal page
+/// keeps its layout, so a click aimed a moment earlier still lands on its button (#538).
+#[test]
+fn the_terminal_page_does_not_move_when_the_installed_fonts_arrive() {
+    let mut app = App::new(location());
+    app.hold_font_scan_for_test();
+    let mut h = harness(app);
+    h.run_steps(3);
+    let ctx = h.ctx.clone();
+    h.state_mut()
+        .run_command_for_test(&ctx, crate::app::Command::GlobalSettings);
+    h.run_steps(3);
+    h.get_by_label("Terminal").click();
+    h.run_steps(3);
+    h.get_by_label("Open themes folder").scroll_to_me();
+    h.run_steps(3);
+    let before = h.get_by_label("Open themes folder").rect();
+    // The fonts arrive between finding the button and clicking it.
+    h.state_mut().set_system_fonts_for_test(installed_fonts());
+    h.get_by_label("Open themes folder").click();
+    h.run_steps(3);
+    let after = h.get_by_label("Open themes folder").rect();
+    assert_eq!(before, after, "the page moved when the fonts arrived");
+    assert_eq!(
+        h.state().revealed_for_test(),
+        Some(h.state().themes_dir_for_test())
+    );
+}
+
 #[test]
 fn a_saved_terminal_font_is_used_from_the_start() {
     let mut app = App::new(location());
@@ -14431,6 +14676,64 @@ fn a_typed_password_says_it_is_not_saved_until_save_password_is_pressed() {
     assert!(h.query_by_label("Not saved yet").is_none());
 }
 
+#[test]
+fn picking_the_protocol_a_session_already_has_saves_nothing() {
+    use egui::accesskit::Role;
+    let mut s = sample();
+    let id = s.core_sw;
+    s.app.inspect(id);
+    let mut h = harness(s.app);
+    h.run_steps(3);
+    h.get_by_label("Changes are saved as you type");
+    h.get_by_role_and_label(Role::RadioButton, "SSH").click();
+    h.run_steps(3);
+    assert!(
+        h.query_by_label("Saving…").is_none(),
+        "choosing the current protocol was taken for an edit"
+    );
+    h.get_by_label("Changes are saved as you type");
+}
+
+#[test]
+fn picking_the_appearance_already_chosen_saves_nothing() {
+    let mut app = sample().app;
+    app.inspect_root_for_test();
+    let mut h = harness(app);
+    h.run_steps(3);
+    h.get_by_label("Terminal").click();
+    h.run_steps(3);
+    let dark = h.get_by_label("Dark");
+    dark.scroll_to_me();
+    h.run_steps(3);
+    h.get_by_label("Dark").click();
+    h.run_steps(3);
+    h.state_mut().save_for_test();
+    h.run_steps(3);
+    assert!(
+        h.query_by_label("Saving…").is_none(),
+        "the first save never finished"
+    );
+    h.get_by_label("Dark").click();
+    h.run_steps(3);
+    assert!(
+        h.query_by_label("Saving…").is_none(),
+        "choosing the current appearance was taken for an edit"
+    );
+}
+
+/// Turning agent access off takes every pane's grant with it (#533 review).
+#[test]
+fn turning_agent_access_off_and_on_does_not_bring_grants_back() {
+    use crate::mcp::Access;
+    let (mut h, _host, _id) = live_agent_pane();
+    h.state_mut().set_focused_agent_access(Access::Control);
+    h.state_mut().config.mcp_enabled = false;
+    h.run_steps(3);
+    h.state_mut().config.mcp_enabled = true;
+    h.run_steps(3);
+    assert_eq!(h.state().focused_agent_access_for_test(), Access::None);
+}
+
 fn menu_app() -> egui_kittest::Harness<'static, App> {
     let s = sample();
     let core_sw = s.core_sw;
@@ -14556,4 +14859,415 @@ fn escape_in_the_file_list_goes_back_to_the_terminal() {
         !h.state().other_widget_has_focus_for_test(&ctx),
         "the file list kept the keyboard"
     );
+}
+
+/// A file's menu can send it to a folder of the person's choosing.
+#[test]
+fn a_files_menu_can_download_to_a_chosen_folder() {
+    let mut h = files_harness();
+    let dir = std::path::PathBuf::from("/home/netops/projects");
+    h.state_mut().choose_download_folder_for_test(&dir);
+    h.get_by_label("vlan.dat").click_secondary();
+    h.run_steps(3);
+    h.get_by_label("Download");
+    h.get_by_label("Download to...").click();
+    h.run_steps(3);
+    assert!(h.state().files_pane_busy(), "the download did not start");
+    assert_eq!(h.state().last_download_dir_for_test(), Some(dir.as_path()));
+}
+
+/// A browser that could not connect says why in plain words and can try again.
+#[test]
+fn a_failed_connection_offers_try_again_and_says_when_sftp_is_missing() {
+    let mut h = files_harness();
+    h.state_mut()
+        .files_pane_fail_connect("Could not open SFTP: the server refused the sftp subsystem");
+    h.run_steps(3);
+    h.get_by_label("This device doesn't offer SFTP, so its files can't be browsed here.");
+    h.get_by_label("Try again").click();
+    h.run_steps(3);
+    assert!(
+        h.query_by_label("Try again").is_none(),
+        "the old failure is still showing"
+    );
+}
+
+/// A finished download says where it went and offers to show it.
+#[test]
+fn a_finished_download_offers_show_in_folder_and_can_be_dismissed() {
+    let mut h = files_harness();
+    let dir = std::path::PathBuf::from("/home/netops/Downloads");
+    h.state_mut()
+        .files_pane_finish_download("Saved vlan.dat (25.0 MB) to Downloads", &dir);
+    h.run_steps(3);
+    h.get_by_label("Saved vlan.dat (25.0 MB) to Downloads");
+    h.get_by_label("Show in folder").click();
+    h.run_steps(3);
+    assert_eq!(
+        h.state().revealed_for_test().as_deref(),
+        Some(dir.as_path())
+    );
+    h.get_by_label("Dismiss").click();
+    h.run_steps(3);
+    assert!(h.query_by_label("Show in folder").is_none());
+    assert!(h.query_by_label_contains("Saved vlan.dat").is_none());
+}
+
+/// The names of the rows in one folder, or at the top level, in order.
+fn names_in(app: &App, folder: Option<&str>) -> Vec<String> {
+    let nodes = match folder {
+        None => &app.config.nodes,
+        Some(name) => {
+            fn find<'a>(
+                nodes: &'a [linecon_config::Node],
+                name: &str,
+            ) -> Option<&'a [linecon_config::Node]> {
+                nodes.iter().find_map(|n| match n {
+                    linecon_config::Node::Folder(f) if f.name == name => Some(&f.children[..]),
+                    linecon_config::Node::Folder(f) => find(&f.children, name),
+                    _ => None,
+                })
+            }
+            find(&app.config.nodes, name).unwrap()
+        }
+    };
+    nodes.iter().map(|n| n.name().to_string()).collect()
+}
+
+/// Where a row's top or bottom edge is, for dropping between rows.
+fn row_edge(h: &Harness<'static, App>, name: &str, bottom: bool) -> egui::Pos2 {
+    let r = h.get_by_label(name).rect();
+    egui::pos2(
+        r.center().x,
+        if bottom {
+            r.bottom() - 2.0
+        } else {
+            r.top() + 2.0
+        },
+    )
+}
+
+#[test]
+fn a_row_dropped_between_two_others_lands_there() {
+    let mut h = harness(sample().app);
+    h.run_steps(3);
+    // The top level: Datacenter, Branch office, Bench console.
+    let end = row_edge(&h, "Datacenter", false);
+    drag_tab_to(&mut h, "Bench console", end);
+    assert_eq!(
+        names_in(h.state(), None),
+        ["Bench console", "Datacenter", "Branch office"]
+    );
+    // Inside a folder, after the last row.
+    let end = row_edge(&h, "console-server", true);
+    drag_tab_to(&mut h, "br-sw1", end);
+    assert_eq!(
+        names_in(h.state(), Some("Branch office")),
+        ["console-server", "br-sw1"]
+    );
+    // Between rows of another folder.
+    let end = row_edge(&h, "core-sw2", false);
+    drag_tab_to(&mut h, "br-sw1", end);
+    assert_eq!(
+        names_in(h.state(), Some("Core switches")),
+        ["core-sw1", "br-sw1", "core-sw2"]
+    );
+}
+
+#[test]
+fn a_row_dropped_on_the_middle_of_a_folder_goes_into_it() {
+    let mut h = harness(sample().app);
+    h.run_steps(3);
+    let end = h.get_by_label("Branch office").rect().center();
+    drag_tab_to(&mut h, "Bench console", end);
+    assert_eq!(
+        names_in(h.state(), Some("Branch office")),
+        ["br-sw1", "console-server", "Bench console"]
+    );
+}
+
+#[test]
+fn sort_by_name_orders_a_folder_and_the_top_level() {
+    let mut s = sample();
+    let console = session_named(&s.app, "console-server").unwrap();
+    s.app
+        .config
+        .move_node(console, s.app.config.parent_of(console).unwrap(), 0);
+    let mut h = harness(s.app);
+    h.run_steps(3);
+    assert_eq!(
+        names_in(h.state(), Some("Branch office")),
+        ["console-server", "br-sw1"]
+    );
+    h.get_by_label("Branch office").click_secondary();
+    h.run_steps(2);
+    h.get_by_label("Sort by name").click();
+    h.run_steps(3);
+    assert_eq!(
+        names_in(h.state(), Some("Branch office")),
+        ["br-sw1", "console-server"]
+    );
+
+    // The empty space under the list is the top level.
+    let below = egui::pos2(100.0, 650.0);
+    h.input_mut().events.push(egui::Event::PointerMoved(below));
+    h.step();
+    h.input_mut().events.push(egui::Event::PointerButton {
+        pos: below,
+        button: egui::PointerButton::Secondary,
+        pressed: true,
+        modifiers: egui::Modifiers::NONE,
+    });
+    h.step();
+    h.input_mut().events.push(egui::Event::PointerButton {
+        pos: below,
+        button: egui::PointerButton::Secondary,
+        pressed: false,
+        modifiers: egui::Modifiers::NONE,
+    });
+    h.run_steps(3);
+    h.get_by_label("Sort by name").click();
+    h.run_steps(3);
+    assert_eq!(
+        names_in(h.state(), None),
+        ["Bench console", "Branch office", "Datacenter"]
+    );
+}
+
+#[test]
+fn alt_arrows_move_the_focused_row_among_its_neighbours() {
+    let mut h = harness(sample().app);
+    h.run_steps(3);
+    h.get_by_label("br-sw1").click();
+    h.run_steps(2);
+    h.key_press_modifiers(egui::Modifiers::ALT, egui::Key::ArrowDown);
+    h.run_steps(3);
+    assert_eq!(
+        names_in(h.state(), Some("Branch office")),
+        ["console-server", "br-sw1"]
+    );
+    h.key_press_modifiers(egui::Modifiers::ALT, egui::Key::ArrowUp);
+    h.run_steps(3);
+    assert_eq!(
+        names_in(h.state(), Some("Branch office")),
+        ["br-sw1", "console-server"]
+    );
+    // At the end it stays put, and the row is still the one in hand.
+    h.key_press_modifiers(egui::Modifiers::ALT, egui::Key::ArrowUp);
+    h.run_steps(3);
+    assert_eq!(
+        names_in(h.state(), Some("Branch office")),
+        ["br-sw1", "console-server"]
+    );
+}
+
+#[test]
+fn a_drag_shows_what_is_being_carried_and_escape_cancels_it() {
+    let s = sample();
+    let mut h = harness(s.app);
+    h.run_steps(3);
+    h.get_by_label("br-sw1").click();
+    h.run_steps(2);
+    h.get_by_label("console-server")
+        .click_modifiers(egui::Modifiers::COMMAND);
+    h.run_steps(2);
+    let end = h.get_by_label("Edge").rect().center();
+    start_tab_drag(&mut h, "console-server", end);
+    h.run_steps(2);
+    h.get_by_label("2 sessions");
+    h.key_press(egui::Key::Escape);
+    h.run_steps(2);
+    assert!(
+        h.query_by_label("2 sessions").is_none(),
+        "the ghost is gone"
+    );
+    press_pointer(&mut h, end, false);
+    h.run_steps(3);
+    assert_eq!(
+        names_in(h.state(), Some("Branch office")),
+        ["br-sw1", "console-server"],
+        "Escape dropped nothing"
+    );
+}
+
+#[test]
+fn the_top_level_is_a_target_while_dragging_and_in_the_menu() {
+    let mut h = harness(sample().app);
+    h.run_steps(3);
+    assert!(
+        h.query_by_label("Move to top level").is_none(),
+        "only while dragging"
+    );
+    let end = egui::pos2(100.0, 400.0);
+    start_tab_drag(&mut h, "br-sw1", end);
+    h.run_steps(2);
+    let strip = h.get_by_label("Move to top level").rect().center();
+    h.input_mut().events.push(egui::Event::PointerMoved(strip));
+    h.run_steps(2);
+    press_pointer(&mut h, strip, false);
+    h.run_steps(3);
+    assert!(names_in(h.state(), None).contains(&"br-sw1".to_string()));
+
+    h.get_by_label("console-server").click_secondary();
+    h.run_steps(2);
+    h.get_by_label("Move to top level").click();
+    h.run_steps(3);
+    assert!(names_in(h.state(), None).contains(&"console-server".to_string()));
+}
+
+#[test]
+fn a_drag_over_a_place_that_takes_no_drop_says_so() {
+    // The harness hands the cursor to nobody, so read it at the end of the frame.
+    let seen = std::sync::Arc::new(std::sync::Mutex::new(egui::CursorIcon::Default));
+    let write = seen.clone();
+    let mut h = Harness::builder()
+        .with_size(egui::vec2(1180.0, 720.0))
+        .with_pixels_per_point(2.0)
+        .with_max_steps(8)
+        .build_ui_state(
+            move |ui, app: &mut App| {
+                app.show(ui);
+                *write.lock().unwrap() = ui.ctx().output(|o| o.cursor_icon);
+            },
+            sample().app,
+        );
+    h.run_steps(3);
+    // Far from the sidebar: the terminal area.
+    start_tab_drag(&mut h, "br-sw1", egui::pos2(900.0, 300.0));
+    h.run_steps(2);
+    assert_eq!(*seen.lock().unwrap(), egui::CursorIcon::NotAllowed);
+}
+
+#[test]
+fn dragging_near_the_edge_of_a_long_list_scrolls_it() {
+    let mut s = sample();
+    for n in 0..40 {
+        s.app
+            .config
+            .add_session(
+                None,
+                &format!("extra{n:02}"),
+                Target {
+                    host: "10.9.9.9".into(),
+                    ..Default::default()
+                },
+            )
+            .unwrap();
+    }
+    let mut h = harness(s.app);
+    h.run_steps(3);
+    let last = "extra39";
+    let before = h.query_by_label(last).map(|n| n.rect().top());
+    // Just inside the bottom of the list, above the strip that shows while dragging.
+    let bottom_edge = egui::pos2(100.0, 664.0);
+    start_tab_drag(&mut h, "Bench console", bottom_edge);
+    for _ in 0..120 {
+        h.input_mut()
+            .events
+            .push(egui::Event::PointerMoved(bottom_edge));
+        h.step();
+    }
+    let after = h.get_by_label(last).rect().top();
+    assert!(
+        after < 720.0,
+        "the last row is in view: {after} (was {before:?})"
+    );
+}
+
+fn locked_imports(n: usize, file: Option<&str>) -> Harness<'static, App> {
+    let mut app = App::new(location());
+    app.lock_imports_for_test(n, file);
+    let mut h = harness(app);
+    h.run_steps(3);
+    h
+}
+
+#[test]
+fn the_passphrase_prompt_names_the_file_and_counts_one_correctly() {
+    let h = locked_imports(40, Some("lab-export.xml"));
+    h.get_by_label_contains("40 passwords from lab-export.xml are protected");
+    let h = locked_imports(1, Some("lab-export.xml"));
+    h.get_by_label_contains("1 password from lab-export.xml is protected");
+    let h = locked_imports(1, None);
+    h.get_by_label_contains("1 imported password is protected");
+}
+
+#[test]
+fn the_passphrase_prompt_has_a_show_control() {
+    let h = locked_imports(2, None);
+    h.get_by_label("Show password");
+}
+
+#[test]
+fn an_empty_passphrase_cannot_be_submitted() {
+    let mut h = locked_imports(2, None);
+    assert!(is_disabled(&h, "Decrypt"));
+    h.key_press(egui::Key::Enter);
+    h.run_steps(3);
+    assert_eq!(h.state().imported_running_for_test(), 0);
+    assert_eq!(h.state().imported_locked_for_test(), 2);
+    h.get_by_label("Decrypt");
+}
+
+#[test]
+fn a_wrong_passphrase_message_clears_when_the_field_changes() {
+    let mut h = locked_imports(2, None);
+    h.state_mut().imported_wrong_for_test(true);
+    h.run_steps(2);
+    h.get_by_label_contains("That passphrase does not open them");
+    h.get_by_role(egui::accesskit::Role::PasswordInput)
+        .type_text("x");
+    h.run_steps(3);
+    assert!(h
+        .query_by_label_contains("That passphrase does not open them")
+        .is_none());
+}
+
+#[test]
+fn the_passphrase_prompt_stays_open_while_it_checks() {
+    let mut h = locked_imports(2, None);
+    h.state_mut().imported_checking_for_test(40);
+    h.run_steps(3);
+    h.get_by_label_contains("Checking 40 passwords");
+    assert!(is_disabled(&h, "Decrypt"));
+    assert!(is_disabled(&h, "Skip"));
+}
+
+#[test]
+fn escape_for_another_window_does_not_skip_the_passphrase_prompt() {
+    let mut h = locked_imports(2, None);
+    h.state_mut().open_palette("");
+    h.run_steps(3);
+    h.key_press(egui::Key::Escape);
+    h.run_steps(3);
+    h.get_by_label_contains("imported passwords are protected");
+    assert_eq!(h.state().imported_locked_for_test(), 2);
+}
+
+#[test]
+fn a_skipped_passphrase_prompt_can_be_brought_back() {
+    let mut h = locked_imports(2, None);
+    h.get_by_label("Skip").click();
+    h.run_steps(3);
+    assert!(h
+        .query_by_label_contains("imported passwords are protected")
+        .is_none());
+    h.state_mut().open_palette("decrypt");
+    h.run_steps(3);
+    h.get_by_label_contains("Decrypt imported passwords");
+    let ctx = h.ctx.clone();
+    h.state_mut()
+        .run_command_for_test(&ctx, crate::app::Command::DecryptImported);
+    h.run_steps(3);
+    h.get_by_label_contains("imported passwords are protected");
+}
+
+#[test]
+fn escape_in_the_passphrase_field_skips_the_prompt() {
+    let mut h = locked_imports(2, None);
+    h.key_press(egui::Key::Escape);
+    h.run_steps(3);
+    assert!(h
+        .query_by_label_contains("imported passwords are protected")
+        .is_none());
 }

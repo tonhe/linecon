@@ -39,6 +39,7 @@ mod cards;
 pub(crate) mod files;
 mod imported_passwords;
 mod inspector;
+mod keyword_list;
 mod logins;
 mod manager;
 mod menus;
@@ -458,6 +459,7 @@ pub(crate) enum Command {
     GlobalSettings,
     /// Changes the passphrase of the encrypted file that holds saved passwords.
     ChangePassphrase,
+    DecryptImported,
     SetTheme(String),
     /// Sets the theme on one saved session itself, not on its folder or the global settings.
     SetSessionTheme(Id, String),
@@ -738,6 +740,8 @@ pub struct App {
     /// Set once a quit is decided, so the window's close request goes through.
     quitting: bool,
     last_focus: Option<egui::Id>,
+    /// A sidebar row had the keyboard in the last frame.
+    tree_row_focused: bool,
     last_focused_session: Option<Id>,
     pending_delete: Option<Id>,
     /// An imported colour scheme the owner asked to remove while sessions or folders use it.
@@ -755,6 +759,18 @@ pub struct App {
     /// What was last opened with the system, in tests, where nothing is.
     #[cfg(test)]
     revealed: Option<std::path::PathBuf>,
+    /// The folder last picked in "Download to...", kept for the rest of the run.
+    last_download_dir: Option<std::path::PathBuf>,
+    /// A "Download to..." chooser that is open: the pane, row and kind it is for, and its channel.
+    download_pick: Option<(
+        PaneId,
+        String,
+        bool,
+        std::sync::mpsc::Receiver<std::path::PathBuf>,
+    )>,
+    /// What the folder chooser answers in tests, which cannot show one.
+    #[cfg(test)]
+    chosen_download_folder_for_test: Option<std::path::PathBuf>,
     /// A folder chooser that is open: where its answer goes, and the channel it answers on.
     folder_pick: Option<(InspectTarget, std::sync::mpsc::Receiver<std::path::PathBuf>)>,
     #[cfg(test)]
@@ -1095,6 +1111,7 @@ impl App {
             close_ask: None,
             quitting: false,
             last_focus: None,
+            tree_row_focused: false,
             last_focused_session: None,
             pending_delete: None,
             pending_theme_removal: None,
@@ -1104,6 +1121,10 @@ impl App {
             copied_rows: None,
             #[cfg(test)]
             revealed: None,
+            last_download_dir: None,
+            download_pick: None,
+            #[cfg(test)]
+            chosen_download_folder_for_test: None,
             folder_pick: None,
             #[cfg(test)]
             folder_pick_asked: false,
@@ -1938,6 +1959,7 @@ impl App {
             }
             Command::GlobalSettings => self.inspector = Some(InspectTarget::Root),
             Command::ChangePassphrase => self.ask_to_change_passphrase(),
+            Command::DecryptImported => self.ask_for_imported_passphrase_again(),
             Command::SetTheme(name) => self.set_global_theme(name),
             Command::SetSessionTheme(id, name) => self.set_session_theme(id, name),
             Command::SetAppearance(appearance) => {
@@ -2184,10 +2206,12 @@ impl App {
                 self.run_command(ctx, Command::MoveDivider(direction));
             }
         }
-        if pressed(Key::ArrowDown, Modifiers::ALT) {
+        // With a sidebar row focused the same keys move the row.
+        let row_has_keys = std::mem::take(&mut self.tree_row_focused);
+        if !row_has_keys && pressed(Key::ArrowDown, Modifiers::ALT) {
             self.run_command(ctx, Command::NextPane);
         }
-        if pressed(Key::ArrowUp, Modifiers::ALT) {
+        if !row_has_keys && pressed(Key::ArrowUp, Modifiers::ALT) {
             self.run_command(ctx, Command::PreviousPane);
         }
     }
@@ -2392,6 +2416,15 @@ impl App {
                 )
                 .show(ui, |ui| self.settings_notice(ui, &chrome));
         }
+        if self.config.mcp_enabled {
+            Panel::bottom("agent-access")
+                .frame(
+                    Frame::new()
+                        .fill(chrome.sidebar)
+                        .inner_margin(Margin::symmetric(10, 2)),
+                )
+                .show(ui, |ui| self.agent_access_mark(ui, &chrome));
+        }
         let use_sidebar = !self.config.use_session_manager;
         if !(use_sidebar && self.sidebar_open) && self.has_status_messages() {
             // These normally live in the sidebar, and must not go unseen when it is not showing.
@@ -2533,6 +2566,7 @@ impl App {
 
 impl eframe::App for App {
     fn ui(&mut self, ui: &mut Ui, _frame: &mut eframe::Frame) {
+        self.take_picked_download_folder(ui.ctx());
         self.show(ui);
     }
 
