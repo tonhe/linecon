@@ -59,9 +59,14 @@ pub trait SecretStore: Send + Sync {
 pub struct NewPassphrase {
     key: Zeroizing<[u8; 32]>,
     salt: [u8; SALT_LEN],
+    /// The file as it was read, so a change that finishes on a locked vault can tell
+    /// whether a password was saved meanwhile.
+    read: Vec<u8>,
 }
 
 const MAGIC: &[u8; 8] = b"LCSECRT1";
+const CHANGED_MEANWHILE: &str =
+    "saved passwords changed while the passphrase was being changed, so nothing was changed. Try again";
 const SALT_LEN: usize = 16;
 const NONCE_LEN: usize = 12;
 const HEADER_LEN: usize = MAGIC.len() + 12 + SALT_LEN + NONCE_LEN;
@@ -187,11 +192,15 @@ impl EncryptedFile {
                 "no passphrase has been chosen yet".to_string(),
             ));
         }
+        let read = fs::read(path).map_err(SecretError::Io)?;
         let opened = Self::open(path, current)?;
+        if fs::read(path).map_err(SecretError::Io)? != read {
+            return Err(SecretError::Unavailable(CHANGED_MEANWHILE.to_string()));
+        }
         let mut salt = [0u8; SALT_LEN];
         getrandom::fill(&mut salt).map_err(|e| SecretError::Unavailable(e.to_string()))?;
         let key = derive_key(new, &salt, opened.cost)?;
-        Ok((opened, NewPassphrase { key, salt }))
+        Ok((opened, NewPassphrase { key, salt, read }))
     }
 
     fn save(&self) -> Result<(), SecretError> {
@@ -443,7 +452,8 @@ impl Vault {
 
     /// Changes the passphrase, with what `EncryptedFile::prepare_passphrase_change`
     /// returned. An open vault keeps its own entries, in case one was saved meanwhile.
-    /// A locked one is left open with the new passphrase.
+    /// A locked one is left open with the new passphrase, unless the file changed since
+    /// it was read: then nothing is written, so a password saved meanwhile is not lost.
     pub fn change_passphrase(
         &mut self,
         opened: EncryptedFile,
@@ -452,6 +462,9 @@ impl Vault {
         match &mut self.store {
             Some(store) => store.change_key(new),
             None => {
+                if fs::read(&opened.path).map_err(SecretError::Io)? != new.read {
+                    return Err(SecretError::Unavailable(CHANGED_MEANWHILE.to_string()));
+                }
                 let mut opened = opened;
                 opened.change_key(new)?;
                 self.store = Some(Box::new(opened));
@@ -646,6 +659,31 @@ mod tests {
             open(&path, "old"),
             Err(SecretError::BadPassphrase)
         ));
+    }
+
+    #[test]
+    fn a_password_saved_while_the_change_runs_is_kept_after_locking() {
+        let path = temp_path("change-race");
+        let mut store = open(&path, "old").unwrap();
+        store.set("k", "v").unwrap();
+        drop(store);
+        let mut vault = Vault::new(true, path.clone());
+        vault.unlock_with(open(&path, "old").unwrap());
+
+        // The new key is derived on another thread. Meanwhile a password is saved and
+        // the vault is locked, so the change finishes against a locked vault.
+        let (opened, new) = EncryptedFile::prepare_passphrase_change(&path, "old", "new").unwrap();
+        vault.set("meanwhile", "w").unwrap();
+        vault.lock();
+        assert!(vault.change_passphrase(opened, new).is_err());
+
+        assert_eq!(
+            entries(&path, "old"),
+            [
+                ("k".to_string(), "v".to_string()),
+                ("meanwhile".to_string(), "w".to_string())
+            ]
+        );
     }
 
     #[test]
