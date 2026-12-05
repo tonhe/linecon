@@ -313,15 +313,17 @@ impl App {
             "usernames and key paths, never passwords",
             Command::ExportSessions { with_logins: true },
         );
-        add(
-            "Export snippets to a file",
-            "share them by dropping it on a window",
-            Command::ExportSnippets,
-        );
         let scope = self
             .focused_pane()
             .and_then(|id| self.panes.get(&id))
             .and_then(|e| e.pane.spec.session_id);
+        if !self.config.snippets_for(scope).is_empty() {
+            add(
+                "Export snippets to a file",
+                "share them by dropping it on a window",
+                Command::ExportSnippets,
+            );
+        }
         for snippet in self.config.snippets_for(scope) {
             items.push(PaletteItem {
                 label: format!("Run: {}", snippet.name),
