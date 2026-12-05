@@ -5,6 +5,7 @@
 //! `src/main.rs` and, for Windows shells, `src/bin/linecon-cli.rs`.
 
 mod app;
+mod caps_lock;
 mod cli;
 #[cfg(not(target_os = "macos"))]
 mod cpu_paint;
