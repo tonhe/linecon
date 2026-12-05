@@ -489,6 +489,16 @@ impl App {
         }
     }
 
+    pub fn unsaved_ask_pending_for_test(&self) -> bool {
+        self.unsaved.is_some()
+    }
+
+    pub fn set_unsaved_copy_path_for_test(&mut self, path: &std::path::Path) {
+        if let Some(ask) = &mut self.unsaved {
+            ask.copy_path = path.display().to_string();
+        }
+    }
+
     pub fn config_has_folder_for_test(&self, name: &str) -> bool {
         self.config.nodes.iter().any(|n| n.name() == name)
     }
