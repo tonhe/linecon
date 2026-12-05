@@ -416,6 +416,11 @@ impl App {
         self.can_save()
     }
 
+    /// The save made when the program stops or restarts.
+    pub fn save_now_for_test(&mut self) {
+        self.save_now();
+    }
+
     pub fn config_error_clear_for_test(&mut self) {
         self.config_error = None;
     }
