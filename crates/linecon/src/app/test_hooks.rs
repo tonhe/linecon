@@ -664,6 +664,11 @@ impl App {
             .feed(output);
     }
 
+    /// Hands a pane output the way its session does when the device sends it.
+    pub fn device_sends_for_test(&mut self, id: PaneId, output: &[u8]) {
+        self.panes[&id].pane.shared.take_output(output);
+    }
+
     /// Opens the search with some text, for the layout tests.
     pub fn search_for_test(&mut self, query: &str) {
         let id = self.focused_pane().unwrap();

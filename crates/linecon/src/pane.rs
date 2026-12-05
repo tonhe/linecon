@@ -331,6 +331,23 @@ impl PaneShared {
         *self.log_problem.lock().unwrap() = Some(text);
     }
 
+    /// Takes what the device sent: logs it, draws it, and keeps any title, clipboard text or
+    /// bell for the app. Returns the terminal's answers to send back, and whether it rang.
+    pub(crate) fn take_output(&self, data: &[u8]) -> (Vec<u8>, bool) {
+        self.log_output(data);
+        let out = self.core.lock().unwrap().feed(data);
+        if let Some(title) = out.title {
+            *self.title.lock().unwrap() = title;
+        }
+        if let Some(text) = out.clipboard {
+            *self.clipboard.lock().unwrap() = Some(text);
+        }
+        if out.bell {
+            self.bell.store(true, Ordering::Relaxed);
+        }
+        (out.replies, out.bell)
+    }
+
     fn log_output(&self, data: &[u8]) {
         let mut log = self.log.lock().unwrap();
         let Some(open) = log.as_mut() else { return };
@@ -882,19 +899,11 @@ fn pump(session: Arc<Session>, shared: Arc<PaneShared>, spec: PaneSpec, repaint:
         };
         match event {
             Event::Output { data, .. } => {
-                shared.log_output(&data);
-                let out = shared.core.lock().unwrap().feed(&data);
-                if !out.replies.is_empty() {
-                    session.send(&out.replies);
+                let (replies, bell) = shared.take_output(&data);
+                if !replies.is_empty() {
+                    session.send(&replies);
                 }
-                if let Some(title) = out.title {
-                    *shared.title.lock().unwrap() = title;
-                }
-                if let Some(text) = out.clipboard {
-                    *shared.clipboard.lock().unwrap() = Some(text);
-                }
-                if out.bell {
-                    shared.bell.store(true, Ordering::Relaxed);
+                if bell {
                     repaint();
                 }
             }
