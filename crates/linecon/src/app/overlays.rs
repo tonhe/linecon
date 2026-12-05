@@ -28,6 +28,148 @@ pub(super) struct Unlock {
 }
 
 impl App {
+    fn is_connected(&self, id: PaneId) -> bool {
+        self.panes
+            .get(&id)
+            .is_some_and(|e| matches!(e.pane.status(), Status::Live))
+    }
+
+    /// The panes a close would end: the tab holding `first`, or just the pane.
+    fn panes_for(&self, ask: CloseAsk) -> Vec<PaneId> {
+        match ask {
+            CloseAsk::Quit => self.panes.keys().copied().collect(),
+            CloseAsk::Pane(id) => vec![id],
+            CloseAsk::Tab(first) => {
+                let mut panes = Vec::new();
+                for tab in &self.tabs {
+                    let mut found = Vec::new();
+                    tab.layout.panes(&mut found);
+                    if found.contains(&first) {
+                        panes = found;
+                    }
+                }
+                panes
+            }
+        }
+    }
+
+    /// Closes at once when nothing connected would be lost, and asks first otherwise.
+    pub(super) fn ask_to_close(&mut self, ctx: &egui::Context, ask: CloseAsk) {
+        let connected = self
+            .panes_for(ask)
+            .into_iter()
+            .filter(|id| self.is_connected(*id))
+            .count();
+        if connected == 0 || self.config.skip_close_confirm {
+            self.do_close(ctx, ask);
+        } else {
+            self.close_ask = Some(ask);
+        }
+    }
+
+    fn do_close(&mut self, ctx: &egui::Context, ask: CloseAsk) {
+        match ask {
+            CloseAsk::Quit => {
+                self.quitting = true;
+                ctx.send_viewport_cmd(egui::ViewportCommand::Close);
+            }
+            CloseAsk::Pane(id) => self.close_pane(id),
+            CloseAsk::Tab(_) => {
+                for id in self.panes_for(ask) {
+                    self.close_pane(id);
+                }
+            }
+        }
+    }
+
+    /// The window's own close button, Alt+F4 and the Dock's Quit all arrive as a close request.
+    pub(super) fn window_close_request(&mut self, ctx: &egui::Context) {
+        if self.quitting || !ctx.input(|i| i.viewport().close_requested()) {
+            return;
+        }
+        let connected = self
+            .panes
+            .keys()
+            .filter(|id| self.is_connected(**id))
+            .count();
+        if connected > 0 && !self.config.skip_close_confirm {
+            ctx.send_viewport_cmd(egui::ViewportCommand::CancelClose);
+            self.close_ask = Some(CloseAsk::Quit);
+        }
+    }
+
+    pub(super) fn close_ask_overlay(&mut self, ctx: &egui::Context, chrome: &Chrome) {
+        let Some(ask) = self.close_ask else {
+            return;
+        };
+        let panes = self.panes_for(ask);
+        let connected = panes.iter().filter(|id| self.is_connected(**id)).count();
+        let sessions = |n: usize| {
+            if n == 1 {
+                "1 session is connected.".to_string()
+            } else {
+                format!("{n} sessions are connected.")
+            }
+        };
+        let (question, answer) = match ask {
+            CloseAsk::Quit => (format!("Quit linecon0? {}", sessions(connected)), "Quit"),
+            CloseAsk::Tab(_) if connected > 1 => {
+                (format!("Close this tab? {}", sessions(connected)), "Close")
+            }
+            CloseAsk::Pane(_) | CloseAsk::Tab(_) => {
+                let name = panes
+                    .iter()
+                    .find(|id| self.is_connected(**id))
+                    .and_then(|id| self.panes.get(id))
+                    .map(|e| e.pane.spec.name.clone())
+                    .unwrap_or_default();
+                (format!("Close {name}? The session is connected."), "Close")
+            }
+        };
+        // Read first: the modal takes Escape for itself.
+        let cancel_key = ctx.input(|i| i.key_pressed(Key::Escape));
+        let skip_id = egui::Id::unique("linecon-close-skip");
+        let mut skip = ctx.data(|d| d.get_temp::<bool>(skip_id)).unwrap_or(false);
+        let mut confirmed = false;
+        let mut cancelled = cancel_key;
+        // The keyboard may still be in a terminal, which lets go of it while this is open.
+        let idle = !self.other_widget_has_focus(ctx);
+        egui::Modal::new(egui::Id::unique("linecon-close-ask")).show(ctx, |ui| {
+            ui.set_width(340.0);
+            ui.label(RichText::new(question).size(15.0));
+            ui.add_space(8.0);
+            ui.checkbox(&mut skip, "Don't ask again");
+            ui.add_space(8.0);
+            ui.horizontal(|ui| {
+                let go = egui::Button::new(RichText::new(answer).color(chrome.danger));
+                if ui.add(go).clicked() {
+                    confirmed = true;
+                }
+                let cancel = ui.button("Cancel");
+                // Enter takes the harmless answer.
+                if idle {
+                    cancel.request_focus();
+                }
+                if cancel.clicked() {
+                    cancelled = true;
+                }
+            });
+        });
+        ctx.data_mut(|d| d.insert_temp(skip_id, skip));
+        if confirmed {
+            if skip {
+                self.config.skip_close_confirm = true;
+                self.dirty = true;
+            }
+            self.close_ask = None;
+            ctx.data_mut(|d| d.insert_temp(skip_id, false));
+            self.do_close(ctx, ask);
+        } else if cancelled {
+            self.close_ask = None;
+            ctx.data_mut(|d| d.insert_temp(skip_id, false));
+        }
+    }
+
     pub(super) fn palette_items(&self) -> Vec<PaletteItem> {
         let mut items = vec![];
         let mut add = |label: &str, hint: &str, command: Command| {

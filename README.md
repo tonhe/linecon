@@ -88,6 +88,8 @@ or `/dev/ttyUSB0 9600`, and the manager window prints that in the row.
 | Ctrl+Shift+R | Reconnect |
 | Alt+arrows | Move between panes |
 
+Quitting, closing a tab and closing a pane ask first while a session is connected ("Don't ask again" in the question turns it off, and Global settings, "Ask before closing connected sessions", turns it back on). A session that has already ended closes at once.
+
 Drop sessions from another tool on the window to import them: a SecureCRT XML export or Sessions folder, PuTTY or
 KiTTY `.reg` files and portable sessions, or an OpenSSH config. Folders are kept. SecureCRT passwords are decrypted
 into your OS secret store, asking for its configuration passphrase if you set one. Other tools' saved passwords are left

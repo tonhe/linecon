@@ -121,6 +121,7 @@ impl App {
             || self.about_open
             || self.new_session.is_some()
             || self.pending_delete.is_some()
+            || self.close_ask.is_some()
             || !self.imported_passwords.locked.is_empty();
         let has_pending = entry.pane.shared.pending.lock().unwrap().is_some();
         // A field that had the keyboard last frame may have just given it up on this very key,
@@ -409,8 +410,9 @@ impl App {
             if let Some(tab) = self.tabs.get(index) {
                 tab.layout.panes(&mut panes);
             }
-            for id in panes {
-                self.close_pane(id);
+            if let Some(first) = panes.first() {
+                let ctx = ui.ctx().clone();
+                self.ask_to_close(&ctx, CloseAsk::Tab(*first));
             }
         }
     }
