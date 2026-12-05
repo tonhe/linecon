@@ -64,6 +64,9 @@ mod updates;
 
 pub type PaneId = u64;
 
+/// How far one key press moves a divider, as a share of its split.
+const DIVIDER_STEP: f32 = 0.05;
+
 #[derive(Debug, Clone, PartialEq)]
 pub enum Layout {
     Leaf(PaneId),
@@ -211,9 +214,7 @@ impl Layout {
     /// Goes through a run of splits going `dir` and evens out whatever hangs off it.
     fn equal_parts(&mut self, dir: bool) {
         match self {
-            Layout::Split {
-                vertical, a, b, ..
-            } if *vertical == dir => {
+            Layout::Split { vertical, a, b, .. } if *vertical == dir => {
                 a.equal_parts(dir);
                 b.equal_parts(dir);
             }
@@ -270,8 +271,18 @@ enum InspectTarget {
     Node(Id),
 }
 
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub(crate) enum Direction {
+    Left,
+    Right,
+    Up,
+    Down,
+}
+
 #[derive(Clone, PartialEq)]
 pub(crate) enum Command {
+    MakePanesEqual,
+    MoveDivider(Direction),
     SplitRight,
     SplitDown,
     ClosePane,
@@ -1344,6 +1355,22 @@ impl App {
                 };
                 self.palette_connections_only = false;
             }
+            Command::MakePanesEqual => {
+                if let Some(tab) = self.tabs.get_mut(self.active_tab) {
+                    tab.layout.make_equal();
+                }
+            }
+            Command::MoveDivider(direction) => {
+                if let Some(tab) = self.tabs.get_mut(self.active_tab) {
+                    let (vertical, delta) = match direction {
+                        Direction::Left => (false, -DIVIDER_STEP),
+                        Direction::Right => (false, DIVIDER_STEP),
+                        Direction::Up => (true, -DIVIDER_STEP),
+                        Direction::Down => (true, DIVIDER_STEP),
+                    };
+                    tab.layout.move_divider(tab.focused, vertical, delta);
+                }
+            }
             Command::NextPane => self.step_pane(true),
             Command::PreviousPane => self.step_pane(false),
             Command::Copy => {
@@ -1492,6 +1519,14 @@ impl App {
             }
         }
         // The menu names one key for each direction.
+        for (key, direction) in [
+            (Key::ArrowDown, Direction::Down),
+            (Key::ArrowUp, Direction::Up),
+        ] {
+            if pressed(key, Modifiers::ALT | Modifiers::SHIFT) {
+                self.run_command(ctx, Command::MoveDivider(direction));
+            }
+        }
         if pressed(Key::ArrowDown, Modifiers::ALT) {
             self.run_command(ctx, Command::NextPane);
         }
