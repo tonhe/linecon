@@ -244,6 +244,23 @@ pub enum Appearance {
     Dark,
 }
 
+/// What the terminal bell does.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
+#[serde(rename_all = "lowercase")]
+pub enum Bell {
+    /// Nothing at all.
+    Off,
+    /// Flash the pane, and mark its tab and ask for attention when it is out of sight.
+    #[default]
+    Visual,
+}
+
+impl Bell {
+    fn is_default(&self) -> bool {
+        *self == Self::default()
+    }
+}
+
 /// Everything saved in the config file. Secrets are stored elsewhere by id.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default)]
@@ -265,6 +282,9 @@ pub struct Config {
     /// from a remembered one always asks.
     #[serde(skip_serializing_if = "std::ops::Not::not")]
     pub trust_new_host_keys: bool,
+    /// What a device's bell does.
+    #[serde(skip_serializing_if = "Bell::is_default")]
+    pub bell: Bell,
     /// Settings applied at the root, beneath every folder.
     pub settings: Overrides,
     pub next_id: Id,
@@ -285,6 +305,7 @@ impl Default for Config {
             use_session_manager: false,
             skip_close_confirm: false,
             trust_new_host_keys: false,
+            bell: Bell::Visual,
             settings: Overrides::default(),
             next_id: 1,
             identities: Vec::new(),
@@ -674,6 +695,23 @@ mod tests {
             host: "sw1".into(),
             ..Default::default()
         }
+    }
+
+    /// The bell setting is only written once changed, so a file stays the same until then.
+    #[test]
+    fn bell_setting_round_trips() {
+        let default = crate::encode(&Config::default()).unwrap();
+        assert!(!default.contains("bell"), "{default}");
+        let quiet = Config {
+            bell: Bell::Off,
+            ..Default::default()
+        };
+        let text = crate::encode(&quiet).unwrap();
+        assert!(text.contains("bell = \"off\""), "{text}");
+        let back: Config = toml::from_str(&text).unwrap();
+        assert_eq!(back.bell, Bell::Off);
+        let old: Config = toml::from_str("next_id = 1").unwrap();
+        assert_eq!(old.bell, Bell::Visual);
     }
 
     #[test]

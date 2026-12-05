@@ -218,6 +218,8 @@ pub struct PaneShared {
     /// Not on screen in the window in front, so its output is drawn less often. Set by the
     /// app each frame.
     pub out_of_view: AtomicBool,
+    /// The device rang the bell since the app last looked.
+    pub bell: AtomicBool,
     /// A log that could not start or stopped on a write error, for the window to show once.
     log_problem: Mutex<Option<String>>,
     log_problem_dismissed: AtomicBool,
@@ -248,6 +250,7 @@ impl PaneShared {
             log_wanted: AtomicBool::new(log_wanted),
             last_log: Mutex::new(None),
             out_of_view: AtomicBool::new(false),
+            bell: AtomicBool::new(false),
             log_problem: Mutex::new(None),
             log_problem_dismissed: AtomicBool::new(false),
         }
@@ -829,6 +832,10 @@ fn pump(session: Arc<Session>, shared: Arc<PaneShared>, spec: PaneSpec, repaint:
                 }
                 if let Some(text) = out.clipboard {
                     *shared.clipboard.lock().unwrap() = Some(text);
+                }
+                if out.bell {
+                    shared.bell.store(true, Ordering::Relaxed);
+                    repaint();
                 }
             }
             Event::Started | Event::SendOk => {

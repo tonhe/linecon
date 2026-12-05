@@ -205,6 +205,20 @@ impl App {
             &mut entry.anchor,
         );
 
+        // The bell: a short wash over the pane.
+        if let Some(until) = entry.bell_flash {
+            let now = Instant::now();
+            if now < until {
+                ui.painter().rect_filled(
+                    rect,
+                    CornerRadius::ZERO,
+                    chrome.text.gamma_multiply(0.18),
+                );
+                ui.ctx().request_repaint_after(until - now);
+            } else {
+                entry.bell_flash = None;
+            }
+        }
         let broadcasting = entry.broadcast;
         if output.clicked {
             if let Some(tab) = self.current_tab_mut() {
@@ -457,6 +471,16 @@ impl App {
                     .any(|p| self.panes.get(p).is_some_and(|e| e.broadcast))
             })
             .collect();
+        // Whether the bell rang in a pane of each tab while it was out of sight.
+        let tab_bells: Vec<bool> = (0..self.tabs().len())
+            .map(|index| {
+                let mut tab_panes = Vec::new();
+                self.tabs()[index].layout.panes(&mut tab_panes);
+                tab_panes
+                    .iter()
+                    .any(|p| self.panes.get(p).is_some_and(|e| e.bell_unseen))
+            })
+            .collect();
         let dot_for = |status: &Status| match status {
             Status::Live => chrome.success,
             Status::Connecting => chrome.warning,
@@ -540,6 +564,11 @@ impl App {
                                             Status::Connecting => format!("{title} (connecting)"),
                                             Status::Closed { .. } => format!("{title} (closed)"),
                                         };
+                                        let text = if tab_bells[index] {
+                                            format!("{text} (bell)")
+                                        } else {
+                                            text
+                                        };
                                         let row = ui.selectable_label(index == active_tab, text);
                                         if row.clicked() {
                                             choose = Some(index);
@@ -615,6 +644,14 @@ impl App {
                                                     )
                                                     .selectable(false),
                                                 );
+                                                if tab_bells[index] {
+                                                    ui.label(
+                                                        RichText::new("bell")
+                                                            .small()
+                                                            .color(chrome.warning),
+                                                    )
+                                                    .on_hover_text("The bell rang here");
+                                                }
                                                 if tab_broadcasts[index] {
                                                     ui.label(
                                                         RichText::new("broadcast")

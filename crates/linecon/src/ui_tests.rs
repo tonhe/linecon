@@ -12637,3 +12637,99 @@ fn every_divider_key_is_shown_in_the_session_menu() {
         );
     }
 }
+
+/// A device's bell, rung while its tab is in the background (#305).
+fn ring_in_background(h: &mut Harness<'static, App>) {
+    use std::io::Write;
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let port = listener.local_addr().unwrap().port();
+    let (ring, rung) = std::sync::mpsc::channel::<()>();
+    std::thread::spawn(move || {
+        let (mut stream, _) = listener.accept().unwrap();
+        stream.write_all(b"ready\r\n").unwrap();
+        if rung.recv().is_ok() {
+            stream.write_all(b"\x07").unwrap();
+        }
+        // Held open, so the session stays connected.
+        let _ = rung.recv();
+    });
+    h.state_mut().quick_open(&format!("raw://127.0.0.1:{port}"));
+    run_for(h);
+    h.state_mut().add_demo_tab("in front", None, b"");
+    run_for(h);
+    assert_eq!(h.state().active_tab_for_test(), 1);
+    ring.send(()).unwrap();
+    run_for(h);
+    // Kept so the device thread does not see the channel close yet.
+    std::mem::forget(ring);
+}
+
+fn run_for(h: &mut Harness<'static, App>) {
+    let until = std::time::Instant::now() + std::time::Duration::from_millis(600);
+    while std::time::Instant::now() < until {
+        h.step();
+        std::thread::sleep(std::time::Duration::from_millis(20));
+    }
+}
+
+#[test]
+fn a_bell_in_a_background_tab_marks_the_tab_until_it_is_seen() {
+    let mut h = harness(App::new(location()));
+    h.run_steps(3);
+    assert!(h.query_by_label("bell").is_none());
+    ring_in_background(&mut h);
+    assert!(
+        h.query_by_label("bell").is_some(),
+        "the background tab shows no sign of the bell"
+    );
+    h.state_mut().set_active_tab_for_test(0);
+    run_for(&mut h);
+    assert!(
+        h.query_by_label("bell").is_none(),
+        "the mark stayed once seen"
+    );
+}
+
+#[test]
+fn with_the_bell_off_a_background_tab_is_not_marked() {
+    let mut h = harness(App::new(location()));
+    h.run_steps(3);
+    h.state_mut().config.bell = linecon_config::Bell::Off;
+    ring_in_background(&mut h);
+    assert!(h.query_by_label("bell").is_none());
+    assert!(!h.state().bell_flashed_for_test());
+}
+
+#[test]
+fn a_bell_in_the_tab_in_front_flashes_without_a_mark() {
+    use std::io::Write;
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let port = listener.local_addr().unwrap().port();
+    let (ring, rung) = std::sync::mpsc::channel::<()>();
+    std::thread::spawn(move || {
+        let (mut stream, _) = listener.accept().unwrap();
+        if rung.recv().is_ok() {
+            stream.write_all(b"\x07").unwrap();
+        }
+        let _ = rung.recv();
+    });
+    let mut h = harness(App::new(location()));
+    h.run_steps(3);
+    h.state_mut().quick_open(&format!("raw://127.0.0.1:{port}"));
+    run_for(&mut h);
+    assert!(!h.state().bell_flashed_for_test());
+    ring.send(()).unwrap();
+    run_for(&mut h);
+    assert!(h.state().bell_flashed_for_test(), "no flash");
+    assert!(h.query_by_label("bell").is_none(), "marked though in sight");
+    drop(ring);
+}
+
+#[test]
+fn the_bell_setting_is_in_the_global_settings() {
+    let mut h = harness(App::new(location()));
+    h.run_steps(3);
+    h.state_mut().inspect_root_for_test();
+    h.run_steps(3);
+    assert!(h.query_by_label("Terminal bell").is_some());
+}
