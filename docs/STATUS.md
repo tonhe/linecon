@@ -175,3 +175,4 @@
 - A hidden password or passphrase field says "Caps Lock is on" while it has the keyboard and Caps Lock is on (Windows and macOS; Linux gives programs no way to ask) (#469).
 - A pane can be moved out of a split into a tab of its own, still connected, from the Session menu, the palette and the tab's right-click menu. The drop preview says Split when a drop will split a pane (#488).
 - Terminal setting "Backspace sends": Delete (^?, the default) or Ctrl+H (^H), global, per folder or per session. Ctrl+Backspace sends the other one (#308).
+- Terminal setting "Right-click": Paste (the default) or a menu with Copy and Paste, global, per folder or per session (#307). Backspace sends and Right-click follow a change at once in open sessions.

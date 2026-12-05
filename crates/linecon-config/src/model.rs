@@ -43,6 +43,17 @@ pub enum LogRotate {
     Hourly,
 }
 
+/// What a right-click in the terminal does.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
+#[serde(rename_all = "lowercase")]
+pub enum RightClick {
+    /// Paste, as PuTTY does.
+    #[default]
+    Paste,
+    /// Open a menu with Copy and Paste.
+    Menu,
+}
+
 /// What the Backspace key sends. Ctrl+Backspace sends the other one.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
 #[serde(rename_all = "lowercase")]
@@ -93,6 +104,9 @@ pub struct Overrides {
     pub scrollback_lines: Option<u32>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub copy_on_select: Option<bool>,
+    /// What a right-click in the terminal does.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub right_click: Option<RightClick>,
     /// Which byte the Backspace key sends.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub backspace_key: Option<BackspaceKey>,
