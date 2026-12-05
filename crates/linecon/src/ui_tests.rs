@@ -5395,11 +5395,14 @@ fn the_theme_list_stays_beside_its_box_in_a_small_window() {
         first.left() >= theme_box.left() && first.right() <= theme_box.right() + 1.0,
         "the list at {first:?} is not under or over its box {theme_box:?}"
     );
-    let menu_bottom = h.get_by_label("File").rect().bottom();
-    assert!(
-        first.top() >= menu_bottom,
-        "the list covers the menu bar (ends {menu_bottom}): {first:?}"
-    );
+    // On macOS the menus are native and the window has no menu row.
+    if !cfg!(target_os = "macos") {
+        let menu_bottom = h.get_by_label("File").rect().bottom();
+        assert!(
+            first.top() >= menu_bottom,
+            "the list covers the menu bar (ends {menu_bottom}): {first:?}"
+        );
+    }
     assert!(
         first.bottom() <= theme_box.top() || first.top() >= theme_box.bottom(),
         "the list sits on its own box"
