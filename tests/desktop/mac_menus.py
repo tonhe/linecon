@@ -153,10 +153,21 @@ def read_menus():
     if not found or not handled:
         raise RuntimeError(f"no shortcuts found in {MENUS_RS}; has its layout changed?")
     WINDOW_KEYS.update(re.findall(r"Command::(\w+)", handled.group(1)))
+    for label, kind, key, command in found:
+        if command in WINDOW_KEYS:
+            NATIVE_NAMES[label] = label + wanted(kind, key, command)[0]
     return found
 
 
 WINDOW_KEYS = set()
+
+# The native menu's name for an item whose keys the window keeps: its label with the
+# shortcut written after it, as in "Send Break (⌘J)".
+NATIVE_NAMES = {}
+
+
+def native(label):
+    return NATIVE_NAMES.get(label, label)
 
 
 def menu_items(pid):
@@ -379,19 +390,19 @@ def start(exe, steps):
 
 def state(pid, label):
     """(enabled, marked) for one menu item, or None when the menus have no such item."""
-    item = menu_items(pid).get(label)
+    item = menu_items(pid).get(native(label))
     return None if item is None else (item[4], item[5] == MARK)
 
 
 def greying(pid, items, steps):
     """Scenario 1.1: with no session, what needs one is greyed out and the rest is not."""
     for menu, label in NEEDS_SESSION:
-        item = items.get(label)
+        item = items.get(native(label))
         seen = "no such item" if item is None else f"enabled in {item[0]}"
         steps.check(f"with no session, {menu} > {label} is greyed out",
                     item is not None and item[0] == menu and not item[4], "greyed out", seen)
     for menu, label in ALWAYS:
-        item = items.get(label)
+        item = items.get(native(label))
         seen = "no such item" if item is None else f"greyed out in {item[0]}"
         steps.check(f"with no session, {menu} > {label} still works",
                     item is not None and item[0] == menu and item[4], "enabled", seen)
