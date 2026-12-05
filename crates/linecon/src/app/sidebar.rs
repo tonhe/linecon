@@ -25,6 +25,10 @@ pub(super) enum TreeAction {
     /// only counts while the clipboard still holds what the copy put there.
     Paste(Id, Option<String>),
     Duplicate(Id),
+    /// Pastes copied rows at the top level.
+    PasteTopLevel,
+    /// The File menu's import of an SSH config.
+    ImportSshConfig,
     /// A navigation key on a focused row, and the id the rows are made under.
     Key(Id, Key, egui::Id),
 }
@@ -100,6 +104,8 @@ pub(super) fn tree_rows(
     chrome: &Chrome,
     selected: Option<Id>,
     marked: &[Id],
+    // With several rows marked: how many rows an action takes, and how many are sessions.
+    multi: Option<(usize, usize)>,
     can_paste: bool,
     scroll_to: Option<Id>,
     renaming: &mut Option<(Id, String)>,
@@ -174,6 +180,9 @@ pub(super) fn tree_rows(
             let mut child = ui.new_child(UiBuilder::new().max_rect(edit_rect));
             let name = &mut renaming.as_mut().unwrap().1;
             let response = child.add(TextEdit::singleline(name).desired_width(edit_rect.width()));
+            child
+                .ctx()
+                .accesskit_node_builder(response.id, |node| node.set_label("Name"));
             // Read before asking for focus, which clears it. Only the box's own Enter counts:
             // the one that opened it (from the "+" menu) is still down this frame, and would
             // end the rename at once.
@@ -262,8 +271,11 @@ pub(super) fn tree_rows(
             });
             // The keyboard's double click: a session opens, a folder opens or closes.
             if ui.input(|i| i.key_pressed(Key::Enter)) && !is_renaming {
+                let in_group = marked.contains(&id) && multi.is_some_and(|(_, s)| s > 0);
                 actions.push(match node {
                     Node::Session(_) => TreeAction::Open(id),
+                    // With several rows marked, Enter connects them all, as the menu does.
+                    Node::Folder(_) if in_group => TreeAction::Open(id),
                     Node::Folder(_) => TreeAction::Toggle(id),
                 });
             }
@@ -331,7 +343,43 @@ pub(super) fn tree_rows(
                 actions.push(TreeAction::Move(*dragged, Some(id)));
             }
         }
+        // The highlighted row is the one the menu belongs to, unless it is one of a marked
+        // group, which the menu then acts on as a whole.
+        let in_group = marked.len() > 1 && marked.contains(&id);
+        if response.secondary_clicked() && !in_group {
+            actions.push(TreeAction::Select(id));
+        }
+        let group = if in_group { multi } else { None };
         response.context_menu(|ui| {
+            if let Some((rows, sessions)) = group {
+                if sessions > 0 && ui.button(format!("Connect {sessions} sessions")).clicked() {
+                    actions.push(TreeAction::Open(id));
+                    ui.close();
+                }
+                ui.separator();
+                if ui.button(format!("Copy {rows}")).clicked() {
+                    actions.push(TreeAction::Copy(id));
+                    ui.close();
+                }
+                if ui
+                    .add_enabled(can_paste, egui::Button::new("Paste"))
+                    .clicked()
+                {
+                    actions.push(TreeAction::Paste(id, None));
+                    ui.close();
+                }
+                if ui.button(format!("Duplicate {rows}")).clicked() {
+                    actions.push(TreeAction::Duplicate(id));
+                    ui.close();
+                }
+                ui.separator();
+                let delete = RichText::new(format!("Delete {rows}…")).color(chrome.danger);
+                if ui.button(delete).clicked() {
+                    actions.push(TreeAction::AskDelete(id));
+                    ui.close();
+                }
+                return;
+            }
             if let Node::Session(_) = node {
                 if ui.button("Connect").clicked() {
                     actions.push(TreeAction::Open(id));
@@ -401,6 +449,7 @@ pub(super) fn tree_rows(
                     chrome,
                     selected,
                     marked,
+                    multi,
                     can_paste,
                     scroll_to,
                     renaming,
@@ -653,6 +702,14 @@ impl App {
             .auto_shrink([false, false])
             .show(ui, |ui| {
                 // Out and back, not cloned: this runs every frame, over every session.
+                let multi = (self.marked.len() > 1).then(|| {
+                    let sessions = self
+                        .marked
+                        .iter()
+                        .filter(|m| matches!(self.config.find(**m), Some(Node::Session(_))))
+                        .count();
+                    (self.group_for(self.marked[0]).len(), sessions)
+                });
                 let nodes = std::mem::take(&mut self.config.nodes);
                 tree_rows(
                     ui,
@@ -662,6 +719,7 @@ impl App {
                     chrome,
                     self.selected_node,
                     &self.marked,
+                    multi,
                     self.copied_rows.is_some(),
                     self.scroll_to_node.take(),
                     &mut self.renaming,
@@ -687,6 +745,29 @@ impl App {
                 if below.clicked() {
                     self.selected_node = None;
                 }
+                let can_paste = self.copied_rows.is_some();
+                below.context_menu(|ui| {
+                    if ui.button("New session").clicked() {
+                        actions.push(TreeAction::NewSession(None));
+                        ui.close();
+                    }
+                    if ui.button("New folder").clicked() {
+                        actions.push(TreeAction::NewFolder(None));
+                        ui.close();
+                    }
+                    if ui
+                        .add_enabled(can_paste, egui::Button::new("Paste"))
+                        .clicked()
+                    {
+                        actions.push(TreeAction::PasteTopLevel);
+                        ui.close();
+                    }
+                    ui.separator();
+                    if ui.button("Import SSH config…").clicked() {
+                        actions.push(TreeAction::ImportSshConfig);
+                        ui.close();
+                    }
+                });
                 // Dropping on empty space moves back to the top level.
                 let rest = ui.allocate_response(ui.available_size(), Sense::click());
                 if let Some(payload) = rest.dnd_release_payload::<Id>() {
@@ -806,7 +887,21 @@ impl App {
                 }
                 self.selected_node = Some(id);
             }
-            TreeAction::Open(id) => self.open_saved(id),
+            TreeAction::Open(id) => {
+                // On a marked row, every marked session opens.
+                let rows: Vec<Id> = if self.marked.len() > 1 && self.marked.contains(&id) {
+                    self.marked
+                        .iter()
+                        .copied()
+                        .filter(|m| matches!(self.config.find(*m), Some(Node::Session(_))))
+                        .collect()
+                } else {
+                    vec![id]
+                };
+                for row in rows {
+                    self.open_saved(row);
+                }
+            }
             TreeAction::Toggle(id) => {
                 if let Some(Node::Folder(folder)) = self.config.find_mut(id) {
                     folder.collapsed = !folder.collapsed;
@@ -891,6 +986,12 @@ impl App {
                 let parent = self.folder_at(id);
                 self.paste_rows(&rows, parent);
             }
+            TreeAction::PasteTopLevel => {
+                if let Some((rows, _)) = self.copied_rows.clone() {
+                    self.paste_rows(&rows, None);
+                }
+            }
+            TreeAction::ImportSshConfig => self.run_command(ctx, Command::ImportSshConfig),
             TreeAction::Duplicate(id) => {
                 let rows = self.group_for(id);
                 for row in rows {
