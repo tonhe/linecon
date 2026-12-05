@@ -377,11 +377,10 @@ def tear_off_round_trips():
         shot("merged-back")
     except Exception as e:
         failed = e
-    # Typing goes to whichever window holds the tab now. Click only if that's not the main
-    # window, so later steps find things as they left them.
-    others = [w for w in app_windows() if w[0] != main[0]]
-    if others:
-        click_xy(others[0][1] + others[0][3] / 2, others[0][2] + others[0][4] / 2)
+    # A dropped tab doesn't take the keyboard. Click into the terminal of whichever window
+    # holds it now, so the keys below stop the loop.
+    holder = ([w for w in app_windows() if w[0] != main[0]] or [main])[0]
+    click_xy(holder[1] + holder[3] * 2 / 3, holder[2] + holder[4] / 2)
     sh("xdotool", "mousemove", pointer["X"], pointer["Y"])
     key("ctrl+c")
     typed("exit")
@@ -389,6 +388,10 @@ def tear_off_round_trips():
     if failed:
         raise failed
     wait("eos#")
+    # The loop really stopped: nothing more reaches the log.
+    stopped = len(ticks_logged())
+    time.sleep(1)
+    assert len(ticks_logged()) == stopped, "the tick loop is still running after the round trips"
     numbers = ticks_logged()
     assert numbers, "no ticks in the log"
     assert numbers == list(range(1, numbers[-1] + 1)), "lines missing from the log"
