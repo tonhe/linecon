@@ -6145,7 +6145,7 @@ fn importing_a_file_again_asks_and_can_skip_what_is_here() {
     assert_eq!(import_folders(h.state()).len(), 2);
     assert_eq!(
         h.state().info_for_test(),
-        Some("Imported 1 from SSH config, 2 already here")
+        Some("Imported 1 session from SSH config, 2 already here")
     );
     let _ = std::fs::remove_dir_all(file.parent().unwrap());
 }
@@ -6435,9 +6435,10 @@ fn connect_all_on_a_big_folder_asks_first() {
     assert_eq!(h.state().tab_count_for_test(), 11);
 }
 
-/// A screen reader hears the baud rate list as "Baud rate", not as the row under it.
+/// A screen reader hears the baud rate box as "Baud rate", the list of usual rates as
+/// "Common baud rates", and no list is left without a name.
 #[test]
-fn the_baud_rate_list_is_named_baud_rate() {
+fn the_baud_rate_controls_are_named() {
     use egui_kittest::kittest::NodeT;
     let mut s = sample();
     let bench = session_named(&s.app, "Bench console").unwrap();
@@ -6446,13 +6447,21 @@ fn the_baud_rate_list_is_named_baud_rate() {
     h.run_steps(3);
     h.get_all_by_label("Serial").next().unwrap().click();
     h.run_steps(3);
-    let combos: Vec<String> = h
-        .root()
-        .children_recursive()
-        .filter(|n| n.accesskit_node().role() == egui::accesskit::Role::ComboBox)
-        .map(|n| n.accesskit_node().label().unwrap_or_default().to_string())
-        .collect();
-    assert!(combos.iter().any(|l| l == "Baud rate"), "got {combos:?}");
+    let labelled = |role: Option<egui::accesskit::Role>| -> Vec<String> {
+        h.root()
+            .children_recursive()
+            .filter(|n| role.is_none_or(|r| n.accesskit_node().role() == r))
+            .map(|n| n.accesskit_node().label().unwrap_or_default().to_string())
+            .collect()
+    };
+    let all = labelled(None);
+    let combos = labelled(Some(egui::accesskit::Role::ComboBox));
+    assert!(all.iter().any(|l| l == "Baud rate"), "got {all:?}");
+    assert!(
+        combos.iter().any(|l| l == "Common baud rates"),
+        "got {combos:?}"
+    );
+    assert!(combos.iter().all(|l| !l.is_empty()), "got {combos:?}");
     assert!(!combos.iter().any(|l| l == "Parity"), "got {combos:?}");
 }
 
@@ -6869,6 +6878,115 @@ fn a_folder_menu_has_open_and_download() {
     assert!(h.state().files_pane_busy(), "Open did not list the folder");
 }
 
+/// A screen reader hears the baud rate box as "Baud rate", not as the row under it.
+#[test]
+fn the_baud_rate_box_is_named_baud_rate() {
+    use egui_kittest::kittest::NodeT;
+    let (h, _) = baud_harness();
+    let boxes: Vec<String> = h
+        .root()
+        .children_recursive()
+        .filter(|n| n.accesskit_node().role() == egui::accesskit::Role::TextInput)
+        .map(|n| n.accesskit_node().label().unwrap_or_default().to_string())
+        .collect();
+    assert!(boxes.iter().any(|l| l == "Baud rate"), "got {boxes:?}");
+    assert!(!boxes.iter().any(|l| l == "Parity"), "got {boxes:?}");
+}
+
+fn baud_harness() -> (Harness<'static, App>, Id) {
+    let mut s = sample();
+    let bench = session_named(&s.app, "Bench console").unwrap();
+    s.app.inspect(bench);
+    let mut h = harness(s.app);
+    h.run_steps(3);
+    h.get_all_by_label("Serial").next().unwrap().click();
+    h.run_steps(3);
+    (h, bench)
+}
+
+fn stored_baud(h: &Harness<'_, App>, id: Id) -> Option<u32> {
+    h.state()
+        .config_for_test()
+        .session(id)
+        .unwrap()
+        .settings
+        .serial_baud
+}
+
+#[test]
+fn a_baud_rate_can_be_typed() {
+    let (mut h, id) = baud_harness();
+    h.get_by_label("Baud rate").click();
+    h.key_press_modifiers(egui::Modifiers::COMMAND, egui::Key::A);
+    h.get_by_label("Baud rate").type_text("74880");
+    h.key_press(egui::Key::Enter);
+    h.run_steps(4);
+    assert_eq!(stored_baud(&h, id), Some(74880));
+    assert!(h.query_by_label_contains("must be").is_none());
+}
+
+#[test]
+fn a_baud_rate_that_is_not_a_number_is_refused_with_a_message() {
+    let (mut h, id) = baud_harness();
+    for (bad, message) in [
+        ("0", "The baud rate must be above zero"),
+        ("fast", "Type the baud rate as a whole number, like 9600"),
+    ] {
+        h.get_by_label("Baud rate").click();
+        h.key_press_modifiers(egui::Modifiers::COMMAND, egui::Key::A);
+        h.get_by_label("Baud rate").type_text(bad);
+        h.key_press(egui::Key::Enter);
+        h.run_steps(4);
+        assert_eq!(stored_baud(&h, id), None, "{bad} was stored");
+        assert!(
+            h.query_by_label(message).is_some(),
+            "no message for {bad:?}"
+        );
+    }
+}
+
+/// Text typed into the baud box and not saved belongs to its session, not to the next one opened.
+#[test]
+fn an_unsaved_baud_entry_does_not_follow_to_another_session() {
+    let mut s = sample();
+    let bench = session_named(&s.app, "Bench console").unwrap();
+    let other = s
+        .app
+        .config_mut_for_test()
+        .add_session(
+            None,
+            "Rack console",
+            Target {
+                protocol: Protocol::Serial,
+                line: "/dev/ttyUSB1".into(),
+                ..Default::default()
+            },
+        )
+        .unwrap();
+    s.app.inspect(bench);
+    let mut h = harness(s.app);
+    h.run_steps(3);
+    h.get_all_by_label("Serial").next().unwrap().click();
+    h.run_steps(3);
+    let message = "Type the baud rate as a whole number, like 9600";
+    h.get_by_label("Baud rate").click();
+    h.key_press_modifiers(egui::Modifiers::COMMAND, egui::Key::A);
+    h.get_by_label("Baud rate").type_text("abc");
+    h.key_press(egui::Key::Enter);
+    h.run_steps(4);
+    assert!(h.query_by_label(message).is_some());
+    h.state_mut().inspect(other);
+    h.run_steps(4);
+    assert!(
+        h.query_by_label("Baud rate").is_some(),
+        "the Serial section is not showing for the second session"
+    );
+    assert!(
+        h.query_by_label(message).is_none(),
+        "the error from the other session is still showing"
+    );
+}
+
 fn files_form_harness() -> Harness<'static, App> {
     use crate::sftp_pane::SftpPane;
     use linecon_engine::sftp::{Attrs, DirEntry};
@@ -7085,6 +7203,41 @@ fn a_second_window_takes_over_when_the_first_closes() {
     assert!(!saved.contains("lost in the second window"));
 }
 
+#[test]
+fn notices_with_a_count_of_one_use_the_singular() {
+    let bundle = r#"format = "linecon-sessions-1"
+
+[[nodes]]
+kind = "session"
+id = 2
+name = "sw1"
+[nodes.target]
+protocol = "ssh"
+host = "sw1.example"
+"#;
+    let mut app = App::new(location());
+    app.import_bundle_for_test(bundle);
+    let info = app.info_for_test().unwrap().to_string();
+    assert!(
+        info.starts_with("Imported 1 session and 0 logins."),
+        "{info}"
+    );
+
+    let mut app = App::new(location());
+    app.import_snippets_for_test(vec![linecon_config::Snippet {
+        name: "one".into(),
+        text: "show version".into(),
+    }]);
+    assert_eq!(app.info_for_test(), Some("Added 1 snippet"));
+}
+
+fn snippet(name: &str) -> linecon_config::Snippet {
+    linecon_config::Snippet {
+        name: name.into(),
+        text: "show version".into(),
+    }
+}
+
 fn hover(h: &mut egui_kittest::Harness<'_, App>, path: Option<&str>) {
     h.input_mut().hovered_files.push(egui::HoveredFile {
         path: path.map(std::path::PathBuf::from),
@@ -7235,6 +7388,67 @@ fn port(name: &str, label: &str) -> crate::serial_ports::PortInfo {
         name: name.into(),
         label: label.into(),
     }
+}
+
+#[test]
+fn a_snippet_export_says_what_was_counted_and_where_it_went() {
+    let dir = std::env::temp_dir().join(format!("linecon-snipx-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let mut app = App::new(location());
+    app.import_snippets_for_test(vec![snippet("a"), snippet("b"), snippet("c")]);
+    app.export_snippets_into_for_test(&dir);
+    let dir_name = dir.file_name().unwrap().to_str().unwrap().to_string();
+    assert_eq!(
+        app.info_for_test(),
+        Some(format!("Exported 3 snippets to linecon-snippets.toml in {dir_name}").as_str())
+    );
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+#[test]
+fn a_failed_snippet_export_says_what_failed_and_where() {
+    let dir = std::env::temp_dir().join(format!("linecon-snipx-missing-{}", std::process::id()));
+    let mut app = App::new(location());
+    app.import_snippets_for_test(vec![snippet("a")]);
+    app.export_snippets_into_for_test(&dir);
+    let error = app.error_for_test().unwrap().to_string();
+    assert!(
+        error.starts_with("Could not export snippets to "),
+        "{error}"
+    );
+    assert!(error.contains("linecon-snippets.toml"), "{error}");
+    assert!(!error.contains("os error"), "{error}");
+}
+
+#[test]
+fn exporting_no_snippets_is_a_notice_and_the_menu_item_is_hidden() {
+    let dir = std::env::temp_dir();
+    let mut app = App::new(location());
+    assert!(!app
+        .palette_labels_for_test()
+        .contains(&"Export snippets to a file".to_string()));
+    app.export_snippets_into_for_test(&dir);
+    assert_eq!(app.error_for_test(), None, "nothing went wrong");
+    assert_eq!(app.info_for_test(), Some("No snippets here to export."));
+    app.import_snippets_for_test(vec![snippet("a")]);
+    assert!(app
+        .palette_labels_for_test()
+        .contains(&"Export snippets to a file".to_string()));
+}
+
+#[test]
+fn an_import_from_another_program_says_what_was_counted() {
+    let dir = std::env::temp_dir().join(format!("linecon-impcount-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let file = dir.join("config");
+    std::fs::write(&file, "Host sw7\n  HostName 10.7.7.7\n  User ops\n").unwrap();
+    let mut app = App::new(location());
+    app.import_for_test(&file);
+    assert_eq!(
+        app.info_for_test(),
+        Some("Imported 1 session from SSH config")
+    );
+    std::fs::remove_dir_all(dir).unwrap();
 }
 
 #[test]
@@ -7569,4 +7783,63 @@ fn the_session_asked_for_at_start_opens_on_the_first_frame() {
     let mut h = harness(app);
     h.run_steps(2);
     assert_eq!(h.state().tab_count_for_test(), 1);
+}
+
+#[test]
+fn alt_shift_arrows_move_the_divider_and_leave_the_focus_alone() {
+    let mut s = sample();
+    s.app
+        .add_demo_tab("core-sw1", Some(s.core_sw), SHOW_VERSION);
+    s.app.split_demo(TOP);
+    let mut h = harness(s.app);
+    h.run_steps(3);
+    let focus = h.state().focused_pane_for_test();
+    assert_eq!(h.state().split_ratios_for_test(), [0.5]);
+    let both = egui::Modifiers::ALT | egui::Modifiers::SHIFT;
+    h.key_press_modifiers(both, egui::Key::ArrowRight);
+    h.run_steps(3);
+    let moved = h.state().split_ratios_for_test()[0];
+    assert!((moved - 0.55).abs() < 1e-4, "{moved}");
+    h.key_press_modifiers(both, egui::Key::ArrowLeft);
+    h.run_steps(3);
+    assert!((h.state().split_ratios_for_test()[0] - 0.5).abs() < 1e-4);
+    assert_eq!(h.state().focused_pane_for_test(), focus);
+}
+
+#[test]
+fn a_double_click_on_a_divider_makes_both_sides_equal() {
+    let mut s = sample();
+    s.app
+        .add_demo_tab("core-sw1", Some(s.core_sw), SHOW_VERSION);
+    s.app.split_demo(TOP);
+    let mut h = harness(s.app);
+    h.run_steps(3);
+    let both = egui::Modifiers::ALT | egui::Modifiers::SHIFT;
+    for _ in 0..4 {
+        h.key_press_modifiers(both, egui::Key::ArrowRight);
+        h.run_steps(2);
+    }
+    assert!(h.state().split_ratios_for_test()[0] > 0.6);
+    let handle = h.ctx.data_mut(|d| {
+        d.get_temp_mut_or_default::<Vec<egui::Rect>>(egui::Id::unique("split-handles"))
+            .last()
+            .copied()
+            .unwrap()
+    });
+    let pos = handle.center();
+    h.input_mut().events.push(egui::Event::PointerMoved(pos));
+    h.step();
+    for _ in 0..2 {
+        for pressed in [true, false] {
+            h.input_mut().events.push(egui::Event::PointerButton {
+                pos,
+                button: egui::PointerButton::Primary,
+                pressed,
+                modifiers: egui::Modifiers::NONE,
+            });
+        }
+        h.step();
+    }
+    h.run_steps(3);
+    assert!((h.state().split_ratios_for_test()[0] - 0.5).abs() < 1e-4);
 }
