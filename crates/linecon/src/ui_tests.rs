@@ -5572,6 +5572,55 @@ fn a_second_window_without_edits_takes_over_and_says_so() {
         .is_none());
 }
 
+const DAMAGED: &str = "[[folders\nname = \"x\"\n";
+
+fn damaged_location() -> ConfigLocation {
+    let place = location();
+    std::fs::create_dir_all(&place.dir).unwrap();
+    std::fs::write(place.config_file(), DAMAGED).unwrap();
+    place
+}
+
+/// A file with a mistake in it must not look like a first run, and must say what to do.
+#[test]
+fn a_damaged_settings_file_is_explained_not_shown_as_a_first_run() {
+    let place = damaged_location();
+    let mut h = harness(App::new(place.clone()));
+    h.run_steps(3);
+    h.get_by_label_contains("Your settings file could not be read");
+    h.get_by_label_contains("They are still in the file");
+    let file = place.config_file();
+    let name = file.file_name().unwrap().to_string_lossy().into_owned();
+    h.get_by_label(&format!("{name}, line 1, column 10"));
+    h.get_by_label_contains("unclosed array table");
+    h.get_by_label("Open file");
+    h.get_by_label("Show in folder");
+    h.get_by_label("Try again");
+    assert!(h.query_by_label("No saved sessions yet.").is_none());
+    h.get_by_label("Show in folder").click();
+    h.run_steps(2);
+    assert_eq!(h.state().revealed_for_test(), Some(place.dir.clone()));
+    h.get_by_label("Open file").click();
+    h.run_steps(2);
+    assert_eq!(h.state().revealed_for_test(), Some(place.config_file()));
+}
+
+#[test]
+fn try_again_reads_a_repaired_settings_file() {
+    let place = damaged_location();
+    let mut h = harness(App::new(place.clone()));
+    h.run_steps(3);
+    let mut fixed = App::new(location());
+    fixed.config.add_folder(None, "back");
+    linecon_config::save(&place.config_file(), &fixed.config).unwrap();
+    h.get_by_label("Try again").click();
+    h.run_steps(3);
+    assert!(h.query_by_label_contains("could not be read").is_none());
+    assert!(h.state().config_has_folder_for_test("back"));
+    // And saving works again.
+    assert!(h.state().can_save_for_test());
+}
+
 fn serial_session(line: &str) -> (Sample, Id) {
     let mut s = sample();
     let id = s

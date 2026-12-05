@@ -255,10 +255,51 @@ fn take_instance_lock(location: &ConfigLocation, tries: u32) -> Option<Option<st
     None
 }
 
+/// A settings file that could not be read, split up so it can be explained.
+#[derive(Debug, Clone)]
+pub(super) struct ConfigProblem {
+    pub path: std::path::PathBuf,
+    /// Where the parser stopped, when it said.
+    pub position: Option<(usize, usize)>,
+    /// What the parser or the system said, as it said it.
+    pub detail: String,
+}
+
+impl ConfigProblem {
+    fn from_error(error: &linecon_config::StoreError) -> Self {
+        use linecon_config::StoreError;
+        match error {
+            StoreError::Damaged(path, detail) => Self {
+                path: path.clone(),
+                position: parse_position(detail),
+                detail: detail.clone(),
+            },
+            StoreError::Io(path, e) => Self {
+                path: path.clone(),
+                position: None,
+                detail: e.to_string(),
+            },
+            StoreError::Encode(e) => Self {
+                path: std::path::PathBuf::new(),
+                position: None,
+                detail: e.clone(),
+            },
+        }
+    }
+}
+
+/// The line and column in "TOML parse error at line 108, column 11".
+fn parse_position(text: &str) -> Option<(usize, usize)> {
+    let rest = text.split("at line ").nth(1)?;
+    let (line, rest) = rest.split_once(", column ")?;
+    let column: String = rest.chars().take_while(char::is_ascii_digit).collect();
+    Some((line.trim().parse().ok()?, column.parse().ok()?))
+}
+
 pub struct App {
     pub config: Config,
     location: ConfigLocation,
-    config_error: Option<String>,
+    config_error: Option<ConfigProblem>,
     save_error: Option<String>,
     last_failed_save: Option<Instant>,
     saver: saver::Saver,
@@ -546,7 +587,7 @@ impl App {
     pub fn new(location: ConfigLocation) -> Self {
         let (config, config_error) = match linecon_config::load(&location.config_file()) {
             Ok(config) => (config, None),
-            Err(e) => (Config::default(), Some(e.to_string())),
+            Err(e) => (Config::default(), Some(ConfigProblem::from_error(&e))),
         };
         let instance_lock = take_instance_lock(&location, LOCK_TRIES);
         crate::openssh_keys::set_cache_dir(location.config_file().with_file_name("converted-keys"));
@@ -723,7 +764,28 @@ impl App {
                     "The other window has closed. This window can now save settings.".to_string()
                 });
             }
-            Err(e) => self.config_error = Some(e.to_string()),
+            Err(e) => self.config_error = Some(ConfigProblem::from_error(&e)),
+        }
+    }
+
+    /// Reads the settings file again after the person has repaired it. Edits made while it
+    /// could not be read are not kept, as keeping them would replace what is in the file.
+    pub(super) fn retry_config(&mut self) {
+        match linecon_config::load(&self.location.config_file()) {
+            Ok(config) => {
+                let had_edits = self.dirty;
+                self.config = config;
+                self.config_error = None;
+                self.dirty = false;
+                self.inspector = None;
+                self.takeover_note = Some(if had_edits {
+                    "The settings file was read. Changes made before this were not saved."
+                        .to_string()
+                } else {
+                    "The settings file was read.".to_string()
+                });
+            }
+            Err(e) => self.config_error = Some(ConfigProblem::from_error(&e)),
         }
     }
 
