@@ -2,6 +2,15 @@
 
 use super::*;
 
+/// A count with its noun, so one reads as one: "1 session", "2 sessions".
+fn counted(n: usize, noun: &str) -> String {
+    if n == 1 {
+        format!("1 {noun}")
+    } else {
+        format!("{n} {noun}s")
+    }
+}
+
 /// What dropping the held files would do, told from their names.
 /// `upload_to` is the remote folder when a file browser has focus.
 fn drop_hint(hovered: &[Option<std::path::PathBuf>], upload_to: Option<&str>) -> Option<String> {
@@ -59,15 +68,17 @@ impl App {
                 self.error = None;
                 self.info = Some(
                     format!(
-                        "Imported {} sessions and {} logins. Passwords do not travel.{}",
-                        result.sessions,
-                        result.new_logins,
+                        "Imported {} and {}. Passwords do not travel.{}",
+                        counted(result.sessions, "session"),
+                        counted(result.new_logins, "login"),
                         match result.removed_forwards {
                             0 => String::new(),
+                            1 => " 1 port forward was left out: add it if you want it.".to_string(),
                             n => format!(" {n} port forwards were left out: add any you want."),
                         },
                     ) + &match result.removed_share_paths {
                         0 => String::new(),
+                        1 => " 1 path on a network share was left out.".to_string(),
                         n => format!(" {n} paths on a network share were left out."),
                     },
                 );
@@ -109,7 +120,7 @@ impl App {
         };
         let added = linecon_config::import::merge_snippets(list, snippets);
         self.dirty = true;
-        self.info = Some(format!("Added {added} snippets"));
+        self.info = Some(format!("Added {}", counted(added, "snippet")));
     }
 
     pub(super) fn finish_import(&mut self, result: linecon_config::import::ImportResult) {
@@ -159,6 +170,7 @@ impl App {
         };
         let shares = match shares {
             0 => String::new(),
+            1 => ". 1 path on a network share was left out".to_string(),
             n => format!(". {n} paths on a network share were left out"),
         };
         self.info = Some(format!(
@@ -282,6 +294,18 @@ impl App {
         self.themes.retain(|t| t.name != name);
         self.themes.push(theme);
         Ok(name)
+    }
+}
+
+#[cfg(test)]
+mod count_tests {
+    use super::counted;
+
+    #[test]
+    fn one_reads_as_one() {
+        assert_eq!(counted(1, "session"), "1 session");
+        assert_eq!(counted(0, "login"), "0 logins");
+        assert_eq!(counted(2, "snippet"), "2 snippets");
     }
 }
 

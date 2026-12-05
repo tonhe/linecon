@@ -7069,6 +7069,34 @@ fn a_second_window_takes_over_when_the_first_closes() {
     assert!(!saved.contains("lost in the second window"));
 }
 
+#[test]
+fn notices_with_a_count_of_one_use_the_singular() {
+    let bundle = r#"format = "linecon-sessions-1"
+
+[[nodes]]
+kind = "session"
+id = 2
+name = "sw1"
+[nodes.target]
+protocol = "ssh"
+host = "sw1.example"
+"#;
+    let mut app = App::new(location());
+    app.import_bundle_for_test(bundle);
+    let info = app.info_for_test().unwrap().to_string();
+    assert!(
+        info.starts_with("Imported 1 session and 0 logins."),
+        "{info}"
+    );
+
+    let mut app = App::new(location());
+    app.import_snippets_for_test(vec![linecon_config::Snippet {
+        name: "one".into(),
+        text: "show version".into(),
+    }]);
+    assert_eq!(app.info_for_test(), Some("Added 1 snippet"));
+}
+
 fn hover(h: &mut egui_kittest::Harness<'_, App>, path: Option<&str>) {
     h.input_mut().hovered_files.push(egui::HoveredFile {
         path: path.map(std::path::PathBuf::from),
