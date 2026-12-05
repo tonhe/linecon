@@ -90,4 +90,4 @@
 - Pageant and the 1Password agent are untested.
 - Importers are tested against samples written from the formats, not exports from real installs.
 - MCP is tested with its own client code and has not been run against a real MCP client.
-- Saved passwords are not used through a jump host, because the prompt may be the jump host's.
+- Saved passwords are not used through a jump host, because the prompt may be the jump host's. The prompt card says so (#338).
