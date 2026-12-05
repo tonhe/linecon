@@ -281,6 +281,7 @@ fn prompts_and_host_keys_appear_as_cards() {
         fields: vec![PromptField {
             text: "admin@10.20.0.2's password: ".into(),
             echo: false,
+            hover: None,
         }],
     }));
     h.run_steps(3);
@@ -1587,6 +1588,7 @@ fn password_prompt_harness(jump: bool) -> Harness<'static, App> {
         fields: vec![PromptField {
             text: "admin@sw1's password: ".into(),
             echo: false,
+            hover: None,
         }],
     }));
     let mut h = harness(s.app);
@@ -1639,6 +1641,7 @@ fn the_show_button_goes_back_to_hidden_after_the_prompt_closes() {
         fields: vec![PromptField {
             text: "admin@sw1's password: ".into(),
             echo: false,
+            hover: None,
         }],
     }));
     h.run_steps(3);
@@ -1657,6 +1660,7 @@ fn an_echoed_prompt_field_has_no_show_button() {
         fields: vec![PromptField {
             text: "login: ".into(),
             echo: true,
+            hover: None,
         }],
     }));
     let mut h = harness(s.app);
@@ -1676,6 +1680,7 @@ fn a_wrong_key_passphrase_is_an_error_apart_from_the_help_text() {
         fields: vec![PromptField {
             text: "Passphrase".into(),
             echo: false,
+            hover: None,
         }],
     }));
     let mut h = harness(s.app);
@@ -1727,6 +1732,7 @@ fn converted_key_prompt() -> Prompt {
         fields: vec![PromptField {
             text: "Passphrase".into(),
             echo: false,
+            hover: None,
         }],
     }
 }
@@ -1740,8 +1746,36 @@ fn putty_key_prompt() -> Prompt {
         fields: vec![PromptField {
             text: "Passphrase for key \"lab@bench\": ".into(),
             echo: false,
+            hover: None,
         }],
     }
+}
+
+/// The key prompt's label is short; hovering it shows the whole path (#468).
+#[test]
+fn the_key_prompt_label_shows_the_full_key_path_on_hover() {
+    let mut prompt = converted_key_prompt();
+    prompt.fields[0].hover = Some("/home/sam/.ssh/keys/lab/id_ed25519".into());
+    let mut h = key_login_harness(prompt, "/keys/id_ed25519", |_| {});
+    assert!(h
+        .query_by_label_contains("/home/sam/.ssh/keys/lab/id_ed25519")
+        .is_none());
+    // The label is the one node with this value that is not the field itself.
+    h.get_all_by_value("Passphrase").next().unwrap().hover();
+    h.run_steps(8);
+    h.get_by_label_contains("/home/sam/.ssh/keys/lab/id_ed25519");
+}
+
+/// PuTTY's own wording puts the whole path in the label. The card shows "Passphrase" and keeps
+/// the path for hover, in the terminal and in the file browser alike (#312).
+#[test]
+fn a_putty_key_prompt_gets_the_short_label_and_the_path_on_hover() {
+    let mut h = key_login_harness(putty_key_prompt(), "/keys/id_ed25519", |_| {});
+    assert!(h.query_by_label_contains("Passphrase for key").is_none());
+    assert!(h.query_by_label_contains("lab@bench").is_none());
+    h.get_all_by_value("Passphrase").next().unwrap().hover();
+    h.run_steps(8);
+    h.get_by_label("lab@bench");
 }
 
 fn is_ticked(h: &Harness<'_, App>, label: &str) -> bool {
@@ -1790,6 +1824,7 @@ fn a_password_prompt_offers_the_login_not_the_passphrase() {
         fields: vec![PromptField {
             text: "lab@10.20.0.2's password: ".into(),
             echo: false,
+            hover: None,
         }],
     };
     let h = key_login_harness(password, "/keys/id_ed25519", |_| {});
@@ -1993,6 +2028,7 @@ fn enter_answers_the_password_prompt() {
         fields: vec![PromptField {
             text: "admin@sw1's password: ".into(),
             echo: false,
+            hover: None,
         }],
     }));
     let mut h = harness(s.app);
@@ -4594,6 +4630,58 @@ fn the_close_pane_command_asks_for_a_connected_session_and_can_be_turned_off() {
     assert_eq!(h.state().tab_count(), 0, "closed without a question");
 }
 
+/// The close question's buttons sit at the right edge of the dialog, in the order the
+/// platform's users expect: Cancel then the action, except on Windows.
+#[test]
+fn the_close_question_has_its_buttons_at_the_right_in_the_platform_order() {
+    use egui_kittest::kittest::NodeT;
+    let mut app = App::new(location());
+    app.add_demo_tab("core-sw1", None, b"");
+    app.set_all_live_for_test();
+    let mut h = harness(app);
+    h.run_steps(3);
+    h.state_mut()
+        .run_command_for_test(&egui::Context::default(), crate::app::Command::ClosePane);
+    h.run_steps(3);
+    let bounds = |label: &str| {
+        h.get_by_label(label)
+            .accesskit_node()
+            .bounding_box()
+            .unwrap()
+    };
+    let (close, cancel) = (bounds("Close"), bounds("Cancel"));
+    let text = bounds("Close core-sw1? The session is connected.");
+    // The dialog's inner width is 340 points (the harness draws at 2 pixels per point), so a
+    // right-aligned row ends 680 pixels after the text starts.
+    let right = text.x0 + 340.0 * 2.0;
+    let (first, second) = if cfg!(windows) {
+        (close, cancel)
+    } else {
+        (cancel, close)
+    };
+    assert!(first.x1 < second.x0, "{first:?} {second:?}");
+    assert!(
+        (second.x1 - right).abs() < 2.0,
+        "{second:?} should end at {right}, text {text:?}"
+    );
+}
+
+/// "Don't ask again" says what it covers and where to turn the question back on.
+#[test]
+fn the_close_question_says_what_dont_ask_again_covers() {
+    let mut app = App::new(location());
+    app.add_demo_tab("core-sw1", None, b"");
+    app.set_all_live_for_test();
+    let mut h = harness(app);
+    h.run_steps(3);
+    h.state_mut()
+        .run_command_for_test(&egui::Context::default(), crate::app::Command::ClosePane);
+    h.run_steps(3);
+    h.get_by_label(
+        "Applies to quitting and to closing tabs and panes. Turn it back on in Settings, General.",
+    );
+}
+
 /// The keyboard sits in the terminal when the question comes up. Return must take Cancel,
 /// and Shift+Tab then Return must reach Close, with nothing going to the session.
 #[test]
@@ -4620,14 +4708,21 @@ fn the_close_question_takes_the_keyboard_from_the_terminal() {
     h.state_mut()
         .run_command_for_test(&egui::Context::default(), crate::app::Command::ClosePane);
     h.run_steps(3);
-    h.key_press_modifiers(egui::Modifiers::SHIFT, egui::Key::Tab);
+    // Close comes before Cancel in the tab order on Linux and macOS, after it on Windows, where
+    // the buttons are added the other way round so Close sits on the left.
+    let modifiers = if cfg!(windows) {
+        egui::Modifiers::NONE
+    } else {
+        egui::Modifiers::SHIFT
+    };
+    h.key_press_modifiers(modifiers, egui::Key::Tab);
     h.run_steps(2);
     h.key_press(egui::Key::Enter);
     h.run_steps(3);
     assert_eq!(
         h.state().tab_count(),
         0,
-        "Shift+Tab then Return did not close"
+        "Tab to the Close button then Return did not close"
     );
 }
 
@@ -5369,10 +5464,118 @@ fn highlighting_is_a_terminal_setting_that_applies_at_once() {
             .value
     };
     assert!(!resolved(&h), "off unless asked for");
+    h.get_by_label("Highlight states and addresses")
+        .scroll_to_me();
+    h.run_steps(3);
     h.get_by_label("Highlight states and addresses").click();
     h.run_steps(3);
     assert!(resolved(&h));
     screenshot(&mut h, "highlighting");
+}
+
+/// Right-clicks the middle of the first pane of the first window.
+fn right_click_terminal(h: &mut Harness<'static, App>) {
+    let at = h.state().window_pane_rects_for_test(0)[0].1.center();
+    h.hover_at(at);
+    h.run();
+    for pressed in [true, false] {
+        h.event(egui::Event::PointerButton {
+            pos: at,
+            button: egui::PointerButton::Secondary,
+            pressed,
+            modifiers: egui::Modifiers::NONE,
+        });
+        h.run();
+    }
+    h.run_steps(2);
+}
+
+#[test]
+fn right_click_menu_is_an_option_and_paste_stays_the_default() {
+    let s = sample();
+    let core_sw = s.core_sw;
+    let mut app = s.app;
+    app.add_demo_tab("core-sw1", Some(core_sw), b"hello\r\n");
+    let mut h = harness(app);
+    h.run_steps(3);
+    assert_eq!(
+        h.state()
+            .config_for_test()
+            .resolve(core_sw)
+            .unwrap()
+            .right_click
+            .value,
+        linecon_config::RightClick::Paste
+    );
+    right_click_terminal(&mut h);
+    assert!(
+        h.query_by_label("Copy").is_none(),
+        "no menu while right-click pastes"
+    );
+    h.state_mut()
+        .config
+        .overrides_mut(core_sw)
+        .unwrap()
+        .right_click = Some(linecon_config::RightClick::Menu);
+    h.run_steps(3);
+    right_click_terminal(&mut h);
+    assert!(h.query_by_label("Copy").is_some(), "the menu has Copy");
+    assert!(h.query_by_label("Paste").is_some(), "the menu has Paste");
+}
+
+#[test]
+fn backspace_key_is_a_terminal_setting_that_applies_to_the_session() {
+    let s = sample();
+    let core_sw = s.core_sw;
+    let mut app = s.app;
+    app.inspect(core_sw);
+    let mut h = harness(app);
+    h.run_steps(3);
+    h.get_by_label("Terminal").click();
+    h.run_steps(3);
+    let resolved = |h: &Harness<'static, App>| {
+        h.state()
+            .config_for_test()
+            .resolve(core_sw)
+            .unwrap()
+            .backspace_key
+            .value
+    };
+    assert_eq!(resolved(&h), linecon_config::BackspaceKey::Delete);
+    let choice = h.get_by_label("Ctrl+H (^H)");
+    choice.scroll_to_me();
+    h.run_steps(3);
+    h.get_by_label("Ctrl+H (^H)").click();
+    h.run_steps(3);
+    assert_eq!(resolved(&h), linecon_config::BackspaceKey::CtrlH);
+}
+
+#[test]
+fn window_appearance_is_in_global_settings_and_the_palette_marks_it() {
+    let mut app = sample().app;
+    app.inspect_root_for_test();
+    let mut h = harness(app);
+    h.run_steps(3);
+    h.get_by_label("Terminal").click();
+    h.run_steps(3);
+    let marked = |h: &Harness<'static, App>| -> Vec<String> {
+        h.state()
+            .palette_labels_for_test()
+            .into_iter()
+            .filter(|l| l.starts_with("Appearance: ") && l.ends_with("(in use)"))
+            .collect()
+    };
+    assert_eq!(marked(&h), ["Appearance: follow theme (in use)"]);
+    let dark = h.get_by_label("Dark");
+    dark.scroll_to_me();
+    h.run_steps(3);
+    h.get_by_label("Dark").click();
+    h.run_steps(3);
+    assert_eq!(
+        h.state().config_for_test().appearance,
+        linecon_config::Appearance::Dark
+    );
+    assert_eq!(marked(&h), ["Appearance: dark (in use)"]);
 }
 
 #[test]
@@ -6579,7 +6782,13 @@ fn a_drag_selects_from_the_press_point() {
     let mut anchor: Option<Point> = None;
     let shown = pane.clone();
     let pane_id = egui::Id::unique("pane");
+    let fonts = std::cell::Cell::new(false);
     let mut h = Harness::new_ui(|ui| {
+        // The terminal draws with the app's own fonts, which take effect from the next frame.
+        if !fonts.replace(true) {
+            crate::style::install_fonts(ui.ctx(), None);
+            return;
+        }
         let area = ui.max_rect();
         let font = egui::FontId::monospace(14.0);
         cell.set(cell_size(ui, &font));
@@ -6592,6 +6801,7 @@ fn a_drag_selects_from_the_press_point() {
             &theme,
             14.0,
             false,
+            Default::default(),
             true,
             &Default::default(),
             &mut anchor,
@@ -6846,7 +7056,7 @@ fn deleting_a_used_login_asks_and_names_what_is_affected() {
     let mut h = harness(app);
     h.run_steps(3);
     choose_section(&mut h, "Logins");
-    h.get_by_label("ops").click();
+    h.get_by_label_contains("ops \u{b7} ").click();
     h.run_steps(3);
     h.get_by_label("Delete login").scroll_to_me();
     h.run_steps(3);
@@ -6878,7 +7088,7 @@ fn a_login_nothing_uses_is_deleted_without_asking() {
     let mut h = harness(app);
     h.run_steps(3);
     choose_section(&mut h, "Logins");
-    h.get_by_label("spare").click();
+    h.get_by_label_contains("spare \u{b7} ").click();
     h.run_steps(3);
     h.get_by_label("Delete login").scroll_to_me();
     h.run_steps(3);
@@ -7604,6 +7814,7 @@ fn prompt_card_fits(instruction_lines: usize, fields: usize, size: egui::Vec2) {
             .map(|n| PromptField {
                 text: format!("Field {n}: "),
                 echo: true,
+                hover: None,
             })
             .collect(),
         error: None,
@@ -8892,6 +9103,7 @@ fn tab_window_move_keeps_prompt_card_text() {
         fields: vec![PromptField {
             text: "Username: ".into(),
             echo: true,
+            hover: None,
         }],
     }));
     let mut h = harness(app);
@@ -11735,7 +11947,7 @@ fn sheet_stays_under_its_own_dialogs() {
     let mut h = harness(app);
     h.run_steps(3);
     choose_section(&mut h, "Logins");
-    h.get_by_label("Lab login").click();
+    h.get_by_label_contains("Lab login \u{b7} ").click();
     h.run_steps(3);
     h.get_by_label("Delete login").click();
     h.run_steps(3);
@@ -11766,7 +11978,7 @@ fn sheet_stays_under_its_own_dialogs() {
     let login = h.state_mut().config.add_identity("Spare", "netops");
     h.state_mut().config.settings.identity = Some(login);
     h.run_steps(3);
-    h.get_by_label("Spare").click();
+    h.get_by_label_contains("Spare \u{b7} ").click();
     h.run_steps(3);
     h.get_by_label("Delete login").click();
     h.run_steps(3);
@@ -12510,7 +12722,7 @@ fn login_form_harness(password: bool, key: bool, locked: bool) -> (Harness<'stat
     let mut h = harness(app);
     h.run_steps(3);
     choose_section(&mut h, "Logins");
-    h.get_by_label("ops").click();
+    h.get_by_label_contains("ops \u{b7} ").click();
     h.run_steps(3);
     (h, ops)
 }
@@ -12957,6 +13169,105 @@ fn every_divider_key_is_shown_in_the_session_menu() {
     }
 }
 
+/// The fixed-width fonts "installed" for the terminal font tests: JetBrains Mono, regular and
+/// bold, standing in for a font on the system.
+fn installed_fonts() -> crate::fonts::SystemFonts {
+    let mut db = fontdb::Database::new();
+    db.load_font_data(include_bytes!("../assets/fonts/JetBrainsMono-Regular.ttf").to_vec());
+    db.load_font_data(include_bytes!("../assets/fonts/JetBrainsMono-Bold.ttf").to_vec());
+    crate::fonts::SystemFonts::from_database(db)
+}
+
+/// The first font the terminal draws a family with.
+fn terminal_font_of(h: &Harness<'static, App>, family: &str) -> String {
+    let family = egui::FontFamily::Name(family.into());
+    h.ctx
+        .fonts(|f| f.definitions().families[&family][0].clone())
+}
+
+#[test]
+fn the_terminal_font_can_be_chosen_from_the_installed_ones() {
+    use egui::accesskit::Role;
+    let mut app = App::new(location());
+    app.set_system_fonts_for_test(installed_fonts());
+    let mut h = harness(app);
+    h.run_steps(3);
+    assert_eq!(
+        terminal_font_of(&h, crate::style::MONO_REGULAR),
+        "jetbrains"
+    );
+    h.state_mut().inspect_root_for_test();
+    h.run_steps(3);
+    h.get_by_label("Terminal").click();
+    h.run_steps(3);
+    row_control(&h, Role::ComboBox, "Font").click();
+    h.run_steps(3);
+    h.get_by_label("JetBrains Mono").click();
+    h.run_steps(3);
+    assert_eq!(
+        h.state().config.terminal_font.as_deref(),
+        Some("JetBrains Mono")
+    );
+    assert_eq!(
+        terminal_font_of(&h, crate::style::MONO_REGULAR),
+        "term-mono-regular"
+    );
+
+    row_control(&h, Role::ComboBox, "Font").click();
+    h.run_steps(3);
+    h.get_by_label(crate::app::BUILT_IN_FONT).click();
+    h.run_steps(3);
+    assert_eq!(h.state().config.terminal_font, None);
+    assert_eq!(
+        terminal_font_of(&h, crate::style::MONO_REGULAR),
+        "jetbrains"
+    );
+}
+
+#[test]
+fn a_saved_terminal_font_is_used_from_the_start() {
+    let mut app = App::new(location());
+    app.set_system_fonts_for_test(installed_fonts());
+    app.config.terminal_font = Some("JetBrains Mono".into());
+    let mut h = harness(app);
+    h.run_steps(3);
+    for family in [
+        crate::style::MONO_REGULAR,
+        crate::style::MONO_BOLD,
+        crate::style::MONO_ITALIC,
+        crate::style::MONO_BOLD_ITALIC,
+    ] {
+        assert_eq!(terminal_font_of(&h, family), format!("term-{family}"));
+    }
+}
+
+#[test]
+fn a_saved_terminal_font_that_is_not_installed_falls_back_and_says_so() {
+    let mut app = App::new(location());
+    app.set_system_fonts_for_test(installed_fonts());
+    app.config.terminal_font = Some("Missing Mono".into());
+    let mut h = harness(app);
+    h.run_steps(3);
+    assert_eq!(
+        terminal_font_of(&h, crate::style::MONO_REGULAR),
+        "jetbrains"
+    );
+    h.state_mut().inspect_root_for_test();
+    h.run_steps(3);
+    h.get_by_label("Terminal").click();
+    h.run_steps(3);
+    assert!(h
+        .query_by_label(
+            "Missing Mono is not installed on this computer, so the built-in font is used."
+        )
+        .is_some());
+    // The choice is kept, for when the font is installed again.
+    assert_eq!(
+        h.state().config.terminal_font.as_deref(),
+        Some("Missing Mono")
+    );
+}
+
 /// Answers a prompt through the card with "Remember this login" ticked, as a person
 /// would, then lets the device accept it. Returns the app and the pane's login.
 fn remember_through_the_card(
@@ -12998,6 +13309,7 @@ fn hidden(text: &str) -> PromptField {
     PromptField {
         text: text.into(),
         echo: false,
+        hover: None,
     }
 }
 
@@ -13019,6 +13331,7 @@ fn remembering_a_username_and_password_prompt_saves_both_and_reconnect_answers_i
         PromptField {
             text: "Username: ".into(),
             echo: true,
+            hover: None,
         },
         hidden("Password: "),
     ];
@@ -13180,6 +13493,38 @@ fn layout_restore_keeps_two_panes_of_one_session() {
 }
 
 #[test]
+fn an_empty_new_login_is_not_kept_when_the_settings_close() {
+    let mut s = sample();
+    let id = s.core_sw;
+    s.app.inspect(id);
+    let before = s.app.config.identities.len();
+    let mut h = harness(s.app);
+    h.run_steps(3);
+    // Pressing New login twice leaves one blank login, not two.
+    h.get_by_label("New login").click();
+    h.run_steps(3);
+    h.get_by_label("New login").click();
+    h.run_steps(3);
+    assert_eq!(h.state().config.identities.len(), before + 1);
+    assert!(
+        h.get_by_label("Username").is_focused(),
+        "the keyboard is not in the Username field"
+    );
+    h.key_press(egui::Key::Escape);
+    h.run_steps(3);
+    assert_eq!(
+        h.state().config.identities.len(),
+        before,
+        "an empty login stayed after the settings closed"
+    );
+    assert_eq!(
+        h.state().config.session(id).unwrap().settings.identity,
+        None,
+        "the session still points at the dropped login"
+    );
+}
+
+#[test]
 fn layout_restore_quick_connection_by_host_and_user() {
     let place = location();
     {
@@ -13298,4 +13643,103 @@ fn layout_restore_old_file_still_offers_the_list() {
         h.run_steps(8);
         assert_eq!(h.state().tab_shapes_for_test(), vec!["lab-a".to_string()]);
     }
+}
+
+#[test]
+fn a_new_login_with_a_username_is_kept_when_the_settings_close() {
+    let mut s = sample();
+    let id = s.core_sw;
+    s.app.inspect(id);
+    let before = s.app.config.identities.len();
+    let mut h = harness(s.app);
+    h.run_steps(3);
+    h.get_by_label("New login").click();
+    h.run_steps(3);
+    h.get_by_label("Username").click();
+    h.get_by_label("Username").type_text("netops");
+    h.run_steps(3);
+    h.key_press(egui::Key::Escape);
+    h.run_steps(3);
+    assert_eq!(h.state().config.identities.len(), before + 1);
+}
+
+#[test]
+fn all_logins_rows_say_who_what_is_saved_and_where_it_is_used() {
+    let (mut app, ops) = app_with_used_login();
+    app.config.identity_mut(ops).unwrap().username = "netops".into();
+    app.config.identity_mut(ops).unwrap().has_password = true;
+    let lab = app.config.add_identity("lab key", "lab");
+    app.config.identity_mut(lab).unwrap().key_file = "/keys/lab".into();
+    let mut h = harness(app);
+    h.run_steps(3);
+    choose_section(&mut h, "Logins");
+    h.get_by_label(
+        "ops \u{b7} netops \u{b7} password saved \u{b7} used by 2 sessions and 1 folder",
+    );
+    h.get_by_label("lab key \u{b7} lab \u{b7} key file \u{b7} not used");
+}
+
+fn key_file_form(path: &str) -> Harness<'static, App> {
+    let mut app = App::new(location());
+    app.use_vault(Box::<MemoryStore>::default());
+    let login = app.config.add_identity("ops", "netops");
+    app.config.identity_mut(login).unwrap().key_file = path.to_string();
+    app.inspect_root_for_test();
+    let mut h = harness(app);
+    h.run_steps(3);
+    choose_section(&mut h, "Logins");
+    h.get_by_label_contains("ops \u{b7} ").click();
+    h.run_steps(3);
+    h
+}
+
+#[test]
+fn a_key_file_that_is_missing_or_not_a_key_is_flagged_under_the_field() {
+    let dir = std::env::temp_dir().join(format!("linecon-keycheck-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let missing = dir.join("does-not-exist.ppk");
+    let junk = dir.join("notes.txt");
+    std::fs::write(&junk, "just some text\n").unwrap();
+    let good = dir.join("id_ed25519");
+    std::fs::write(
+        &good,
+        "-----BEGIN OPENSSH PRIVATE KEY-----\nAAAA\n-----END OPENSSH PRIVATE KEY-----\n",
+    )
+    .unwrap();
+
+    let h = key_file_form(&missing.to_string_lossy());
+    h.get_by_label_contains("No file at this path.");
+    let h = key_file_form(&junk.to_string_lossy());
+    h.get_by_label_contains("This doesn't look like a .ppk or OpenSSH private key.");
+    let h = key_file_form(&good.to_string_lossy());
+    assert!(h.query_by_label_contains("No file at this path.").is_none());
+    assert!(h.query_by_label_contains("look like").is_none());
+    let h = key_file_form("");
+    assert!(h.query_by_label_contains("No file at this path.").is_none());
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn a_typed_password_says_it_is_not_saved_until_save_password_is_pressed() {
+    let mut app = App::new(location());
+    app.use_vault(Box::<MemoryStore>::default());
+    app.config.add_identity("ops", "netops");
+    app.inspect_root_for_test();
+    let mut h = harness(app);
+    h.run_steps(3);
+    choose_section(&mut h, "Logins");
+    h.get_by_label_contains("ops \u{b7} ").click();
+    h.run_steps(3);
+    assert!(h.query_by_label("Not saved yet").is_none());
+    h.get_by_role(egui::accesskit::Role::PasswordInput)
+        .scroll_to_me();
+    h.run_steps(3);
+    h.get_by_role(egui::accesskit::Role::PasswordInput).click();
+    h.get_by_role(egui::accesskit::Role::PasswordInput)
+        .type_text("hunter2");
+    h.run_steps(3);
+    h.get_by_label("Not saved yet");
+    h.get_by_label("Save password").click();
+    h.run_steps(3);
+    assert!(h.query_by_label("Not saved yet").is_none());
 }
