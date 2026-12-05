@@ -84,16 +84,57 @@ fn is_key_prompt(prompt: &Prompt) -> bool {
         && prompt.fields[0].text.starts_with("Passphrase for key \"")
 }
 
-/// Whether to answer this prompt with the saved password. Only once per
+/// What the saved login can answer.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum AutoAnswer {
+    /// A single hidden password field.
+    Password,
+    /// A visible username field followed by a hidden password field, asked together.
+    UserAndPassword,
+}
+
+impl AutoAnswer {
+    /// The answers, one per field. `None` when the prompt wants a username and there is none.
+    pub fn answers(self, username: Option<&str>, password: &str) -> Option<Vec<String>> {
+        match self {
+            AutoAnswer::Password => Some(vec![password.to_string()]),
+            AutoAnswer::UserAndPassword => username
+                .filter(|u| !u.is_empty())
+                .map(|u| vec![u.to_string(), password.to_string()]),
+        }
+    }
+}
+
+/// Whether to answer this prompt with the saved password, and in what shape. Only once per
 /// connection, so a wrong password falls back to the user instead of locking the
 /// account. Never through a jump host, because the prompt could be the jump
-/// host's own and the password would go to the wrong machine.
-pub fn should_auto_answer(prompt: &Prompt, already_tried: bool, through_proxy: bool) -> bool {
-    !already_tried
-        && !through_proxy
-        && prompt.fields.len() == 1
-        && !prompt.fields[0].echo
-        && prompt.fields[0].text.to_lowercase().contains("password")
+/// host's own and the password would go to the wrong machine. Any other question goes to
+/// the person.
+pub fn auto_answer_kind(
+    prompt: &Prompt,
+    already_tried: bool,
+    through_proxy: bool,
+) -> Option<AutoAnswer> {
+    if already_tried || through_proxy {
+        return None;
+    }
+    let asks = |field: &linecon_engine::PromptField, words: &[&str]| {
+        let text = field.text.to_lowercase();
+        words.iter().any(|w| text.contains(w))
+    };
+    match prompt.fields.as_slice() {
+        [pw] if !pw.echo && asks(pw, &["password"]) => Some(AutoAnswer::Password),
+        [user, pw]
+            if user.echo
+                && asks(user, &["user", "login"])
+                && !asks(user, &["password"])
+                && !pw.echo
+                && asks(pw, &["password"]) =>
+        {
+            Some(AutoAnswer::UserAndPassword)
+        }
+        _ => None,
+    }
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -651,14 +692,15 @@ fn pump(session: Arc<Session>, shared: Arc<PaneShared>, spec: PaneSpec, repaint:
                     session.answer_prompt(&[passphrase.as_str()]);
                     continue;
                 }
-                let saved = spec
-                    .password
-                    .as_ref()
-                    .filter(|_| should_auto_answer(&prompt, tried_password, through_proxy))
-                    .and_then(|lookup| lookup());
-                if let Some(password) = saved {
+                let saved = auto_answer_kind(&prompt, tried_password, through_proxy)
+                    .zip(spec.password.as_ref().and_then(|lookup| lookup()))
+                    .and_then(|(kind, password)| {
+                        kind.answers(spec.settings.get("UserName"), password.as_str())
+                    });
+                if let Some(answers) = saved {
                     tried_password = true;
-                    session.answer_prompt(&[password.as_str()]);
+                    let answers: Vec<&str> = answers.iter().map(String::as_str).collect();
+                    session.answer_prompt(&answers);
                 } else {
                     // Asked again after the saved one was sent: it was refused.
                     password_refused |= tried_password;
@@ -799,30 +841,56 @@ mod tests {
     #[test]
     fn answers_only_a_first_hidden_password_prompt() {
         let password = prompt("admin@sw1's password: ", false);
-        assert!(should_auto_answer(&password, false, false));
-        assert!(should_auto_answer(
-            &prompt("Password: ", false),
-            false,
-            false
-        ));
+        assert!(auto_answer_kind(&password, false, false).is_some());
+        assert!(auto_answer_kind(&prompt("Password: ", false), false, false).is_some());
         // A rejected password goes to the user rather than being retried.
-        assert!(!should_auto_answer(&password, true, false));
+        assert!(auto_answer_kind(&password, true, false).is_none());
         // A jump host's prompt must not get the target's password.
-        assert!(!should_auto_answer(&password, false, true));
-        assert!(!should_auto_answer(
-            &prompt("login as: ", true),
-            false,
-            false
-        ));
-        assert!(!should_auto_answer(
-            &prompt("Passphrase for key: ", false),
-            false,
-            false
-        ));
-        assert!(!should_auto_answer(
-            &prompt("Verification code: ", false),
-            false,
-            false
-        ));
+        assert!(auto_answer_kind(&password, false, true).is_none());
+        assert!(auto_answer_kind(&prompt("login as: ", true), false, false).is_none());
+        assert!(auto_answer_kind(&prompt("Passphrase for key: ", false), false, false).is_none());
+        assert!(auto_answer_kind(&prompt("Verification code: ", false), false, false).is_none());
+    }
+
+    fn two_field(user: &str, user_echo: bool, pw: &str) -> Prompt {
+        let mut p = prompt(user, user_echo);
+        p.fields.push(PromptField {
+            text: pw.to_string(),
+            echo: false,
+        });
+        p
+    }
+
+    #[test]
+    fn a_username_and_password_asked_together_get_the_saved_login() {
+        let both = two_field("Username: ", true, "Password: ");
+        let kind = auto_answer_kind(&both, false, false);
+        assert_eq!(kind, Some(AutoAnswer::UserAndPassword));
+        assert_eq!(
+            kind.unwrap().answers(Some("admin"), "pw"),
+            Some(vec!["admin".to_string(), "pw".to_string()])
+        );
+        // No username to give: the person answers.
+        assert_eq!(kind.unwrap().answers(None, "pw"), None);
+        assert_eq!(kind.unwrap().answers(Some(""), "pw"), None);
+        // Once, and never through a jump host.
+        assert_eq!(auto_answer_kind(&both, true, false), None);
+        assert_eq!(auto_answer_kind(&both, false, true), None);
+    }
+
+    #[test]
+    fn other_two_field_prompts_still_go_to_the_person() {
+        for (a, a_echo, b) in [
+            ("Verification code: ", true, "Password: "),
+            ("Username: ", true, "Verification code: "),
+            ("Username: ", false, "Password: "),
+            ("New password: ", true, "Password: "),
+        ] {
+            let p = two_field(a, a_echo, b);
+            assert_eq!(auto_answer_kind(&p, false, false), None, "{a} {b}");
+        }
+        let mut three = two_field("Username: ", true, "Password: ");
+        three.fields.push(three.fields[1].clone());
+        assert_eq!(auto_answer_kind(&three, false, false), None);
     }
 }
