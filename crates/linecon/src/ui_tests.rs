@@ -12775,3 +12775,53 @@ fn every_divider_key_is_shown_in_the_session_menu() {
         );
     }
 }
+
+/// The open tab and its close button stay in view when the tab row gets narrower (#290).
+#[test]
+fn the_open_tab_stays_in_view_when_the_window_narrows() {
+    let mut app = App::new(location());
+    for n in 0..14 {
+        app.add_demo_tab(&format!("tab-{n:02}"), None, b"");
+    }
+    app.set_active_tab_for_test(13);
+    let mut h = harness(app);
+    h.run_steps(5);
+    h.set_size(egui::vec2(560.0, 380.0));
+    h.run_steps(5);
+    // The tab row is the topmost match; the all-tabs button ends the room it has.
+    let title = h
+        .get_all_by_label_contains("tab-13")
+        .min_by(|a, b| a.rect().min.y.total_cmp(&b.rect().min.y))
+        .expect("the open tab")
+        .rect();
+    let room_ends = h.get_by_label("All tabs").rect().min.x;
+    assert!(
+        title.max.x <= room_ends,
+        "the open tab {title:?} is past the end of the row at {room_ends}"
+    );
+}
+
+/// The all-tabs list opens with the open tab's row in view (#289).
+#[test]
+fn the_all_tabs_list_opens_at_the_open_tab() {
+    let mut app = App::new(location());
+    for n in 0..40 {
+        app.add_demo_tab(&format!("tab-{n:02}"), None, b"");
+    }
+    app.set_active_tab_for_test(20);
+    let mut h = harness(app);
+    h.run_steps(5);
+    h.get_by_label("All tabs").click();
+    h.run_steps(5);
+    // The list's row is the lowest match; the tab in the row above is not what is asked.
+    let row = h
+        .get_all_by_label_contains("tab-20")
+        .max_by(|a, b| a.rect().min.y.total_cmp(&b.rect().min.y))
+        .expect("a row for the open tab")
+        .rect();
+    let window = 720.0;
+    assert!(
+        row.min.y > 0.0 && row.max.y < window && row.min.y > 60.0,
+        "the open tab's row {row:?} is not in view"
+    );
+}
