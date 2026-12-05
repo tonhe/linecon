@@ -6826,6 +6826,23 @@ fn try_again_reads_a_repaired_settings_file() {
     assert!(h.state().can_save_for_test());
 }
 
+#[test]
+fn a_bad_jump_host_port_is_explained_in_a_sentence() {
+    let s = sample();
+    let id = s.core_sw;
+    let mut app = s.app;
+    app.inspect(id);
+    let mut h = harness(app);
+    h.run_steps(3);
+    h.get_all_by_label("SSH").next().unwrap().click();
+    h.run_steps(3);
+    h.get_by_label("Jump host").click();
+    h.run_steps(2);
+    h.get_by_label("Jump host").type_text("bastion.example:22x");
+    h.run_steps(3);
+    h.get_by_label("The port must be a number from 1 to 65535.");
+}
+
 fn serial_session(line: &str) -> (Sample, Id) {
     let mut s = sample();
     let id = s
