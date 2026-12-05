@@ -74,6 +74,8 @@ inheritable! {
     font_size: u16 = 14;
     scrollback_lines: u32 = 100_000;
     copy_on_select: bool = true;
+    right_click: RightClick = RightClick::Paste;
+    backspace_key: BackspaceKey = BackspaceKey::Delete;
     highlight_keywords: bool = false;
     jump_host: String = String::new();
     port_forwards: Vec<String> = Vec::new();
@@ -207,13 +209,7 @@ impl Resolved {
         if let (Some(identity), Protocol::Ssh) = (identity, target.protocol) {
             s.set("TryAgent", i32::from(identity.use_agent));
             if !identity.key_file.is_empty() {
-                // PuTTY takes the path literally, unlike a shell.
-                let path = match identity.key_file.strip_prefix("~/") {
-                    Some(rest) => directories::BaseDirs::new()
-                        .map(|d| d.home_dir().join(rest).display().to_string())
-                        .unwrap_or_else(|| identity.key_file.clone()),
-                    None => identity.key_file.clone(),
-                };
+                let path = identity.key_path();
                 s.set("PublicKeyFile", path);
             }
         }
@@ -581,5 +577,20 @@ mod tests {
             .unwrap()
             .engine_settings(&target(), "admin");
         assert_eq!(s.get("PortForwardings"), Some("L8080=web:80,D1080="));
+    }
+
+    #[test]
+    fn backspace_key_inherits_and_old_files_still_load() {
+        let mut t = tree();
+        assert_eq!(
+            t.config.resolve(t.sw).unwrap().backspace_key.value,
+            BackspaceKey::Delete
+        );
+        t.config.overrides_mut(t.site).unwrap().backspace_key = Some(BackspaceKey::CtrlH);
+        let r = t.config.resolve(t.sw).unwrap();
+        assert_eq!(r.backspace_key.value, BackspaceKey::CtrlH);
+        assert!(matches!(r.backspace_key.source, Source::Folder { .. }));
+        let o: Overrides = toml::from_str("").unwrap();
+        assert_eq!(o.backspace_key, None);
     }
 }

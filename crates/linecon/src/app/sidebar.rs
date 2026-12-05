@@ -807,20 +807,18 @@ impl App {
                 }
                 ui.label(RichText::new("This cannot be undone.").color(chrome.muted));
                 ui.add_space(12.0);
-                ui.horizontal(|ui| {
-                    let delete = egui::Button::new(RichText::new("Delete").color(chrome.danger));
-                    if ui.add(delete).clicked() {
-                        actions.push(TreeAction::Delete(id));
-                    }
-                    let keep = ui.button("Keep");
-                    // Enter takes the harmless answer.
-                    if ui.memory(|m| m.focused().is_none()) {
-                        keep.request_focus();
-                    }
-                    if keep.clicked() || keep_key {
-                        self.pending_delete = None;
-                    }
-                });
+                let delete = egui::Button::new(RichText::new("Delete").color(chrome.danger));
+                let (delete, keep) = super::overlays::confirm_buttons(ui, delete, "Keep");
+                if delete.clicked() {
+                    actions.push(TreeAction::Delete(id));
+                }
+                // Enter takes the harmless answer.
+                if ui.memory(|m| m.focused().is_none()) {
+                    keep.request_focus();
+                }
+                if keep.clicked() || keep_key {
+                    self.pending_delete = None;
+                }
             });
         }
         if let Some(id) = self.pending_connect_all {
@@ -832,19 +830,18 @@ impl App {
                     ui.set_width(340.0);
                     ui.label(RichText::new(format!("Open {} sessions?", ids.len())).size(15.0));
                     ui.add_space(12.0);
-                    ui.horizontal(|ui| {
-                        if ui.button("Open").clicked() {
-                            actions.push(TreeAction::ConnectAllNow(id));
-                        }
-                        let cancel = ui.button("Cancel");
-                        // Enter takes the harmless answer.
-                        if ui.memory(|m| m.focused().is_none()) {
-                            cancel.request_focus();
-                        }
-                        if cancel.clicked() || keep_key {
-                            self.pending_connect_all = None;
-                        }
-                    });
+                    let (open, cancel) =
+                        super::overlays::confirm_buttons(ui, egui::Button::new("Open"), "Cancel");
+                    if open.clicked() {
+                        actions.push(TreeAction::ConnectAllNow(id));
+                    }
+                    // Enter takes the harmless answer.
+                    if ui.memory(|m| m.focused().is_none()) {
+                        cancel.request_focus();
+                    }
+                    if cancel.clicked() || keep_key {
+                        self.pending_connect_all = None;
+                    }
                 },
             );
         }

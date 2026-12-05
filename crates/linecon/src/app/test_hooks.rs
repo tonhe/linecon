@@ -32,6 +32,14 @@ impl App {
         tab.layout.split(focused, new, false);
     }
 
+    /// Stands in for the fonts installed on this computer.
+    pub fn set_system_fonts_for_test(&mut self, fonts: crate::fonts::SystemFonts) {
+        let cell = std::sync::OnceLock::new();
+        let _ = cell.set(fonts);
+        self.system_fonts = Arc::new(cell);
+        self.font_scan_started = true;
+    }
+
     pub fn inspect_root_for_test(&mut self) {
         self.inspector = Some(InspectTarget::Root);
     }
@@ -113,14 +121,26 @@ impl App {
         self.finish_update_step(UpdateEvent::Checked { manual, result });
     }
 
+    /// Stops frames reading what the update thread sends, until
+    /// `hold_update_thread_result_for_test`. Call it before the thread starts: a thread that
+    /// fails at once can report before the next frame, which would read it first.
+    pub fn pause_update_results_for_test(&mut self) {
+        self.update_results_paused = true;
+    }
+
     /// Waits for the running update thread to report, and leaves what it sent waiting
-    /// for the next frame to pick up.
+    /// for the next frame to pick up. Needs `pause_update_results_for_test` first.
     pub fn hold_update_thread_result_for_test(&mut self) {
+        assert!(
+            self.update_results_paused,
+            "pause the update results before the thread starts"
+        );
         let rx = self.update_rx.take().expect("no update thread is running");
         let event = rx.recv().expect("the update thread sent nothing");
         let (tx, rx) = std::sync::mpsc::channel();
         tx.send(event).expect("the channel is open");
         self.update_rx = Some(rx);
+        self.update_results_paused = false;
     }
 
     /// Delivers the outcome of an install, as the install thread would. Like a real
@@ -179,6 +199,10 @@ impl App {
 
     pub fn manager_open_for_test(&self) -> bool {
         self.manager_open
+    }
+
+    pub fn menu_enabled_for_test(&self, command: &Command) -> bool {
+        self.menu_enabled(command)
     }
 
     pub fn run_command_for_test(&mut self, ctx: &egui::Context, command: Command) {
@@ -244,6 +268,16 @@ impl App {
     pub fn demo_pending(&mut self, pending: Pending) {
         let id = self.focused_pane().unwrap();
         *self.panes[&id].pane.shared.pending.lock().unwrap() = Some(pending);
+    }
+
+    /// Marks the pending prompt as asked again, as the pane does when a password is refused.
+    pub fn demo_refusal(&mut self, refusal: crate::pane::Refusal) {
+        let id = self.focused_pane().unwrap();
+        *self.panes[&id].pane.shared.refusal.lock().unwrap() = refusal;
+    }
+
+    pub fn remember_ticked_for_test(&self) -> bool {
+        self.panes[&self.focused_pane().unwrap()].remember_login
     }
 
     pub fn set_focused_auto_reconnect_for_test(&mut self) {
@@ -383,6 +417,10 @@ impl App {
 
     pub fn selected_node_for_test(&mut self, id: Id) {
         self.selected_node = Some(id);
+    }
+
+    pub fn reopen_offer_for_test(&self) -> Option<String> {
+        self.reopen_offer_text()
     }
 
     pub fn open_saved_for_test(&mut self, id: Id) {
@@ -945,6 +983,11 @@ impl App {
 
     pub fn window_title_for_test(&self, window: usize) -> String {
         self.window_title(window)
+    }
+
+    /// The title last sent to the main window.
+    pub fn main_title_for_test(&self) -> &str {
+        &self.main_title
     }
 
     pub fn tab_dragging_for_test(&self) -> bool {

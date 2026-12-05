@@ -458,3 +458,13 @@ fn short_h_is_help_like_long_help() {
     assert!(short.stderr.is_empty());
     assert!(!short.stdout.is_empty());
 }
+
+#[test]
+fn the_usage_text_names_open() {
+    let out = Command::new(binary()).arg("--help").output().unwrap();
+    let text = String::from_utf8_lossy(&out.stdout);
+    assert!(
+        text.contains("--open <session name or link>"),
+        "the usage text leaves out --open: {text}"
+    );
+}

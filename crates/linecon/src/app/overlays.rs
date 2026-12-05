@@ -24,6 +24,8 @@ pub(super) struct Unlock {
     pub(super) confirm_reset: bool,
     /// A secret waiting to be stored once the vault is open.
     pub(super) then_save: Option<ThenSave>,
+    /// A saved secret waiting to be removed once the vault is open.
+    pub(super) then_forget: Option<ThenForget>,
     /// The vault file being opened. Deriving its key takes a deliberate second or so.
     pub(super) opening: Option<
         std::sync::mpsc::Receiver<
@@ -37,6 +39,13 @@ pub(super) struct Unlock {
 pub(super) enum ThenSave {
     Password(Id, Zeroizing<String>, Option<PaneId>),
     KeyPassphrase(Id, Zeroizing<String>, Option<PaneId>),
+}
+
+/// A login's saved secret the user asked to forget while the vault was locked.
+#[derive(Clone, Copy)]
+pub(super) enum ThenForget {
+    Password(Id),
+    KeyPassphrase(Id),
 }
 
 /// The change passphrase dialog: the current passphrase, then the new one twice.
@@ -84,7 +93,72 @@ impl Unlock {
     }
 }
 
+/// The answer and Cancel of a yes-or-no question, at the right edge of the dialog in the
+/// order the platform's users expect: the answer on the left and Cancel on the right on
+/// Windows, Cancel on the left and the answer on the right on macOS and Linux.
+pub(super) fn confirm_buttons(
+    ui: &mut Ui,
+    answer: egui::Button<'_>,
+    cancel: &str,
+) -> (egui::Response, egui::Response) {
+    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+        // Added from the right edge inwards.
+        if cfg!(windows) {
+            let cancel = ui.button(cancel);
+            (ui.add(answer), cancel)
+        } else {
+            let answer = ui.add(answer);
+            (answer, ui.button(cancel))
+        }
+    })
+    .inner
+}
+
 impl App {
+    /// Removes a login's saved password or key passphrase. The vault must be open.
+    pub(super) fn forget_secret(&mut self, what: ThenForget) {
+        let (ThenForget::Password(id) | ThenForget::KeyPassphrase(id)) = what;
+        let Some(identity) = self.config.identity(id).cloned() else {
+            return;
+        };
+        let secret = match what {
+            ThenForget::Password(_) => identity.secret_key(),
+            ThenForget::KeyPassphrase(_) => {
+                crate::key_passphrases::forget(&identity.key_file);
+                identity.key_passphrase_secret_key()
+            }
+        };
+        if let Err(e) = self.vault.lock().unwrap().remove(&secret) {
+            self.error = Some(format!("Could not remove the saved secret: {e}"));
+            return;
+        }
+        if let Some(login) = self.config.identity_mut(id) {
+            match what {
+                ThenForget::Password(_) => login.has_password = false,
+                ThenForget::KeyPassphrase(_) => login.has_key_passphrase = false,
+            }
+        }
+        self.dirty = true;
+    }
+
+    /// A key passphrase stays in the vault only while its login still uses it. One can be
+    /// left behind when the key file changed while locked and the app quit before an unlock.
+    fn remove_unused_key_passphrases(&mut self) {
+        let unused: Vec<String> = self
+            .config
+            .identities
+            .iter()
+            .filter(|i| !i.has_key_passphrase)
+            .map(|i| i.key_passphrase_secret_key())
+            .collect();
+        let mut vault = self.vault.lock().unwrap();
+        for key in unused {
+            if vault.get(&key).is_some() {
+                let _ = vault.remove(&key);
+            }
+        }
+    }
+
     fn is_connected(&self, id: PaneId) -> bool {
         self.panes
             .get(&id)
@@ -199,21 +273,27 @@ impl App {
             ui.label(RichText::new(question).size(15.0));
             ui.add_space(8.0);
             ui.checkbox(&mut skip, "Don't ask again");
+            ui.label(
+                RichText::new(
+                    "Applies to quitting and to closing tabs and panes. Turn it back on in \
+                     Settings, General.",
+                )
+                .size(12.0)
+                .color(chrome.muted),
+            );
             ui.add_space(8.0);
-            ui.horizontal(|ui| {
-                let go = egui::Button::new(RichText::new(answer).color(chrome.danger));
-                if ui.add(go).clicked() {
-                    confirmed = true;
-                }
-                let cancel = ui.button("Cancel");
-                // Enter takes the harmless answer.
-                if idle {
-                    cancel.request_focus();
-                }
-                if cancel.clicked() {
-                    cancelled = true;
-                }
-            });
+            let go = egui::Button::new(RichText::new(answer).color(chrome.danger));
+            let (go, cancel) = confirm_buttons(ui, go, "Cancel");
+            if go.clicked() {
+                confirmed = true;
+            }
+            // Enter takes the harmless answer.
+            if idle {
+                cancel.request_focus();
+            }
+            if cancel.clicked() {
+                cancelled = true;
+            }
         });
         ctx.data_mut(|d| d.insert_temp(skip_id, skip));
         if confirmed {
@@ -243,8 +323,12 @@ impl App {
         };
         add("Find or connect", &shortcut("K"), Command::FindConnection);
         add("New tab", &shortcut("T"), Command::NewTab);
+        if !self.pending_reopen().is_empty() {
+            add("Reopen last sessions", "", Command::ReopenLastSessions);
+        }
         add("Split right", &shortcut("D"), Command::SplitRight);
         add("Split down", &shortcut("E"), Command::SplitDown);
+        add("Move pane to new tab", "", Command::MovePaneToNewTab);
         add("Close pane", &shortcut("W"), Command::ClosePane);
         add("Zoom pane", &shortcut("Z"), Command::ZoomPane);
         for (label, key, direction) in [
@@ -397,18 +481,26 @@ impl App {
                 Command::ChangePassphrase,
             );
         }
+        let appearance_label = |name: &str, value: Appearance| {
+            let in_use = if self.config.appearance == value {
+                " (in use)"
+            } else {
+                ""
+            };
+            format!("Appearance: {name}{in_use}")
+        };
         add(
-            "Appearance: follow theme",
+            &appearance_label("follow theme", Appearance::Auto),
             "",
             Command::SetAppearance(Appearance::Auto),
         );
         add(
-            "Appearance: light",
+            &appearance_label("light", Appearance::Light),
             "",
             Command::SetAppearance(Appearance::Light),
         );
         add(
-            "Appearance: dark",
+            &appearance_label("dark", Appearance::Dark),
             "",
             Command::SetAppearance(Appearance::Dark),
         );
@@ -1047,6 +1139,10 @@ impl App {
                 for key in std::mem::take(&mut self.stale_key_passphrases) {
                     let _ = self.vault.lock().unwrap().remove(&key);
                 }
+                if let Some(what) = unlock.then_forget.take() {
+                    self.forget_secret(what);
+                }
+                self.remove_unused_key_passphrases();
             }
             match unlock.then_save.take() {
                 Some(ThenSave::Password(identity, password, pane)) => {

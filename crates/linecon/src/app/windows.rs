@@ -416,6 +416,54 @@ impl App {
         true
     }
 
+    /// Moves a pane out of a split into a tab of its own, right after the tab it was in,
+    /// which comes to the front. The pane itself is untouched, so its session stays
+    /// connected. Returns whether anything moved: a pane alone in its tab has nowhere to go.
+    pub(super) fn break_pane(&mut self, pane: PaneId) -> bool {
+        let found = self.windows.iter().enumerate().find_map(|(w, window)| {
+            window
+                .tabs
+                .iter()
+                .position(|tab| {
+                    let mut ids = Vec::new();
+                    tab.layout.panes(&mut ids);
+                    ids.len() > 1 && ids.contains(&pane)
+                })
+                .map(|t| (w, t))
+        });
+        let Some((w, t)) = found else {
+            return false;
+        };
+        let window = &mut self.windows[w];
+        let tab = &mut window.tabs[t];
+        if !tab.layout.remove(pane) {
+            return false;
+        }
+        let mut left = Vec::new();
+        tab.layout.panes(&mut left);
+        if tab.focused == pane {
+            tab.focused = left[0];
+        }
+        if tab.zoomed == Some(pane) {
+            tab.zoomed = None;
+        }
+        window.tabs.insert(
+            t + 1,
+            Tab {
+                layout: Layout::Leaf(pane),
+                focused: pane,
+                zoomed: None,
+            },
+        );
+        window.active_tab = t + 1;
+        window.picking_new_tab = false;
+        self.bring_to_front(w);
+        self.current = w;
+        self.claim_keyboard = Some(pane);
+        self.claim_fresh = true;
+        true
+    }
+
     /// The pane of `window` with `point` (in that window's points) in its outer quarter, and
     /// the side it is near. Never a pane of the tab being dragged.
     pub(super) fn pane_edge(
@@ -522,6 +570,15 @@ impl App {
         match window.tabs.get(window.active_tab) {
             Some(tab) => format!("{} - linecon0", self.tab_title(tab)),
             None => "linecon0".to_owned(),
+        }
+    }
+
+    /// Gives the main window the title an extra window gets: its active tab, and the app.
+    pub(super) fn name_main_window(&mut self, ctx: &egui::Context) {
+        let title = self.window_title(0);
+        if title != self.main_title {
+            ctx.send_viewport_cmd(egui::ViewportCommand::Title(title.clone()));
+            self.main_title = title;
         }
     }
 
@@ -696,6 +753,14 @@ impl App {
     }
 }
 
+impl DropTarget {
+    /// The word drawn on the drop preview, when the drop does something that is not obvious
+    /// from where it lands: a drop on a pane's edge splits that pane.
+    pub(super) fn caption(&self) -> Option<&'static str> {
+        matches!(self, DropTarget::PaneEdge { .. }).then_some("Split")
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -812,5 +877,55 @@ mod tests {
         app.current = 0;
         app.tear_off(0, 1, None);
         assert_ne!(app.windows[1].key, first);
+    }
+
+    #[test]
+    fn a_pane_moves_out_of_a_split_into_a_tab_of_its_own_and_stays_connected() {
+        let mut app = app();
+        app.add_demo_tab("one", None, b"first");
+        app.add_demo_tab("two", None, b"second");
+        app.set_active_tab(0);
+        app.split_focused_for_test();
+        let moved = app.focused_pane().unwrap();
+        let kept = app.windows[0].tabs[0].layout.clone();
+        let mut both = Vec::new();
+        kept.panes(&mut both);
+        assert_eq!(both.len(), 2);
+        let stays = both.iter().copied().find(|p| *p != moved).unwrap();
+        assert!(app.break_pane(moved));
+        assert_eq!(app.windows[0].tabs.len(), 3);
+        // The new tab sits right after the old one and is in front.
+        assert_eq!(app.windows[0].active_tab, 1);
+        assert_eq!(app.windows[0].tabs[1].layout, Layout::Leaf(moved));
+        assert_eq!(app.windows[0].tabs[1].focused, moved);
+        assert_eq!(app.windows[0].tabs[0].layout, Layout::Leaf(stays));
+        assert_eq!(app.windows[0].tabs[0].focused, stays);
+        // The same pane object, so the session is still running in it.
+        assert!(app.panes.contains_key(&moved));
+        assert_eq!(app.focused_pane(), Some(moved));
+        app.assert_tabs_consistent();
+    }
+
+    #[test]
+    fn a_pane_alone_in_its_tab_has_nowhere_to_move() {
+        let mut app = app();
+        app.add_demo_tab("one", None, b"first");
+        let only = app.focused_pane().unwrap();
+        assert!(!app.break_pane(only));
+        assert_eq!(app.windows[0].tabs.len(), 1);
+        app.assert_tabs_consistent();
+    }
+
+    #[test]
+    fn the_drop_preview_says_split_only_when_a_pane_will_be_split() {
+        let edge = DropTarget::PaneEdge {
+            window: 0,
+            pane: 1,
+            side: Side::Right,
+        };
+        assert_eq!(edge.caption(), Some("Split"));
+        assert_eq!(DropTarget::Row { window: 0, slot: 1 }.caption(), None);
+        assert_eq!(DropTarget::NewWindow { at: None }.caption(), None);
+        assert_eq!(DropTarget::Nothing.caption(), None);
     }
 }

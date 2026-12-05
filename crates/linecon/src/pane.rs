@@ -151,6 +151,40 @@ pub fn auto_answer_kind(
     }
 }
 
+/// Is this field asking for a password? Passphrases and one-time codes are not
+/// things to save as a login.
+pub fn is_password_field(field: &linecon_engine::PromptField) -> bool {
+    !field.echo && field.text.to_lowercase().contains("password")
+}
+
+/// Is this field asking for a username?
+pub fn is_username_field(field: &linecon_engine::PromptField) -> bool {
+    field.echo && {
+        let text = field.text.to_lowercase();
+        text.contains("login") || text.contains("user")
+    }
+}
+
+/// Why a prompt that goes to the user is being asked again. Only a hidden password field
+/// counts. The same question after the user answered it means their answer was refused;
+/// otherwise, if the saved password was sent, that one was.
+pub fn refusal_of(prompt: &Prompt, answered: &[String], saved_sent: bool) -> Refusal {
+    if !prompt.fields.iter().any(is_password_field) {
+        return Refusal::None;
+    }
+    let same = !answered.is_empty()
+        && answered.len() == prompt.fields.len()
+        && answered
+            .iter()
+            .zip(&prompt.fields)
+            .all(|(a, f)| *a == f.text);
+    match (same, saved_sent) {
+        (true, _) => Refusal::Typed,
+        (false, true) => Refusal::Saved,
+        (false, false) => Refusal::None,
+    }
+}
+
 /// The answers the saved login gives to this prompt, if any. The password is looked up
 /// only once the prompt is one we will answer, so a locked store is not asked for
 /// passphrase or code prompts, or after the saved password was already tried.
@@ -171,6 +205,18 @@ pub enum Status {
     Connecting,
     Live,
     Closed { reason: Option<String> },
+}
+
+/// Why a password prompt on screen is a repeat.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum Refusal {
+    /// The first time this is asked.
+    #[default]
+    None,
+    /// The saved password was sent and the device refused it.
+    Saved,
+    /// The password the user typed for this same question was refused.
+    Typed,
 }
 
 /// A question the user has to answer before the session can go on.
@@ -195,6 +241,10 @@ pub struct PaneShared {
     pub may_retry: AtomicBool,
     /// The card on screen is asking for an OpenSSH key's passphrase, not PuTTY.
     asking_for_key: AtomicBool,
+    /// Why the prompt now pending is being asked again, if it is.
+    pub refusal: Mutex<Refusal>,
+    /// The questions the user last answered on this connection.
+    answered: Mutex<Vec<String>>,
     /// Answered, so connect again.
     retry_with_key: AtomicBool,
     /// Used to convert the key, then to answer PuTTY when it asks for the same thing.
@@ -239,6 +289,8 @@ impl PaneShared {
             ever_live: AtomicBool::new(false),
             may_retry: AtomicBool::new(false),
             asking_for_key: AtomicBool::new(false),
+            refusal: Mutex::new(Refusal::None),
+            answered: Mutex::new(Vec::new()),
             retry_with_key: AtomicBool::new(false),
             key_passphrase: Mutex::new(None),
             key_candidate: Mutex::new(None),
@@ -392,6 +444,8 @@ impl Pane {
         }
         *self.shared.status.lock().unwrap() = Status::Connecting;
         *self.shared.pending.lock().unwrap() = None;
+        *self.shared.refusal.lock().unwrap() = Refusal::None;
+        self.shared.answered.lock().unwrap().clear();
         *self.shared.failure.lock().unwrap() = None;
 
         let mut settings = self.spec.settings.clone();
@@ -633,6 +687,11 @@ impl Pane {
 
     pub fn answer_prompt(&self, answers: &[&str]) {
         let pending = self.shared.pending.lock().unwrap().take();
+        if let Some(Pending::Prompt(prompt)) = &pending {
+            *self.shared.answered.lock().unwrap() =
+                prompt.fields.iter().map(|f| f.text.clone()).collect();
+        }
+        *self.shared.refusal.lock().unwrap() = Refusal::None;
         if matches!(&pending, Some(Pending::Prompt(p)) if is_key_prompt(p)) {
             let answer = answers.first().copied().unwrap_or_default();
             *self.shared.key_candidate.lock().unwrap() = Some(Zeroizing::new(answer.to_string()));
@@ -651,6 +710,7 @@ impl Pane {
 
     pub fn cancel_prompt(&self) {
         *self.shared.pending.lock().unwrap() = None;
+        *self.shared.refusal.lock().unwrap() = Refusal::None;
         *self.shared.key_candidate.lock().unwrap() = None;
         if self.shared.asking_for_key.swap(false, Ordering::SeqCst) {
             *self.shared.status.lock().unwrap() = Status::Closed {
@@ -919,6 +979,9 @@ fn pump(session: Arc<Session>, shared: Arc<PaneShared>, spec: PaneSpec, repaint:
                 } else {
                     // Asked again after the saved one was sent: it was refused.
                     password_refused |= tried_password;
+                    let refusal =
+                        refusal_of(&prompt, &shared.answered.lock().unwrap(), tried_password);
+                    *shared.refusal.lock().unwrap() = refusal;
                     *shared.pending.lock().unwrap() = Some(Pending::Prompt(prompt));
                 }
             }
@@ -1075,12 +1138,43 @@ fn key_prompt(path: &str, session: &str, host: &str, error: Option<&str>) -> Pro
         fields: vec![PromptField {
             text: "Passphrase".to_string(),
             echo: false,
+            hover: Some(path.to_string()),
         }],
     }
 }
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn a_repeated_password_question_says_whose_answer_was_refused() {
+        use super::*;
+        let ask = |text: &str, echo: bool| Prompt {
+            name: None,
+            instruction: None,
+            from_server: false,
+            error: None,
+            fields: vec![PromptField {
+                text: text.into(),
+                echo,
+                hover: None,
+            }],
+        };
+        let password = ask("admin@sw1's password: ", false);
+        let answered = vec!["admin@sw1's password: ".to_string()];
+        // The first time, with nothing saved.
+        assert_eq!(refusal_of(&password, &[], false), Refusal::None);
+        // The saved one was sent.
+        assert_eq!(refusal_of(&password, &[], true), Refusal::Saved);
+        // The user answered this same question.
+        assert_eq!(refusal_of(&password, &answered, false), Refusal::Typed);
+        assert_eq!(refusal_of(&password, &answered, true), Refusal::Typed);
+        // A different question, or one with a visible field, is not a refusal.
+        let other = ask("Verification code: ", false);
+        assert_eq!(refusal_of(&other, &answered, true), Refusal::None);
+        let shown = ask("Password: ", true);
+        assert_eq!(refusal_of(&shown, &[], true), Refusal::None);
+    }
+
     use super::*;
 
     #[test]
@@ -1214,6 +1308,7 @@ mod tests {
             fields: vec![PromptField {
                 text: text.to_string(),
                 echo,
+                hover: None,
             }],
         }
     }
@@ -1252,6 +1347,11 @@ mod tests {
             "{text}"
         );
         assert_eq!(p.fields[0].text, "Passphrase");
+        // The full path is a hover away, not in the label.
+        assert_eq!(
+            p.fields[0].hover.as_deref(),
+            Some("/home/sam/.ssh/keys/lab/id_ed25519_core")
+        );
         assert!(p.error.is_none());
         let p = key_prompt("id", "core-sw1", "core-sw1", Some("nope"));
         assert_eq!(p.error.as_deref(), Some("nope"));
@@ -1346,6 +1446,7 @@ mod tests {
         p.fields.push(PromptField {
             text: pw.to_string(),
             echo: false,
+            hover: None,
         });
         p
     }

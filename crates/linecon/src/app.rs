@@ -27,7 +27,7 @@ use zeroize::Zeroizing;
 
 use crate::keys;
 use crate::mcp::{Access, Host, McpServer, PaneInfo};
-use crate::pane::{Pane, PaneSpec, Pending, Repaint, Status};
+use crate::pane::{Pane, PaneSpec, Pending, Refusal, Repaint, Status};
 use crate::sftp_pane::{Question, SftpPane};
 use crate::style::{self, Chrome};
 use crate::terminal_view::{self, Search};
@@ -43,6 +43,8 @@ mod logins;
 mod manager;
 mod menus;
 mod overlays;
+#[cfg(test)]
+pub(crate) use inspector::BUILT_IN_FONT;
 #[cfg(test)]
 pub(crate) use overlays::fit_place_for_test;
 #[cfg(test)]
@@ -378,6 +380,8 @@ struct PaneEntry {
     quick: bool,
     /// "Remember this login" is ticked on the prompt card.
     remember_login: bool,
+    /// The refusal the tick box was last set for, so it is set once per refused prompt.
+    ticked_for: Refusal,
     /// What to save if the device accepts it.
     pending_login: Option<PendingLogin>,
     /// "Remember this passphrase" is ticked on the key prompt card.
@@ -427,6 +431,7 @@ pub(crate) enum Command {
     SplitRight,
     SplitDown,
     ClosePane,
+    MovePaneToNewTab,
     NextTab,
     /// Moves the active tab one place along the tab bar.
     MoveTabLeft,
@@ -477,6 +482,7 @@ pub(crate) enum Command {
     /// Find a saved session, or connect to something new.
     FindConnection,
     NewTab,
+    ReopenLastSessions,
     OpenPalette,
     OpenUrl(&'static str),
     About,
@@ -595,6 +601,14 @@ pub struct App {
     change_passphrase: Option<overlays::ChangePassphrase>,
     /// The login a Delete is waiting on an answer for.
     delete_login_ask: Option<Id>,
+    /// Logins made from the settings sheet this visit. A blank one is dropped when the sheet
+    /// closes or another is made, so stray "New login" entries do not pile up.
+    fresh_logins: Vec<Id>,
+    /// What the last look at each key file path found, and when, so the login form does not
+    /// read the file every frame.
+    key_checks: std::collections::HashMap<String, (std::time::Instant, Option<&'static str>)>,
+    /// The login whose Username field takes the keyboard when it first shows.
+    focus_new_login: Option<Id>,
     /// Saved key passphrases whose login changed key file while saved passwords were
     /// locked, removed once they are unlocked.
     stale_key_passphrases: Vec<String>,
@@ -616,6 +630,9 @@ pub struct App {
     update_state: UpdateState,
     update_rx: Option<std::sync::mpsc::Receiver<UpdateEvent>>,
     update_started: bool,
+    /// Frames leave the update thread's result unread, so a test can hold it.
+    #[cfg(test)]
+    update_results_paused: bool,
     /// The message `info` held last frame and when it appeared, so it can fade.
     info_shown: Option<(String, Instant)>,
     /// The windows tabs live in; the main window is first and always there.
@@ -625,6 +642,8 @@ pub struct App {
     /// The window whose drawing pass is running now (the main one outside any other). Unlike
     /// `current`, it is not moved to the front window between passes.
     drawing: usize,
+    /// The title last given to the main window, so it is sent only when it changes.
+    main_title: String,
     /// The window whose pass drew an overlay last, so a test can see where it appeared.
     overlay_drawn_in: Option<usize>,
     /// Whether extra windows can open: not when drawn without a GPU.
@@ -684,7 +703,14 @@ pub struct App {
     pending_import: Option<(linecon_config::import::ImportResult, Vec<usize>)>,
     themes: Vec<Theme>,
     applied_chrome: Option<String>,
-    fonts_installed: bool,
+    /// The terminal font now installed: `None` before the first frame, `Some(None)` for the
+    /// built-in font. Compared with the setting each frame.
+    installed_font: Option<Option<String>>,
+    /// The chosen terminal font is not installed here, so the built-in one is used.
+    font_missing: bool,
+    /// The fixed-width fonts on this computer, read on a thread once something needs them.
+    system_fonts: Arc<std::sync::OnceLock<crate::fonts::SystemFonts>>,
+    font_scan_started: bool,
     dirty: bool,
     repaint: Option<Repaint>,
     /// `--open`'s session, opened on the first frame so its connection can wake the window.
@@ -989,10 +1015,13 @@ impl App {
             update_state: UpdateState::Idle,
             update_rx: None,
             update_started: false,
+            #[cfg(test)]
+            update_results_paused: false,
             info_shown: None,
             windows: vec![windows::TabWindow::new(0)],
             current: 0,
             drawing: 0,
+            main_title: String::new(),
             overlay_drawn_in: None,
             multi_window: true,
             front_clock: 0,
@@ -1033,7 +1062,10 @@ impl App {
             pending_import: None,
             themes,
             applied_chrome: None,
-            fonts_installed: false,
+            installed_font: None,
+            font_missing: false,
+            system_fonts: Arc::default(),
+            font_scan_started: false,
             dirty: false,
             repaint: None,
             start_open: None,
@@ -1066,6 +1098,9 @@ impl App {
             unlock: None,
             change_passphrase: None,
             delete_login_ask: None,
+            fresh_logins: Vec::new(),
+            key_checks: std::collections::HashMap::new(),
+            focus_new_login: None,
             stale_key_passphrases: Vec::new(),
             password_drafts: HashMap::new(),
         };
@@ -1561,6 +1596,7 @@ impl App {
             agent_was_live: false,
             quick: false,
             remember_login: false,
+            ticked_for: Refusal::None,
             pending_login: None,
             remember_key: false,
             stale_key_ticked: false,
@@ -1727,6 +1763,11 @@ impl App {
                     self.ask_to_close(ctx, CloseAsk::Pane(id));
                 }
             }
+            Command::MovePaneToNewTab => {
+                if let Some(id) = focused {
+                    self.break_pane(id);
+                }
+            }
             Command::NextTab => {
                 if !self.tabs().is_empty() {
                     self.set_active_tab((self.active_tab() + 1) % self.tabs().len());
@@ -1844,6 +1885,7 @@ impl App {
                     self.open_new_tab_picker();
                 }
             }
+            Command::ReopenLastSessions => self.reopen_last_sessions(),
             Command::OpenPalette => {
                 self.palette = if self.palette.is_some() && !self.palette_connections_only {
                     None
@@ -2148,6 +2190,49 @@ impl App {
         }
     }
 
+    /// Starts reading the installed fonts, once, and returns them when they are ready.
+    fn system_fonts(&mut self, ctx: &egui::Context) -> Option<&crate::fonts::SystemFonts> {
+        if !self.font_scan_started {
+            self.font_scan_started = true;
+            let cell = self.system_fonts.clone();
+            let ctx = ctx.clone();
+            let read = move || {
+                let _ = cell.set(crate::fonts::SystemFonts::scan());
+                ctx.request_repaint();
+            };
+            // Without the thread, the terminal keeps the built-in font.
+            let _ = std::thread::Builder::new().name("fonts".into()).spawn(read);
+        }
+        self.system_fonts.get()
+    }
+
+    /// Installs the terminal font the settings name, once it has changed. Until the installed
+    /// fonts have been read, and when the chosen one is not installed, the built-in font is used.
+    fn apply_terminal_font(&mut self, ctx: &egui::Context) {
+        let wanted = self.config.terminal_font.clone();
+        if self.installed_font.as_ref() == Some(&wanted) {
+            return;
+        }
+        let Some(name) = wanted.as_deref() else {
+            style::install_fonts(ctx, None);
+            self.font_missing = false;
+            self.installed_font = Some(None);
+            return;
+        };
+        match self.system_fonts(ctx).map(|fonts| fonts.load(name)) {
+            Some(faces) => {
+                self.font_missing = faces.is_none();
+                style::install_fonts(ctx, faces.as_ref());
+                self.installed_font = Some(wanted);
+            }
+            None if self.installed_font.is_none() => {
+                style::install_fonts(ctx, None);
+                self.installed_font = Some(None);
+            }
+            None => {}
+        }
+    }
+
     fn show_frame(&mut self, ui: &mut Ui) {
         let ctx = ui.ctx().clone();
         self.frame_stats.count(&ctx);
@@ -2158,10 +2243,7 @@ impl App {
         if let Some(what) = self.start_open.take() {
             self.open_on_start(&what);
         }
-        if !self.fonts_installed {
-            style::install_fonts(&ctx);
-            self.fonts_installed = true;
-        }
+        self.apply_terminal_font(&ctx);
         let chrome_theme = self.chrome_theme();
         if self.applied_chrome.as_deref() != Some(chrome_theme.name.as_str()) {
             style::apply(&ctx, &chrome_theme);
@@ -2197,9 +2279,6 @@ impl App {
         self.import_dropped_themes(&ctx);
         self.show_drop_hint(&ctx, &chrome);
         self.continue_reopening();
-        if !self.tabs().is_empty() {
-            self.reopen_offer.clear();
-        }
         for entry in self.panes.values_mut() {
             entry.pane.tick_reconnect();
             if entry.pane.reconnect_at.is_some() {
@@ -2279,6 +2358,7 @@ impl App {
             || self.picking_new_tab()
             || self.tab_drag.is_some_and(|d| d.window != 0);
         self.drawing = 0;
+        self.name_main_window(&ctx);
         self.window_body(ui, &chrome, background, tab_row);
         if pressed_in(ui) {
             self.bring_to_front(0);

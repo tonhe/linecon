@@ -322,6 +322,52 @@ pub(super) fn combo_box(ui: &Ui, salt: &str) -> egui::ComboBox<'static> {
         }))
 }
 
+/// One row of a drop-down list. It is cut with "..." in the middle when it is wider than the
+/// list, which is as wide as its box, so the start and the end (the last folder of a path, say)
+/// both stay readable. The full text shows on hover and is what a screen reader hears.
+pub(super) fn combo_entry(ui: &mut Ui, selected: bool, text: &str) -> egui::Response {
+    ui.style_mut().wrap_mode = Some(egui::TextWrapMode::Truncate);
+    let room = ui.available_width() - 2.0 * ui.spacing().button_padding.x;
+    let font = egui::TextStyle::Button.resolve(ui.style());
+    let color = ui.visuals().text_color();
+    let width = |s: &str| {
+        ui.painter()
+            .layout_no_wrap(s.to_string(), font.clone(), color)
+            .size()
+            .x
+    };
+    let shown = fit_middle(text, room, width);
+    let cut = shown != text;
+    let response = ui.selectable_label(selected, shown);
+    response.widget_info(|| egui::WidgetInfo::selected(egui::Role::Button, true, selected, text));
+    if cut {
+        response.on_hover_text(text)
+    } else {
+        response
+    }
+}
+
+/// `text`, or its start and end around "..." when it is wider than `room`.
+pub(super) fn fit_middle(text: &str, room: f32, width: impl Fn(&str) -> f32) -> String {
+    if width(text) <= room {
+        return text.to_string();
+    }
+    let chars: Vec<char> = text.chars().collect();
+    for keep in (1..chars.len()).rev() {
+        let head = keep / 3;
+        let tail = keep - head;
+        let candidate: String = chars[..head]
+            .iter()
+            .chain(['.', '.', '.'].iter())
+            .chain(chars[chars.len() - tail..].iter())
+            .collect();
+        if width(&candidate) <= room {
+            return candidate;
+        }
+    }
+    "...".to_string()
+}
+
 /// The popup's own margins and border, which the list height does not include.
 const POPUP_FRAME: f32 = 20.0;
 
@@ -355,11 +401,12 @@ pub(super) fn settings_rows(
     section: SettingsSection,
     default_log_dir: &str,
     folder_action: &mut Option<LogFolderAction>,
+    font: Option<FontRow>,
     chrome: &Chrome,
 ) -> bool {
     let mut changed = false;
     if section == SettingsSection::Terminal {
-        changed |= terminal_rows(ui, r, o, theme_names, chrome);
+        changed |= terminal_rows(ui, r, o, theme_names, font, chrome);
     }
     if section == SettingsSection::Logging {
         changed |= logging_rows(ui, r, o, default_log_dir, folder_action, chrome);
@@ -373,11 +420,71 @@ pub(super) fn settings_rows(
     changed
 }
 
+/// The terminal font, a global setting only (#310).
+pub(super) struct FontRow<'a> {
+    pub chosen: &'a mut Option<String>,
+    /// The installed fixed-width families, or `None` while they are still being read.
+    pub families: Option<&'a [String]>,
+    /// The chosen font is not installed here.
+    pub missing: bool,
+}
+
+pub(crate) const BUILT_IN_FONT: &str = "JetBrains Mono (built in)";
+
+fn font_row(ui: &mut Ui, font: FontRow, chrome: &Chrome) -> bool {
+    let mut changed = false;
+    ui.add_space(4.0);
+    let label = ui.label(RichText::new("Font").size(13.0));
+    let shown = font
+        .chosen
+        .clone()
+        .unwrap_or_else(|| BUILT_IN_FONT.to_string());
+    let combo = combo_box(ui, "terminal-font")
+        .selected_text(&shown)
+        .width(220.0)
+        .show_ui(ui, |ui| {
+            if ui
+                .selectable_label(font.chosen.is_none(), BUILT_IN_FONT)
+                .clicked()
+            {
+                *font.chosen = None;
+                changed = true;
+            }
+            match font.families {
+                None => {
+                    ui.label(RichText::new("Looking for installed fonts…").color(chrome.muted));
+                }
+                Some(families) => {
+                    for name in families {
+                        let on = font.chosen.as_deref() == Some(name.as_str());
+                        if ui.selectable_label(on, name).clicked() {
+                            *font.chosen = Some(name.clone());
+                            changed = true;
+                        }
+                    }
+                }
+            }
+        });
+    combo.response.labelled_by(label.id);
+    if font.missing {
+        if let Some(name) = font.chosen.as_deref() {
+            ui.label(
+                RichText::new(format!(
+                    "{name} is not installed on this computer, so the built-in font is used."
+                ))
+                .color(chrome.warning),
+            );
+        }
+    }
+    changed
+}
+
 fn terminal_rows(
     ui: &mut Ui,
     r: &Resolved,
     o: &mut Overrides,
     theme_names: &[String],
+    font: Option<FontRow>,
     chrome: &Chrome,
 ) -> bool {
     let mut changed = false;
@@ -399,6 +506,9 @@ fn terminal_rows(
             }
         });
     combo.response.labelled_by(header.label);
+    if let Some(font) = font {
+        changed |= font_row(ui, font, chrome);
+    }
     number_row!(
         ui,
         "Font size",
@@ -425,6 +535,52 @@ fn terminal_rows(
         chrome,
         changed
     );
+    let header = row_header(
+        ui,
+        "Right-click",
+        &r.right_click,
+        o.right_click.is_some(),
+        chrome,
+    );
+    if header.clear {
+        o.right_click = None;
+        changed = true;
+    }
+    let right_click = o.right_click.unwrap_or(r.right_click.value);
+    ui.horizontal(|ui| {
+        for (value, text) in [
+            (linecon_config::RightClick::Paste, "Paste"),
+            (linecon_config::RightClick::Menu, "Menu"),
+        ] {
+            if ui.selectable_label(right_click == value, text).clicked() {
+                o.right_click = Some(value);
+                changed = true;
+            }
+        }
+    });
+    let header = row_header(
+        ui,
+        "Backspace sends",
+        &r.backspace_key,
+        o.backspace_key.is_some(),
+        chrome,
+    );
+    if header.clear {
+        o.backspace_key = None;
+        changed = true;
+    }
+    let backspace = o.backspace_key.unwrap_or(r.backspace_key.value);
+    ui.horizontal(|ui| {
+        for (value, text) in [
+            (linecon_config::BackspaceKey::Delete, "Delete (^?)"),
+            (linecon_config::BackspaceKey::CtrlH, "Ctrl+H (^H)"),
+        ] {
+            if ui.selectable_label(backspace == value, text).clicked() {
+                o.backspace_key = Some(value);
+                changed = true;
+            }
+        }
+    });
     toggle_row!(
         ui,
         "Highlight states and addresses",
@@ -932,12 +1088,32 @@ fn serial_rows(ui: &mut Ui, r: &Resolved, o: &mut Overrides, chrome: &Chrome) ->
     let mut changed = false;
     {
         let preset_label = ui.label(RichText::new("Console preset").size(13.0)).id;
+        // The preset whose line settings are the ones in force, "Custom" when none is.
+        let baud = o.serial_baud.unwrap_or(r.serial_baud.value);
+        let data_bits = o.serial_data_bits.unwrap_or(r.serial_data_bits.value);
+        let parity = o.serial_parity.unwrap_or(r.serial_parity.value);
+        let stop = o
+            .serial_stop_half_bits
+            .unwrap_or(r.serial_stop_half_bits.value);
+        let flow = o.serial_flow.unwrap_or(r.serial_flow.value);
+        let current = crate::serial_ports::CONSOLE_PRESETS.iter().position(|p| {
+            p.baud == baud
+                && p.data_bits == data_bits
+                && p.parity == parity
+                && stop == 2
+                && flow == FlowControl::None
+        });
         let preset = combo_box(ui, "console-preset")
-            .selected_text("Choose a cable type")
+            .selected_text(
+                current.map_or("Custom", |i| crate::serial_ports::CONSOLE_PRESETS[i].label),
+            )
             .width(260.0)
             .show_ui(ui, |ui| {
-                for preset in &crate::serial_ports::CONSOLE_PRESETS {
-                    if ui.selectable_label(false, preset.label).clicked() {
+                for (i, preset) in crate::serial_ports::CONSOLE_PRESETS.iter().enumerate() {
+                    if ui
+                        .selectable_label(current == Some(i), preset.label)
+                        .clicked()
+                    {
                         o.serial_baud = Some(preset.baud);
                         o.serial_data_bits = Some(preset.data_bits);
                         o.serial_parity = Some(preset.parity);
@@ -1332,9 +1508,23 @@ impl App {
         } else if section == SettingsSection::Snippets {
             changed |= self.snippets_section(ui, target, chrome);
         } else {
-            let overrides = match target {
-                InspectTarget::Root => Some(&mut self.config.settings),
-                InspectTarget::Node(id) => self.config.overrides_mut(id),
+            let root_terminal =
+                target == InspectTarget::Root && section == SettingsSection::Terminal;
+            if root_terminal {
+                self.system_fonts(ui.ctx());
+            }
+            let missing = self.font_missing
+                && self.installed_font.as_ref() == Some(&self.config.terminal_font);
+            let (overrides, font) = match target {
+                InspectTarget::Root => (
+                    Some(&mut self.config.settings),
+                    root_terminal.then(|| FontRow {
+                        chosen: &mut self.config.terminal_font,
+                        families: self.system_fonts.get().map(|f| f.families()),
+                        missing,
+                    }),
+                ),
+                InspectTarget::Node(id) => (self.config.overrides_mut(id), None),
             };
             if let Some(overrides) = overrides {
                 // Keyed by target, so typed-but-unsaved text (a baud rate) stays with its session.
@@ -1349,11 +1539,33 @@ impl App {
                             section,
                             &default_log_dir,
                             &mut folder_action,
+                            font,
                             chrome,
                         )
                     })
                     .inner;
             }
+        }
+        if section == SettingsSection::Terminal && target == InspectTarget::Root {
+            // The look of the window itself. It is one setting for the whole app, so it has
+            // no inherited value and no "x" to clear.
+            ui.add_space(4.0);
+            ui.label(RichText::new("Window appearance").size(13.0));
+            ui.horizontal(|ui| {
+                for (value, text) in [
+                    (Appearance::Auto, "Follow theme"),
+                    (Appearance::Light, "Light"),
+                    (Appearance::Dark, "Dark"),
+                ] {
+                    if ui
+                        .selectable_label(self.config.appearance == value, text)
+                        .clicked()
+                    {
+                        self.config.appearance = value;
+                        changed = true;
+                    }
+                }
+            });
         }
         // The New session dialog draws rows too, and they keep their tags.
         ui.data_mut(|d| d.remove::<bool>(rows_untagged_id()));
@@ -1430,9 +1642,13 @@ impl App {
                         .selected_text(saved_in)
                         .width(ui.available_width() - 8.0)
                         .show_ui(ui, |ui| {
-                            ui.selectable_value(&mut draft.parent, None, "Top level");
+                            if combo_entry(ui, draft.parent.is_none(), "Top level").clicked() {
+                                draft.parent = None;
+                            }
                             for (id, path) in &folders {
-                                ui.selectable_value(&mut draft.parent, Some(*id), path);
+                                if combo_entry(ui, draft.parent == Some(*id), path).clicked() {
+                                    draft.parent = Some(*id);
+                                }
                             }
                         });
                     combo.response.labelled_by(folder_label);
@@ -1666,18 +1882,18 @@ impl App {
                 .width(190.0)
                 .show_ui(ui, |ui| {
                     // Id 0 is no login, which also stops one being inherited.
-                    if ui.selectable_label(current == 0, NONE_LABEL).clicked() {
+                    if combo_entry(ui, current == 0, NONE_LABEL).clicked() {
                         new_choice = Some(Some(0));
                     }
                     for (id, name) in &names {
-                        if ui.selectable_label(*id == current, name).clicked() {
+                        if combo_entry(ui, *id == current, name).clicked() {
                             new_choice = Some(Some(*id));
                         }
                     }
                 });
             combo.response.labelled_by(header.label);
             if ui.button("New login").clicked() {
-                let id = self.config.add_identity("New login", "");
+                let id = self.make_login();
                 new_choice = Some(Some(id));
             }
         });
@@ -1689,6 +1905,7 @@ impl App {
             if let Some(o) = slot {
                 o.identity = choice;
             }
+            self.prune_blank_logins(choice.filter(|id| *id != 0));
             self.dirty = true;
             return;
         }
@@ -1753,10 +1970,16 @@ impl App {
                 .selected_text(selected)
                 .width(ui.available_width() - 100.0)
                 .show_ui(ui, |ui| {
-                    ui.selectable_value(&mut draft.login, None, inherit_label);
-                    ui.selectable_value(&mut draft.login, Some(0), ASK);
+                    if combo_entry(ui, draft.login.is_none(), &inherit_label).clicked() {
+                        draft.login = None;
+                    }
+                    if combo_entry(ui, draft.login == Some(0), ASK).clicked() {
+                        draft.login = Some(0);
+                    }
                     for (id, name) in &names {
-                        ui.selectable_value(&mut draft.login, Some(*id), name);
+                        if combo_entry(ui, draft.login == Some(*id), name).clicked() {
+                            draft.login = Some(*id);
+                        }
                     }
                 });
             combo.response.labelled_by(label);
@@ -1773,6 +1996,46 @@ impl App {
                 .corner_radius(8)
                 .inner_margin(Margin::same(10))
                 .show(ui, |ui| self.identity_form(ui, id, chrome));
+        }
+    }
+
+    /// What is wrong with a key file path, looked up at most every couple of seconds.
+    fn key_file_check(&mut self, path: &str) -> Option<&'static str> {
+        const FRESH: std::time::Duration = std::time::Duration::from_secs(2);
+        if let Some((when, found)) = self.key_checks.get(path) {
+            if when.elapsed() < FRESH {
+                return *found;
+            }
+        }
+        let found = super::logins::key_file_problem(path);
+        self.key_checks
+            .insert(path.to_string(), (std::time::Instant::now(), found));
+        found
+    }
+
+    /// Makes a login from the settings sheet, dropping any blank one made before it.
+    fn make_login(&mut self) -> Id {
+        let id = self.config.add_identity("New login", "");
+        self.prune_blank_logins(Some(id));
+        self.fresh_logins.push(id);
+        self.focus_new_login = Some(id);
+        self.dirty = true;
+        id
+    }
+
+    /// Drops logins made from the settings sheet that are still empty, except `keep`. A session
+    /// that was pointed at one goes back to inheriting.
+    pub(super) fn prune_blank_logins(&mut self, keep: Option<Id>) {
+        let made = std::mem::take(&mut self.fresh_logins);
+        for id in made {
+            let blank = self.config.identity(id).is_some_and(|i| i.is_blank());
+            if Some(id) == keep {
+                self.fresh_logins.push(id);
+            } else if blank {
+                self.config.remove_identity(id);
+                self.password_drafts.remove(&id);
+                self.dirty = true;
+            }
         }
     }
 
@@ -1812,20 +2075,28 @@ impl App {
                         .desired_width(f32::INFINITY),
                 )
                 .labelled_by(label)
-                .changed()
             };
-            let mut changed = field(ui, "Username", &mut edited.username, "");
+            let username = field(ui, "Username", &mut edited.username, "");
+            if self.focus_new_login == Some(id) {
+                self.focus_new_login = None;
+                username.request_focus();
+            }
+            let mut changed = username.changed();
             // A new login takes its name from the username until it has its own.
             if changed && (identity.name == "New login" || identity.name == identity.username) {
                 edited.name = edited.username.clone();
             }
-            changed |= field(ui, "Login name", &mut edited.name, "");
+            changed |= field(ui, "Login name", &mut edited.name, "").changed();
             changed |= field(
                 ui,
                 "Key file (.ppk or OpenSSH)",
                 &mut edited.key_file,
                 "None",
-            );
+            )
+            .changed();
+            if let Some(problem) = self.key_file_check(&edited.key_file) {
+                ui.label(RichText::new(problem).color(chrome.warning));
+            }
             let mut forget_key = false;
             if identity.has_key_passphrase {
                 ui.horizontal(|ui| {
@@ -1862,11 +2133,18 @@ impl App {
                     .labelled_by(label);
                 let enter = response.lost_focus() && ui.input(|i| i.key_pressed(Key::Enter));
                 let can_save = !draft.is_empty();
-                if ui
-                    .add_enabled(can_save, egui::Button::new("Save password"))
-                    .clicked()
-                    || (enter && can_save)
-                {
+                let mut save = egui::Button::new("Save password");
+                if can_save {
+                    save = save.fill(chrome.accent);
+                }
+                let pressed = ui.horizontal(|ui| {
+                    let pressed = ui.add_enabled(can_save, save).clicked();
+                    if can_save {
+                        ui.label(RichText::new("Not saved yet").color(chrome.warning));
+                    }
+                    pressed
+                });
+                if pressed.inner || (enter && can_save) {
                     if let Some(password) = self.password_drafts.remove(&id) {
                         self.save_password(id, password, None);
                     }
@@ -1874,10 +2152,13 @@ impl App {
             }
             if forget {
                 if self.vault.lock().unwrap().is_locked() {
-                    self.unlock = Some(Unlock::because(
-                        "The passphrase is needed to remove this saved password.",
-                        "Skip leaves the password saved.",
-                    ));
+                    self.unlock = Some(Unlock {
+                        then_forget: Some(ThenForget::Password(id)),
+                        ..Unlock::because(
+                            "The passphrase is needed to remove this saved password.",
+                            "Skip leaves the password saved.",
+                        )
+                    });
                 } else {
                     let _ = self.vault.lock().unwrap().remove(&identity.secret_key());
                     edited.has_password = false;
@@ -1885,11 +2166,16 @@ impl App {
                 }
             }
             if forget_key {
+                // The copy in memory needs no unlock to go.
+                crate::key_passphrases::forget(&identity.key_file);
                 if self.vault.lock().unwrap().is_locked() {
-                    self.unlock = Some(Unlock::because(
-                        "The passphrase is needed to remove this saved key passphrase.",
-                        "Skip leaves the key passphrase saved.",
-                    ));
+                    self.unlock = Some(Unlock {
+                        then_forget: Some(ThenForget::KeyPassphrase(id)),
+                        ..Unlock::because(
+                            "The passphrase is needed to remove this saved key passphrase.",
+                            "Skip leaves the key passphrase saved.",
+                        )
+                    });
                 } else {
                     let _ = self
                         .vault
@@ -1935,8 +2221,7 @@ impl App {
             ui.label(RichText::new("All logins").size(13.0));
             ui.with_layout(UiLayout::right_to_left(Align::Center), |ui| {
                 if ui.button("New").clicked() {
-                    self.config.add_identity("New login", "");
-                    self.dirty = true;
+                    self.make_login();
                 }
             });
         });
@@ -1945,12 +2230,8 @@ impl App {
             let Some(identity) = self.config.identity(id).cloned() else {
                 continue;
             };
-            let header = if identity.name.is_empty() {
-                "(unnamed)"
-            } else {
-                identity.name.as_str()
-            };
-            egui::CollapsingHeader::new(header.to_string())
+            let header = self.login_summary(&identity);
+            egui::CollapsingHeader::new(header)
                 .id_salt(("identity", id))
                 .show(ui, |ui| {
                     self.identity_form(ui, id, chrome);
@@ -1969,6 +2250,47 @@ impl App {
                     }
                 });
         }
+    }
+
+    /// One line to tell a login from another without opening it: the name, the username, what
+    /// is saved and how many sessions use it.
+    fn login_summary(&self, identity: &linecon_config::Identity) -> String {
+        let mut parts = vec![if identity.name.is_empty() {
+            "(unnamed)".to_string()
+        } else {
+            identity.name.clone()
+        }];
+        if !identity.username.is_empty() {
+            parts.push(identity.username.clone());
+        }
+        if identity.has_password {
+            parts.push("password saved".to_string());
+        }
+        if !identity.key_file.is_empty() {
+            parts.push("key file".to_string());
+        }
+        if identity.use_agent {
+            parts.push("SSH agent".to_string());
+        }
+        let (sessions, folders) = self.config.login_use(identity.id);
+        let plural =
+            |n: usize, one: &str, many: &str| format!("{n} {}", if n == 1 { one } else { many });
+        let mut users = Vec::new();
+        if sessions > 0 {
+            users.push(plural(sessions, "session", "sessions"));
+        }
+        if folders > 0 {
+            users.push(plural(folders, "folder", "folders"));
+        }
+        if self.config.settings.identity == Some(identity.id) {
+            users.push("the default".to_string());
+        }
+        parts.push(if users.is_empty() {
+            "not used".to_string()
+        } else {
+            format!("used by {}", users.join(" and "))
+        });
+        parts.join(" \u{b7} ")
     }
 
     /// Removes a login and its saved password, once the vault is open to remove it from.
@@ -2089,5 +2411,29 @@ mod baud_tests {
         assert_eq!(parse_baud(" 9600 "), Ok(9600));
         assert!(parse_baud("0").is_err());
         assert!(parse_baud("-5").is_err());
+    }
+}
+
+#[cfg(test)]
+mod combo_entry_tests {
+    use super::fit_middle;
+
+    fn width(s: &str) -> f32 {
+        s.chars().count() as f32
+    }
+
+    #[test]
+    fn a_short_entry_is_left_alone() {
+        assert_eq!(fit_middle("Top level", 20.0, width), "Top level");
+    }
+
+    #[test]
+    fn a_long_path_keeps_its_start_and_its_last_name() {
+        let path = "Customers / Northwind Traders / Plant 2 / Building C";
+        let cut = fit_middle(path, 24.0, width);
+        assert!(width(&cut) <= 24.0, "{cut}");
+        assert!(cut.contains("..."), "{cut}");
+        assert!(cut.starts_with("Cus"), "{cut}");
+        assert!(cut.ends_with("Building C"), "{cut}");
     }
 }
