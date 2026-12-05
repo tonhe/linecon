@@ -623,8 +623,19 @@ fn capitalise(text: &str) -> String {
         .unwrap_or_default()
 }
 
+/// A plain file somewhere along the log folder's path. Windows reports that as "already
+/// exists" rather than "not a directory", so the error kind alone cannot say it.
+fn file_in_the_way(dir: &std::path::Path) -> bool {
+    dir.ancestors().any(|p| p.is_file())
+}
+
 fn plain_log_error(e: &std::io::Error, dir: &std::path::Path) -> String {
-    format!("Could not write to {} ({})", dir.display(), plain_reason(e))
+    let reason = if file_in_the_way(dir) {
+        "not a folder".to_string()
+    } else {
+        plain_reason(e)
+    };
+    format!("Could not write to {} ({reason})", dir.display())
 }
 
 /// Marks the pane closed if its pump panics, rather than leaving it looking connected.
@@ -811,6 +822,20 @@ mod tests {
                 echo,
             }],
         }
+    }
+
+    /// Windows says "already exists" when a plain file sits where the log folder's parent
+    /// should be. The message must still say the folder is not a folder.
+    #[test]
+    fn a_file_in_the_log_path_is_called_not_a_folder_whatever_the_error_kind() {
+        let base = std::env::temp_dir().join(format!("linecon-logpath-{}", std::process::id()));
+        std::fs::create_dir_all(&base).unwrap();
+        let file = base.join("not-a-folder");
+        std::fs::write(&file, b"").unwrap();
+        let already = std::io::Error::from(std::io::ErrorKind::AlreadyExists);
+        let text = plain_log_error(&already, &file.join("logs"));
+        let _ = std::fs::remove_dir_all(&base);
+        assert!(text.contains("not a folder"), "{text}");
     }
 
     #[test]
