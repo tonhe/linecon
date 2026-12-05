@@ -99,6 +99,27 @@ fn sample() -> Sample {
     Sample { app, core_sw }
 }
 
+/// Toggled and disabled state of the one menu item whose label starts with
+/// `start` (labels carry the shortcut after the name).
+fn menu_item_state(h: &Harness<'_, App>, start: &str) -> (bool, bool) {
+    use egui_kittest::kittest::{NodeT, Queryable};
+    let mut found = h.query_all_by_label_contains(start).filter(|n| {
+        n.accesskit_node()
+            .label()
+            .is_some_and(|l| l.starts_with(start))
+    });
+    let n = found.next().expect("no menu item with that label");
+    assert!(
+        found.next().is_none(),
+        "two menu items start with {start:?}"
+    );
+    let node = n.accesskit_node();
+    (
+        node.toggled() == Some(egui::accesskit::Toggled::True),
+        node.is_disabled(),
+    )
+}
+
 fn harness(app: App) -> Harness<'static, App> {
     Harness::builder()
         .with_size(egui::vec2(1180.0, 720.0))
@@ -750,7 +771,82 @@ fn search_finds_scrollback_and_steps_between_matches() {
         ..Default::default()
     };
     search_step(&pane, &mut search, false);
-    assert!(search.no_match, "a bad pattern must not panic or match");
+    assert!(
+        search.no_match,
+        "unclosed bracket is plain text now and is not found"
+    );
+}
+
+/// A pane holding a few lines of device output, for the search tests.
+fn pane_with_output(lines: &[&str]) -> crate::pane::Pane {
+    use crate::pane::{Pane, PaneSpec};
+    use std::sync::Arc;
+    let spec = PaneSpec {
+        name: "s".into(),
+        session_id: None,
+        settings: linecon_engine::settings::Settings::raw("demo", 1),
+        policy: AlgorithmPolicy::modern(),
+        log: None,
+        log_at_start: false,
+        scrollback: 1000,
+        copy_on_select: true,
+        auto_reconnect: false,
+        accept_weak: false,
+        trust_new_host_keys: false,
+        password: None,
+    };
+    let pane = Pane::offline(spec, Arc::new(|| {}));
+    {
+        let mut core = pane.shared.core.lock().unwrap();
+        for line in lines {
+            core.feed(format!("{line}\r\n").as_bytes());
+        }
+    }
+    pane
+}
+
+#[test]
+fn search_reads_the_text_as_typed_and_ignores_case_unless_asked() {
+    use crate::terminal_view::{search_step, Search};
+    let pane = pane_with_output(&["Version 15.2(4)E10", "Gi1/0/1 unassigned"]);
+    let found = |query: &str| {
+        let mut search = Search {
+            query: query.into(),
+            ..Default::default()
+        };
+        search_step(&pane, &mut search, false);
+        search.current.is_some()
+    };
+    assert!(found("15.2("), "an open bracket is just a character");
+    assert!(found("15.2(4)"), "brackets are just characters");
+    assert!(!found("Gi1.0.1"), "a dot must not match a slash");
+    assert!(
+        found("Unassigned"),
+        "a capital must not make it case-sensitive"
+    );
+    assert!(found("e10"));
+
+    let with = |query: &str, regex: bool, match_case: bool| {
+        let mut search = Search {
+            query: query.into(),
+            regex,
+            match_case,
+            ..Default::default()
+        };
+        search_step(&pane, &mut search, false);
+        search
+    };
+    assert!(with("Gi1.0.1", true, false).current.is_some(), "pattern on");
+    assert!(with("Unassigned", false, true).no_match, "match case on");
+    assert!(with("unassigned", false, true).current.is_some());
+    assert!(with("UNASSIGNED", true, false).current.is_some());
+    // A pattern that cannot be read says so, not "none".
+    let bad = with("(", true, false);
+    assert!(bad.bad_pattern && !bad.no_match && bad.current.is_none());
+    assert!(
+        !with("(", false, false).bad_pattern,
+        "plain text is never a bad pattern"
+    );
 }
 
 #[test]
@@ -2469,6 +2565,35 @@ fn the_session_manager_lists_searches_and_edits() {
     assert!(!h.state().manager_open_for_test());
 }
 
+/// Hovering a session row says where it connects, in the sidebar and in the manager.
+#[test]
+fn hovering_a_session_row_shows_its_address() {
+    let mut s = sample();
+    let ops = s.app.config.add_identity("ops", "netadmin");
+    // Set on a folder above the session, so it has to be inherited.
+    let dc = s.app.config.nodes[0].id();
+    s.app.config.overrides_mut(dc).unwrap().identity = Some(ops);
+    let mut h = harness(s.app);
+    h.run_steps(2);
+    h.get_by_label("console-server").hover();
+    h.run_steps(8);
+    h.get_by_label("172.16.4.9:2003");
+    h.get_by_label("core-sw1").hover();
+    h.run_steps(8);
+    h.get_by_label("netadmin@10.20.0.2");
+    h.get_by_label("Bench console").hover();
+    h.run_steps(8);
+    h.get_by_label("/dev/ttyUSB0 9600");
+
+    h.key_press_modifiers(app_shortcut(), egui::Key::O);
+    h.run_steps(3);
+    assert!(h.state().manager_open_for_test());
+    // The sidebar still has its own row; the manager's is the later one.
+    h.get_all_by_label("core-sw2").last().unwrap().hover();
+    h.run_steps(8);
+    h.get_by_label("netadmin@10.20.0.3");
+}
+
 /// Choosing the manager means no sidebar at all, not a hidden one.
 #[test]
 fn choosing_the_session_manager_removes_the_sidebar_and_stays() {
@@ -3654,6 +3779,50 @@ fn a_proposal_can_be_changed_before_it_is_sent_and_every_call_is_logged() {
         .unwrap();
     assert_eq!(read["session"], id);
     assert!(read.get("text").is_none(), "{read}");
+}
+
+/// The approval box shows about ten lines. A proposal longer than that must not be sent on
+/// a click made before the rest of it has been on screen.
+#[test]
+fn a_proposal_too_long_to_show_is_not_sent_on_the_first_click() {
+    use serde_json::json;
+    let (mut h, host, id) = live_agent_pane();
+    let text = format!("show clock\n{}reload\n", "\n".repeat(60));
+    let (error, answer) = agent_call(
+        host.as_ref(),
+        "send_text",
+        json!({ "session": id, "text": text }),
+    );
+    assert!(!error, "{answer}");
+    h.run_steps(3);
+    // The whole text is one label, far taller than the 160 points the box gives it, so
+    // the last line is below what the person can see.
+    let shown = h.get_by_label_contains("reload").rect();
+    assert!(shown.height() > 160.0, "{shown:?}");
+    h.get_by_label("Approve").click();
+    h.run_steps(3);
+    assert_ne!(
+        agent_call(host.as_ref(), "get_proposal", json!({ "proposal": 1 })).1,
+        "sent",
+        "sent with most of the text never shown"
+    );
+    // Once the end has been scrolled into view, it can be approved.
+    let over = h.get_by_label_contains("reload").rect().left_top() + egui::vec2(20.0, 20.0);
+    h.hover_at(over);
+    h.event(egui::Event::MouseWheel {
+        unit: egui::MouseWheelUnit::Point,
+        delta: egui::vec2(0.0, -2000.0),
+        phase: egui::TouchPhase::Move,
+        source: egui::MouseWheelSource::Unknown,
+        modifiers: Default::default(),
+    });
+    h.run_steps(3);
+    h.get_by_label("Approve").click();
+    h.run_steps(3);
+    assert_eq!(
+        agent_call(host.as_ref(), "get_proposal", json!({ "proposal": 1 })).1,
+        "sent"
+    );
 }
 
 /// What a person types into a proposal at a password prompt is an answer to that prompt.
@@ -5920,4 +6089,621 @@ fn tab_window_broadcast_reaches_both_windows() {
     h.event(egui::Event::Text("xw".into()));
     h.run_steps(2);
     assert!(h.state().pane_screen_contains_for_test(bravo, "xw"));
+}
+
+fn files_form_harness() -> Harness<'static, App> {
+    use crate::sftp_pane::SftpPane;
+    use linecon_engine::sftp::{Attrs, DirEntry};
+    let mut s = sample();
+    s.app
+        .add_demo_tab("core-sw1", Some(s.core_sw), SHOW_VERSION);
+    let mut h = harness(s.app);
+    h.run_steps(2);
+    h.state_mut().demo_files(SftpPane::demo(
+        "/home/netops",
+        vec![DirEntry {
+            name: "running-config.txt".into(),
+            attrs: Attrs {
+                size: Some(10),
+                permissions: Some(0o100644),
+                modified: None,
+            },
+        }],
+    ));
+    h.run_steps(3);
+    h
+}
+
+#[test]
+fn file_browser_new_folder_takes_the_keyboard_enter_confirms_esc_cancels() {
+    let mut h = files_form_harness();
+    h.get_by_label("New folder").click();
+    h.run_steps(3);
+    assert!(
+        has_keyboard(&h, "Folder name"),
+        "the folder name field must have the keyboard"
+    );
+    h.key_press(egui::Key::Escape);
+    h.run_steps(3);
+    assert_eq!(
+        h.state().files_forms_open(),
+        (false, false),
+        "Esc must cancel"
+    );
+    h.get_by_label("New folder").click();
+    h.run_steps(3);
+    h.get_by_label("Folder name").type_text("logs");
+    h.run_steps(2);
+    h.key_press(egui::Key::Enter);
+    h.run_steps(3);
+    assert_eq!(
+        h.state().files_forms_open(),
+        (false, false),
+        "Enter must create and close"
+    );
+}
+
+#[test]
+fn file_browser_form_takes_the_keyboard_in_each_pane_that_opens_one() {
+    use crate::sftp_pane::SftpPane;
+    let mut h = files_form_harness();
+    h.state_mut().demo_start_rename("running-config.txt");
+    h.run_steps(3);
+    assert!(has_keyboard(&h, "Rename running-config.txt"));
+    // A second tab with its own browser and a form already open: its field takes the
+    // keyboard too, even though the first pane's form had been focused.
+    h.ctx.memory_mut(|m| {
+        if let Some(id) = m.focused() {
+            m.surrender_focus(id);
+        }
+    });
+    h.state_mut().add_demo_tab("edge-rtr1", None, SHOW_VERSION);
+    h.state_mut()
+        .demo_files(SftpPane::demo("/home/netops", Vec::new()));
+    h.state_mut().demo_start_rename("startup-config.txt");
+    h.run_steps(3);
+    assert!(
+        has_keyboard(&h, "Rename startup-config.txt"),
+        "the second pane's rename field must have the keyboard"
+    );
+}
+
+#[test]
+fn file_browser_rename_takes_the_keyboard_enter_confirms_esc_cancels() {
+    let mut h = files_form_harness();
+    h.state_mut().demo_start_rename("running-config.txt");
+    h.run_steps(3);
+    assert!(
+        has_keyboard(&h, "Rename running-config.txt"),
+        "the rename field must have the keyboard"
+    );
+    h.key_press(egui::Key::Escape);
+    h.run_steps(3);
+    assert_eq!(
+        h.state().files_forms_open(),
+        (false, false),
+        "Esc must cancel"
+    );
+    h.state_mut().demo_start_rename("running-config.txt");
+    h.run_steps(3);
+    h.get_by_label("Rename running-config.txt").type_text("x");
+    h.run_steps(2);
+    h.key_press(egui::Key::Enter);
+    h.run_steps(3);
+    assert_eq!(
+        h.state().files_forms_open(),
+        (false, false),
+        "Enter must rename and close"
+    );
+}
+
+const OTHER_WINDOW_NOTICE: &str = "Another linecon0 window has these settings open";
+
+/// A window that cannot save says so across the top, with the sidebar hidden as well, and
+/// its settings panel does not claim that changes are saved.
+#[test]
+fn a_second_window_says_plainly_that_it_cannot_save() {
+    let shared = location();
+    let _first = App::new(shared.clone());
+    let mut second = App::new(shared);
+    second.hide_sidebar_for_test();
+    let mut h = harness(second);
+    h.run_steps(3);
+    h.get_by_label_contains(OTHER_WINDOW_NOTICE);
+    h.get_by_label("Try again");
+    h.state_mut().inspect_root_for_test();
+    h.run_steps(3);
+    assert!(h.query_by_label("Changes are saved").is_none());
+    h.get_by_label("Not saved");
+}
+
+/// Once the other window has closed, the second one takes over and reads the file again.
+#[test]
+fn a_second_window_takes_over_when_the_first_closes() {
+    let shared = location();
+    let mut first = App::new(shared.clone());
+    first.config.add_folder(None, "from the first window");
+    first.mark_dirty_for_test();
+    first.save_for_test();
+    let mut second = App::new(shared.clone());
+    second.config.add_folder(None, "lost in the second window");
+    second.mark_dirty_for_test();
+    let mut h = harness(second);
+    h.run_steps(2);
+    h.get_by_label("Try again").click();
+    h.run_steps(2);
+    // Still open, so still refused.
+    h.get_by_label("Try again");
+    drop(first);
+    h.get_by_label("Try again").click();
+    h.run_steps(3);
+    assert!(h.query_by_label("Try again").is_none());
+    h.state_mut().mark_dirty_for_test();
+    h.state_mut().save_for_test();
+    let saved = std::fs::read_to_string(shared.config_file()).unwrap();
+    assert!(saved.contains("from the first window"));
+    assert!(!saved.contains("lost in the second window"));
+}
+
+fn serial_session(line: &str) -> (Sample, Id) {
+    let mut s = sample();
+    let id = s
+        .app
+        .config
+        .add_session(
+            None,
+            "console",
+            Target {
+                protocol: linecon_config::Protocol::Serial,
+                line: line.into(),
+                ..Default::default()
+            },
+        )
+        .unwrap();
+    (s, id)
+}
+
+fn port(name: &str, label: &str) -> crate::serial_ports::PortInfo {
+    crate::serial_ports::PortInfo {
+        name: name.into(),
+        label: label.into(),
+    }
+}
+
+#[test]
+fn serial_settings_say_when_no_adapter_is_found() {
+    crate::serial_ports::set_ports_for_test(Some(Vec::new()));
+    let (mut s, id) = serial_session("");
+    s.app.inspect(id);
+    let mut h = harness(s.app);
+    h.run_steps(3);
+    h.get_by_label("No serial adapters found. Plug one in, or type the device name.");
+}
+
+#[test]
+fn serial_settings_say_when_the_saved_adapter_is_unplugged() {
+    crate::serial_ports::set_ports_for_test(Some(vec![port(
+        "/dev/ttyUSB1",
+        "FTDI FT232R, /dev/ttyUSB1",
+    )]));
+    let (mut s, id) = serial_session("/dev/ttyUSB0");
+    s.app.inspect(id);
+    let mut h = harness(s.app);
+    h.run_steps(3);
+    h.get_by_label("/dev/ttyUSB0 is not plugged in.");
+    assert!(h
+        .query_by_label("No serial adapters found. Plug one in, or type the device name.")
+        .is_none());
+    // Adapters stay offered, with what they are.
+    h.get_by_label("FTDI FT232R, /dev/ttyUSB1");
+}
+
+#[test]
+fn serial_settings_stay_quiet_when_the_adapter_is_there() {
+    crate::serial_ports::set_ports_for_test(Some(vec![port("/dev/ttyUSB0", "/dev/ttyUSB0")]));
+    let (mut s, id) = serial_session("/dev/ttyUSB0");
+    s.app.inspect(id);
+    let mut h = harness(s.app);
+    h.run_steps(3);
+    assert!(h
+        .query_by_label("/dev/ttyUSB0 is not plugged in.")
+        .is_none());
+}
+
+#[test]
+fn choosing_a_described_adapter_saves_the_device_name() {
+    crate::serial_ports::set_ports_for_test(Some(vec![
+        port("/dev/ttyUSB0", "FTDI FT232R, /dev/ttyUSB0"),
+        port("/dev/ttyUSB1", "Prolific PL2303, /dev/ttyUSB1"),
+    ]));
+    let (mut s, id) = serial_session("");
+    s.app.inspect(id);
+    let mut h = harness(s.app);
+    h.run_steps(3);
+    h.get_by_label("Prolific PL2303, /dev/ttyUSB1").click();
+    h.run_steps(3);
+    let saved = h
+        .state_mut()
+        .config
+        .session(id)
+        .unwrap()
+        .target
+        .line
+        .clone();
+    assert_eq!(saved, "/dev/ttyUSB1");
+}
+
+fn closed_serial_tab(app: &mut App, reason: &str) {
+    app.add_demo_tab("console", None, b"");
+    app.demo_closed_reason(reason);
+}
+
+#[test]
+fn a_missing_serial_port_says_so_and_offers_the_others() {
+    crate::serial_ports::set_ports_for_test(Some(vec![port("/dev/ttyUSB1", "FTDI, /dev/ttyUSB1")]));
+    let mut s = sample();
+    closed_serial_tab(
+        &mut s.app,
+        "unable to open connection: Opening serial port '/dev/ttyUSB7': No such file or directory",
+    );
+    let mut h = harness(s.app);
+    h.run_steps(3);
+    h.get_by_label("/dev/ttyUSB7 is not connected. Plug the adapter in and try again.");
+    // The system text stays as a second line.
+    h.get_by_label(
+        "unable to open connection: Opening serial port '/dev/ttyUSB7': No such file or directory",
+    );
+    h.get_by_label("Try again");
+    h.get_by_label("Use /dev/ttyUSB1 instead").click();
+    h.run_steps(3);
+    assert_eq!(
+        h.state_mut().focused_serial_line_for_test().as_deref(),
+        Some("/dev/ttyUSB1")
+    );
+}
+
+#[test]
+fn a_serial_port_without_access_or_in_use_says_what_to_do() {
+    crate::serial_ports::set_ports_for_test(Some(Vec::new()));
+    let mut s = sample();
+    closed_serial_tab(
+        &mut s.app,
+        "unable to open connection: Opening serial port '/dev/ttyUSB0': Permission denied",
+    );
+    let mut h = harness(s.app);
+    h.run_steps(3);
+    assert!(h
+        .query_by_label_contains("You don't have access to /dev/ttyUSB0")
+        .is_some());
+    assert!(h.query_by_label_contains("dialout or uucp").is_some());
+    h.state_mut()
+        .demo_closed_reason("unable to open connection: Opening 'COM3': Access is denied.");
+    h.run_steps(3);
+    h.get_by_label("COM3 is in use by another program. Close it there and try again.");
+}
+
+/// The View menu says where the sessions are, and greys the sidebar items when it is the window.
+#[test]
+fn the_view_menu_shows_and_follows_where_sessions_live() {
+    if cfg!(target_os = "macos") {
+        return; // native there; the marks need the native menu work
+    }
+    use egui_kittest::kittest::NodeT;
+    let mut s = sample();
+    s.app.config.use_session_manager = true;
+    let mut h = harness(s.app);
+    h.run_steps(3);
+    h.get_by_label("View").click();
+    h.run_steps(3);
+    let window = h.get_by_label_contains("Sessions in Separate Window");
+    assert_eq!(
+        window.accesskit_node().toggled(),
+        Some(egui::accesskit::Toggled::True)
+    );
+    let side = h.get_by_label_contains("Sessions in Sidebar");
+    assert_ne!(
+        side.accesskit_node().toggled(),
+        Some(egui::accesskit::Toggled::True)
+    );
+    assert!(menu_item_state(&h, "Sidebar ").1);
+    assert!(h
+        .get_by_label_contains("Focus Sidebar")
+        .accesskit_node()
+        .is_disabled());
+    assert!(!h
+        .get_by_label_contains("Session Manager")
+        .accesskit_node()
+        .is_disabled());
+    h.get_by_label_contains("Sessions in Sidebar").click();
+    h.run_steps(3);
+    h.get_by_label("View").click();
+    h.run_steps(3);
+    assert!(!menu_item_state(&h, "Sidebar ").1);
+    assert!(!h
+        .get_by_label_contains("Focus Sidebar")
+        .accesskit_node()
+        .is_disabled());
+    let side = h.get_by_label_contains("Sessions in Sidebar");
+    assert_eq!(
+        side.accesskit_node().toggled(),
+        Some(egui::accesskit::Toggled::True)
+    );
+}
+
+/// Menu items that need a session are greyed out until there is one, and the file browser
+/// stays greyed for a session that is not SSH.
+#[test]
+fn session_menu_items_are_greyed_without_a_session() {
+    if cfg!(target_os = "macos") {
+        return; // native there
+    }
+    use egui_kittest::kittest::NodeT;
+    let mut h = harness(App::new(location()));
+    h.run_steps(3);
+    let disabled = |h: &Harness<'_, App>, label: &str| {
+        h.get_by_label_contains(label)
+            .accesskit_node()
+            .is_disabled()
+    };
+    h.get_by_label("Session").click();
+    h.run_steps(3);
+    for label in [
+        "Reconnect",
+        "Send Break",
+        "Log Session",
+        "Split Right",
+        "Next Pane",
+    ] {
+        assert!(
+            disabled(&h, label),
+            "{label} should be greyed with no session"
+        );
+    }
+    h.key_press(egui::Key::Escape);
+    h.run_steps(3);
+    h.get_by_label("View").click();
+    h.run_steps(3);
+    assert!(disabled(&h, "Search Scrollback"));
+    assert!(disabled(&h, "File Browser"));
+    assert!(!disabled(&h, "Session Settings"));
+    h.key_press(egui::Key::Escape);
+    h.state_mut().add_demo_tab("lab", None, b"hello");
+    h.run_steps(3);
+    h.get_by_label("Session").click();
+    h.run_steps(3);
+    for label in [
+        "Reconnect",
+        "Send Break",
+        "Log Session",
+        "Split Right",
+        "Next Pane",
+    ] {
+        assert!(!disabled(&h, label), "{label} should work with a session");
+    }
+    h.key_press(egui::Key::Escape);
+    h.run_steps(3);
+    h.get_by_label("View").click();
+    h.run_steps(3);
+    assert!(!disabled(&h, "Search Scrollback"));
+    assert!(disabled(&h, "File Browser"), "the demo session is not SSH");
+}
+
+/// On and off items carry a mark while they are on.
+#[test]
+fn on_off_menu_items_show_their_state() {
+    if cfg!(target_os = "macos") {
+        return; // native there
+    }
+    use crate::app::Command;
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let port = listener.local_addr().unwrap().port();
+    let (tx, rx) = std::sync::mpsc::channel::<Vec<u8>>();
+    std::thread::spawn(move || {
+        use std::io::Write;
+        let (mut stream, _) = listener.accept().unwrap();
+        while let Ok(data) = rx.recv() {
+            if stream.write_all(&data).is_err() {
+                break;
+            }
+        }
+    });
+    let mut app = App::new(location());
+    app.config.settings.log_name = Some("%H/test-%P".into());
+    let mut h = harness(app);
+    h.run_steps(3);
+    h.state_mut()
+        .quick_open_unlogged(&format!("raw://127.0.0.1:{port}"));
+    tx.send(b"hello\r\n".to_vec()).unwrap();
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(20);
+    while !h.state().focused_screen_contains("hello") {
+        assert!(std::time::Instant::now() < deadline, "never showed hello");
+        h.step();
+        std::thread::sleep(std::time::Duration::from_millis(20));
+    }
+    let on = |h: &Harness<'_, App>, label: &str| menu_item_state(h, label).0;
+    h.get_by_label("View").click();
+    h.run_steps(3);
+    assert!(on(&h, "Sidebar "), "the sidebar starts open");
+    h.key_press(egui::Key::Escape);
+    let ctx = h.ctx.clone();
+    h.state_mut()
+        .run_command_for_test(&ctx, Command::ToggleSidebar);
+    h.run_steps(3);
+    h.get_by_label("View").click();
+    h.run_steps(3);
+    assert!(!on(&h, "Sidebar "), "closed now");
+    h.key_press(egui::Key::Escape);
+    h.run_steps(3);
+    h.get_by_label("Session").click();
+    h.run_steps(3);
+    assert!(!on(&h, "Log Session"), "not logging yet");
+    h.key_press(egui::Key::Escape);
+    h.state_mut()
+        .run_command_for_test(&ctx, Command::ToggleLogging);
+    h.run_steps(3);
+    h.get_by_label("Session").click();
+    h.run_steps(3);
+    assert!(on(&h, "Log Session"), "logging now");
+}
+
+/// An item that is on gets a check mark in the left gutter, and its row is
+/// not filled: a filled row never means "on". Both rows' text lines up.
+#[test]
+fn a_checked_menu_item_has_a_check_and_no_filled_row() {
+    use egui_kittest::kittest::{NodeT, Queryable};
+    if cfg!(target_os = "macos") {
+        return; // native there
+    }
+    let mut h = harness(App::new(location()));
+    h.run_steps(3);
+    h.get_by_label("View").click();
+    h.run_steps(3);
+    // Only look at the pointer-free state, so no row is hovered.
+    h.input_mut().events.push(egui::Event::PointerGone);
+    h.run_steps(2);
+    let rect_of = |h: &Harness<'_, App>, label: &str| {
+        let mut found = h.query_all_by_label_contains(label).filter(|n| {
+            n.accesskit_node()
+                .label()
+                .is_some_and(|l| l.starts_with(label))
+        });
+        found.next().expect("no such item").rect()
+    };
+    let on = rect_of(&h, "Sessions in Sidebar");
+    let off = rect_of(&h, "Sessions in Separate Window");
+    assert!(menu_item_state(&h, "Sessions in Sidebar").0);
+    assert!(!menu_item_state(&h, "Sessions in Separate Window").0);
+    assert_eq!(on.left(), off.left(), "rows start at the same place");
+
+    // What was painted this frame, read from the shapes (no GPU needed).
+    fn flatten(shape: &egui::Shape, out: &mut Vec<egui::Shape>) {
+        match shape {
+            egui::Shape::Vec(v) => v.iter().for_each(|s| flatten(s, out)),
+            other => out.push(other.clone()),
+        }
+    }
+    let mut shapes = Vec::new();
+    for clipped in &h.output().shapes {
+        flatten(&clipped.shape, &mut shapes);
+    }
+    // A filled box that is about one row tall and overlaps the row: a selected or hovered fill.
+    let fills = |row: egui::Rect| {
+        shapes
+            .iter()
+            .filter(|s| match s {
+                egui::Shape::Rect(r) => {
+                    r.fill != egui::Color32::TRANSPARENT
+                        && r.rect.intersects(row)
+                        && r.rect.height() < row.height() * 2.0
+                }
+                _ => false,
+            })
+            .count()
+    };
+    // A stroke inside the gutter, at the left end of the row.
+    let marks = |row: egui::Rect| {
+        let gutter =
+            egui::Rect::from_min_size(row.left_top(), egui::vec2(row.height() + 8.0, row.height()));
+        shapes
+            .iter()
+            .filter(|s| match s {
+                egui::Shape::LineSegment { points, .. } => {
+                    points.iter().all(|p| gutter.contains(*p))
+                }
+                _ => false,
+            })
+            .count()
+    };
+    assert_eq!(fills(on), fills(off), "the checked row is filled");
+    assert_eq!(marks(off), 0, "the unchecked row has a mark");
+    assert!(marks(on) >= 2, "no check mark in the gutter");
+}
+
+/// Every item of the native menus, in order.
+fn native_items() -> Vec<crate::app::NativeItem> {
+    crate::app::native_menu_items(true)
+        .into_iter()
+        .flat_map(|(_, items)| items)
+        .flatten()
+        .collect()
+}
+
+/// The macOS menu makes check items of exactly those the window's menus can mark, so a mark
+/// shown in one shows in the other.
+#[test]
+fn native_menu_makes_check_items_of_the_items_that_carry_a_mark() {
+    let items = native_items();
+    let check = |label: &str| {
+        items
+            .iter()
+            .find(|item| item.label == label)
+            .unwrap_or_else(|| panic!("no native item {label:?}"))
+            .check
+    };
+    for label in [
+        "Log Session",
+        "Sidebar",
+        "Sessions in Sidebar",
+        "Sessions in Separate Window",
+    ] {
+        assert!(check(label), "{label} should be a check item");
+    }
+    for label in ["Send Break", "Reconnect", "New Tab", "Session Manager"] {
+        assert!(!check(label), "{label} should be a plain item");
+    }
+}
+
+/// The macOS menu greys and marks its items from the same answers as the window's menus.
+#[test]
+fn native_menu_state_follows_the_app() {
+    use crate::app::Command;
+    // Building the items lists their commands, the same list each time.
+    let items = native_items();
+    let all = crate::native_menu::COMMANDS.lock().unwrap().clone();
+    assert_eq!(all.len(), items.len());
+    // Nothing the app marks may land on an item that cannot show a mark.
+    let marks_fit = |app: &App| {
+        for (command, item) in all.iter().zip(&items) {
+            let state = app.native_item_state(command);
+            assert!(
+                item.check || !state.checked,
+                "{} is marked but plain",
+                item.label
+            );
+        }
+    };
+
+    let mut app = App::new(location());
+    let state = |app: &App, command: Command| app.native_item_state(&command);
+    assert!(!state(&app, Command::SendBreak).enabled, "no session yet");
+    assert!(
+        !state(&app, Command::ToggleLogging).enabled,
+        "no session yet"
+    );
+    assert!(state(&app, Command::NewTab).enabled);
+    assert!(
+        state(&app, Command::ToggleSidebar).checked,
+        "the sidebar starts open"
+    );
+    assert!(state(&app, Command::ShowSessionsInSidebar).checked);
+    assert!(!state(&app, Command::ShowSessionsInWindow).checked);
+    marks_fit(&app);
+
+    app.add_demo_tab("lab", None, b"hello");
+    assert!(state(&app, Command::SendBreak).enabled, "a session is open");
+    assert!(
+        state(&app, Command::ToggleLogging).enabled,
+        "a session is open"
+    );
+    marks_fit(&app);
+
+    app.config.use_session_manager = true;
+    assert!(
+        !state(&app, Command::ToggleSidebar).enabled,
+        "sessions are in the window"
+    );
+    assert!(!state(&app, Command::ToggleSidebar).checked);
+    assert!(state(&app, Command::ShowSessionsInWindow).checked);
+    assert!(!state(&app, Command::ShowSessionsInSidebar).checked);
+    marks_fit(&app);
 }

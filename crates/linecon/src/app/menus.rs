@@ -83,6 +83,18 @@ fn item(label: &'static str, shortcut: Option<Chord>, command: Command) -> Optio
     })
 }
 
+/// Whether an item can carry a mark, so the native menu makes it a check item. Every
+/// command `App::menu_checked` can mark has to be here.
+pub(super) fn menu_checkable(command: &Command) -> bool {
+    matches!(
+        command,
+        Command::ShowSessionsInSidebar
+            | Command::ShowSessionsInWindow
+            | Command::ToggleSidebar
+            | Command::ToggleLogging
+    )
+}
+
 /// Everything the menus offer. `None` is a separator.
 pub(super) fn menu_columns(updates: bool) -> Vec<MenuColumn> {
     let mut app = vec![item("About linecon0", None, Command::About)];
@@ -139,21 +151,20 @@ pub(super) fn menu_columns(updates: bool) -> Vec<MenuColumn> {
                 Some(Chord::Command("O")),
                 Command::SessionManager,
             ),
-            item(
-                "Toggle Sidebar",
-                Some(Chord::Command("B")),
-                Command::ToggleSidebar,
-            ),
+            item("Sidebar", Some(Chord::Command("B")), Command::ToggleSidebar),
             item(
                 "Focus Sidebar",
                 Some(Chord::Command("L")),
                 Command::FocusSidebar,
             ),
+            None,
+            item("Sessions in Sidebar", None, Command::ShowSessionsInSidebar),
             item(
-                "Switch Sidebar / Session Manager",
+                "Sessions in Separate Window",
                 None,
-                Command::ToggleSessionManagerPreference,
+                Command::ShowSessionsInWindow,
             ),
+            None,
             item(
                 "Command Palette…",
                 Some(Chord::Command("P")),
@@ -237,6 +248,46 @@ pub(super) fn menu_columns(updates: bool) -> Vec<MenuColumn> {
 }
 
 impl App {
+    /// Whether a menu item does anything right now. The sidebar items do nothing while the
+    /// sessions live in the separate window, the session items need an open session, and the
+    /// file browser needs an SSH one.
+    pub(super) fn menu_enabled(&self, command: &Command) -> bool {
+        let pane = self.focused_pane().and_then(|id| self.panes.get(&id));
+        match command {
+            Command::ToggleSidebar | Command::FocusSidebar => !self.config.use_session_manager,
+            Command::Reconnect
+            | Command::SendBreak
+            | Command::ToggleLogging
+            | Command::OpenCurrentLog
+            | Command::SplitRight
+            | Command::SplitDown
+            | Command::NextPane
+            | Command::PreviousPane
+            | Command::Search
+            | Command::ClosePane => pane.is_some(),
+            Command::ToggleFiles => {
+                pane.is_some_and(|e| e.pane.spec.settings.get("Protocol") == Some("ssh"))
+            }
+            Command::MoveTabToNewWindow => self.tear_off_problem(self.current).is_none(),
+            _ => true,
+        }
+    }
+
+    /// Whether a menu item carries a mark: where the sessions are shown, whether the sidebar is
+    /// open, whether the focused session is being logged.
+    pub(super) fn menu_checked(&self, command: &Command) -> bool {
+        match command {
+            Command::ShowSessionsInSidebar => !self.config.use_session_manager,
+            Command::ShowSessionsInWindow => self.config.use_session_manager,
+            Command::ToggleSidebar => self.sidebar_open && !self.config.use_session_manager,
+            Command::ToggleLogging => self
+                .focused_pane()
+                .and_then(|id| self.panes.get(&id))
+                .is_some_and(|e| e.pane.is_logging()),
+            _ => false,
+        }
+    }
+
     /// The menu row, where menus live inside the window.
     pub(super) fn menu_bar(&mut self, ui: &mut Ui) {
         let mut chosen = None;
@@ -256,14 +307,12 @@ impl App {
                                 ui.separator();
                             }
                             Some(entry) => {
-                                let mut button = egui::Button::new(entry.label);
-                                if let Some(chord) = entry.shortcut {
-                                    button = button.shortcut_text(chord.text());
-                                }
+                                let checked = self.menu_checked(&entry.command);
+                                let enabled = self.menu_enabled(&entry.command);
                                 let off = (entry.command == Command::MoveTabToNewWindow)
                                     .then_some(tear_off_problem)
                                     .flatten();
-                                let mut response = ui.add_enabled(off.is_none(), button);
+                                let mut response = check_row(ui, entry, checked, enabled);
                                 if let Some(why) = off {
                                     response = response.on_disabled_hover_text(why);
                                 }
@@ -291,6 +340,19 @@ impl App {
             let ctx = ui.ctx().clone();
             self.run_command(&ctx, command);
         }
+    }
+
+    /// How a native menu item should look now, from the same answers the window's menus use.
+    pub(crate) fn native_item_state(&self, command: &Command) -> crate::native_menu::ItemState {
+        crate::native_menu::ItemState {
+            enabled: self.menu_enabled(command),
+            checked: self.menu_checked(command),
+        }
+    }
+
+    /// Brings the native menus up to date with this frame's state.
+    pub(super) fn refresh_native_menu(&self) {
+        crate::native_menu::refresh(|command| self.native_item_state(command));
     }
 
     /// Runs whatever was chosen from the native menus since the last frame.
@@ -371,6 +433,56 @@ impl App {
     }
 }
 
+/// One menu item. Every item leaves a gutter on the left so the labels line
+/// up; an item that is on gets a check mark there. A filled row never means
+/// "on" (it is only the hover highlight).
+fn check_row(ui: &mut Ui, entry: &MenuEntry, checked: bool, enabled: bool) -> egui::Response {
+    let salt = egui::IdSalt::new("menu-check-gutter");
+    let side = ui.text_style_height(&egui::TextStyle::Button);
+    let mut label = entry.label.to_string();
+    let mut button = egui::Button::new((
+        egui::Atom::custom(salt, egui::vec2(side, side)),
+        entry.label,
+    ));
+    if let Some(chord) = entry.shortcut {
+        button = button.shortcut_text(chord.text());
+        label = format!("{label} {}", chord.text());
+    }
+    let shown = ui.add_enabled_ui(enabled, |ui| button.atom_ui(ui)).inner;
+    if checked {
+        if let Some(rect) = shown.rect(salt) {
+            let color = if enabled {
+                ui.visuals().strong_text_color()
+            } else {
+                ui.visuals().weak_text_color()
+            };
+            paint_check(ui, rect, color);
+        }
+    }
+    shown.response.widget_info(|| {
+        egui::WidgetInfo::selected(egui::Role::Button, enabled, checked, label.clone())
+    });
+    shown.response
+}
+
+/// A check mark drawn from two strokes, so it needs no font glyph.
+fn paint_check(ui: &Ui, rect: egui::Rect, color: egui::Color32) {
+    let c = rect.center();
+    let u = rect.height() * 0.28;
+    let stroke = egui::Stroke::new(1.6, color);
+    ui.painter().line_segment(
+        [c + egui::vec2(-u, 0.0), c + egui::vec2(-u * 0.35, u * 0.7)],
+        stroke,
+    );
+    ui.painter().line_segment(
+        [
+            c + egui::vec2(-u * 0.35, u * 0.7),
+            c + egui::vec2(u, -u * 0.8),
+        ],
+        stroke,
+    );
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -391,6 +503,16 @@ mod tests {
             assert!(chord.key().is_some(), "{label}");
             let same = |(_, other): &(&str, Chord)| other == chord;
             assert!(!chords[..index].iter().any(same), "{label}");
+        }
+    }
+
+    /// A label that joins two things with a slash reads badly.
+    #[test]
+    fn no_menu_label_joins_two_names_with_a_slash() {
+        for (_, entries) in menu_columns(true) {
+            for entry in entries.into_iter().flatten() {
+                assert!(!entry.label.contains(" / "), "{}", entry.label);
+            }
         }
     }
 
