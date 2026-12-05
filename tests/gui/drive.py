@@ -307,18 +307,22 @@ def drag(start, end):
     time.sleep(0.6)
 
 
-def tab_in(window, text):
-    """Where a tab labelled `text` sits in the tab row of `window`."""
+def tab_in(window, label):
+    """Where the tab whose label matches the regex `label` sits in the tab row of `window`."""
     _, left, top, width, _ = window
     for _ in range(10):
         # xdotool's top is not exactly where the window's content starts, and a window with a
         # menu bar has its tab row lower down, so read a few one-line strips near the top.
+        # The title bar can carry the same text; the tab row is below it, so take the lowest.
+        hits = []
         for offset in (-20, 0, 8, 25):
-            hits = [w for w in words(box=(left, top + offset, width, 45), psm=7) if text in w[0]]
-            if hits:
-                return hits[-1][1], hits[-1][2]
+            strip = words(box=(left, top + offset, width, 45), psm=7)
+            hits += [w for w in strip if re.search(label, w[0])]
+        if hits:
+            _, x, y = max(hits, key=lambda w: w[2])
+            return x, y
         time.sleep(0.3)
-    raise AssertionError(f"no {text!r} tab in the window at {left},{top}")
+    raise AssertionError(f"no {label!r} tab in the window at {left},{top}")
 
 
 def ticks_logged():
@@ -349,12 +353,15 @@ def tear_off_round_trips():
     wait("tick")
     pointer = sh("xdotool", "getmouselocation", "--shell").stdout
     pointer = dict(line.split("=", 1) for line in pointer.split())
+    tab = r"42\.?102$"  # the busy tab's label, and never a tick line
+    main = wait_windows(1)[0]
+    failed = None
     try:
         for trip in range(10):
-            main = wait_windows(1)[0]
             before = len(ticks_logged())
+            start = tab_in(main, tab)
             # Out past the right edge of the window, onto bare desktop.
-            drag(tab_in(main, "102"), (main[1] + main[3] + 40, main[2] + 300))
+            drag(start, (main[1] + main[3] + 40, main[2] + 300))
             new = [w for w in wait_windows(2) if w[0] != main[0]][0]
             # Clear of the main window's tab row, so the way back is open.
             sh("xdotool", "windowmove", new[0], "150", "320")
@@ -362,23 +369,26 @@ def tear_off_round_trips():
             new = [w for w in wait_windows(2) if w[0] != main[0]][0]
             if trip == 0:
                 shot("torn-off")
-            drag(tab_in(new, "102"), (main[1] + main[3] - 200, main[2] + 20))
+            # Back onto the main window's tab row, right of its other tab.
+            drag(tab_in(new, tab), (main[1] + main[3] - 200, start[1]))
             wait_windows(1)
             assert len(ticks_logged()) > before, f"no output logged during round trip {trip + 1}"
-        tab_in(wait_windows(1)[0], "102")
+        tab_in(wait_windows(1)[0], tab)
         shot("merged-back")
-    finally:
-        # Typing goes to whichever window holds the tab now. Click only if that's not the
-        # main window, so later steps find things as they left them.
-        windows = app_windows()
-        if len(windows) > 1:
-            last = windows[-1]
-            click_xy(last[1] + last[3] / 2, last[2] + last[4] / 2)
-        sh("xdotool", "mousemove", pointer["X"], pointer["Y"])
-        key("ctrl+c")
-        typed("exit")
-        key("Return")
-        wait("eos#")
+    except Exception as e:
+        failed = e
+    # Typing goes to whichever window holds the tab now. Click only if that's not the main
+    # window, so later steps find things as they left them.
+    others = [w for w in app_windows() if w[0] != main[0]]
+    if others:
+        click_xy(others[0][1] + others[0][3] / 2, others[0][2] + others[0][4] / 2)
+    sh("xdotool", "mousemove", pointer["X"], pointer["Y"])
+    key("ctrl+c")
+    typed("exit")
+    key("Return")
+    if failed:
+        raise failed
+    wait("eos#")
     numbers = ticks_logged()
     assert numbers, "no ticks in the log"
     assert numbers == list(range(1, numbers[-1] + 1)), "lines missing from the log"
