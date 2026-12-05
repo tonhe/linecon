@@ -34,11 +34,43 @@ impl App {
         for id in ready {
             self.commit_login(id);
         }
+        let keys: Vec<PaneId> = self
+            .panes
+            .iter()
+            .filter(|(_, e)| e.pending_key_passphrase.is_some() && e.pane.status() == Status::Live)
+            .map(|(id, _)| *id)
+            .collect();
+        for id in keys {
+            self.commit_key_passphrase(id);
+        }
         for entry in self.panes.values_mut() {
             if matches!(entry.pane.status(), Status::Closed { .. }) {
                 entry.pending_login = None;
                 entry.remember_login = false;
+                entry.pending_key_passphrase = None;
+                entry.remember_key = false;
+                entry.stale_key_ticked = false;
             }
+        }
+    }
+
+    /// Saves a key passphrase the user asked to remember, now that it opened the key.
+    fn commit_key_passphrase(&mut self, pane: PaneId) {
+        let Some(entry) = self.panes.get_mut(&pane) else {
+            return;
+        };
+        let Some(passphrase) = entry.pending_key_passphrase.take() else {
+            return;
+        };
+        entry.remember_key = false;
+        entry.stale_key_ticked = false;
+        let identity = entry.pane.spec.session_id.and_then(|session| {
+            self.config
+                .resolve(session)
+                .and_then(|r| r.identity(&self.config).map(|i| i.id))
+        });
+        if let Some(identity) = identity {
+            self.save_key_passphrase(identity, passphrase, Some(pane));
         }
     }
 
@@ -224,7 +256,7 @@ impl App {
     ) {
         if self.vault.lock().unwrap().is_locked() {
             self.unlock = Some(Unlock {
-                then_save: Some((identity, password, pane)),
+                then_save: Some(ThenSave::Password(identity, password, pane)),
                 ..Unlock::because(
                     "The passphrase is needed to store this password.",
                     "Skip leaves the password unsaved.",
@@ -251,6 +283,50 @@ impl App {
                 self.info = Some("Saved the login for this session.".to_string());
             }
             Err(e) => self.error = Some(format!("Could not save the password: {e}")),
+        }
+    }
+
+    /// Stores a login's key passphrase, asking for the vault's passphrase first
+    /// if it is locked.
+    pub(super) fn save_key_passphrase(
+        &mut self,
+        identity: Id,
+        passphrase: Zeroizing<String>,
+        pane: Option<PaneId>,
+    ) {
+        if self.vault.lock().unwrap().is_locked() {
+            self.unlock = Some(Unlock {
+                then_save: Some(ThenSave::KeyPassphrase(identity, passphrase, pane)),
+                ..Unlock::because(
+                    "The passphrase is needed to store this key passphrase.",
+                    "Skip leaves the key passphrase unsaved.",
+                )
+            });
+            return;
+        }
+        let Some(key) = self
+            .config
+            .identity(identity)
+            .filter(|i| !i.key_file.is_empty())
+            .map(|i| i.key_passphrase_secret_key())
+        else {
+            return;
+        };
+        let result = self.vault.lock().unwrap().set(&key, &passphrase);
+        match result {
+            Ok(()) => {
+                if let Some(i) = self.config.identity_mut(identity) {
+                    i.has_key_passphrase = true;
+                }
+                self.dirty = true;
+                if let Some(entry) = pane.and_then(|p| self.panes.get_mut(&p)) {
+                    let vault = self.vault.clone();
+                    entry.pane.spec.key_passphrase =
+                        Some(Arc::new(move || vault.lock().unwrap().get(&key)));
+                }
+                self.info = Some("Saved the key passphrase for this login.".to_string());
+            }
+            Err(e) => self.error = Some(format!("Could not save the passphrase: {e}")),
         }
     }
 }
