@@ -125,11 +125,18 @@ pub struct ViewOutput {
 /// Only keys that do something here. Others go to the device: Ctrl+Shift+6 is how Cisco
 /// gear is escaped from.
 fn is_app_shortcut(key: egui::Key, m: Modifiers) -> bool {
-    use egui::Key::{B, C, D, E, F, I, K, O, P, R, S, T, V, W};
+    use egui::Key::{Pause, B, C, D, E, F, I, J, K, O, P, R, S, T, V, W};
     if cfg!(target_os = "macos") {
         m.mac_cmd
     } else {
-        m.ctrl && m.shift && matches!(key, B | C | D | E | F | I | K | O | P | R | S | T | V | W)
+        // Ctrl+Break is Send Break, as in PuTTY.
+        (m.ctrl && !m.shift && key == Pause)
+            || (m.ctrl
+                && m.shift
+                && matches!(
+                    key,
+                    B | C | D | E | F | I | J | K | O | P | R | S | T | V | W
+                ))
     }
 }
 
@@ -929,6 +936,17 @@ mod tests {
             for key in [egui::Key::C, egui::Key::V, egui::Key::P, egui::Key::D] {
                 assert!(is_app_shortcut(key, ctrl_shift), "{key:?}");
             }
+        }
+    }
+
+    /// Send Break's keys are the program's, so they never reach the device as typed text.
+    #[test]
+    fn send_break_keys_are_kept_from_the_device() {
+        let ctrl_shift = Modifiers::CTRL | Modifiers::SHIFT;
+        if cfg!(target_os = "macos") {
+            assert!(is_app_shortcut(egui::Key::J, Modifiers::MAC_CMD));
+        } else {
+            assert!(is_app_shortcut(egui::Key::J, ctrl_shift));
         }
     }
 
