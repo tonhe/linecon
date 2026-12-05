@@ -88,7 +88,7 @@ or `/dev/ttyUSB0 9600`, and the manager window prints that in the row.
 | Ctrl+Shift+S | File browser |
 | Ctrl+Shift+D / E | Split right / down |
 | Ctrl+Shift+W | Close pane |
-| Ctrl+Shift+F | Search scrollback (text as typed, any case; `Aa` matches case, `.*` reads a pattern) |
+| Ctrl+Shift+F | Search scrollback (text as typed, any case; `Aa` matches case, `.*` reads a pattern). Every match on screen is marked, the current one stronger. Pressed again with the bar open, it puts the keyboard in the box with its text selected |
 | Ctrl+Shift+C / V | Copy / paste (right-click also pastes, and selecting copies) |
 | Ctrl+Shift+R | Reconnect |
 | Alt+arrows | Move between panes |

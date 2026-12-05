@@ -4,7 +4,7 @@ use alacritty_terminal::grid::{Dimensions, Scroll};
 use alacritty_terminal::index::{Boundary, Column, Direction, Line, Point, Side};
 use alacritty_terminal::selection::{Selection, SelectionType};
 use alacritty_terminal::term::cell::Flags;
-use alacritty_terminal::term::search::RegexSearch;
+use alacritty_terminal::term::search::{RegexIter, RegexSearch};
 use alacritty_terminal::term::TermMode;
 use alacritty_terminal::vte::ansi::{Color, CursorShape, NamedColor};
 use egui::{
@@ -110,6 +110,32 @@ fn search_pattern(search: &Search) -> String {
         out.push(c);
     }
     out
+}
+
+/// Most matches marked at once, so a pattern that matches everything stays cheap.
+const MAX_MARKS: usize = 1000;
+
+/// Every match of the search in the lines on screen, in order.
+pub fn visible_matches<T>(
+    term: &alacritty_terminal::Term<T>,
+    search: &Search,
+) -> Vec<(Point, Point)> {
+    if search.query.is_empty() {
+        return Vec::new();
+    }
+    let Ok(mut regex) = RegexSearch::new(&search_pattern(search)) else {
+        return Vec::new();
+    };
+    let offset = term.grid().display_offset() as i32;
+    let start = Point::new(Line(-offset), Column(0));
+    let end = Point::new(
+        Line(term.screen_lines() as i32 - 1 - offset),
+        term.last_column(),
+    );
+    RegexIter::new(start, end, Direction::Right, term, &mut regex)
+        .take(MAX_MARKS)
+        .map(|m| (*m.start(), *m.end()))
+        .collect()
 }
 
 /// What the view wants the app to do.
@@ -250,6 +276,13 @@ pub fn show(
     let selection = content.selection;
     let cursor = content.cursor;
     let mode = content.mode;
+    // Every match on screen gets a quiet mark while the bar is open; the current one stays
+    // strong.
+    let marks = if search.open {
+        visible_matches(term, search)
+    } else {
+        Vec::new()
+    };
     let mut run = String::new();
     let mut run_start = 0usize;
     let mut run_line = i32::MIN;
@@ -318,6 +351,10 @@ pub fn show(
         let in_match = search
             .current
             .is_some_and(|(a, b)| a <= point && point <= b);
+        let marked = !in_match && {
+            let first = marks.partition_point(|&(_, end)| end < point);
+            marks.get(first).is_some_and(|&(start, _)| start <= point)
+        };
         let width_cells = if c.flags.contains(Flags::WIDE_CHAR) {
             2.0
         } else {
@@ -331,6 +368,12 @@ pub fn show(
             fg = theme.background;
         } else if selected {
             painter.rect_filled(cell_rect, CornerRadius::ZERO, to_color32(theme.selection));
+        } else if marked {
+            painter.rect_filled(
+                cell_rect,
+                CornerRadius::ZERO,
+                to_color32(theme.ansi[3]).gamma_multiply(0.35),
+            );
         } else if !is_default_bg {
             painter.rect_filled(cell_rect, CornerRadius::ZERO, to_color32(bg));
         }

@@ -547,6 +547,19 @@ impl App {
         (search.bar, search.match_rect)
     }
 
+    /// Takes the keyboard out of the search box, as a click in the terminal would.
+    pub fn blur_search_for_test(&self, ctx: &egui::Context) {
+        let id = self.focused_pane().unwrap();
+        ctx.memory_mut(|m| m.surrender_focus(super::panes::search_field_id(id)));
+    }
+
+    /// How many matches the focused pane marks on screen.
+    pub fn marked_matches_for_test(&self) -> usize {
+        let entry = &self.panes[&self.focused_pane().unwrap()];
+        let core = entry.pane.shared.core.lock().unwrap();
+        crate::terminal_view::visible_matches(&core.term, &entry.search).len()
+    }
+
     pub fn search_open_for_test(&self) -> bool {
         self.panes[&self.focused_pane().unwrap()].search.open
     }

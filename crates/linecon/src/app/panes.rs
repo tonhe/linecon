@@ -2,6 +2,12 @@
 
 use super::*;
 
+/// The search box of a pane. It has to be the same id every frame, or nothing can ask for
+/// the keyboard on it.
+pub(super) fn search_field_id(id: PaneId) -> egui::Id {
+    egui::Id::unique(("linecon-search", id))
+}
+
 impl App {
     pub(super) fn other_widget_has_focus(&self, ctx: &egui::Context) -> bool {
         let focused = ctx.memory(|m| m.focused());
@@ -368,7 +374,7 @@ impl App {
                         ui.label(RichText::new("none").color(chrome.danger).small());
                     }
                     let edit = TextEdit::singleline(&mut entry.search.query)
-                        .id(egui::Id::unique("linecon-search"))
+                        .id(search_field_id(id))
                         .hint_text("Search scrollback")
                         .desired_width(ui.available_width().max(20.0))
                         .frame(Frame::new());
