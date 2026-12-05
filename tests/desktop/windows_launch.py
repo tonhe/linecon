@@ -140,6 +140,12 @@ def is_main_window(seen, pid):
     return seen["pid"] == pid and seen["class"] != CONSOLE_CLASS and seen["title"].startswith(MAIN_TITLE)
 
 
+def is_own_window(seen, pid):
+    """A window the program draws itself, such as winit's hidden helper. A console the program
+    gets reports the program's id too, so its class decides."""
+    return seen["pid"] == pid and seen["class"] != CONSOLE_CLASS
+
+
 def explorer_launch(exe, home, steps_):
     global launched_pid
     user, kernel = win32()
@@ -193,7 +199,7 @@ def explorer_launch(exe, home, steps_):
 
     others = [
         seen for seen in shown.values()
-        if not is_main_window(seen, launched_pid) and not (seen["exists"] and seen["area"] == 0)
+        if not is_own_window(seen, launched_pid) and not (seen["exists"] and seen["area"] == 0)
     ]
     steps_.check(
         "no console window on an Explorer launch",
