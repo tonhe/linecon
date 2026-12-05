@@ -12858,3 +12858,59 @@ fn dropping_a_colour_scheme_says_what_it_did() {
         Some("Updated the theme \"Campbell\" and made it the global theme.")
     );
 }
+
+/// With a session in front, the palette offers a theme for it and a global one, and marks
+/// the one each list is using (#285).
+#[test]
+fn the_palette_offers_a_theme_for_the_session_and_a_global_one() {
+    let mut s = sample();
+    s.app.add_demo_tab("core-sw1", Some(s.core_sw), b"");
+    let mut h = harness(s.app);
+    h.run_steps(3);
+    let labels = h.state().palette_labels_for_test();
+    assert!(labels.contains(&"Theme for this session: Nord".to_string()));
+    assert!(labels.contains(&"Global theme: Nord".to_string()));
+    // The sample puts core-sw1 under a folder that uses Tokyo Night.
+    assert!(labels.contains(&"Theme for this session: Tokyo Night (in use)".to_string()));
+    let root = h.state().config.resolve_root().theme.value;
+    assert!(labels.contains(&format!("Global theme: {root} (in use)")));
+    assert!(!labels.iter().any(|l| l.starts_with("Theme: ")));
+}
+
+/// With no session in front there is nothing to set a theme on, so only global ones show.
+#[test]
+fn the_palette_offers_only_global_themes_without_a_session() {
+    let mut h = harness(App::new(location()));
+    h.run_steps(3);
+    h.state_mut().add_demo_tab("scratch", None, b"");
+    h.run_steps(3);
+    let labels = h.state().palette_labels_for_test();
+    assert!(labels.iter().any(|l| l.starts_with("Global theme: ")));
+    assert!(!labels
+        .iter()
+        .any(|l| l.starts_with("Theme for this session")));
+}
+
+/// The session command sets the session's own theme and says so.
+#[test]
+fn choosing_a_theme_for_the_session_sets_its_own_override() {
+    let mut s = sample();
+    s.app.add_demo_tab("core-sw1", Some(s.core_sw), b"");
+    let id = s.core_sw;
+    let mut h = harness(s.app);
+    h.run_steps(3);
+    let ctx = h.ctx.clone();
+    h.state_mut().run_command_for_test(
+        &ctx,
+        crate::app::Command::SetSessionTheme(id, "Nord".into()),
+    );
+    h.run_steps(2);
+    assert_eq!(
+        h.state().config.resolve(id).unwrap().theme.value,
+        "Nord".to_string()
+    );
+    assert_eq!(
+        h.state().info_for_test(),
+        Some("core-sw1 now uses the theme Nord.")
+    );
+}

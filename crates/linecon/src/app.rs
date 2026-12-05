@@ -445,6 +445,8 @@ pub(crate) enum Command {
     /// Changes the passphrase of the encrypted file that holds saved passwords.
     ChangePassphrase,
     SetTheme(String),
+    /// Sets the theme on one saved session itself, not on its folder or the global settings.
+    SetSessionTheme(Id, String),
     SetAppearance(Appearance),
     RunSnippet(String),
     ToggleFiles,
@@ -1306,6 +1308,23 @@ impl App {
         self.error = None;
     }
 
+    /// Gives one saved session its own theme and says so.
+    fn set_session_theme(&mut self, id: Id, name: String) {
+        let Some(o) = self.config.overrides_mut(id) else {
+            return;
+        };
+        o.theme = Some(name.clone());
+        self.dirty = true;
+        let session = self
+            .panes
+            .values()
+            .find(|e| e.pane.spec.session_id == Some(id))
+            .map(|e| e.pane.spec.name.clone())
+            .unwrap_or_else(|| "The session".into());
+        self.info = Some(format!("{session} now uses the theme {name}."));
+        self.error = None;
+    }
+
     /// The notice for making `name` the global theme: `Global theme is now Nord.`, and where
     /// the focused session's own theme comes from when it differs.
     fn global_theme_note(&self, name: &str) -> String {
@@ -1848,6 +1867,7 @@ impl App {
             Command::GlobalSettings => self.inspector = Some(InspectTarget::Root),
             Command::ChangePassphrase => self.ask_to_change_passphrase(),
             Command::SetTheme(name) => self.set_global_theme(name),
+            Command::SetSessionTheme(id, name) => self.set_session_theme(id, name),
             Command::SetAppearance(appearance) => {
                 self.config.appearance = appearance;
                 self.dirty = true;
