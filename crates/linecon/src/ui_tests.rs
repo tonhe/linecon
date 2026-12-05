@@ -1057,7 +1057,10 @@ fn file_browser_lists_entries_only_when_opened() {
     h.run_steps(3);
     assert!(h.query_by_label("Files").is_some());
     assert!(h.query_by_label("running-config.txt").is_some());
-    assert!(h.query_by_label("/home/netops").is_some());
+    assert_eq!(
+        h.get_by_label("Path").value().as_deref(),
+        Some("/home/netops")
+    );
     screenshot(&mut h, "files");
 }
 
@@ -2818,7 +2821,7 @@ fn an_asking_pane_waits_for_a_person_to_decide() {
         agent_call(host.as_ref(), "get_proposal", json!({ "proposal": 1 })).1,
         "pending"
     );
-    h.get_by_label("Deny").click();
+    h.get_by_label_contains("Deny").click();
     h.run_steps(3);
     assert_eq!(
         agent_call(host.as_ref(), "get_proposal", json!({ "proposal": 1 })).1,
@@ -2831,13 +2834,13 @@ fn an_asking_pane_waits_for_a_person_to_decide() {
         json!({ "session": id, "text": "show clock\n" }),
     );
     h.run_steps(3);
-    h.get_by_label("Approve").click();
+    h.get_by_label_contains("Approve").click();
     h.run_steps(3);
     assert_eq!(
         agent_call(host.as_ref(), "get_proposal", json!({ "proposal": 2 })).1,
         "sent"
     );
-    assert!(h.query_by_label("Approve").is_none());
+    assert!(h.query_by_label_contains("Approve").is_none());
 }
 
 #[test]
@@ -5197,7 +5200,7 @@ fn a_proposal_can_be_changed_before_it_is_sent_and_every_call_is_logged() {
         agent_call(host.as_ref(), "get_proposal", json!({ "proposal": 1 })).1,
         "pending"
     );
-    h.get_by_label("Send edited").click();
+    h.get_by_label_contains("Send edited").click();
     h.run_steps(3);
     assert_eq!(
         agent_call(host.as_ref(), "get_proposal", json!({ "proposal": 1 })).1,
@@ -5255,7 +5258,7 @@ fn a_proposal_too_long_to_show_is_not_sent_on_the_first_click() {
     // the last line is below what the person can see.
     let shown = h.get_by_label_contains("reload").rect();
     assert!(shown.height() > 160.0, "{shown:?}");
-    h.get_by_label("Approve").click();
+    h.get_by_label_contains("Approve").click();
     h.run_steps(3);
     assert_ne!(
         agent_call(host.as_ref(), "get_proposal", json!({ "proposal": 1 })).1,
@@ -5273,7 +5276,7 @@ fn a_proposal_too_long_to_show_is_not_sent_on_the_first_click() {
         modifiers: Default::default(),
     });
     h.run_steps(3);
-    h.get_by_label("Approve").click();
+    h.get_by_label_contains("Approve").click();
     h.run_steps(3);
     assert_eq!(
         agent_call(host.as_ref(), "get_proposal", json!({ "proposal": 1 })).1,
@@ -5362,7 +5365,7 @@ fn editing_a_long_proposal_keeps_its_warning_count_and_scroll_honest() {
     h.run_steps(3);
     h.get_by_label("Edit text").click();
     h.run_steps(4);
-    h.get_by_label("Send edited").click();
+    h.get_by_label_contains("Send edited").click();
     h.run_steps(3);
     assert_eq!(
         agent_call(host.as_ref(), "get_proposal", json!({ "proposal": 1 })).1,
@@ -5387,10 +5390,10 @@ fn a_proposal_that_takes_the_place_of_another_is_not_approved_by_a_quick_click()
     h.state_mut()
         .set_approve_hold_for_test(std::time::Duration::from_secs(3600));
     h.run_steps(3);
-    h.get_by_label("Approve").click();
+    h.get_by_label_contains("Approve").click();
     h.run_steps(1);
     // The second proposal is in the box now, under the same pointer.
-    h.get_by_label("Approve").click();
+    h.get_by_label_contains("Approve").click();
     h.run_steps(2);
     assert_ne!(
         agent_call(host.as_ref(), "get_proposal", json!({ "proposal": 2 })).1,
@@ -5400,7 +5403,7 @@ fn a_proposal_that_takes_the_place_of_another_is_not_approved_by_a_quick_click()
     h.state_mut()
         .set_approve_hold_for_test(std::time::Duration::ZERO);
     h.run_steps(3);
-    h.get_by_label("Approve").click();
+    h.get_by_label_contains("Approve").click();
     h.run_steps(3);
     assert_eq!(
         agent_call(host.as_ref(), "get_proposal", json!({ "proposal": 2 })).1,
@@ -5447,7 +5450,7 @@ fn an_edited_answer_at_a_password_prompt_stays_out_of_the_agent_log() {
     h.get_by_role(egui::accesskit::Role::MultilineTextInput)
         .type_text("made-up-enable-word\n");
     h.run_steps(2);
-    h.get_by_label("Send edited").click();
+    h.get_by_label_contains("Send edited").click();
     h.run_steps(3);
     assert_eq!(
         agent_call(host.as_ref(), "get_proposal", json!({ "proposal": 1 })).1,
@@ -5718,6 +5721,63 @@ fn right_click_menu_is_an_option_and_paste_stays_the_default() {
     right_click_terminal(&mut h);
     assert!(h.query_by_label("Copy").is_some(), "the menu has Copy");
     assert!(h.query_by_label("Paste").is_some(), "the menu has Paste");
+}
+
+/// The pane's own right-click menu moves that pane out of a split into a tab of its own
+/// (#488), and has nothing to move with one pane.
+#[test]
+fn the_pane_menu_moves_the_right_clicked_pane_to_a_new_tab() {
+    use egui_kittest::kittest::NodeT;
+    let s = sample();
+    let core_sw = s.core_sw;
+    let mut app = s.app;
+    app.config.overrides_mut(core_sw).unwrap().right_click = Some(linecon_config::RightClick::Menu);
+    app.add_demo_tab("core-sw1", Some(core_sw), b"hello\r\n");
+    let mut h = harness(app);
+    h.run_steps(3);
+    right_click_terminal(&mut h);
+    assert!(
+        h.get_by_label("Move Pane to New Tab")
+            .accesskit_node()
+            .is_disabled(),
+        "one pane: nothing to move out"
+    );
+    h.key_press(egui::Key::Escape);
+    h.run_steps(2);
+
+    h.state_mut().split_demo(b"second\r\n");
+    h.run_steps(3);
+    let rects = h.state().window_pane_rects_for_test(0);
+    assert_eq!(rects.len(), 2);
+    // The pane that is not focused, so the move has to follow the click, not the focus.
+    let focused = h.state().focused_pane_for_test();
+    let (clicked, rect) = *rects.iter().find(|(id, _)| Some(*id) != focused).unwrap();
+    let at = rect.center();
+    h.hover_at(at);
+    h.run();
+    for pressed in [true, false] {
+        h.event(egui::Event::PointerButton {
+            pos: at,
+            button: egui::PointerButton::Secondary,
+            pressed,
+            modifiers: egui::Modifiers::NONE,
+        });
+        h.step();
+    }
+    h.run_steps(2);
+    h.get_by_label("Move Pane to New Tab").click();
+    h.run_steps(3);
+    assert_eq!(h.state().tab_count_for_test(), 2, "a tab of its own");
+    assert_eq!(
+        h.state().window_pane_rects_for_test(0).len(),
+        1,
+        "the new tab holds one pane"
+    );
+    assert_eq!(
+        h.state().focused_pane_for_test(),
+        Some(clicked),
+        "the pane that was right-clicked moved"
+    );
 }
 
 #[test]
@@ -6621,10 +6681,13 @@ fn a_key_passphrase_is_never_sent_as_a_password() {
 }
 
 /// A key passphrase typed once opens that key for every later tab until linecon0 quits. A
-/// second tab on the same key, OpenSSH or PuTTY format, connects without asking again.
+/// second tab on the same key, OpenSSH or PuTTY format, connects without asking again, and so
+/// does the file browser. A kept passphrase that no longer opens the key is asked for once,
+/// and the new one is kept.
 #[test]
 fn a_second_tab_on_the_same_key_does_not_ask_again() {
     use crate::pane::{Pane, PaneSpec, Status};
+    use crate::sftp_pane::{Question, SftpPane};
     use linecon_engine::HostKeyVerdict;
     use std::process::Command;
     use std::sync::Arc;
@@ -6708,10 +6771,14 @@ fn a_second_tab_on_the_same_key_does_not_ask_again() {
     let resolved = config.resolve_root();
     // Opens a tab on the key and returns it once live, with how often it asked for the
     // passphrase.
-    let open = |key: &std::path::Path| -> (Pane, usize) {
+    let settings_for = |key: &std::path::Path| {
         let mut settings = resolved.engine_settings_for(&config, &target, "");
         settings.set("PublicKeyFile", key.display().to_string());
         settings.set("TryAgent", 0);
+        settings
+    };
+    let open = |key: &std::path::Path| -> (Pane, usize) {
+        let settings = settings_for(key);
         let spec = PaneSpec {
             key_passphrase: None,
             name: "lab".into(),
@@ -6760,12 +6827,67 @@ fn a_second_tab_on_the_same_key_does_not_ask_again() {
         (pane, asked)
     };
 
+    // Opens the file browser on the key and returns how often it asked for the passphrase
+    // before it listed the home folder.
+    let browse = |key: &std::path::Path| -> usize {
+        let mut pane = SftpPane::open(settings_for(key), None, None, true, false, Arc::new(|| {}));
+        let mut asked = 0;
+        let deadline = Instant::now() + Duration::from_secs(30);
+        loop {
+            assert!(
+                Instant::now() < deadline,
+                "{}: the file browser never connected",
+                key.display()
+            );
+            let question = pane.state.lock().unwrap().question.clone();
+            match question {
+                Some(Question::HostKey(_)) => pane.answer_host_key(HostKeyVerdict::AcceptOnce),
+                Some(Question::Prompt(p)) if crate::pane::is_key_passphrase_prompt(&p) => {
+                    asked += 1;
+                    assert!(asked < 3, "the file browser asked again and again: {p:?}");
+                    pane.answer_prompt(Some(vec!["sesame".to_string()]));
+                }
+                Some(Question::Prompt(p)) => {
+                    panic!("{}: unexpected prompt {p:?}", key.display())
+                }
+                None => {}
+            }
+            let s = pane.state.lock().unwrap();
+            if !s.busy && (s.connected || s.error.is_some()) {
+                assert_eq!(s.error, None, "{}: the file browser failed", key.display());
+                break;
+            }
+            drop(s);
+            std::thread::sleep(Duration::from_millis(20));
+        }
+        asked
+    };
+
     for key in [&openssh, &ppk] {
         let (first, asked) = open(key);
         assert_eq!(asked, 1, "{}: the first tab asks once", key.display());
         let (_second, asked) = open(key);
         assert_eq!(asked, 0, "{}: the second tab asked again", key.display());
+        assert_eq!(
+            browse(key),
+            0,
+            "{}: the file browser asked again",
+            key.display()
+        );
         drop(first);
+
+        // A kept passphrase that no longer opens the key: asked once, and the new one kept.
+        let path = key.display().to_string();
+        crate::key_passphrases::remember(&path, "not it");
+        assert_eq!(browse(key), 1, "{}: a wrong kept passphrase", key.display());
+        assert_eq!(
+            crate::key_passphrases::recall(&path)
+                .as_deref()
+                .map(String::as_str),
+            Some("sesame"),
+            "{}: the passphrase typed in the file browser was not kept",
+            key.display()
+        );
     }
     let _ = std::fs::remove_dir_all(&dir);
 }
@@ -7020,6 +7142,205 @@ fn a_drag_selects_from_the_press_point() {
     h.run_steps(2);
     let text = pane.shared.core.lock().unwrap().term.selection_to_string();
     assert_eq!(text.as_deref(), Some("beta"));
+}
+
+/// Holding the button with the pointer above the pane scrolls the history and keeps
+/// extending the selection, so more than one screen can be selected by dragging.
+#[test]
+fn dragging_a_selection_above_the_pane_scrolls_and_extends_it() {
+    use crate::pane::{Pane, PaneSpec};
+    use crate::terminal_view::{cell_size, PADDING};
+    use alacritty_terminal::index::Point;
+    use std::sync::Arc;
+    let spec = PaneSpec {
+        key_passphrase: None,
+        name: "s".into(),
+        session_id: None,
+        settings: linecon_engine::settings::Settings::raw("demo", 1),
+        policy: AlgorithmPolicy::modern(),
+        log: None,
+        log_at_start: false,
+        scrollback: 1000,
+        copy_on_select: false,
+        auto_reconnect: false,
+        accept_weak: false,
+        trust_new_host_keys: false,
+        password: None,
+    };
+    let pane = Arc::new(Pane::offline(spec, Arc::new(|| {})));
+    for n in 0..300 {
+        pane.shared
+            .core
+            .lock()
+            .unwrap()
+            .feed(format!("line{n:03}\r\n").as_bytes());
+    }
+    let theme = crate::themes::builtin().remove(0);
+    let cell = std::cell::Cell::new(egui::Vec2::ZERO);
+    let rect = std::cell::Cell::new(egui::Rect::NOTHING);
+    let mut anchor: Option<Point> = None;
+    let shown = pane.clone();
+    let pane_id = egui::Id::unique("pane");
+    let fonts = std::cell::Cell::new(false);
+    let mut h = Harness::new_ui(|ui| {
+        if !fonts.replace(true) {
+            crate::style::install_fonts(ui.ctx(), None);
+            return;
+        }
+        // Leave room above the pane to drag into.
+        let area = ui.max_rect().with_min_y(ui.max_rect().top() + 120.0);
+        let font = egui::FontId::monospace(14.0);
+        cell.set(cell_size(ui, &font));
+        rect.set(area);
+        crate::terminal_view::show(
+            ui,
+            area,
+            pane_id,
+            &shown,
+            &theme,
+            14.0,
+            None,
+            Default::default(),
+            true,
+            &Default::default(),
+            &mut anchor,
+        );
+    });
+    h.run_steps(3);
+    let (cell, rect) = (cell.get(), rect.get());
+    let x = rect.left() + PADDING + 1.0;
+    let from = egui::pos2(x, rect.top() + PADDING + cell.y * 20.5);
+    let above = egui::pos2(x, rect.top() - 60.0);
+    h.hover_at(from);
+    h.run();
+    h.drag_at(from);
+    h.run();
+    h.hover_at(above);
+    // Time passes with the pointer held still outside the pane.
+    for _ in 0..30 {
+        h.step();
+        std::thread::sleep(std::time::Duration::from_millis(20));
+    }
+    h.drop_at(above);
+    h.run_steps(2);
+    let text = pane
+        .shared
+        .core
+        .lock()
+        .unwrap()
+        .term
+        .selection_to_string()
+        .unwrap_or_default();
+    // The screen shows about 24 lines, so the first line on it is near line276.
+    assert!(
+        text.lines().count() > 40,
+        "the selection stopped at the top row: {} lines",
+        text.lines().count()
+    );
+}
+
+/// With the view scrolled back, holding the button below the pane moves it toward the live
+/// end and the selection reaches the rows that come into view.
+#[test]
+fn dragging_a_selection_below_the_pane_scrolls_toward_the_live_end() {
+    use crate::pane::{Pane, PaneSpec};
+    use crate::terminal_view::{cell_size, PADDING};
+    use alacritty_terminal::index::Point;
+    use std::sync::Arc;
+    let spec = PaneSpec {
+        key_passphrase: None,
+        name: "s".into(),
+        session_id: None,
+        settings: linecon_engine::settings::Settings::raw("demo", 1),
+        policy: AlgorithmPolicy::modern(),
+        log: None,
+        log_at_start: false,
+        scrollback: 1000,
+        copy_on_select: false,
+        auto_reconnect: false,
+        accept_weak: false,
+        trust_new_host_keys: false,
+        password: None,
+    };
+    let pane = Arc::new(Pane::offline(spec, Arc::new(|| {})));
+    for n in 0..300 {
+        pane.shared
+            .core
+            .lock()
+            .unwrap()
+            .feed(format!("line{n:03}\r\n").as_bytes());
+    }
+    let theme = crate::themes::builtin().remove(0);
+    let cell = std::cell::Cell::new(egui::Vec2::ZERO);
+    let rect = std::cell::Cell::new(egui::Rect::NOTHING);
+    let mut anchor: Option<Point> = None;
+    let shown = pane.clone();
+    let pane_id = egui::Id::unique("pane");
+    let fonts = std::cell::Cell::new(false);
+    let mut h = Harness::new_ui(|ui| {
+        if !fonts.replace(true) {
+            crate::style::install_fonts(ui.ctx(), None);
+            return;
+        }
+        // Leave room below the pane to drag into.
+        let area = ui.max_rect().with_max_y(ui.max_rect().bottom() - 120.0);
+        let font = egui::FontId::monospace(14.0);
+        cell.set(cell_size(ui, &font));
+        rect.set(area);
+        crate::terminal_view::show(
+            ui,
+            area,
+            pane_id,
+            &shown,
+            &theme,
+            14.0,
+            None,
+            Default::default(),
+            true,
+            &Default::default(),
+            &mut anchor,
+        );
+    });
+    h.run_steps(3);
+    pane.shared
+        .core
+        .lock()
+        .unwrap()
+        .scroll(alacritty_terminal::grid::Scroll::Delta(100));
+    h.run_steps(2);
+    let (cell, rect) = (cell.get(), rect.get());
+    let x = rect.left() + PADDING + 1.0;
+    let from = egui::pos2(x, rect.top() + PADDING + cell.y * 2.5);
+    let above = egui::pos2(x, rect.bottom() + 60.0);
+    h.hover_at(from);
+    h.run();
+    h.drag_at(from);
+    h.run();
+    h.hover_at(above);
+    // Time passes with the pointer held still outside the pane.
+    for _ in 0..30 {
+        h.step();
+        std::thread::sleep(std::time::Duration::from_millis(20));
+    }
+    h.drop_at(above);
+    h.run_steps(2);
+    let (text, offset) = {
+        let core = pane.shared.core.lock().unwrap();
+        (
+            core.term.selection_to_string().unwrap_or_default(),
+            core.term.grid().display_offset(),
+        )
+    };
+    assert!(
+        offset < 100,
+        "the view did not move toward the live end: {offset}"
+    );
+    // Pressing on the third row and stopping at the bottom row would select 22 lines.
+    assert!(
+        text.lines().count() > 40,
+        "the selection stopped at the bottom row: {} lines",
+        text.lines().count()
+    );
 }
 
 /// A device that accepts the connection and then says nothing, so the session
@@ -9225,6 +9546,173 @@ fn tab_window_target_closes_mid_drag() {
     answer_close_ask(&mut h);
     assert!(!h.state().tab_dragging_for_test());
     assert_eq!(h.state().window_tabs_for_test(), [vec!["alpha"]]);
+}
+
+/// Moves the pointer from `start` to `end` in eight steps, as a hand would.
+fn glide(h: &mut Harness<'static, App>, start: egui::Pos2, end: egui::Pos2) {
+    for step in 1..=8 {
+        let t = step as f32 / 8.0;
+        h.input_mut()
+            .events
+            .push(egui::Event::PointerMoved(start + (end - start) * t));
+        h.step();
+    }
+}
+
+/// Where a pane's handle is: the middle of its top edge.
+fn pane_handle(rect: egui::Rect) -> egui::Pos2 {
+    egui::pos2(rect.center().x, rect.top() + 5.0)
+}
+
+/// A pane of a split dragged by the handle on its top edge and let go on the tab row goes
+/// into a tab of its own, still the same pane. The row shows during the drag even when the
+/// window has one tab, as somewhere to drop it. A pane alone in its tab has no handle.
+#[test]
+fn dragging_a_split_pane_by_its_handle_to_the_tab_row_gives_it_its_own_tab() {
+    let mut app = App::new(location());
+    app.add_demo_tab("alpha", None, b"AAAA");
+    let mut h = harness(app);
+    h.run_steps(3);
+
+    // One pane: the same press and move is not a drag of the pane.
+    let alone = h.state().window_pane_rects_for_test(0)[0].1;
+    let at = pane_handle(alone);
+    h.input_mut().events.push(egui::Event::PointerMoved(at));
+    h.step();
+    press_pointer(&mut h, at, true);
+    glide(&mut h, at, at + egui::vec2(0.0, 80.0));
+    assert!(!h.state().tab_dragging_for_test(), "one pane has no handle");
+    press_pointer(&mut h, at + egui::vec2(0.0, 80.0), false);
+    h.run_steps(2);
+
+    h.state_mut().split_demo(b"BBBB");
+    h.run_steps(3);
+    let rects = h.state().window_pane_rects_for_test(0);
+    assert_eq!(rects.len(), 2);
+    let focused = h.state().focused_pane_for_test();
+    // The pane that is not focused, so the move has to follow the handle, not the focus.
+    let (moving, rect) = *rects.iter().find(|(id, _)| Some(*id) != focused).unwrap();
+    let staying = rects.iter().find(|(id, _)| *id != moving).unwrap().0;
+    let start = pane_handle(rect);
+    h.input_mut().events.push(egui::Event::PointerMoved(start));
+    h.step();
+    press_pointer(&mut h, start, true);
+    let middle = start + egui::vec2(0.0, 40.0);
+    glide(&mut h, start, middle);
+    h.run_steps(2);
+    assert!(
+        h.state().tab_dragging_for_test(),
+        "the handle picks the pane up"
+    );
+    // The row is up now: let go just past the right edge of the one tab.
+    let tab = h.get_by_label("alpha").rect();
+    let end = egui::pos2(tab.right() + 4.0, tab.center().y);
+    glide(&mut h, middle, end);
+    press_pointer(&mut h, end, false);
+    h.run_steps(3);
+
+    assert!(!h.state().tab_dragging_for_test());
+    assert_eq!(
+        h.state().window_panes_for_test(0),
+        [(vec![staying], staying), (vec![moving], moving)],
+        "the pane is alone in a new tab after the one it left"
+    );
+    assert_eq!(h.state().tab_title_for_test().as_deref(), Some("alpha"));
+    assert_eq!(h.state().focused_pane_for_test(), Some(moving));
+}
+
+/// A split pane let go on its own window's row lands where it was let go, before or after
+/// the tab it left, and that tab keeps its place.
+#[test]
+fn a_split_pane_dropped_on_its_own_row_lands_at_the_slot() {
+    let mut app = three_tabs();
+    app.set_active_tab_for_test(1);
+    let mut h = harness(app);
+    h.run_steps(3);
+    h.state_mut().split_demo(b"DDDD");
+    h.run_steps(3);
+    let bravo = h.state().window_panes_for_test(0)[1].0.clone();
+    let (stays, moves) = (bravo[0], bravo[1]);
+
+    // The end of the row: past charlie, which the new tab would otherwise follow.
+    h.state_mut().drag_tab_onto_row_for_test(0, 1, 0, 3);
+    h.state_mut().hold_pane_for_test(moves);
+    h.run_steps(2);
+    h.state_mut().release_tab_drag_for_test();
+    h.run_steps(3);
+    let panes = h.state().window_panes_for_test(0);
+    assert_eq!(panes.len(), 4);
+    assert_eq!(panes[1], (vec![stays], stays), "bravo keeps its place");
+    assert_eq!(panes[3], (vec![moves], moves), "the pane is last");
+    assert_eq!(h.state().tab_names_for_test()[2], "charlie");
+
+    // Into bravo's split again, then out to the front of the row.
+    h.state_mut().set_active_tab_for_test(1);
+    h.run_steps(2);
+    let tabs = h.state().window_panes_for_test(0).len();
+    h.state_mut()
+        .drag_tab_onto_pane_for_test(0, 3, 0, stays, "right");
+    h.run_steps(2);
+    h.state_mut().release_tab_drag_for_test();
+    h.run_steps(3);
+    assert_eq!(h.state().window_panes_for_test(0).len(), tabs - 1);
+    h.state_mut().drag_tab_onto_row_for_test(0, 1, 0, 0);
+    h.state_mut().hold_pane_for_test(moves);
+    h.run_steps(2);
+    h.state_mut().release_tab_drag_for_test();
+    h.run_steps(3);
+    let panes = h.state().window_panes_for_test(0);
+    assert_eq!(panes[0], (vec![moves], moves), "the pane is first");
+    assert_eq!(panes[2], (vec![stays], stays), "bravo is still after alpha");
+}
+
+/// A split pane held by its handle and let go on another window moves just that pane: on the
+/// edge of a pane there it splits that pane, on the row it becomes a tab there. The tab it
+/// left keeps its other panes.
+#[test]
+fn a_split_pane_dropped_on_another_window_moves_alone() {
+    let mut h = harness(three_tabs());
+    h.run_steps(3);
+    tear_off_by_menu(&mut h, "charlie");
+    h.state_mut().bring_to_front_for_test(0);
+    h.run_steps(2);
+    h.state_mut().set_active_tab_for_test(0);
+    h.run_steps(2);
+    h.state_mut().split_demo(b"DDDD");
+    h.run_steps(3);
+    let (alpha, _) = h.state().window_panes_for_test(0)[0].clone();
+    assert_eq!(alpha.len(), 2);
+    let (first, second) = (alpha[0], alpha[1]);
+    let charlie = h.state().window_panes_for_test(1)[0].0[0];
+
+    h.state_mut()
+        .drag_tab_onto_pane_for_test(0, 0, 1, charlie, "right");
+    h.state_mut().hold_pane_for_test(second);
+    h.run_steps(2);
+    h.state_mut().release_tab_drag_for_test();
+    h.run_steps(3);
+    let panes = h.state().window_panes_for_test(0);
+    assert_eq!(panes.len(), 2, "alpha and bravo stay");
+    assert_eq!(panes[0], (vec![first], first), "alpha keeps its other pane");
+    assert_eq!(
+        h.state().window_panes_for_test(1)[0].0,
+        [charlie, second],
+        "only the held pane joined charlie"
+    );
+
+    // Back out of charlie's split onto window 0's row, at the end.
+    h.state_mut().drag_tab_onto_row_for_test(1, 0, 0, 2);
+    h.state_mut().hold_pane_for_test(second);
+    h.run_steps(2);
+    h.state_mut().release_tab_drag_for_test();
+    h.run_steps(3);
+    let panes = h.state().window_panes_for_test(0);
+    assert_eq!(panes.len(), 3);
+    assert_eq!(panes[2], (vec![second], second));
+    assert_eq!(
+        h.state().window_panes_for_test(1),
+        [(vec![charlie], charlie)]
+    );
 }
 
 /// A tab let go on the right edge of another window's pane splits that pane: the tab's
@@ -14676,6 +15164,175 @@ fn a_typed_password_says_it_is_not_saved_until_save_password_is_pressed() {
     assert!(h.query_by_label("Not saved yet").is_none());
 }
 
+fn two_tab_app() -> Harness<'static, App> {
+    let s = sample();
+    let core_sw = s.core_sw;
+    let mut app = s.app;
+    app.add_demo_tab("core-sw1", Some(core_sw), b"one\r\n");
+    app.add_demo_tab("core-sw1", Some(core_sw), b"two\r\n");
+    let mut h = harness(app);
+    h.run_steps(3);
+    h
+}
+
+/// The agent log opens from the palette and from Settings (#265).
+#[test]
+fn the_agent_log_can_be_shown_from_the_palette_and_from_settings() {
+    let mut s = sample();
+    s.app
+        .add_demo_tab("core-sw1", Some(s.core_sw), SHOW_VERSION);
+    let log = s.app.agent_log_for_test();
+    std::fs::create_dir_all(log.parent().unwrap()).unwrap();
+    std::fs::write(&log, "{}\n").unwrap();
+    assert!(s
+        .app
+        .palette_hints_for_test()
+        .iter()
+        .any(|(label, _)| label == "Agent access: show the log"));
+    s.app.inspect_root_for_test();
+    let mut h = harness(s.app);
+    h.run_steps(3);
+    let button = h.get_by_label("Show the agent log");
+    button.scroll_to_me();
+    h.run_steps(10);
+    h.get_by_label("Show the agent log").click();
+    h.run_steps(2);
+    assert_eq!(
+        h.state().revealed_for_test().as_deref(),
+        Some(log.as_path())
+    );
+
+    // With no log yet the folder opens, since there is no file to select.
+    std::fs::remove_file(&log).unwrap();
+    let ctx = egui::Context::default();
+    h.state_mut()
+        .run_command_for_test(&ctx, crate::app::Command::ShowAgentLog);
+    assert_eq!(h.state().revealed_for_test().as_deref(), log.parent());
+}
+
+/// The approval box says which pane it is for, how many wait, and goes there (#264).
+#[test]
+fn the_approval_box_counts_waiting_requests_and_shows_its_pane() {
+    use serde_json::json;
+    let (mut h, host, id) = live_agent_pane();
+    agent_call(
+        host.as_ref(),
+        "send_text",
+        json!({ "session": id, "text": "show clock\n" }),
+    );
+    h.run_steps(3);
+    assert!(h.query_by_label_contains("1 of").is_none());
+    agent_call(
+        host.as_ref(),
+        "send_text",
+        json!({ "session": id, "text": "show users\n" }),
+    );
+    h.run_steps(3);
+    h.get_by_label("1 of 2 waiting");
+    assert_eq!(
+        h.state().proposal_target_for_test(),
+        h.state().focused_pane_for_test()
+    );
+
+    // Another tab comes to the front; "Show pane" goes back to the one asked about.
+    h.state_mut().add_demo_tab("other", None, b"");
+    h.run_steps(3);
+    assert_eq!(h.state().active_tab_for_test(), 1);
+    h.get_by_label("Show pane").click();
+    h.run_steps(3);
+    assert_eq!(h.state().active_tab_for_test(), 0);
+
+    h.get_by_label_contains("Deny").click();
+    h.run_steps(3);
+    assert!(h.query_by_label_contains("1 of").is_none());
+    h.get_by_label_contains("Deny").click();
+    h.run_steps(3);
+    assert_eq!(h.state().proposal_target_for_test(), None);
+}
+
+/// The approval box can be answered from the keyboard, and Enter alone never approves (#263).
+#[test]
+fn the_approval_box_answers_to_the_keyboard() {
+    use serde_json::json;
+    let (mut h, host, id) = live_agent_pane();
+    h.state_mut()
+        .set_approve_hold_for_test(std::time::Duration::ZERO);
+    let mods = if cfg!(target_os = "macos") {
+        egui::Modifiers::MAC_CMD
+    } else {
+        egui::Modifiers::CTRL | egui::Modifiers::SHIFT
+    };
+    let state = |n: u64| agent_call(host.as_ref(), "get_proposal", json!({ "proposal": n })).1;
+    for _ in 0..3 {
+        agent_call(
+            host.as_ref(),
+            "send_text",
+            json!({ "session": id, "text": "show clock\n" }),
+        );
+    }
+    h.run_steps(3);
+
+    // Plain Enter and plain Escape, with the keyboard in the terminal, decide nothing.
+    h.key_press(egui::Key::Enter);
+    h.key_press(egui::Key::Escape);
+    h.run_steps(3);
+    assert_eq!(state(1), "pending");
+
+    h.key_press_modifiers(mods, egui::Key::Backspace);
+    h.run_steps(3);
+    assert_eq!(state(1), "denied");
+    h.key_press_modifiers(mods, egui::Key::Enter);
+    h.run_steps(3);
+    assert_eq!(state(2), "sent");
+
+    // The buttons take Tab, and Escape on one of them denies.
+    h.get_by_label_contains("Deny").focus();
+    h.run_steps(2);
+    h.key_press(egui::Key::Escape);
+    h.run_steps(3);
+    assert_eq!(state(3), "denied");
+}
+
+/// With the keyboard in the terminal, the approve and deny chords go to the
+/// approval box and never reach the device (#535 review).
+#[test]
+fn the_approval_chords_do_not_reach_the_device() {
+    use serde_json::json;
+    let (mut h, host, id) = live_agent_pane();
+    h.state_mut()
+        .set_approve_hold_for_test(std::time::Duration::ZERO);
+    let mods = if cfg!(target_os = "macos") {
+        egui::Modifiers::MAC_CMD
+    } else {
+        egui::Modifiers::CTRL | egui::Modifiers::SHIFT
+    };
+    for text in ["show clock\n", "show ver\n"] {
+        agent_call(
+            host.as_ref(),
+            "send_text",
+            json!({ "session": id, "text": text }),
+        );
+    }
+    h.run_steps(3);
+    assert!(h.state().focused_sent_for_test().is_empty());
+
+    h.key_press_modifiers(mods, egui::Key::Backspace);
+    h.run_steps(3);
+    assert!(
+        h.state().focused_sent_for_test().is_empty(),
+        "deny must send nothing"
+    );
+
+    h.key_press_modifiers(mods, egui::Key::Enter);
+    h.run_steps(3);
+    let sent = h.state().focused_sent_for_test();
+    assert_eq!(
+        String::from_utf8_lossy(&sent),
+        "show ver\r",
+        "approve sends the proposal and nothing else"
+    );
+}
+
 #[test]
 fn picking_the_protocol_a_session_already_has_saves_nothing() {
     use egui::accesskit::Role;
@@ -14746,6 +15403,38 @@ fn menu_app() -> egui_kittest::Harness<'static, App> {
 }
 
 #[test]
+fn a_background_tab_that_prints_gets_a_mark_until_it_is_shown() {
+    let mut h = two_tab_app();
+    assert!(h.query_by_label("new output").is_none());
+    // The second tab is in front. Output in the first is news.
+    h.state_mut().feed_tab_for_test(0, b"more\r\n");
+    h.run_steps(3);
+    assert!(h.query_by_label("new output").is_some());
+    // Output in the tab in front is not.
+    h.state_mut().set_active_tab_for_test(0);
+    h.run_steps(3);
+    assert!(h.query_by_label("new output").is_none());
+    h.state_mut().feed_tab_for_test(0, b"still here\r\n");
+    h.run_steps(3);
+    assert!(h.query_by_label("new output").is_none());
+}
+
+#[test]
+fn the_all_tabs_list_marks_a_tab_with_new_output() {
+    let mut h = two_tab_app();
+    h.state_mut().feed_tab_for_test(0, b"more\r\n");
+    h.run_steps(3);
+    h.get_by_label("All tabs").click();
+    h.run_steps(3);
+    assert!(
+        h.query_all_by_label_contains("(new output)")
+            .next()
+            .is_some(),
+        "the list row has no mark"
+    );
+}
+
+#[test]
 fn right_click_menu_has_the_whole_set() {
     let mut h = menu_app();
     right_click_terminal(&mut h);
@@ -14785,6 +15474,9 @@ fn right_click_menu_search_and_split_act_on_the_pane() {
     h.get_by_label("Split Right").click();
     h.run_steps(3);
     assert_eq!(h.state().pane_count(), before + 1);
+    // The new pane is in the tab, not left out by the layout drawn that frame.
+    assert_eq!(h.state().window_pane_rects_for_test(0).len(), 2);
+    h.state().assert_tabs_consistent();
 }
 
 #[test]
@@ -14810,6 +15502,102 @@ fn ctrl_right_click_opens_the_menu_while_right_click_pastes() {
     right_click_terminal_with(&mut h, egui::Modifiers::COMMAND);
     assert!(h.query_by_label("Select All").is_some());
     assert!(h.query_by_label("Split Down").is_some());
+}
+
+/// The path box takes a typed path and goes there on Enter.
+#[test]
+fn typing_a_path_in_the_file_browser_goes_there() {
+    let mut h = files_harness();
+    h.run_steps(2);
+    assert!(!h.state().files_pane_busy());
+    let path_box = h.get_by_label("Path");
+    path_box.click();
+    h.run_steps(2);
+    h.get_by_label("Path").type_text("/tmp");
+    h.run_steps(2);
+    h.key_press(egui::Key::Enter);
+    h.run_steps(3);
+    assert!(h.state().files_pane_busy(), "no listing was asked for");
+}
+
+/// The file list can be reached and used without the mouse.
+#[test]
+fn the_file_list_works_from_the_keyboard() {
+    let mut h = files_harness();
+    let ctx = h.ctx.clone();
+    h.state_mut()
+        .run_command_for_test(&ctx, crate::app::Command::FocusFiles);
+    h.run_steps(3);
+    // The folder is the fourth row.
+    for _ in 0..4 {
+        h.key_press(egui::Key::ArrowDown);
+        h.run_steps(2);
+    }
+    assert!(!h.state().files_pane_busy());
+    h.key_press(egui::Key::Enter);
+    h.run_steps(3);
+    assert!(h.state().files_pane_busy(), "Enter did not open the folder");
+}
+
+#[test]
+fn the_file_list_keys_rename_and_give_the_keyboard_back() {
+    let mut h = files_harness();
+    let ctx = h.ctx.clone();
+    h.state_mut()
+        .run_command_for_test(&ctx, crate::app::Command::FocusFiles);
+    h.run_steps(3);
+    h.key_press(egui::Key::ArrowDown);
+    h.run_steps(2);
+    h.key_press(egui::Key::F2);
+    h.run_steps(3);
+    assert!(h.state().files_pane_renaming(), "F2 did not start a rename");
+}
+
+#[test]
+fn escape_in_the_file_list_goes_back_to_the_terminal() {
+    let mut h = files_harness();
+    let ctx = h.ctx.clone();
+    h.state_mut()
+        .run_command_for_test(&ctx, crate::app::Command::FocusFiles);
+    h.run_steps(3);
+    assert!(h.ctx.memory(|m| m.focused()).is_some());
+    h.key_press(egui::Key::Escape);
+    h.run_steps(3);
+    assert!(
+        !h.state().other_widget_has_focus_for_test(&ctx),
+        "the file list kept the keyboard"
+    );
+}
+
+/// A file's menu can send it to a folder of the person's choosing.
+#[test]
+fn a_files_menu_can_download_to_a_chosen_folder() {
+    let mut h = files_harness();
+    let dir = std::path::PathBuf::from("/home/netops/projects");
+    h.state_mut().choose_download_folder_for_test(&dir);
+    h.get_by_label("vlan.dat").click_secondary();
+    h.run_steps(3);
+    h.get_by_label("Download");
+    h.get_by_label("Download to...").click();
+    h.run_steps(3);
+    assert!(h.state().files_pane_busy(), "the download did not start");
+    assert_eq!(h.state().last_download_dir_for_test(), Some(dir.as_path()));
+}
+
+/// A browser that could not connect says why in plain words and can try again.
+#[test]
+fn a_failed_connection_offers_try_again_and_says_when_sftp_is_missing() {
+    let mut h = files_harness();
+    h.state_mut()
+        .files_pane_fail_connect("Could not open SFTP: the server refused the sftp subsystem");
+    h.run_steps(3);
+    h.get_by_label("This device doesn't offer SFTP, so its files can't be browsed here.");
+    h.get_by_label("Try again").click();
+    h.run_steps(3);
+    assert!(
+        h.query_by_label("Try again").is_none(),
+        "the old failure is still showing"
+    );
 }
 
 /// A finished download says where it went and offers to show it.
