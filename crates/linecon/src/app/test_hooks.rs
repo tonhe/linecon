@@ -191,6 +191,12 @@ impl App {
         *self.panes[&id].pane.shared.pending.lock().unwrap() = Some(pending);
     }
 
+    /// Drops the question the focused pane is showing, as answering it would.
+    pub fn clear_focused_pending_for_test(&mut self) {
+        let id = self.focused_pane().unwrap();
+        *self.panes[&id].pane.shared.pending.lock().unwrap() = None;
+    }
+
     /// Makes the focused pane look like it connects through a jump host.
     pub fn set_focused_jump_host_for_test(&mut self) {
         let id = self.focused_pane().unwrap();
