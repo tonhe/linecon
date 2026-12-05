@@ -170,3 +170,6 @@
 - A sign-in prompt answered with Remember ticked saves the username and the password to the login, and the same prompt is answered from it on reconnect (#374).
 - A password prompt that comes back says why in the warning colour: the saved password was refused, or the one just typed was. After a refused saved password, "Update the saved password" starts ticked and replaces it once the device accepts the new one.
 - A pane can be moved out of a split into a tab of its own, still connected, from the Session menu, the palette and the tab's right-click menu. The drop preview says Split when a drop will split a pane (#488).
+- Terminal setting "Backspace sends": Delete (^?, the default) or Ctrl+H (^H), global, per folder or per session. Ctrl+Backspace sends the other one (#308).
+- Terminal setting "Right-click": Paste (the default) or a menu with Copy and Paste, global, per folder or per session (#307). Backspace sends and Right-click follow a change at once in open sessions.
+- The command line help lists `linecon --open <session name or link>`, which starts the window with that session open.
