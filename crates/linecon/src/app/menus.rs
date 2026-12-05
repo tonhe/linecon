@@ -24,6 +24,8 @@ pub(super) enum Chord {
     Alt(&'static str),
     /// Alt and Shift together, which is how Windows Terminal moves a pane divider.
     AltShift(&'static str),
+    /// Command and Alt together (Cmd+Option on macOS, Ctrl+Shift+Alt elsewhere).
+    CommandAlt(&'static str),
 }
 
 impl Chord {
@@ -37,14 +39,18 @@ impl Chord {
             Chord::Alt(key) => format!("Alt+{}", arrow_name(key)),
             Chord::AltShift(key) if cfg!(target_os = "macos") => format!("⌥⇧{}", arrow_name(key)),
             Chord::AltShift(key) => format!("Alt+Shift+{}", arrow_name(key)),
+            Chord::CommandAlt(key) if cfg!(target_os = "macos") => format!("⌘⌥{}", arrow_name(key)),
+            Chord::CommandAlt(key) => format!("Ctrl+Shift+Alt+{}", arrow_name(key)),
         }
     }
 
     pub(super) fn key(self) -> Option<Key> {
         match self {
-            Chord::Command(key) | Chord::Ctrl(key) | Chord::Alt(key) | Chord::AltShift(key) => {
-                Key::from_name(key)
-            }
+            Chord::Command(key)
+            | Chord::Ctrl(key)
+            | Chord::Alt(key)
+            | Chord::AltShift(key)
+            | Chord::CommandAlt(key) => Key::from_name(key),
         }
     }
 
@@ -55,6 +61,10 @@ impl Chord {
             Chord::Ctrl(_) => Modifiers::CTRL,
             Chord::Alt(_) => Modifiers::ALT,
             Chord::AltShift(_) => Modifiers::ALT | Modifiers::SHIFT,
+            Chord::CommandAlt(_) if cfg!(target_os = "macos") => {
+                Modifiers::MAC_CMD | Modifiers::ALT
+            }
+            Chord::CommandAlt(_) => Modifiers::CTRL | Modifiers::SHIFT | Modifiers::ALT,
         }
     }
 
@@ -66,6 +76,7 @@ impl Chord {
             Chord::Ctrl(key) => format!("Ctrl+{key}"),
             Chord::Alt(key) => format!("Alt+{key}"),
             Chord::AltShift(key) => format!("Alt+Shift+{key}"),
+            Chord::CommandAlt(key) => format!("Cmd+Alt+{key}"),
         }
     }
 }
@@ -227,10 +238,36 @@ pub(super) fn menu_columns(updates: bool) -> Vec<MenuColumn> {
             ),
             item(
                 "Move Divider Down",
-                None,
+                Some(Chord::AltShift("ArrowDown")),
                 Command::MoveDivider(Direction::Down),
             ),
-            item("Move Divider Up", None, Command::MoveDivider(Direction::Up)),
+            item(
+                "Move Divider Up",
+                Some(Chord::AltShift("ArrowUp")),
+                Command::MoveDivider(Direction::Up),
+            ),
+            None,
+            item("Zoom Pane", Some(Chord::Command("Z")), Command::ZoomPane),
+            item(
+                "Focus Pane Left",
+                Some(Chord::CommandAlt("ArrowLeft")),
+                Command::FocusPane(Direction::Left),
+            ),
+            item(
+                "Focus Pane Right",
+                Some(Chord::CommandAlt("ArrowRight")),
+                Command::FocusPane(Direction::Right),
+            ),
+            item(
+                "Focus Pane Up",
+                Some(Chord::CommandAlt("ArrowUp")),
+                Command::FocusPane(Direction::Up),
+            ),
+            item(
+                "Focus Pane Down",
+                Some(Chord::CommandAlt("ArrowDown")),
+                Command::FocusPane(Direction::Down),
+            ),
             None,
             item("Next Tab", Some(Chord::Ctrl("Tab")), Command::NextTab),
             item(
