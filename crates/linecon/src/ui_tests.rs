@@ -281,11 +281,35 @@ fn prompts_and_host_keys_appear_as_cards() {
         fields: vec![PromptField {
             text: "admin@10.20.0.2's password: ".into(),
             echo: false,
+            hover: None,
         }],
     }));
     h.run_steps(3);
     assert!(h.query_by_label("Continue").is_some());
     screenshot(&mut h, "password");
+}
+
+#[test]
+fn two_panes_asking_for_a_host_key_at_once_do_not_clash() {
+    let mut s = sample();
+    s.app.add_demo_tab("core-sw1", Some(s.core_sw), b"");
+    s.app.split_demo(b"");
+    s.app.demo_pending_everywhere(|| {
+        Pending::HostKey(HostKeyPrompt {
+            key_type: "ssh-rsa".into(),
+            key: "0x10001,0xabc".into(),
+            port: 22,
+            description: "The host key is not cached for this server:\n  10.20.0.2 (port 22)"
+                .into(),
+            known_types: Vec::new(),
+            changed: false,
+        })
+    });
+    let mut h = harness(s.app);
+    // egui draws its widget-id clash warning as text with a glyph the test fonts lack, so a
+    // clash panics here.
+    h.run_steps(3);
+    assert_eq!(h.query_all_by_label("Trust and remember").count(), 2);
 }
 
 #[test]
@@ -425,6 +449,7 @@ fn saved_password_logs_in_without_asking() {
 
     let run = |password: &'static str| {
         let spec = PaneSpec {
+            key_passphrase: None,
             name: "lab".into(),
             session_id: None,
             settings: settings.clone(),
@@ -616,6 +641,7 @@ fn a_dropped_connection_reconnects_when_asked_to() {
         std::thread::sleep(Duration::from_secs(30));
     });
     let spec = PaneSpec {
+        key_passphrase: None,
         name: "console".into(),
         session_id: None,
         settings: Settings::raw("127.0.0.1", port),
@@ -722,6 +748,7 @@ fn legacy_toggle_reaches_an_ssh1_only_device() {
         ..Default::default()
     };
     let spec = PaneSpec {
+        key_passphrase: None,
         name: "ancient".into(),
         session_id: None,
         settings: resolved.engine_settings(&target, "lab"),
@@ -766,6 +793,7 @@ fn search_finds_scrollback_and_steps_between_matches() {
     use std::sync::Arc;
 
     let spec = PaneSpec {
+        key_passphrase: None,
         name: "s".into(),
         session_id: None,
         settings: linecon_engine::settings::Settings::raw("demo", 1),
@@ -839,6 +867,7 @@ fn pane_with_output(lines: &[&str]) -> crate::pane::Pane {
     use crate::pane::{Pane, PaneSpec};
     use std::sync::Arc;
     let spec = PaneSpec {
+        key_passphrase: None,
         name: "s".into(),
         session_id: None,
         settings: linecon_engine::settings::Settings::raw("demo", 1),
@@ -1099,6 +1128,7 @@ fn file_browser_moves_files_against_the_legacy_server() {
         Some(Arc::new(|| {
             Some(Zeroizing::new("lab-password".to_string()))
         })),
+        None,
         true,
         false,
         Arc::new(|| {}),
@@ -1558,6 +1588,7 @@ fn password_prompt_harness(jump: bool) -> Harness<'static, App> {
         fields: vec![PromptField {
             text: "admin@sw1's password: ".into(),
             echo: false,
+            hover: None,
         }],
     }));
     let mut h = harness(s.app);
@@ -1574,6 +1605,23 @@ fn a_hidden_prompt_field_has_a_show_button_that_flips() {
     h.get_by_label("Hide password").click();
     h.run_steps(3);
     h.get_by_label("Show password");
+}
+
+/// A hidden field says so when Caps Lock is on while it has the keyboard, and not otherwise (#469).
+#[test]
+fn a_hidden_prompt_field_warns_when_caps_lock_is_on() {
+    let mut h = password_prompt_harness(false);
+    h.run_steps(3);
+    assert!(h.query_by_label("Caps Lock is on").is_none());
+    let _caps = crate::caps_lock::Forced::on();
+    h.run_steps(3);
+    let warned = h.query_by_label("Caps Lock is on").is_some();
+    // Shown text is not hidden, so it needs no warning.
+    h.get_by_label("Show password").click();
+    h.run_steps(3);
+    let warned_shown = h.query_by_label("Caps Lock is on").is_some();
+    assert!(warned, "no warning with Caps Lock on");
+    assert!(!warned_shown, "a warning over text that is on show");
 }
 
 #[test]
@@ -1593,6 +1641,7 @@ fn the_show_button_goes_back_to_hidden_after_the_prompt_closes() {
         fields: vec![PromptField {
             text: "admin@sw1's password: ".into(),
             echo: false,
+            hover: None,
         }],
     }));
     h.run_steps(3);
@@ -1611,6 +1660,7 @@ fn an_echoed_prompt_field_has_no_show_button() {
         fields: vec![PromptField {
             text: "login: ".into(),
             echo: true,
+            hover: None,
         }],
     }));
     let mut h = harness(s.app);
@@ -1630,6 +1680,7 @@ fn a_wrong_key_passphrase_is_an_error_apart_from_the_help_text() {
         fields: vec![PromptField {
             text: "Passphrase".into(),
             echo: false,
+            hover: None,
         }],
     }));
     let mut h = harness(s.app);
@@ -1652,6 +1703,319 @@ fn a_prompt_without_a_jump_host_has_no_jump_host_line() {
     h.get_by_label("Remember this login");
 }
 
+/// core-sw1 with a saved login that uses a key file, its pane open on a prompt.
+fn key_login_harness(
+    prompt: Prompt,
+    key_file: &str,
+    setup: impl FnOnce(&mut App),
+) -> Harness<'static, App> {
+    let mut s = sample();
+    let who = s.app.config.add_identity("lab", "lab");
+    s.app.config.identity_mut(who).unwrap().key_file = key_file.into();
+    s.app.config.settings.identity = Some(who);
+    s.app.add_demo_tab("core-sw1", Some(s.core_sw), b"");
+    setup(&mut s.app);
+    s.app.demo_pending(Pending::Prompt(prompt));
+    let mut h = harness(s.app);
+    h.run_steps(3);
+    h
+}
+
+fn converted_key_prompt() -> Prompt {
+    Prompt {
+        name: Some("SSH key passphrase".into()),
+        instruction: Some(
+            "The key id_ed25519 for lab@10.20.0.2 is protected by a passphrase.".into(),
+        ),
+        from_server: false,
+        error: None,
+        fields: vec![PromptField {
+            text: "Passphrase".into(),
+            echo: false,
+            hover: None,
+        }],
+    }
+}
+
+fn putty_key_prompt() -> Prompt {
+    Prompt {
+        name: Some("SSH key passphrase".into()),
+        instruction: None,
+        from_server: false,
+        error: None,
+        fields: vec![PromptField {
+            text: "Passphrase for key \"lab@bench\": ".into(),
+            echo: false,
+            hover: None,
+        }],
+    }
+}
+
+/// The key prompt's label is short; hovering it shows the whole path (#468).
+#[test]
+fn the_key_prompt_label_shows_the_full_key_path_on_hover() {
+    let mut prompt = converted_key_prompt();
+    prompt.fields[0].hover = Some("/home/sam/.ssh/keys/lab/id_ed25519".into());
+    let mut h = key_login_harness(prompt, "/keys/id_ed25519", |_| {});
+    assert!(h
+        .query_by_label_contains("/home/sam/.ssh/keys/lab/id_ed25519")
+        .is_none());
+    // The label is the one node with this value that is not the field itself.
+    h.get_all_by_value("Passphrase").next().unwrap().hover();
+    h.run_steps(8);
+    h.get_by_label_contains("/home/sam/.ssh/keys/lab/id_ed25519");
+}
+
+/// PuTTY's own wording puts the whole path in the label. The card shows "Passphrase" and keeps
+/// the path for hover, in the terminal and in the file browser alike (#312).
+#[test]
+fn a_putty_key_prompt_gets_the_short_label_and_the_path_on_hover() {
+    let mut h = key_login_harness(putty_key_prompt(), "/keys/id_ed25519", |_| {});
+    assert!(h.query_by_label_contains("Passphrase for key").is_none());
+    assert!(h.query_by_label_contains("lab@bench").is_none());
+    h.get_all_by_value("Passphrase").next().unwrap().hover();
+    h.run_steps(8);
+    h.get_by_label("lab@bench");
+}
+
+fn is_ticked(h: &Harness<'_, App>, label: &str) -> bool {
+    use egui_kittest::kittest::NodeT;
+    h.get_by_label(label).accesskit_node().toggled() == Some(egui::accesskit::Toggled::True)
+}
+
+#[test]
+fn a_key_prompt_offers_to_remember_the_passphrase_unticked() {
+    for prompt in [converted_key_prompt(), putty_key_prompt()] {
+        let h = key_login_harness(prompt, "/keys/id_ed25519", |_| {});
+        assert!(!is_ticked(&h, "Remember this passphrase"));
+        assert!(h.query_by_label("Remember this login").is_none());
+    }
+}
+
+#[test]
+fn a_key_prompt_through_a_jump_host_does_not_offer_to_remember() {
+    let h = key_login_harness(converted_key_prompt(), "/keys/id_ed25519", |app| {
+        app.set_focused_jump_host_for_test()
+    });
+    assert!(h.query_by_label("Remember this passphrase").is_none());
+}
+
+#[test]
+fn a_quick_connect_key_prompt_does_not_offer_to_remember() {
+    let h = key_login_harness(converted_key_prompt(), "/keys/id_ed25519", |app| {
+        app.mark_focused_quick_for_test()
+    });
+    assert!(h.query_by_label("Remember this passphrase").is_none());
+}
+
+#[test]
+fn a_key_prompt_for_a_login_without_a_key_file_does_not_offer_to_remember() {
+    let h = key_login_harness(putty_key_prompt(), "", |_| {});
+    assert!(h.query_by_label("Remember this passphrase").is_none());
+}
+
+#[test]
+fn a_password_prompt_offers_the_login_not_the_passphrase() {
+    let password = Prompt {
+        name: None,
+        instruction: None,
+        from_server: false,
+        error: None,
+        fields: vec![PromptField {
+            text: "lab@10.20.0.2's password: ".into(),
+            echo: false,
+            hover: None,
+        }],
+    };
+    let h = key_login_harness(password, "/keys/id_ed25519", |_| {});
+    h.get_by_label("Remember this login");
+    assert!(h.query_by_label("Remember this passphrase").is_none());
+}
+
+fn lab_login(app: &App) -> linecon_config::Identity {
+    app.config
+        .identities
+        .iter()
+        .find(|i| i.name == "lab")
+        .unwrap()
+        .clone()
+}
+
+/// Answers the key prompt on screen, ticking the box first when asked to.
+fn answer_key_prompt(h: &mut Harness<'static, App>, passphrase: &str, tick: bool) {
+    if tick {
+        h.get_by_label("Remember this passphrase").click();
+        h.run_steps(2);
+    }
+    h.get_by_role(egui::accesskit::Role::PasswordInput)
+        .type_text(passphrase);
+    h.run_steps(2);
+    h.get_by_label("Continue").click();
+    h.run_steps(3);
+}
+
+#[test]
+fn a_ticked_key_passphrase_is_saved_once_the_session_connects() {
+    let mut h = key_login_harness(converted_key_prompt(), "/keys/id_ed25519", |app| {
+        app.use_vault(Box::<MemoryStore>::default())
+    });
+    answer_key_prompt(&mut h, "sesame", true);
+    let app = h.state();
+    let login = lab_login(app);
+    assert!(login.has_key_passphrase);
+    assert_eq!(
+        app.vault_get(&login.key_passphrase_secret_key()).as_deref(),
+        Some("sesame")
+    );
+    // The password entry is a separate thing and is left alone.
+    assert!(!login.has_password);
+    assert!(app.vault_get(&login.secret_key()).is_none());
+    // Reconnecting this pane uses what was just saved.
+    assert!(app.focused_spec_has_key_passphrase_for_test());
+    assert!(!toml_of(app).contains("sesame"));
+}
+
+#[test]
+fn an_unticked_key_passphrase_is_not_saved() {
+    let mut h = key_login_harness(converted_key_prompt(), "/keys/id_ed25519", |app| {
+        app.use_vault(Box::<MemoryStore>::default())
+    });
+    answer_key_prompt(&mut h, "sesame", false);
+    let app = h.state();
+    let login = lab_login(app);
+    assert!(!login.has_key_passphrase);
+    assert!(app.vault_get(&login.key_passphrase_secret_key()).is_none());
+}
+
+#[test]
+fn a_key_passphrase_is_not_saved_when_the_session_fails_first() {
+    let mut s = sample();
+    s.app.use_vault(Box::<MemoryStore>::default());
+    let who = s.app.config.add_identity("lab", "lab");
+    s.app.config.identity_mut(who).unwrap().key_file = "/keys/id_ed25519".into();
+    s.app.config.settings.identity = Some(who);
+    s.app.add_demo_tab("core-sw1", Some(s.core_sw), b"");
+    s.app.demo_remember_key("wrong");
+    s.app.demo_close_focused_connection();
+    let mut h = harness(s.app);
+    h.run_steps(3);
+    // Reconnecting after the failure must not save the old answer either.
+    h.state_mut().set_focused_live_for_test(true);
+    h.run_steps(3);
+    let app = h.state();
+    let login = lab_login(app);
+    assert!(!login.has_key_passphrase);
+    assert!(app.vault_get(&login.key_passphrase_secret_key()).is_none());
+}
+
+/// A login whose saved key passphrase is "old", and a card asking again because it failed.
+fn stale_key_harness() -> Harness<'static, App> {
+    key_login_harness(converted_key_prompt(), "/keys/id_ed25519", |app| {
+        use linecon_config::secrets::SecretStore;
+        let who = app.config.settings.identity.unwrap();
+        let login = app.config.identity_mut(who).unwrap();
+        login.has_key_passphrase = true;
+        let mut store = MemoryStore::default();
+        store
+            .set(&login.key_passphrase_secret_key(), "old")
+            .unwrap();
+        app.use_vault(Box::new(store));
+        app.demo_saved_key_failed();
+    })
+}
+
+#[test]
+fn a_saved_key_passphrase_that_failed_asks_again_with_the_box_ticked() {
+    use egui_kittest::kittest::NodeT;
+    let h = stale_key_harness();
+    h.get_by_label("The saved passphrase did not open the key.");
+    assert_eq!(
+        h.get_by_label("Remember this passphrase")
+            .accesskit_node()
+            .toggled(),
+        Some(egui::accesskit::Toggled::True)
+    );
+}
+
+#[test]
+fn a_new_key_passphrase_replaces_the_one_that_failed() {
+    let mut h = stale_key_harness();
+    answer_key_prompt(&mut h, "new", false);
+    let app = h.state();
+    let login = lab_login(app);
+    assert!(login.has_key_passphrase);
+    assert_eq!(
+        app.vault_get(&login.key_passphrase_secret_key()).as_deref(),
+        Some("new")
+    );
+}
+
+#[test]
+fn unticking_after_a_failed_key_passphrase_keeps_the_old_one() {
+    let mut h = stale_key_harness();
+    answer_key_prompt(&mut h, "new", true);
+    let app = h.state();
+    let login = lab_login(app);
+    assert!(login.has_key_passphrase);
+    assert_eq!(
+        app.vault_get(&login.key_passphrase_secret_key()).as_deref(),
+        Some("old")
+    );
+}
+
+#[test]
+fn cancelling_after_a_failed_key_passphrase_keeps_the_old_one() {
+    let mut h = stale_key_harness();
+    h.get_by_label("Cancel").click();
+    h.run_steps(3);
+    let app = h.state();
+    let login = lab_login(app);
+    assert!(login.has_key_passphrase);
+    assert_eq!(
+        app.vault_get(&login.key_passphrase_secret_key()).as_deref(),
+        Some("old")
+    );
+}
+/// A secret store that refuses every write.
+#[derive(Default)]
+struct ReadOnlyStore;
+
+impl linecon_config::secrets::SecretStore for ReadOnlyStore {
+    fn get(
+        &self,
+        _key: &str,
+    ) -> Result<Option<zeroize::Zeroizing<String>>, linecon_config::secrets::SecretError> {
+        Ok(None)
+    }
+    fn set(
+        &mut self,
+        _key: &str,
+        _value: &str,
+    ) -> Result<(), linecon_config::secrets::SecretError> {
+        Err(linecon_config::secrets::SecretError::Unavailable(
+            "the store is read-only".into(),
+        ))
+    }
+    fn remove(&mut self, _key: &str) -> Result<(), linecon_config::secrets::SecretError> {
+        Ok(())
+    }
+}
+
+#[test]
+fn a_key_passphrase_the_store_refuses_is_reported_and_not_marked() {
+    let mut h = key_login_harness(converted_key_prompt(), "/keys/id_ed25519", |app| {
+        app.use_vault(Box::<ReadOnlyStore>::default())
+    });
+    answer_key_prompt(&mut h, "sesame", true);
+    let app = h.state();
+    assert!(!lab_login(app).has_key_passphrase);
+    let error = app.error_for_test().expect("the failure is shown");
+    assert!(
+        error.starts_with("Could not save the passphrase:"),
+        "{error}"
+    );
+}
+
 #[test]
 fn enter_answers_the_password_prompt() {
     let mut s = sample();
@@ -1664,6 +2028,7 @@ fn enter_answers_the_password_prompt() {
         fields: vec![PromptField {
             text: "admin@sw1's password: ".into(),
             echo: false,
+            hover: None,
         }],
     }));
     let mut h = harness(s.app);
@@ -1804,6 +2169,7 @@ fn real_devices_through_the_window_path() {
         };
         let password = password.to_string();
         let spec = PaneSpec {
+            key_passphrase: None,
             name: name.into(),
             session_id: None,
             settings: resolved.engine_settings(&target, user),
@@ -2067,7 +2433,30 @@ fn a_delivered_install_result_is_not_undone_by_the_real_thread() {
     h.state_mut()
         .finish_update_install_for_test(Err("the download stopped halfway".to_string()));
     h.run_steps(3);
+    h.state_mut().pause_update_results_for_test();
     h.get_by_label("Try again").click();
+    h.step();
+    h.state_mut().hold_update_thread_result_for_test();
+    h.state_mut()
+        .finish_update_install_for_test(Err("still failing".to_string()));
+    h.run_steps(3);
+    h.get_by_label_contains("still failing");
+    h.get_by_label("Close");
+}
+
+/// The same, when the real thread reports before the next frame. The thread fails at once,
+/// so on a busy machine this is the usual order, and the test above once failed on it.
+#[test]
+fn a_delivered_install_result_holds_when_the_real_thread_reports_before_a_frame() {
+    let mut h = harness(app_with_updates(Some(false)));
+    h.state_mut().hide_sidebar_for_test();
+    h.state_mut()
+        .finish_update_install_for_test(Err("the download stopped halfway".to_string()));
+    h.run_steps(3);
+    h.state_mut().pause_update_results_for_test();
+    h.get_by_label("Try again").click();
+    h.step();
+    std::thread::sleep(std::time::Duration::from_millis(500));
     h.step();
     h.state_mut().hold_update_thread_result_for_test();
     h.state_mut()
@@ -3346,6 +3735,7 @@ fn the_trust_setting_only_covers_new_hosts() {
         settings.algorithms(&AlgorithmPolicy::legacy());
         Pane::new(
             PaneSpec {
+                key_passphrase: None,
                 name: "lab".into(),
                 session_id: None,
                 settings,
@@ -3744,6 +4134,43 @@ fn sessions_copy_and_paste_with_the_keyboard() {
 }
 
 /// The login can be chosen while making the session, including a new one.
+/// An open dropdown list is as wide as its box, however long its entries are.
+#[test]
+fn a_dropdown_list_is_no_wider_than_its_box() {
+    use egui_kittest::kittest::NodeT;
+    let mut s = sample();
+    let mut parent = None;
+    for name in [
+        "Northwind Traders Ltd",
+        "Manufacturing plant 2",
+        "Building C with a very long name",
+    ] {
+        parent = s.app.config.add_folder(parent, name);
+    }
+    s.app.start_new_session_in_selection_for_test();
+    let mut h = harness(s.app);
+    h.run_steps(4);
+    let right_of = |n: &egui_kittest::Node<'_>| n.accesskit_node().bounding_box().unwrap().x1;
+    let combo_right = right_of(
+        &h.get(
+            egui_kittest::kittest::By::new()
+                .role(egui::accesskit::Role::ComboBox)
+                .label("Folder"),
+        ),
+    );
+    h.get_by_label("Folder").click();
+    h.run_steps(4);
+    let entries: Vec<_> = h.get_all_by_label_contains("Building C").collect();
+    assert!(!entries.is_empty(), "the long folder is not in the list");
+    for entry in entries {
+        assert!(
+            right_of(&entry) <= combo_right + 1.0,
+            "an entry reaches {} but the box ends at {combo_right}",
+            right_of(&entry)
+        );
+    }
+}
+
 #[test]
 fn a_new_session_can_pick_its_login() {
     let mut s = sample();
@@ -3943,10 +4370,67 @@ fn the_window_comes_back_as_it_was_left_without_connecting() {
     // so the window may not settle in a fixed number of frames. A few frames are enough for
     // what is checked here.
     h.run_steps(6);
-    assert_eq!(h.state().tab_count_for_test(), 2, "one tab per session");
+    assert_eq!(
+        h.state().tab_count_for_test(),
+        3,
+        "each tab comes back, the session open twice included"
+    );
     assert!(
         h.query_by_label("Open lab-sw1 and lab-sw2 again").is_none(),
         "the offer goes once taken up"
+    );
+}
+
+#[test]
+fn the_reopen_offer_outlasts_opening_another_session() {
+    let place = location();
+    let (sw1, sw2);
+    {
+        let mut app = App::new(place.clone());
+        sw1 = app
+            .config
+            .add_session(None, "lab-sw1", target("127.0.0.1"))
+            .unwrap();
+        sw2 = app
+            .config
+            .add_session(None, "lab-sw2", target("127.0.0.1"))
+            .unwrap();
+        app.mark_dirty_for_test();
+        app.open_saved_for_test(sw1);
+        app.open_saved_for_test(sw2);
+        app.save_before_exit();
+    }
+    // A plain list, as an older version wrote it: with a layout the whole window comes back.
+    std::fs::write(
+        place.dir.join("window-state.json"),
+        format!(r#"{{"open_sessions":[{sw1},{sw2}]}}"#),
+    )
+    .unwrap();
+    let app = App::new(place);
+    let mut h = harness(app);
+    h.run();
+    assert_eq!(
+        h.state().reopen_offer_for_test().as_deref(),
+        Some("Open lab-sw1 and lab-sw2 again")
+    );
+    h.state_mut().open_saved_for_test(sw1);
+    h.run_steps(4);
+    assert_eq!(
+        h.state().reopen_offer_for_test().as_deref(),
+        Some("Open lab-sw2 again"),
+        "the offer keeps what is not open yet"
+    );
+    assert!(h
+        .state()
+        .palette_labels_for_test()
+        .iter()
+        .any(|l| l == "Reopen last sessions"));
+    h.state_mut().open_saved_for_test(sw2);
+    h.run_steps(4);
+    assert_eq!(
+        h.state().reopen_offer_for_test(),
+        None,
+        "nothing left to offer"
     );
 }
 
@@ -4146,6 +4630,58 @@ fn the_close_pane_command_asks_for_a_connected_session_and_can_be_turned_off() {
     assert_eq!(h.state().tab_count(), 0, "closed without a question");
 }
 
+/// The close question's buttons sit at the right edge of the dialog, in the order the
+/// platform's users expect: Cancel then the action, except on Windows.
+#[test]
+fn the_close_question_has_its_buttons_at_the_right_in_the_platform_order() {
+    use egui_kittest::kittest::NodeT;
+    let mut app = App::new(location());
+    app.add_demo_tab("core-sw1", None, b"");
+    app.set_all_live_for_test();
+    let mut h = harness(app);
+    h.run_steps(3);
+    h.state_mut()
+        .run_command_for_test(&egui::Context::default(), crate::app::Command::ClosePane);
+    h.run_steps(3);
+    let bounds = |label: &str| {
+        h.get_by_label(label)
+            .accesskit_node()
+            .bounding_box()
+            .unwrap()
+    };
+    let (close, cancel) = (bounds("Close"), bounds("Cancel"));
+    let text = bounds("Close core-sw1? The session is connected.");
+    // The dialog's inner width is 340 points (the harness draws at 2 pixels per point), so a
+    // right-aligned row ends 680 pixels after the text starts.
+    let right = text.x0 + 340.0 * 2.0;
+    let (first, second) = if cfg!(windows) {
+        (close, cancel)
+    } else {
+        (cancel, close)
+    };
+    assert!(first.x1 < second.x0, "{first:?} {second:?}");
+    assert!(
+        (second.x1 - right).abs() < 2.0,
+        "{second:?} should end at {right}, text {text:?}"
+    );
+}
+
+/// "Don't ask again" says what it covers and where to turn the question back on.
+#[test]
+fn the_close_question_says_what_dont_ask_again_covers() {
+    let mut app = App::new(location());
+    app.add_demo_tab("core-sw1", None, b"");
+    app.set_all_live_for_test();
+    let mut h = harness(app);
+    h.run_steps(3);
+    h.state_mut()
+        .run_command_for_test(&egui::Context::default(), crate::app::Command::ClosePane);
+    h.run_steps(3);
+    h.get_by_label(
+        "Applies to quitting and to closing tabs and panes. Turn it back on in Settings, General.",
+    );
+}
+
 /// The keyboard sits in the terminal when the question comes up. Return must take Cancel,
 /// and Shift+Tab then Return must reach Close, with nothing going to the session.
 #[test]
@@ -4172,14 +4708,21 @@ fn the_close_question_takes_the_keyboard_from_the_terminal() {
     h.state_mut()
         .run_command_for_test(&egui::Context::default(), crate::app::Command::ClosePane);
     h.run_steps(3);
-    h.key_press_modifiers(egui::Modifiers::SHIFT, egui::Key::Tab);
+    // Close comes before Cancel in the tab order on Linux and macOS, after it on Windows, where
+    // the buttons are added the other way round so Close sits on the left.
+    let modifiers = if cfg!(windows) {
+        egui::Modifiers::NONE
+    } else {
+        egui::Modifiers::SHIFT
+    };
+    h.key_press_modifiers(modifiers, egui::Key::Tab);
     h.run_steps(2);
     h.key_press(egui::Key::Enter);
     h.run_steps(3);
     assert_eq!(
         h.state().tab_count(),
         0,
-        "Shift+Tab then Return did not close"
+        "Tab to the Close button then Return did not close"
     );
 }
 
@@ -4921,10 +5464,125 @@ fn highlighting_is_a_terminal_setting_that_applies_at_once() {
             .value
     };
     assert!(!resolved(&h), "off unless asked for");
+    h.get_by_label("Highlight states and addresses")
+        .scroll_to_me();
+    h.run_steps(3);
     h.get_by_label("Highlight states and addresses").click();
     h.run_steps(3);
     assert!(resolved(&h));
     screenshot(&mut h, "highlighting");
+}
+
+/// Right-clicks the middle of the first pane of the first window.
+fn right_click_terminal(h: &mut Harness<'static, App>) {
+    right_click_terminal_with(h, egui::Modifiers::NONE);
+}
+
+fn right_click_terminal_with(h: &mut Harness<'static, App>, modifiers: egui::Modifiers) {
+    let at = h.state().window_pane_rects_for_test(0)[0].1.center();
+    h.hover_at(at);
+    h.run();
+    // The keys are held down for the whole click, as a person's would be.
+    h.event(egui::Event::ModifiersChanged(modifiers));
+    for pressed in [true, false] {
+        h.event(egui::Event::PointerButton {
+            pos: at,
+            button: egui::PointerButton::Secondary,
+            pressed,
+            modifiers,
+        });
+        h.run();
+    }
+    h.event(egui::Event::ModifiersChanged(egui::Modifiers::NONE));
+    h.run_steps(2);
+}
+
+#[test]
+fn right_click_menu_is_an_option_and_paste_stays_the_default() {
+    let s = sample();
+    let core_sw = s.core_sw;
+    let mut app = s.app;
+    app.add_demo_tab("core-sw1", Some(core_sw), b"hello\r\n");
+    let mut h = harness(app);
+    h.run_steps(3);
+    assert_eq!(
+        h.state()
+            .config_for_test()
+            .resolve(core_sw)
+            .unwrap()
+            .right_click
+            .value,
+        linecon_config::RightClick::Paste
+    );
+    right_click_terminal(&mut h);
+    assert!(
+        h.query_by_label("Copy").is_none(),
+        "no menu while right-click pastes"
+    );
+    h.state_mut()
+        .config
+        .overrides_mut(core_sw)
+        .unwrap()
+        .right_click = Some(linecon_config::RightClick::Menu);
+    h.run_steps(3);
+    right_click_terminal(&mut h);
+    assert!(h.query_by_label("Copy").is_some(), "the menu has Copy");
+    assert!(h.query_by_label("Paste").is_some(), "the menu has Paste");
+}
+
+#[test]
+fn backspace_key_is_a_terminal_setting_that_applies_to_the_session() {
+    let s = sample();
+    let core_sw = s.core_sw;
+    let mut app = s.app;
+    app.inspect(core_sw);
+    let mut h = harness(app);
+    h.run_steps(3);
+    h.get_by_label("Terminal").click();
+    h.run_steps(3);
+    let resolved = |h: &Harness<'static, App>| {
+        h.state()
+            .config_for_test()
+            .resolve(core_sw)
+            .unwrap()
+            .backspace_key
+            .value
+    };
+    assert_eq!(resolved(&h), linecon_config::BackspaceKey::Delete);
+    let choice = h.get_by_label("Ctrl+H (^H)");
+    choice.scroll_to_me();
+    h.run_steps(3);
+    h.get_by_label("Ctrl+H (^H)").click();
+    h.run_steps(3);
+    assert_eq!(resolved(&h), linecon_config::BackspaceKey::CtrlH);
+}
+
+#[test]
+fn window_appearance_is_in_global_settings_and_the_palette_marks_it() {
+    let mut app = sample().app;
+    app.inspect_root_for_test();
+    let mut h = harness(app);
+    h.run_steps(3);
+    h.get_by_label("Terminal").click();
+    h.run_steps(3);
+    let marked = |h: &Harness<'static, App>| -> Vec<String> {
+        h.state()
+            .palette_labels_for_test()
+            .into_iter()
+            .filter(|l| l.starts_with("Appearance: ") && l.ends_with("(in use)"))
+            .collect()
+    };
+    assert_eq!(marked(&h), ["Appearance: follow theme (in use)"]);
+    let dark = h.get_by_label("Dark");
+    dark.scroll_to_me();
+    h.run_steps(3);
+    h.get_by_label("Dark").click();
+    h.run_steps(3);
+    assert_eq!(
+        h.state().config_for_test().appearance,
+        linecon_config::Appearance::Dark
+    );
+    assert_eq!(marked(&h), ["Appearance: dark (in use)"]);
 }
 
 #[test]
@@ -5715,6 +6373,7 @@ fn a_key_passphrase_is_never_sent_as_a_password() {
     settings.set("PublicKeyFile", key.display().to_string());
     settings.set("TryAgent", 0);
     let spec = PaneSpec {
+        key_passphrase: None,
         name: "lab".into(),
         session_id: None,
         settings,
@@ -5864,6 +6523,7 @@ fn a_second_tab_on_the_same_key_does_not_ask_again() {
         settings.set("PublicKeyFile", key.display().to_string());
         settings.set("TryAgent", 0);
         let spec = PaneSpec {
+            key_passphrase: None,
             name: "lab".into(),
             session_id: None,
             settings,
@@ -5920,6 +6580,184 @@ fn a_second_tab_on_the_same_key_does_not_ask_again() {
     let _ = std::fs::remove_dir_all(&dir);
 }
 
+/// A login's saved key passphrase opens the key with no prompt, and later tabs on that key
+/// need none either. A saved one that no longer opens the key is sent once, then the prompt
+/// comes back marked as a failed saved passphrase.
+#[test]
+fn a_saved_key_passphrase_connects_without_asking() {
+    use crate::pane::{Pane, PaneSpec, PasswordLookup, Status};
+    use linecon_engine::HostKeyVerdict;
+    use std::process::Command;
+    use std::sync::Arc;
+    use std::time::{Duration, Instant};
+    use zeroize::Zeroizing;
+
+    let dir = std::env::temp_dir().join(format!("linecon-key-saved-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    // One key for the good saved passphrase and one for the stale one, each in both formats.
+    let mut keys = Vec::new();
+    let mut authorized = String::new();
+    for name in ["good", "stale"] {
+        let openssh = dir.join(name);
+        let made = Command::new("ssh-keygen")
+            .args(["-q", "-t", "ed25519", "-N", "sesame", "-f"])
+            .arg(&openssh)
+            .status();
+        if !made.is_ok_and(|s| s.success()) {
+            eprintln!("SKIPPED: no ssh-keygen");
+            return;
+        }
+        let ppk = dir.join(format!("{name}.ppk"));
+        linecon_engine::convert_key(openssh.to_str().unwrap(), "sesame", ppk.to_str().unwrap())
+            .expect("convert to ppk");
+        authorized.push_str(&std::fs::read_to_string(dir.join(format!("{name}.pub"))).unwrap());
+        keys.push((openssh, ppk));
+    }
+    crate::openssh_keys::set_cache_dir(
+        std::env::temp_dir().join(format!("linecon-key-saved-cache-{}", std::process::id())),
+    );
+
+    let docker = |args: &[&str]| -> Option<String> {
+        let out = Command::new("docker").args(args).output().ok()?;
+        out.status
+            .success()
+            .then(|| String::from_utf8_lossy(&out.stdout).trim().to_string())
+    };
+    let context = concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/../../tests/docker/legacy-sshd"
+    );
+    let name = format!("linecon-key-saved-{}", std::process::id());
+    let started = docker(&["build", "-q", "-t", "linecon-legacy-sshd", context]).and_then(|_| {
+        docker(&[
+            "run",
+            "-d",
+            "--rm",
+            "--name",
+            &name,
+            "-P",
+            "linecon-legacy-sshd",
+        ])
+    });
+    if started.is_none() {
+        assert!(
+            std::env::var_os("LINECON_REQUIRE_DOCKER").is_none(),
+            "Docker is required here"
+        );
+        eprintln!("SKIPPED: no container runtime");
+        return;
+    }
+    struct Stop<'a>(&'a str);
+    impl Drop for Stop<'_> {
+        fn drop(&mut self) {
+            let _ = Command::new("docker").args(["rm", "-f", self.0]).output();
+        }
+    }
+    let _stop = Stop(&name);
+    let install = format!(
+        "mkdir -p ~lab/.ssh && printf '%s' '{authorized}' > ~lab/.ssh/authorized_keys && chown -R lab ~lab/.ssh && chmod 700 ~lab/.ssh && chmod 600 ~lab/.ssh/authorized_keys"
+    );
+    docker(&["exec", &name, "sh", "-c", &install]).expect("install the keys");
+    let port: u16 = docker(&["port", &name, "2201"])
+        .and_then(|out| out.lines().next()?.rsplit(':').next()?.trim().parse().ok())
+        .expect("the container's port");
+    std::thread::sleep(Duration::from_secs(1));
+
+    let mut config = linecon_config::Config::default();
+    let who = config.add_identity("lab", "lab");
+    config.settings.identity = Some(who);
+    config.settings.legacy_algorithms = Some(true);
+    let target = Target {
+        host: "127.0.0.1".into(),
+        port: Some(port),
+        ..Default::default()
+    };
+    let resolved = config.resolve_root();
+    let saved = |value: &'static str| -> PasswordLookup {
+        Arc::new(move || Some(Zeroizing::new(value.to_string())))
+    };
+    // Opens a tab on the key and returns it once live, with how often it asked for the
+    // passphrase and whether the prompt said the saved one failed.
+    let open = |key: &std::path::Path, lookup: Option<PasswordLookup>| -> (Pane, usize, bool) {
+        let mut settings = resolved.engine_settings_for(&config, &target, "");
+        settings.set("PublicKeyFile", key.display().to_string());
+        settings.set("TryAgent", 0);
+        let spec = PaneSpec {
+            key_passphrase: lookup,
+            name: "lab".into(),
+            session_id: None,
+            settings,
+            policy: resolved.algorithm_policy(),
+            log: None,
+            log_at_start: false,
+            scrollback: 1000,
+            copy_on_select: true,
+            auto_reconnect: false,
+            accept_weak: true,
+            trust_new_host_keys: false,
+            password: None,
+        };
+        let mut pane = Pane::new(spec, Arc::new(|| {}));
+        let mut asked = 0;
+        let mut failed_note = false;
+        let deadline = Instant::now() + Duration::from_secs(30);
+        while pane.status() != Status::Live {
+            assert!(
+                Instant::now() < deadline,
+                "{} never went live: {:?}",
+                key.display(),
+                pane.status()
+            );
+            assert!(
+                !matches!(pane.status(), Status::Closed { .. }),
+                "{} closed: {:?}",
+                key.display(),
+                pane.status()
+            );
+            pane.tick_reconnect();
+            let pending = pane.shared.pending.lock().unwrap().clone();
+            match pending {
+                Some(Pending::HostKey(_)) => pane.answer_hostkey(HostKeyVerdict::AcceptOnce),
+                Some(Pending::Prompt(p)) if crate::pane::is_key_passphrase_prompt(&p) => {
+                    asked += 1;
+                    assert!(asked < 3, "asked for the passphrase again and again: {p:?}");
+                    failed_note |= pane.saved_key_failed();
+                    pane.answer_prompt(&["sesame"]);
+                }
+                Some(Pending::Prompt(p)) => panic!("{}: unexpected prompt {p:?}", key.display()),
+                None => {}
+            }
+            std::thread::sleep(Duration::from_millis(20));
+        }
+        (pane, asked, failed_note)
+    };
+
+    let (good, stale) = (&keys[0], &keys[1]);
+    for key in [&good.0, &good.1] {
+        let (first, asked, _) = open(key, Some(saved("sesame")));
+        assert_eq!(
+            asked,
+            0,
+            "{}: the saved passphrase was not used",
+            key.display()
+        );
+        let (_second, asked, _) = open(key, None);
+        assert_eq!(asked, 0, "{}: a later tab asked again", key.display());
+        drop(first);
+    }
+    for key in [&stale.0, &stale.1] {
+        let (_pane, asked, failed_note) = open(key, Some(saved("wrong")));
+        assert_eq!(asked, 1, "{}: the stale saved passphrase", key.display());
+        assert!(
+            failed_note,
+            "{}: the prompt did not say the saved one failed",
+            key.display()
+        );
+    }
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
 /// Pressing on the first letter of a word and dragging across it selects the whole word: the
 /// selection starts at the press, not where egui decides the press has become a drag.
 #[test]
@@ -5929,6 +6767,7 @@ fn a_drag_selects_from_the_press_point() {
     use alacritty_terminal::index::Point;
     use std::sync::Arc;
     let spec = PaneSpec {
+        key_passphrase: None,
         name: "s".into(),
         session_id: None,
         settings: linecon_engine::settings::Settings::raw("demo", 1),
@@ -5950,7 +6789,13 @@ fn a_drag_selects_from_the_press_point() {
     let mut anchor: Option<Point> = None;
     let shown = pane.clone();
     let pane_id = egui::Id::unique("pane");
+    let fonts = std::cell::Cell::new(false);
     let mut h = Harness::new_ui(|ui| {
+        // The terminal draws with the app's own fonts, which take effect from the next frame.
+        if !fonts.replace(true) {
+            crate::style::install_fonts(ui.ctx(), None);
+            return;
+        }
         let area = ui.max_rect();
         let font = egui::FontId::monospace(14.0);
         cell.set(cell_size(ui, &font));
@@ -5963,6 +6808,7 @@ fn a_drag_selects_from_the_press_point() {
             &theme,
             14.0,
             false,
+            Default::default(),
             true,
             &Default::default(),
             &mut anchor,
@@ -6134,6 +6980,38 @@ fn splitting_a_pane_puts_the_keyboard_in_the_new_pane() {
     assert!(h.state().keyboard_on_terminal_for_test(&h.ctx));
 }
 
+/// A pane dropped into a split can be moved out again, still connected, in a tab of its own (#488).
+#[test]
+fn move_pane_to_new_tab_takes_the_split_pane_out_and_is_off_with_one_pane() {
+    let (app, _, _) = open_focus_app();
+    let mut h = harness(app);
+    h.run();
+    let port = silent_device();
+    h.state_mut().quick_open(&format!("raw://127.0.0.1:{port}"));
+    h.run_steps(3);
+    h.get_by_label("Quick connect").click();
+    h.run_steps(2);
+    let ctx = h.ctx.clone();
+    assert!(!h
+        .state()
+        .menu_enabled_for_test(&crate::app::Command::MovePaneToNewTab));
+    h.state_mut().split_focused_for_test();
+    h.run_steps(4);
+    assert!(h
+        .state()
+        .menu_enabled_for_test(&crate::app::Command::MovePaneToNewTab));
+    let panes = h.state().pane_count();
+    let tabs = h.state().window_tabs_for_test()[0].len();
+    h.state_mut()
+        .choose_native_menu_for_test(&ctx, 0, crate::app::Command::MovePaneToNewTab);
+    h.run_steps(4);
+    assert_eq!(h.state().pane_count(), panes, "the session stayed open");
+    assert_eq!(h.state().window_tabs_for_test()[0].len(), tabs + 1);
+    assert!(!h
+        .state()
+        .menu_enabled_for_test(&crate::app::Command::MovePaneToNewTab));
+}
+
 // A fast double click can put both presses in one frame: the press that opens the session
 // must not cancel the claim it makes.
 #[test]
@@ -6185,7 +7063,7 @@ fn deleting_a_used_login_asks_and_names_what_is_affected() {
     let mut h = harness(app);
     h.run_steps(3);
     choose_section(&mut h, "Logins");
-    h.get_by_label("ops").click();
+    h.get_by_label_contains("ops \u{b7} ").click();
     h.run_steps(3);
     h.get_by_label("Delete login").scroll_to_me();
     h.run_steps(3);
@@ -6217,7 +7095,7 @@ fn a_login_nothing_uses_is_deleted_without_asking() {
     let mut h = harness(app);
     h.run_steps(3);
     choose_section(&mut h, "Logins");
-    h.get_by_label("spare").click();
+    h.get_by_label_contains("spare \u{b7} ").click();
     h.run_steps(3);
     h.get_by_label("Delete login").scroll_to_me();
     h.run_steps(3);
@@ -6943,6 +7821,7 @@ fn prompt_card_fits(instruction_lines: usize, fields: usize, size: egui::Vec2) {
             .map(|n| PromptField {
                 text: format!("Field {n}: "),
                 echo: true,
+                hover: None,
             })
             .collect(),
         error: None,
@@ -7517,6 +8396,16 @@ fn tab_window_title_names_active_tab() {
     tear_off_by_menu(&mut h, "bravo");
     assert_eq!(h.state().window_title_for_test(1), "bravo - linecon0");
     assert!(h.query_by_label("bravo - linecon0").is_some());
+}
+
+#[test]
+fn main_window_title_names_active_tab() {
+    let mut h = harness(two_tabs());
+    h.run_steps(3);
+    assert_eq!(h.state().main_title_for_test(), "bravo - linecon0");
+    click_tab(&mut h, "alpha");
+    h.run_steps(3);
+    assert_eq!(h.state().main_title_for_test(), "alpha - linecon0");
 }
 
 #[test]
@@ -8221,6 +9110,7 @@ fn tab_window_move_keeps_prompt_card_text() {
         fields: vec![PromptField {
             text: "Username: ".into(),
             echo: true,
+            hover: None,
         }],
     }));
     let mut h = harness(app);
@@ -8435,6 +9325,43 @@ fn stored_baud(h: &Harness<'_, App>, id: Id) -> Option<u32> {
         .unwrap()
         .settings
         .serial_baud
+}
+
+/// What the Console preset box reads, found by the preset's wording or its prompt.
+fn preset_box_text(h: &Harness<'_, App>) -> String {
+    use egui_kittest::kittest::NodeT;
+    h.root()
+        .children_recursive()
+        .filter(|n| n.accesskit_node().role() == egui::accesskit::Role::ComboBox)
+        .filter(|n| n.accesskit_node().label().as_deref() == Some("Console preset"))
+        .map(|n| n.accesskit_node().value().unwrap_or_default().to_string())
+        .next()
+        .expect("the Console preset box")
+}
+
+#[test]
+fn the_console_preset_box_shows_the_preset_that_matches() {
+    let (h, _) = baud_harness();
+    // A new serial session is 9600 8N1, which is the first preset.
+    assert_eq!(preset_box_text(&h), "9600 8N1: Cisco, Juniper, Arista, HP");
+}
+
+#[test]
+fn the_console_preset_box_follows_a_picked_preset_and_reads_custom_otherwise() {
+    let (mut h, id) = baud_harness();
+    h.get_by_label("Console preset").click();
+    h.run_steps(3);
+    h.get_by_label("115200 8N1: MikroTik, Ubiquiti, Linux")
+        .click();
+    h.run_steps(4);
+    assert_eq!(stored_baud(&h, id), Some(115_200));
+    assert_eq!(preset_box_text(&h), "115200 8N1: MikroTik, Ubiquiti, Linux");
+    h.get_by_label("Baud rate").click();
+    h.key_press_modifiers(egui::Modifiers::COMMAND, egui::Key::A);
+    h.get_by_label("Baud rate").type_text("74880");
+    h.key_press(egui::Key::Enter);
+    h.run_steps(4);
+    assert_eq!(preset_box_text(&h), "Custom");
 }
 
 #[test]
@@ -11027,7 +11954,7 @@ fn sheet_stays_under_its_own_dialogs() {
     let mut h = harness(app);
     h.run_steps(3);
     choose_section(&mut h, "Logins");
-    h.get_by_label("Lab login").click();
+    h.get_by_label_contains("Lab login \u{b7} ").click();
     h.run_steps(3);
     h.get_by_label("Delete login").click();
     h.run_steps(3);
@@ -11058,7 +11985,7 @@ fn sheet_stays_under_its_own_dialogs() {
     let login = h.state_mut().config.add_identity("Spare", "netops");
     h.state_mut().config.settings.identity = Some(login);
     h.run_steps(3);
-    h.get_by_label("Spare").click();
+    h.get_by_label_contains("Spare \u{b7} ").click();
     h.run_steps(3);
     h.get_by_label("Delete login").click();
     h.run_steps(3);
@@ -11640,6 +12567,419 @@ fn the_unlock_prompt_says_why_it_appeared_and_what_skip_does() {
     );
 }
 
+/// Turns the locked app's login into one with only a saved key passphrase.
+fn key_only_login(app: &mut App, marker: bool) -> Id {
+    let who = app.config.settings.identity.unwrap();
+    let login = app.config.identity_mut(who).unwrap();
+    login.has_password = false;
+    login.has_key_passphrase = marker;
+    login.key_file = "/keys/id_ed25519".into();
+    who
+}
+
+#[test]
+fn a_saved_key_passphrase_asks_to_unlock_saved_passwords() {
+    let (mut app, ssh, ..) = locked_app_with_sessions();
+    key_only_login(&mut app, true);
+    app.open_saved_for_test(ssh);
+    assert!(app.unlock_open_for_test());
+    let mut h = harness(app);
+    h.run_steps(2);
+    assert!(h.query_by_label_contains("saved key passphrase").is_some());
+    assert!(h
+        .query_by_label_contains("asks for the key passphrase there")
+        .is_some());
+}
+
+#[test]
+fn a_key_file_without_a_saved_passphrase_does_not_ask_to_unlock() {
+    let (mut app, ssh, ..) = locked_app_with_sessions();
+    key_only_login(&mut app, false);
+    app.open_saved_for_test(ssh);
+    assert!(!app.unlock_open_for_test());
+    assert_eq!(app.tab_count_for_test(), 1);
+}
+
+#[test]
+fn a_saved_key_passphrase_through_a_jump_host_does_not_ask_to_unlock() {
+    let (mut app, ssh, ..) = locked_app_with_sessions();
+    key_only_login(&mut app, true);
+    app.config.overrides_mut(ssh).unwrap().jump_host = Some("ops@bastion".into());
+    app.open_saved_for_test(ssh);
+    assert!(!app.unlock_open_for_test());
+    assert_eq!(app.tab_count_for_test(), 1);
+}
+
+fn locked_key_save_harness() -> (Harness<'static, App>, Id) {
+    let (mut app, ssh, ..) = locked_app_with_sessions();
+    let who = key_only_login(&mut app, false);
+    app.add_demo_tab("sw1", Some(ssh), b"");
+    app.demo_remember_key("sesame");
+    let mut h = harness(app);
+    h.state_mut().set_focused_live_for_test(true);
+    h.run_steps(3);
+    (h, who)
+}
+
+#[test]
+fn a_ticked_key_passphrase_waits_for_the_vault_to_unlock() {
+    let (mut h, who) = locked_key_save_harness();
+    assert!(h
+        .query_by_label_contains("needed to store this key passphrase")
+        .is_some());
+    h.get_by_role(egui::accesskit::Role::PasswordInput)
+        .type_text("right");
+    h.run_steps(2);
+    h.get_by_label("Unlock").click();
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(20);
+    while h.state().unlock_open_for_test() {
+        assert!(std::time::Instant::now() < deadline, "never unlocked");
+        h.step();
+        std::thread::sleep(std::time::Duration::from_millis(20));
+    }
+    let app = h.state();
+    let login = app.config.identity(who).unwrap().clone();
+    assert!(login.has_key_passphrase);
+    assert_eq!(
+        app.vault_get(&login.key_passphrase_secret_key()).as_deref(),
+        Some("sesame")
+    );
+}
+
+/// A remembered key passphrase lives only in the secret store: not in the settings
+/// file or an exported bundle. The session log records what the terminal shows, and the
+/// passphrase is answered inside the SSH engine, so it never reaches the terminal. The
+/// assistant's tools are not checked
+/// here because none of them reads a login's secrets (`git grep -e vault -e secret crates/linecon/src/mcp.rs`
+/// finds nothing).
+#[test]
+fn a_remembered_key_passphrase_stays_out_of_files() {
+    let (mut h, who) = locked_key_save_harness();
+    h.get_by_role(egui::accesskit::Role::PasswordInput)
+        .type_text("right");
+    h.run_steps(2);
+    h.get_by_label("Unlock").click();
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(20);
+    while h.state().unlock_open_for_test() {
+        assert!(std::time::Instant::now() < deadline, "never unlocked");
+        h.step();
+        std::thread::sleep(std::time::Duration::from_millis(20));
+    }
+    h.run_steps(3);
+    let app = h.state_mut();
+    assert!(app.config.identity(who).unwrap().has_key_passphrase);
+    app.save_now_for_test();
+    let saved = std::fs::read_to_string(app.config_file_for_test()).unwrap();
+    assert!(
+        saved.contains("has_key_passphrase"),
+        "the settings were not saved"
+    );
+    assert!(!saved.contains("sesame"));
+    let bundle = linecon_config::import::export_bundle(&app.config, None, true).unwrap();
+    assert!(!bundle.contains("sesame"));
+}
+
+#[test]
+fn skipping_the_unlock_leaves_the_key_passphrase_unsaved() {
+    let (mut h, who) = locked_key_save_harness();
+    h.get_by_label("Skip").click();
+    h.run_steps(3);
+    assert!(h
+        .query_by_label_contains("The key passphrase was not saved")
+        .is_some());
+    let app = h.state();
+    assert!(!app.config.identity(who).unwrap().has_key_passphrase);
+}
+
+/// The Logins section open on "ops", a login with a real key file, and the secrets asked
+/// for saved under it. A locked app keeps them in a passphrase-protected file ("right").
+fn login_form_harness(password: bool, key: bool, locked: bool) -> (Harness<'static, App>, Id) {
+    use linecon_config::secrets::SecretStore;
+    let place = location();
+    std::fs::create_dir_all(&place.dir).unwrap();
+    let key_file = place.dir.join("id_ed25519");
+    std::fs::write(&key_file, b"key").unwrap();
+    let secrets = place.secrets_file();
+    if locked {
+        let mut made = linecon_config::secrets::EncryptedFile::open(&secrets, "right").unwrap();
+        made.set("probe", "v").unwrap();
+    }
+    let mut app = App::new(place);
+    let ops = app.config.add_identity("ops", "netops");
+    let login = app.config.identity_mut(ops).unwrap();
+    login.key_file = key_file.to_string_lossy().into_owned();
+    login.has_password = password;
+    login.has_key_passphrase = key;
+    let login = login.clone();
+    let mut store: Box<dyn SecretStore> = if locked {
+        Box::new(linecon_config::secrets::EncryptedFile::open(&secrets, "right").unwrap())
+    } else {
+        Box::<MemoryStore>::default()
+    };
+    if password {
+        store.set(&login.secret_key(), "pw").unwrap();
+    }
+    if key {
+        store.set(&login.key_passphrase_secret_key(), "kp").unwrap();
+    }
+    if !locked {
+        app.use_vault(store);
+    }
+    app.inspect_root_for_test();
+    let mut h = harness(app);
+    h.run_steps(3);
+    choose_section(&mut h, "Logins");
+    h.get_by_label_contains("ops \u{b7} ").click();
+    h.run_steps(3);
+    (h, ops)
+}
+
+fn ops_login(h: &Harness<'static, App>, ops: Id) -> linecon_config::Identity {
+    h.state().config.identity(ops).unwrap().clone()
+}
+
+/// Types the vault's passphrase into an open unlock prompt and waits for it to open.
+fn unlock_with_right(h: &mut Harness<'static, App>) {
+    h.get_by_role(egui::accesskit::Role::PasswordInput)
+        .type_text("right");
+    h.run_steps(2);
+    h.get_by_label("Unlock").click();
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(20);
+    while h.state().unlock_open_for_test() {
+        assert!(std::time::Instant::now() < deadline, "never unlocked");
+        h.step();
+        std::thread::sleep(std::time::Duration::from_millis(20));
+    }
+}
+
+#[test]
+fn forget_passphrase_shows_only_with_a_saved_key_passphrase() {
+    let (h, _) = login_form_harness(false, false, false);
+    assert!(h.query_by_label("Forget passphrase").is_none());
+    let (h, _) = login_form_harness(false, true, false);
+    assert!(h.query_by_label("Forget passphrase").is_some());
+}
+
+#[test]
+fn forget_passphrase_removes_it_and_the_copy_in_memory() {
+    let (mut h, ops) = login_form_harness(false, true, false);
+    let path = ops_login(&h, ops).key_file;
+    crate::key_passphrases::remember(&path, "kp");
+    assert!(crate::key_passphrases::recall(&path).is_some());
+    h.get_by_label("Forget passphrase").click();
+    h.run_steps(3);
+    let login = ops_login(&h, ops);
+    assert!(!login.has_key_passphrase);
+    assert!(h
+        .state()
+        .vault_get(&login.key_passphrase_secret_key())
+        .is_none());
+    assert!(
+        crate::key_passphrases::recall(&path).is_none(),
+        "the next connect would not ask"
+    );
+    assert!(h.query_by_label("Forget passphrase").is_none());
+}
+
+#[test]
+fn forget_passphrase_keeps_the_password() {
+    let (mut h, ops) = login_form_harness(true, true, false);
+    h.get_by_label("Forget passphrase").click();
+    h.run_steps(3);
+    let login = ops_login(&h, ops);
+    assert!(login.has_password);
+    assert_eq!(
+        h.state().vault_get(&login.secret_key()).as_deref(),
+        Some("pw")
+    );
+}
+
+#[test]
+fn forget_password_keeps_the_key_passphrase() {
+    let (mut h, ops) = login_form_harness(true, true, false);
+    h.get_by_label("Forget").click();
+    h.run_steps(3);
+    let login = ops_login(&h, ops);
+    assert!(!login.has_password);
+    assert!(login.has_key_passphrase);
+    assert_eq!(
+        h.state()
+            .vault_get(&login.key_passphrase_secret_key())
+            .as_deref(),
+        Some("kp")
+    );
+}
+
+#[test]
+fn forget_passphrase_asks_to_unlock_first() {
+    let (mut h, ops) = login_form_harness(false, true, true);
+    h.get_by_label("Forget passphrase").click();
+    h.run_steps(3);
+    assert!(h.state().unlock_open_for_test());
+    assert!(h
+        .query_by_label_contains("needed to remove this saved key passphrase")
+        .is_some());
+    assert!(
+        ops_login(&h, ops).has_key_passphrase,
+        "forgotten while locked"
+    );
+}
+
+#[test]
+fn changing_the_key_file_removes_its_saved_passphrase() {
+    let (mut h, ops) = login_form_harness(true, true, false);
+    h.get_by_label("Key file (.ppk or OpenSSH)").click();
+    h.run_steps(2);
+    h.get_by_label("Key file (.ppk or OpenSSH)").type_text("2");
+    h.run_steps(3);
+    let login = ops_login(&h, ops);
+    assert_eq!(login.key_file, "2", "the key file did not change");
+    assert!(!login.has_key_passphrase);
+    assert!(h
+        .state()
+        .vault_get(&login.key_passphrase_secret_key())
+        .is_none());
+    assert_eq!(
+        h.state().vault_get(&login.secret_key()).as_deref(),
+        Some("pw")
+    );
+}
+
+#[test]
+fn changing_the_key_file_while_locked_removes_the_passphrase_after_unlock() {
+    let (mut h, ops) = login_form_harness(true, true, true);
+    h.get_by_label("Key file (.ppk or OpenSSH)").click();
+    h.run_steps(2);
+    h.get_by_label("Key file (.ppk or OpenSSH)").type_text("2");
+    h.run_steps(3);
+    assert!(!ops_login(&h, ops).has_key_passphrase);
+    h.state_mut().open_unlock_for_test();
+    h.run_steps(2);
+    unlock_with_right(&mut h);
+    let login = ops_login(&h, ops);
+    assert_eq!(
+        h.state().vault_get(&login.secret_key()).as_deref(),
+        Some("pw"),
+        "the vault did not open"
+    );
+    assert!(h
+        .state()
+        .vault_get(&login.key_passphrase_secret_key())
+        .is_none());
+}
+
+#[test]
+fn forgetting_a_key_passphrase_while_locked_removes_it_after_unlock() {
+    let (mut h, ops) = login_form_harness(true, true, true);
+    h.get_by_label("Forget passphrase").click();
+    h.run_steps(3);
+    unlock_with_right(&mut h);
+    h.run_steps(2);
+    let login = ops_login(&h, ops);
+    assert_eq!(
+        h.state().vault_get(&login.secret_key()).as_deref(),
+        Some("pw"),
+        "the vault did not open"
+    );
+    assert!(
+        h.state()
+            .vault_get(&login.key_passphrase_secret_key())
+            .is_none(),
+        "the key passphrase is still saved after unlocking"
+    );
+    assert!(!login.has_key_passphrase);
+}
+
+#[test]
+fn forgetting_a_password_while_locked_removes_it_after_unlock() {
+    let (mut h, ops) = login_form_harness(true, true, true);
+    h.get_by_label("Forget").click();
+    h.run_steps(3);
+    unlock_with_right(&mut h);
+    h.run_steps(2);
+    let login = ops_login(&h, ops);
+    assert_eq!(
+        h.state()
+            .vault_get(&login.key_passphrase_secret_key())
+            .as_deref(),
+        Some("kp"),
+        "the vault did not open"
+    );
+    assert!(
+        h.state().vault_get(&login.secret_key()).is_none(),
+        "the password is still saved after unlocking"
+    );
+    assert!(!login.has_password);
+}
+
+#[test]
+fn forgetting_a_key_passphrase_while_locked_drops_the_copy_in_memory_at_once() {
+    let (mut h, ops) = login_form_harness(false, true, true);
+    let key_file = ops_login(&h, ops).key_file;
+    crate::key_passphrases::remember(&key_file, "kp");
+    h.get_by_label("Forget passphrase").click();
+    h.run_steps(3);
+    assert!(
+        crate::key_passphrases::recall(&key_file).is_none(),
+        "the key passphrase is still kept in memory"
+    );
+}
+
+#[test]
+fn a_key_passphrase_no_login_uses_is_removed_on_unlock() {
+    // As left by a key file changed while locked, then a quit before unlocking.
+    let (mut h, ops) = login_form_harness(true, true, true);
+    h.state_mut()
+        .config
+        .identity_mut(ops)
+        .unwrap()
+        .has_key_passphrase = false;
+    h.state_mut().open_unlock_for_test();
+    h.run_steps(2);
+    unlock_with_right(&mut h);
+    let login = ops_login(&h, ops);
+    assert_eq!(
+        h.state().vault_get(&login.secret_key()).as_deref(),
+        Some("pw"),
+        "the vault did not open"
+    );
+    assert!(
+        h.state()
+            .vault_get(&login.key_passphrase_secret_key())
+            .is_none(),
+        "a key passphrase no login uses stayed saved"
+    );
+}
+
+#[test]
+fn deleting_a_login_removes_both_saved_secrets() {
+    let (mut h, ops) = login_form_harness(true, true, false);
+    let login = ops_login(&h, ops);
+    h.get_by_label("Delete login").scroll_to_me();
+    h.run_steps(3);
+    h.get_by_label("Delete login").click();
+    h.run_steps(3);
+    h.get_by_label("Delete").click();
+    h.run_steps(3);
+    assert!(h.state().config.identity(ops).is_none());
+    assert!(h.state().vault_get(&login.secret_key()).is_none());
+    assert!(h
+        .state()
+        .vault_get(&login.key_passphrase_secret_key())
+        .is_none());
+}
+
+#[test]
+fn deleting_a_login_with_a_saved_key_passphrase_asks_first() {
+    let (mut h, ops) = login_form_harness(false, true, false);
+    h.get_by_label("Delete login").scroll_to_me();
+    h.run_steps(3);
+    h.get_by_label("Delete login").click();
+    h.run_steps(3);
+    h.get_by_label_contains("saved key passphrase is removed too");
+    assert!(h.state().config.identity(ops).is_some());
+}
+
 #[test]
 fn unlock_is_disabled_until_something_is_typed() {
     use egui_kittest::kittest::NodeT;
@@ -11834,4 +13174,1337 @@ fn every_divider_key_is_shown_in_the_session_menu() {
             "{label} shows its key"
         );
     }
+}
+
+/// The theme names in the order the Theme list shows them.
+fn theme_list() -> Vec<String> {
+    crate::themes::builtin()
+        .into_iter()
+        .map(|t| t.name)
+        .collect()
+}
+
+/// Global settings open on Terminal, with `theme` chosen and the Theme box focused.
+fn theme_box_focused(theme: &str) -> Harness<'static, App> {
+    use egui::accesskit::Role;
+    let mut app = App::new(location());
+    app.config.settings.theme = Some(theme.into());
+    app.inspect_root_for_test();
+    let mut h = harness(app);
+    h.run_steps(3);
+    h.get_by_label("Terminal").click();
+    h.run_steps(3);
+    row_control(&h, Role::ComboBox, "Theme").focus();
+    h.run_steps(2);
+    h
+}
+
+fn press(h: &mut Harness<'static, App>, key: egui::Key) {
+    h.key_press(key);
+    h.run_steps(2);
+}
+
+fn chosen_theme(h: &Harness<'static, App>) -> Option<String> {
+    h.state().config.settings.theme.clone()
+}
+
+/// Whether the Theme list is open: its entries are on screen, not just the chosen one.
+fn theme_list_open(h: &Harness<'static, App>, other: &str) -> bool {
+    h.query_by_label(other).is_some()
+}
+
+#[test]
+fn a_dropdown_list_opens_and_moves_with_the_keyboard() {
+    let names = theme_list();
+    let mut h = theme_box_focused(&names[1]);
+
+    // Down opens the list on the current entry, and Up and Down move from there.
+    press(&mut h, egui::Key::ArrowDown);
+    assert!(theme_list_open(&h, &names[0]), "Down opens the list");
+    press(&mut h, egui::Key::ArrowDown);
+    press(&mut h, egui::Key::ArrowDown);
+    press(&mut h, egui::Key::ArrowUp);
+    press(&mut h, egui::Key::Enter);
+    assert_eq!(chosen_theme(&h), Some(names[2].clone()));
+    assert!(!theme_list_open(&h, &names[0]), "Enter closes the list");
+
+    // Space opens it too, and End goes to the last entry.
+    press(&mut h, egui::Key::Space);
+    assert!(theme_list_open(&h, &names[0]), "Space opens the list");
+    press(&mut h, egui::Key::End);
+    press(&mut h, egui::Key::Space);
+    assert_eq!(chosen_theme(&h), names.last().cloned());
+
+    // Enter opens it, and Home goes to the first.
+    press(&mut h, egui::Key::Enter);
+    assert!(theme_list_open(&h, &names[0]), "Enter opens the list");
+    press(&mut h, egui::Key::Home);
+    press(&mut h, egui::Key::Enter);
+    assert_eq!(chosen_theme(&h), Some(names[0].clone()));
+}
+
+#[test]
+fn typing_in_an_open_dropdown_list_jumps_to_an_entry_starting_with_it() {
+    let names = theme_list();
+    let starts = |prefix: &str| {
+        names
+            .iter()
+            .filter(|n| n.to_lowercase().starts_with(prefix))
+            .count()
+    };
+    // A name that shares its first letter with another, so one letter is not enough: type
+    // as much of it as it takes to tell it apart.
+    let (target, typed) = names
+        .iter()
+        .skip(1)
+        .filter(|n| starts(&n[..1].to_lowercase()) > 1)
+        .find_map(|n| {
+            let len = (2..=n.len()).find(|&l| starts(&n[..l].to_lowercase()) == 1)?;
+            Some((n.clone(), n[..len].to_lowercase()))
+        })
+        .expect("two themes start with the same letter");
+    let mut h = theme_box_focused(&names[0]);
+    press(&mut h, egui::Key::ArrowDown);
+    for c in typed.chars() {
+        h.event(egui::Event::Text(c.to_string()));
+        h.run_steps(2);
+    }
+    press(&mut h, egui::Key::Enter);
+    assert_eq!(chosen_theme(&h), Some(target));
+}
+
+#[test]
+fn escape_closes_a_dropdown_list_without_changing_it() {
+    let names = theme_list();
+    let mut h = theme_box_focused(&names[1]);
+    press(&mut h, egui::Key::ArrowDown);
+    press(&mut h, egui::Key::ArrowDown);
+    press(&mut h, egui::Key::Escape);
+    assert!(!theme_list_open(&h, &names[0]), "Esc closes the list");
+    assert_eq!(chosen_theme(&h), Some(names[1].clone()));
+}
+
+/// Enter in the New session dialog saves, but not while a list is open: there it picks.
+#[test]
+fn enter_in_the_new_session_folder_list_picks_a_folder_and_does_not_save() {
+    use egui::accesskit::Role;
+    use egui_kittest::kittest::NodeT;
+    let mut s = sample();
+    let folder = s.app.config.add_folder(None, "Lab").unwrap();
+    s.app.selected_node_for_test(folder);
+    s.app.start_new_session_in_selection_for_test();
+    let mut h = harness(s.app);
+    h.run_steps(4);
+    // Ready to save: a name and a host.
+    h.event(egui::Event::Text("inside".into()));
+    h.run_steps(2);
+    press(&mut h, egui::Key::Tab);
+    press(&mut h, egui::Key::Tab);
+    h.event(egui::Event::Text("10.0.0.9".into()));
+    h.run_steps(2);
+    let shown = |h: &Harness<'static, App>| {
+        row_control(h, Role::ComboBox, "Folder")
+            .accesskit_node()
+            .value()
+    };
+    assert_eq!(shown(&h).as_deref(), Some("Lab"));
+    row_control(&h, Role::ComboBox, "Folder").focus();
+    h.run_steps(2);
+    press(&mut h, egui::Key::ArrowDown);
+    press(&mut h, egui::Key::Home);
+    press(&mut h, egui::Key::Enter);
+    assert_eq!(shown(&h).as_deref(), Some("Top level"));
+    assert!(
+        session_named(h.state(), "inside").is_none(),
+        "nothing saved"
+    );
+}
+
+/// Opens a tab on an offline pane standing in for a device, and returns the pane. The bell
+/// tests hand it output themselves, so they never wait on a connection.
+fn open_bell_device(h: &mut Harness<'static, App>) -> crate::app::PaneId {
+    h.state_mut().add_demo_tab("device", None, b"ready\r\n");
+    h.run_steps(2);
+    h.state().focused_pane_for_test().unwrap()
+}
+
+/// The device rings the bell, the way a session hands its pane output, and the app runs a few
+/// frames to act on it.
+fn ring(h: &mut Harness<'static, App>, pane: crate::app::PaneId) {
+    h.state_mut().device_sends_for_test(pane, b"\x07rung\r\n");
+    h.run_steps(3);
+}
+
+/// A device's bell, rung while its tab is in the background (#305).
+#[test]
+fn a_bell_in_a_background_tab_marks_the_tab_until_it_is_seen() {
+    let mut h = harness(App::new(location()));
+    h.run_steps(3);
+    let pane = open_bell_device(&mut h);
+    h.state_mut().add_demo_tab("in front", None, b"");
+    h.run_steps(3);
+    assert!(h.query_by_label("bell").is_none());
+    ring(&mut h, pane);
+    assert!(
+        h.query_by_label("bell").is_some(),
+        "the background tab shows no sign of the bell"
+    );
+    h.state_mut().set_active_tab_for_test(0);
+    h.run_steps(3);
+    assert!(
+        h.query_by_label("bell").is_none(),
+        "the mark stayed once seen"
+    );
+}
+
+#[test]
+fn with_the_bell_off_a_background_tab_is_not_marked() {
+    let mut h = harness(App::new(location()));
+    h.run_steps(3);
+    h.state_mut().config.bell = linecon_config::Bell::Off;
+    let pane = open_bell_device(&mut h);
+    h.state_mut().add_demo_tab("in front", None, b"");
+    h.run_steps(3);
+    ring(&mut h, pane);
+    assert!(h.query_by_label("bell").is_none());
+    assert!(!h.state().bell_flashed_for_test());
+}
+
+#[test]
+fn a_bell_in_the_tab_in_front_flashes_without_a_mark() {
+    let mut h = harness(App::new(location()));
+    h.run_steps(3);
+    let pane = open_bell_device(&mut h);
+    assert!(!h.state().bell_flashed_for_test());
+    ring(&mut h, pane);
+    assert!(h.state().bell_flashed_for_test(), "no flash");
+    assert!(h.query_by_label("bell").is_none(), "marked though in sight");
+}
+
+#[test]
+fn the_bell_setting_is_in_the_global_settings() {
+    let mut h = harness(App::new(location()));
+    h.run_steps(3);
+    h.state_mut().inspect_root_for_test();
+    h.run_steps(3);
+    assert!(h.query_by_label("Terminal bell").is_some());
+}
+
+const CAMPBELL_SCHEME: &str = r##"{"name":"Campbell","foreground":"#CCCCCC","background":"#0C0C0C",
+      "cursorColor":"#FFFFFF","selectionBackground":"#FFFFFF",
+      "black":"#0C0C0C","red":"#C50F1F","green":"#13A10E","yellow":"#C19C00","blue":"#0037DA",
+      "purple":"#881798","cyan":"#3A96DD","white":"#CCCCCC","brightBlack":"#767676",
+      "brightRed":"#E74856","brightGreen":"#16C60C","brightYellow":"#F9F1A5","brightBlue":"#3B78FF",
+      "brightPurple":"#B4009E","brightCyan":"#61D6D6","brightWhite":"#F2F2F2"}"##;
+
+/// An app with the sample sessions, Campbell imported, and the global Terminal settings open.
+fn settings_with_imported_scheme(tag: &str) -> (Harness<'static, App>, Id, PathBuf) {
+    let s = sample();
+    let id = s.core_sw;
+    let dir = std::env::temp_dir().join(format!("linecon-rm-theme-{tag}-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let path = dir.join("Campbell.json");
+    std::fs::write(&path, CAMPBELL_SCHEME).unwrap();
+    let mut h = harness(s.app);
+    h.run_steps(3);
+    h.input_mut()
+        .dropped_files
+        .push(std::sync::Arc::new(Dropped(path)));
+    h.run_steps(3);
+    let ctx = h.ctx.clone();
+    h.state_mut()
+        .run_command_for_test(&ctx, crate::app::Command::GlobalSettings);
+    h.run_steps(3);
+    h.get_by_label("Terminal").click();
+    h.run_steps(3);
+    (h, id, dir)
+}
+
+/// An imported scheme nobody uses is removed with one click, and its file goes too (#287).
+#[test]
+fn an_unused_imported_scheme_can_be_removed_from_the_global_settings() {
+    let (mut h, _, dir) = settings_with_imported_scheme("unused");
+    let themes_dir = h.state().themes_dir_for_test();
+    assert!(themes_dir.join("Campbell.json").exists());
+    // The drop made it the global theme, so put the global theme back first.
+    h.state_mut().config.settings.theme = None;
+    h.run_steps(2);
+    let remove = h.get_by_label("Remove");
+    remove.scroll_to_me();
+    h.run_steps(3);
+    h.get_by_label("Remove").click();
+    h.run_steps(3);
+    assert!(
+        !themes_dir.join("Campbell.json").exists(),
+        "file is still there"
+    );
+    let labels = h.state().palette_labels_for_test();
+    assert!(!labels.iter().any(|l| l.contains("Campbell")), "{labels:?}");
+    assert_eq!(
+        h.state().info_for_test(),
+        Some("Removed the theme \"Campbell\".")
+    );
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// One in use asks first and says how many. Removing it sends them back to what they inherit.
+#[test]
+fn removing_a_scheme_in_use_asks_and_falls_back_to_the_default() {
+    let (mut h, id, dir) = settings_with_imported_scheme("inuse");
+    h.state_mut().config.overrides_mut(id).unwrap().theme = Some("Campbell".into());
+    // The drop made Campbell the global theme as well.
+    assert_eq!(h.state().config.settings.theme.as_deref(), Some("Campbell"));
+    h.get_by_label("Remove").scroll_to_me();
+    h.run_steps(3);
+    h.get_by_label("Remove").click();
+    h.run_steps(3);
+    h.get_by_label_contains("Campbell is used by the global theme, 1 session");
+    // Keeping it changes nothing.
+    h.get_by_label("Keep").scroll_to_me();
+    h.run_steps(3);
+    h.get_by_label("Keep").click();
+    h.run_steps(2);
+    assert!(h.query_by_label("Remove scheme").is_none());
+    assert_eq!(h.state().config.settings.theme.as_deref(), Some("Campbell"));
+    h.get_by_label("Remove").scroll_to_me();
+    h.run_steps(3);
+    h.get_by_label("Remove").click();
+    h.run_steps(3);
+    h.get_by_label("Remove scheme").scroll_to_me();
+    h.run_steps(3);
+    h.get_by_label("Remove scheme").click();
+    h.run_steps(3);
+    assert_eq!(h.state().config.settings.theme, None);
+    assert_eq!(h.state_mut().config.overrides_mut(id).unwrap().theme, None);
+    let resolved = h.state().config.resolve(id).unwrap().theme.value;
+    assert!(
+        h.state()
+            .palette_labels_for_test()
+            .iter()
+            .any(|l| l.contains(&resolved)),
+        "{resolved} is not a theme that exists"
+    );
+    assert_eq!(
+        h.state().info_for_test(),
+        Some("Removed the theme \"Campbell\". 1 session went back to the inherited theme. The global theme is back to the default.")
+    );
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// Built-in themes are not listed as imported, so they cannot be removed.
+#[test]
+fn built_in_themes_are_not_offered_for_removal() {
+    let mut h = harness(App::new(location()));
+    h.run_steps(3);
+    let ctx = h.ctx.clone();
+    h.state_mut()
+        .run_command_for_test(&ctx, crate::app::Command::GlobalSettings);
+    h.run_steps(3);
+    h.get_by_label("Terminal").click();
+    h.run_steps(3);
+    assert!(h.query_by_label("Remove").is_none());
+    let folder = h.get_by_label("Open themes folder");
+    folder.scroll_to_me();
+    h.run_steps(3);
+    h.get_by_label("Open themes folder").click();
+    h.run_steps(3);
+    assert_eq!(
+        h.state().revealed_for_test(),
+        Some(h.state().themes_dir_for_test())
+    );
+}
+
+/// Choosing a global theme from the palette says so (#285).
+#[test]
+fn choosing_a_theme_in_the_palette_says_it_is_the_global_one() {
+    let mut h = harness(App::new(location()));
+    h.run_steps(3);
+    h.state_mut().add_demo_tab("core-sw1", None, b"");
+    h.run_steps(3);
+    let ctx = h.ctx.clone();
+    h.state_mut()
+        .run_command_for_test(&ctx, crate::app::Command::SetTheme("Nord".into()));
+    h.run_steps(2);
+    assert_eq!(h.state().info_for_test(), Some("Global theme is now Nord."));
+}
+
+/// When the session in front keeps its own theme, the notice says where that comes from.
+#[test]
+fn the_global_theme_notice_names_a_session_that_does_not_follow_it() {
+    use linecon_config::Source;
+    let own = crate::app::global_theme_notice(
+        "Nord",
+        Some((
+            "core-sw1",
+            "Tokyo Night",
+            &Source::Folder {
+                id: Default::default(),
+                name: "Datacenter".into(),
+            },
+        )),
+    );
+    assert_eq!(
+        own,
+        "Global theme is now Nord. core-sw1 uses Tokyo Night from the folder Datacenter."
+    );
+    let session =
+        crate::app::global_theme_notice("Nord", Some(("core-sw1", "Tokyo Night", &Source::Own)));
+    assert_eq!(
+        session,
+        "Global theme is now Nord. core-sw1 uses Tokyo Night, set on the session."
+    );
+    let follows =
+        crate::app::global_theme_notice("Nord", Some(("core-sw1", "Nord", &Source::Root)));
+    assert_eq!(follows, "Global theme is now Nord.");
+}
+
+/// Dropping a colour scheme says it was added and made the global theme (#288).
+#[test]
+fn dropping_a_colour_scheme_says_what_it_did() {
+    let dir = std::env::temp_dir().join(format!("linecon-drop-theme-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let path = dir.join("Campbell.json");
+    std::fs::write(
+        &path,
+        r##"{"name":"Campbell","foreground":"#CCCCCC","background":"#0C0C0C",
+      "cursorColor":"#FFFFFF","selectionBackground":"#FFFFFF",
+      "black":"#0C0C0C","red":"#C50F1F","green":"#13A10E","yellow":"#C19C00","blue":"#0037DA",
+      "purple":"#881798","cyan":"#3A96DD","white":"#CCCCCC","brightBlack":"#767676",
+      "brightRed":"#E74856","brightGreen":"#16C60C","brightYellow":"#F9F1A5","brightBlue":"#3B78FF",
+      "brightPurple":"#B4009E","brightCyan":"#61D6D6","brightWhite":"#F2F2F2"}"##,
+    )
+    .unwrap();
+    let mut h = harness(App::new(location()));
+    h.run();
+    h.input_mut()
+        .dropped_files
+        .push(std::sync::Arc::new(Dropped(path.clone())));
+    h.run();
+    let first = h.state().info_for_test().map(str::to_owned);
+    h.input_mut()
+        .dropped_files
+        .push(std::sync::Arc::new(Dropped(path)));
+    h.run();
+    let second = h.state().info_for_test().map(str::to_owned);
+    let _ = std::fs::remove_dir_all(&dir);
+    assert_eq!(
+        first.as_deref(),
+        Some("Added the theme \"Campbell\" and made it the global theme.")
+    );
+    assert_eq!(
+        second.as_deref(),
+        Some("Updated the theme \"Campbell\" and made it the global theme.")
+    );
+}
+
+/// With a session in front, the palette offers a theme for it and a global one, and marks
+/// the one each list is using (#285).
+#[test]
+fn the_palette_offers_a_theme_for_the_session_and_a_global_one() {
+    let mut s = sample();
+    s.app.add_demo_tab("core-sw1", Some(s.core_sw), b"");
+    let mut h = harness(s.app);
+    h.run_steps(3);
+    let labels = h.state().palette_labels_for_test();
+    assert!(labels.contains(&"Theme for this session: Nord".to_string()));
+    assert!(labels.contains(&"Global theme: Nord".to_string()));
+    // The sample puts core-sw1 under a folder that uses Tokyo Night.
+    assert!(labels.contains(&"Theme for this session: Tokyo Night (in use)".to_string()));
+    let root = h.state().config.resolve_root().theme.value;
+    assert!(labels.contains(&format!("Global theme: {root} (in use)")));
+    assert!(!labels.iter().any(|l| l.starts_with("Theme: ")));
+}
+
+/// With no session in front there is nothing to set a theme on, so only global ones show.
+#[test]
+fn the_palette_offers_only_global_themes_without_a_session() {
+    let mut h = harness(App::new(location()));
+    h.run_steps(3);
+    h.state_mut().add_demo_tab("scratch", None, b"");
+    h.run_steps(3);
+    let labels = h.state().palette_labels_for_test();
+    assert!(labels.iter().any(|l| l.starts_with("Global theme: ")));
+    assert!(!labels
+        .iter()
+        .any(|l| l.starts_with("Theme for this session")));
+}
+
+/// The session command sets the session's own theme and says so.
+#[test]
+fn choosing_a_theme_for_the_session_sets_its_own_override() {
+    let mut s = sample();
+    s.app.add_demo_tab("core-sw1", Some(s.core_sw), b"");
+    let id = s.core_sw;
+    let mut h = harness(s.app);
+    h.run_steps(3);
+    let ctx = h.ctx.clone();
+    h.state_mut().run_command_for_test(
+        &ctx,
+        crate::app::Command::SetSessionTheme(id, "Nord".into()),
+    );
+    h.run_steps(2);
+    assert_eq!(
+        h.state().config.resolve(id).unwrap().theme.value,
+        "Nord".to_string()
+    );
+    assert_eq!(
+        h.state().info_for_test(),
+        Some("core-sw1 now uses the theme Nord.")
+    );
+}
+
+/// The open tab and its close button stay in view when the tab row gets narrower (#290).
+#[test]
+fn the_open_tab_stays_in_view_when_the_window_narrows() {
+    let mut app = App::new(location());
+    for n in 0..14 {
+        app.add_demo_tab(&format!("tab-{n:02}"), None, b"");
+    }
+    app.set_active_tab_for_test(13);
+    let mut h = harness(app);
+    h.run_steps(5);
+    h.set_size(egui::vec2(560.0, 380.0));
+    h.run_steps(5);
+    // The tab row is the topmost match; the all-tabs button ends the room it has.
+    let title = h
+        .get_all_by_label_contains("tab-13")
+        .min_by(|a, b| a.rect().min.y.total_cmp(&b.rect().min.y))
+        .expect("the open tab")
+        .rect();
+    let room_ends = h.get_by_label("All tabs").rect().min.x;
+    assert!(
+        title.max.x <= room_ends,
+        "the open tab {title:?} is past the end of the row at {room_ends}"
+    );
+}
+
+/// The all-tabs list opens with the open tab's row in view (#289).
+#[test]
+fn the_all_tabs_list_opens_at_the_open_tab() {
+    let mut app = App::new(location());
+    for n in 0..40 {
+        app.add_demo_tab(&format!("tab-{n:02}"), None, b"");
+    }
+    app.set_active_tab_for_test(20);
+    let mut h = harness(app);
+    h.run_steps(5);
+    h.get_by_label("All tabs").click();
+    h.run_steps(5);
+    // The list's row is the lowest match; the tab in the row above is not what is asked.
+    let row = h
+        .get_all_by_label_contains("tab-20")
+        .max_by(|a, b| a.rect().min.y.total_cmp(&b.rect().min.y))
+        .expect("a row for the open tab")
+        .rect();
+    let window = 720.0;
+    assert!(
+        row.min.y > 0.0 && row.max.y < window && row.min.y > 60.0,
+        "the open tab's row {row:?} is not in view"
+    );
+}
+
+/// Tabs named alike up to a long domain stay readable when the row shortens them (#291).
+#[test]
+fn shortened_tab_names_still_tell_tabs_apart() {
+    let mut app = App::new(location());
+    for n in 1..=3 {
+        app.add_demo_tab(&format!("core-switch-{n:02}.example.net"), None, b"");
+    }
+    let mut h = harness(app);
+    h.run_steps(3);
+    for n in 1..=3 {
+        assert!(
+            h.query_by_label(&format!("core-switch-{n:02}")).is_some(),
+            "tab {n} should read core-switch-{n:02}"
+        );
+    }
+}
+/// The fixed-width fonts "installed" for the terminal font tests: JetBrains Mono, regular and
+/// bold, standing in for a font on the system.
+fn installed_fonts() -> crate::fonts::SystemFonts {
+    let mut db = fontdb::Database::new();
+    db.load_font_data(include_bytes!("../assets/fonts/JetBrainsMono-Regular.ttf").to_vec());
+    db.load_font_data(include_bytes!("../assets/fonts/JetBrainsMono-Bold.ttf").to_vec());
+    crate::fonts::SystemFonts::from_database(db)
+}
+
+/// The first font the terminal draws a family with.
+fn terminal_font_of(h: &Harness<'static, App>, family: &str) -> String {
+    let family = egui::FontFamily::Name(family.into());
+    h.ctx
+        .fonts(|f| f.definitions().families[&family][0].clone())
+}
+
+#[test]
+fn the_terminal_font_can_be_chosen_from_the_installed_ones() {
+    use egui::accesskit::Role;
+    let mut app = App::new(location());
+    app.set_system_fonts_for_test(installed_fonts());
+    let mut h = harness(app);
+    h.run_steps(3);
+    assert_eq!(
+        terminal_font_of(&h, crate::style::MONO_REGULAR),
+        "jetbrains"
+    );
+    h.state_mut().inspect_root_for_test();
+    h.run_steps(3);
+    h.get_by_label("Terminal").click();
+    h.run_steps(3);
+    row_control(&h, Role::ComboBox, "Font").click();
+    h.run_steps(3);
+    h.get_by_label("JetBrains Mono").click();
+    h.run_steps(3);
+    assert_eq!(
+        h.state().config.terminal_font.as_deref(),
+        Some("JetBrains Mono")
+    );
+    assert_eq!(
+        terminal_font_of(&h, crate::style::MONO_REGULAR),
+        "term-mono-regular"
+    );
+
+    row_control(&h, Role::ComboBox, "Font").click();
+    h.run_steps(3);
+    h.get_by_label(crate::app::BUILT_IN_FONT).click();
+    h.run_steps(3);
+    assert_eq!(h.state().config.terminal_font, None);
+    assert_eq!(
+        terminal_font_of(&h, crate::style::MONO_REGULAR),
+        "jetbrains"
+    );
+}
+
+#[test]
+fn the_terminal_font_list_works_from_the_keyboard() {
+    use egui::accesskit::Role;
+    let mut app = App::new(location());
+    app.set_system_fonts_for_test(installed_fonts());
+    app.inspect_root_for_test();
+    let mut h = harness(app);
+    h.run_steps(3);
+    h.get_by_label("Terminal").click();
+    h.run_steps(3);
+    row_control(&h, Role::ComboBox, "Font").focus();
+    h.run_steps(2);
+    // The list opens on the built-in font; the installed one is next.
+    press(&mut h, egui::Key::ArrowDown);
+    assert!(
+        h.query_by_label("JetBrains Mono").is_some(),
+        "Down opens the list"
+    );
+    press(&mut h, egui::Key::ArrowDown);
+    press(&mut h, egui::Key::Enter);
+    assert_eq!(
+        h.state().config.terminal_font.as_deref(),
+        Some("JetBrains Mono")
+    );
+}
+
+#[test]
+fn a_saved_terminal_font_is_used_from_the_start() {
+    let mut app = App::new(location());
+    app.set_system_fonts_for_test(installed_fonts());
+    app.config.terminal_font = Some("JetBrains Mono".into());
+    let mut h = harness(app);
+    h.run_steps(3);
+    for family in [
+        crate::style::MONO_REGULAR,
+        crate::style::MONO_BOLD,
+        crate::style::MONO_ITALIC,
+        crate::style::MONO_BOLD_ITALIC,
+    ] {
+        assert_eq!(terminal_font_of(&h, family), format!("term-{family}"));
+    }
+}
+
+#[test]
+fn a_saved_terminal_font_that_is_not_installed_falls_back_and_says_so() {
+    let mut app = App::new(location());
+    app.set_system_fonts_for_test(installed_fonts());
+    app.config.terminal_font = Some("Missing Mono".into());
+    let mut h = harness(app);
+    h.run_steps(3);
+    assert_eq!(
+        terminal_font_of(&h, crate::style::MONO_REGULAR),
+        "jetbrains"
+    );
+    h.state_mut().inspect_root_for_test();
+    h.run_steps(3);
+    h.get_by_label("Terminal").click();
+    h.run_steps(3);
+    assert!(h
+        .query_by_label(
+            "Missing Mono is not installed on this computer, so the built-in font is used."
+        )
+        .is_some());
+    // The choice is kept, for when the font is installed again.
+    assert_eq!(
+        h.state().config.terminal_font.as_deref(),
+        Some("Missing Mono")
+    );
+}
+
+/// Answers a prompt through the card with "Remember this login" ticked, as a person
+/// would, then lets the device accept it. Returns the app and the pane's login.
+fn remember_through_the_card(
+    fields: Vec<PromptField>,
+    username: Option<&str>,
+    password: &str,
+) -> (App, Id) {
+    use egui::accesskit::Role;
+    let mut s = sample();
+    s.app.use_vault(Box::<MemoryStore>::default());
+    let who = s.app.config.add_identity("netops", "netops");
+    s.app.config.overrides_mut(s.core_sw).unwrap().identity = Some(who);
+    s.app.add_demo_tab("core-sw1", Some(s.core_sw), b"");
+    s.app.demo_pending(Pending::Prompt(Prompt {
+        name: None,
+        instruction: None,
+        from_server: false,
+        error: None,
+        fields,
+    }));
+    let mut h = harness(s.app);
+    h.run_steps(3);
+    h.get_by_label("Remember this login").click();
+    h.run_steps(1);
+    if let Some(user) = username {
+        h.get_by_label("Username").type_text(user);
+        h.run_steps(1);
+        h.get_by_role(Role::PasswordInput).click();
+        h.run_steps(1);
+    }
+    h.get_by_role(Role::PasswordInput).type_text(password);
+    h.run_steps(1);
+    h.key_press(egui::Key::Enter);
+    h.run_steps(3);
+    (h.into_state(), who)
+}
+
+fn hidden(text: &str) -> PromptField {
+    PromptField {
+        text: text.into(),
+        echo: false,
+        hover: None,
+    }
+}
+
+#[test]
+fn remembering_a_password_prompt_saves_it_to_the_login() {
+    let (app, who) =
+        remember_through_the_card(vec![hidden("netops@sw1's password: ")], None, "hunter2");
+    let login = app.config.identity(who).unwrap();
+    assert!(login.has_password);
+    assert_eq!(
+        app.vault_get(&login.secret_key()).as_deref(),
+        Some("hunter2")
+    );
+}
+
+#[test]
+fn remembering_a_username_and_password_prompt_saves_both_and_reconnect_answers_it() {
+    let fields = vec![
+        PromptField {
+            text: "Username: ".into(),
+            echo: true,
+            hover: None,
+        },
+        hidden("Password: "),
+    ];
+    let (app, who) = remember_through_the_card(fields.clone(), Some("netops"), "hunter2");
+    let login = app.config.identity(who).unwrap();
+    assert!(login.has_password);
+    let again = Prompt {
+        name: None,
+        instruction: None,
+        from_server: false,
+        error: None,
+        fields,
+    };
+    assert!(
+        crate::pane::auto_answer_kind(&again, false, false).is_some(),
+        "saved, but the same prompt asks again on reconnect"
+    );
+}
+
+/// A session whose login has `old` saved, with a password prompt up that is a repeat.
+fn refused_prompt(refusal: crate::pane::Refusal) -> (Harness<'static, App>, Id) {
+    let mut s = sample();
+    s.app.use_vault(Box::<MemoryStore>::default());
+    let who = s.app.config.add_identity("netops", "netops");
+    s.app.config.overrides_mut(s.core_sw).unwrap().identity = Some(who);
+    s.app.add_demo_tab("core-sw1", Some(s.core_sw), b"");
+    s.app.demo_remember(None, Some("old"));
+    let mut h = harness(s.app);
+    h.run_steps(2);
+    h.state_mut().demo_pending(Pending::Prompt(Prompt {
+        name: None,
+        instruction: None,
+        from_server: false,
+        error: None,
+        fields: vec![hidden("netops@sw1's password: ")],
+    }));
+    h.state_mut().demo_refusal(refusal);
+    h.run_steps(3);
+    (h, who)
+}
+
+fn answer_refused_prompt(h: &mut Harness<'static, App>, password: &str) {
+    h.get_by_role(egui::accesskit::Role::PasswordInput)
+        .type_text(password);
+    h.run_steps(1);
+    h.key_press(egui::Key::Enter);
+    h.run_steps(3);
+}
+
+#[test]
+fn a_refused_saved_password_is_named_and_the_new_one_replaces_it() {
+    use crate::pane::Refusal;
+    let (mut h, who) = refused_prompt(Refusal::Saved);
+    assert!(h
+        .query_by_label("The saved password was refused. Type the current one.")
+        .is_some());
+    assert!(h.query_by_label("Update the saved password").is_some());
+    assert!(h.query_by_label("Remember this login").is_none());
+    assert!(h.state().remember_ticked_for_test(), "starts ticked");
+    answer_refused_prompt(&mut h, "new");
+    let app = h.state();
+    let login = app.config.identity(who).unwrap();
+    assert_eq!(app.vault_get(&login.secret_key()).as_deref(), Some("new"));
+}
+
+#[test]
+fn unticking_update_the_saved_password_keeps_the_old_one() {
+    use crate::pane::Refusal;
+    let (mut h, who) = refused_prompt(Refusal::Saved);
+    h.get_by_label("Update the saved password").click();
+    h.run_steps(1);
+    assert!(!h.state().remember_ticked_for_test());
+    answer_refused_prompt(&mut h, "new");
+    let app = h.state();
+    let login = app.config.identity(who).unwrap();
+    assert_eq!(app.vault_get(&login.secret_key()).as_deref(), Some("old"));
+}
+
+#[test]
+fn a_refused_typed_password_is_named_and_the_box_is_not_ticked() {
+    use crate::pane::Refusal;
+    let (h, _) = refused_prompt(Refusal::Typed);
+    assert!(h
+        .query_by_label("That password was refused. Try again.")
+        .is_some());
+    assert!(h.query_by_label("Remember this login").is_some());
+    assert!(!h.state().remember_ticked_for_test());
+}
+
+#[test]
+fn a_first_password_prompt_says_nothing_was_refused() {
+    use crate::pane::Refusal;
+    let (h, _) = refused_prompt(Refusal::None);
+    assert!(h.query_by_label_contains("was refused").is_none());
+    assert!(h.query_by_label("Remember this login").is_some());
+    assert!(!h.state().remember_ticked_for_test());
+}
+
+fn busy_demo() -> Harness<'static, App> {
+    let mut h = harness(App::new(location()));
+    h.run_steps(3);
+    let mut out = String::new();
+    for i in 0..80 {
+        out.push_str(&format!("row {i}\r\n"));
+    }
+    h.state_mut().add_demo_tab("lab", None, out.as_bytes());
+    h
+}
+
+/// A raw session that answers once and drops, with auto reconnect on, until its countdown runs.
+fn dropped_with_countdown(size: egui::Vec2) -> Harness<'static, App> {
+    use std::io::Write;
+    use std::time::{Duration, Instant};
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let port = listener.local_addr().unwrap().port();
+    std::thread::spawn(move || {
+        let (mut first, _) = listener.accept().unwrap();
+        first.write_all(b"bye\r\n").unwrap();
+        std::thread::sleep(Duration::from_millis(200));
+        drop(first);
+        while let Ok((stream, _)) = listener.accept() {
+            std::mem::forget(stream);
+        }
+    });
+    let mut h = Harness::builder()
+        .with_size(size)
+        .with_pixels_per_point(2.0)
+        .with_max_steps(8)
+        .build_ui_state(|ui, app: &mut App| app.show(ui), App::new(location()));
+    h.run_steps(3);
+    h.state_mut().quick_open(&format!("raw://127.0.0.1:{port}"));
+    h.state_mut().set_focused_auto_reconnect_for_test();
+    let deadline = Instant::now() + Duration::from_secs(20);
+    while !h.state().focused_retry_pending_for_test() {
+        assert!(Instant::now() < deadline, "no retry was ever scheduled");
+        h.step();
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    h.run_steps(2);
+    h
+}
+
+/// Starts an app that left two tabs: the first one split in two and two more, the second
+/// one pane. Returns the place, and the three session ids.
+fn left_a_layout() -> (ConfigLocation, [Id; 3]) {
+    let place = location();
+    let mut app = App::new(place.clone());
+    let a = app
+        .config
+        .add_session(None, "lab-a", target("127.0.0.1"))
+        .unwrap();
+    let b = app
+        .config
+        .add_session(None, "lab-b", target("127.0.0.1"))
+        .unwrap();
+    let c = app
+        .config
+        .add_session(None, "lab-c", target("127.0.0.1"))
+        .unwrap();
+    app.mark_dirty_for_test();
+    app.open_saved_for_test(a);
+    app.split_focused_for_test();
+    app.set_outer_ratio_for_test(0.7);
+    app.open_saved_for_test(c);
+    app.set_active_tab_for_test(0);
+    app.save_before_exit();
+    (place, [a, b, c])
+}
+
+#[test]
+fn layout_restore_keeps_tabs_splits_and_ratios() {
+    let (place, _) = left_a_layout();
+    let before = {
+        let app = App::new(place.clone());
+        app.tab_shapes_for_test()
+    };
+    assert!(before.is_empty(), "nothing connects by itself");
+    let mut h = harness(App::new(place));
+    h.run();
+    h.state_mut().take_reopen_offer_for_test();
+    h.run_steps(8);
+    assert_eq!(
+        h.state().tab_shapes_for_test(),
+        vec!["h0.70(lab-a lab-a)".to_string(), "lab-c".to_string()]
+    );
+    assert_eq!(h.state().active_tab_for_test(), 0, "the same tab in front");
+}
+
+#[test]
+fn layout_restore_keeps_two_panes_of_one_session() {
+    let (place, [a, _, _]) = left_a_layout();
+    let mut h = harness(App::new(place));
+    h.run();
+    // Another tab on the same session is open already; the remembered shape still comes back.
+    h.state_mut().open_saved_for_test(a);
+    h.state_mut().take_reopen_offer_for_test();
+    h.run_steps(8);
+    let shapes = h.state().tab_shapes_for_test();
+    assert!(
+        shapes.contains(&"h0.70(lab-a lab-a)".to_string()),
+        "{shapes:?}"
+    );
+}
+
+#[test]
+fn an_empty_new_login_is_not_kept_when_the_settings_close() {
+    let mut s = sample();
+    let id = s.core_sw;
+    s.app.inspect(id);
+    let before = s.app.config.identities.len();
+    let mut h = harness(s.app);
+    h.run_steps(3);
+    // Pressing New login twice leaves one blank login, not two.
+    h.get_by_label("New login").click();
+    h.run_steps(3);
+    h.get_by_label("New login").click();
+    h.run_steps(3);
+    assert_eq!(h.state().config.identities.len(), before + 1);
+    assert!(
+        h.get_by_label("Username").is_focused(),
+        "the keyboard is not in the Username field"
+    );
+    h.key_press(egui::Key::Escape);
+    h.run_steps(3);
+    assert_eq!(
+        h.state().config.identities.len(),
+        before,
+        "an empty login stayed after the settings closed"
+    );
+    assert_eq!(
+        h.state().config.session(id).unwrap().settings.identity,
+        None,
+        "the session still points at the dropped login"
+    );
+}
+
+#[test]
+fn layout_restore_quick_connection_by_host_and_user() {
+    let place = location();
+    {
+        let mut app = App::new(place.clone());
+        app.quick_open("admin@192.0.2.20:2222");
+        app.save_before_exit();
+        let text = app.remembered_text_for_test();
+        assert!(!text.to_lowercase().contains("password"), "{text}");
+    }
+    let mut h = harness(App::new(place));
+    h.run();
+    assert_eq!(
+        h.state().reopen_offer_for_test().as_deref(),
+        Some("Open 192.0.2.20 again")
+    );
+    h.state_mut().take_reopen_offer_for_test();
+    h.run_steps(8);
+    assert_eq!(
+        h.state().tab_shapes_for_test(),
+        vec!["quick:192.0.2.20".to_string()]
+    );
+    assert_eq!(
+        h.state().focused_quick_target_for_test().as_deref(),
+        Some("admin@192.0.2.20:2222")
+    );
+}
+
+#[test]
+fn layout_restore_clamps_a_split_ratio_from_the_file() {
+    for (written, kept) in [(5.0, "h0.90"), (-1.0, "h0.10")] {
+        let (place, [a, _, _]) = left_a_layout();
+        {
+            let mut app = App::new(place.clone());
+            app.open_saved_for_test(a);
+            app.split_focused_for_test();
+            app.set_outer_ratio_for_test(written);
+            app.save_before_exit();
+        }
+        let mut h = harness(App::new(place));
+        h.run();
+        h.state_mut().take_reopen_offer_for_test();
+        h.run_steps(8);
+        let shapes = h.state().tab_shapes_for_test();
+        assert!(
+            shapes
+                .iter()
+                .all(|s| !s.starts_with("h5") && !s.starts_with("h-")),
+            "{shapes:?}"
+        );
+        assert!(shapes.iter().any(|s| s.starts_with(kept)), "{shapes:?}");
+    }
+}
+
+#[test]
+fn layout_restore_does_not_remember_a_quick_serial_pane() {
+    let place = location();
+    {
+        let mut app = App::new(place.clone());
+        app.quick_open("/dev/ttyUSB7");
+        app.save_before_exit();
+        let text = app.remembered_text_for_test();
+        assert!(!text.contains("ttyUSB7"), "{text}");
+    }
+}
+
+#[test]
+fn layout_restore_says_what_was_not_kept() {
+    let (place, [_, b, c]) = left_a_layout();
+    {
+        let mut app = App::new(place.clone());
+        app.config.remove(c);
+        let _ = b;
+        app.mark_dirty_for_test();
+        app.save_before_exit();
+    }
+    let mut h = harness(App::new(place));
+    h.run();
+    assert_eq!(
+        h.state().reopen_not_kept_for_test().as_deref(),
+        Some("1 pane was not kept: its saved session was deleted")
+    );
+    h.state_mut().take_reopen_offer_for_test();
+    h.run_steps(8);
+    assert_eq!(
+        h.state().tab_shapes_for_test(),
+        vec!["h0.70(lab-a lab-a)".to_string()]
+    );
+}
+
+#[test]
+fn layout_restore_old_file_still_offers_the_list() {
+    let place = location();
+    let id;
+    {
+        let mut app = App::new(place.clone());
+        id = app
+            .config
+            .add_session(None, "lab-a", target("127.0.0.1"))
+            .unwrap();
+        app.mark_dirty_for_test();
+        app.save_before_exit();
+    }
+    for body in [
+        format!(r#"{{"open_sessions":[{id}]}}"#),
+        format!(r#"{{"open_sessions":[{id}],"layout":"damaged"}}"#),
+    ] {
+        std::fs::write(place.dir.join("window-state.json"), body).unwrap();
+        let mut h = harness(App::new(place.clone()));
+        h.run();
+        assert_eq!(
+            h.state().reopen_offer_for_test().as_deref(),
+            Some("Open lab-a again")
+        );
+        assert_eq!(h.state().reopen_not_kept_for_test(), None);
+        h.state_mut().take_reopen_offer_for_test();
+        h.run_steps(8);
+        assert_eq!(h.state().tab_shapes_for_test(), vec!["lab-a".to_string()]);
+    }
+}
+
+#[test]
+fn a_new_login_with_a_username_is_kept_when_the_settings_close() {
+    let mut s = sample();
+    let id = s.core_sw;
+    s.app.inspect(id);
+    let before = s.app.config.identities.len();
+    let mut h = harness(s.app);
+    h.run_steps(3);
+    h.get_by_label("New login").click();
+    h.run_steps(3);
+    h.get_by_label("Username").click();
+    h.get_by_label("Username").type_text("netops");
+    h.run_steps(3);
+    h.key_press(egui::Key::Escape);
+    h.run_steps(3);
+    assert_eq!(h.state().config.identities.len(), before + 1);
+}
+
+#[test]
+fn all_logins_rows_say_who_what_is_saved_and_where_it_is_used() {
+    let (mut app, ops) = app_with_used_login();
+    app.config.identity_mut(ops).unwrap().username = "netops".into();
+    app.config.identity_mut(ops).unwrap().has_password = true;
+    let lab = app.config.add_identity("lab key", "lab");
+    app.config.identity_mut(lab).unwrap().key_file = "/keys/lab".into();
+    let mut h = harness(app);
+    h.run_steps(3);
+    choose_section(&mut h, "Logins");
+    h.get_by_label(
+        "ops \u{b7} netops \u{b7} password saved \u{b7} used by 2 sessions and 1 folder",
+    );
+    h.get_by_label("lab key \u{b7} lab \u{b7} key file \u{b7} not used");
+}
+
+fn key_file_form(path: &str) -> Harness<'static, App> {
+    let mut app = App::new(location());
+    app.use_vault(Box::<MemoryStore>::default());
+    let login = app.config.add_identity("ops", "netops");
+    app.config.identity_mut(login).unwrap().key_file = path.to_string();
+    app.inspect_root_for_test();
+    let mut h = harness(app);
+    h.run_steps(3);
+    choose_section(&mut h, "Logins");
+    h.get_by_label_contains("ops \u{b7} ").click();
+    h.run_steps(3);
+    h
+}
+
+#[test]
+fn clear_scrollback_keeps_the_screen() {
+    use crate::app::Command;
+    let mut h = busy_demo();
+    let (before, history) = h.state().focused_text_for_test(10_000);
+    assert!(history > 0 && before.contains("row 0"), "{history}");
+    let ctx = h.ctx.clone();
+    h.state_mut()
+        .run_command_for_test(&ctx, Command::ClearScrollback);
+    let (after, history) = h.state().focused_text_for_test(10_000);
+    assert_eq!(history, 0);
+    assert!(
+        !after.contains("row 0\n") && after.contains("row 79"),
+        "{after}"
+    );
+}
+
+#[test]
+fn clear_screen_and_scrollback_empties_the_pane() {
+    use crate::app::Command;
+    let mut h = busy_demo();
+    let ctx = h.ctx.clone();
+    h.state_mut()
+        .run_command_for_test(&ctx, Command::ClearScreenAndScrollback);
+    let (after, history) = h.state().focused_text_for_test(10_000);
+    assert_eq!(history, 0);
+    assert!(after.trim().is_empty(), "{after}");
+}
+
+#[test]
+fn clear_commands_are_greyed_with_no_session() {
+    use crate::app::Command;
+    let mut app = App::new(location());
+    assert!(!app.menu_enabled_for_test(&Command::ClearScrollback));
+    assert!(!app.menu_enabled_for_test(&Command::ClearScreenAndScrollback));
+    app.add_demo_tab("lab", None, b"hello");
+    assert!(app.menu_enabled_for_test(&Command::ClearScrollback));
+    assert!(app.menu_enabled_for_test(&Command::ClearScreenAndScrollback));
+}
+
+#[test]
+fn the_reconnect_card_buttons_stay_inside_a_narrow_window() {
+    // The sidebar takes its share, so the pane is narrow here.
+    let h = dropped_with_countdown(egui::vec2(420.0, 380.0));
+    let pane = h.get_by_label("Quick connect").rect().right();
+    for name in ["Reconnect", "Stop retrying", "Close"] {
+        let r = h.get_by_label(name).rect();
+        assert!(
+            r.left() >= pane,
+            "{name} {r:?} is left of the pane ({pane})"
+        );
+        assert!(r.right() <= 420.0, "{name} {r:?} spills past the window");
+    }
+}
+
+#[test]
+fn stopping_the_retries_says_so_on_the_card() {
+    let mut h = dropped_with_countdown(egui::vec2(1180.0, 720.0));
+    h.get_by_label("Stop retrying").click();
+    h.run_steps(3);
+    assert!(
+        h.query_by_label_contains("Auto reconnect stopped")
+            .is_some(),
+        "the card does not say retrying was stopped"
+    );
+}
+
+#[test]
+fn a_key_file_that_is_missing_or_not_a_key_is_flagged_under_the_field() {
+    let dir = std::env::temp_dir().join(format!("linecon-keycheck-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let missing = dir.join("does-not-exist.ppk");
+    let junk = dir.join("notes.txt");
+    std::fs::write(&junk, "just some text\n").unwrap();
+    let good = dir.join("id_ed25519");
+    std::fs::write(
+        &good,
+        "-----BEGIN OPENSSH PRIVATE KEY-----\nAAAA\n-----END OPENSSH PRIVATE KEY-----\n",
+    )
+    .unwrap();
+
+    let h = key_file_form(&missing.to_string_lossy());
+    h.get_by_label_contains("No file at this path.");
+    let h = key_file_form(&junk.to_string_lossy());
+    h.get_by_label_contains("This doesn't look like a .ppk or OpenSSH private key.");
+    let h = key_file_form(&good.to_string_lossy());
+    assert!(h.query_by_label_contains("No file at this path.").is_none());
+    assert!(h.query_by_label_contains("look like").is_none());
+    let h = key_file_form("");
+    assert!(h.query_by_label_contains("No file at this path.").is_none());
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn a_typed_password_says_it_is_not_saved_until_save_password_is_pressed() {
+    let mut app = App::new(location());
+    app.use_vault(Box::<MemoryStore>::default());
+    app.config.add_identity("ops", "netops");
+    app.inspect_root_for_test();
+    let mut h = harness(app);
+    h.run_steps(3);
+    choose_section(&mut h, "Logins");
+    h.get_by_label_contains("ops \u{b7} ").click();
+    h.run_steps(3);
+    assert!(h.query_by_label("Not saved yet").is_none());
+    h.get_by_role(egui::accesskit::Role::PasswordInput)
+        .scroll_to_me();
+    h.run_steps(3);
+    h.get_by_role(egui::accesskit::Role::PasswordInput).click();
+    h.get_by_role(egui::accesskit::Role::PasswordInput)
+        .type_text("hunter2");
+    h.run_steps(3);
+    h.get_by_label("Not saved yet");
+    h.get_by_label("Save password").click();
+    h.run_steps(3);
+    assert!(h.query_by_label("Not saved yet").is_none());
+}
+
+fn menu_app() -> egui_kittest::Harness<'static, App> {
+    let s = sample();
+    let core_sw = s.core_sw;
+    let mut app = s.app;
+    app.add_demo_tab("core-sw1", Some(core_sw), b"hello\r\n");
+    app.config.overrides_mut(core_sw).unwrap().right_click = Some(linecon_config::RightClick::Menu);
+    let mut h = harness(app);
+    h.run_steps(3);
+    h
+}
+
+#[test]
+fn right_click_menu_has_the_whole_set() {
+    let mut h = menu_app();
+    right_click_terminal(&mut h);
+    for label in [
+        "Copy",
+        "Paste",
+        "Select All",
+        "Search",
+        "Clear Scrollback",
+        "Clear Screen and Scrollback",
+        "Split Right",
+        "Split Down",
+    ] {
+        assert!(h.query_by_label(label).is_some(), "the menu has {label}");
+    }
+}
+
+#[test]
+fn right_click_menu_select_all_selects_the_screen() {
+    let mut h = menu_app();
+    right_click_terminal(&mut h);
+    h.get_by_label("Select All").click();
+    h.run_steps(3);
+    let text = h.state().focused_selection_for_test().unwrap_or_default();
+    assert!(text.contains("hello"), "{text:?}");
+}
+
+#[test]
+fn right_click_menu_search_and_split_act_on_the_pane() {
+    let mut h = menu_app();
+    right_click_terminal(&mut h);
+    h.get_by_label("Search").click();
+    h.run_steps(3);
+    assert!(h.state().search_open_for_test());
+    right_click_terminal(&mut h);
+    let before = h.state().pane_count();
+    h.get_by_label("Split Right").click();
+    h.run_steps(3);
+    assert_eq!(h.state().pane_count(), before + 1);
+}
+
+#[test]
+fn right_click_menu_clears_the_screen() {
+    let mut h = menu_app();
+    assert!(h.state().focused_screen_contains("hello"));
+    right_click_terminal(&mut h);
+    h.get_by_label("Clear Screen and Scrollback").click();
+    h.run_steps(3);
+    assert!(!h.state().focused_screen_contains("hello"));
+}
+
+#[test]
+fn ctrl_right_click_opens_the_menu_while_right_click_pastes() {
+    let s = sample();
+    let core_sw = s.core_sw;
+    let mut app = s.app;
+    app.add_demo_tab("core-sw1", Some(core_sw), b"hello\r\n");
+    let mut h = harness(app);
+    h.run_steps(3);
+    right_click_terminal(&mut h);
+    assert!(h.query_by_label("Select All").is_none());
+    right_click_terminal_with(&mut h, egui::Modifiers::COMMAND);
+    assert!(h.query_by_label("Select All").is_some());
+    assert!(h.query_by_label("Split Down").is_some());
 }

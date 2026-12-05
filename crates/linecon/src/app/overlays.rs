@@ -22,14 +22,30 @@ pub(super) struct Unlock {
     pub(super) then_open: Option<Id>,
     /// Asking whether to start again with no saved passwords.
     pub(super) confirm_reset: bool,
-    /// A password waiting to be stored once the vault is open.
-    pub(super) then_save: Option<(Id, Zeroizing<String>, Option<PaneId>)>,
+    /// A secret waiting to be stored once the vault is open.
+    pub(super) then_save: Option<ThenSave>,
+    /// A saved secret waiting to be removed once the vault is open.
+    pub(super) then_forget: Option<ThenForget>,
     /// The vault file being opened. Deriving its key takes a deliberate second or so.
     pub(super) opening: Option<
         std::sync::mpsc::Receiver<
             Result<linecon_config::secrets::EncryptedFile, linecon_config::secrets::SecretError>,
         >,
     >,
+}
+
+/// A secret for a login, held until the vault is open: the login, the secret, and the pane
+/// that should use it on reconnect.
+pub(super) enum ThenSave {
+    Password(Id, Zeroizing<String>, Option<PaneId>),
+    KeyPassphrase(Id, Zeroizing<String>, Option<PaneId>),
+}
+
+/// A login's saved secret the user asked to forget while the vault was locked.
+#[derive(Clone, Copy)]
+pub(super) enum ThenForget {
+    Password(Id),
+    KeyPassphrase(Id),
 }
 
 /// The change passphrase dialog: the current passphrase, then the new one twice.
@@ -77,7 +93,72 @@ impl Unlock {
     }
 }
 
+/// The answer and Cancel of a yes-or-no question, at the right edge of the dialog in the
+/// order the platform's users expect: the answer on the left and Cancel on the right on
+/// Windows, Cancel on the left and the answer on the right on macOS and Linux.
+pub(super) fn confirm_buttons(
+    ui: &mut Ui,
+    answer: egui::Button<'_>,
+    cancel: &str,
+) -> (egui::Response, egui::Response) {
+    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+        // Added from the right edge inwards.
+        if cfg!(windows) {
+            let cancel = ui.button(cancel);
+            (ui.add(answer), cancel)
+        } else {
+            let answer = ui.add(answer);
+            (answer, ui.button(cancel))
+        }
+    })
+    .inner
+}
+
 impl App {
+    /// Removes a login's saved password or key passphrase. The vault must be open.
+    pub(super) fn forget_secret(&mut self, what: ThenForget) {
+        let (ThenForget::Password(id) | ThenForget::KeyPassphrase(id)) = what;
+        let Some(identity) = self.config.identity(id).cloned() else {
+            return;
+        };
+        let secret = match what {
+            ThenForget::Password(_) => identity.secret_key(),
+            ThenForget::KeyPassphrase(_) => {
+                crate::key_passphrases::forget(&identity.key_file);
+                identity.key_passphrase_secret_key()
+            }
+        };
+        if let Err(e) = self.vault.lock().unwrap().remove(&secret) {
+            self.error = Some(format!("Could not remove the saved secret: {e}"));
+            return;
+        }
+        if let Some(login) = self.config.identity_mut(id) {
+            match what {
+                ThenForget::Password(_) => login.has_password = false,
+                ThenForget::KeyPassphrase(_) => login.has_key_passphrase = false,
+            }
+        }
+        self.dirty = true;
+    }
+
+    /// A key passphrase stays in the vault only while its login still uses it. One can be
+    /// left behind when the key file changed while locked and the app quit before an unlock.
+    fn remove_unused_key_passphrases(&mut self) {
+        let unused: Vec<String> = self
+            .config
+            .identities
+            .iter()
+            .filter(|i| !i.has_key_passphrase)
+            .map(|i| i.key_passphrase_secret_key())
+            .collect();
+        let mut vault = self.vault.lock().unwrap();
+        for key in unused {
+            if vault.get(&key).is_some() {
+                let _ = vault.remove(&key);
+            }
+        }
+    }
+
     fn is_connected(&self, id: PaneId) -> bool {
         self.panes
             .get(&id)
@@ -192,21 +273,27 @@ impl App {
             ui.label(RichText::new(question).size(15.0));
             ui.add_space(8.0);
             ui.checkbox(&mut skip, "Don't ask again");
+            ui.label(
+                RichText::new(
+                    "Applies to quitting and to closing tabs and panes. Turn it back on in \
+                     Settings, General.",
+                )
+                .size(12.0)
+                .color(chrome.muted),
+            );
             ui.add_space(8.0);
-            ui.horizontal(|ui| {
-                let go = egui::Button::new(RichText::new(answer).color(chrome.danger));
-                if ui.add(go).clicked() {
-                    confirmed = true;
-                }
-                let cancel = ui.button("Cancel");
-                // Enter takes the harmless answer.
-                if idle {
-                    cancel.request_focus();
-                }
-                if cancel.clicked() {
-                    cancelled = true;
-                }
-            });
+            let go = egui::Button::new(RichText::new(answer).color(chrome.danger));
+            let (go, cancel) = confirm_buttons(ui, go, "Cancel");
+            if go.clicked() {
+                confirmed = true;
+            }
+            // Enter takes the harmless answer.
+            if idle {
+                cancel.request_focus();
+            }
+            if cancel.clicked() {
+                cancelled = true;
+            }
         });
         ctx.data_mut(|d| d.insert_temp(skip_id, skip));
         if confirmed {
@@ -236,8 +323,12 @@ impl App {
         };
         add("Find or connect", &shortcut("K"), Command::FindConnection);
         add("New tab", &shortcut("T"), Command::NewTab);
+        if self.reopen_offer_available() {
+            add("Reopen last sessions", "", Command::ReopenLastSessions);
+        }
         add("Split right", &shortcut("D"), Command::SplitRight);
         add("Split down", &shortcut("E"), Command::SplitDown);
+        add("Move pane to new tab", "", Command::MovePaneToNewTab);
         add("Close pane", &shortcut("W"), Command::ClosePane);
         add("Zoom pane", &shortcut("Z"), Command::ZoomPane);
         for (label, key, direction) in [
@@ -328,6 +419,12 @@ impl App {
             }
         }
         add("Search scrollback", &shortcut("F"), Command::Search);
+        add("Clear scrollback", "", Command::ClearScrollback);
+        add(
+            "Clear screen and scrollback",
+            "",
+            Command::ClearScreenAndScrollback,
+        );
         add("Reconnect", &shortcut("R"), Command::Reconnect);
         let break_keys = shortcut("J");
         add("Send break", &break_keys, Command::SendBreak);
@@ -390,18 +487,26 @@ impl App {
                 Command::ChangePassphrase,
             );
         }
+        let appearance_label = |name: &str, value: Appearance| {
+            let in_use = if self.config.appearance == value {
+                " (in use)"
+            } else {
+                ""
+            };
+            format!("Appearance: {name}{in_use}")
+        };
         add(
-            "Appearance: follow theme",
+            &appearance_label("follow theme", Appearance::Auto),
             "",
             Command::SetAppearance(Appearance::Auto),
         );
         add(
-            "Appearance: light",
+            &appearance_label("light", Appearance::Light),
             "",
             Command::SetAppearance(Appearance::Light),
         );
         add(
-            "Appearance: dark",
+            &appearance_label("dark", Appearance::Dark),
             "",
             Command::SetAppearance(Appearance::Dark),
         );
@@ -460,9 +565,41 @@ impl App {
                 command: Command::RunSnippet(snippet.text.clone()),
             });
         }
+        let focused = self.snippet_scope();
+        let session_theme = focused
+            .and_then(|id| self.config.resolve(id))
+            .map(|r| r.theme.value);
+        let global_theme = self.config.resolve_root().theme.value;
+        let mark = |name: &str, in_use: &Option<String>| {
+            if in_use.as_deref() == Some(name) {
+                " (in use)"
+            } else {
+                ""
+            }
+        };
+        if let Some(id) = focused {
+            for theme in &self.themes {
+                items.push(PaletteItem {
+                    label: format!(
+                        "Theme for this session: {}{}",
+                        theme.name,
+                        mark(&theme.name, &session_theme)
+                    ),
+                    hint: String::new(),
+                    path: String::new(),
+                    place: String::new(),
+                    command: Command::SetSessionTheme(id, theme.name.clone()),
+                });
+            }
+        }
+        let global_theme = Some(global_theme);
         for theme in &self.themes {
             items.push(PaletteItem {
-                label: format!("Theme: {}", theme.name),
+                label: format!(
+                    "Global theme: {}{}",
+                    theme.name,
+                    mark(&theme.name, &global_theme)
+                ),
                 hint: String::new(),
                 path: String::new(),
                 place: String::new(),
@@ -899,8 +1036,8 @@ impl App {
             .config
             .identities
             .iter()
-            .filter(|i| i.has_password)
-            .count();
+            .map(|i| usize::from(i.has_password) + usize::from(i.has_key_passphrase))
+            .sum::<usize>();
         let mut reset = false;
         let screen = ctx.content_rect();
         egui::Area::new(egui::Id::unique("linecon-unlock"))
@@ -997,7 +1134,10 @@ impl App {
                 Ok(to) => {
                     for identity in &mut self.config.identities {
                         identity.has_password = false;
+                        identity.has_key_passphrase = false;
                     }
+                    // The file holding them is gone, so there is nothing left to remove.
+                    self.stale_key_passphrases.clear();
                     self.dirty = true;
                     let name = to
                         .file_name()
@@ -1033,12 +1173,31 @@ impl App {
         if cancel {
             ctx.memory_mut(|m| m.surrender_focus(egui::Id::unique("linecon-unlock-input")));
             let unlocked = !self.vault.lock().unwrap().is_locked();
-            if let Some((identity, password, pane)) = unlock.then_save.take() {
-                if unlocked {
-                    self.save_password(identity, password, pane);
-                } else {
-                    self.info = Some("The password was not saved.".to_string());
+            if unlocked {
+                for key in std::mem::take(&mut self.stale_key_passphrases) {
+                    let _ = self.vault.lock().unwrap().remove(&key);
                 }
+                if let Some(what) = unlock.then_forget.take() {
+                    self.forget_secret(what);
+                }
+                self.remove_unused_key_passphrases();
+            }
+            match unlock.then_save.take() {
+                Some(ThenSave::Password(identity, password, pane)) => {
+                    if unlocked {
+                        self.save_password(identity, password, pane);
+                    } else {
+                        self.info = Some("The password was not saved.".to_string());
+                    }
+                }
+                Some(ThenSave::KeyPassphrase(identity, passphrase, pane)) => {
+                    if unlocked {
+                        self.save_key_passphrase(identity, passphrase, pane);
+                    } else {
+                        self.info = Some("The key passphrase was not saved.".to_string());
+                    }
+                }
+                None => {}
             }
             // Skipping still opens the session; the device's prompt is the fallback.
             if let Some(id) = unlock.then_open {
