@@ -114,25 +114,46 @@ impl Layout {
         done
     }
 
+    /// Evens out the run of same-way splits the new pane's parent belongs to, and nothing else.
     fn even_out(&mut self, new: PaneId, vertical: bool) {
+        if self.run_reaches(new, vertical) {
+            self.equalize(vertical);
+        } else if let Layout::Split { a, b, .. } = self {
+            // Not this run: the one that holds the new pane is further down.
+            let mut inside = Vec::new();
+            a.panes(&mut inside);
+            if inside.contains(&new) {
+                a.even_out(new, vertical);
+            } else {
+                b.even_out(new, vertical);
+            }
+        }
+    }
+
+    /// Whether this is a split going `vertical`, and the new pane's parent is reached from it
+    /// without leaving that direction: that makes this the top of the new pane's run.
+    fn run_reaches(&self, new: PaneId, vertical: bool) -> bool {
         let Layout::Split {
             vertical: v, a, b, ..
         } = self
         else {
-            return;
+            return false;
         };
         if *v != vertical {
-            // Another direction: the run is further in.
-            a.even_out(new, vertical);
-            b.even_out(new, vertical);
-            return;
+            return false;
+        }
+        if matches!(**a, Layout::Leaf(id) if id == new)
+            || matches!(**b, Layout::Leaf(id) if id == new)
+        {
+            return true;
         }
         let mut inside = Vec::new();
-        self.panes(&mut inside);
-        if !inside.contains(&new) {
-            return;
+        a.panes(&mut inside);
+        if inside.contains(&new) {
+            a.run_reaches(new, vertical)
+        } else {
+            b.run_reaches(new, vertical)
         }
-        self.equalize(vertical);
     }
 
     /// Sets the ratios in a run of splits going one way, keeping its shape, so each part
@@ -1813,5 +1834,31 @@ mod tests {
         assert!((share(&l, 2, false) - 0.5).abs() < 1e-5);
         assert!((share(&l, 2, true) - 0.5).abs() < 1e-5);
         assert!((share(&l, 3, true) - 0.5).abs() < 1e-5);
+    }
+
+    #[test]
+    fn evening_out_touches_only_the_run_the_new_pane_is_in() {
+        // Side by side: a column of panes 1 and 2, then pane 3, with the divider dragged.
+        let mut l = Layout::Leaf(1);
+        assert!(l.split(1, 3, false));
+        assert!(l.split(1, 2, true));
+        let Layout::Split { ratio, .. } = &mut l else {
+            panic!("a split");
+        };
+        *ratio = 0.7;
+        // Splitting pane 1 side by side again, twice, evens only the run inside the column.
+        assert!(l.split(1, 4, false));
+        let Layout::Split { ratio, .. } = &l else {
+            panic!("a split");
+        };
+        assert!(
+            (ratio - 0.7).abs() < 1e-5,
+            "the dragged divider moved to {ratio}"
+        );
+        assert!(l.split(1, 5, false));
+        for id in [1, 4, 5] {
+            assert!((share(&l, id, false) - 0.7 / 3.0).abs() < 1e-5, "pane {id}");
+        }
+        assert!((share(&l, 3, false) - 0.3).abs() < 1e-5);
     }
 }
