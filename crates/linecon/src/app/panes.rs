@@ -174,7 +174,10 @@ impl App {
             .and_then(|s| self.config.resolve(s))
             .unwrap_or_else(|| self.config.resolve_root());
         let font_size = resolved.font_size.value as f32;
-        let highlight = resolved.highlight_keywords.value;
+        let highlight = resolved
+            .highlight_keywords
+            .value
+            .then(|| crate::highlight::Matcher::new(&resolved.highlight_words.value));
         let prefs = terminal_view::Prefs {
             right_click: resolved.right_click.value,
             backspace_key: resolved.backspace_key.value,
@@ -191,7 +194,7 @@ impl App {
             || self.pending_connect_all.is_some()
             || self.pending_import.is_some()
             || self.close_ask.is_some()
-            || !self.imported_passwords.locked.is_empty();
+            || prompt_wanted(&self.imported_passwords);
         let has_pending = entry.pane.shared.pending.lock().unwrap().is_some();
         // A field that had the keyboard last frame may have just given it up on this very key,
         // which was for the field. Only these keys do that. Anything else typed once a field
@@ -252,7 +255,7 @@ impl App {
             &entry.pane,
             &theme,
             font_size,
-            highlight,
+            highlight.as_ref(),
             prefs,
             focused,
             &entry.search,

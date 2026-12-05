@@ -310,7 +310,11 @@ impl App {
                 }
             }
             match linecon_config::import::import_path(&path) {
-                Ok(Some(result)) => self.finish_import(result),
+                Ok(Some(result)) => {
+                    self.imported_passwords.file =
+                        path.file_name().map(|n| n.to_string_lossy().into_owned());
+                    self.finish_import(result);
+                }
                 Ok(None) => {
                     self.error = Some(format!(
                         "{}: not a file linecon0 recognises",

@@ -2,19 +2,7 @@
 
 use super::*;
 
-pub(super) fn human_size(bytes: u64) -> String {
-    const UNITS: [&str; 4] = ["KB", "MB", "GB", "TB"];
-    if bytes < 1024 {
-        return format!("{bytes} B");
-    }
-    let mut value = bytes as f64 / 1024.0;
-    let mut unit = 0;
-    while value >= 1024.0 && unit + 1 < UNITS.len() {
-        value /= 1024.0;
-        unit += 1;
-    }
-    format!("{value:.1} {}", UNITS[unit])
-}
+pub(super) use crate::sftp_pane::human_size;
 
 /// Give a form's text field the keyboard the first frame it shows, selecting the
 /// first `select_to` characters when asked.
@@ -53,7 +41,7 @@ pub(super) fn files_body(ui: &mut Ui, pane: super::PaneId, sftp: &mut SftpPane, 
     // Each pane has its own forms, so each keeps its own "already took the keyboard" mark.
     let new_folder_key = egui::Id::unique(("files-new-folder-focused", pane));
     let rename_key = egui::Id::unique(("files-rename-focused", pane));
-    let (path, entries, busy, error, info, progress, question, connected) = {
+    let (path, entries, busy, error, info, saved_dir, progress, question, connected) = {
         let s = sftp.state.lock().unwrap();
         (
             s.path.clone(),
@@ -61,6 +49,7 @@ pub(super) fn files_body(ui: &mut Ui, pane: super::PaneId, sftp: &mut SftpPane, 
             s.busy,
             s.error.clone(),
             s.info.clone(),
+            s.saved_dir.clone(),
             s.progress.clone(),
             s.question.clone(),
             s.connected,
@@ -149,7 +138,20 @@ pub(super) fn files_body(ui: &mut Ui, pane: super::PaneId, sftp: &mut SftpPane, 
         }
     });
     if let Some(info) = &info {
-        ui.label(RichText::new(info).color(chrome.muted).size(12.0));
+        ui.horizontal_wrapped(|ui| {
+            let notice = ui.label(RichText::new(info).color(chrome.muted).size(12.0));
+            if let Some(dir) = &saved_dir {
+                notice.on_hover_text(dir.display().to_string());
+                if ui.small_button("Show in folder").clicked() {
+                    sftp.reveal = Some(dir.clone());
+                }
+            }
+            if ui.small_button("Dismiss").clicked() {
+                let mut s = sftp.state.lock().unwrap();
+                s.info = None;
+                s.saved_dir = None;
+            }
+        });
     }
     if let Some(progress) = &progress {
         let fraction = progress
@@ -466,6 +468,9 @@ impl App {
             return;
         };
         files_body(ui, id, sftp, chrome);
+        if let Some(dir) = sftp.reveal.take() {
+            self.reveal(&dir);
+        }
     }
 
     pub(super) fn toggle_files(&mut self) {

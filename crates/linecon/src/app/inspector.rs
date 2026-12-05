@@ -41,7 +41,7 @@ fn protocol_choice(ui: &mut Ui, current: &mut Protocol, label: egui::Id) -> bool
                         egui::accesskit::Toggled::False
                     });
                 });
-                if response.clicked() {
+                if response.clicked() && *current != protocol {
                     *current = protocol;
                     changed = true;
                 }
@@ -145,6 +145,7 @@ pub(super) fn target_editor(
                     if ui
                         .selectable_label(target.line == port.name, &port.label)
                         .clicked()
+                        && target.line != port.name
                     {
                         target.line.clone_from(&port.name);
                         changed = true;
@@ -561,11 +562,12 @@ pub(super) fn settings_rows(
     default_log_dir: &str,
     folder_action: &mut Option<LogFolderAction>,
     font: Option<FontRow>,
+    palette: &super::keyword_list::Palette,
     chrome: &Chrome,
 ) -> bool {
     let mut changed = false;
     if section == SettingsSection::Terminal {
-        changed |= terminal_rows(ui, r, o, theme_names, font, chrome);
+        changed |= terminal_rows(ui, r, o, theme_names, font, palette, chrome);
     }
     if section == SettingsSection::Logging {
         changed |= logging_rows(ui, r, o, default_log_dir, folder_action, chrome);
@@ -606,21 +608,32 @@ fn font_row(ui: &mut Ui, font: FontRow, chrome: &Chrome) -> bool {
         None => Some(0),
         Some(name) => families.iter().position(|f| f == name).map(|i| i + 1),
     };
-    let (combo, picked) = pick_list(
-        ui,
-        "terminal-font",
-        |c| c.selected_text(&shown).width(220.0),
-        &labels,
-        at,
-    );
+    // The note sits beside the list, not under it: the fonts arrive from a thread at any
+    // moment, and a line that comes and goes would move everything below it under the pointer.
+    let (combo, picked) = ui
+        .horizontal(|ui| {
+            let shown = pick_list(
+                ui,
+                "terminal-font",
+                |c| c.selected_text(&shown).width(220.0),
+                &labels,
+                at,
+            );
+            if font.families.is_none() {
+                ui.label(RichText::new("Looking for installed fonts…").color(chrome.muted));
+            }
+            shown
+        })
+        .inner;
     if let Some(index) = picked {
-        *font.chosen = index.checked_sub(1).map(|i| families[i].clone());
-        changed = true;
+        let chosen = index.checked_sub(1).map(|i| families[i].clone());
+        // Choosing what is already chosen changes nothing, so nothing is saved.
+        if *font.chosen != chosen {
+            *font.chosen = chosen;
+            changed = true;
+        }
     }
     combo.labelled_by(label.id);
-    if font.families.is_none() {
-        ui.label(RichText::new("Looking for installed fonts…").color(chrome.muted));
-    }
     if font.missing {
         if let Some(name) = font.chosen.as_deref() {
             ui.label(
@@ -640,6 +653,7 @@ fn terminal_rows(
     o: &mut Overrides,
     theme_names: &[String],
     font: Option<FontRow>,
+    palette: &super::keyword_list::Palette,
     chrome: &Chrome,
 ) -> bool {
     let mut changed = false;
@@ -658,8 +672,10 @@ fn terminal_rows(
         at,
     );
     if let Some(index) = picked {
-        o.theme = Some(theme_names[index].clone());
-        changed = true;
+        if o.theme.as_ref() != Some(&theme_names[index]) {
+            o.theme = Some(theme_names[index].clone());
+            changed = true;
+        }
     }
     combo.labelled_by(header.label);
     if let Some(font) = font {
@@ -708,7 +724,9 @@ fn terminal_rows(
             (linecon_config::RightClick::Paste, "Paste"),
             (linecon_config::RightClick::Menu, "Menu"),
         ] {
-            if ui.selectable_label(right_click == value, text).clicked() {
+            if ui.selectable_label(right_click == value, text).clicked()
+                && o.right_click != Some(value)
+            {
                 o.right_click = Some(value);
                 changed = true;
             }
@@ -731,7 +749,9 @@ fn terminal_rows(
             (linecon_config::BackspaceKey::Delete, "Delete (^?)"),
             (linecon_config::BackspaceKey::CtrlH, "Ctrl+H (^H)"),
         ] {
-            if ui.selectable_label(backspace == value, text).clicked() {
+            if ui.selectable_label(backspace == value, text).clicked()
+                && o.backspace_key != Some(value)
+            {
                 o.backspace_key = Some(value);
                 changed = true;
             }
@@ -745,6 +765,15 @@ fn terminal_rows(
         chrome,
         changed
     );
+    if super::keyword_list::keyword_list(
+        ui,
+        &r.highlight_words,
+        &mut o.highlight_words,
+        palette,
+        chrome,
+    ) {
+        changed = true;
+    }
     changed
 }
 
@@ -1024,7 +1053,7 @@ fn logging_rows(
             (linecon_config::LogRotate::Daily, "Each day"),
             (linecon_config::LogRotate::Hourly, "Each hour"),
         ] {
-            if ui.selectable_label(rotate == value, text).clicked() {
+            if ui.selectable_label(rotate == value, text).clicked() && o.log_rotate != Some(value) {
                 o.log_rotate = Some(value);
                 changed = true;
             }
@@ -1333,10 +1362,12 @@ fn serial_rows(ui: &mut Ui, r: &Resolved, o: &mut Overrides, chrome: &Chrome) ->
             );
             if let Some(index) = picked {
                 let preset = BAUD_PRESETS[index];
-                o.serial_baud = Some(preset);
-                text = preset.to_string();
-                problem = None;
-                changed = true;
+                if o.serial_baud != Some(preset) {
+                    o.serial_baud = Some(preset);
+                    text = preset.to_string();
+                    problem = None;
+                    changed = true;
+                }
             }
             presets.widget_info(|| {
                 egui::WidgetInfo::labeled(egui::Role::ComboBox, true, "Common baud rates")
@@ -1373,7 +1404,9 @@ fn serial_rows(ui: &mut Ui, r: &Resolved, o: &mut Overrides, chrome: &Chrome) ->
                 (Parity::Odd, "Odd"),
                 (Parity::Even, "Even"),
             ] {
-                if ui.selectable_label(parity == value, text).clicked() {
+                if ui.selectable_label(parity == value, text).clicked()
+                    && o.serial_parity != Some(value)
+                {
                     o.serial_parity = Some(value);
                     changed = true;
                 }
@@ -1397,7 +1430,9 @@ fn serial_rows(ui: &mut Ui, r: &Resolved, o: &mut Overrides, chrome: &Chrome) ->
                 (FlowControl::XonXoff, "XON/XOFF"),
                 (FlowControl::RtsCts, "RTS/CTS"),
             ] {
-                if ui.selectable_label(flow == value, text).clicked() {
+                if ui.selectable_label(flow == value, text).clicked()
+                    && o.serial_flow != Some(value)
+                {
                     o.serial_flow = Some(value);
                     changed = true;
                 }
@@ -1575,6 +1610,7 @@ impl App {
         let section = self.settings_section;
         ui.data_mut(|d| d.insert_temp(rows_untagged_id(), target == InspectTarget::Root));
         let theme_names: Vec<String> = self.themes.iter().map(|t| t.name.clone()).collect();
+        let palette = super::keyword_list::Palette::of(&self.theme_named(&resolved.theme.value));
         let jump_choices = jump_host_choices(&self.config);
         let default_log_dir = self.location.logs_dir().display().to_string();
         let mut folder_action = None;
@@ -1714,6 +1750,7 @@ impl App {
                             &default_log_dir,
                             &mut folder_action,
                             font,
+                            &palette,
                             chrome,
                         )
                     })
@@ -1737,6 +1774,7 @@ impl App {
                     if ui
                         .selectable_label(self.config.appearance == value, text)
                         .clicked()
+                        && self.config.appearance != value
                     {
                         self.config.appearance = value;
                         changed = true;
