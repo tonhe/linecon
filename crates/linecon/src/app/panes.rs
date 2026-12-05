@@ -420,6 +420,7 @@ impl App {
         let mut dropped = false;
         let mut tear = None;
         let mut move_to = None;
+        let mut break_out = None;
         let current = self.current;
         let targets = self.move_targets(current);
         let problem = self.tear_off_problem(current);
@@ -648,6 +649,23 @@ impl App {
                                             tear = Some(index);
                                             ui.close();
                                         }
+                                        let split = {
+                                            let mut ids = Vec::new();
+                                            self.windows[current].tabs[index]
+                                                .layout
+                                                .panes(&mut ids);
+                                            ids.len() > 1
+                                        };
+                                        if ui
+                                            .add_enabled(
+                                                split,
+                                                egui::Button::new("Move Pane to New Tab"),
+                                            )
+                                            .clicked()
+                                        {
+                                            break_out = Some(index);
+                                            ui.close();
+                                        }
                                         if !targets.is_empty() {
                                             ui.menu_button("Move Tab to Window", |ui| {
                                                 for (key, name) in &targets {
@@ -718,6 +736,11 @@ impl App {
         self.tab_drop(ui, chrome, &places, dropped);
         if let Some(index) = tear {
             self.tear_off(current, index, None);
+        }
+        if let Some(index) = break_out {
+            if let Some(pane) = self.windows[current].tabs.get(index).map(|t| t.focused) {
+                self.break_pane(pane);
+            }
         }
         if let Some((index, key)) = move_to {
             if let Some(dst) = self.windows.iter().position(|w| w.key == key) {
@@ -827,6 +850,15 @@ impl App {
                     Stroke::new(1.0, chrome.accent),
                     egui::StrokeKind::Inside,
                 );
+                if let Some(word) = target.caption() {
+                    painter.text(
+                        half.center(),
+                        egui::Align2::CENTER_CENTER,
+                        word,
+                        egui::FontId::proportional(18.0),
+                        chrome.accent,
+                    );
+                }
             }
             _ => {}
         }
