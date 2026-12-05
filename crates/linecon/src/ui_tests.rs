@@ -1057,7 +1057,10 @@ fn file_browser_lists_entries_only_when_opened() {
     h.run_steps(3);
     assert!(h.query_by_label("Files").is_some());
     assert!(h.query_by_label("running-config.txt").is_some());
-    assert!(h.query_by_label("/home/netops").is_some());
+    assert_eq!(
+        h.get_by_label("Path").value().as_deref(),
+        Some("/home/netops")
+    );
     screenshot(&mut h, "files");
 }
 
@@ -15037,6 +15040,22 @@ fn ctrl_right_click_opens_the_menu_while_right_click_pastes() {
     right_click_terminal_with(&mut h, egui::Modifiers::COMMAND);
     assert!(h.query_by_label("Select All").is_some());
     assert!(h.query_by_label("Split Down").is_some());
+}
+
+/// The path box takes a typed path and goes there on Enter.
+#[test]
+fn typing_a_path_in_the_file_browser_goes_there() {
+    let mut h = files_harness();
+    h.run_steps(2);
+    assert!(!h.state().files_pane_busy());
+    let path_box = h.get_by_label("Path");
+    path_box.click();
+    h.run_steps(2);
+    h.get_by_label("Path").type_text("/tmp");
+    h.run_steps(2);
+    h.key_press(egui::Key::Enter);
+    h.run_steps(3);
+    assert!(h.state().files_pane_busy(), "no listing was asked for");
 }
 
 /// The file list can be reached and used without the mouse.
