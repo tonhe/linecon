@@ -291,11 +291,6 @@ pub fn handle(host: &dyn Host, message: &Value) -> Option<Value> {
     Some(json!({ "jsonrpc": "2.0", "id": id, "result": result }))
 }
 
-/// Reads one line into `buf`, keeping what an earlier call read before a
-/// timeout. Returns the length once the line is whole (0 at a clean end of
-/// stream); a timeout is an error and leaves the partial line in `buf`. With a
-/// `deadline`, a line that is still unfinished when it passes is refused, so a
-/// slow trickle of bytes cannot hold the connection.
 /// One read that starts again when a signal interrupts it, which a socket with a read
 /// timeout reports as `Interrupted` even though nothing is wrong.
 fn read_retrying(reader: &mut impl Read, buf: &mut [u8]) -> io::Result<usize> {
@@ -307,6 +302,11 @@ fn read_retrying(reader: &mut impl Read, buf: &mut [u8]) -> io::Result<usize> {
     }
 }
 
+/// Reads one line into `buf`, keeping what an earlier call read before a
+/// timeout. Returns the length once the line is whole (0 at a clean end of
+/// stream); a timeout is an error and leaves the partial line in `buf`. With a
+/// `deadline`, a line that is still unfinished when it passes is refused, so a
+/// slow trickle of bytes cannot hold the connection.
 fn read_line_limited(
     reader: &mut impl BufRead,
     buf: &mut Vec<u8>,
