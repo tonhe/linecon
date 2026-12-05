@@ -567,7 +567,7 @@ mod tests {
         store
             .entries
             .iter()
-            .map(|(k, v)| (k.clone(), v.clone()))
+            .map(|(k, v)| (k.clone(), v.as_str().to_string()))
             .collect()
     }
 
