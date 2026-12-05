@@ -151,6 +151,21 @@ impl App {
         *shared.failure.lock().unwrap() = Some(failure);
     }
 
+    /// Closes the focused pane with the engine's reason for failing to open.
+    pub fn demo_closed_reason(&mut self, reason: &str) {
+        let id = self.focused_pane().unwrap();
+        *self.panes[&id].pane.shared.status.lock().unwrap() = Status::Closed {
+            reason: Some(reason.into()),
+        };
+    }
+
+    /// The device the focused pane will open.
+    pub fn focused_serial_line_for_test(&self) -> Option<String> {
+        let id = self.focused_pane()?;
+        let line = self.panes[&id].pane.spec.settings.get("SerialLine");
+        line.map(str::to_string)
+    }
+
     pub fn demo_pending(&mut self, pending: Pending) {
         let id = self.focused_pane().unwrap();
         *self.panes[&id].pane.shared.pending.lock().unwrap() = Some(pending);
@@ -183,6 +198,18 @@ impl App {
         (entry.pane.is_logging(), entry.pane.log_file())
     }
 
+    pub fn folder_pick_asked_for_test(&self) -> bool {
+        self.folder_pick_asked
+    }
+
+    pub fn set_root_log_dir_for_test(&mut self, dir: &str) {
+        self.set_log_dir(InspectTarget::Root, dir.to_string());
+    }
+
+    pub fn root_log_dir_for_test(&self) -> Option<String> {
+        self.config.settings.log_dir.clone()
+    }
+
     pub fn revealed_for_test(&self) -> Option<std::path::PathBuf> {
         self.revealed.clone()
     }
@@ -202,6 +229,20 @@ impl App {
     pub fn demo_files(&mut self, sftp: SftpPane) {
         let id = self.focused_pane().unwrap();
         self.panes.get_mut(&id).unwrap().sftp = Some(sftp);
+    }
+
+    /// Open the rename form on the focused pane's file browser.
+    pub fn demo_start_rename(&mut self, name: &str) {
+        let id = self.focused_pane().unwrap();
+        let sftp = self.panes.get_mut(&id).unwrap().sftp.as_mut().unwrap();
+        sftp.renaming = Some((name.into(), name.into()));
+    }
+
+    /// (new folder form open, rename form open) on the focused pane's file browser.
+    pub fn files_forms_open(&self) -> (bool, bool) {
+        let id = self.focused_pane().unwrap();
+        let sftp = self.panes.get(&id).unwrap().sftp.as_ref().unwrap();
+        (sftp.new_folder.is_some(), sftp.renaming.is_some())
     }
 
     pub fn set_focused_agent_access(&mut self, access: Access) {
@@ -225,6 +266,13 @@ impl App {
     pub fn keyboard_on_terminal_for_test(&self, ctx: &egui::Context) -> bool {
         self.focused_pane()
             .is_some_and(|id| ctx.memory(|m| m.has_focus(terminal_id(id))))
+    }
+
+    /// True once the focused pane's session has ended.
+    pub fn focused_pane_closed_for_test(&self) -> bool {
+        self.focused_pane()
+            .and_then(|id| self.panes.get(&id))
+            .is_some_and(|e| matches!(e.pane.status(), crate::pane::Status::Closed { .. }))
     }
 
     pub fn open_manager_for_test(&mut self) {
@@ -487,4 +535,21 @@ impl App {
         let id = self.focused_pane().unwrap();
         self.close_pane(id);
     }
+}
+
+pub fn log_folder_problem_for_test(dir: &std::path::Path) -> Option<String> {
+    super::inspector::log_folder_problem(dir)
+}
+
+/// Asks for the folder check answer, counting how often `check` really ran.
+pub fn cached_log_folder_problem_for_test(
+    ctx: &egui::Context,
+    shown: &str,
+    runs: &std::sync::Arc<std::sync::atomic::AtomicUsize>,
+) -> Option<String> {
+    let runs = runs.clone();
+    super::inspector::cached_log_folder_problem(ctx, egui::Id::unique("test"), shown, move |p| {
+        runs.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+        Some(format!("checked {}", p.display()))
+    })
 }
