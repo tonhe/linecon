@@ -13855,3 +13855,16 @@ fn a_typed_password_says_it_is_not_saved_until_save_password_is_pressed() {
     h.run_steps(3);
     assert!(h.query_by_label("Not saved yet").is_none());
 }
+
+/// Turning agent access off takes every pane's grant with it (#533 review).
+#[test]
+fn turning_agent_access_off_and_on_does_not_bring_grants_back() {
+    use crate::mcp::Access;
+    let (mut h, _host, _id) = live_agent_pane();
+    h.state_mut().set_focused_agent_access(Access::Control);
+    h.state_mut().config.mcp_enabled = false;
+    h.run_steps(3);
+    h.state_mut().config.mcp_enabled = true;
+    h.run_steps(3);
+    assert_eq!(h.state().focused_agent_access_for_test(), Access::None);
+}
