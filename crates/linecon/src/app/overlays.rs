@@ -906,8 +906,8 @@ impl App {
             .config
             .identities
             .iter()
-            .filter(|i| i.has_password)
-            .count();
+            .map(|i| usize::from(i.has_password) + usize::from(i.has_key_passphrase))
+            .sum::<usize>();
         let mut reset = false;
         let screen = ctx.content_rect();
         egui::Area::new(egui::Id::unique("linecon-unlock"))
@@ -1004,7 +1004,10 @@ impl App {
                 Ok(to) => {
                     for identity in &mut self.config.identities {
                         identity.has_password = false;
+                        identity.has_key_passphrase = false;
                     }
+                    // The file holding them is gone, so there is nothing left to remove.
+                    self.stale_key_passphrases.clear();
                     self.dirty = true;
                     let name = to
                         .file_name()
@@ -1040,6 +1043,11 @@ impl App {
         if cancel {
             ctx.memory_mut(|m| m.surrender_focus(egui::Id::unique("linecon-unlock-input")));
             let unlocked = !self.vault.lock().unwrap().is_locked();
+            if unlocked {
+                for key in std::mem::take(&mut self.stale_key_passphrases) {
+                    let _ = self.vault.lock().unwrap().remove(&key);
+                }
+            }
             match unlock.then_save.take() {
                 Some(ThenSave::Password(identity, password, pane)) => {
                     if unlocked {

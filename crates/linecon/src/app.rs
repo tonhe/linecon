@@ -589,6 +589,9 @@ pub struct App {
     change_passphrase: Option<overlays::ChangePassphrase>,
     /// The login a Delete is waiting on an answer for.
     delete_login_ask: Option<Id>,
+    /// Saved key passphrases whose login changed key file while saved passwords were
+    /// locked, removed once they are unlocked.
+    stale_key_passphrases: Vec<String>,
     /// Passwords being typed into identity forms, by identity.
     password_drafts: HashMap<Id, Zeroizing<String>>,
     error: Option<String>,
@@ -1057,6 +1060,7 @@ impl App {
             unlock: None,
             change_passphrase: None,
             delete_login_ask: None,
+            stale_key_passphrases: Vec::new(),
             password_drafts: HashMap::new(),
         };
         let remembered = remembered::load(&app.location);

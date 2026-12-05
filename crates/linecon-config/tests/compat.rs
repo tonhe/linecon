@@ -192,7 +192,10 @@ fn older_build_reads_a_login_with_a_saved_key_passphrase() {
     };
     assert_eq!(old.identities, vec![expected]);
     let again = toml::to_string(&old.identities[0]).unwrap();
-    assert_eq!(toml::from_str::<OldIdentity>(&again).unwrap(), old.identities[0]);
+    assert_eq!(
+        toml::from_str::<OldIdentity>(&again).unwrap(),
+        old.identities[0]
+    );
 }
 
 #[test]

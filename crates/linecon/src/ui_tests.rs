@@ -12201,6 +12201,213 @@ fn skipping_the_unlock_leaves_the_key_passphrase_unsaved() {
     let app = h.state();
     assert!(!app.config.identity(who).unwrap().has_key_passphrase);
 }
+
+/// The Logins section open on "ops", a login with a real key file, and the secrets asked
+/// for saved under it. A locked app keeps them in a passphrase-protected file ("right").
+fn login_form_harness(password: bool, key: bool, locked: bool) -> (Harness<'static, App>, Id) {
+    use linecon_config::secrets::SecretStore;
+    let place = location();
+    std::fs::create_dir_all(&place.dir).unwrap();
+    let key_file = place.dir.join("id_ed25519");
+    std::fs::write(&key_file, b"key").unwrap();
+    let secrets = place.secrets_file();
+    if locked {
+        let mut made = linecon_config::secrets::EncryptedFile::open(&secrets, "right").unwrap();
+        made.set("probe", "v").unwrap();
+    }
+    let mut app = App::new(place);
+    let ops = app.config.add_identity("ops", "netops");
+    let login = app.config.identity_mut(ops).unwrap();
+    login.key_file = key_file.to_string_lossy().into_owned();
+    login.has_password = password;
+    login.has_key_passphrase = key;
+    let login = login.clone();
+    let mut store: Box<dyn SecretStore> = if locked {
+        Box::new(linecon_config::secrets::EncryptedFile::open(&secrets, "right").unwrap())
+    } else {
+        Box::<MemoryStore>::default()
+    };
+    if password {
+        store.set(&login.secret_key(), "pw").unwrap();
+    }
+    if key {
+        store.set(&login.key_passphrase_secret_key(), "kp").unwrap();
+    }
+    if !locked {
+        app.use_vault(store);
+    }
+    app.inspect_root_for_test();
+    let mut h = harness(app);
+    h.run_steps(3);
+    choose_section(&mut h, "Logins");
+    h.get_by_label("ops").click();
+    h.run_steps(3);
+    (h, ops)
+}
+
+fn ops_login(h: &Harness<'static, App>, ops: Id) -> linecon_config::Identity {
+    h.state().config.identity(ops).unwrap().clone()
+}
+
+/// Types the vault's passphrase into an open unlock prompt and waits for it to open.
+fn unlock_with_right(h: &mut Harness<'static, App>) {
+    h.get_by_role(egui::accesskit::Role::PasswordInput)
+        .type_text("right");
+    h.run_steps(2);
+    h.get_by_label("Unlock").click();
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(20);
+    while h.state().unlock_open_for_test() {
+        assert!(std::time::Instant::now() < deadline, "never unlocked");
+        h.step();
+        std::thread::sleep(std::time::Duration::from_millis(20));
+    }
+}
+
+#[test]
+fn forget_passphrase_shows_only_with_a_saved_key_passphrase() {
+    let (h, _) = login_form_harness(false, false, false);
+    assert!(h.query_by_label("Forget passphrase").is_none());
+    let (h, _) = login_form_harness(false, true, false);
+    assert!(h.query_by_label("Forget passphrase").is_some());
+}
+
+#[test]
+fn forget_passphrase_removes_it_and_the_copy_in_memory() {
+    let (mut h, ops) = login_form_harness(false, true, false);
+    let path = ops_login(&h, ops).key_file;
+    crate::key_passphrases::remember(&path, "kp");
+    assert!(crate::key_passphrases::recall(&path).is_some());
+    h.get_by_label("Forget passphrase").click();
+    h.run_steps(3);
+    let login = ops_login(&h, ops);
+    assert!(!login.has_key_passphrase);
+    assert!(h
+        .state()
+        .vault_get(&login.key_passphrase_secret_key())
+        .is_none());
+    assert!(
+        crate::key_passphrases::recall(&path).is_none(),
+        "the next connect would not ask"
+    );
+    assert!(h.query_by_label("Forget passphrase").is_none());
+}
+
+#[test]
+fn forget_passphrase_keeps_the_password() {
+    let (mut h, ops) = login_form_harness(true, true, false);
+    h.get_by_label("Forget passphrase").click();
+    h.run_steps(3);
+    let login = ops_login(&h, ops);
+    assert!(login.has_password);
+    assert_eq!(
+        h.state().vault_get(&login.secret_key()).as_deref(),
+        Some("pw")
+    );
+}
+
+#[test]
+fn forget_password_keeps_the_key_passphrase() {
+    let (mut h, ops) = login_form_harness(true, true, false);
+    h.get_by_label("Forget").click();
+    h.run_steps(3);
+    let login = ops_login(&h, ops);
+    assert!(!login.has_password);
+    assert!(login.has_key_passphrase);
+    assert_eq!(
+        h.state()
+            .vault_get(&login.key_passphrase_secret_key())
+            .as_deref(),
+        Some("kp")
+    );
+}
+
+#[test]
+fn forget_passphrase_asks_to_unlock_first() {
+    let (mut h, ops) = login_form_harness(false, true, true);
+    h.get_by_label("Forget passphrase").click();
+    h.run_steps(3);
+    assert!(h.state().unlock_open_for_test());
+    assert!(h
+        .query_by_label_contains("needed to remove this saved key passphrase")
+        .is_some());
+    assert!(
+        ops_login(&h, ops).has_key_passphrase,
+        "forgotten while locked"
+    );
+}
+
+#[test]
+fn changing_the_key_file_removes_its_saved_passphrase() {
+    let (mut h, ops) = login_form_harness(true, true, false);
+    h.get_by_label("Key file (.ppk or OpenSSH)").click();
+    h.run_steps(2);
+    h.get_by_label("Key file (.ppk or OpenSSH)").type_text("2");
+    h.run_steps(3);
+    let login = ops_login(&h, ops);
+    assert_eq!(login.key_file, "2", "the key file did not change");
+    assert!(!login.has_key_passphrase);
+    assert!(h
+        .state()
+        .vault_get(&login.key_passphrase_secret_key())
+        .is_none());
+    assert_eq!(
+        h.state().vault_get(&login.secret_key()).as_deref(),
+        Some("pw")
+    );
+}
+
+#[test]
+fn changing_the_key_file_while_locked_removes_the_passphrase_after_unlock() {
+    let (mut h, ops) = login_form_harness(true, true, true);
+    h.get_by_label("Key file (.ppk or OpenSSH)").click();
+    h.run_steps(2);
+    h.get_by_label("Key file (.ppk or OpenSSH)").type_text("2");
+    h.run_steps(3);
+    assert!(!ops_login(&h, ops).has_key_passphrase);
+    h.state_mut().open_unlock_for_test();
+    h.run_steps(2);
+    unlock_with_right(&mut h);
+    let login = ops_login(&h, ops);
+    assert_eq!(
+        h.state().vault_get(&login.secret_key()).as_deref(),
+        Some("pw"),
+        "the vault did not open"
+    );
+    assert!(h
+        .state()
+        .vault_get(&login.key_passphrase_secret_key())
+        .is_none());
+}
+
+#[test]
+fn deleting_a_login_removes_both_saved_secrets() {
+    let (mut h, ops) = login_form_harness(true, true, false);
+    let login = ops_login(&h, ops);
+    h.get_by_label("Delete login").scroll_to_me();
+    h.run_steps(3);
+    h.get_by_label("Delete login").click();
+    h.run_steps(3);
+    h.get_by_label("Delete").click();
+    h.run_steps(3);
+    assert!(h.state().config.identity(ops).is_none());
+    assert!(h.state().vault_get(&login.secret_key()).is_none());
+    assert!(h
+        .state()
+        .vault_get(&login.key_passphrase_secret_key())
+        .is_none());
+}
+
+#[test]
+fn deleting_a_login_with_a_saved_key_passphrase_asks_first() {
+    let (mut h, ops) = login_form_harness(false, true, false);
+    h.get_by_label("Delete login").scroll_to_me();
+    h.run_steps(3);
+    h.get_by_label("Delete login").click();
+    h.run_steps(3);
+    h.get_by_label_contains("saved key passphrase is removed too");
+    assert!(h.state().config.identity(ops).is_some());
+}
+
 #[test]
 fn unlock_is_disabled_until_something_is_typed() {
     use egui_kittest::kittest::NodeT;
