@@ -141,6 +141,7 @@ pub(super) fn menu_columns(updates: bool, passphrase: bool) -> Vec<MenuColumn> {
     }
     let mut file = vec![
         item("New Tab", Some(Chord::Command("T")), Command::NewTab),
+        item("Reopen Last Sessions", None, Command::ReopenLastSessions),
         item(
             "Find or Connect…",
             Some(Chord::Command("K")),
@@ -366,6 +367,7 @@ impl App {
                 tab.layout.panes(&mut ids);
                 ids.len() > 1
             }),
+            Command::ReopenLastSessions => !self.pending_reopen().is_empty(),
             Command::MoveTabToNewWindow => self.tear_off_problem(self.current).is_none(),
             _ => true,
         }

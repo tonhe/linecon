@@ -50,6 +50,8 @@ pub enum Event {
 pub struct PromptField {
     pub text: String,
     pub echo: bool,
+    /// Longer detail shown when the label is hovered, such as a full file path.
+    pub hover: Option<String>,
 }
 
 #[derive(Debug, Clone)]
@@ -202,6 +204,7 @@ unsafe extern "C" fn on_event(ev: *const sys::lc_event) -> usize {
                 fields.push(PromptField {
                     text: opt_string(*ev.prompt_text.add(i)).unwrap_or_default(),
                     echo: *ev.prompt_echo.add(i) != 0,
+                    hover: None,
                 });
             }
             Event::Prompt(Prompt {
