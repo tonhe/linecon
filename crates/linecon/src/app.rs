@@ -466,6 +466,7 @@ pub(crate) enum Command {
     SetAppearance(Appearance),
     RunSnippet(String),
     ToggleFiles,
+    FocusFiles,
     /// Starts or stops logging the focused pane.
     ToggleLogging,
     OpenLogFolder,
@@ -2080,6 +2081,7 @@ impl App {
 
             Command::RunSnippet(text) => self.run_snippet(&text),
             Command::ToggleFiles => self.toggle_files(),
+            Command::FocusFiles => self.focus_files(),
             Command::SessionSettings => {
                 // An open sheet stays as it is, and another dialog keeps the keyboard.
                 if self.inspector.is_some()

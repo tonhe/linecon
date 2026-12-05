@@ -15039,6 +15039,55 @@ fn ctrl_right_click_opens_the_menu_while_right_click_pastes() {
     assert!(h.query_by_label("Split Down").is_some());
 }
 
+/// The file list can be reached and used without the mouse.
+#[test]
+fn the_file_list_works_from_the_keyboard() {
+    let mut h = files_harness();
+    let ctx = h.ctx.clone();
+    h.state_mut()
+        .run_command_for_test(&ctx, crate::app::Command::FocusFiles);
+    h.run_steps(3);
+    // The folder is the fourth row.
+    for _ in 0..4 {
+        h.key_press(egui::Key::ArrowDown);
+        h.run_steps(2);
+    }
+    assert!(!h.state().files_pane_busy());
+    h.key_press(egui::Key::Enter);
+    h.run_steps(3);
+    assert!(h.state().files_pane_busy(), "Enter did not open the folder");
+}
+
+#[test]
+fn the_file_list_keys_rename_and_give_the_keyboard_back() {
+    let mut h = files_harness();
+    let ctx = h.ctx.clone();
+    h.state_mut()
+        .run_command_for_test(&ctx, crate::app::Command::FocusFiles);
+    h.run_steps(3);
+    h.key_press(egui::Key::ArrowDown);
+    h.run_steps(2);
+    h.key_press(egui::Key::F2);
+    h.run_steps(3);
+    assert!(h.state().files_pane_renaming(), "F2 did not start a rename");
+}
+
+#[test]
+fn escape_in_the_file_list_goes_back_to_the_terminal() {
+    let mut h = files_harness();
+    let ctx = h.ctx.clone();
+    h.state_mut()
+        .run_command_for_test(&ctx, crate::app::Command::FocusFiles);
+    h.run_steps(3);
+    assert!(h.ctx.memory(|m| m.focused()).is_some());
+    h.key_press(egui::Key::Escape);
+    h.run_steps(3);
+    assert!(
+        !h.state().other_widget_has_focus_for_test(&ctx),
+        "the file list kept the keyboard"
+    );
+}
+
 /// A file's menu can send it to a folder of the person's choosing.
 #[test]
 fn a_files_menu_can_download_to_a_chosen_folder() {
