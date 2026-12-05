@@ -830,6 +830,56 @@ fn search_reads_the_text_as_typed_and_ignores_case_unless_asked() {
 }
 
 #[test]
+fn the_search_bar_keeps_its_buttons_inside_whatever_it_says() {
+    let mut h = harness(App::new(location()));
+    h.run_steps(3);
+    h.state_mut().add_demo_tab("s", None, b"hello\r\n");
+    h.run_steps(3);
+    h.state_mut().search_for_test("zzz");
+    h.run_steps(3);
+    let (bar, _) = h.state().search_rects_for_test();
+    let bar = bar.expect("the bar was drawn");
+    let close = h.get_by_label("×").rect();
+    assert!(
+        bar.contains_rect(close),
+        "the close button {close:?} is outside the bar {bar:?}"
+    );
+    assert!(bar.max.x <= 1180.0, "the bar runs off the window: {bar:?}");
+}
+
+#[test]
+fn the_search_bar_never_covers_the_current_match() {
+    use crate::terminal_view::search_bar_rect;
+    let mut h = harness(App::new(location()));
+    h.run_steps(3);
+    h.state_mut().add_demo_tab("s", None, b"");
+    h.run_steps(3);
+    // Text on the top row, out near the right edge of the window.
+    h.state_mut().feed_focused_for_test(b"\x1b[1;100HE10");
+    h.state_mut().search_for_test("E10");
+    h.run_steps(3);
+    let (bar, found) = h.state().search_rects_for_test();
+    let (bar, found) = (bar.unwrap(), found.expect("a match on screen"));
+    assert!(
+        found.max.x > 864.0,
+        "setup: the match is not at the right edge: {found:?}"
+    );
+    assert!(!bar.intersects(found), "bar {bar:?} covers match {found:?}");
+
+    // In a pane narrower than the bar, the bar shrinks to fit inside it.
+    let pane = egui::Rect::from_min_size(egui::pos2(100.0, 50.0), egui::vec2(200.0, 300.0));
+    let narrow = search_bar_rect(pane, None);
+    assert!(
+        pane.contains_rect(narrow),
+        "{narrow:?} spills out of {pane:?}"
+    );
+    // A match under the top bar sends it to the bottom of the pane.
+    let top = search_bar_rect(pane, None);
+    let moved = search_bar_rect(pane, Some(top));
+    assert!(moved.min.y > top.min.y && pane.contains_rect(moved));
+}
+
+#[test]
 fn file_browser_lists_entries_only_when_opened() {
     use crate::sftp_pane::SftpPane;
     use linecon_engine::sftp::{Attrs, DirEntry};
