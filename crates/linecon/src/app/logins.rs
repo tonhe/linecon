@@ -49,6 +49,7 @@ impl App {
                 entry.remember_login = false;
                 entry.pending_key_passphrase = None;
                 entry.remember_key = false;
+                entry.stale_key_ticked = false;
             }
         }
     }
@@ -62,6 +63,7 @@ impl App {
             return;
         };
         entry.remember_key = false;
+        entry.stale_key_ticked = false;
         let identity = entry.pane.spec.session_id.and_then(|session| {
             self.config
                 .resolve(session)

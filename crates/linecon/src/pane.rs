@@ -205,7 +205,7 @@ pub struct PaneShared {
     /// The saved key passphrase was sent on this connection.
     saved_key_tried: AtomicBool,
     /// The key asked again after the saved passphrase was sent: it no longer opens it.
-    saved_key_failed: AtomicBool,
+    pub(crate) saved_key_failed: AtomicBool,
     lookup_done: Mutex<Option<(u64, LookupResult)>>,
     /// The device only speaks SSH-1, and the legacy toggle allows it.
     pub wants_ssh1: AtomicBool,

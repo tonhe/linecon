@@ -382,6 +382,9 @@ struct PaneEntry {
     pending_login: Option<PendingLogin>,
     /// "Remember this passphrase" is ticked on the key prompt card.
     remember_key: bool,
+    /// The box was ticked for the user because the saved passphrase failed; done once, so
+    /// unticking it sticks.
+    stale_key_ticked: bool,
     /// The key passphrase to save if the session goes live.
     pending_key_passphrase: Option<Zeroizing<String>>,
 }
@@ -1550,6 +1553,7 @@ impl App {
             remember_login: false,
             pending_login: None,
             remember_key: false,
+            stale_key_ticked: false,
             pending_key_passphrase: None,
         };
         self.panes.insert(id, entry);

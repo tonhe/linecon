@@ -1832,6 +1832,74 @@ fn a_key_passphrase_is_not_saved_when_the_session_fails_first() {
     assert!(app.vault_get(&login.key_passphrase_secret_key()).is_none());
 }
 
+/// A login whose saved key passphrase is "old", and a card asking again because it failed.
+fn stale_key_harness() -> Harness<'static, App> {
+    key_login_harness(converted_key_prompt(), "/keys/id_ed25519", |app| {
+        use linecon_config::secrets::SecretStore;
+        let who = app.config.settings.identity.unwrap();
+        let login = app.config.identity_mut(who).unwrap();
+        login.has_key_passphrase = true;
+        let mut store = MemoryStore::default();
+        store
+            .set(&login.key_passphrase_secret_key(), "old")
+            .unwrap();
+        app.use_vault(Box::new(store));
+        app.demo_saved_key_failed();
+    })
+}
+
+#[test]
+fn a_saved_key_passphrase_that_failed_asks_again_with_the_box_ticked() {
+    use egui_kittest::kittest::NodeT;
+    let h = stale_key_harness();
+    h.get_by_label("The saved passphrase did not open the key.");
+    assert_eq!(
+        h.get_by_label("Remember this passphrase")
+            .accesskit_node()
+            .toggled(),
+        Some(egui::accesskit::Toggled::True)
+    );
+}
+
+#[test]
+fn a_new_key_passphrase_replaces_the_one_that_failed() {
+    let mut h = stale_key_harness();
+    answer_key_prompt(&mut h, "new", false);
+    let app = h.state();
+    let login = lab_login(app);
+    assert!(login.has_key_passphrase);
+    assert_eq!(
+        app.vault_get(&login.key_passphrase_secret_key()).as_deref(),
+        Some("new")
+    );
+}
+
+#[test]
+fn unticking_after_a_failed_key_passphrase_keeps_the_old_one() {
+    let mut h = stale_key_harness();
+    answer_key_prompt(&mut h, "new", true);
+    let app = h.state();
+    let login = lab_login(app);
+    assert!(login.has_key_passphrase);
+    assert_eq!(
+        app.vault_get(&login.key_passphrase_secret_key()).as_deref(),
+        Some("old")
+    );
+}
+
+#[test]
+fn cancelling_after_a_failed_key_passphrase_keeps_the_old_one() {
+    let mut h = stale_key_harness();
+    h.get_by_label("Cancel").click();
+    h.run_steps(3);
+    let app = h.state();
+    let login = lab_login(app);
+    assert!(login.has_key_passphrase);
+    assert_eq!(
+        app.vault_get(&login.key_passphrase_secret_key()).as_deref(),
+        Some("old")
+    );
+}
 /// A secret store that refuses every write.
 #[derive(Default)]
 struct ReadOnlyStore;

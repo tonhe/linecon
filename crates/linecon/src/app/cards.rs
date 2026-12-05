@@ -423,9 +423,15 @@ impl App {
                         let remember = if via_jump_host {
                             None
                         } else if crate::pane::is_key_passphrase_prompt(prompt) {
+                            let stale = entry.pane.saved_key_failed();
+                            // A new answer is most likely meant to replace the one that failed.
+                            if stale && !entry.stale_key_ticked {
+                                entry.remember_key = true;
+                                entry.stale_key_ticked = true;
+                            }
                             (key_login && !entry.quick).then(|| Remember::KeyPassphrase {
                                 tick: &mut entry.remember_key,
-                                stale: entry.pane.saved_key_failed(),
+                                stale,
                             })
                         } else if prompt
                             .fields

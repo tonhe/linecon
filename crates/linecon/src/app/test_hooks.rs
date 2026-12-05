@@ -704,6 +704,16 @@ impl App {
             .any(|i| i.id == id && i.has_key_passphrase)
     }
 
+    /// Acts as if the focused pane sent the saved key passphrase and it did not open the key.
+    pub fn demo_saved_key_failed(&mut self) {
+        let id = self.focused_pane().unwrap();
+        self.panes[&id]
+            .pane
+            .shared
+            .saved_key_failed
+            .store(true, std::sync::atomic::Ordering::SeqCst);
+    }
+
     pub fn focused_saved_key_failed_for_test(&self) -> bool {
         self.panes[&self.focused_pane().unwrap()]
             .pane
