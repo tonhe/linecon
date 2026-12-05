@@ -107,7 +107,9 @@ fn run_with_processor(
         .ok()
         .and_then(|v| v.parse().ok())
         .unwrap_or(5);
+    // Drawn without a GPU there is one window only, so tabs cannot tear off.
     let mut app = app::App::new(location.clone());
+    app.set_multi_window(false);
     if let Some(what) = open {
         app.set_start_open(what);
     }

@@ -111,6 +111,18 @@ fn item(label: &'static str, shortcut: Option<Chord>, command: Command) -> Optio
     })
 }
 
+/// Whether an item can carry a mark, so the native menu makes it a check item. Every
+/// command `App::menu_checked` can mark has to be here.
+pub(super) fn menu_checkable(command: &Command) -> bool {
+    matches!(
+        command,
+        Command::ShowSessionsInSidebar
+            | Command::ShowSessionsInWindow
+            | Command::ToggleSidebar
+            | Command::ToggleLogging
+    )
+}
+
 /// Everything the menus offer. `None` is a separator.
 pub(super) fn menu_columns(updates: bool) -> Vec<MenuColumn> {
     let mut app = vec![item("About linecon0", None, Command::About)];
@@ -167,11 +179,7 @@ pub(super) fn menu_columns(updates: bool) -> Vec<MenuColumn> {
                 Some(Chord::Command("O")),
                 Command::SessionManager,
             ),
-            item(
-                "Toggle Sidebar",
-                Some(Chord::Command("B")),
-                Command::ToggleSidebar,
-            ),
+            item("Sidebar", Some(Chord::Command("B")), Command::ToggleSidebar),
             item(
                 "Focus Sidebar",
                 Some(Chord::Command("L")),
@@ -271,6 +279,16 @@ pub(super) fn menu_columns(updates: bool) -> Vec<MenuColumn> {
             None,
             item("Next Tab", Some(Chord::Ctrl("Tab")), Command::NextTab),
             item(
+                "Move Tab Left",
+                Some(Chord::Command("PageUp")),
+                Command::MoveTabLeft,
+            ),
+            item(
+                "Move Tab Right",
+                Some(Chord::Command("PageDown")),
+                Command::MoveTabRight,
+            ),
+            item(
                 "Next Pane",
                 Some(Chord::Alt("ArrowRight")),
                 Command::NextPane,
@@ -281,6 +299,14 @@ pub(super) fn menu_columns(updates: bool) -> Vec<MenuColumn> {
                 Command::PreviousPane,
             ),
         ],
+    ));
+    columns.push((
+        "Window",
+        vec![item(
+            "Move Tab to New Window",
+            None,
+            Command::MoveTabToNewWindow,
+        )],
     ));
     columns.push((
         "Help",
@@ -314,15 +340,22 @@ impl App {
             Command::ToggleFiles => {
                 pane.is_some_and(|e| e.pane.spec.settings.get("Protocol") == Some("ssh"))
             }
+            Command::MoveTabToNewWindow => self.tear_off_problem(self.current).is_none(),
             _ => true,
         }
     }
 
-    /// Whether a menu item carries a mark: the place the sessions are shown.
+    /// Whether a menu item carries a mark: where the sessions are shown, whether the sidebar is
+    /// open, whether the focused session is being logged.
     pub(super) fn menu_checked(&self, command: &Command) -> bool {
         match command {
             Command::ShowSessionsInSidebar => !self.config.use_session_manager,
             Command::ShowSessionsInWindow => self.config.use_session_manager,
+            Command::ToggleSidebar => self.sidebar_open && !self.config.use_session_manager,
+            Command::ToggleLogging => self
+                .focused_pane()
+                .and_then(|id| self.panes.get(&id))
+                .is_some_and(|e| e.pane.is_logging()),
             _ => false,
         }
     }
@@ -331,6 +364,8 @@ impl App {
     pub(super) fn menu_bar(&mut self, ui: &mut Ui) {
         let mut chosen = None;
         let columns = menu_columns(self.update_key.is_some());
+        let tear_off_problem = self.tear_off_problem(self.current);
+        let targets = self.menu_move_targets(self.current);
         ui.horizontal_centered(|ui| {
             for (title, entries) in &columns {
                 ui.menu_button(*title, |ui| {
@@ -341,17 +376,30 @@ impl App {
                             }
                             Some(entry) => {
                                 let checked = self.menu_checked(&entry.command);
-                                let mut button = egui::Button::selectable(checked, entry.label);
-                                if let Some(chord) = entry.shortcut {
-                                    button = button.shortcut_text(chord.text());
-                                }
                                 let enabled = self.menu_enabled(&entry.command);
-                                if ui.add_enabled(enabled, button).clicked() {
+                                let off = (entry.command == Command::MoveTabToNewWindow)
+                                    .then_some(tear_off_problem)
+                                    .flatten();
+                                let mut response = check_row(ui, entry, checked, enabled);
+                                if let Some(why) = off {
+                                    response = response.on_disabled_hover_text(why);
+                                }
+                                if response.clicked() {
                                     chosen = Some(entry.command.clone());
                                     ui.close();
                                 }
                             }
                         }
+                    }
+                    if *title == "Window" && !targets.is_empty() {
+                        ui.menu_button("Move Tab to Window", |ui| {
+                            for (key, name) in &targets {
+                                if ui.button(name).clicked() {
+                                    chosen = Some(Command::MoveTabToWindow(*key));
+                                    ui.close();
+                                }
+                            }
+                        });
                     }
                 });
             }
@@ -362,11 +410,49 @@ impl App {
         }
     }
 
+    /// How a native menu item should look now, from the same answers the window's menus use.
+    pub(crate) fn native_item_state(&self, command: &Command) -> crate::native_menu::ItemState {
+        crate::native_menu::ItemState {
+            enabled: self.menu_enabled(command),
+            checked: self.menu_checked(command),
+        }
+    }
+
+    /// The windows the Window menu offers to move `window`'s active tab to: none when it
+    /// has no tab.
+    fn menu_move_targets(&self, window: usize) -> Vec<(u64, String)> {
+        if self.windows[window].tabs.is_empty() {
+            Vec::new()
+        } else {
+            self.move_targets(window)
+        }
+    }
+
+    /// Brings the native menus up to date with this frame's state. The menu bar acts on the
+    /// window in front, so it lists the windows that one's tab can move to.
+    pub(super) fn refresh_native_menu(&self) {
+        crate::native_menu::refresh(
+            |command| self.native_item_state(command),
+            &self.menu_move_targets(self.front()),
+        );
+    }
+
     /// Runs whatever was chosen from the native menus since the last frame.
     pub(super) fn poll_native_menu(&mut self, ctx: &egui::Context) {
-        for command in crate::native_menu::take_chosen() {
+        self.run_menu_commands(ctx, crate::native_menu::take_chosen());
+    }
+
+    /// The native menu bar belongs to no window, so what it runs acts on the one in front.
+    pub(super) fn run_menu_commands(&mut self, ctx: &egui::Context, commands: Vec<Command>) {
+        if commands.is_empty() {
+            return;
+        }
+        let drawn = self.current;
+        self.current = self.front();
+        for command in commands {
             self.run_command(ctx, command);
         }
+        self.current = drawn.min(self.windows.len() - 1);
     }
 
     pub(super) fn about_overlay(&mut self, ctx: &egui::Context, chrome: &Chrome) {
@@ -429,6 +515,56 @@ impl App {
     }
 }
 
+/// One menu item. Every item leaves a gutter on the left so the labels line
+/// up; an item that is on gets a check mark there. A filled row never means
+/// "on" (it is only the hover highlight).
+fn check_row(ui: &mut Ui, entry: &MenuEntry, checked: bool, enabled: bool) -> egui::Response {
+    let salt = egui::IdSalt::new("menu-check-gutter");
+    let side = ui.text_style_height(&egui::TextStyle::Button);
+    let mut label = entry.label.to_string();
+    let mut button = egui::Button::new((
+        egui::Atom::custom(salt, egui::vec2(side, side)),
+        entry.label,
+    ));
+    if let Some(chord) = entry.shortcut {
+        button = button.shortcut_text(chord.text());
+        label = format!("{label} {}", chord.text());
+    }
+    let shown = ui.add_enabled_ui(enabled, |ui| button.atom_ui(ui)).inner;
+    if checked {
+        if let Some(rect) = shown.rect(salt) {
+            let color = if enabled {
+                ui.visuals().strong_text_color()
+            } else {
+                ui.visuals().weak_text_color()
+            };
+            paint_check(ui, rect, color);
+        }
+    }
+    shown.response.widget_info(|| {
+        egui::WidgetInfo::selected(egui::Role::Button, enabled, checked, label.clone())
+    });
+    shown.response
+}
+
+/// A check mark drawn from two strokes, so it needs no font glyph.
+fn paint_check(ui: &Ui, rect: egui::Rect, color: egui::Color32) {
+    let c = rect.center();
+    let u = rect.height() * 0.28;
+    let stroke = egui::Stroke::new(1.6, color);
+    ui.painter().line_segment(
+        [c + egui::vec2(-u, 0.0), c + egui::vec2(-u * 0.35, u * 0.7)],
+        stroke,
+    );
+    ui.painter().line_segment(
+        [
+            c + egui::vec2(-u * 0.35, u * 0.7),
+            c + egui::vec2(u, -u * 0.8),
+        ],
+        stroke,
+    );
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -474,6 +610,14 @@ mod tests {
         assert!(chords.contains(&Chord::Ctrl("Tab")));
         assert!(chords.contains(&Chord::Alt("ArrowRight")));
         assert!(chords.contains(&Chord::Alt("ArrowLeft")));
+    }
+
+    /// Ctrl+Shift+PageUp and PageDown off macOS, as browsers and terminals use.
+    #[test]
+    fn the_session_menu_moves_tabs() {
+        let chords = chords();
+        assert!(chords.contains(&("Move Tab Left", Chord::Command("PageUp"))));
+        assert!(chords.contains(&("Move Tab Right", Chord::Command("PageDown"))));
     }
 
     fn press(repeat: bool) -> egui::Event {

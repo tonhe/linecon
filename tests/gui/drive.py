@@ -9,6 +9,7 @@ import csv
 import glob
 import io
 import os
+import re
 import subprocess
 import sys
 import time
@@ -36,20 +37,25 @@ def shot(name):
     return path
 
 
-def words(scale=3):
-    """Visible words with screen positions, from OCR."""
+def words(scale=3, box=(90, 57, 1100, 700), psm=6):
+    """Visible words with screen positions, from OCR of `box` (left, top, width, height).
+
+    psm 6 reads a block of text; psm 7 reads one line, which is what works on a thin strip.
+    """
+    left, top, width, height = box
     sh("import", "-window", "root", "/tmp/s.png")
     # Upscaled and inverted: light text on dark reads far better this way.
     sh(
-        "convert", "/tmp/s.png", "-crop", "1100x700+90+57", "+repage", "-colorspace", "Gray",
-        "-resize", f"{scale * 100}%", "-threshold", "45%", "-negate", "/tmp/o.png",
+        "convert", "/tmp/s.png", "-crop", f"{width}x{height}+{left}+{top}", "+repage",
+        "-colorspace", "Gray", "-resize", f"{scale * 100}%", "-threshold", "45%", "-negate",
+        "/tmp/o.png",
     )
-    out = sh("tesseract", "/tmp/o.png", "-", "--psm", "6", "tsv").stdout
+    out = sh("tesseract", "/tmp/o.png", "-", "--psm", str(psm), "tsv").stdout
     found = []
     for row in csv.DictReader(io.StringIO(out), delimiter="\t", quoting=csv.QUOTE_NONE):
         text = (row.get("text") or "").strip()
         if text:
-            x, y = int(row["left"]) / scale + 90, int(row["top"]) / scale + 57
+            x, y = int(row["left"]) / scale + left, int(row["top"]) / scale + top
             w, h = int(row["width"]) / scale, int(row["height"]) / scale
             found.append((text, x + w / 2, y + h / 2))
     return found
@@ -260,6 +266,137 @@ def second_tab():
     wait("eos")
     time.sleep(1)
     shot("two-tabs")
+
+
+def app_windows():
+    """linecon's windows on screen, as (id, left, top, width, height), oldest first."""
+    found = []
+    for wid in sh("xdotool", "search", "--onlyvisible", "--class", "linecon").stdout.split():
+        geo = dict(
+            line.split("=", 1)
+            for line in sh("xdotool", "getwindowgeometry", "--shell", wid).stdout.split()
+        )
+        found.append((wid, int(geo["X"]), int(geo["Y"]), int(geo["WIDTH"]), int(geo["HEIGHT"])))
+    return found
+
+
+def wait_windows(count, timeout=10):
+    deadline = time.time() + timeout
+    while time.time() < deadline:
+        found = app_windows()
+        if len(found) == count:
+            return found
+        time.sleep(0.2)
+    raise AssertionError(f"expected {count} linecon windows, saw {len(app_windows())}")
+
+
+def drag(start, end):
+    """Press, move in small steps like a hand would, release."""
+    sh("xdotool", "mousemove", str(int(start[0])), str(int(start[1])))
+    time.sleep(0.2)
+    sh("xdotool", "mousedown", "1")
+    time.sleep(0.15)
+    for i in range(1, 13):
+        x = start[0] + (end[0] - start[0]) * i / 12
+        y = start[1] + (end[1] - start[1]) * i / 12
+        sh("xdotool", "mousemove", str(int(x)), str(int(y)))
+        time.sleep(0.05)
+    time.sleep(0.3)
+    sh("xdotool", "mouseup", "1")
+    time.sleep(0.6)
+
+
+def tab_in(window, label):
+    """Where the tab whose label matches the regex `label` sits in the tab row of `window`."""
+    _, left, top, width, _ = window
+    for _ in range(10):
+        # xdotool's top is not exactly where the window's content starts, and a window with a
+        # menu bar has its tab row lower down, so read strips near the top, lowest first: the
+        # title bar can carry the same text and sits above the tab row. Neither OCR mode reads
+        # every strip, so try both.
+        for offset in (25, 8, 0, -10, -20):
+            for psm in (7, 6):
+                strip = words(box=(left, top + offset, width, 45), psm=psm)
+                hits = [w for w in strip if re.search(label, w[0])]
+                if hits:
+                    return hits[0][1], hits[0][2]
+        time.sleep(0.3)
+    raise AssertionError(f"no {label!r} tab in the window at {left},{top}")
+
+
+def ticks_logged():
+    """The numbered lines the busy Arista session has written to its log, in order."""
+    for path in glob.glob(f"{HOME}/**/logs/**/*.log", recursive=True):
+        text = open(path, errors="replace").read()
+        if "tick1" in text:
+            return [int(t) for t in re.findall(r"tick(\d+)$", text, re.M)]
+    return []
+
+
+@step("a busy tab torn off and merged back ten times keeps scrolling and loses nothing")
+def tear_off_round_trips():
+    if os.environ.get("LINECON_RENDERER") == "cpu":
+        # Painting with the processor gives one window only. Nothing to drag out to.
+        print("    (skipped: one window on the CPU path)", flush=True)
+        return
+    typed("bash")
+    key("Return")
+    wait("$|bash|~")
+    # The shell's prompt retitles the tab (admin@eos:~), and the title stays after exit.
+    # Put the address back so the tab can be found, and later steps still see it.
+    typed("PROMPT_COMMAND=; printf '\\033]0;192.168.42.102\\007'")
+    key("Return")
+    time.sleep(0.5)
+    typed("i=0; while :; do i=$((i+1)); echo tick$i; sleep 0.1; done")
+    key("Return")
+    wait("tick")
+    pointer = sh("xdotool", "getmouselocation", "--shell").stdout
+    pointer = dict(line.split("=", 1) for line in pointer.split())
+    tab = r"42\.?102$"  # the busy tab's label, and never a tick line
+    main = wait_windows(1)[0]
+    failed = None
+    try:
+        for trip in range(10):
+            before = len(ticks_logged())
+            start = tab_in(main, tab)
+            # Out past the right edge of the window, onto bare desktop.
+            drag(start, (main[1] + main[3] + 40, main[2] + 300))
+            new = [w for w in wait_windows(2) if w[0] != main[0]][0]
+            # Clear of the main window's tab row, so the way back is open.
+            sh("xdotool", "windowmove", new[0], "150", "320")
+            time.sleep(0.8)
+            new = [w for w in wait_windows(2) if w[0] != main[0]][0]
+            if trip == 0:
+                shot("torn-off")
+            # Back onto the main window's tab row, right of its other tab.
+            drag(tab_in(new, tab), (main[1] + main[3] - 200, start[1]))
+            wait_windows(1)
+            assert len(ticks_logged()) > before, f"no output logged during round trip {trip + 1}"
+        tab_in(wait_windows(1)[0], tab)
+        shot("merged-back")
+    except Exception as e:
+        failed = e
+    # A dropped tab doesn't take the keyboard. Click into the terminal of whichever window
+    # holds it now, so the keys below stop the loop.
+    holder = ([w for w in app_windows() if w[0] != main[0]] or [main])[0]
+    click_xy(holder[1] + holder[3] * 2 / 3, holder[2] + holder[4] / 2)
+    sh("xdotool", "mousemove", pointer["X"], pointer["Y"])
+    key("ctrl+c")
+    # A screen full of ticks garbles the OCR of later steps.
+    typed("clear")
+    key("Return")
+    typed("exit")
+    key("Return")
+    if failed:
+        raise failed
+    wait("eos#")
+    # The loop really stopped: nothing more reaches the log.
+    stopped = len(ticks_logged())
+    time.sleep(1)
+    assert len(ticks_logged()) == stopped, "the tick loop is still running after the round trips"
+    numbers = ticks_logged()
+    assert numbers, "no ticks in the log"
+    assert numbers == list(range(1, numbers[-1] + 1)), "lines missing from the log"
 
 
 @step("split, type in the new pane, close it")

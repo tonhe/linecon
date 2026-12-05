@@ -69,7 +69,7 @@ impl App {
             CloseAsk::Pane(id) => vec![id],
             CloseAsk::Tab(first) => {
                 let mut panes = Vec::new();
-                for tab in &self.tabs {
+                for tab in self.windows.iter().flat_map(|w| &w.tabs) {
                     let mut found = Vec::new();
                     tab.layout.panes(&mut found);
                     if found.contains(&first) {
@@ -252,6 +252,24 @@ impl App {
             Command::MoveDivider(Direction::Up),
         );
         add("Next tab", "Ctrl+Tab", Command::NextTab);
+        add("Move tab left", &shortcut("PageUp"), Command::MoveTabLeft);
+        add(
+            "Move tab right",
+            &shortcut("PageDown"),
+            Command::MoveTabRight,
+        );
+        if self.tear_off_problem(self.current).is_none() {
+            add("Move tab to new window", "", Command::MoveTabToNewWindow);
+        }
+        if !self.tabs().is_empty() {
+            for (key, name) in self.move_targets(self.current) {
+                add(
+                    &format!("Move tab to window: {name}"),
+                    "",
+                    Command::MoveTabToWindow(key),
+                );
+            }
+        }
         add("Session manager", &shortcut("O"), Command::SessionManager);
         if self.config.use_session_manager {
             add(
@@ -472,7 +490,7 @@ impl App {
 
     pub(super) fn open_new_tab_picker(&mut self) {
         self.open_connection_finder();
-        self.picking_new_tab = true;
+        self.set_picking_new_tab(true);
     }
 
     pub(super) fn palette_overlay(&mut self, ctx: &egui::Context, chrome: &Chrome) {
@@ -672,7 +690,7 @@ impl App {
             close = true;
         }
         if close {
-            self.picking_new_tab = false;
+            self.set_picking_new_tab(false);
             ctx.memory_mut(|m| m.surrender_focus(egui::Id::unique("linecon-palette-input")));
         } else {
             self.palette = Some((query, selected));
@@ -1071,7 +1089,7 @@ impl App {
         match started {
             Ok(()) => {
                 self.quitting = true;
-                ctx.send_viewport_cmd(egui::ViewportCommand::Close)
+                ctx.send_viewport_cmd_to(egui::ViewportId::ROOT, egui::ViewportCommand::Close)
             }
             // The update is in place either way: only the automatic start failed.
             Err(e) => {
@@ -1087,7 +1105,8 @@ impl App {
         match leave {
             Leave::Quit => {
                 self.quitting = true;
-                ctx.send_viewport_cmd(egui::ViewportCommand::Close);
+                // The main window, even when asked from another one: closing it quits.
+                ctx.send_viewport_cmd_to(egui::ViewportId::ROOT, egui::ViewportCommand::Close);
             }
             Leave::Restart => self.restart_after_update(ctx),
         }
