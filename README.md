@@ -39,7 +39,7 @@ A file browser opens on request, on the same connection settings:
 
 The row a right-click menu, the Rename form or the Delete question is about stays highlighted, and the forms open below the list so the list never moves.
 
-A folder's right-click menu starts with Open (the same as a double click) and has Download, which fetches the folder and everything in it into a folder of the same name in Downloads, with a count such as "3 of 12". Links and special files are skipped, folders nested more than 16 deep stop the download, and a name from the server that is not a plain file name is refused before anything is written. A folder that already exists locally is never replaced: the new one gets a number, like "backups (1)".
+A folder's right-click menu starts with Open (the same as a double click) and has Download, which fetches the folder and everything in it into a folder of the same name in Downloads, with a count such as "3 of 12". Links and special files are skipped, folders nested more than 16 deep stop the download, and a name from the server that is not a plain file name is refused before anything is written. A folder that already exists locally is never replaced: the new one gets a number, like "backups (1)". Two names in one remote folder that differ only by case, such as "Notes.txt" and "notes.txt", are numbered the same way, so one never overwrites the other.
 
 Early development; see [docs/STATUS.md](docs/STATUS.md).
 
