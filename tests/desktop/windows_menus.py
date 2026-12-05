@@ -124,14 +124,15 @@ def open_menu(window, keyboard, title):
     """Clicks a menu title and returns the buttons that appeared: {name: enabled}."""
     before = buttons(window)
     window.child_window(title=title, control_type="Button", found_index=0).click_input()
-    # The screen reader tree can show a menu before all its items are in it, so read until two
-    # readings in a row agree.
-    end = time.time() + 5
-    items, last = {}, None
-    while time.time() < end and (not items or items != last):
+    # The screen reader tree can show a menu before all its items are in it, and a reading taken
+    # while the tree changes can skip an item, so read until four readings in a row agree.
+    end = time.time() + 8
+    items, same = {}, 0
+    while time.time() < end and same < 4:
         time.sleep(0.3)
-        last = items
-        items = {name: on for name, on in buttons(window).items() if name not in before}
+        now = {name: on for name, on in buttons(window).items() if name not in before}
+        same = same + 1 if now and now == items else 1
+        items = now
     keyboard.send_keys("{ESC}")
     time.sleep(0.5)
     return items
@@ -161,12 +162,13 @@ def run_once(binary, steps):
         in_front(window, app.process)
 
         # Open each menu once and keep every item it shows.
-        items = {}
+        items, menus = {}, {}
         for title in titles:
             found = window.child_window(title=title, control_type="Button", found_index=0).exists(timeout=10)
             steps.check(f"the menu row has {title}", found, f"a {title!r} button", "none")
             shown = open_menu(window, keyboard, title)
             steps.check(f"the {title} menu opens", bool(shown), "its items", "nothing new appeared")
+            menus[title] = sorted(shown)
             for name, enabled in shown.items():
                 items.setdefault(name, (title, enabled))
 
@@ -178,6 +180,10 @@ def run_once(binary, steps):
             else:
                 near = [name for name in items if name.startswith(label)]
                 seen = f"found {near}" if near else f"no item named {label!r}"
+                if not near:
+                    for title, names in menus.items():
+                        print(f"     the {title} menu showed {names}")
+                    menus = {}
             steps.check(f"the menu shows {label}'s shortcut", want in items,
                         f"{label} with {text} (menus.rs {kind}({key!r}))", seen)
 
