@@ -4943,3 +4943,20 @@ fn a_second_window_takes_over_when_the_first_closes() {
     assert!(saved.contains("from the first window"));
     assert!(!saved.contains("lost in the second window"));
 }
+
+#[test]
+fn a_bad_jump_host_port_is_explained_in_a_sentence() {
+    let s = sample();
+    let id = s.core_sw;
+    let mut app = s.app;
+    app.inspect(id);
+    let mut h = harness(app);
+    h.run_steps(3);
+    h.get_all_by_label("SSH").next().unwrap().click();
+    h.run_steps(3);
+    h.get_by_label("Jump host").click();
+    h.run_steps(2);
+    h.get_by_label("Jump host").type_text("bastion.example:22x");
+    h.run_steps(3);
+    h.get_by_label("The port must be a number from 1 to 65535.");
+}

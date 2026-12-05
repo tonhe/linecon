@@ -91,3 +91,4 @@
 - Importers are tested against samples written from the formats, not exports from real installs.
 - MCP is tested with its own client code and has not been run against a real MCP client.
 - Saved passwords are not used through a jump host, because the prompt may be the jump host's.
+- The Jump host field shows `user@host:port` as its hint, says user and port are optional, and explains a mistake in a sentence.

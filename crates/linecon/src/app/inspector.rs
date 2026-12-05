@@ -670,10 +670,11 @@ fn ssh_rows(ui: &mut Ui, r: &Resolved, o: &mut Overrides, chrome: &Chrome) -> bo
     if ui
         .add(
             TextEdit::singleline(&mut jump)
-                .hint_text("None")
+                .hint_text("user@host:port")
                 .desired_width(f32::INFINITY),
         )
         .labelled_by(header.label)
+        .on_hover_text("Connect through this host first. User and port are optional.")
         .changed()
     {
         o.jump_host = Some(jump.clone());
