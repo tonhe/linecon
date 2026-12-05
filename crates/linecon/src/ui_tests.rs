@@ -14747,3 +14747,101 @@ fn ctrl_right_click_opens_the_menu_while_right_click_pastes() {
     assert!(h.query_by_label("Select All").is_some());
     assert!(h.query_by_label("Split Down").is_some());
 }
+
+fn locked_imports(n: usize, file: Option<&str>) -> Harness<'static, App> {
+    let mut app = App::new(location());
+    app.lock_imports_for_test(n, file);
+    let mut h = harness(app);
+    h.run_steps(3);
+    h
+}
+
+#[test]
+fn the_passphrase_prompt_names_the_file_and_counts_one_correctly() {
+    let h = locked_imports(40, Some("lab-export.xml"));
+    h.get_by_label_contains("40 passwords from lab-export.xml are protected");
+    let h = locked_imports(1, Some("lab-export.xml"));
+    h.get_by_label_contains("1 password from lab-export.xml is protected");
+    let h = locked_imports(1, None);
+    h.get_by_label_contains("1 imported password is protected");
+}
+
+#[test]
+fn the_passphrase_prompt_has_a_show_control() {
+    let h = locked_imports(2, None);
+    h.get_by_label("Show password");
+}
+
+#[test]
+fn an_empty_passphrase_cannot_be_submitted() {
+    let mut h = locked_imports(2, None);
+    assert!(is_disabled(&h, "Decrypt"));
+    h.key_press(egui::Key::Enter);
+    h.run_steps(3);
+    assert_eq!(h.state().imported_running_for_test(), 0);
+    assert_eq!(h.state().imported_locked_for_test(), 2);
+    h.get_by_label("Decrypt");
+}
+
+#[test]
+fn a_wrong_passphrase_message_clears_when_the_field_changes() {
+    let mut h = locked_imports(2, None);
+    h.state_mut().imported_wrong_for_test(true);
+    h.run_steps(2);
+    h.get_by_label_contains("That passphrase does not open them");
+    h.get_by_role(egui::accesskit::Role::PasswordInput)
+        .type_text("x");
+    h.run_steps(3);
+    assert!(h
+        .query_by_label_contains("That passphrase does not open them")
+        .is_none());
+}
+
+#[test]
+fn the_passphrase_prompt_stays_open_while_it_checks() {
+    let mut h = locked_imports(2, None);
+    h.state_mut().imported_checking_for_test(40);
+    h.run_steps(3);
+    h.get_by_label_contains("Checking 40 passwords");
+    assert!(is_disabled(&h, "Decrypt"));
+    assert!(is_disabled(&h, "Skip"));
+}
+
+#[test]
+fn escape_for_another_window_does_not_skip_the_passphrase_prompt() {
+    let mut h = locked_imports(2, None);
+    h.state_mut().open_palette("");
+    h.run_steps(3);
+    h.key_press(egui::Key::Escape);
+    h.run_steps(3);
+    h.get_by_label_contains("imported passwords are protected");
+    assert_eq!(h.state().imported_locked_for_test(), 2);
+}
+
+#[test]
+fn a_skipped_passphrase_prompt_can_be_brought_back() {
+    let mut h = locked_imports(2, None);
+    h.get_by_label("Skip").click();
+    h.run_steps(3);
+    assert!(h
+        .query_by_label_contains("imported passwords are protected")
+        .is_none());
+    h.state_mut().open_palette("decrypt");
+    h.run_steps(3);
+    h.get_by_label_contains("Decrypt imported passwords");
+    let ctx = h.ctx.clone();
+    h.state_mut()
+        .run_command_for_test(&ctx, crate::app::Command::DecryptImported);
+    h.run_steps(3);
+    h.get_by_label_contains("imported passwords are protected");
+}
+
+#[test]
+fn escape_in_the_passphrase_field_skips_the_prompt() {
+    let mut h = locked_imports(2, None);
+    h.key_press(egui::Key::Escape);
+    h.run_steps(3);
+    assert!(h
+        .query_by_label_contains("imported passwords are protected")
+        .is_none());
+}
