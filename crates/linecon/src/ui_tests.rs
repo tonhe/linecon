@@ -5164,10 +5164,17 @@ fn tab_window_no_gpu_turns_off_tear_off() {
 fn tab_window_palette_and_menu_bar() {
     let mut h = harness(three_tabs());
     h.run_steps(3);
-    // The Window menu moves the active tab, charlie.
-    h.get_by_label("Window").click();
-    h.run_steps(2);
-    h.get_by_label("Move Tab to New Window").click();
+    // The Window menu moves the active tab, charlie. On macOS that menu is the native one,
+    // outside the window, so run the command its item sends.
+    if cfg!(target_os = "macos") {
+        let ctx = h.ctx.clone();
+        h.state_mut()
+            .run_command_for_test(&ctx, crate::app::Command::MoveTabToNewWindow);
+    } else {
+        h.get_by_label("Window").click();
+        h.run_steps(2);
+        h.get_by_label("Move Tab to New Window").click();
+    }
     h.run_steps(3);
     assert_eq!(
         h.state().window_tabs_for_test(),
@@ -5545,6 +5552,9 @@ fn tab_window_names_tell_apart() {
 /// The menu row's Window menu lists the other windows too.
 #[test]
 fn tab_window_menu_row_moves_to_window() {
+    if cfg!(target_os = "macos") {
+        return; // native there, and the window has no menu row
+    }
     let mut h = harness(three_tabs());
     h.run_steps(3);
     tear_off_by_menu(&mut h, "charlie");
