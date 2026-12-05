@@ -5450,6 +5450,42 @@ fn the_log_folder_check_runs_in_the_background_once_per_path() {
     assert_eq!(runs.load(Ordering::SeqCst), 2);
 }
 
+/// A long file name is cut in the middle so it fits before the size column,
+/// and the extension stays visible.
+#[test]
+fn a_long_file_name_is_cut_in_the_middle_to_fit() {
+    let name = "cat9k_iosxe.17.09.04a.SPA.bin.partial-download-of-the-image.bin";
+    assert!(name.chars().count() >= 60);
+    let font = egui::FontId::proportional(13.0);
+    let out = std::cell::RefCell::new((String::new(), 0.0_f32, 0.0_f32, String::new()));
+    let mut harness = egui_kittest::Harness::new_ui(|ui| {
+        let mut o = out.borrow_mut();
+        let (shown, full_width, cut_width, short) = &mut *o;
+        *full_width = ui
+            .painter()
+            .layout_no_wrap(name.to_owned(), font.clone(), egui::Color32::WHITE)
+            .size()
+            .x;
+        *shown = crate::app::files::fit_name(ui, name, &font, 200.0);
+        *cut_width = ui
+            .painter()
+            .layout_no_wrap(shown.clone(), font.clone(), egui::Color32::WHITE)
+            .size()
+            .x;
+        *short = crate::app::files::fit_name(ui, "a.txt", &font, 200.0);
+    });
+    harness.run();
+    drop(harness);
+    let (shown, full_width, cut_width, short) = out.into_inner();
+    assert!(
+        full_width > 200.0,
+        "test name must be too wide to start with"
+    );
+    assert!(cut_width <= 200.0, "cut name is {cut_width} wide");
+    assert!(shown.contains('…') && shown.starts_with("cat9k") && shown.ends_with(".bin"));
+    assert_eq!(short, "a.txt");
+}
+
 fn prompt_card_fits(instruction_lines: usize, fields: usize, size: egui::Vec2) {
     let mut s = sample();
     s.app.add_demo_tab("core-sw1", Some(s.core_sw), b"");

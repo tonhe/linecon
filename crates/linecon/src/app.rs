@@ -36,7 +36,7 @@ use crate::update;
 
 mod agent;
 mod cards;
-mod files;
+pub(crate) mod files;
 mod imported_passwords;
 mod inspector;
 mod logins;
