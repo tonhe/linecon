@@ -22,6 +22,7 @@
   logs, broadcast, search, auto-reconnect. Quit, close tab and close pane ask while a session is connected. Tested headlessly only.
   With more tabs than fit, the row scrolls (mouse wheel), the open tab stays in view, "+" stays at the right, and the
   all-tabs button lists every tab.
+- A tab behind the front one that has printed since it was last shown says "new output" on the tab and in the all tabs list. It clears when the tab is shown.
 - Move a tab to a new window: right-click the tab, the Window menu, the palette, or drag the tab out of its
   window. The tab keeps its connection and splits. Needs the GPU window. Tested headlessly only.
   The sidebar opens sessions in the main window; the palette, quick connect, the session manager

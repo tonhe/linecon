@@ -867,6 +867,18 @@ impl App {
             .feed(output);
     }
 
+    /// Writes output into the focused pane of tab `index`, as if its device had sent it.
+    pub fn feed_tab_for_test(&mut self, index: usize, output: &[u8]) {
+        let id = self.tabs()[index].focused;
+        self.panes[&id]
+            .pane
+            .shared
+            .core
+            .lock()
+            .unwrap()
+            .feed(output);
+    }
+
     /// Hands a pane output the way its session does when the device sends it.
     pub fn device_sends_for_test(&mut self, id: PaneId, output: &[u8]) {
         self.panes[&id].pane.shared.take_output(output);

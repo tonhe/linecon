@@ -14903,6 +14903,17 @@ fn a_typed_password_says_it_is_not_saved_until_save_password_is_pressed() {
     assert!(h.query_by_label("Not saved yet").is_none());
 }
 
+fn two_tab_app() -> Harness<'static, App> {
+    let s = sample();
+    let core_sw = s.core_sw;
+    let mut app = s.app;
+    app.add_demo_tab("core-sw1", Some(core_sw), b"one\r\n");
+    app.add_demo_tab("core-sw1", Some(core_sw), b"two\r\n");
+    let mut h = harness(app);
+    h.run_steps(3);
+    h
+}
+
 /// The agent log opens from the palette and from Settings (#265).
 #[test]
 fn the_agent_log_can_be_shown_from_the_palette_and_from_settings() {
@@ -15128,6 +15139,38 @@ fn menu_app() -> egui_kittest::Harness<'static, App> {
     let mut h = harness(app);
     h.run_steps(3);
     h
+}
+
+#[test]
+fn a_background_tab_that_prints_gets_a_mark_until_it_is_shown() {
+    let mut h = two_tab_app();
+    assert!(h.query_by_label("new output").is_none());
+    // The second tab is in front. Output in the first is news.
+    h.state_mut().feed_tab_for_test(0, b"more\r\n");
+    h.run_steps(3);
+    assert!(h.query_by_label("new output").is_some());
+    // Output in the tab in front is not.
+    h.state_mut().set_active_tab_for_test(0);
+    h.run_steps(3);
+    assert!(h.query_by_label("new output").is_none());
+    h.state_mut().feed_tab_for_test(0, b"still here\r\n");
+    h.run_steps(3);
+    assert!(h.query_by_label("new output").is_none());
+}
+
+#[test]
+fn the_all_tabs_list_marks_a_tab_with_new_output() {
+    let mut h = two_tab_app();
+    h.state_mut().feed_tab_for_test(0, b"more\r\n");
+    h.run_steps(3);
+    h.get_by_label("All tabs").click();
+    h.run_steps(3);
+    assert!(
+        h.query_all_by_label_contains("(new output)")
+            .next()
+            .is_some(),
+        "the list row has no mark"
+    );
 }
 
 #[test]
