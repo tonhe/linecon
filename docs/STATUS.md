@@ -92,3 +92,4 @@
 - MCP is tested with its own client code and has not been run against a real MCP client.
 - Saved passwords are not used through a jump host, because the prompt may be the jump host's.
 - Notices that carry a count read as one for one: "Imported 1 session and 1 login", "Added 1 snippet".
+- Snippet export and program import notices name what was counted and where it went, a failed export names the file and the reason, and the export item is hidden when there are no snippets.

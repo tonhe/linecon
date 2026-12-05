@@ -107,6 +107,18 @@ impl App {
         self.update_state = UpdateState::Installed(offer);
     }
 
+    pub fn export_snippets_into_for_test(&mut self, dir: &std::path::Path) {
+        self.export_snippets_into(dir);
+    }
+
+    pub fn error_for_test(&self) -> Option<&str> {
+        self.error.as_deref()
+    }
+
+    pub fn palette_labels_for_test(&self) -> Vec<String> {
+        self.palette_items().into_iter().map(|i| i.label).collect()
+    }
+
     pub fn info_for_test(&self) -> Option<&str> {
         self.info.as_deref()
     }
