@@ -28,6 +28,30 @@ pub struct Search {
     /// Grid range of the current match, for highlighting.
     pub current: Option<(Point, Point)>,
     pub no_match: bool,
+    /// The text is not a pattern that can be read (only with `regex` on).
+    pub bad_pattern: bool,
+    /// Read the text as a regular expression instead of exactly as typed.
+    pub regex: bool,
+    /// Capital letters must match capital letters.
+    pub match_case: bool,
+}
+
+/// The pattern the search engine is given for the typed text. It is escaped unless the
+/// pattern toggle is on, and its case rule is stated outright, because the engine would
+/// otherwise decide by itself from whether the text has a capital letter.
+fn search_pattern(search: &Search) -> String {
+    let case = if search.match_case { "(?-i)" } else { "(?i)" };
+    if search.regex {
+        return format!("{case}{}", search.query);
+    }
+    let mut out = String::from(case);
+    for c in search.query.chars() {
+        if "\\.+*?()|[]{}^$#&-~".contains(c) {
+            out.push('\\');
+        }
+        out.push(c);
+    }
+    out
 }
 
 /// What the view wants the app to do.
@@ -43,11 +67,18 @@ pub struct ViewOutput {
 /// Only keys that do something here. Others go to the device: Ctrl+Shift+6 is how Cisco
 /// gear is escaped from.
 fn is_app_shortcut(key: egui::Key, m: Modifiers) -> bool {
-    use egui::Key::{B, C, D, E, F, I, K, O, P, R, S, T, V, W};
+    use egui::Key::{Pause, B, C, D, E, F, I, J, K, O, P, R, S, T, V, W};
     if cfg!(target_os = "macos") {
         m.mac_cmd
     } else {
-        m.ctrl && m.shift && matches!(key, B | C | D | E | F | I | K | O | P | R | S | T | V | W)
+        // Ctrl+Break is Send Break, as in PuTTY.
+        (m.ctrl && !m.shift && key == Pause)
+            || (m.ctrl
+                && m.shift
+                && matches!(
+                    key,
+                    B | C | D | E | F | I | J | K | O | P | R | S | T | V | W
+                ))
     }
 }
 
@@ -752,12 +783,13 @@ fn handle_mouse(
 /// Finds the next match from the current one, scrolling it into view.
 pub fn search_step(pane: &Pane, search: &mut Search, forward: bool) {
     search.no_match = false;
+    search.bad_pattern = false;
     let previous = search.current.take();
     if search.query.is_empty() {
         return;
     }
-    let Ok(mut regex) = RegexSearch::new(&search.query) else {
-        search.no_match = true;
+    let Ok(mut regex) = RegexSearch::new(&search_pattern(search)) else {
+        search.bad_pattern = true;
         return;
     };
     let mut core = pane.shared.core.lock().unwrap();
@@ -846,6 +878,17 @@ mod tests {
             for key in [egui::Key::C, egui::Key::V, egui::Key::P, egui::Key::D] {
                 assert!(is_app_shortcut(key, ctrl_shift), "{key:?}");
             }
+        }
+    }
+
+    /// Send Break's keys are the program's, so they never reach the device as typed text.
+    #[test]
+    fn send_break_keys_are_kept_from_the_device() {
+        let ctrl_shift = Modifiers::CTRL | Modifiers::SHIFT;
+        if cfg!(target_os = "macos") {
+            assert!(is_app_shortcut(egui::Key::J, Modifiers::MAC_CMD));
+        } else {
+            assert!(is_app_shortcut(egui::Key::J, ctrl_shift));
         }
     }
 
