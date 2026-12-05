@@ -350,6 +350,9 @@ impl App {
             );
         }
 
+        if multiple {
+            self.pane_handle(ui, id, rect, chrome);
+        }
         self.search_bar(ui, id, rect, font_size, chrome);
         self.connection_card(ui, id, rect, chrome);
 
@@ -357,6 +360,53 @@ impl App {
         // a move changes the tab's panes, and the layout being drawn would undo that.
         if let Some(command) = output.menu_command {
             self.pane_menu_picks.push((self.current, id, command));
+        }
+    }
+
+    /// The handle on the top edge of a pane in a split. Dragged, it takes only that pane:
+    /// onto the tab row for a tab of its own, beside another pane, or out to a new window.
+    /// It shows while the pointer is over the pane. Made after the terminal, so the press
+    /// is the handle's and does not start a selection.
+    fn pane_handle(&mut self, ui: &mut Ui, id: PaneId, rect: Rect, chrome: &Chrome) {
+        let place = Rect::from_center_size(
+            egui::pos2(rect.center().x, rect.top() + 6.0),
+            vec2(48.0, 12.0),
+        );
+        let response = ui.interact(
+            place,
+            egui::Id::unique(("linecon-pane-handle", id)),
+            Sense::drag(),
+        );
+        let held = self.tab_drag.is_some_and(|d| d.pane == Some(id));
+        if held || response.hovered() || ui.rect_contains_pointer(rect) {
+            let color = if held || response.hovered() {
+                chrome.accent
+            } else {
+                chrome.muted
+            };
+            ui.painter().rect_filled(
+                Rect::from_center_size(place.center(), vec2(32.0, 4.0)),
+                CornerRadius::same(2),
+                color,
+            );
+        }
+        if response.hovered() && self.tab_drag.is_none() {
+            ui.ctx().set_cursor_icon(egui::CursorIcon::Grab);
+        }
+        let response = response.on_hover_text("Drag to move this pane to its own tab");
+        if response.drag_started() {
+            let grab = ui
+                .input(|i| i.pointer.press_origin())
+                .map_or(egui::Vec2::ZERO, |at| at - rect.min);
+            self.tab_drag = Some(TabDrag {
+                window: self.current,
+                tab: self.window().active_tab,
+                grab,
+                last_pos: None,
+                target: DropTarget::Nothing,
+                pinned: None,
+                pane: Some(id),
+            });
         }
     }
 
@@ -796,6 +846,7 @@ impl App {
                                             last_pos: None,
                                             target: DropTarget::Nothing,
                                             pinned: None,
+                                            pane: None,
                                         });
                                     }
                                     if response.drag_stopped()
@@ -909,6 +960,21 @@ impl App {
         }
         if dropped {
             self.tab_drag = None;
+            let mut from = from;
+            let mut target = target;
+            // A pane held by its handle first goes into a tab of its own, right after the
+            // one it was in, and that tab is what moves. Places on the row after the old tab
+            // have shifted by one.
+            if let Some(pane) = drag.pane {
+                if target != DropTarget::Nothing && self.break_pane(pane) {
+                    if let DropTarget::Row { window, slot } = &mut target {
+                        if *window == current && *slot > from {
+                            *slot += 1;
+                        }
+                    }
+                    from += 1;
+                }
+            }
             match target {
                 DropTarget::Row { window, slot } if window == current => {
                     // Removing the tab first shifts every place after it down by one.
@@ -990,9 +1056,12 @@ impl App {
             .fold(Rect::NOTHING, |row, place| row.union(*place))
             .expand(8.0);
         if row.y_range().contains(pos.y) && area.is_none_or(|a| a.x_range().contains(pos.x)) {
+            // Either edge of the tab itself puts it back where it was. A pane held by its
+            // handle can go anywhere on the row, its own tab's place too.
+            let back =
+                |slot: usize| drag.pane.is_none() && (slot == drag.tab || slot == drag.tab + 1);
             return match drop_slot(places, pos.x) {
-                // Either edge of the tab itself puts it back where it was.
-                Some(slot) if slot != drag.tab && slot != drag.tab + 1 => DropTarget::Row {
+                Some(slot) if !back(slot) => DropTarget::Row {
                     window: current,
                     slot,
                 },
@@ -1032,7 +1101,12 @@ impl App {
             let slot = target.tabs.len();
             return DropTarget::Row { window, slot };
         }
-        if self.tear_off_problem(current).is_some() {
+        // A pane leaves a tab behind, so its window need not have another tab.
+        let problem = match drag.pane {
+            Some(_) => !self.multi_window,
+            None => self.tear_off_problem(current).is_some(),
+        };
+        if problem {
             return DropTarget::Nothing;
         }
         DropTarget::NewWindow {

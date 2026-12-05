@@ -2455,10 +2455,13 @@ impl App {
         // The tab row only shows with something to choose between.
         self.windows[0].last_rect = Some(ui.max_rect());
         self.windows[0].screen = ui.input(|i| i.viewport().inner_rect);
-        // Also while a tab from another window is dragged, as somewhere to drop it.
+        // Also while a tab from another window, or a pane of a split, is dragged, as
+        // somewhere to drop it.
         let tab_row = self.tabs().len() > 1
             || self.picking_new_tab()
-            || self.tab_drag.is_some_and(|d| d.window != 0);
+            || self
+                .tab_drag
+                .is_some_and(|d| d.window != 0 || d.pane.is_some());
         self.drawing = 0;
         self.name_main_window(&ctx);
         self.window_body(ui, &chrome, background, tab_row);
