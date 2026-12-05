@@ -311,9 +311,6 @@ def ssh_checks(window, device, sshd, user):
     window.press("Connect once")
     prompt = window.wait_text("password")
     device.record("connect once goes on to the password prompt", bool(prompt), f": {prompt[:1]}")
-    if not prompt:
-        print("INFO  texts at failure:", window.texts()[:80], flush=True)
-        screenshot("press-connect-once-prompt-missing.png")
     close_tab()
     window.wait_gone("password")
     connect(url)
