@@ -476,6 +476,18 @@ pub(super) fn tree_rows(
     }
 }
 
+/// What the quick connect box takes, one form per line.
+fn quick_connect_help() -> String {
+    let serial = if cfg!(target_os = "windows") {
+        "COM3"
+    } else {
+        "/dev/ttyUSB0"
+    };
+    format!(
+        "Quick connect takes:\nuser@host:port\nssh://user@host:port\ntelnet://host\nraw://host:port\n[2001:db8::1]:22\n{serial}  (serial port)"
+    )
+}
+
 impl App {
     /// Opens a tab on what was typed, like `admin@10.0.0.1:2222`. False if it makes no sense
     /// as a place to connect to.
@@ -525,6 +537,10 @@ impl App {
                 .hint_text("user@host:port")
                 .desired_width(f32::INFINITY),
         );
+        let response = response.on_hover_text(quick_connect_help());
+        if response.changed() {
+            self.quick_connect_error = None;
+        }
         if std::mem::take(&mut self.focus_sidebar) {
             response.request_focus();
         }
@@ -549,7 +565,13 @@ impl App {
                 });
                 self.quick_connect_to(&text);
                 self.quick_connect.clear();
+            } else if !text.trim().is_empty() {
+                self.quick_connect_error = Some(quick_connect_problem(&text));
+                response.request_focus();
             }
+        }
+        if let Some(problem) = self.quick_connect_error {
+            ui.label(RichText::new(problem).color(chrome.danger).small());
         }
         self.status_messages(ui, chrome);
         ui.add_space(6.0);

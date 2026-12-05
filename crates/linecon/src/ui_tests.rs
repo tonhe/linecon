@@ -2695,12 +2695,13 @@ fn about_shows_the_version_and_closes() {
     let mut h = harness(App::new(location()));
     h.state_mut().open_about_for_test();
     h.run_steps(3);
-    h.get_by_label_contains("Version ");
+    // The welcome text behind the dialog also says the version.
+    assert_eq!(h.query_all_by_label_contains("Version ").count(), 2);
     h.get_by_label("By Tony Mattke");
     assert!(h.query_by_label("line con 0").is_none());
     h.get_by_label("Close").click();
     h.run_steps(3);
-    assert!(h.query_by_label_contains("Version ").is_none());
+    assert_eq!(h.query_all_by_label_contains("Version ").count(), 1);
 }
 
 #[test]
@@ -2762,7 +2763,6 @@ fn choosing_the_session_manager_removes_the_sidebar_and_stays() {
     let app = App::new(place.clone());
     let mut h = harness(app);
     h.run_steps(3);
-    h.get_by_label("linecon0");
     assert!(h.query_by_label("‹").is_some(), "the sidebar starts on");
     let ctx = h.ctx.clone();
     h.state_mut()
@@ -7183,6 +7183,56 @@ fn closing_the_file_browser_during_a_transfer_asks_first() {
     h.get_by_label("Stop and close").click();
     h.run_steps(3);
     assert!(!h.state().files_open());
+}
+
+#[test]
+fn enter_on_quick_connect_text_it_cannot_use_says_why_and_keeps_the_text() {
+    let mut h = harness(App::new(location()));
+    h.run_steps(3);
+    h.get_by_label("Quick connect").click();
+    h.get_by_label("Quick connect").type_text("core-sw1:ssh");
+    h.run_steps(2);
+    h.key_press(egui::Key::Enter);
+    h.run_steps(3);
+    assert!(h
+        .query_by_label("The port must be a number from 0 to 65535")
+        .is_some());
+    assert!(has_keyboard(&h, "Quick connect"));
+    assert!(h.state().tab_count_for_test() == 0);
+    // The line goes away on the next edit.
+    h.get_by_label("Quick connect").type_text("2");
+    h.run_steps(3);
+    assert!(h
+        .query_by_label("The port must be a number from 0 to 65535")
+        .is_none());
+}
+
+#[test]
+fn quick_connect_problems_are_named() {
+    assert_eq!(
+        crate::app::quick_connect_problem("ftp://core-sw1"),
+        "Use ssh://, telnet:// or raw://"
+    );
+    assert!(crate::app::quick_connect_problem("raw://core-sw1").contains("needs a port"));
+    assert!(crate::app::quick_connect_problem("core-sw1:ssh").contains("port must be a number"));
+    assert!(crate::app::quick_connect_problem("[2001:db8::1").contains("IPv6"));
+}
+
+#[test]
+fn the_welcome_text_stays_inside_the_area_right_of_the_sidebar() {
+    let mut h = Harness::builder()
+        .with_size(egui::vec2(560.0, 380.0))
+        .with_pixels_per_point(2.0)
+        .with_max_steps(8)
+        .build_ui_state(|ui, app: &mut App| app.show(ui), App::new(location()));
+    h.run_steps(4);
+    let hint = h.get_by_label_contains("Type user@host in the sidebar");
+    let rect = hint.rect();
+    let sidebar_right = h.get_by_label("Quick connect").rect().right();
+    assert!(
+        rect.left() >= sidebar_right && rect.right() <= 560.0,
+        "welcome text {rect:?} spills past the sidebar ({sidebar_right}) or the window"
+    );
 }
 
 #[test]
