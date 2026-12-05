@@ -308,7 +308,7 @@ def tab_in(window, text):
     """Where a tab labelled `text` sits in the tab row of `window`."""
     _, left, top, width, _ = window
     for _ in range(20):
-        hits = [w for w in words(box=(left, top, width, 45)) if text in w[0]]
+        hits = [w for w in words(box=(left, top, width, 70)) if text in w[0]]
         if hits:
             return hits[-1][1], hits[-1][2]
         time.sleep(0.3)
@@ -333,6 +333,11 @@ def tear_off_round_trips():
     typed("bash")
     key("Return")
     wait("$|bash|~")
+    # The shell's prompt retitles the tab (admin@eos:~), and the title stays after exit.
+    # Put the address back so the tab can be found, and later steps still see it.
+    typed("PROMPT_COMMAND=; printf '\\033]0;192.168.42.102\\007'")
+    key("Return")
+    time.sleep(0.5)
     typed("i=0; while :; do i=$((i+1)); echo tick$i; sleep 0.1; done")
     key("Return")
     wait("tick")
