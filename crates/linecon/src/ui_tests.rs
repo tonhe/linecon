@@ -1336,6 +1336,46 @@ fn the_agent_access_palette_entry_says_whether_it_is_on() {
     assert_eq!(hint(&s.app), "on");
 }
 
+/// A tab says an agent can read or type in it, and the palette marks the pane's level
+/// (#259, #262).
+#[test]
+fn tabs_and_the_palette_show_the_agent_access_level() {
+    use crate::mcp::Access;
+    let mut s = sample();
+    s.app
+        .add_demo_tab("core-sw1", Some(s.core_sw), SHOW_VERSION);
+    s.app
+        .add_demo_tab("edge-rtr1", Some(s.core_sw), SHOW_VERSION);
+    s.app.config.mcp_enabled = true;
+    let mut h = harness(s.app);
+    h.run_steps(3);
+    assert!(h.query_by_label("agent").is_none());
+    // Tab 0 is not the one in front, and still carries the mark.
+    h.state_mut().set_active_tab_for_test(0);
+    h.state_mut().set_focused_agent_access(Access::Control);
+    h.state_mut().set_active_tab_for_test(1);
+    h.run_steps(3);
+    assert_eq!(h.state().tab_agent_level_for_test(0), Access::Control);
+    assert_eq!(h.state().tab_agent_level_for_test(1), Access::None);
+    h.get_by_label("agent");
+    // This pane has none, and the list says so.
+    let current = |h: &Harness<'_, App>| -> Vec<String> {
+        h.state()
+            .palette_hints_for_test()
+            .into_iter()
+            .filter(|(l, hint)| l.starts_with("Agent access for") && hint.starts_with("current"))
+            .map(|(l, _)| l)
+            .collect()
+    };
+    assert_eq!(current(&h), ["Agent access for this pane: none"]);
+    h.state_mut().set_focused_agent_access(Access::Ask);
+    assert_eq!(current(&h), ["Agent access for this pane: ask"]);
+    // Off, nothing is marked.
+    h.state_mut().config.mcp_enabled = false;
+    h.run_steps(3);
+    assert_eq!(h.state().tab_agent_level_for_test(0), Access::None);
+}
+
 /// Window chrome meets WCAG AA on every theme it can appear on.
 #[test]
 fn chrome_text_meets_contrast_minimums_on_every_theme() {

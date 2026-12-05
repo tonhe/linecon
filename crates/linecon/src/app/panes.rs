@@ -511,6 +511,9 @@ impl App {
                     .any(|p| self.panes.get(p).is_some_and(|e| e.broadcast))
             })
             .collect();
+        let tab_agents: Vec<Access> = (0..self.tabs().len())
+            .map(|index| self.tab_agent_level(index))
+            .collect();
         let dot_for = |status: &Status| match status {
             Status::Live => chrome.success,
             Status::Connecting => chrome.warning,
@@ -665,6 +668,27 @@ impl App {
                                                     )
                                                     .selectable(false),
                                                 );
+                                                if tab_agents[index] != Access::None {
+                                                    let (color, level) = match tab_agents[index] {
+                                                        Access::Control => (
+                                                            chrome.warning,
+                                                            "can type without asking",
+                                                        ),
+                                                        Access::Ask => (
+                                                            chrome.accent,
+                                                            "can read and ask to type",
+                                                        ),
+                                                        _ => (chrome.accent, "can read"),
+                                                    };
+                                                    ui.label(
+                                                            RichText::new("agent")
+                                                                .small()
+                                                                .color(color),
+                                                        )
+                                                        .on_hover_text(format!(
+                                                            "An agent {level} here"
+                                                        ));
+                                                }
                                                 if tab_broadcasts[index] {
                                                     ui.label(
                                                         RichText::new("broadcast")
