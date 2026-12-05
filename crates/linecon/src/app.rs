@@ -657,6 +657,14 @@ pub struct App {
     reopen_offer: Vec<Id>,
     /// Those still to open, after the offer was taken.
     reopening: Vec<Id>,
+    /// The window as it was, when that was remembered: offered in place of the plain list.
+    reopen_layout: Option<remembered::RememberedLayout>,
+    /// Tabs of that layout still to rebuild, after the offer was taken. One per frame.
+    restoring: Vec<remembered::RememberedTab>,
+    /// The tab to bring to the front once the last one is rebuilt.
+    restore_active: usize,
+    /// The vault question for the whole layout was asked already.
+    restore_unlock_asked: bool,
     quick_connect: String,
     /// Why the last Enter in the quick connect box did nothing. Cleared on the next edit.
     quick_connect_error: Option<&'static str>,
@@ -1027,6 +1035,10 @@ impl App {
             tab_drag: None,
             reopen_offer: Vec::new(),
             reopening: Vec::new(),
+            reopen_layout: None,
+            restoring: Vec::new(),
+            restore_active: 0,
+            restore_unlock_asked: false,
             quick_connect: String::new(),
             quick_connect_error: None,
             palette: None,
@@ -1613,7 +1625,9 @@ impl App {
         self.claim_fresh = true;
     }
 
-    fn open_saved(&mut self, id: Id) {
+    /// Why the vault must be open before this session connects, and what Skip does: only
+    /// when it is locked and the session would use something saved in it.
+    fn vault_wanted_for(&self, id: Id) -> Option<(String, &'static str)> {
         // A saved password needs the vault open first; asking now beats failing
         // over to a password prompt the user thought they had dealt with.
         // Only a connection that can use the password is worth asking for: serial never
@@ -1639,25 +1653,30 @@ impl App {
                 )
             })
             .unwrap_or_default();
-        if (needs_password || needs_key) && self.vault.lock().unwrap().is_locked() {
-            let name = self
-                .config
-                .session(id)
-                .map(|s| s.name.clone())
-                .unwrap_or_default();
-            let (why, skip) = if needs_password {
-                (
-                    format!(
-                        "{name} signs in with a saved password, and saved passwords are locked."
-                    ),
-                    "Skip opens the session and asks for the password there.",
-                )
-            } else {
-                (
-                    format!("{name} uses a saved key passphrase, and saved passwords are locked."),
-                    "Skip opens the session and asks for the key passphrase there.",
-                )
-            };
+        if !(needs_password || needs_key) || !self.vault.lock().unwrap().is_locked() {
+            return None;
+        }
+        let name = self
+            .config
+            .session(id)
+            .map(|s| s.name.clone())
+            .unwrap_or_default();
+        let (why, skip) = if needs_password {
+            (
+                format!("{name} signs in with a saved password, and saved passwords are locked."),
+                "Skip opens the session and asks for the password there.",
+            )
+        } else {
+            (
+                format!("{name} uses a saved key passphrase, and saved passwords are locked."),
+                "Skip opens the session and asks for the key passphrase there.",
+            )
+        };
+        Some((why, skip))
+    }
+
+    fn open_saved(&mut self, id: Id) {
+        if let Some((why, skip)) = self.vault_wanted_for(id) {
             self.unlock = Some(Unlock {
                 then_open: Some(id),
                 ..Unlock::because(why, skip)

@@ -290,6 +290,29 @@ fn prompts_and_host_keys_appear_as_cards() {
 }
 
 #[test]
+fn two_panes_asking_for_a_host_key_at_once_do_not_clash() {
+    let mut s = sample();
+    s.app.add_demo_tab("core-sw1", Some(s.core_sw), b"");
+    s.app.split_demo(b"");
+    s.app.demo_pending_everywhere(|| {
+        Pending::HostKey(HostKeyPrompt {
+            key_type: "ssh-rsa".into(),
+            key: "0x10001,0xabc".into(),
+            port: 22,
+            description: "The host key is not cached for this server:\n  10.20.0.2 (port 22)"
+                .into(),
+            known_types: Vec::new(),
+            changed: false,
+        })
+    });
+    let mut h = harness(s.app);
+    // egui draws its widget-id clash warning as text with a glyph the test fonts lack, so a
+    // clash panics here.
+    h.run_steps(3);
+    assert_eq!(h.query_all_by_label("Trust and remember").count(), 2);
+}
+
+#[test]
 fn every_builtin_theme_renders() {
     for theme in crate::themes::builtin() {
         let mut s = sample();
@@ -4347,7 +4370,11 @@ fn the_window_comes_back_as_it_was_left_without_connecting() {
     // so the window may not settle in a fixed number of frames. A few frames are enough for
     // what is checked here.
     h.run_steps(6);
-    assert_eq!(h.state().tab_count_for_test(), 2, "one tab per session");
+    assert_eq!(
+        h.state().tab_count_for_test(),
+        3,
+        "each tab comes back, the session open twice included"
+    );
     assert!(
         h.query_by_label("Open lab-sw1 and lab-sw2 again").is_none(),
         "the offer goes once taken up"
@@ -4373,6 +4400,12 @@ fn the_reopen_offer_outlasts_opening_another_session() {
         app.open_saved_for_test(sw2);
         app.save_before_exit();
     }
+    // A plain list, as an older version wrote it: with a layout the whole window comes back.
+    std::fs::write(
+        place.dir.join("window-state.json"),
+        format!(r#"{{"open_sessions":[{sw1},{sw2}]}}"#),
+    )
+    .unwrap();
     let app = App::new(place);
     let mut h = harness(app);
     h.run();
@@ -13413,6 +13446,68 @@ fn a_first_password_prompt_says_nothing_was_refused() {
     assert!(!h.state().remember_ticked_for_test());
 }
 
+/// Starts an app that left two tabs: the first one split in two and two more, the second
+/// one pane. Returns the place, and the three session ids.
+fn left_a_layout() -> (ConfigLocation, [Id; 3]) {
+    let place = location();
+    let mut app = App::new(place.clone());
+    let a = app
+        .config
+        .add_session(None, "lab-a", target("127.0.0.1"))
+        .unwrap();
+    let b = app
+        .config
+        .add_session(None, "lab-b", target("127.0.0.1"))
+        .unwrap();
+    let c = app
+        .config
+        .add_session(None, "lab-c", target("127.0.0.1"))
+        .unwrap();
+    app.mark_dirty_for_test();
+    app.open_saved_for_test(a);
+    app.split_focused_for_test();
+    app.set_outer_ratio_for_test(0.7);
+    app.open_saved_for_test(c);
+    app.set_active_tab_for_test(0);
+    app.save_before_exit();
+    (place, [a, b, c])
+}
+
+#[test]
+fn layout_restore_keeps_tabs_splits_and_ratios() {
+    let (place, _) = left_a_layout();
+    let before = {
+        let app = App::new(place.clone());
+        app.tab_shapes_for_test()
+    };
+    assert!(before.is_empty(), "nothing connects by itself");
+    let mut h = harness(App::new(place));
+    h.run();
+    h.state_mut().take_reopen_offer_for_test();
+    h.run_steps(8);
+    assert_eq!(
+        h.state().tab_shapes_for_test(),
+        vec!["h0.70(lab-a lab-a)".to_string(), "lab-c".to_string()]
+    );
+    assert_eq!(h.state().active_tab_for_test(), 0, "the same tab in front");
+}
+
+#[test]
+fn layout_restore_keeps_two_panes_of_one_session() {
+    let (place, [a, _, _]) = left_a_layout();
+    let mut h = harness(App::new(place));
+    h.run();
+    // Another tab on the same session is open already; the remembered shape still comes back.
+    h.state_mut().open_saved_for_test(a);
+    h.state_mut().take_reopen_offer_for_test();
+    h.run_steps(8);
+    let shapes = h.state().tab_shapes_for_test();
+    assert!(
+        shapes.contains(&"h0.70(lab-a lab-a)".to_string()),
+        "{shapes:?}"
+    );
+}
+
 #[test]
 fn an_empty_new_login_is_not_kept_when_the_settings_close() {
     let mut s = sample();
@@ -13443,6 +13538,127 @@ fn an_empty_new_login_is_not_kept_when_the_settings_close() {
         None,
         "the session still points at the dropped login"
     );
+}
+
+#[test]
+fn layout_restore_quick_connection_by_host_and_user() {
+    let place = location();
+    {
+        let mut app = App::new(place.clone());
+        app.quick_open("admin@192.0.2.20:2222");
+        app.save_before_exit();
+        let text = app.remembered_text_for_test();
+        assert!(!text.to_lowercase().contains("password"), "{text}");
+    }
+    let mut h = harness(App::new(place));
+    h.run();
+    assert_eq!(
+        h.state().reopen_offer_for_test().as_deref(),
+        Some("Open 192.0.2.20 again")
+    );
+    h.state_mut().take_reopen_offer_for_test();
+    h.run_steps(8);
+    assert_eq!(
+        h.state().tab_shapes_for_test(),
+        vec!["quick:192.0.2.20".to_string()]
+    );
+    assert_eq!(
+        h.state().focused_quick_target_for_test().as_deref(),
+        Some("admin@192.0.2.20:2222")
+    );
+}
+
+#[test]
+fn layout_restore_clamps_a_split_ratio_from_the_file() {
+    for (written, kept) in [(5.0, "h0.90"), (-1.0, "h0.10")] {
+        let (place, [a, _, _]) = left_a_layout();
+        {
+            let mut app = App::new(place.clone());
+            app.open_saved_for_test(a);
+            app.split_focused_for_test();
+            app.set_outer_ratio_for_test(written);
+            app.save_before_exit();
+        }
+        let mut h = harness(App::new(place));
+        h.run();
+        h.state_mut().take_reopen_offer_for_test();
+        h.run_steps(8);
+        let shapes = h.state().tab_shapes_for_test();
+        assert!(
+            shapes
+                .iter()
+                .all(|s| !s.starts_with("h5") && !s.starts_with("h-")),
+            "{shapes:?}"
+        );
+        assert!(shapes.iter().any(|s| s.starts_with(kept)), "{shapes:?}");
+    }
+}
+
+#[test]
+fn layout_restore_does_not_remember_a_quick_serial_pane() {
+    let place = location();
+    {
+        let mut app = App::new(place.clone());
+        app.quick_open("/dev/ttyUSB7");
+        app.save_before_exit();
+        let text = app.remembered_text_for_test();
+        assert!(!text.contains("ttyUSB7"), "{text}");
+    }
+}
+
+#[test]
+fn layout_restore_says_what_was_not_kept() {
+    let (place, [_, b, c]) = left_a_layout();
+    {
+        let mut app = App::new(place.clone());
+        app.config.remove(c);
+        let _ = b;
+        app.mark_dirty_for_test();
+        app.save_before_exit();
+    }
+    let mut h = harness(App::new(place));
+    h.run();
+    assert_eq!(
+        h.state().reopen_not_kept_for_test().as_deref(),
+        Some("1 pane was not kept: its saved session was deleted")
+    );
+    h.state_mut().take_reopen_offer_for_test();
+    h.run_steps(8);
+    assert_eq!(
+        h.state().tab_shapes_for_test(),
+        vec!["h0.70(lab-a lab-a)".to_string()]
+    );
+}
+
+#[test]
+fn layout_restore_old_file_still_offers_the_list() {
+    let place = location();
+    let id;
+    {
+        let mut app = App::new(place.clone());
+        id = app
+            .config
+            .add_session(None, "lab-a", target("127.0.0.1"))
+            .unwrap();
+        app.mark_dirty_for_test();
+        app.save_before_exit();
+    }
+    for body in [
+        format!(r#"{{"open_sessions":[{id}]}}"#),
+        format!(r#"{{"open_sessions":[{id}],"layout":"damaged"}}"#),
+    ] {
+        std::fs::write(place.dir.join("window-state.json"), body).unwrap();
+        let mut h = harness(App::new(place.clone()));
+        h.run();
+        assert_eq!(
+            h.state().reopen_offer_for_test().as_deref(),
+            Some("Open lab-a again")
+        );
+        assert_eq!(h.state().reopen_not_kept_for_test(), None);
+        h.state_mut().take_reopen_offer_for_test();
+        h.run_steps(8);
+        assert_eq!(h.state().tab_shapes_for_test(), vec!["lab-a".to_string()]);
+    }
 }
 
 #[test]

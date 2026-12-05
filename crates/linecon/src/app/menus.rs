@@ -358,7 +358,7 @@ impl App {
                 tab.layout.panes(&mut ids);
                 ids.len() > 1
             }),
-            Command::ReopenLastSessions => !self.pending_reopen().is_empty(),
+            Command::ReopenLastSessions => self.reopen_offer_available(),
             Command::MoveTabToNewWindow => self.tear_off_problem(self.current).is_none(),
             _ => true,
         }

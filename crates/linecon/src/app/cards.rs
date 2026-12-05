@@ -514,6 +514,7 @@ impl App {
                         // scrolls, so a small window never pushes a button off the card.
                         let room = (ui.available_height() - 80.0).clamp(40.0, 260.0);
                         egui::ScrollArea::vertical()
+                            .id_salt(("linecon-hostkey-text", terminal_id(id)))
                             .max_height(room)
                             .auto_shrink([false, true])
                             .show(ui, |ui| {
