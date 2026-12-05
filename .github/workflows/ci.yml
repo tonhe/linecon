@@ -118,6 +118,9 @@ jobs:
           # Twice in a row: the second run finds nothing left by the first.
           "$RUNNER_TEMP/dialogs-venv/bin/python" tests/desktop/mac_dialogs.py target/release/linecon dialogs-screen.png
           "$RUNNER_TEMP/dialogs-venv/bin/python" tests/desktop/mac_dialogs.py target/release/linecon dialogs-screen.png
+      - name: Menu bar and shortcuts in the real window (macOS)
+        if: runner.os == 'macOS'
+        run: '"$RUNNER_TEMP/dialogs-venv/bin/python" tests/desktop/mac_menus.py target/release/linecon menus-screen.png'
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         if: always()
         with:
@@ -127,6 +130,7 @@ jobs:
             keys-screen.png
             dialogs-screen.png
             launch-screen.png
+            menus-screen.png
             press-*.png
           if-no-files-found: ignore
       - name: Package

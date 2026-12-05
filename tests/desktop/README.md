@@ -50,6 +50,17 @@ Results are judged by exact clipboard contents, screen reader names and the serv
 logins. Screenshots are evidence only. Drag anchors about 6 px late (linecon #92), so the drag
 starts a little left of the word.
 
+## Menu checks (macOS)
+
+`mac_menus.py` reads every item of the native menu bar through System Events and checks that
+each shortcut in `crates/linecon/src/app/menus.rs` shows on its item. A mismatch names what
+`menus.rs` says and what the menu shows. Then it presses the main shortcuts once each:
+Command+T opens the new tab picker, Command+K opens the finder with the keyboard in it,
+Command+V and Command+C paste into and copy from that field, Command+I opens Session Settings,
+and Command+O opens the Session Manager with its search focused.
+
+    python3 tests/desktop/mac_menus.py target/release/linecon menus-screen.png   # uses mac_dialogs.py's helpers; needs Accessibility
+
 ## Writing a desktop check
 
 New checks, and the macOS scripts so far, use `steps.py`. A script defines
