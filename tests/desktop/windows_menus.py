@@ -122,14 +122,21 @@ def focused():
 
 def open_menu(window, keyboard, title):
     """Clicks a menu title and returns the buttons that appeared: {name: enabled}."""
+    from pywinauto import mouse
+
     before = buttons(window)
-    window.child_window(title=title, control_type="Button", found_index=0).click_input()
-    # The screen reader tree can show a menu before all its items are in it, and a reading taken
-    # while the tree changes can skip an item, so read until four readings in a row agree.
+    # The app opens the menu under the pointer as it last saw it. A click that jumps the pointer
+    # and presses at once can arrive before the move, and open the menu clicked last time, so
+    # move onto the title and let the app see it there before pressing.
+    centre = window.child_window(title=title, control_type="Button", found_index=0).rectangle().mid_point()
+    mouse.move(coords=(centre.x, centre.y))
+    time.sleep(0.3)
+    mouse.click(coords=(centre.x, centre.y))
+    # The menu's items appear together; wait for them, and for one more reading to agree.
     end = time.time() + 8
     items, same = {}, 0
-    while time.time() < end and same < 4:
-        time.sleep(0.3)
+    while time.time() < end and same < 2:
+        time.sleep(0.2)
         now = {name: on for name, on in buttons(window).items() if name not in before}
         same = same + 1 if now and now == items else 1
         items = now
@@ -207,14 +214,14 @@ def run_once(binary, steps):
         keyboard.send_keys("{ESC}")
         time.sleep(1)
 
-        # Session Settings opens the settings once. With no session they are the global ones;
-        # the sidebar has a "Global settings" button of its own, so the count goes up by one.
-        before = texts(window).count("Global settings")
+        # Session Settings opens the settings once. With no session they are the global ones,
+        # in a sheet with one "Close settings" button; a second press would close it again.
+        before = texts(window).count("Close settings")
         keyboard.send_keys("^+i")
         time.sleep(1.5)
-        after = texts(window).count("Global settings")
-        steps.check("Ctrl+Shift+I opens Session Settings once", after == before + 1,
-                    f"{before + 1} 'Global settings' texts", f"{after}")
+        after = texts(window).count("Close settings")
+        steps.check("Ctrl+Shift+I opens Session Settings once", before == 0 and after == 1,
+                    "one 'Close settings' button", f"{before} before, {after} after")
         if len(sys.argv) > 2:
             steps_module.screenshot(os.path.abspath(sys.argv[2]))
     finally:

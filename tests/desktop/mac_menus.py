@@ -153,11 +153,19 @@ def wanted(kind, key, command):
     return "", char, str(MODIFIERS[kind]), vkey
 
 
+# Items macOS shows under its own name: since macOS 13 the app menu's ⌘, item reads
+# "Settings…" whatever the app calls it.
+RENAMED = {"Preferences…": "Settings…"}
+
+
 def shows(entry, items):
     """Whether the native menu shows this shortcut, and what it shows instead."""
     label, kind, key, command = entry
     suffix, char, mods, vkey = wanted(kind, key, command)
     item = items.get(label + suffix)
+    if item is None and label in RENAMED:
+        # macOS renames some standard items itself.
+        item = items.get(RENAMED[label] + suffix)
     if item is None:
         near = [name for name in items if name.startswith(label)]
         return False, f"no item named {label + suffix!r}" + (f"; found {near}" if near else "")
@@ -240,14 +248,14 @@ def run_once(binary, steps):
         code(ESCAPE)
         time.sleep(1)
 
-        # Session Settings opens the settings once. With no session they are the global ones;
-        # the sidebar has a "Global settings" button of its own, so the count goes up by one.
-        before = window.texts().count("Global settings")
+        # Session Settings opens the settings once. With no session they are the global ones,
+        # in a sheet with one "Close settings" button; a second press would close it again.
+        before = window.texts().count("Close settings")
         chord("i", "command down")
         time.sleep(1.5)
-        after = window.texts().count("Global settings")
-        steps.check("Command+I opens Session Settings once", after == before + 1,
-                    f"{before + 1} 'Global settings' texts", f"{after}")
+        after = window.texts().count("Close settings")
+        steps.check("Command+I opens Session Settings once", before == 0 and after == 1,
+                    "one 'Close settings' button", f"{before} before, {after} after")
         code(ESCAPE)
         time.sleep(1)
 
