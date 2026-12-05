@@ -20,6 +20,7 @@ import tempfile
 import time
 
 import steps as steps_module
+from fake_device import FakeDevice
 from steps import Unusable
 
 MENUS_RS = os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "..", "crates", "linecon",
@@ -27,6 +28,16 @@ MENUS_RS = os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "..", 
 
 # One menu item with a shortcut, as menus.rs writes it: label, chord kind, key, command.
 ENTRY = re.compile(r'item\(\s*"([^"]+)",\s*Some\(Chord::(\w+)\("([^"]+)"\)\),\s*Command::(\w+)')
+
+# Every menu item, with or without a shortcut: label, chord kind, key, command.
+ITEM = re.compile(r'item\(\s*"([^"]+)",\s*(?:None|Some\(Chord::(\w+)\("([^"]+)"\)\)),\s*Command::(\w+)')
+
+# The commands menu_enabled in menus.rs greys out when no session is open.
+NEEDS_SESSION = {"Reconnect", "SendBreak", "ToggleLogging", "OpenCurrentLog", "SplitRight",
+                 "SplitDown", "NextPane", "PreviousPane", "Search", "ClosePane", "ToggleFiles"}
+
+# Commands whose state hangs on more than a session: the sidebar and the window count.
+OTHER_STATE = {"ToggleSidebar", "FocusSidebar", "MoveTabToNewWindow"}
 
 # Each menu's title, in the order menus.rs adds them.
 COLUMN = re.compile(r'columns\.push\(\(\s*"([^"]+)"')
@@ -46,6 +57,19 @@ def expected():
     if not titles or not entries:
         raise RuntimeError(f"no menus found in {MENUS_RS}; has its layout changed?")
     return titles, entries
+
+
+def all_items():
+    """Every menu item as the row names it, with its command: [(name, command)]."""
+    with open(MENUS_RS, encoding="utf-8") as f:
+        source = f.read()
+    found = []
+    for label, kind, key, command in ITEM.findall(source):
+        name = f"{label} {windows_text(kind, key)}" if kind else label
+        found.append((name, command))
+    if not found:
+        raise RuntimeError(f"no menu items found in {MENUS_RS}; has its layout changed?")
+    return found
 
 
 def windows_text(kind, key):
@@ -137,11 +161,150 @@ def open_menu(window, keyboard, title):
     return items
 
 
+def click_item(window, keyboard, title, name):
+    """Opens a menu and clicks one of its items. Returns False, with the menu closed, if the
+    item is not there."""
+    window.child_window(title=title, control_type="Button", found_index=0).click_input()
+    item = window.child_window(title=name, control_type="Button", found_index=0)
+    if not item.exists(timeout=5):
+        keyboard.send_keys("{ESC}")
+        time.sleep(0.5)
+        return False
+    item.click_input()
+    time.sleep(1.5)
+    return True
+
+
+def top_windows(pid):
+    """The app's visible top-level windows: [title]."""
+    from pywinauto import Desktop
+    titles = []
+    for w in Desktop(backend="uia").windows(process=pid):
+        try:
+            if w.is_visible():
+                titles.append(w.window_text())
+        except Exception:
+            continue
+    return titles
+
+
+def wait_for(read, wanted, timeout=10):
+    """Reads until the value is the wanted one or the time is up. Returns the last value."""
+    end = time.time() + timeout
+    seen = read()
+    while seen != wanted and time.time() < end:
+        time.sleep(0.3)
+        seen = read()
+    return seen
+
+
+def quick_connect(window, keyboard, device):
+    """Opens a raw session to the fake device in a new tab, through Find or Connect."""
+    window.set_focus()
+    time.sleep(0.5)
+    keyboard.send_keys("^+k")
+    time.sleep(1.5)
+    keyboard.send_keys(f"raw://127.0.0.1:{device.port}" + "{ENTER}", pause=0.03)
+    return device.connected.wait(20)
+
+
+def with_sessions(app, window, keyboard, devices, steps):
+    """Two tabs: one moves to a window of its own, and the menu row moves the other after it
+    (scenario 2.3). The menu row acts on the main window, so its Window menu lists the other
+    window by name, and choosing it moves the main window's tab there."""
+    pid = app.process
+    for n, device in enumerate(devices, 1):
+        ok = quick_connect(window, keyboard, device)
+        steps.check(f"raw session {n} connects", ok, f"a connection to port {device.port}", "none")
+        if not ok:
+            return
+    time.sleep(2)
+    in_front(window, pid)
+
+    shown = open_menu(window, keyboard, "Session")
+    reconnect = next((on for name, on in shown.items() if name.startswith("Reconnect")), None)
+    steps.check("with a session, Session > Reconnect is enabled", reconnect is True,
+                "enabled", f"{reconnect}")
+
+    seen = top_windows(pid)
+    steps.check("one window before the move", len(seen) == 1, "1 window", f"{seen}")
+    shown = open_menu(window, keyboard, "Window")
+    steps.check("with one window, Window has no Move Tab to Window",
+                "Move Tab to Window" not in shown, "no such entry", f"{sorted(shown)}")
+    tear = shown.get("Move Tab to New Window")
+    steps.check("with two tabs, Window > Move Tab to New Window is enabled", tear is True,
+                "enabled", f"{tear} (disabled means the app drew without a GPU, where tabs "
+                "cannot tear off)" if tear is False else f"{tear}")
+    if tear is not True:
+        return
+
+    clicked = click_item(window, keyboard, "Window", "Move Tab to New Window")
+    steps.check("Move Tab to New Window can be clicked", clicked, "the item", "not found")
+    seen = wait_for(lambda: len(top_windows(pid)), 2)
+    titles = top_windows(pid)
+    steps.check("Move Tab to New Window makes a second window", seen == 2, "2 windows", f"{titles}")
+    if seen != 2:
+        return
+    other = next((t for t in titles if t != "linecon0"), "")
+    name = other.removesuffix(" - linecon0")
+
+    # The new window comes to the front; the menu row is in the main one.
+    in_front(window, pid)
+    window.child_window(title="Window", control_type="Button", found_index=0).click_input()
+    sub = window.child_window(title="Move Tab to Window", control_type="Button", found_index=0)
+    listed = sub.exists(timeout=5)
+    steps.check("with two windows, Window has Move Tab to Window", listed, "the entry", "none")
+    if not listed:
+        keyboard.send_keys("{ESC}")
+        return
+    before = buttons(window)
+    sub.click_input()
+    end = time.time() + 5
+    targets = {}
+    while time.time() < end and not targets:
+        time.sleep(0.3)
+        targets = {n: on for n, on in buttons(window).items() if n not in before}
+    steps.check("Move Tab to Window lists the other window by name", list(targets) == [name],
+                f"[{name!r}], from its title {other!r}", f"{list(targets)}")
+    if name not in targets:
+        keyboard.send_keys("{ESC}")
+        time.sleep(0.5)
+        keyboard.send_keys("{ESC}")
+        return
+    window.child_window(title=name, control_type="Button", found_index=0).click_input()
+    time.sleep(1.5)
+
+    # The main window is left with no tab: its session items grey out and it has nothing to
+    # move. The other window holds both tabs, so it stays.
+    in_front(window, pid)
+    shown = open_menu(window, keyboard, "Session")
+    reconnect = next((on for n, on in shown.items() if n.startswith("Reconnect")), None)
+    steps.check("choosing it moves the main window's tab away", reconnect is False,
+                "Session > Reconnect disabled in the emptied main window", f"{reconnect}")
+    shown = open_menu(window, keyboard, "Window")
+    steps.check("the emptied main window has nothing to move", "Move Tab to Window" not in shown,
+                "no Move Tab to Window", f"{sorted(shown)}")
+    titles = top_windows(pid)
+    steps.check("the other window stays open with the tabs", len(titles) == 2,
+                "2 windows", f"{titles}")
+    steps.check("the moved sessions stay connected", not any(d.closed.is_set() for d in devices),
+                "both connections open", "one closed")
+
+
+def start(exe):
+    from pywinauto import Application
+    app = Application(backend="uia").start(exe, timeout=30, wait_for_idle=False)
+    run["pid"] = app.process
+    window = app.window(title="linecon0")
+    window.wait("visible ready", timeout=60)
+    return app, window
+
+
 def run_once(binary, steps):
     if sys.platform != "win32":
         raise Unusable("this check needs Windows")
     try:
-        from pywinauto import Application, keyboard
+        from pywinauto import keyboard
     except ImportError:
         raise Unusable("pywinauto is not installed") from None
     titles, entries = expected()
@@ -152,11 +315,8 @@ def run_once(binary, steps):
     shutil.copy(binary, exe)
     open(os.path.join(home, "linecon.portable"), "w").close()
 
-    app = Application(backend="uia").start(exe, timeout=30, wait_for_idle=False)
-    run["pid"] = app.process
+    app, window = start(exe)
     try:
-        window = app.window(title="linecon0")
-        window.wait("visible ready", timeout=60)
         steps.check("the window opens", True, "the main window", "")
         in_front(window, app.process)
 
@@ -180,6 +340,21 @@ def run_once(binary, steps):
                 seen = f"found {near}" if near else f"no item named {label!r}"
             steps.check(f"the menu shows {label}'s shortcut", want in items,
                         f"{label} with {text} (menus.rs {kind}({key!r}))", seen)
+
+        # With no session, what needs one is greyed and the rest is not (scenario 2.1).
+        for name, command in all_items():
+            if name not in items or command in OTHER_STATE:
+                continue
+            title, enabled = items[name]
+            if command in NEEDS_SESSION:
+                steps.check(f"with no session, {title} > {name} is disabled", not enabled,
+                            "disabled", "enabled")
+            else:
+                steps.check(f"with no session, {title} > {name} is enabled", enabled,
+                            "enabled", "disabled")
+        missing = [n for n, c in all_items() if c in NEEDS_SESSION and n not in items]
+        steps.check("the menu row shows every item that needs a session", not missing,
+                    "all of them", f"missing {missing}")
 
         # New Tab opens the picker. Pressed once it is open; a second run would close it again.
         in_front(window, app.process)
@@ -209,6 +384,20 @@ def run_once(binary, steps):
         after = texts(window).count("Global settings")
         steps.check("Ctrl+Shift+I opens Session Settings once", after == before + 1,
                     f"{before + 1} 'Global settings' texts", f"{after}")
+    finally:
+        app.kill()
+
+    # A second start, with sessions open. Without a GPU the app draws one window only, so this
+    # start asks for the GPU path, which Windows can run in software.
+    devices = [FakeDevice(), FakeDevice()]
+    os.environ["LINECON_RENDERER"] = "wgpu"
+    try:
+        app, window = start(exe)
+    finally:
+        del os.environ["LINECON_RENDERER"]
+    try:
+        in_front(window, app.process)
+        with_sessions(app, window, keyboard, devices, steps)
         if len(sys.argv) > 2:
             steps_module.screenshot(os.path.abspath(sys.argv[2]))
     finally:
