@@ -23,6 +23,14 @@ pub(super) enum TreeAction {
     Delete(Id),
     Export(Id, bool),
     Move(Id, Option<Id>),
+    /// Moves the row, or every marked row with it, into a folder at a place in it.
+    MoveAt(Id, Option<Id>, usize),
+    /// Puts the rows of a folder, or the top level, in name order.
+    SortByName(Option<Id>),
+    /// Alt+Up or Alt+Down: one place along among the rows beside it.
+    Nudge(Id, isize),
+    /// A row has the keyboard, so Alt and the arrows move it rather than the panes.
+    RowFocused,
     /// Copies the row, or every marked row with it.
     Copy(Id),
     /// Pastes copied rows into this row's folder. With text, it came from the keyboard, and
@@ -90,6 +98,52 @@ pub(super) struct RowInfo<'a> {
     pub user_of: &'a dyn Fn(Id) -> Option<String>,
     /// True in the manager window, where the address is printed in the row.
     pub wide: bool,
+    /// The folder these rows are in, `None` at the top level.
+    pub parent: Option<Id>,
+    /// True beneath a row being dragged, which cannot take a drop.
+    pub in_dragged: bool,
+}
+
+/// Where a dragged row would land on the row it is over.
+#[derive(Clone, Copy, PartialEq, Debug)]
+enum DropAt {
+    Before,
+    After,
+    /// Into the folder, at the end.
+    Into,
+    /// Into the open folder, as its first row.
+    First,
+}
+
+fn drop_at(rect: Rect, y: f32, is_folder: bool, open_folder: bool) -> DropAt {
+    let t = (y - rect.top()) / rect.height().max(1.0);
+    if !is_folder {
+        return if t < 0.5 {
+            DropAt::Before
+        } else {
+            DropAt::After
+        };
+    }
+    if t < 0.25 {
+        DropAt::Before
+    } else if t > 0.75 {
+        if open_folder {
+            DropAt::First
+        } else {
+            DropAt::After
+        }
+    } else {
+        DropAt::Into
+    }
+}
+
+/// What the ghost beside the pointer says: the row's name, or how many go with it.
+pub(super) fn ghost_text(names: &[String], all_sessions: bool) -> String {
+    match names {
+        [one] => one.clone(),
+        _ if all_sessions => format!("{} sessions", names.len()),
+        _ => format!("{} items", names.len()),
+    }
 }
 
 /// Where a session connects, such as `admin@10.0.0.1`, `10.0.0.9:2003` or
@@ -128,7 +182,13 @@ pub(super) fn tree_rows(
     base: egui::Id,
     info: RowInfo,
 ) {
-    for node in nodes {
+    let dragged = egui::DragAndDrop::payload::<Id>(ui.ctx()).map(|p| *p);
+    let carried: Vec<Id> = match dragged {
+        Some(d) if marked.len() > 1 && marked.contains(&d) => marked.to_vec(),
+        Some(d) => vec![d],
+        None => Vec::new(),
+    };
+    for (index, node) in nodes.iter().enumerate() {
         let id = node.id();
         let (rect, _) = ui.allocate_exact_size(vec2(ui.available_width(), 26.0), Sense::hover());
         // A known id, so the keyboard can move focus to the next row.
@@ -274,6 +334,7 @@ pub(super) fn tree_rows(
             response.scroll_to_me(Some(Align::Center));
         }
         if response.has_focus() {
+            actions.push(TreeAction::RowFocused);
             ui.memory_mut(|m| {
                 m.set_focus_lock_filter(
                     response.id,
@@ -294,9 +355,16 @@ pub(super) fn tree_rows(
                     Node::Folder(_) => TreeAction::Toggle(id),
                 });
             }
+            // Alt alone moves the row; with Ctrl or Command the arrows belong to the panes.
+            let alt_only =
+                ui.input(|i| i.modifiers.alt && !i.modifiers.command && !i.modifiers.shift);
             for key in TREE_KEYS {
                 if !is_renaming && ui.input(|i| i.key_pressed(key)) {
-                    actions.push(TreeAction::Key(id, key, base));
+                    match key {
+                        Key::ArrowUp if alt_only => actions.push(TreeAction::Nudge(id, -1)),
+                        Key::ArrowDown if alt_only => actions.push(TreeAction::Nudge(id, 1)),
+                        _ => actions.push(TreeAction::Key(id, key, base)),
+                    }
                 }
             }
             // Ctrl+C and Ctrl+V arrive as copy and paste, not as keys.
@@ -344,17 +412,60 @@ pub(super) fn tree_rows(
             actions.push(TreeAction::Open(id));
         }
         response.dnd_set_drag_payload(id);
-        if let Node::Folder(_) = node {
-            if response.dnd_hover_payload::<Id>().is_some() {
-                ui.painter().rect_stroke(
-                    rect,
-                    6,
-                    Stroke::new(1.0, chrome.accent),
-                    StrokeKind::Inside,
-                );
+        if dragged.is_some() {
+            let being_dragged = carried.contains(&id);
+            let invalid = being_dragged || info.in_dragged;
+            // Half the gap above and below belongs to the row, so no pixel between is dead.
+            let reach = rect.expand2(vec2(0.0, ui.spacing().item_spacing.y / 2.0));
+            let pointer = ui.input(|i| i.pointer.hover_pos());
+            if let Some(pointer) = pointer.filter(|p| reach.contains(*p)) {
+                if invalid {
+                    ui.ctx().set_cursor_icon(egui::CursorIcon::NotAllowed);
+                } else {
+                    let is_folder = matches!(node, Node::Folder(_));
+                    let open_folder = matches!(node, Node::Folder(f) if !f.collapsed);
+                    let at = drop_at(rect, pointer.y, is_folder, open_folder);
+                    let accent = Stroke::new(2.0, chrome.accent);
+                    let from = pos2(rect.left() + indent, 0.0).x;
+                    match at {
+                        DropAt::Into => {
+                            ui.painter().rect_stroke(
+                                rect,
+                                6,
+                                Stroke::new(1.0, chrome.accent),
+                                StrokeKind::Inside,
+                            );
+                        }
+                        DropAt::Before => {
+                            let y = rect.top() - 1.0;
+                            ui.painter().hline(from..=rect.right(), y, accent);
+                        }
+                        DropAt::After => {
+                            let y = rect.bottom() + 1.0;
+                            ui.painter().hline(from..=rect.right(), y, accent);
+                        }
+                        DropAt::First => {
+                            let y = rect.bottom() + 1.0;
+                            ui.painter().hline((from + 14.0)..=rect.right(), y, accent);
+                        }
+                    }
+                    if ui.input(|i| i.pointer.any_released()) {
+                        if let Some(dragged) = egui::DragAndDrop::take_payload::<Id>(ui.ctx()) {
+                            actions.push(match at {
+                                DropAt::Into => TreeAction::Move(*dragged, Some(id)),
+                                DropAt::Before => TreeAction::MoveAt(*dragged, info.parent, index),
+                                DropAt::After => {
+                                    TreeAction::MoveAt(*dragged, info.parent, index + 1)
+                                }
+                                DropAt::First => TreeAction::MoveAt(*dragged, Some(id), 0),
+                            });
+                        }
+                    }
+                }
             }
-            if let Some(dragged) = response.dnd_release_payload::<Id>() {
-                actions.push(TreeAction::Move(*dragged, Some(id)));
+            if being_dragged {
+                ui.painter()
+                    .rect_filled(rect, 6, chrome.sidebar.gamma_multiply(0.6));
             }
         }
         // The highlighted row is the one the menu belongs to, unless it is one of a marked
@@ -437,8 +548,16 @@ pub(super) fn tree_rows(
                 actions.push(TreeAction::Duplicate(id));
                 ui.close();
             }
+            if info.parent.is_some() && ui.button("Move to top level").clicked() {
+                actions.push(TreeAction::Move(id, None));
+                ui.close();
+            }
             if let Node::Folder(_) = node {
                 ui.separator();
+                if ui.button("Sort by name").clicked() {
+                    actions.push(TreeAction::SortByName(Some(id)));
+                    ui.close();
+                }
                 if ui.button("New session here").clicked() {
                     actions.push(TreeAction::NewSession(Some(id)));
                     ui.close();
@@ -485,6 +604,8 @@ pub(super) fn tree_rows(
                     RowInfo {
                         identity: folder.settings.identity.or(info.identity),
                         baud: folder.settings.serial_baud.or(info.baud),
+                        parent: Some(id),
+                        in_dragged: info.in_dragged || carried.contains(&id),
                         ..info
                     },
                 );
@@ -845,9 +966,39 @@ impl App {
                 },
             );
         }
+        let ctx = ui.ctx().clone();
+        let dragging = egui::DragAndDrop::has_payload_of_type::<Id>(&ctx);
+        if dragging && ui.input_mut(|i| i.consume_key(egui::Modifiers::NONE, Key::Escape)) {
+            egui::DragAndDrop::clear_payload(&ctx);
+        }
+        let dragging = egui::DragAndDrop::has_payload_of_type::<Id>(&ctx);
+        if dragging {
+            self.drag_ghost(&ctx, ui.max_rect());
+        }
+        // While a row is in hand, the top level has a place of its own at the bottom, since
+        // the list may fill the whole sidebar.
+        let strip_height = if dragging { 30.0 } else { 0.0 };
+        let list_height = (ui.available_height() - strip_height).max(0.0);
         egui::ScrollArea::vertical()
             .auto_shrink([false, false])
+            .max_height(list_height)
             .show(ui, |ui| {
+                if dragging {
+                    // Near the top or bottom edge the list scrolls under the drag.
+                    let view = ui.clip_rect();
+                    if let Some(p) = ctx.input(|i| i.pointer.hover_pos()) {
+                        let near = 28.0;
+                        if p.x >= view.left() && p.x <= view.right() {
+                            if p.y >= view.top() - 4.0 && p.y < view.top() + near {
+                                ui.scroll_with_delta(vec2(0.0, 14.0));
+                                ctx.request_repaint();
+                            } else if p.y > view.bottom() - near && p.y <= view.bottom() + 4.0 {
+                                ui.scroll_with_delta(vec2(0.0, -14.0));
+                                ctx.request_repaint();
+                            }
+                        }
+                    }
+                }
                 // Out and back, not cloned: this runs every frame, over every session.
                 let multi = (self.marked.len() > 1).then(|| {
                     let sessions = self
@@ -877,6 +1028,8 @@ impl App {
                         baud: self.config.settings.serial_baud,
                         user_of: &|id| self.config.identity(id).map(|i| i.username.clone()),
                         wide,
+                        parent: None,
+                        in_dragged: false,
                     },
                 );
                 self.config.nodes = nodes;
@@ -909,6 +1062,10 @@ impl App {
                         actions.push(TreeAction::PasteTopLevel);
                         ui.close();
                     }
+                    if ui.button("Sort by name").clicked() {
+                        actions.push(TreeAction::SortByName(None));
+                        ui.close();
+                    }
                     ui.separator();
                     if ui.button("Import SSH config…").clicked() {
                         actions.push(TreeAction::ImportSshConfig);
@@ -917,13 +1074,90 @@ impl App {
                 });
                 // Dropping on empty space moves back to the top level.
                 let rest = ui.allocate_response(ui.available_size(), Sense::click());
-                if let Some(payload) = rest.dnd_release_payload::<Id>() {
-                    actions.push(TreeAction::Move(*payload, None));
+                for space in [&below, &rest] {
+                    if space.rect.height() > 6.0 && space.dnd_hover_payload::<Id>().is_some() {
+                        ui.painter().rect_stroke(
+                            space.rect.shrink(2.0),
+                            6,
+                            Stroke::new(1.0, chrome.accent),
+                            StrokeKind::Inside,
+                        );
+                    }
+                    if let Some(payload) = space.dnd_release_payload::<Id>() {
+                        actions.push(TreeAction::Move(*payload, None));
+                    }
                 }
             });
+        if dragging {
+            let (rect, strip) = ui.allocate_exact_size(
+                vec2(ui.available_width(), strip_height - 2.0),
+                Sense::hover(),
+            );
+            let hovered = strip.dnd_hover_payload::<Id>().is_some();
+            let line = if hovered {
+                chrome.accent
+            } else {
+                chrome.border
+            };
+            ui.painter().rect_stroke(
+                rect.shrink(2.0),
+                6,
+                Stroke::new(1.0, line),
+                StrokeKind::Inside,
+            );
+            ui.scope_builder(
+                UiBuilder::new()
+                    .max_rect(rect)
+                    .layout(egui::Layout::centered_and_justified(
+                        egui::Direction::LeftToRight,
+                    )),
+                |ui| {
+                    ui.label(RichText::new("Move to top level").color(chrome.muted));
+                },
+            );
+            if let Some(payload) = strip.dnd_release_payload::<Id>() {
+                actions.push(TreeAction::Move(*payload, None));
+            }
+            // Away from the sidebar, nothing takes the row.
+            let outside = ctx
+                .input(|i| i.pointer.hover_pos())
+                .is_some_and(|p| !ui.max_rect().union(rect).contains(p));
+            if outside {
+                ctx.set_cursor_icon(egui::CursorIcon::NotAllowed);
+            }
+        }
         for action in actions {
             self.apply_tree_action(ui.ctx(), action);
         }
+    }
+
+    /// A small card beside the pointer saying what is being dragged.
+    fn drag_ghost(&self, ctx: &egui::Context, _list: Rect) {
+        let (Some(payload), Some(at)) = (
+            egui::DragAndDrop::payload::<Id>(ctx),
+            ctx.input(|i| i.pointer.hover_pos()),
+        ) else {
+            return;
+        };
+        let rows = self.group_for(*payload);
+        let names: Vec<String> = rows
+            .iter()
+            .filter_map(|r| self.config.find(*r))
+            .map(|n| n.name().to_string())
+            .collect();
+        let all_sessions = rows
+            .iter()
+            .all(|r| matches!(self.config.find(*r), Some(Node::Session(_))));
+        let text = ghost_text(&names, all_sessions);
+        egui::Area::new(egui::Id::unique("linecon-drag-ghost"))
+            .order(egui::Order::Tooltip)
+            .fixed_pos(at + vec2(14.0, 10.0))
+            .interactable(false)
+            .show(ctx, |ui| {
+                egui::Frame::popup(ui.style()).show(ui, |ui| {
+                    ui.label(text);
+                });
+            });
     }
 
     /// The folder new things go into: the selected folder, or the one holding the
@@ -1114,6 +1348,40 @@ impl App {
                     if Some(id) != parent && self.config.move_node(id, parent, usize::MAX) {
                         self.dirty = true;
                     }
+                }
+            }
+            TreeAction::MoveAt(id, parent, index) => {
+                let mut at = index;
+                for id in self.group_for(id) {
+                    // Taking a row from above the spot moves the spot up with it.
+                    let above = self.config.parent_of(id) == Some(parent)
+                        && self.config.index_in_parent(id).is_some_and(|i| i < at);
+                    let spot = if above { at - 1 } else { at };
+                    if Some(id) != parent && self.config.move_node(id, parent, spot) {
+                        self.dirty = true;
+                        at = spot + 1;
+                    }
+                }
+            }
+            TreeAction::SortByName(parent) => {
+                if self.config.sort_by_name(parent) {
+                    self.dirty = true;
+                }
+            }
+            TreeAction::RowFocused => self.tree_row_focused = true,
+            TreeAction::Nudge(id, by) => {
+                let place = self
+                    .config
+                    .parent_of(id)
+                    .zip(self.config.index_in_parent(id));
+                if let Some((parent, at)) = place {
+                    if let Some(to) = at.checked_add_signed(by) {
+                        self.config.move_node(id, parent, to);
+                        if self.config.index_in_parent(id) != Some(at) {
+                            self.dirty = true;
+                        }
+                    }
+                    self.scroll_to_node = Some(id);
                 }
             }
             TreeAction::Copy(id) => {
