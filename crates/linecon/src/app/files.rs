@@ -16,6 +16,32 @@ pub(super) fn human_size(bytes: u64) -> String {
     format!("{value:.1} {}", UNITS[unit])
 }
 
+/// Give a form's text field the keyboard the first frame it shows, selecting the
+/// first `select_to` characters when asked.
+fn focus_form_field(
+    ui: &mut Ui,
+    response: &egui::Response,
+    key: egui::Id,
+    select_to: Option<usize>,
+) {
+    if ui.data(|d| d.get_temp::<bool>(key)).unwrap_or(false) {
+        return;
+    }
+    ui.data_mut(|d| d.insert_temp(key, true));
+    response.request_focus();
+    if let Some(end) = select_to {
+        let mut state =
+            egui::text_edit::TextEditState::load(ui.ctx(), response.id).unwrap_or_default();
+        state
+            .cursor
+            .set_char_range(Some(egui::text::CCursorRange::two(
+                egui::text::CCursor::new(0),
+                egui::text::CCursor::new(end),
+            )));
+        state.store(ui.ctx(), response.id);
+    }
+}
+
 pub(super) fn downloads_dir() -> std::path::PathBuf {
     directories::UserDirs::new()
         .and_then(|d| d.download_dir().map(ToOwned::to_owned))
@@ -23,7 +49,10 @@ pub(super) fn downloads_dir() -> std::path::PathBuf {
         .unwrap_or_else(std::env::temp_dir)
 }
 
-pub(super) fn files_body(ui: &mut Ui, sftp: &mut SftpPane, chrome: &Chrome) {
+pub(super) fn files_body(ui: &mut Ui, pane: super::PaneId, sftp: &mut SftpPane, chrome: &Chrome) {
+    // Each pane has its own forms, so each keeps its own "already took the keyboard" mark.
+    let new_folder_key = egui::Id::unique(("files-new-folder-focused", pane));
+    let rename_key = egui::Id::unique(("files-rename-focused", pane));
     let (path, entries, busy, error, info, progress, question, connected) = {
         let s = sftp.state.lock().unwrap();
         (
@@ -141,14 +170,16 @@ pub(super) fn files_body(ui: &mut Ui, sftp: &mut SftpPane, chrome: &Chrome) {
         let response = ui
             .add(TextEdit::singleline(name).desired_width(f32::INFINITY))
             .labelled_by(label);
+        focus_form_field(ui, &response, new_folder_key, None);
         let submit = response.lost_focus() && ui.input(|i| i.key_pressed(Key::Enter));
+        let escaped = response.lost_focus() && ui.input(|i| i.key_pressed(Key::Escape));
         let mut create = None;
-        let mut dismiss = false;
+        let mut dismiss = escaped;
         ui.horizontal(|ui| {
             if (ui.button("Create").clicked() || submit) && !name.is_empty() {
                 create = Some(name.clone());
             }
-            dismiss = ui.button("Cancel").clicked();
+            dismiss |= ui.button("Cancel").clicked();
         });
         if let Some(name) = create {
             sftp.mkdir(&name);
@@ -156,6 +187,8 @@ pub(super) fn files_body(ui: &mut Ui, sftp: &mut SftpPane, chrome: &Chrome) {
         } else if dismiss {
             sftp.new_folder = None;
         }
+    } else {
+        ui.data_mut(|d| d.remove::<bool>(new_folder_key));
     }
     if let Some((from, to)) = sftp.renaming.as_mut() {
         let label = ui
@@ -165,18 +198,28 @@ pub(super) fn files_body(ui: &mut Ui, sftp: &mut SftpPane, chrome: &Chrome) {
                     .color(chrome.muted),
             )
             .id;
-        ui.add(TextEdit::singleline(to).desired_width(f32::INFINITY))
+        let response = ui
+            .add(TextEdit::singleline(to).desired_width(f32::INFINITY))
             .labelled_by(label);
+        let select = to.rfind('.').filter(|i| *i > 0).unwrap_or(to.len());
+        let select = to[..select].chars().count();
+        focus_form_field(ui, &response, rename_key, Some(select));
+        let submit = response.lost_focus() && ui.input(|i| i.key_pressed(Key::Enter));
+        let escaped = response.lost_focus() && ui.input(|i| i.key_pressed(Key::Escape));
         let (from, to) = (from.clone(), to.clone());
+        let mut close = escaped;
         ui.horizontal(|ui| {
-            if ui.button("Rename").clicked() && !to.is_empty() {
+            if (ui.button("Rename").clicked() || submit) && !to.is_empty() {
                 sftp.rename(&from, &to);
-                sftp.renaming = None;
+                close = true;
             }
-            if ui.button("Cancel").clicked() {
-                sftp.renaming = None;
-            }
+            close |= ui.button("Cancel").clicked();
         });
+        if close {
+            sftp.renaming = None;
+        }
+    } else {
+        ui.data_mut(|d| d.remove::<bool>(rename_key));
     }
     // Deleting and replacing files on a device cannot be undone, so they ask first.
     if let Some((name, is_dir)) = sftp.confirm_delete.clone() {
@@ -230,22 +273,36 @@ pub(super) fn files_body(ui: &mut Ui, sftp: &mut SftpPane, chrome: &Chrome) {
                     ui.painter().rect_filled(rect, 5, chrome.hover);
                 }
                 let color = if is_dir { chrome.accent } else { chrome.text };
-                ui.painter().text(
-                    rect.left_center() + vec2(6.0, 0.0),
-                    Align2::LEFT_CENTER,
-                    &entry.name,
-                    FontId::proportional(13.0),
-                    color,
-                );
+                let name_font = FontId::proportional(13.0);
+                let mut name_room = rect.width() - 12.0;
                 if let (false, Some(size)) = (is_dir, entry.attrs.size) {
-                    ui.painter().text(
-                        rect.right_center() - vec2(6.0, 0.0),
-                        Align2::RIGHT_CENTER,
+                    let size_galley = ui.painter().layout_no_wrap(
                         human_size(size),
                         FontId::proportional(11.0),
                         chrome.muted,
                     );
+                    name_room -= size_galley.size().x + 8.0;
+                    ui.painter().galley(
+                        rect.right_center()
+                            - vec2(6.0 + size_galley.size().x, size_galley.size().y / 2.0),
+                        size_galley,
+                        chrome.muted,
+                    );
                 }
+                let shown = fit_name(ui, &entry.name, &name_font, name_room);
+                let cut = shown != entry.name;
+                ui.painter().text(
+                    rect.left_center() + vec2(6.0, 0.0),
+                    Align2::LEFT_CENTER,
+                    &shown,
+                    name_font,
+                    color,
+                );
+                let row = if cut {
+                    row.on_hover_text(&entry.name)
+                } else {
+                    row
+                };
                 if row.double_clicked() {
                     if is_dir {
                         sftp.list(&linecon_engine::sftp::join(&path, &entry.name));
@@ -274,6 +331,39 @@ pub(super) fn files_body(ui: &mut Ui, sftp: &mut SftpPane, chrome: &Chrome) {
         });
 }
 
+/// Cut `name` in the middle with an ellipsis so it is at most `max_width`
+/// wide, keeping the start and the end (the extension).
+pub(crate) fn fit_name(ui: &Ui, name: &str, font: &FontId, max_width: f32) -> String {
+    let width = |t: &str| {
+        ui.painter()
+            .layout_no_wrap(t.to_owned(), font.clone(), Color32::WHITE)
+            .size()
+            .x
+    };
+    if width(name) <= max_width {
+        return name.to_owned();
+    }
+    let chars: Vec<char> = name.chars().collect();
+    let build = |keep: usize| {
+        let tail = keep / 2;
+        let head = keep - tail;
+        let mut out: String = chars[..head].iter().collect();
+        out.push('…');
+        out.extend(&chars[chars.len() - tail..]);
+        out
+    };
+    let (mut lo, mut hi) = (0, chars.len());
+    while lo < hi {
+        let mid = (lo + hi).div_ceil(2);
+        if width(&build(mid)) <= max_width {
+            lo = mid;
+        } else {
+            hi = mid - 1;
+        }
+    }
+    build(lo)
+}
+
 impl App {
     pub(super) fn files_panel(&mut self, ui: &mut Ui, chrome: &Chrome) {
         let Some(id) = self.focused_pane() else {
@@ -291,6 +381,32 @@ impl App {
         });
         if close {
             if let Some(entry) = self.panes.get_mut(&id) {
+                match entry.sftp.as_mut() {
+                    Some(sftp) if sftp.transferring() => sftp.confirm_close = true,
+                    _ => entry.sftp = None,
+                }
+            }
+            return;
+        }
+        let mut stop = false;
+        if let Some(sftp) = self.panes.get_mut(&id).and_then(|e| e.sftp.as_mut()) {
+            if sftp.confirm_close && !sftp.transferring() {
+                sftp.confirm_close = false;
+            }
+            if sftp.confirm_close {
+                ui.label("A transfer is still running. Stop it and close?");
+                ui.horizontal(|ui| {
+                    if ui.button("Stop and close").clicked() {
+                        stop = true;
+                    }
+                    if ui.button("Keep going").clicked() {
+                        sftp.confirm_close = false;
+                    }
+                });
+            }
+        }
+        if stop {
+            if let Some(entry) = self.panes.get_mut(&id) {
                 entry.sftp = None;
             }
             return;
@@ -298,7 +414,7 @@ impl App {
         let Some(sftp) = self.panes.get_mut(&id).and_then(|e| e.sftp.as_mut()) else {
             return;
         };
-        files_body(ui, sftp, chrome);
+        files_body(ui, id, sftp, chrome);
     }
 
     pub(super) fn toggle_files(&mut self) {
@@ -306,7 +422,12 @@ impl App {
         let Some(entry) = self.focused_pane().and_then(|id| self.panes.get_mut(&id)) else {
             return;
         };
-        if entry.sftp.take().is_some() {
+        if let Some(sftp) = entry.sftp.as_mut() {
+            if sftp.transferring() {
+                sftp.confirm_close = true;
+            } else {
+                entry.sftp = None;
+            }
             return;
         }
         if entry.pane.spec.settings.get("Protocol") != Some("ssh") {

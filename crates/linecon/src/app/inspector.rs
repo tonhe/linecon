@@ -2,6 +2,9 @@
 
 use super::*;
 
+/// Telnet and Raw use the login only for a jump host.
+const LOGIN_JUMP_ONLY: &str = "Used for the jump host only.";
+
 /// One Tab stop, as a radio group is: Tab lands on the current choice and the arrow keys
 /// change it, so reaching the host does not mean stepping over every protocol.
 fn protocol_choice(ui: &mut Ui, current: &mut Protocol) -> bool {
@@ -100,15 +103,32 @@ pub(super) fn target_editor(
     if target.protocol == Protocol::Serial {
         let line_label = label(ui, "Serial device");
         let ports = crate::serial_ports::list_ports();
-        if !ports.is_empty() {
+        if ports.is_empty() {
+            ui.label(
+                RichText::new("No serial adapters found. Plug one in, or type the device name.")
+                    .size(12.0)
+                    .color(chrome.muted),
+            );
+        } else {
             ui.horizontal_wrapped(|ui| {
-                for port in ports {
-                    if ui.selectable_label(target.line == port, &port).clicked() {
-                        target.line = port;
+                for port in &ports {
+                    if ui
+                        .selectable_label(target.line == port.name, &port.label)
+                        .clicked()
+                    {
+                        target.line.clone_from(&port.name);
                         changed = true;
                     }
                 }
             });
+        }
+        let saved = target.line.trim();
+        if !saved.is_empty() && !ports.iter().any(|p| p.name == saved) {
+            ui.label(
+                RichText::new(format!("{saved} is not plugged in."))
+                    .size(12.0)
+                    .color(chrome.muted),
+            );
         }
         changed |= ui
             .add(
@@ -243,6 +263,7 @@ pub(super) fn settings_rows(
     r: &Resolved,
     o: &mut Overrides,
     theme_names: &[String],
+    jump_choices: &[(String, String)],
     section: SettingsSection,
     default_log_dir: &str,
     folder_action: &mut Option<LogFolderAction>,
@@ -256,7 +277,7 @@ pub(super) fn settings_rows(
         changed |= logging_rows(ui, r, o, default_log_dir, folder_action, chrome);
     }
     if section == SettingsSection::Ssh {
-        changed |= ssh_rows(ui, r, o, chrome);
+        changed |= ssh_rows(ui, r, o, jump_choices, chrome);
     }
     if section == SettingsSection::Serial {
         changed |= serial_rows(ui, r, o, chrome);
@@ -621,7 +642,41 @@ fn logging_rows(
     changed
 }
 
-fn ssh_rows(ui: &mut Ui, r: &Resolved, o: &mut Overrides, chrome: &Chrome) -> bool {
+/// Saved SSH sessions as jump host suggestions: the label to show and the text to store.
+pub(super) fn jump_host_choices(config: &Config) -> Vec<(String, String)> {
+    fn walk(config: &Config, nodes: &[Node], out: &mut Vec<(String, String)>) {
+        for node in nodes {
+            match node {
+                Node::Folder(folder) => walk(config, &folder.children, out),
+                Node::Session(session) if session.target.protocol == Protocol::Ssh => {
+                    let user = config
+                        .resolve(session.id)
+                        .and_then(|r| r.identity(config).map(|i| i.username.clone()))
+                        .unwrap_or_default();
+                    let value = linecon_engine::settings::JumpHost {
+                        user,
+                        host: session.target.host.clone(),
+                        port: session.target.port.unwrap_or(22),
+                    }
+                    .to_string();
+                    out.push((format!("{} ({value})", session.name), value));
+                }
+                Node::Session(_) => {}
+            }
+        }
+    }
+    let mut out = Vec::new();
+    walk(config, &config.nodes, &mut out);
+    out
+}
+
+fn ssh_rows(
+    ui: &mut Ui,
+    r: &Resolved,
+    o: &mut Overrides,
+    jump_choices: &[(String, String)],
+    chrome: &Chrome,
+) -> bool {
     let mut changed = false;
     toggle_row!(
         ui,
@@ -667,18 +722,47 @@ fn ssh_rows(ui: &mut Ui, r: &Resolved, o: &mut Overrides, chrome: &Chrome) -> bo
         .jump_host
         .clone()
         .unwrap_or_else(|| r.jump_host.value.clone());
-    if ui
-        .add(
-            TextEdit::singleline(&mut jump)
-                .hint_text("None")
-                .desired_width(f32::INFINITY),
-        )
-        .labelled_by(header.label)
-        .changed()
-    {
+    let field = ui.add(
+        TextEdit::singleline(&mut jump)
+            .hint_text("None")
+            .desired_width(f32::INFINITY),
+    );
+    let field = field.labelled_by(header.label);
+    if field.changed() {
         o.jump_host = Some(jump.clone());
         changed = true;
     }
+    // The suggestions stay up while the field has focus, and for the click that takes the
+    // focus away from it.
+    let open_id = field.id.with("jump-suggestions");
+    let mut open = ui.data(|d| d.get_temp::<bool>(open_id)).unwrap_or(false);
+    if field.has_focus() {
+        open = true;
+    }
+    if open {
+        let typed = jump.trim().to_lowercase();
+        let mut picked = None;
+        for (label, value) in jump_choices
+            .iter()
+            .filter(|(label, value)| {
+                *value != jump.trim() && (typed.is_empty() || label.to_lowercase().contains(&typed))
+            })
+            .take(6)
+        {
+            if ui.selectable_label(false, label).clicked() {
+                picked = Some(value.clone());
+            }
+        }
+        if let Some(value) = picked {
+            jump = value;
+            o.jump_host = Some(jump.clone());
+            changed = true;
+        }
+        if !field.has_focus() && !ui.input(|i| i.pointer.any_down()) {
+            open = false;
+        }
+    }
+    ui.data_mut(|d| d.insert_temp(open_id, open));
     if let Err(e) = linecon_engine::settings::JumpHost::parse(&jump)
         .map(|_| ())
         .or_else(|e| {
@@ -793,6 +877,7 @@ fn serial_rows(ui: &mut Ui, r: &Resolved, o: &mut Overrides, chrome: &Chrome) ->
                     }
                 }
             });
+        combo.response.labelled_by(header.label);
         number_row!(
             ui,
             "Data bits",
@@ -826,7 +911,6 @@ fn serial_rows(ui: &mut Ui, r: &Resolved, o: &mut Overrides, chrome: &Chrome) ->
                 }
             }
         });
-        combo.response.labelled_by(header.label);
         let header = row_header(
             ui,
             "Flow control",
@@ -1011,6 +1095,7 @@ impl App {
 
         let section = self.settings_section;
         let theme_names: Vec<String> = self.themes.iter().map(|t| t.name.clone()).collect();
+        let jump_choices = jump_host_choices(&self.config);
         let name_id = egui::Id::unique("linecon-settings-name");
         let mut connect = None;
         let mut changed = false;
@@ -1053,6 +1138,24 @@ impl App {
                             )
                             .color(chrome.muted),
                         );
+                        ui.separator();
+                        // Stored the other way round, so an old file means "ask".
+                        let mut ask = !self.config.skip_close_confirm;
+                        if ui
+                            .checkbox(&mut ask, "Ask before closing connected sessions")
+                            .changed()
+                        {
+                            self.config.skip_close_confirm = !ask;
+                            changed = true;
+                        }
+                        ui.label(
+                            RichText::new(
+                                "Quitting, closing a tab and closing a pane ask first while a \
+                                 session is connected.",
+                            )
+                            .color(chrome.muted),
+                        );
+                        ui.separator();
                         self.identities_section(ui, chrome);
                     }
                 } else if section == SettingsSection::Snippets {
@@ -1068,6 +1171,7 @@ impl App {
                             &resolved,
                             overrides,
                             &theme_names,
+                            &jump_choices,
                             section,
                             &default_log_dir,
                             &mut folder_action,
@@ -1372,6 +1476,16 @@ impl App {
         resolved: &Resolved,
         chrome: &Chrome,
     ) {
+        // Folders and the global settings keep the block: SSH sessions inherit from them.
+        let protocol = match target {
+            InspectTarget::Node(id) => self.config.session(id).map(|s| s.target.protocol),
+            InspectTarget::Root => None,
+        };
+        // A serial line sends no username, key or password. A login stored on the
+        // session stays in the file; it is only not shown.
+        if protocol == Some(Protocol::Serial) {
+            return;
+        }
         let overridden = match target {
             InspectTarget::Root => self.config.settings.identity,
             InspectTarget::Node(id) => self.config.overrides_mut(id).and_then(|o| o.identity),
@@ -1383,6 +1497,9 @@ impl App {
             overridden.is_some(),
             chrome,
         );
+        if protocol.is_some_and(|p| p != Protocol::Ssh) {
+            ui.label(RichText::new(LOGIN_JUMP_ONLY).color(chrome.muted));
+        }
         let mut new_choice = header.clear.then_some(None);
         let current = overridden.unwrap_or(resolved.identity.value);
         let names: Vec<(Id, String)> = self
@@ -1446,6 +1563,9 @@ impl App {
 
     /// The new session dialog's login: inherit, ask each time, a saved one, or a new one.
     fn new_session_login(&mut self, ui: &mut Ui, draft: &mut NewSessionDraft, chrome: &Chrome) {
+        if draft.target.protocol == Protocol::Serial {
+            return;
+        }
         let inherited = draft
             .parent
             .and_then(|p| self.config.resolve(p))
@@ -1478,6 +1598,9 @@ impl App {
         let label = ui
             .label(RichText::new("Login").size(12.0).color(chrome.muted))
             .id;
+        if draft.target.protocol != Protocol::Ssh {
+            ui.label(RichText::new(LOGIN_JUMP_ONLY).color(chrome.muted));
+        }
         ui.horizontal(|ui| {
             let combo = egui::ComboBox::from_id_salt("new-session-login")
                 .selected_text(selected)
