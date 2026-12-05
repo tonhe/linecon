@@ -932,12 +932,32 @@ fn serial_rows(ui: &mut Ui, r: &Resolved, o: &mut Overrides, chrome: &Chrome) ->
     let mut changed = false;
     {
         let preset_label = ui.label(RichText::new("Console preset").size(13.0)).id;
+        // The preset whose line settings are the ones in force, "Custom" when none is.
+        let baud = o.serial_baud.unwrap_or(r.serial_baud.value);
+        let data_bits = o.serial_data_bits.unwrap_or(r.serial_data_bits.value);
+        let parity = o.serial_parity.unwrap_or(r.serial_parity.value);
+        let stop = o
+            .serial_stop_half_bits
+            .unwrap_or(r.serial_stop_half_bits.value);
+        let flow = o.serial_flow.unwrap_or(r.serial_flow.value);
+        let current = crate::serial_ports::CONSOLE_PRESETS.iter().position(|p| {
+            p.baud == baud
+                && p.data_bits == data_bits
+                && p.parity == parity
+                && stop == 2
+                && flow == FlowControl::None
+        });
         let preset = combo_box(ui, "console-preset")
-            .selected_text("Choose a cable type")
+            .selected_text(
+                current.map_or("Custom", |i| crate::serial_ports::CONSOLE_PRESETS[i].label),
+            )
             .width(260.0)
             .show_ui(ui, |ui| {
-                for preset in &crate::serial_ports::CONSOLE_PRESETS {
-                    if ui.selectable_label(false, preset.label).clicked() {
+                for (i, preset) in crate::serial_ports::CONSOLE_PRESETS.iter().enumerate() {
+                    if ui
+                        .selectable_label(current == Some(i), preset.label)
+                        .clicked()
+                    {
                         o.serial_baud = Some(preset.baud);
                         o.serial_data_bits = Some(preset.data_bits);
                         o.serial_parity = Some(preset.parity);

@@ -8991,6 +8991,43 @@ fn stored_baud(h: &Harness<'_, App>, id: Id) -> Option<u32> {
         .serial_baud
 }
 
+/// What the Console preset box reads, found by the preset's wording or its prompt.
+fn preset_box_text(h: &Harness<'_, App>) -> String {
+    use egui_kittest::kittest::NodeT;
+    h.root()
+        .children_recursive()
+        .filter(|n| n.accesskit_node().role() == egui::accesskit::Role::ComboBox)
+        .filter(|n| n.accesskit_node().label().as_deref() == Some("Console preset"))
+        .map(|n| n.accesskit_node().value().unwrap_or_default().to_string())
+        .next()
+        .expect("the Console preset box")
+}
+
+#[test]
+fn the_console_preset_box_shows_the_preset_that_matches() {
+    let (h, _) = baud_harness();
+    // A new serial session is 9600 8N1, which is the first preset.
+    assert_eq!(preset_box_text(&h), "9600 8N1: Cisco, Juniper, Arista, HP");
+}
+
+#[test]
+fn the_console_preset_box_follows_a_picked_preset_and_reads_custom_otherwise() {
+    let (mut h, id) = baud_harness();
+    h.get_by_label("Console preset").click();
+    h.run_steps(3);
+    h.get_by_label("115200 8N1: MikroTik, Ubiquiti, Linux")
+        .click();
+    h.run_steps(4);
+    assert_eq!(stored_baud(&h, id), Some(115_200));
+    assert_eq!(preset_box_text(&h), "115200 8N1: MikroTik, Ubiquiti, Linux");
+    h.get_by_label("Baud rate").click();
+    h.key_press_modifiers(egui::Modifiers::COMMAND, egui::Key::A);
+    h.get_by_label("Baud rate").type_text("74880");
+    h.key_press(egui::Key::Enter);
+    h.run_steps(4);
+    assert_eq!(preset_box_text(&h), "Custom");
+}
+
 #[test]
 fn a_baud_rate_can_be_typed() {
     let (mut h, id) = baud_harness();
