@@ -196,6 +196,10 @@ impl App {
             .collect()
     }
 
+    pub fn tab_agent_level_for_test(&self, index: usize) -> Access {
+        self.tab_agent_level(index)
+    }
+
     pub fn info_for_test(&self) -> Option<&str> {
         self.info.as_deref()
     }

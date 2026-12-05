@@ -537,6 +537,9 @@ impl App {
                     .any(|p| self.panes.get(p).is_some_and(|e| e.broadcast))
             })
             .collect();
+        let tab_agents: Vec<Access> = (0..self.tabs().len())
+            .map(|index| self.tab_agent_level(index))
+            .collect();
         // Whether the bell rang in a pane of each tab while it was out of sight.
         let tab_bells: Vec<bool> = (0..self.tabs().len())
             .map(|index| {
@@ -718,6 +721,27 @@ impl App {
                                                     )
                                                     .selectable(false),
                                                 );
+                                                if tab_agents[index] != Access::None {
+                                                    let (color, level) = match tab_agents[index] {
+                                                        Access::Control => (
+                                                            chrome.warning,
+                                                            "can type without asking",
+                                                        ),
+                                                        Access::Ask => (
+                                                            chrome.accent,
+                                                            "can read and ask to type",
+                                                        ),
+                                                        _ => (chrome.accent, "can read"),
+                                                    };
+                                                    ui.label(
+                                                            RichText::new("agent")
+                                                                .small()
+                                                                .color(color),
+                                                        )
+                                                        .on_hover_text(format!(
+                                                            "An agent {level} here"
+                                                        ));
+                                                }
                                                 if tab_bells[index] {
                                                     ui.label(
                                                         RichText::new("bell")

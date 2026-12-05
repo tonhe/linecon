@@ -332,6 +332,20 @@ impl App {
         Some((text, access))
     }
 
+    /// The most an agent can do in any pane of a tab, while agent access is on.
+    pub(super) fn tab_agent_level(&self, index: usize) -> Access {
+        let Some(tab) = self.tabs().get(index).filter(|_| self.config.mcp_enabled) else {
+            return Access::None;
+        };
+        let mut ids = Vec::new();
+        tab.layout.panes(&mut ids);
+        ids.iter()
+            .filter_map(|id| self.panes.get(id))
+            .map(|e| e.agent)
+            .max()
+            .unwrap_or(Access::None)
+    }
+
     /// A small steady mark while agent access is on, with a way to turn it off.
     pub(super) fn agent_access_mark(&mut self, ui: &mut egui::Ui, chrome: &Chrome) {
         ui.horizontal(|ui| {
