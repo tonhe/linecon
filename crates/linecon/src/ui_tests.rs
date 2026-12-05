@@ -5683,6 +5683,83 @@ fn the_log_folder_check_runs_in_the_background_once_per_path() {
     assert_eq!(runs.load(Ordering::SeqCst), 2);
 }
 
+fn import_twice_file(name: &str, hosts: &str) -> std::path::PathBuf {
+    let dir = std::env::temp_dir().join(format!("linecon-twice-{name}-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let file = dir.join("config");
+    std::fs::write(&file, hosts).unwrap();
+    file
+}
+
+fn import_folders(app: &App) -> Vec<String> {
+    app.config
+        .nodes
+        .iter()
+        .map(|n| n.name().to_string())
+        .filter(|n| n.starts_with("Imported from"))
+        .collect()
+}
+
+/// Importing a file again asks first, and Skip existing adds only what is new.
+#[test]
+fn importing_a_file_again_asks_and_can_skip_what_is_here() {
+    let file = import_twice_file(
+        "skip",
+        "Host sw7\n  HostName 10.7.7.7\nHost sw8\n  HostName 10.7.7.8\n",
+    );
+    let mut app = App::new(location());
+    app.import_for_test(&file);
+    std::fs::write(
+        &file,
+        "Host sw7\n  HostName 10.7.7.7\nHost sw8\n  HostName 10.7.7.8\nHost sw9\n  HostName 10.7.7.9\n",
+    )
+    .unwrap();
+    app.import_for_test(&file);
+    let mut h = harness(app);
+    h.run_steps(3);
+    assert!(h
+        .query_by_label("sw7 and sw8 are already here. Import them again?")
+        .is_some());
+    assert!(h.query_by_label("Skip existing").is_some());
+    assert!(h.query_by_label("Import as copies").is_some());
+    assert!(h.query_by_label("Cancel").is_some());
+    assert_eq!(import_folders(h.state()).len(), 1, "added before asking");
+    h.get_by_label("Skip existing").click();
+    h.run_steps(3);
+    assert_eq!(import_folders(h.state()).len(), 2);
+    assert_eq!(
+        h.state().info_for_test(),
+        Some("Imported 1 from SSH config, 2 already here")
+    );
+    let _ = std::fs::remove_dir_all(file.parent().unwrap());
+}
+
+/// Cancel adds nothing, and copies go in a folder with a different name.
+#[test]
+fn importing_a_file_again_can_cancel_or_make_copies() {
+    let file = import_twice_file("copies", "Host sw7\n  HostName 10.7.7.7\n");
+    let mut app = App::new(location());
+    app.import_for_test(&file);
+    app.import_for_test(&file);
+    let mut h = harness(app);
+    h.run_steps(3);
+    assert!(h
+        .query_by_label("sw7 is already here. Import it again?")
+        .is_some());
+    h.get_by_label("Cancel").click();
+    h.run_steps(3);
+    assert_eq!(import_folders(h.state()).len(), 1);
+    h.state_mut().import_for_test(&file);
+    h.run_steps(3);
+    h.get_by_label("Import as copies").click();
+    h.run_steps(3);
+    assert_eq!(
+        import_folders(h.state()),
+        ["Imported from SSH config", "Imported from SSH config 2"]
+    );
+    let _ = std::fs::remove_dir_all(file.parent().unwrap());
+}
+
 /// Right-click on empty sidebar space, below the last row.
 fn right_click_empty_sidebar(h: &mut Harness<'static, App>) {
     let at = egui::pos2(100.0, 690.0);
