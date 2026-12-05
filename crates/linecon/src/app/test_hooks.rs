@@ -575,6 +575,15 @@ impl App {
             .collect()
     }
 
+    /// Whether a pane draws its output less often, being out of view.
+    pub fn pane_out_of_view_for_test(&self, id: PaneId) -> bool {
+        self.panes[&id]
+            .pane
+            .shared
+            .out_of_view
+            .load(std::sync::atomic::Ordering::Relaxed)
+    }
+
     /// Whether a pane's screen shows `text`.
     pub fn pane_screen_contains_for_test(&self, id: PaneId, text: &str) -> bool {
         let core = self.panes[&id].pane.shared.core.lock().unwrap();

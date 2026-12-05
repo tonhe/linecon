@@ -218,6 +218,23 @@ impl App {
         }
     }
 
+    /// Panes not on screen in the window in front draw their output less often: hidden
+    /// tabs, and every pane of the windows behind it.
+    pub(super) fn mark_out_of_view(&mut self) {
+        let mut in_view = Vec::new();
+        let front = &self.windows[self.front()];
+        if let Some(tab) = front.tabs.get(front.active_tab) {
+            tab.layout.panes(&mut in_view);
+        }
+        for (id, entry) in &self.panes {
+            entry
+                .pane
+                .shared
+                .out_of_view
+                .store(!in_view.contains(id), std::sync::atomic::Ordering::Relaxed);
+        }
+    }
+
     /// Why a tab of `window` cannot move to a new window, if it cannot.
     pub(super) fn tear_off_problem(&self, window: usize) -> Option<&'static str> {
         if !self.multi_window {

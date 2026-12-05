@@ -31,6 +31,8 @@
   The macOS menu bar's Window menu has Move Tab to Window too, with one item for each other
   window, kept current as windows open and close. Tested headlessly only; the macOS menu itself
   is checked only by the macOS build so far.
+  Panes not on screen in the window in front (windows behind it, tabs behind others) redraw
+  their output about 20 times a second at most, so busy windows in the back do not slow typing.
 
 - Saved identities: username, key file, agent and password, inherited through folders. Passwords
   use the OS store, or a passphrase-encrypted file in portable mode, and are answered once.
