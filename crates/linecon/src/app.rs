@@ -486,6 +486,7 @@ pub struct App {
     proposal_edit: Option<(u64, String)>,
     /// The proposal whose text has been scrolled to the end, so it can be approved.
     proposal_end_seen: Option<u64>,
+    proposal_scroll_end: bool,
     /// The proposal the box showed last frame, and when that one first appeared.
     proposal_shown: Option<(u64, Option<std::time::Instant>)>,
     /// How long Approve stays off after the shown proposal changes. Tests set it.
@@ -768,6 +769,7 @@ impl App {
             folder_pick_asked: false,
             proposal_edit: None,
             proposal_end_seen: None,
+            proposal_scroll_end: false,
             proposal_shown: None,
             approve_hold: agent::APPROVE_HOLD,
             vault,
