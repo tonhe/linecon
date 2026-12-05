@@ -121,7 +121,6 @@
 - A port forward that fails to start (a port already in use, or a remote forward the server refuses) shows a notice in the terminal. Other engine log lines stay out.
 - A failed update install keeps the update card open with what went wrong, that nothing was changed, and Try again, Open download page and Close (#345).
 - The Jump host field suggests saved SSH sessions by name and address as you type. The stored text is still `user@host:port` (#339).
-- Splitting a pane the same way again shares the row or column equally: three splits right give four panes of 25%.
 - Send Break has a shortcut: Ctrl+Shift+J (Cmd+J on macOS), shown in the Session menu and the command palette. Holding the keys sends one break, not a stream, and the keys are not sent to the device (#309).
 - A saved login answers a prompt that asks for the username and the password together, once per connection. A prompt with any other question still goes to the person (#374).
 - A serial session no longer shows a Login it can never use, in its settings or in New session. Telnet and Raw sessions say the login is for the jump host only (#360).
@@ -153,7 +152,6 @@
 - MCP is tested with its own client code and has not been run against a real MCP client.
 - `linecon0 -h` prints the usage and exits 0, like `--help` (and `/?` on Windows).
 - Saved passwords are not used through a jump host, because the prompt may be the jump host's. The prompt card says so (#338).
-- Saved passwords are not used through a jump host, because the prompt may be the jump host's.
 - Notices that carry a count read as one for one: "Imported 1 session and 1 login", "Added 1 snippet".
 - Snippet export and program import notices name what was counted and where it went, a failed export names the file and the reason, and the export item is hidden when there are no snippets.
 - The Jump host field shows `user@host:port` as its hint, says user and port are optional, and explains a mistake in a sentence.
