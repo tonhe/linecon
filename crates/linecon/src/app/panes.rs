@@ -417,7 +417,41 @@ impl App {
         }
     }
 
+    /// Shown in place of the welcome when the settings file could not be read: the welcome
+    /// would read as a first run, with the sessions gone.
+    fn damaged_settings(&self, ui: &mut Ui, rect: Rect, chrome: &Chrome) {
+        let Some(problem) = &self.config_error else {
+            return;
+        };
+        let name = problem
+            .path
+            .file_name()
+            .map_or_else(String::new, |n| n.to_string_lossy().into_owned());
+        let place = match problem.position {
+            Some((line, column)) => format!("{name}, line {line}, column {column}"),
+            None => name,
+        };
+        let width = (rect.width() - 48.0).clamp(100.0, 640.0);
+        let area = Rect::from_center_size(rect.center(), vec2(width, rect.height() - 48.0));
+        ui.scope_builder(egui::UiBuilder::new().max_rect(area), |ui| {
+            egui::ScrollArea::vertical().show(ui, |ui| {
+                ui.label(RichText::new(place).size(16.0).color(chrome.text));
+                ui.add_space(8.0);
+                ui.label(
+                    RichText::new(&problem.detail)
+                        .monospace()
+                        .small()
+                        .color(chrome.muted),
+                );
+            });
+        });
+    }
+
     pub(super) fn empty_state(&mut self, ui: &mut Ui, rect: Rect, chrome: &Chrome) {
+        if self.config_error.is_some() {
+            self.damaged_settings(ui, rect, chrome);
+            return;
+        }
         let painter = ui.painter();
         let mut y = rect.center().y - 70.0;
         let center = rect.center().x;

@@ -548,7 +548,24 @@ impl App {
                 try_again = ui.button("Try again").clicked();
             });
         }
-        for message in self.config_error.iter().chain(self.save_error.iter()) {
+        let mut open_file = false;
+        let mut show_folder = false;
+        let mut retry_config = false;
+        if self.config_error.is_some() {
+            ui.horizontal_wrapped(|ui| {
+                ui.label(
+                    RichText::new(
+                        "Your settings file could not be read, so your sessions are not shown. \
+                         They are still in the file. Nothing will be saved until this is fixed.",
+                    )
+                    .color(chrome.danger),
+                );
+                open_file = ui.button("Open file").clicked();
+                show_folder = ui.button("Show in folder").clicked();
+                retry_config = ui.button("Try again").clicked();
+            });
+        }
+        if let Some(message) = &self.save_error {
             ui.label(RichText::new(message).color(chrome.danger));
         }
         if let Some(note) = self.takeover_note.clone() {
@@ -564,6 +581,19 @@ impl App {
         }
         if try_again {
             self.retake_lock(true);
+        }
+        if let Some(problem) = self.config_error.clone() {
+            if open_file {
+                self.reveal(&problem.path);
+            }
+            if show_folder {
+                if let Some(dir) = problem.path.parent() {
+                    self.reveal(dir);
+                }
+            }
+        }
+        if retry_config {
+            self.retry_config();
         }
     }
 
@@ -645,7 +675,7 @@ impl App {
                     },
                 );
                 self.config.nodes = nodes;
-                if self.config.nodes.is_empty() {
+                if self.config.nodes.is_empty() && self.config_error.is_none() {
                     ui.add_space(12.0);
                     ui.label(RichText::new("No saved sessions yet.").color(chrome.muted));
                 }
