@@ -1,5 +1,5 @@
 //! The session manager: a window of its own for browsing and changing sessions. It works over
-//! the same tree and settings panel as the sidebar, so the two cannot drift apart.
+//! the same tree and settings sheet as the sidebar, so the two cannot drift apart.
 
 use super::*;
 
@@ -44,8 +44,9 @@ impl App {
             builder,
             |ui, _| {
                 self.session_manager_contents(ui, chrome);
+                let ctx = ui.ctx().clone();
+                self.settings_sheet(&ctx, chrome);
                 if self.new_session.as_ref().is_some_and(|d| d.in_manager) {
-                    let ctx = ui.ctx().clone();
                     self.new_session_dialog(&ctx, chrome);
                 }
                 if ui.input(|i| i.viewport().close_requested()) {
@@ -143,17 +144,6 @@ impl App {
                 });
                 self.status_messages(ui, chrome);
             });
-        if self.inspector.is_some() {
-            Panel::right("manager-settings")
-                .resizable(true)
-                .default_size(340.0)
-                .frame(
-                    Frame::new()
-                        .fill(chrome.sidebar)
-                        .inner_margin(Margin::same(12)),
-                )
-                .show(ui, |ui| self.inspector_panel(ui, chrome));
-        }
         Frame::new()
             .fill(chrome.sidebar)
             .inner_margin(Margin::same(10))
