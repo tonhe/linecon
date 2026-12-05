@@ -1609,39 +1609,36 @@ mod tests {
         );
     }
 
-    /// Adding the sessions of one import takes time in step with their number: ten times
-    /// the sessions costs about ten times as long, not a hundred.
+    /// Adding the sessions of one import does not search the config once for each of them,
+    /// which made a large import stall: work grew with the square of the sessions. Counted
+    /// in nodes looked at rather than timed, so a slow machine cannot fail it.
     #[test]
     fn a_large_import_is_added_without_stalling() {
-        let time = |count: usize| {
-            let result = ImportResult {
-                source: "SecureCRT".to_string(),
-                sessions: (0..count)
-                    .map(|i| Imported {
-                        name: format!("sw{i}"),
-                        target: Target {
-                            host: "sw.example".to_string(),
-                            ..Default::default()
-                        },
+        let count = 5_000;
+        let result = ImportResult {
+            source: "SecureCRT".to_string(),
+            sessions: (0..count)
+                .map(|i| Imported {
+                    name: format!("sw{i}"),
+                    folders: vec![format!("site{}", i % 10)],
+                    target: Target {
+                        host: "sw.example".to_string(),
                         ..Default::default()
-                    })
-                    .collect(),
-                ..Default::default()
-            };
-            let mut config = Config::default();
-            let start = std::time::Instant::now();
-            apply(&mut config, &result).unwrap();
-            start.elapsed()
+                    },
+                    ..Default::default()
+                })
+                .collect(),
+            ..Default::default()
         };
-        // The fastest of several runs, so a slow moment on a shared machine does not count,
-        // and sizes big enough that the small one is not a few milliseconds of noise. Quadratic
-        // work would cost 100 times as much for ten times the sessions; the limit is 40.
-        let best = |count: usize| (0..5).map(|_| time(count)).min().unwrap();
-        let few = best(20_000);
-        let many = best(200_000);
+        let mut config = Config::default();
+        crate::model::NODES_SEARCHED.with(|n| n.set(0));
+        apply(&mut config, &result).unwrap();
+        let searched = crate::model::NODES_SEARCHED.with(|n| n.get());
+        // A few looks per session is in step with the import. A search of the tree for
+        // each one is millions.
         assert!(
-            many < few * 40,
-            "200000 sessions took {many:?}, 20000 took {few:?}"
+            searched < 10 * count as u64,
+            "{count} sessions looked at {searched} nodes"
         );
     }
 
