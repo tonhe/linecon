@@ -2,6 +2,27 @@
 
 use super::*;
 
+/// The system's reason for an I/O failure, as a lowercase phrase without the
+/// error number: "permission denied".
+fn plain_io_reason(e: &std::io::Error) -> String {
+    let text = e.to_string();
+    let text = text.split(" (os error").next().unwrap_or(&text);
+    let mut chars = text.chars();
+    match chars.next() {
+        Some(c) => c.to_lowercase().collect::<String>() + chars.as_str(),
+        None => String::new(),
+    }
+}
+
+/// A count with its noun, so one reads as one: "1 session", "2 sessions".
+fn counted(n: usize, noun: &str) -> String {
+    if n == 1 {
+        format!("1 {noun}")
+    } else {
+        format!("{n} {noun}s")
+    }
+}
+
 /// What dropping the held files would do, told from their names.
 /// `upload_to` is the remote folder when a file browser has focus.
 fn drop_hint(hovered: &[Option<std::path::PathBuf>], upload_to: Option<&str>) -> Option<String> {
@@ -59,15 +80,17 @@ impl App {
                 self.error = None;
                 self.info = Some(
                     format!(
-                        "Imported {} sessions and {} logins. Passwords do not travel.{}",
-                        result.sessions,
-                        result.new_logins,
+                        "Imported {} and {}. Passwords do not travel.{}",
+                        counted(result.sessions, "session"),
+                        counted(result.new_logins, "login"),
                         match result.removed_forwards {
                             0 => String::new(),
+                            1 => " 1 port forward was left out: add it if you want it.".to_string(),
                             n => format!(" {n} port forwards were left out: add any you want."),
                         },
                     ) + &match result.removed_share_paths {
                         0 => String::new(),
+                        1 => " 1 path on a network share was left out.".to_string(),
                         n => format!(" {n} paths on a network share were left out."),
                     },
                 );
@@ -83,18 +106,39 @@ impl App {
     }
 
     pub(super) fn export_snippets(&mut self) {
+        self.export_snippets_into(&downloads_dir());
+    }
+
+    pub(super) fn export_snippets_into(&mut self, dir: &std::path::Path) {
         let snippets = self.config.snippets_for(self.snippet_scope());
         if snippets.is_empty() {
-            self.error = Some("No snippets here to export.".to_string());
+            self.info = Some("No snippets here to export.".to_string());
             return;
         }
         let count = snippets.len();
-        let path = crate::sftp_pane::unused_path(&downloads_dir(), "linecon-snippets.toml");
+        let path = crate::sftp_pane::unused_path(dir, "linecon-snippets.toml");
         let written = linecon_config::import::export_snippets(&snippets)
-            .and_then(|text| std::fs::write(&path, text).map_err(|e| e.to_string()));
+            .and_then(|text| std::fs::write(&path, text).map_err(|e| plain_io_reason(&e)));
         match written {
-            Ok(()) => self.info = Some(format!("Exported {count} to {}", path.display())),
-            Err(e) => self.error = Some(e),
+            Ok(()) => {
+                let file = path
+                    .file_name()
+                    .map_or_else(String::new, |n| n.to_string_lossy().into_owned());
+                let folder = dir.file_name().map_or_else(
+                    || dir.display().to_string(),
+                    |n| n.to_string_lossy().into_owned(),
+                );
+                self.info = Some(format!(
+                    "Exported {} to {file} in {folder}",
+                    counted(count, "snippet")
+                ));
+            }
+            Err(e) => {
+                self.error = Some(format!(
+                    "Could not export snippets to {}: {e}.",
+                    path.display()
+                ));
+            }
         }
     }
 
@@ -109,7 +153,7 @@ impl App {
         };
         let added = linecon_config::import::merge_snippets(list, snippets);
         self.dirty = true;
-        self.info = Some(format!("Added {added} snippets"));
+        self.info = Some(format!("Added {}", counted(added, "snippet")));
     }
 
     pub(super) fn finish_import(&mut self, result: linecon_config::import::ImportResult) {
@@ -159,10 +203,12 @@ impl App {
         };
         let shares = match shares {
             0 => String::new(),
+            1 => ". 1 path on a network share was left out".to_string(),
             n => format!(". {n} paths on a network share were left out"),
         };
         self.info = Some(format!(
-            "Imported {count} from {}{skipped}{already}{shares}",
+            "Imported {} from {}{skipped}{already}{shares}",
+            counted(count, "session"),
             result.source
         ));
         self.error = None;
@@ -282,6 +328,18 @@ impl App {
         self.themes.retain(|t| t.name != name);
         self.themes.push(theme);
         Ok(name)
+    }
+}
+
+#[cfg(test)]
+mod count_tests {
+    use super::counted;
+
+    #[test]
+    fn one_reads_as_one() {
+        assert_eq!(counted(1, "session"), "1 session");
+        assert_eq!(counted(0, "login"), "0 logins");
+        assert_eq!(counted(2, "snippet"), "2 snippets");
     }
 }
 

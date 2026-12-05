@@ -159,7 +159,6 @@ def step(name):
 STEPS = []
 QUICK_BOX = (215, 142)
 PASSWORD_BOX = (760, 196)
-NAME_FIELD = (1020, 198)
 
 
 @step("first login: quick connect, trust the key, remember the login")
@@ -561,13 +560,20 @@ def settings():
     click_xy(325, y)
     wait("Protocol")
     shot("settings-panel")
-    click_xy(*NAME_FIELD)
+    # The settings are a sheet in the middle of the window. The Name field sits just above
+    # the Protocol label.
+    _, px, py = locate("Protocol", 0)
+    click_xy(px + 120, py - 26)
     typed("core-router")
     time.sleep(1)
     assert 'name = "core-router"' in read_config(), "typing did not replace the name"
     shot("renamed")
-    click_xy(1160, 110)
+    key("Escape")
     gone("Protocol")
+    # Esc gave the keyboard back: what is typed now reaches the device.
+    typed("show clock")
+    key("Return")
+    wait("UTC|PDT|EST|PST")
 
 
 @step("a dropped session closes cleanly and the other tab survives")

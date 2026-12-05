@@ -45,10 +45,13 @@ mod menus;
 mod overlays;
 #[cfg(test)]
 pub(crate) use overlays::fit_place_for_test;
+#[cfg(test)]
+pub(crate) use overlays::unlock_error_text;
 mod panes;
 mod remembered;
 mod saver;
 mod secret_field;
+mod sheet;
 mod sidebar;
 #[cfg(test)]
 mod test_hooks;
@@ -69,6 +72,9 @@ mod windows;
 use windows::{focus_gained, pressed_in, DropTarget, TabDrag};
 
 pub type PaneId = u64;
+
+/// How far one key press moves a divider, as a share of its split.
+const DIVIDER_STEP: f32 = 0.05;
 
 #[derive(Debug, Clone, PartialEq)]
 pub enum Layout {
@@ -203,6 +209,127 @@ impl Layout {
         }
     }
 
+    /// Where every pane sits in a 1 by 1 square, as (left, top, right, bottom).
+    fn rects(&self, at: [f32; 4], out: &mut Vec<(PaneId, [f32; 4])>) {
+        match self {
+            Layout::Leaf(id) => out.push((*id, at)),
+            Layout::Split {
+                vertical,
+                ratio,
+                a,
+                b,
+            } => {
+                let [l, t, r, bt] = at;
+                if *vertical {
+                    let y = t + (bt - t) * ratio;
+                    a.rects([l, t, r, y], out);
+                    b.rects([l, y, r, bt], out);
+                } else {
+                    let x = l + (r - l) * ratio;
+                    a.rects([l, t, x, bt], out);
+                    b.rects([x, t, r, bt], out);
+                }
+            }
+        }
+    }
+
+    /// The pane next to `from` in a direction: the closest one that shares some of its edge,
+    /// preferring the one level with the middle of `from`. None at the edge.
+    fn neighbour(&self, from: PaneId, direction: Direction) -> Option<PaneId> {
+        const EPS: f32 = 1e-4;
+        let mut all = Vec::new();
+        self.rects([0.0, 0.0, 1.0, 1.0], &mut all);
+        let (_, me) = *all.iter().find(|(id, _)| *id == from)?;
+        let horizontal = matches!(direction, Direction::Left | Direction::Right);
+        // Position along the direction of travel (start, end), and across it.
+        let along = |r: &[f32; 4]| {
+            if horizontal {
+                (r[0], r[2])
+            } else {
+                (r[1], r[3])
+            }
+        };
+        let across = |r: &[f32; 4]| {
+            if horizontal {
+                (r[1], r[3])
+            } else {
+                (r[0], r[2])
+            }
+        };
+        let forward = matches!(direction, Direction::Right | Direction::Down);
+        let middle = (across(&me).0 + across(&me).1) / 2.0;
+        all.iter()
+            .filter(|(id, r)| {
+                let gap = if forward {
+                    along(r).0 - along(&me).1
+                } else {
+                    along(&me).0 - along(r).1
+                };
+                let overlap = across(r).1.min(across(&me).1) - across(r).0.max(across(&me).0);
+                *id != from && gap > -EPS && overlap > EPS
+            })
+            .min_by(|(_, x), (_, y)| {
+                let gap = |r: &[f32; 4]| {
+                    if forward {
+                        along(r).0 - along(&me).1
+                    } else {
+                        along(&me).0 - along(r).1
+                    }
+                };
+                let off = |r: &[f32; 4]| (((across(r).0 + across(r).1) / 2.0) - middle).abs();
+                (gap(x) + EPS)
+                    .partial_cmp(&(gap(y) + EPS))
+                    .unwrap()
+                    .then(off(x).partial_cmp(&off(y)).unwrap())
+            })
+            .map(|(id, _)| *id)
+    }
+
+    /// Moves the divider nearest to a pane that runs the given way, by `delta` of its
+    /// split, keeping both sides at least a tenth. False if the pane has no such divider.
+    fn move_divider(&mut self, target: PaneId, vertical: bool, delta: f32) -> bool {
+        let Layout::Split {
+            vertical: v,
+            ratio,
+            a,
+            b,
+        } = self
+        else {
+            return false;
+        };
+        let mut inside = Vec::new();
+        a.panes(&mut inside);
+        let child = if inside.contains(&target) { a } else { b };
+        if child.move_divider(target, vertical, delta) {
+            return true;
+        }
+        if *v != vertical {
+            return false;
+        }
+        *ratio = (*ratio + delta).clamp(0.1, 0.9);
+        true
+    }
+
+    /// Evens out every run of splits in the layout.
+    fn make_equal(&mut self) {
+        if let Layout::Split { vertical, .. } = self {
+            let dir = *vertical;
+            self.equalize(dir);
+            self.equal_parts(dir);
+        }
+    }
+
+    /// Goes through a run of splits going `dir` and evens out whatever hangs off it.
+    fn equal_parts(&mut self, dir: bool) {
+        match self {
+            Layout::Split { vertical, a, b, .. } if *vertical == dir => {
+                a.equal_parts(dir);
+                b.equal_parts(dir);
+            }
+            _ => self.make_equal(),
+        }
+    }
+
     /// Removes a pane, collapsing its parent. Returns false if this whole
     /// layout was that pane.
     fn remove(&mut self, target: PaneId) -> bool {
@@ -223,6 +350,15 @@ impl Layout {
 struct Tab {
     layout: Layout,
     focused: PaneId,
+    /// The pane filling the whole tab for now, while the rest are hidden.
+    zoomed: Option<PaneId>,
+}
+
+impl Tab {
+    /// The zoomed pane, if the zoom still holds: it must be the focused one.
+    fn zoom(&self) -> Option<PaneId> {
+        self.zoomed.filter(|id| *id == self.focused)
+    }
 }
 
 struct PaneEntry {
@@ -246,10 +382,18 @@ struct PaneEntry {
     pending_login: Option<PendingLogin>,
 }
 
-#[derive(Clone, Copy, PartialEq, Eq)]
+#[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
 enum InspectTarget {
     Root,
     Node(Id),
+}
+
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub(crate) enum Direction {
+    Left,
+    Right,
+    Up,
+    Down,
 }
 
 /// What is waiting for the answer to the close question.
@@ -263,6 +407,10 @@ enum CloseAsk {
 
 #[derive(Clone, PartialEq)]
 pub(crate) enum Command {
+    MakePanesEqual,
+    MoveDivider(Direction),
+    ZoomPane,
+    FocusPane(Direction),
     SplitRight,
     SplitDown,
     ClosePane,
@@ -317,6 +465,8 @@ pub(crate) enum Command {
     OpenPalette,
     OpenUrl(&'static str),
     About,
+    /// Forget the opened saved passwords, so the next one needed asks again.
+    LockPasswords,
     Quit,
     SessionManager,
     ToggleSessionManagerPreference,
@@ -406,6 +556,8 @@ pub struct App {
     location: ConfigLocation,
     config_error: Option<ConfigProblem>,
     save_error: Option<String>,
+    /// Set while the settings could not be saved and the program is about to stop.
+    unsaved: Option<overlays::UnsavedAsk>,
     last_failed_save: Option<Instant>,
     saver: saver::Saver,
     /// Held for as long as this window owns the config folder.
@@ -501,6 +653,10 @@ pub struct App {
     software_rendering: bool,
     last_frame_end: Instant,
     inspector: Option<InspectTarget>,
+    /// The sheet was drawn last frame.
+    sheet_open: bool,
+    /// Where the keyboard goes back to when the sheet closes. None gives it to the terminal.
+    sheet_return_focus: Option<egui::Id>,
     renaming: Option<(Id, String)>,
     paste_confirm: Option<(PaneId, String)>,
     /// An import with sessions that are already here, and their positions in it.
@@ -522,6 +678,10 @@ pub struct App {
     last_focus: Option<egui::Id>,
     last_focused_session: Option<Id>,
     pending_delete: Option<Id>,
+    /// Questions to draw over the settings sheet this frame, and where.
+    sheet_prompts: Vec<(PaneId, Rect)>,
+    /// A folder whose sessions are about to open all at once, waiting on the answer.
+    pending_connect_all: Option<Id>,
     /// Rows chosen with Ctrl or Shift as well as the selected one. Moving or deleting any of
     /// them takes them all.
     marked: Vec<Id>,
@@ -540,6 +700,8 @@ pub struct App {
     /// The proposal whose text has been scrolled to the end, so it can be approved.
     proposal_end_seen: Option<u64>,
     proposal_scroll_end: bool,
+    proposal_area: egui::Rect,
+    proposal_card_right: f32,
     /// The proposal the box showed last frame, and when that one first appeared.
     proposal_shown: Option<(u64, Option<std::time::Instant>)>,
     /// How long Approve stays off after the shown proposal changes. Tests set it.
@@ -784,6 +946,7 @@ impl App {
             location,
             config_error,
             save_error: None,
+            unsaved: None,
             last_failed_save: None,
             saver: saver::Saver::default(),
             _instance_lock: instance_lock.flatten(),
@@ -831,7 +994,7 @@ impl App {
             manager_pick: 0,
             manager_enter: false,
             new_session: None,
-            settings_section: inspector::SettingsSection::General,
+            settings_section: inspector::SettingsSection::Connection,
             settings_wants_focus: false,
             scroll_to_node: None,
             manager_position: None,
@@ -841,6 +1004,8 @@ impl App {
             software_rendering: false,
             last_frame_end: Instant::now(),
             inspector: None,
+            sheet_open: false,
+            sheet_return_focus: None,
             renaming: None,
             paste_confirm: None,
             pending_import: None,
@@ -857,6 +1022,8 @@ impl App {
             last_focus: None,
             last_focused_session: None,
             pending_delete: None,
+            sheet_prompts: Vec::new(),
+            pending_connect_all: None,
             marked: Vec::new(),
             copied_rows: None,
             #[cfg(test)]
@@ -867,6 +1034,8 @@ impl App {
             proposal_edit: None,
             proposal_end_seen: None,
             proposal_scroll_end: false,
+            proposal_area: egui::Rect::NOTHING,
+            proposal_card_right: 0.0,
             proposal_shown: None,
             approve_hold: agent::APPROVE_HOLD,
             vault,
@@ -1327,6 +1496,7 @@ impl App {
         self.tabs_mut().push(Tab {
             layout: Layout::Leaf(id),
             focused: id,
+            zoomed: None,
         });
         self.set_active_tab(self.tabs().len() - 1);
         self.claim_keyboard = Some(id);
@@ -1336,15 +1506,34 @@ impl App {
     fn open_saved(&mut self, id: Id) {
         // A saved password needs the vault open first; asking now beats failing
         // over to a password prompt the user thought they had dealt with.
+        // Only a connection that can use the password is worth asking for: serial never
+        // does, and Telnet or Raw only through a jump host.
         let needs_vault = self
             .config
             .resolve(id)
-            .and_then(|r| r.identity(&self.config).map(|i| i.has_password))
-            .unwrap_or(false);
+            .zip(self.config.session(id))
+            .is_some_and(|(r, s)| {
+                let uses_password = match s.target.protocol {
+                    Protocol::Ssh => true,
+                    Protocol::Telnet | Protocol::Raw => !r.jump_host.value.is_empty(),
+                    Protocol::Serial => false,
+                };
+                uses_password && r.identity(&self.config).is_some_and(|i| i.has_password)
+            });
         if needs_vault && self.vault.lock().unwrap().is_locked() {
+            let name = self
+                .config
+                .session(id)
+                .map(|s| s.name.clone())
+                .unwrap_or_default();
             self.unlock = Some(Unlock {
                 then_open: Some(id),
-                ..Default::default()
+                ..Unlock::because(
+                    format!(
+                        "{name} signs in with a saved password, and saved passwords are locked."
+                    ),
+                    "Skip opens the session and asks for the password there.",
+                )
             });
             return;
         }
@@ -1366,6 +1555,7 @@ impl App {
         let tab = self.current_tab_mut().expect("a tab in front");
         tab.layout.split(focused, new, vertical);
         tab.focused = new;
+        tab.zoomed = None;
         // Like a new tab, the new pane gets the keyboard from whatever had it.
         self.claim_keyboard = Some(new);
         self.claim_fresh = true;
@@ -1507,8 +1697,21 @@ impl App {
             }
             Command::Search => {
                 if let Some(entry) = focused.and_then(|id| self.panes.get_mut(&id)) {
-                    entry.search.open = !entry.search.open;
-                    ctx.memory_mut(|m| m.request_focus(egui::Id::unique("linecon-search")));
+                    // Open already: the keyboard goes to the box with its text selected,
+                    // as in a browser. Esc and the close button are what close it.
+                    entry.search.open = true;
+                    let field = panes::search_field_id(focused.unwrap());
+                    let len = entry.search.query.chars().count();
+                    let mut state =
+                        egui::text_edit::TextEditState::load(ctx, field).unwrap_or_default();
+                    state
+                        .cursor
+                        .set_char_range(Some(egui::text::CCursorRange::two(
+                            egui::text::CCursor::new(0),
+                            egui::text::CCursor::new(len),
+                        )));
+                    state.store(ctx, field);
+                    ctx.memory_mut(|m| m.request_focus(field));
                 }
             }
             Command::GlobalSettings => self.inspector = Some(InspectTarget::Root),
@@ -1548,6 +1751,41 @@ impl App {
                 };
                 self.palette_connections_only = false;
             }
+            Command::ZoomPane => {
+                if let Some(tab) = self.current_tab_mut() {
+                    let mut panes = Vec::new();
+                    tab.layout.panes(&mut panes);
+                    tab.zoomed = match tab.zoom() {
+                        Some(_) => None,
+                        None if panes.len() > 1 => Some(tab.focused),
+                        None => None,
+                    };
+                }
+            }
+            Command::FocusPane(direction) => {
+                if let Some(tab) = self.current_tab_mut() {
+                    if let Some(next) = tab.layout.neighbour(tab.focused, direction) {
+                        tab.focused = next;
+                        tab.zoomed = None;
+                    }
+                }
+            }
+            Command::MakePanesEqual => {
+                if let Some(tab) = self.current_tab_mut() {
+                    tab.layout.make_equal();
+                }
+            }
+            Command::MoveDivider(direction) => {
+                if let Some(tab) = self.current_tab_mut() {
+                    let (vertical, delta) = match direction {
+                        Direction::Left => (false, -DIVIDER_STEP),
+                        Direction::Right => (false, DIVIDER_STEP),
+                        Direction::Up => (true, -DIVIDER_STEP),
+                        Direction::Down => (true, DIVIDER_STEP),
+                    };
+                    tab.layout.move_divider(tab.focused, vertical, delta);
+                }
+            }
             Command::NextPane => self.step_pane(true),
             Command::PreviousPane => self.step_pane(false),
             Command::Copy => {
@@ -1560,6 +1798,10 @@ impl App {
             }
             Command::OpenUrl(url) => ctx.open_url(egui::OpenUrl::new_tab(url)),
             Command::About => self.about_open = true,
+            Command::LockPasswords => {
+                self.vault.lock().unwrap().lock();
+                self.info = Some("Saved passwords are locked.".to_string());
+            }
             Command::SessionManager => self.manager_open = !self.manager_open,
             Command::ToggleSessionManagerPreference => {
                 let window = !self.config.use_session_manager;
@@ -1572,9 +1814,15 @@ impl App {
             Command::RunSnippet(text) => self.run_snippet(&text),
             Command::ToggleFiles => self.toggle_files(),
             Command::SessionSettings => {
+                // An open sheet stays as it is, and another dialog keeps the keyboard.
+                if self.inspector.is_some()
+                    || self.new_session.is_some()
+                    || self.pending_delete.is_some()
+                {
+                    return;
+                }
                 let scope = self.snippet_scope();
                 self.inspector = Some(scope.map_or(InspectTarget::Root, InspectTarget::Node));
-                self.settings_section = inspector::SettingsSection::General;
                 self.settings_wants_focus = true;
             }
             Command::ExportSnippets => self.export_snippets(),
@@ -1683,6 +1931,7 @@ impl App {
     fn handle_shortcuts(&mut self, ctx: &egui::Context) {
         if self.new_session.is_some()
             || self.pending_delete.is_some()
+            || self.pending_connect_all.is_some()
             || self.pending_import.is_some()
             || self.close_ask.is_some()
         {
@@ -1704,6 +1953,14 @@ impl App {
             }
         }
         // The menu names one key for each direction.
+        for (key, direction) in [
+            (Key::ArrowDown, Direction::Down),
+            (Key::ArrowUp, Direction::Up),
+        ] {
+            if pressed(key, Modifiers::ALT | Modifiers::SHIFT) {
+                self.run_command(ctx, Command::MoveDivider(direction));
+            }
+        }
         if pressed(Key::ArrowDown, Modifiers::ALT) {
             self.run_command(ctx, Command::NextPane);
         }
@@ -1750,6 +2007,7 @@ impl App {
             if let Some(pos) = panes.iter().position(|p| *p == tab.focused) {
                 let step = if forward { 1 } else { panes.len() - 1 };
                 tab.focused = panes[(pos + step) % panes.len()];
+                tab.zoomed = None;
             }
         }
     }
@@ -1813,6 +2071,16 @@ impl App {
         self.current = 0;
         if !ctx.embed_viewports() && focus_gained(&ctx) {
             self.bring_to_front(0);
+        }
+        // The sheet has closed: the widget it took the keyboard from gets it back once nothing
+        // in front stops it taking it. egui keeps a closed modal in front for one more frame.
+        if !self.sheet_open && self.sheet_return_focus.is_some() {
+            if ctx.input(|i| i.pointer.any_pressed()) {
+                self.sheet_return_focus = None;
+            } else if ctx.memory(|m| m.top_modal_layer()).is_none() {
+                let id = self.sheet_return_focus.take().unwrap();
+                ctx.memory_mut(|m| m.request_focus(id));
+            }
         }
         self.check_saved();
         if self.front() == 0 {
@@ -1897,18 +2165,6 @@ impl App {
                 )
                 .show(ui, |ui| self.sidebar(ui, &chrome));
         }
-        if self.inspector.is_some() && !self.manager_open {
-            Panel::right("inspector")
-                .resizable(true)
-                .default_size(330.0)
-                .size_range(280.0..=560.0)
-                .frame(
-                    Frame::new()
-                        .fill(chrome.sidebar)
-                        .inner_margin(Margin::same(14)),
-                )
-                .show(ui, |ui| self.inspector_panel(ui, &chrome));
-        }
         // The tab row only shows with something to choose between.
         self.windows[0].last_rect = Some(ui.max_rect());
         self.windows[0].screen = ui.input(|i| i.viewport().inner_rect);
@@ -1978,6 +2234,10 @@ impl App {
     /// The palette, the paste question and the vault unlock box.
     pub(super) fn front_overlays_a(&mut self, ctx: &egui::Context, chrome: &Chrome) {
         self.overlay_drawn_in = Some(self.drawing);
+        if !self.manager_open {
+            self.settings_sheet(ctx, chrome);
+        }
+        self.sheet_prompt_cards(ctx, chrome);
         self.palette_overlay(ctx, chrome);
         self.paste_overlay(ctx, chrome);
         self.import_again_overlay(ctx, chrome);
@@ -1990,6 +2250,7 @@ impl App {
         self.agent_proposal_overlay(ctx, chrome);
         self.delete_login_overlay(ctx, chrome);
         self.close_ask_overlay(ctx, chrome);
+        self.unsaved_overlay(ctx, chrome);
         self.about_overlay(ctx, chrome);
         if self
             .new_session
@@ -2166,5 +2427,111 @@ mod tests {
             assert!((share(&l, id, false) - 0.7 / 3.0).abs() < 1e-5, "pane {id}");
         }
         assert!((share(&l, 3, false) - 0.3).abs() < 1e-5);
+    }
+
+    fn two_by_two() -> Layout {
+        // 1 | (2 over 3), then 4 beside 1.
+        let mut l = Layout::Leaf(1);
+        assert!(l.split(1, 2, false));
+        assert!(l.split(2, 3, true));
+        l
+    }
+
+    #[test]
+    fn a_divider_moves_a_step_and_stops_before_the_edge() {
+        let mut l = two_by_two();
+        assert!(l.move_divider(1, false, 0.05));
+        let Layout::Split { ratio, .. } = &l else {
+            panic!("a split");
+        };
+        assert!((ratio - 0.55).abs() < 1e-5);
+        for _ in 0..20 {
+            l.move_divider(1, false, 0.05);
+        }
+        let Layout::Split { ratio, .. } = &l else {
+            panic!("a split");
+        };
+        assert!((ratio - 0.9).abs() < 1e-5, "{ratio}");
+    }
+
+    #[test]
+    fn a_pane_moves_the_nearest_divider_going_its_way() {
+        let mut l = two_by_two();
+        // Pane 3 sits under pane 2, so up and down move their divider, not the outer one.
+        assert!(l.move_divider(3, true, -0.1));
+        // Left and right reach past it to the outer divider.
+        assert!(l.move_divider(3, false, 0.1));
+        let Layout::Split { ratio, b, .. } = &l else {
+            panic!("a split");
+        };
+        assert!((ratio - 0.6).abs() < 1e-5);
+        let Layout::Split { ratio, .. } = &**b else {
+            panic!("a split");
+        };
+        assert!((ratio - 0.4).abs() < 1e-5);
+        // Pane 1 has no divider going up or down.
+        assert!(!l.move_divider(1, true, 0.1));
+    }
+
+    #[test]
+    fn making_panes_equal_evens_every_run_in_the_tab() {
+        let mut l = Layout::Leaf(1);
+        for new in 2..=4 {
+            assert!(l.split(new - 1, new, false));
+        }
+        assert!(l.split(4, 5, true));
+        // Drag everything out of shape.
+        fn skew(l: &mut Layout) {
+            if let Layout::Split { ratio, a, b, .. } = l {
+                *ratio = 0.8;
+                skew(a);
+                skew(b);
+            }
+        }
+        skew(&mut l);
+        l.make_equal();
+        for id in 1..=3 {
+            assert!((share(&l, id, false) - 0.25).abs() < 1e-5, "pane {id}");
+        }
+        for id in [4, 5] {
+            assert!((share(&l, id, false) - 0.25).abs() < 1e-5, "pane {id}");
+            assert!((share(&l, id, true) - 0.5).abs() < 1e-5, "pane {id}");
+        }
+    }
+
+    #[test]
+    fn focus_goes_to_the_pane_next_to_it_in_that_direction() {
+        // 1 | (2 over 3)
+        let l = two_by_two();
+        use Direction::*;
+        assert_eq!(l.neighbour(1, Right), Some(2));
+        assert_eq!(l.neighbour(3, Left), Some(1));
+        assert_eq!(l.neighbour(3, Up), Some(2));
+        assert_eq!(l.neighbour(2, Down), Some(3));
+        // Nothing past an edge, and nothing above a pane that spans the height.
+        assert_eq!(l.neighbour(2, Right), None);
+        assert_eq!(l.neighbour(1, Left), None);
+        assert_eq!(l.neighbour(1, Up), None);
+        assert_eq!(l.neighbour(2, Up), None);
+        assert_eq!(l.neighbour(3, Down), None);
+    }
+
+    #[test]
+    fn focus_prefers_the_pane_level_with_the_middle() {
+        // (1 over 2) | (3 over 4), the left column split low, so pane 2 is short.
+        let mut l = Layout::Leaf(1);
+        assert!(l.split(1, 3, false));
+        assert!(l.split(1, 2, true));
+        assert!(l.split(3, 4, true));
+        let Layout::Split { a, .. } = &mut l else {
+            panic!("a split");
+        };
+        let Layout::Split { ratio, .. } = &mut **a else {
+            panic!("a split");
+        };
+        *ratio = 0.8;
+        // Pane 3 spans down to the middle: the middle of 3 is level with pane 1, not 2.
+        assert_eq!(l.neighbour(3, Direction::Left), Some(1));
+        assert_eq!(l.neighbour(4, Direction::Left), Some(2));
     }
 }

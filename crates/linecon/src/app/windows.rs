@@ -519,6 +519,16 @@ impl App {
             .rect_filled(central, CornerRadius::ZERO, background);
         if self.tabs().is_empty() || self.picking_new_tab() {
             self.empty_state(ui, central, chrome);
+        } else if let Some(id) = self.current_tab().and_then(|t| t.zoom()) {
+            self.draw_pane(ui, id, central, chrome);
+            let badge = RichText::new("Zoomed").small().color(chrome.muted);
+            ui.painter().text(
+                central.right_top() + vec2(-8.0, 6.0),
+                Align2::RIGHT_TOP,
+                badge.text(),
+                FontId::proportional(11.0),
+                chrome.muted,
+            );
         } else if let Some(layout) = self.current_tab().map(|t| t.layout.clone()) {
             // The copy only carries divider positions back. Nothing may change the
             // set of panes while drawing: closes wait in `closing` until afterwards.
