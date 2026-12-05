@@ -1,6 +1,7 @@
 # Status
 
 ## Done
+- "Lock saved passwords" in the command palette forgets the opened passwords again, for the encrypted file; connected sessions stay connected.
 - The unlock-saved-passwords prompt says why it appeared and what Skip does, labels its field, keeps Unlock greyed while the field is empty, and reports a wrong passphrase in plain words. Serial sessions, and Telnet or Raw sessions with no jump host, no longer ask for it.
 - Opening a session from the sidebar, a menu or the editor puts the keyboard in its terminal; a prompt that comes first keeps it until it closes.
 - In the session list the telnet, serial or raw tag keeps clear of the "···" settings button, so it can be read on the hovered and selected row.
@@ -16,7 +17,7 @@
 - Session tree with inheritance and provenance, config persistence, portable mode. Rows copy, paste and duplicate
   (Ctrl+C / Ctrl+V or right-click). New sessions go beside the selected one and can pick or make their login.
   Deleting a login that sessions use, or that has a saved password, asks first and says how many are affected.
-- Terminal window: sidebar, tabs, splits, palette, inspector, cards, themes and import, session
+- Terminal window: sidebar, tabs, splits, palette, settings sheet, cards, themes and import, session
   logs, broadcast, search, auto-reconnect. Quit, close tab and close pane ask while a session is connected. Tested headlessly only.
   logs, broadcast, search, auto-reconnect. Tested headlessly only. With more tabs than fit, the row scrolls
   (mouse wheel), the open tab stays in view, "+" stays at the right, and the all-tabs button lists every tab.
@@ -83,6 +84,12 @@
 - Dragging to select text starts at the point where the button went down, so a word pressed at its first letter is copied whole.
 - The serial baud rate can be typed (any whole number above zero, Enter to apply) as well as picked from the list, which now also has 300, 460800 and 921600. The box is named Baud rate for screen readers (#301, #302). The session file field is unchanged.
 - A font size or keepalive interval read from a file is held to the range the settings window offers (font 8 to 40, keepalive 0 to 3600 seconds), so an out-of-range value no longer crashes the window or stops keepalives.
+- Session and global settings open as a sheet over the window instead of a side panel, so the terminal keeps its size. Esc, Done or a click outside closes it and gives the keyboard back to the terminal, or to the sidebar row when no tab is open. Keys typed in the sheet no longer reach the device.
+- The settings sheet lists its sections down the left side: Connection, Terminal, Logging and SSH, plus Serial for serial sessions, Snippets for folders and global settings, and Logins for global settings. Only the settings scroll, and the sheet reopens on the section you last used.
+- A session's settings show SSH only for SSH sessions, and a serial session no longer shows a Login picker it would never use. Reconnect automatically moved from SSH to Connection, since it works for Telnet, Raw and serial sessions too. Saved settings are unchanged.
+- The settings sheet's header says what you are editing: a session's protocol, address and folder, how many sessions a folder holds, or that global settings apply to every session that does not set its own. A folder's Connection section has a Name field that renames it, and global settings no longer tag every row "default".
+- The settings sheet takes the keyboard when it opens. The section list is one Tab stop and Up and Down change section, Tab stays inside the sheet, and a screen reader hears it as a dialog named after what it edits, with a list of sections.
+- A password or host key question that arrives while the settings sheet is open now shows over the sheet and can be answered there, and the sheet stays open. So does the question before deleting a login. Session settings does nothing while the sheet or the New session dialog is already open.
 - Splitting a pane the same way again shares the row or column equally: three splits right give four panes of 25%.
 - Pane dividers move from the keyboard (Alt+Shift+Left/Right/Up/Down, or the Session menu), a double-click on a divider evens out its row or column, and Session, Make Panes Equal evens every split in the tab.
 - Zoom Pane (Ctrl+Shift+Z, Cmd+Z on macOS) fills the tab with the focused pane and marks the tab; the same key, a split, or moving to another pane puts the rest back. Focus Pane Left/Right/Up/Down (Ctrl+Shift+Alt+arrows, Cmd+Option+arrows on macOS) moves to the neighbouring pane.

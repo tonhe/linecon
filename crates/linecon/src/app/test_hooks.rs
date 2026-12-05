@@ -40,6 +40,28 @@ impl App {
         self.inspector = Some(InspectTarget::Node(id));
     }
 
+    /// What the settings are open on: `None` when closed, `Some(None)` for the global
+    /// settings, `Some(Some(id))` for a folder or session.
+    pub fn settings_open_for_test(&self) -> Option<Option<Id>> {
+        self.inspector.map(|t| match t {
+            InspectTarget::Root => None,
+            InspectTarget::Node(id) => Some(id),
+        })
+    }
+
+    /// The focused pane's terminal size, as (columns, rows).
+    pub fn focused_size_for_test(&self) -> (usize, usize) {
+        let id = self.focused_pane().expect("a focused pane");
+        let size = self.panes[&id].pane.shared.core.lock().unwrap().size();
+        (size.cols, size.rows)
+    }
+
+    /// Where the settings sheet was drawn last frame.
+    pub fn settings_sheet_rect_for_test(&self, ctx: &egui::Context) -> Option<egui::Rect> {
+        self.inspector?;
+        ctx.data(|d| d.get_temp::<egui::Rect>(egui::Id::unique(sheet::SHEET_ID)))
+    }
+
     pub fn config_mut_for_test(&mut self) -> &mut Config {
         &mut self.config
     }
@@ -434,6 +456,10 @@ impl App {
         self.unlock.as_ref().and_then(|u| u.error.clone())
     }
 
+    pub fn unlock_vault_for_test(&mut self, passphrase: &str) {
+        self.vault.lock().unwrap().unlock(passphrase).unwrap();
+    }
+
     pub fn vault_locked_for_test(&self) -> bool {
         self.vault.lock().unwrap().is_locked()
     }
@@ -522,6 +548,11 @@ impl App {
             Some(Err(e)) => self.save_failed(e),
             None => {}
         }
+    }
+
+    /// Waits for a save already handed to the saver's thread, without starting one.
+    pub fn wait_for_save_for_test(&mut self) {
+        let _ = self.saver.wait(std::time::Duration::from_secs(10));
     }
 
     pub fn unsaved_ask_pending_for_test(&self) -> bool {

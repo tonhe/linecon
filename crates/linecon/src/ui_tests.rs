@@ -149,7 +149,6 @@ fn inspector_shows_where_values_come_from() {
     h.run_steps(3);
     assert!(h.query_by_label("from Datacenter").is_some());
     assert!(h.query_all_by_label("default").count() > 1);
-    screenshot(&mut h, "inspector");
     h.get_by_label("SSH").click();
     h.run_steps(3);
     assert!(h.query_by_label("from Core switches").is_some());
@@ -166,7 +165,7 @@ fn clearing_an_override_returns_to_inheriting() {
     h.get_by_label("Terminal").click();
     h.run_steps(3);
     assert!(h.query_by_label("set here").is_some());
-    h.get_all_by_label("×").nth(1).unwrap().click();
+    clear_button_of_row(&h, "Theme").click();
     h.run_steps(3);
     let overrides = h.state_mut().config.overrides_mut(id).unwrap().clone();
     assert_eq!(overrides.theme, None);
@@ -2980,7 +2979,12 @@ fn the_menus_run_the_same_commands_as_the_shortcuts() {
     h.run_steps(3);
     h.get_by_label_contains("Preferences").click();
     h.run_steps(3);
-    h.get_by_label("Global settings");
+    // The sheet opened: its dialog is named after what it edits.
+    h.get(
+        egui_kittest::kittest::By::new()
+            .role(egui::accesskit::Role::Dialog)
+            .label("Global settings"),
+    );
 }
 
 #[test]
@@ -3589,7 +3593,7 @@ fn settings_are_split_into_sections() {
     let mut h = harness(s.app);
     h.run_steps(3);
     h.get_by_label("Protocol");
-    h.get_by_label("Changes are saved");
+    h.get_by_label("Changes are saved as you type");
     assert!(h.query_by_label("Theme").is_none());
     h.get_by_label("Terminal").click();
     h.run_steps(3);
@@ -3794,13 +3798,18 @@ fn the_first_key_after_a_field_closes_reaches_the_device() {
     h.state_mut()
         .run_command_for_test(&ctx, crate::app::Command::GlobalSettings);
     h.run_steps(3);
-    h.get_all_by_role(egui::accesskit::Role::TextInput)
-        .last()
-        .unwrap()
-        .click();
+    // A field in the settings, which are in front of the terminal.
+    h.get_by_label("SSH").click();
+    h.run_steps(3);
+    row_control(
+        &h,
+        egui::accesskit::Role::MultilineTextInput,
+        "Port forwards",
+    )
+    .click();
     h.run_steps(3);
     assert!(h.ctx.memory(|m| m.focused()).is_some(), "no field has it");
-    h.get_all_by_label("×").next().unwrap().click();
+    h.get_by_label("Close settings").click();
     assert!(h.run_ok().is_some());
     assert!(h.query_by_label("Global settings").is_none(), "still open");
     h.event(egui::Event::Text("e".into()));
@@ -5191,6 +5200,16 @@ fn the_log_bar_can_be_dismissed_opens_log_settings_and_clears_when_logging_start
         "Logging",
         "Log settings should open the Logging settings"
     );
+    // The settings sheet is modal: it is open over the pane, and closes before the bar's x
+    // can be reached.
+    assert_eq!(
+        h.state().settings_open_for_test(),
+        Some(None),
+        "Log settings should open the settings sheet"
+    );
+    h.get_by_label("Close settings").click();
+    h.run_steps(3);
+    assert_eq!(h.state().settings_open_for_test(), None);
     h.get_by_label("Dismiss log warning").click();
     h.run_steps(3);
     assert!(
@@ -6144,6 +6163,7 @@ fn deleting_a_used_login_asks_and_names_what_is_affected() {
     let (app, ops) = app_with_used_login();
     let mut h = harness(app);
     h.run_steps(3);
+    choose_section(&mut h, "Logins");
     h.get_by_label("ops").click();
     h.run_steps(3);
     h.get_by_label("Delete login").scroll_to_me();
@@ -6175,6 +6195,7 @@ fn a_login_nothing_uses_is_deleted_without_asking() {
     app.inspect_root_for_test();
     let mut h = harness(app);
     h.run_steps(3);
+    choose_section(&mut h, "Logins");
     h.get_by_label("spare").click();
     h.run_steps(3);
     h.get_by_label("Delete login").scroll_to_me();
@@ -7883,6 +7904,1801 @@ fn a_serial_port_without_access_or_in_use_says_what_to_do() {
     h.get_by_label("COM3 is in use by another program. Close it there and try again.");
 }
 
+/// The control a row's label names, found by its role.
+fn row_control<'a>(
+    h: &'a Harness<'static, App>,
+    role: egui::accesskit::Role,
+    label: &'a str,
+) -> egui_kittest::Node<'a> {
+    use egui_kittest::kittest::By;
+    h.get(By::new().role(role).label(label))
+}
+
+/// The "×" on the same line as a row's label, which stops the override.
+fn clear_button_of_row<'a>(h: &'a Harness<'static, App>, label: &'a str) -> egui_kittest::Node<'a> {
+    use egui_kittest::kittest::NodeT;
+    let y = |n: &egui_kittest::Node<'_>| {
+        let r = n.accesskit_node().bounding_box().unwrap();
+        (r.y0 + r.y1) / 2.0
+    };
+    let row = h.get(egui_kittest::kittest::By::new().predicate(move |n| {
+        n.role() == egui::accesskit::Role::Label
+            && (n.label().as_deref() == Some(label) || n.value().as_deref() == Some(label))
+    }));
+    let at = y(&row);
+    h.get_all_by_label("×")
+        .find(|n| (y(n) - at).abs() < 8.0)
+        .expect("a × on the row")
+}
+
+/// The settings editor must write exactly the file today's editor writes. The expected
+/// text here is fixed: a change to it means old versions may not read new files.
+#[test]
+fn sheet_edits_write_the_same_file() {
+    use egui::accesskit::Role;
+    let mut s = sample();
+    let id = s.core_sw;
+    s.app.inspect(id);
+    let mut h = harness(s.app);
+    h.run_steps(3);
+
+    row_control(&h, Role::TextInput, "Name").focus();
+    h.run_steps(2);
+    row_control(&h, Role::TextInput, "Name").type_text("core-sw1-lab");
+    h.run_steps(2);
+    row_control(&h, Role::TextInput, "Host").focus();
+    h.run_steps(2);
+    row_control(&h, Role::TextInput, "Host").type_text("10.20.0.9");
+    h.run_steps(2);
+
+    h.get_by_label("Terminal").click();
+    h.run_steps(3);
+    row_control(&h, Role::ComboBox, "Theme").click();
+    h.run_steps(3);
+    h.get_by_label("Nord").click();
+    h.run_steps(3);
+    assert_eq!(
+        h.state()
+            .config
+            .session(id)
+            .unwrap()
+            .settings
+            .theme
+            .as_deref(),
+        Some("Nord")
+    );
+
+    h.get_by_label("Logging").click();
+    h.run_steps(3);
+    row_control(&h, Role::CheckBox, "Session logging").click();
+    h.run_steps(3);
+
+    h.get_by_label("SSH").click();
+    h.run_steps(3);
+    row_control(&h, Role::MultilineTextInput, "Port forwards").focus();
+    h.run_steps(2);
+    row_control(&h, Role::MultilineTextInput, "Port forwards").type_text("L8080 localhost:80");
+    h.run_steps(3);
+
+    h.get_by_label("Terminal").click();
+    h.run_steps(3);
+    clear_button_of_row(&h, "Theme").click();
+    h.run_steps(3);
+    assert_eq!(h.state().config.session(id).unwrap().settings.theme, None);
+
+    h.state_mut().save_for_test();
+    let saved = std::fs::read_to_string(h.state().config_file_for_test()).unwrap();
+    let expected = r#"appearance = "auto"
+next_id = 11
+
+[settings]
+
+[[nodes]]
+kind = "folder"
+id = 1
+name = "Datacenter"
+collapsed = false
+
+[nodes.settings]
+theme = "Tokyo Night"
+
+[[nodes.children]]
+kind = "folder"
+id = 2
+name = "Core switches"
+collapsed = false
+
+[nodes.children.settings]
+legacy_algorithms = true
+
+[[nodes.children.children]]
+kind = "session"
+id = 3
+name = "core-sw1-lab"
+
+[nodes.children.children.target]
+protocol = "ssh"
+host = "10.20.0.9"
+
+[nodes.children.children.settings]
+port_forwards = ["L8080 localhost:80"]
+logging = false
+
+[[nodes.children.children]]
+kind = "session"
+id = 4
+name = "core-sw2"
+
+[nodes.children.children.target]
+protocol = "ssh"
+host = "10.20.0.3"
+
+[nodes.children.children.settings]
+
+[[nodes.children]]
+kind = "folder"
+id = 5
+name = "Edge"
+collapsed = false
+
+[nodes.children.settings]
+
+[[nodes.children.children]]
+kind = "session"
+id = 6
+name = "edge-rtr1"
+
+[nodes.children.children.target]
+protocol = "ssh"
+host = "10.20.1.1"
+
+[nodes.children.children.settings]
+
+[[nodes]]
+kind = "folder"
+id = 7
+name = "Branch office"
+collapsed = false
+
+[nodes.settings]
+
+[[nodes.children]]
+kind = "session"
+id = 8
+name = "br-sw1"
+
+[nodes.children.target]
+protocol = "ssh"
+host = "172.16.4.2"
+
+[nodes.children.settings]
+
+[[nodes.children]]
+kind = "session"
+id = 9
+name = "console-server"
+
+[nodes.children.target]
+protocol = "telnet"
+host = "172.16.4.9"
+port = 2003
+
+[nodes.children.settings]
+
+[[nodes]]
+kind = "session"
+id = 10
+name = "Bench console"
+
+[nodes.target]
+protocol = "serial"
+host = ""
+line = "/dev/ttyUSB0"
+
+[nodes.settings]
+"#;
+    assert_eq!(saved, expected, "the saved file changed:\n{saved}");
+}
+
+/// Opening the settings must not take room from the terminal, so the device never sees a
+/// resize.
+#[test]
+fn sheet_does_not_resize_the_terminal() {
+    let mut s = sample();
+    s.app
+        .add_demo_tab("core-sw1", Some(s.core_sw), SHOW_VERSION);
+    let mut h = harness(s.app);
+    h.run_steps(3);
+    let before = h.state().focused_size_for_test();
+    let ctx = h.ctx.clone();
+    h.state_mut()
+        .run_command_for_test(&ctx, crate::app::Command::SessionSettings);
+    h.run_steps(4);
+    assert!(h.state().settings_open_for_test().is_some(), "never opened");
+    let open = h.state().focused_size_for_test();
+    assert_eq!(before, open, "opening the settings resized the terminal");
+    h.key_press(egui::Key::Escape);
+    h.run_steps(4);
+    assert_eq!(h.state().settings_open_for_test(), None, "never closed");
+    let after = h.state().focused_size_for_test();
+    assert_eq!(before, after, "closing the settings resized the terminal");
+}
+
+/// A device on a local port that hands back each read, after an empty one on connect.
+fn recording_peer() -> (u16, std::sync::mpsc::Receiver<Vec<u8>>) {
+    use std::io::Read;
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let port = listener.local_addr().unwrap().port();
+    let (tx, rx) = std::sync::mpsc::channel();
+    std::thread::spawn(move || {
+        let (mut stream, _) = listener.accept().unwrap();
+        tx.send(Vec::new()).unwrap();
+        let mut buf = [0u8; 64];
+        while let Ok(n) = stream.read(&mut buf) {
+            if n == 0 || tx.send(buf[..n].to_vec()).is_err() {
+                break;
+            }
+        }
+    });
+    (port, rx)
+}
+
+/// A saved raw session on a recording peer, opened in a tab and connected.
+fn open_recorded_session() -> (
+    Harness<'static, App>,
+    Id,
+    std::sync::mpsc::Receiver<Vec<u8>>,
+) {
+    let (port, rx) = recording_peer();
+    let mut app = App::new(location());
+    let id = app
+        .config
+        .add_session(
+            None,
+            "bench",
+            Target {
+                protocol: Protocol::Raw,
+                host: "127.0.0.1".into(),
+                port: Some(port),
+                line: String::new(),
+            },
+        )
+        .unwrap();
+    let mut h = harness(app);
+    h.run_steps(3);
+    h.state_mut().open_saved_for_test(id);
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(20);
+    while rx.try_recv().is_err() {
+        assert!(std::time::Instant::now() < deadline, "never connected");
+        h.step();
+        std::thread::sleep(std::time::Duration::from_millis(20));
+    }
+    let until = std::time::Instant::now() + std::time::Duration::from_millis(300);
+    while std::time::Instant::now() < until {
+        h.step();
+        std::thread::sleep(std::time::Duration::from_millis(20));
+    }
+    (h, id, rx)
+}
+
+/// Everything the device received in the next half second.
+fn received(h: &mut Harness<'static, App>, rx: &std::sync::mpsc::Receiver<Vec<u8>>) -> Vec<u8> {
+    let mut got = Vec::new();
+    let until = std::time::Instant::now() + std::time::Duration::from_millis(500);
+    while std::time::Instant::now() < until {
+        h.step();
+        while let Ok(bytes) = rx.try_recv() {
+            got.extend(bytes);
+        }
+        std::thread::sleep(std::time::Duration::from_millis(20));
+    }
+    got
+}
+
+/// What the device gets, waiting as long as a busy machine needs for `want` bytes.
+fn received_until(
+    h: &mut Harness<'static, App>,
+    rx: &std::sync::mpsc::Receiver<Vec<u8>>,
+    want: usize,
+) -> Vec<u8> {
+    let mut got = Vec::new();
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
+    while got.len() < want && std::time::Instant::now() < deadline {
+        h.step();
+        while let Ok(bytes) = rx.try_recv() {
+            got.extend(bytes);
+        }
+        std::thread::sleep(std::time::Duration::from_millis(20));
+    }
+    // Anything more that was on its way, too.
+    got.extend(received(h, rx));
+    got
+}
+
+fn open_session_settings(h: &mut Harness<'static, App>) {
+    let ctx = h.ctx.clone();
+    h.state_mut()
+        .run_command_for_test(&ctx, crate::app::Command::SessionSettings);
+    h.run_steps(4);
+}
+
+#[test]
+fn sheet_opens_over_the_window() {
+    use egui::accesskit::Role;
+    let mut s = sample();
+    let id = s.core_sw;
+    s.app.add_demo_tab("core-sw1", Some(id), SHOW_VERSION);
+    let mut h = harness(s.app);
+    h.run_steps(3);
+    open_session_settings(&mut h);
+    assert_eq!(h.state().settings_open_for_test(), Some(Some(id)));
+    {
+        use egui_kittest::kittest::NodeT;
+        let name = row_control(&h, Role::TextInput, "Name");
+        assert_eq!(name.value().as_deref(), Some("core-sw1"));
+        assert!(
+            name.accesskit_node().is_focused(),
+            "the Name field has no keyboard"
+        );
+    }
+    let ctx = h.ctx.clone();
+    let rect = h
+        .state()
+        .settings_sheet_rect_for_test(&ctx)
+        .expect("no sheet");
+    let window = egui::vec2(1180.0, 720.0) / 2.0;
+    assert!(
+        (rect.center().to_vec2() - window).length() <= 1.0,
+        "not centred: {rect:?}"
+    );
+    assert!(
+        rect.width() <= 760.0 + 1.0 && rect.height() <= 560.0 + 1.0,
+        "{rect:?}"
+    );
+    screenshot(&mut h, "settings-sheet");
+}
+
+#[test]
+fn sheet_saves_as_you_type() {
+    use egui::accesskit::Role;
+    let mut s = sample();
+    let id = s.core_sw;
+    s.app.inspect(id);
+    let mut h = harness(s.app);
+    h.run_steps(3);
+    h.get_by_label("Changes are saved as you type");
+    row_control(&h, Role::TextInput, "Name").focus();
+    h.run_steps(2);
+    row_control(&h, Role::TextInput, "Name").type_text("core-sw1-lab");
+    h.run_steps(3);
+    h.get_by_label("Saving…");
+    assert_eq!(h.state().config.session(id).unwrap().name, "core-sw1-lab");
+    // The sidebar row behind the sheet shows the new name too.
+    assert!(h.query_all_by_label("core-sw1-lab").count() >= 2);
+}
+
+#[test]
+fn sheet_closes_four_ways() {
+    let s = sample();
+    let id = s.core_sw;
+    let mut h = harness(s.app);
+    h.run_steps(3);
+    let open = |h: &mut Harness<'static, App>| {
+        h.state_mut().inspect(id);
+        h.run_steps(4);
+        assert_eq!(h.state().settings_open_for_test(), Some(Some(id)));
+    };
+
+    open(&mut h);
+    h.key_press(egui::Key::Escape);
+    h.run_steps(3);
+    assert_eq!(h.state().settings_open_for_test(), None, "Esc");
+
+    open(&mut h);
+    h.get_by_label("Done").click();
+    h.run_steps(3);
+    assert_eq!(h.state().settings_open_for_test(), None, "Done");
+
+    open(&mut h);
+    h.get_by_label("Close settings").click();
+    h.run_steps(3);
+    assert_eq!(h.state().settings_open_for_test(), None, "the close button");
+
+    open(&mut h);
+    let ctx = h.ctx.clone();
+    let rect = h.state().settings_sheet_rect_for_test(&ctx).unwrap();
+    let outside = egui::pos2(rect.left() / 2.0, rect.top() / 2.0);
+    h.event(egui::Event::PointerMoved(outside));
+    h.event(egui::Event::PointerButton {
+        pos: outside,
+        button: egui::PointerButton::Primary,
+        pressed: true,
+        modifiers: egui::Modifiers::NONE,
+    });
+    h.event(egui::Event::PointerButton {
+        pos: outside,
+        button: egui::PointerButton::Primary,
+        pressed: false,
+        modifiers: egui::Modifiers::NONE,
+    });
+    h.run_steps(3);
+    assert_eq!(h.state().settings_open_for_test(), None, "a click outside");
+}
+
+#[test]
+fn sheet_esc_closes_an_open_list_first() {
+    use egui::accesskit::Role;
+    let mut s = sample();
+    let id = s.core_sw;
+    s.app.inspect(id);
+    let mut h = harness(s.app);
+    h.run_steps(3);
+    h.get_by_label("Terminal").click();
+    h.run_steps(3);
+    row_control(&h, Role::ComboBox, "Theme").click();
+    h.run_steps(3);
+    h.get_by_label("Nord");
+    h.key_press(egui::Key::Escape);
+    h.run_steps(3);
+    assert!(h.query_by_label("Nord").is_none(), "the list is still open");
+    assert_eq!(h.state().settings_open_for_test(), Some(Some(id)));
+    h.key_press(egui::Key::Escape);
+    h.run_steps(3);
+    assert_eq!(h.state().settings_open_for_test(), None);
+}
+
+#[test]
+fn sheet_connect_saves_closes_and_opens() {
+    use egui::accesskit::Role;
+    let port = listening_peer();
+    let mut app = App::new(location());
+    let id = app
+        .config
+        .add_session(
+            None,
+            "bench",
+            Target {
+                protocol: Protocol::Raw,
+                host: "127.0.0.9".into(),
+                port: Some(port),
+                line: String::new(),
+            },
+        )
+        .unwrap();
+    app.inspect(id);
+    let mut h = harness(app);
+    h.run_steps(3);
+    row_control(&h, Role::TextInput, "Host").focus();
+    h.run_steps(2);
+    row_control(&h, Role::TextInput, "Host").type_text("127.0.0.1");
+    h.run_steps(2);
+    h.get_by_label("Connect").click();
+    h.run_steps(3);
+    assert_eq!(h.state().settings_open_for_test(), None, "still open");
+    assert_eq!(h.state().tab_count_for_test(), 1, "no tab opened");
+    // Connect hands the file to the saver's thread; wait for that write, start no other.
+    h.state_mut().wait_for_save_for_test();
+    let saved = std::fs::read_to_string(h.state().config_file_for_test()).unwrap();
+    assert!(saved.contains("host = \"127.0.0.1\""), "{saved}");
+}
+
+#[test]
+fn sheet_enter_does_not_connect() {
+    use egui::accesskit::Role;
+    let mut s = sample();
+    let id = s.core_sw;
+    s.app.inspect(id);
+    let mut h = harness(s.app);
+    h.run_steps(3);
+    row_control(&h, Role::TextInput, "Host").focus();
+    h.run_steps(2);
+    h.key_press(egui::Key::Enter);
+    h.run_steps(3);
+    assert_eq!(h.state().settings_open_for_test(), Some(Some(id)));
+    assert_eq!(h.state().tab_count_for_test(), 0);
+}
+
+#[test]
+fn sheet_keys_do_not_reach_the_device() {
+    let (mut h, id, rx) = open_recorded_session();
+    let core = h
+        .state_mut()
+        .config
+        .add_session(None, "core-sw1", target("10.20.0.2"))
+        .unwrap();
+    h.run_steps(3);
+    open_session_settings(&mut h);
+    assert_eq!(h.state().settings_open_for_test(), Some(Some(id)));
+    h.ctx.memory_mut(|m| {
+        if let Some(f) = m.focused() {
+            m.surrender_focus(f);
+        }
+    });
+    h.event(egui::Event::Text("x".into()));
+    h.run_steps(2);
+    assert_eq!(received(&mut h, &rx), b"", "a key went through the sheet");
+
+    // A click on a row behind the sheet only closes the sheet.
+    let tabs = h.state().tab_count_for_test();
+    h.get_by_label("core-sw1").click();
+    h.run_steps(3);
+    assert_eq!(h.state().settings_open_for_test(), None);
+    assert_ne!(
+        h.state().selected_for_test(),
+        Some(core),
+        "the row was selected"
+    );
+    assert_eq!(h.state().tab_count_for_test(), tabs, "the row was opened");
+}
+
+#[test]
+fn sheet_terminal_keeps_drawing() {
+    let mut s = sample();
+    s.app
+        .add_demo_tab("core-sw1", Some(s.core_sw), SHOW_VERSION);
+    let mut h = harness(s.app);
+    h.run_steps(3);
+    open_session_settings(&mut h);
+    h.state_mut()
+        .feed_focused_for_test(b"\r\nlink state changed\r\n");
+    h.run_steps(3);
+    assert!(h.state().settings_open_for_test().is_some());
+    assert!(h.state().focused_screen_contains("link state changed"));
+}
+
+#[test]
+fn sheet_opens_over_the_session_manager() {
+    let mut s = sample();
+    let id = s.core_sw;
+    s.app.open_manager_for_test();
+    let mut h = harness(s.app);
+    h.run_steps(3);
+    h.state_mut().inspect(id);
+    h.run_steps(4);
+    let ctx = h.ctx.clone();
+    assert!(
+        h.state().settings_sheet_rect_for_test(&ctx).is_some(),
+        "no sheet with the Session Manager open"
+    );
+}
+
+#[test]
+fn sheet_gives_the_keyboard_back() {
+    let (mut h, _id, rx) = open_recorded_session();
+    h.event(egui::Event::Text("a".into()));
+    h.run_steps(2);
+    open_session_settings(&mut h);
+    h.key_press(egui::Key::Escape);
+    h.run_steps(3);
+    assert_eq!(h.state().settings_open_for_test(), None);
+    h.event(egui::Event::Text("b".into()));
+    h.run_steps(2);
+    assert_eq!(received_until(&mut h, &rx, 2), b"ab");
+}
+
+#[test]
+fn sheet_gives_focus_back_to_the_sidebar_row() {
+    let s = sample();
+    let mut h = harness(s.app);
+    h.run_steps(3);
+    h.get_by_label("core-sw1").click();
+    h.run_steps(2);
+    assert!(has_keyboard(&h, "core-sw1"));
+    h.get_by_label("core-sw1").click_secondary();
+    h.run_steps(3);
+    h.get_by_label("Settings").click();
+    h.run_steps(4);
+    assert!(h.state().settings_open_for_test().is_some(), "never opened");
+    h.key_press(egui::Key::Escape);
+    h.run_steps(3);
+    assert_eq!(h.state().settings_open_for_test(), None);
+    assert!(has_keyboard(&h, "core-sw1"), "the row lost the keyboard");
+}
+
+/// A node's place on screen, in points.
+fn rect_of(h: &Harness<'static, App>, n: &egui_kittest::Node<'_>) -> egui::Rect {
+    use egui_kittest::kittest::NodeT;
+    let b = n.accesskit_node().bounding_box().expect("drawn");
+    let ppp = h.ctx.pixels_per_point();
+    egui::Rect::from_min_max(
+        egui::pos2(b.x0 as f32, b.y0 as f32) / ppp,
+        egui::pos2(b.x1 as f32, b.y1 as f32) / ppp,
+    )
+}
+
+/// The sheet's own rect, from the last frame.
+fn sheet_rect(h: &Harness<'static, App>) -> egui::Rect {
+    let ctx = h.ctx.clone();
+    h.state()
+        .settings_sheet_rect_for_test(&ctx)
+        .expect("no sheet")
+}
+
+/// Everything in the sheet left of this belongs to the section list or the header.
+const SECTION_LIST_EDGE: f32 = 16.0 + 150.0;
+
+/// The sheet's section list, top to bottom: each section's name, its rect and whether it
+/// is the one shown.
+fn sheet_sections(h: &Harness<'static, App>) -> Vec<(String, egui::Rect, bool)> {
+    use egui::accesskit::Role;
+    use egui_kittest::kittest::NodeT;
+    let sheet = sheet_rect(h);
+    let done = rect_of(h, &h.get_by_label("Done"));
+    let mut found: Vec<(String, egui::Rect, bool)> = h
+        .query_all(egui_kittest::kittest::By::new().role(Role::ListItem))
+        .filter_map(|n| {
+            let r = rect_of(h, &n);
+            let in_list = sheet.contains(r.min)
+                && r.min.x < sheet.left() + SECTION_LIST_EDGE
+                && r.max.y < done.top()
+                && n.accesskit_node()
+                    .label()
+                    .is_some_and(|l| l != "Close settings");
+            in_list.then(|| {
+                let a = n.accesskit_node();
+                (
+                    a.label().unwrap().to_string(),
+                    r,
+                    a.is_selected() == Some(true),
+                )
+            })
+        })
+        .collect();
+    found.sort_by(|a, b| {
+        (a.1.top(), a.1.left())
+            .partial_cmp(&(b.1.top(), b.1.left()))
+            .unwrap()
+    });
+    found
+}
+
+fn section_names(h: &Harness<'static, App>) -> Vec<String> {
+    sheet_sections(h).into_iter().map(|s| s.0).collect()
+}
+
+/// The section the sheet shows now.
+fn current_section(h: &Harness<'static, App>) -> String {
+    let current: Vec<String> = sheet_sections(h)
+        .into_iter()
+        .filter(|s| s.2)
+        .map(|s| s.0)
+        .collect();
+    assert_eq!(current.len(), 1, "one section is marked: {current:?}");
+    current[0].clone()
+}
+
+fn choose_section(h: &mut Harness<'static, App>, name: &str) {
+    use egui::accesskit::Role;
+    let sheet = sheet_rect(h);
+    let ppp = h.ctx.pixels_per_point() as f64;
+    let edge = (sheet.left() + SECTION_LIST_EDGE) as f64 * ppp;
+    h.get(
+        egui_kittest::kittest::By::new()
+            .role(Role::ListItem)
+            .label(name)
+            .predicate(move |n| n.bounding_box().is_some_and(|b| b.x0 < edge)),
+    )
+    .click();
+    h.run_steps(3);
+}
+
+/// How many times each setting's name appears in the settings area of the sheet: as a
+/// row label, or as the name of a checkbox or disclosure that has no separate label.
+fn settings_shown(h: &Harness<'static, App>) -> std::collections::HashMap<String, usize> {
+    use egui::accesskit::Role;
+    use egui_kittest::kittest::NodeT;
+    let sheet = sheet_rect(h);
+    let mut labels = std::collections::HashMap::<String, usize>::new();
+    let mut others = std::collections::HashMap::<String, usize>::new();
+    for n in h.query_all(egui_kittest::kittest::By::new().predicate(|_| true)) {
+        let a = n.accesskit_node();
+        // A label's text is its value; a control's name is its label.
+        let Some(name) = a.label().or_else(|| a.value()) else {
+            continue;
+        };
+        if a.bounding_box().is_none() {
+            continue;
+        }
+        let r = rect_of(h, &n);
+        if r.min.x < sheet.left() + SECTION_LIST_EDGE || r.max.x > sheet.right() {
+            continue;
+        }
+        match a.role() {
+            Role::Label => *labels.entry(name.to_string()).or_default() += 1,
+            Role::CheckBox | Role::DisclosureTriangle => {
+                *others.entry(name.to_string()).or_default() += 1
+            }
+            _ => {}
+        }
+    }
+    for (name, count) in others {
+        labels.entry(name).or_insert(count);
+    }
+    labels
+}
+
+/// Every setting is in exactly one section, and each target has the sections it should,
+/// in order (FR-006, SC-002).
+#[test]
+fn sheet_has_every_setting() {
+    const TERMINAL: &[&str] = &[
+        "Theme",
+        "Font size",
+        "Scrollback lines",
+        "Copy on select",
+        "Highlight states and addresses",
+    ];
+    const LOGGING: &[&str] = &[
+        "Session logging",
+        "Log folder",
+        "File name",
+        "Add to a log with the same name",
+        "Raw: keep escape sequences",
+        "Start of each line",
+        "On connect",
+        "On disconnect",
+        "New file",
+        "Also past this many MB (0: no limit)",
+    ];
+    const SSH: &[&str] = &[
+        "Legacy algorithms",
+        "Algorithm order",
+        "Ciphers",
+        "Key exchange",
+        "Host keys",
+        "Jump host",
+        "Port forwards",
+        "Keepalive seconds",
+    ];
+    const SERIAL: &[&str] = &[
+        "Console preset",
+        "Baud rate",
+        "Data bits",
+        "Parity",
+        "Flow control",
+    ];
+    const SNIPPETS: &[&str] = &["Snippets"];
+    const LOGINS: &[&str] = &["All logins"];
+    let sample_app = sample();
+    let core_sw = sample_app.core_sw;
+    let bench = session_named(&sample_app.app, "Bench console").unwrap();
+    let datacenter = sample_app
+        .app
+        .config
+        .nodes
+        .iter()
+        .find(|n| n.name() == "Datacenter")
+        .unwrap()
+        .id();
+    type Sections<'a> = Vec<(&'a str, &'a [&'a str])>;
+    let targets: Vec<(&str, Option<Id>, Sections)> = vec![
+        (
+            "an SSH session",
+            Some(core_sw),
+            vec![
+                (
+                    "Connection",
+                    &[
+                        "Name",
+                        "Protocol",
+                        "Host",
+                        "Port",
+                        "Login",
+                        "Reconnect automatically",
+                    ][..],
+                ),
+                ("Terminal", TERMINAL),
+                ("Logging", LOGGING),
+                ("SSH", SSH),
+            ],
+        ),
+        (
+            "a serial session",
+            Some(bench),
+            vec![
+                (
+                    "Connection",
+                    &[
+                        "Name",
+                        "Protocol",
+                        "Serial device",
+                        "Reconnect automatically",
+                    ][..],
+                ),
+                ("Terminal", TERMINAL),
+                ("Logging", LOGGING),
+                ("Serial", SERIAL),
+            ],
+        ),
+        (
+            "a folder",
+            Some(datacenter),
+            vec![
+                (
+                    "Connection",
+                    &["Name", "Login", "Reconnect automatically"][..],
+                ),
+                ("Terminal", TERMINAL),
+                ("Logging", LOGGING),
+                ("SSH", SSH),
+                ("Serial", SERIAL),
+                ("Snippets", SNIPPETS),
+            ],
+        ),
+        (
+            "global settings",
+            None,
+            vec![
+                (
+                    "Connection",
+                    &[
+                        "Login",
+                        "Always trust and remember new host keys",
+                        "Reconnect automatically",
+                    ][..],
+                ),
+                ("Terminal", TERMINAL),
+                ("Logging", LOGGING),
+                ("SSH", SSH),
+                ("Serial", SERIAL),
+                ("Snippets", SNIPPETS),
+                ("Logins", LOGINS),
+            ],
+        ),
+    ];
+    for (what, target, sections) in targets {
+        let mut app = sample().app;
+        match target {
+            Some(id) => app.inspect(id),
+            None => app.inspect_root_for_test(),
+        }
+        let mut h = harness(app);
+        h.run_steps(3);
+        let names: Vec<&str> = sections.iter().map(|s| s.0).collect();
+        assert_eq!(section_names(&h), names, "sections of {what}");
+        let mut shown = Vec::new();
+        for (section, _) in &sections {
+            choose_section(&mut h, section);
+            if *section == "SSH" && h.query_by_label("Ciphers").is_none() {
+                h.get_by_label("Algorithm order").click();
+                h.run_steps(3);
+            }
+            assert_eq!(current_section(&h), *section, "{what}");
+            shown.push(settings_shown(&h));
+        }
+        for (i, (section, settings)) in sections.iter().enumerate() {
+            for setting in *settings {
+                for (j, (other, _)) in sections.iter().enumerate() {
+                    let count = shown[j].get(*setting).copied().unwrap_or(0);
+                    let want = usize::from(i == j);
+                    assert_eq!(
+                        count, want,
+                        "{what}: \"{setting}\" belongs in {section}, found {count} times in {other}"
+                    );
+                }
+            }
+        }
+    }
+}
+
+/// Each row says where its value comes from, and stopping an override goes back to it
+/// (FR-008).
+#[test]
+fn sheet_shows_where_values_come_from() {
+    let s = sample();
+    let id = s.core_sw;
+    let mut app = s.app;
+    app.inspect(id);
+    let mut h = harness(app);
+    h.run_steps(3);
+    choose_section(&mut h, "Terminal");
+    let on_theme_row = |h: &Harness<'static, App>, tag: &str| {
+        let theme = rect_of(h, &row_control(h, egui::accesskit::Role::Label, "Theme"));
+        h.query_all_by_label(tag)
+            .any(|n| (rect_of(h, &n).center().y - theme.center().y).abs() < 8.0)
+    };
+    assert!(on_theme_row(&h, "from Datacenter"));
+    h.state_mut().config.overrides_mut(id).unwrap().theme = Some("Solarized Dark".into());
+    h.run_steps(3);
+    assert!(on_theme_row(&h, "set here"));
+    clear_button_of_row(&h, "Theme").click();
+    h.run_steps(3);
+    assert_eq!(h.state_mut().config.overrides_mut(id).unwrap().theme, None);
+    assert!(on_theme_row(&h, "from Datacenter"));
+    assert!(!on_theme_row(&h, "set here"));
+}
+
+/// The sections are a list down the left, one per line (FR-006, #120).
+#[test]
+fn sheet_sections_are_one_per_line() {
+    let mut app = App::new(location());
+    app.inspect_root_for_test();
+    let mut h = harness(app);
+    h.run_steps(3);
+    let sections = sheet_sections(&h);
+    assert_eq!(sections.len(), 7, "{sections:?}");
+    for pair in sections.windows(2) {
+        let (a, b) = (&pair[0], &pair[1]);
+        assert!(
+            b.1.top() >= a.1.bottom() - 0.5,
+            "{} is not below {}",
+            b.0,
+            a.0
+        );
+        assert!(
+            (b.1.left() - a.1.left()).abs() < 0.5,
+            "{} and {} do not line up",
+            a.0,
+            b.0
+        );
+    }
+    screenshot(&mut h, "settings-sections");
+}
+
+/// In a small window only the settings scroll: the header, the section list and Done
+/// stay where they are, and the sheet keeps its margin (FR-005, SC-006).
+#[test]
+fn sheet_only_the_settings_scroll() {
+    let s = sample();
+    let id = s.core_sw;
+    let mut app = s.app;
+    app.inspect(id);
+    let window = egui::vec2(640.0, 400.0);
+    let mut h = Harness::builder()
+        .with_size(window)
+        .with_pixels_per_point(2.0)
+        .with_max_steps(8)
+        .build_ui_state(|ui, app: &mut App| app.show(ui), app);
+    h.run_steps(3);
+    choose_section(&mut h, "Logging");
+    let sheet = sheet_rect(&h);
+    assert!(
+        sheet.left() >= 24.0 - 0.5
+            && sheet.top() >= 24.0 - 0.5
+            && sheet.right() <= window.x - 24.0 + 0.5
+            && sheet.bottom() <= window.y - 24.0 + 0.5,
+        "{sheet:?}"
+    );
+    let fixed = |h: &Harness<'static, App>| {
+        let title = h
+            .query_all_by_label("core-sw1")
+            .map(|n| rect_of(h, &n))
+            .find(|r| sheet.contains(r.min))
+            .expect("the header title");
+        (
+            title,
+            sheet_sections(h),
+            rect_of(h, &h.get_by_label("Done")),
+        )
+    };
+    let before = fixed(&h);
+    let last = "Also past this many MB (0: no limit)";
+    assert!(
+        rect_of(&h, &h.get_by_label(last)).top() > sheet.bottom(),
+        "the last row already fits, nothing to scroll"
+    );
+    h.get_by_label(last).scroll_to_me();
+    h.run_steps(4);
+    let row = rect_of(&h, &h.get_by_label(last));
+    assert!(sheet.contains(row.center()), "{row:?} not in {sheet:?}");
+    assert_eq!(fixed(&h), before, "something besides the settings moved");
+}
+
+/// The sheet reopens on the section it last showed when the target has it, and on
+/// Connection when it does not (FR-010).
+#[test]
+fn sheet_reopens_on_the_last_section() {
+    let mut s = sample();
+    let id = s.core_sw;
+    let bench = session_named(&s.app, "Bench console").unwrap();
+    s.app.add_demo_tab("core-sw1", Some(id), SHOW_VERSION);
+    let mut h = harness(s.app);
+    h.run_steps(3);
+    open_session_settings(&mut h);
+    assert_eq!(current_section(&h), "Connection");
+    choose_section(&mut h, "Logging");
+    h.key_press(egui::Key::Escape);
+    h.run_steps(3);
+    assert_eq!(h.state().settings_open_for_test(), None);
+    open_session_settings(&mut h);
+    assert_eq!(current_section(&h), "Logging");
+    h.key_press(egui::Key::Escape);
+    h.run_steps(3);
+    h.state_mut().inspect(bench);
+    h.run_steps(3);
+    assert_eq!(current_section(&h), "Logging");
+    choose_section(&mut h, "Serial");
+    h.key_press(egui::Key::Escape);
+    h.run_steps(3);
+    open_session_settings(&mut h);
+    assert_eq!(h.state().settings_open_for_test(), Some(Some(id)));
+    assert_eq!(
+        current_section(&h),
+        "Connection",
+        "an SSH session has no Serial"
+    );
+}
+
+/// A session that becomes serial gains the Serial section, and one that stops being
+/// serial loses it; when the shown section goes, the sheet shows Connection.
+#[test]
+fn sheet_follows_a_protocol_change() {
+    let s = sample();
+    let bench = session_named(&s.app, "Bench console").unwrap();
+    let mut app = s.app;
+    app.inspect(bench);
+    let mut h = harness(app);
+    h.run_steps(3);
+    choose_section(&mut h, "Serial");
+    let set = |h: &mut Harness<'static, App>, protocol| {
+        let Some(linecon_config::Node::Session(session)) = h.state_mut().config.find_mut(bench)
+        else {
+            panic!("no session");
+        };
+        session.target.protocol = protocol;
+        h.run_steps(3);
+    };
+    set(&mut h, Protocol::Ssh);
+    assert!(!section_names(&h).contains(&"Serial".to_string()));
+    assert_eq!(current_section(&h), "Connection");
+    h.get_by_label("Host");
+    choose_section(&mut h, "Terminal");
+    set(&mut h, Protocol::Serial);
+    assert_eq!(section_names(&h).last().map(String::as_str), Some("Serial"));
+    assert_eq!(current_section(&h), "Terminal", "still there, so it stays");
+}
+
+/// A session shows SSH only when it is an SSH session, and a serial session has no
+/// Login (FR-006, #299, #360). Reconnect automatically is in Connection for every
+/// protocol. When the shown section goes with a protocol change, the sheet shows
+/// Connection (FR-010).
+#[test]
+fn sheet_sections_follow_the_protocol() {
+    let s = sample();
+    let core_sw = s.core_sw;
+    let mut app = s.app;
+    app.inspect(core_sw);
+    let mut h = harness(app);
+    h.run_steps(3);
+    let set = |h: &mut Harness<'static, App>, protocol| {
+        let Some(linecon_config::Node::Session(session)) = h.state_mut().config.find_mut(core_sw)
+        else {
+            panic!("no session");
+        };
+        session.target.protocol = protocol;
+        h.run_steps(3);
+    };
+    let connection = |h: &mut Harness<'static, App>| {
+        choose_section(h, "Connection");
+        settings_shown(h)
+    };
+    assert!(section_names(&h).contains(&"SSH".to_string()));
+    let shown = connection(&mut h);
+    assert!(shown.contains_key("Login"), "an SSH session has a login");
+    assert!(shown.contains_key("Reconnect automatically"));
+    for (protocol, what) in [
+        (Protocol::Telnet, "Telnet"),
+        (Protocol::Raw, "Raw"),
+        (Protocol::Serial, "serial"),
+    ] {
+        set(&mut h, Protocol::Ssh);
+        choose_section(&mut h, "SSH");
+        set(&mut h, protocol);
+        assert!(
+            !section_names(&h).contains(&"SSH".to_string()),
+            "a {what} session has no SSH section"
+        );
+        assert_eq!(current_section(&h), "Connection", "{what}: SSH went");
+        let shown = connection(&mut h);
+        assert!(
+            shown.contains_key("Reconnect automatically"),
+            "{what}: reconnect works for every protocol"
+        );
+        assert_eq!(
+            shown.contains_key("Login"),
+            protocol != Protocol::Serial,
+            "{what}: a login only where one is sent"
+        );
+    }
+}
+
+fn folder_named(app: &App, name: &str) -> Option<Id> {
+    fn walk(nodes: &[linecon_config::Node], name: &str) -> Option<Id> {
+        nodes.iter().find_map(|node| match node {
+            linecon_config::Node::Folder(f) if f.name == name => Some(f.id),
+            linecon_config::Node::Folder(f) => walk(&f.children, name),
+            _ => None,
+        })
+    }
+    walk(&app.config.nodes, name)
+}
+
+/// The text of the sheet's header, top to bottom: every label above the section list.
+fn sheet_header_lines(h: &Harness<'static, App>) -> Vec<String> {
+    use egui::accesskit::Role;
+    use egui_kittest::kittest::NodeT;
+    let sheet = sheet_rect(h);
+    let list_top = sheet_sections(h)
+        .first()
+        .map(|s| s.1.top())
+        .expect("no sections");
+    let mut lines: Vec<(f32, String)> = h
+        .query_all(egui_kittest::kittest::By::new().role(Role::Label))
+        .filter_map(|n| {
+            n.accesskit_node().bounding_box()?;
+            let r = rect_of(h, &n);
+            let text = n.accesskit_node().value()?.to_string();
+            (sheet.contains(r.min) && r.max.y <= list_top).then_some((r.top(), text))
+        })
+        .collect();
+    lines.sort_by(|a, b| a.0.partial_cmp(&b.0).unwrap());
+    lines.into_iter().map(|l| l.1).collect()
+}
+
+fn open_sheet_on(target: Option<Id>) -> Harness<'static, App> {
+    let mut app = sample().app;
+    match target {
+        Some(id) => app.inspect(id),
+        None => app.inspect_root_for_test(),
+    }
+    let mut h = harness(app);
+    h.run_steps(3);
+    h
+}
+
+/// The header says what is edited and who it reaches (FR-011, #138).
+#[test]
+fn sheet_header_says_what_is_edited() {
+    let app = sample().app;
+    let core_sw = session_named(&app, "core-sw1").unwrap();
+    let datacenter = folder_named(&app, "Datacenter").unwrap();
+    let edge = folder_named(&app, "Edge").unwrap();
+
+    let lines = sheet_header_lines(&open_sheet_on(Some(core_sw)));
+    assert_eq!(
+        lines.first().map(String::as_str),
+        Some("core-sw1"),
+        "{lines:?}"
+    );
+    let detail = lines.get(1).cloned().unwrap_or_default();
+    for part in ["SSH", "10.20.0.2", "Datacenter / Core switches"] {
+        assert!(detail.contains(part), "{part} missing from {lines:?}");
+    }
+
+    // Sessions in folders below count too.
+    let lines = sheet_header_lines(&open_sheet_on(Some(datacenter)));
+    assert_eq!(
+        lines.first().map(String::as_str),
+        Some("Datacenter"),
+        "{lines:?}"
+    );
+    assert!(
+        lines.get(1).is_some_and(|l| l.contains("3 sessions")),
+        "{lines:?}"
+    );
+
+    let lines = sheet_header_lines(&open_sheet_on(Some(edge)));
+    assert!(
+        lines
+            .get(1)
+            .is_some_and(|l| l.contains("1 session ") && !l.contains("sessions")),
+        "{lines:?}"
+    );
+
+    let lines = sheet_header_lines(&open_sheet_on(None));
+    assert_eq!(
+        lines.first().map(String::as_str),
+        Some("Global settings"),
+        "{lines:?}"
+    );
+    assert!(
+        lines
+            .get(1)
+            .is_some_and(|l| l.contains("every session that does not set its own")),
+        "{lines:?}"
+    );
+}
+
+/// A folder's Connection section renames it, and has nothing about connecting (FR-022).
+#[test]
+fn sheet_renames_a_folder() {
+    use egui::accesskit::Role;
+    use egui_kittest::kittest::NodeT;
+    let app = sample().app;
+    let datacenter = folder_named(&app, "Datacenter").unwrap();
+    let mut h = open_sheet_on(Some(datacenter));
+    assert_eq!(current_section(&h), "Connection");
+    for absent in ["Protocol", "Host", "Port"] {
+        assert!(h.query_by_label(absent).is_none(), "{absent} is shown");
+    }
+    row_control(&h, Role::TextInput, "Name").focus();
+    h.run_steps(2);
+    row_control(&h, Role::TextInput, "Name").type_text("DC East");
+    h.run_steps(3);
+    assert_eq!(
+        h.state()
+            .config
+            .find(datacenter)
+            .map(|n| n.name().to_string()),
+        Some("DC East".to_string())
+    );
+    h.get_by_label("Saving…");
+    let sheet = sheet_rect(&h);
+    assert!(
+        h.query_all(
+            egui_kittest::kittest::By::new()
+                .role(Role::Button)
+                .label("DC East")
+        )
+        .any(|n| n.accesskit_node().bounding_box().is_some()
+            && !sheet.contains(rect_of(&h, &n).center())),
+        "the sidebar still shows the old name"
+    );
+    // A folder needs a name: while the box is empty the old one stays.
+    row_control(&h, Role::TextInput, "Name").focus();
+    h.run_steps(2);
+    h.key_press_modifiers(egui::Modifiers::COMMAND, egui::Key::A);
+    h.run_steps(1);
+    h.key_press(egui::Key::Backspace);
+    h.run_steps(2);
+    let typed = row_control(&h, Role::TextInput, "Name")
+        .accesskit_node()
+        .value();
+    assert_eq!(typed.as_deref(), Some(""), "the field did not empty");
+    assert_eq!(
+        h.state()
+            .config
+            .find(datacenter)
+            .map(|n| n.name().to_string()),
+        Some("DC East".to_string())
+    );
+    row_control(&h, Role::TextInput, "Name").type_text("Core");
+    h.run_steps(3);
+    assert_eq!(
+        h.state()
+            .config
+            .find(datacenter)
+            .map(|n| n.name().to_string()),
+        Some("Core".to_string())
+    );
+}
+
+/// Global settings has nothing above it, so its rows carry no "default" tag (FR-009, #119).
+#[test]
+fn sheet_global_rows_have_no_tag() {
+    let count_defaults = |h: &mut Harness<'static, App>| {
+        let mut total = 0;
+        for section in section_names(h) {
+            choose_section(h, &section);
+            if section == "SSH" && h.query_by_label("Ciphers").is_none() {
+                h.get_by_label("Algorithm order").click();
+                h.run_steps(3);
+            }
+            total += h.query_all_by_label("default").count();
+        }
+        total
+    };
+    let mut h = open_sheet_on(None);
+    assert_eq!(count_defaults(&mut h), 0);
+    let core_sw = session_named(&sample().app, "core-sw1").unwrap();
+    let mut h = open_sheet_on(Some(core_sw));
+    assert!(
+        count_defaults(&mut h) > 1,
+        "a session still shows its defaults"
+    );
+}
+
+/// Only a session can be connected from the sheet (FR-012).
+#[test]
+fn sheet_connect_is_for_sessions_only() {
+    let app = sample().app;
+    let core_sw = session_named(&app, "core-sw1").unwrap();
+    let datacenter = folder_named(&app, "Datacenter").unwrap();
+    for target in [Some(datacenter), None] {
+        let h = open_sheet_on(target);
+        h.get_by_label("Done");
+        assert!(h.query_by_label("Connect").is_none(), "{target:?}");
+    }
+    open_sheet_on(Some(core_sw)).get_by_label("Connect");
+}
+
+/// The widget that has the keyboard: its role, its name and its place on screen.
+fn focused_widget(
+    h: &Harness<'static, App>,
+) -> Option<(egui::accesskit::Role, String, egui::Rect)> {
+    use egui_kittest::kittest::NodeT;
+    let n = h
+        .query_all(egui_kittest::kittest::By::new().predicate(|n| n.is_focused()))
+        .next()?;
+    let a = n.accesskit_node();
+    let name = a
+        .label()
+        .or_else(|| a.value())
+        .map(|s| s.to_string())
+        .unwrap_or_default();
+    Some((a.role(), name, rect_of(h, &n)))
+}
+
+/// Opening the sheet moves the keyboard into it: the Name field when a session's settings
+/// are opened by command, otherwise the current section in the list (FR-015).
+#[test]
+fn sheet_takes_focus_when_it_opens() {
+    use egui::accesskit::Role;
+    let mut s = sample();
+    let id = s.core_sw;
+    s.app.add_demo_tab("core-sw1", Some(id), SHOW_VERSION);
+    let mut h = harness(s.app);
+    h.run_steps(3);
+    open_session_settings(&mut h);
+    let (role, name, _) = focused_widget(&h).expect("nothing has the keyboard");
+    assert_eq!((role, name.as_str()), (Role::TextInput, "Name"));
+
+    let app = sample().app;
+    let datacenter = folder_named(&app, "Datacenter").unwrap();
+    let core_sw = session_named(&app, "core-sw1").unwrap();
+    for target in [Some(datacenter), None, Some(core_sw)] {
+        let h = open_sheet_on(target);
+        let (role, name, rect) = focused_widget(&h).expect("nothing has the keyboard");
+        assert_eq!(role, Role::ListItem, "{target:?}: {name}");
+        assert_eq!(name, current_section(&h), "{target:?}");
+        assert!(sheet_rect(&h).contains(rect.center()), "{target:?}");
+    }
+}
+
+/// Up and Down on the section list change the section and keep the keyboard on the list;
+/// Tab moves on to the section's first control (FR-016).
+#[test]
+fn sheet_arrow_keys_change_section() {
+    use egui::accesskit::Role;
+    let core_sw = session_named(&sample().app, "core-sw1").unwrap();
+    let mut h = open_sheet_on(Some(core_sw));
+    assert_eq!(current_section(&h), "Connection");
+    let on_list = |h: &Harness<'static, App>, section: &str| {
+        let (role, name, _) = focused_widget(h).expect("nothing has the keyboard");
+        assert_eq!((role, name.as_str()), (Role::ListItem, section));
+    };
+    on_list(&h, "Connection");
+    h.key_press(egui::Key::ArrowDown);
+    h.run_steps(3);
+    assert_eq!(current_section(&h), "Terminal");
+    on_list(&h, "Terminal");
+    h.key_press(egui::Key::ArrowUp);
+    h.run_steps(3);
+    assert_eq!(current_section(&h), "Connection");
+    on_list(&h, "Connection");
+    h.key_press(egui::Key::ArrowUp);
+    h.run_steps(3);
+    assert_eq!(current_section(&h), "Connection", "already the first");
+    h.key_press(egui::Key::ArrowDown);
+    h.run_steps(3);
+    h.key_press(egui::Key::Tab);
+    h.run_steps(3);
+    let (role, name, rect) = focused_widget(&h).expect("nothing has the keyboard");
+    assert_ne!(role, Role::ListItem, "{name}");
+    assert!(
+        rect.left() >= sheet_rect(&h).left() + SECTION_LIST_EDGE,
+        "{name} is not in the settings: {rect:?}"
+    );
+    assert_eq!(current_section(&h), "Terminal");
+}
+
+/// Tab and Shift+Tab go round the sheet and never leave it, and a session's Connection
+/// section has fewer than 15 stops (FR-016, SC-005).
+#[test]
+fn sheet_tab_stays_inside() {
+    let mut s = sample();
+    let id = s.core_sw;
+    s.app.add_demo_tab("core-sw1", Some(id), SHOW_VERSION);
+    let mut h = harness(s.app);
+    h.run_steps(3);
+    open_session_settings(&mut h);
+    for (modifiers, way) in [
+        (egui::Modifiers::NONE, "Tab"),
+        (egui::Modifiers::SHIFT, "Shift+Tab"),
+    ] {
+        let start = focused_widget(&h).expect("nothing has the keyboard");
+        let mut stops = vec![];
+        loop {
+            h.key_press_modifiers(modifiers, egui::Key::Tab);
+            h.run_steps(3);
+            let now = focused_widget(&h)
+                .unwrap_or_else(|| panic!("{way}: the sheet lost the keyboard after {stops:?}"));
+            let sheet = sheet_rect(&h);
+            assert!(
+                sheet.contains(now.2.center()),
+                "{way}: {:?} {:?} at {:?} is outside the sheet {sheet:?}",
+                now.0,
+                now.1,
+                now.2
+            );
+            if now.0 == start.0 && now.1 == start.1 {
+                break;
+            }
+            stops.push(format!("{:?} {}", now.0, now.1));
+            assert!(stops.len() < 60, "{way}: never came back: {stops:?}");
+        }
+        assert!(
+            stops.len() + 1 < 15,
+            "{way}: {} stops: {stops:?}",
+            stops.len() + 1
+        );
+        assert_eq!(h.state().settings_open_for_test(), Some(Some(id)));
+    }
+}
+
+/// A screen reader hears a dialog named after what it edits, a list of sections with the
+/// current one selected, labelled fields, and checkbox settings named for the setting
+/// (FR-018).
+#[test]
+fn sheet_is_a_named_dialog() {
+    use egui::accesskit::Role;
+    use egui_kittest::kittest::{By, NodeT};
+    let core_sw = session_named(&sample().app, "core-sw1").unwrap();
+    for (target, name) in [
+        (Some(core_sw), "core-sw1 settings"),
+        (None, "Global settings"),
+    ] {
+        let mut h = open_sheet_on(target);
+        h.get(By::new().role(Role::Dialog).label(name));
+        h.get_by_role(Role::List);
+        let items: Vec<(String, bool)> = h
+            .query_all(By::new().role(Role::ListItem))
+            .map(|n| {
+                let a = n.accesskit_node();
+                (
+                    a.label().unwrap_or_default().to_string(),
+                    a.is_selected() == Some(true),
+                )
+            })
+            .collect();
+        let names: Vec<&str> = items.iter().map(|i| i.0.as_str()).collect();
+        assert_eq!(names, section_names(&h), "{name}");
+        let selected: Vec<&str> = items.iter().filter(|i| i.1).map(|i| i.0.as_str()).collect();
+        assert_eq!(selected, ["Connection"], "{name}");
+        for section in section_names(&h) {
+            choose_section(&mut h, &section);
+            for field in h.query_all(By::new().role(Role::TextInput)) {
+                let a = field.accesskit_node();
+                assert!(
+                    a.label().is_some_and(|l| !l.trim().is_empty()),
+                    "{name}, {section}: a field with no label at {:?}",
+                    a.bounding_box()
+                );
+            }
+        }
+        choose_section(&mut h, "Terminal");
+        let copy: Vec<_> = h
+            .query_all(By::new().role(Role::CheckBox).label("Copy on select"))
+            .collect();
+        assert_eq!(copy.len(), 1, "{name}");
+    }
+}
+
+/// Removing what the sheet edits closes it, with no error.
+#[test]
+fn sheet_closes_when_its_target_is_removed() {
+    let mut h = open_sheet_on(None);
+    let core_sw = session_named(h.state(), "core-sw1").unwrap();
+    let mut h2 = open_sheet_on(Some(core_sw));
+    assert_eq!(h2.state().settings_open_for_test(), Some(Some(core_sw)));
+    h2.state_mut().config.remove(core_sw);
+    h2.run_steps(3);
+    assert_eq!(h2.state().settings_open_for_test(), None);
+    assert!(h2.state().error_for_test().is_none());
+    // A folder holding the session goes the same way.
+    let edge = folder_named(h.state(), "Edge").unwrap();
+    h.state_mut().inspect(edge);
+    h.run_steps(3);
+    assert_eq!(h.state().settings_open_for_test(), Some(Some(edge)));
+    h.state_mut().config.remove(edge);
+    h.run_steps(3);
+    assert_eq!(h.state().settings_open_for_test(), None);
+}
+
+/// A host key question that arrives while the sheet is open is shown over it and can be
+/// answered with the pointer, and the sheet is still there afterwards.
+#[test]
+fn sheet_stays_under_a_connection_prompt() {
+    let mut s = sample();
+    let id = s.core_sw;
+    s.app.add_demo_tab("core-sw1", Some(id), SHOW_VERSION);
+    s.app.inspect(id);
+    let mut h = harness(s.app);
+    h.run_steps(3);
+    h.state_mut()
+        .demo_pending(Pending::HostKey(host_key_prompt(Vec::new(), false)));
+    h.run_steps(3);
+    // The question takes the keyboard from the sheet, on its default answer.
+    assert!(has_keyboard(&h, "Trust and remember"));
+    h.get_by_label("Connect once").click();
+    h.run_steps(3);
+    assert!(
+        h.query_by_label("Connect once").is_none(),
+        "the question was not answered"
+    );
+    assert_eq!(h.state().settings_open_for_test(), Some(Some(id)));
+}
+
+/// The footer says when a change has not reached the disk (FR-012).
+#[test]
+fn sheet_shows_a_failed_save() {
+    let place = location();
+    std::fs::create_dir_all(place.config_file()).unwrap(); // a folder in the way of the file
+    let mut app = App::new(place.clone());
+    app.config_error_clear_for_test();
+    app.config.add_folder(None, "kept");
+    app.inspect_root_for_test();
+    let mut h = harness(app);
+    h.run_steps(3);
+    h.get_by_label("Changes are saved as you type");
+    h.state_mut().mark_dirty_for_test();
+    h.run_steps(1);
+    h.get_by_label("Saving…");
+    h.state_mut().save_for_test();
+    assert!(h.state().save_error_for_test().is_some());
+    h.run_steps(3);
+    // The footer names a reason (the words depend on the system's error) and the way out.
+    h.get_by_label_contains("Not saved: the settings file");
+    h.get_by_label_contains(". Trying again.");
+    assert_eq!(
+        h.query_all_by_label("Try now").count(),
+        2,
+        "notice and footer"
+    );
+    std::fs::remove_dir_all(place.config_file()).unwrap();
+}
+
+/// A smaller window keeps the sheet centred and inside it, and the terminal behind takes
+/// the size it would have with the sheet closed.
+#[test]
+fn sheet_follows_a_window_resize() {
+    let terminal_after_resize = |open: bool| {
+        let mut s = sample();
+        s.app
+            .add_demo_tab("core-sw1", Some(s.core_sw), SHOW_VERSION);
+        if open {
+            s.app.inspect(s.core_sw);
+        }
+        let mut h = harness(s.app);
+        h.run_steps(3);
+        h.set_size(egui::vec2(800.0, 500.0));
+        h.run_steps(4);
+        let sheet = open.then(|| sheet_rect(&h));
+        (h.state().focused_size_for_test(), sheet)
+    };
+    let (open_size, sheet) = terminal_after_resize(true);
+    let (closed_size, _) = terminal_after_resize(false);
+    let sheet = sheet.unwrap();
+    let window = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(800.0, 500.0));
+    assert!(
+        (sheet.center() - window.center()).length() <= 1.0,
+        "{sheet:?} is not centred"
+    );
+    assert!(
+        sheet.left() >= 24.0 - 0.5
+            && sheet.top() >= 24.0 - 0.5
+            && sheet.right() <= 800.0 - 24.0 + 0.5
+            && sheet.bottom() <= 500.0 - 24.0 + 0.5,
+        "{sheet:?} is not inside the window"
+    );
+    assert_eq!(open_size, closed_size);
+}
+
+/// Deleting a login that is in use asks first, over the sheet, and the sheet stays on Logins
+/// either way. The logins here are the default login, so the question is asked.
+#[test]
+fn sheet_stays_under_its_own_dialogs() {
+    let mut app = sample().app;
+    let login = app.config.add_identity("Lab login", "netops");
+    app.config.settings.identity = Some(login);
+    app.inspect_root_for_test();
+    let mut h = harness(app);
+    h.run_steps(3);
+    choose_section(&mut h, "Logins");
+    h.get_by_label("Lab login").click();
+    h.run_steps(3);
+    h.get_by_label("Delete login").click();
+    h.run_steps(3);
+    h.get_by_label("Delete the login \"Lab login\"?");
+    assert!(
+        h.state().config.identity(login).is_some(),
+        "deleted unasked"
+    );
+    h.get_by_label("Cancel").click();
+    h.run_steps(3);
+    assert!(h
+        .query_by_label("Delete the login \"Lab login\"?")
+        .is_none());
+    assert!(
+        h.state().config.identity(login).is_some(),
+        "Cancel deleted it"
+    );
+    assert_eq!(h.state().settings_open_for_test(), Some(None));
+    assert_eq!(current_section(&h), "Logins");
+    h.get_by_label("Delete login").click();
+    h.run_steps(3);
+    h.get_by_label("Delete").click();
+    h.run_steps(3);
+    assert!(h.state().config.identity(login).is_none(), "not deleted");
+    assert_eq!(h.state().settings_open_for_test(), Some(None));
+    assert_eq!(current_section(&h), "Logins");
+    // Esc answers the question, and leaves the sheet open.
+    let login = h.state_mut().config.add_identity("Spare", "netops");
+    h.state_mut().config.settings.identity = Some(login);
+    h.run_steps(3);
+    h.get_by_label("Spare").click();
+    h.run_steps(3);
+    h.get_by_label("Delete login").click();
+    h.run_steps(3);
+    h.get_by_label("Delete the login \"Spare\"?");
+    h.key_press(egui::Key::Escape);
+    h.run_steps(3);
+    assert!(h.query_by_label("Delete the login \"Spare\"?").is_none());
+    assert!(h.state().config.identity(login).is_some(), "Esc deleted it");
+    assert_eq!(h.state().settings_open_for_test(), Some(None));
+}
+
+/// A name too long for the header is cut short, and the close button stays in the sheet.
+#[test]
+fn sheet_long_names_keep_the_close_button() {
+    let mut app = sample().app;
+    let name = "x".repeat(80);
+    let id = app
+        .config
+        .add_session(None, &name, target("10.0.0.80"))
+        .unwrap();
+    app.inspect(id);
+    let mut h = harness(app);
+    h.run_steps(3);
+    let sheet = sheet_rect(&h);
+    let close = rect_of(&h, &h.get_by_label("Close settings"));
+    assert!(sheet.contains_rect(close), "{close:?} is outside {sheet:?}");
+}
+
+/// Session settings does nothing while the sheet is already open, or while another
+/// dialog is.
+#[test]
+fn sheet_ignores_a_second_open() {
+    let mut s = sample();
+    s.app
+        .add_demo_tab("core-sw1", Some(s.core_sw), SHOW_VERSION);
+    s.app.inspect_root_for_test();
+    let mut h = harness(s.app);
+    h.run_steps(3);
+    choose_section(&mut h, "Logging");
+    let section = current_section(&h);
+    let focus = focused_widget(&h);
+    open_session_settings(&mut h);
+    assert_eq!(h.state().settings_open_for_test(), Some(None));
+    assert_eq!(current_section(&h), section);
+    assert_eq!(focused_widget(&h), focus);
+
+    let mut s = sample();
+    s.app.start_new_session_in_selection_for_test();
+    let mut h = harness(s.app);
+    h.run_steps(4);
+    open_session_settings(&mut h);
+    assert_eq!(h.state().settings_open_for_test(), None);
+}
+
+/// The sheet's words and tags are readable on its fill in every bundled theme.
+#[test]
+fn sheet_text_contrast_in_every_theme() {
+    use crate::style::{contrast, Chrome};
+    for t in crate::themes::builtin() {
+        let c = Chrome::from_theme(&t);
+        let fill = c.sidebar; // the sheet's fill
+        for (name, fg) in [
+            ("text", c.text),
+            ("muted text and inherited tags", c.muted),
+            ("set here tag", c.accent),
+            ("Not saved", c.danger),
+        ] {
+            let ratio = contrast(fg, fill);
+            assert!(
+                ratio >= 4.5,
+                "{}: {name} on the sheet is {ratio:.1}:1",
+                t.name
+            );
+        }
+        // The current section and Done.
+        let ratio = contrast(c.text, c.selected);
+        assert!(ratio >= 4.5, "{}: text on selected is {ratio:.1}:1", t.name);
+    }
+}
+
+/// The README images of the sheet, for a session, a folder, global settings and a small
+/// window. Each also checks the sheet is whole: inside the window, with its close button
+/// and its buttons on it (FR-024).
+#[test]
+fn sheet_screenshots() {
+    let whole = |h: &Harness<'static, App>, size: egui::Vec2, buttons: &[&str]| {
+        let sheet = sheet_rect(h);
+        let window = egui::Rect::from_min_size(egui::Pos2::ZERO, size);
+        assert!(
+            window.contains_rect(sheet),
+            "{sheet:?} is outside {window:?}"
+        );
+        for label in ["Close settings"].iter().chain(buttons) {
+            let r = rect_of(h, &h.get_by_label(label));
+            assert!(sheet.contains_rect(r), "{label} {r:?} is outside {sheet:?}");
+        }
+    };
+    let big = egui::vec2(1180.0, 720.0);
+
+    let mut s = sample();
+    s.app
+        .add_demo_tab("core-sw1", Some(s.core_sw), SHOW_VERSION);
+    s.app.inspect(s.core_sw);
+    let mut h = harness(s.app);
+    h.run_steps(3);
+    whole(&h, big, &["Done", "Connect"]);
+    screenshot(&mut h, "sheet-session");
+
+    let app = sample().app;
+    let datacenter = folder_named(&app, "Datacenter").unwrap();
+    drop(app);
+    let mut h = open_sheet_on(Some(datacenter));
+    whole(&h, big, &["Done"]);
+    screenshot(&mut h, "sheet-folder");
+
+    let mut h = open_sheet_on(None);
+    whole(&h, big, &["Done"]);
+    screenshot(&mut h, "sheet-global");
+
+    let small = egui::vec2(640.0, 400.0);
+    let mut s = sample();
+    s.app
+        .add_demo_tab("core-sw1", Some(s.core_sw), SHOW_VERSION);
+    s.app.inspect(s.core_sw);
+    let mut h = harness(s.app);
+    h.set_size(small);
+    h.run_steps(4);
+    whole(&h, small, &["Done", "Connect"]);
+    screenshot(&mut h, "sheet-small-window");
+}
+
+/// Screen readers hear the protocol choice as one radio group of four, with the current
+/// protocol checked, not as four separate buttons.
+#[test]
+fn sheet_protocol_choice_is_a_radio_group() {
+    use egui::accesskit::{Role, Toggled};
+    use egui_kittest::kittest::{By, NodeT};
+    let app = sample().app;
+    let core_sw = session_named(&app, "core-sw1").unwrap();
+    let h = open_sheet_on(Some(core_sw));
+    let group = h.get_by_role(Role::RadioGroup);
+    let named_by: Vec<String> = group
+        .accesskit_node()
+        .labelled_by()
+        .filter_map(|n| n.value())
+        .collect();
+    assert_eq!(named_by, ["Protocol"]);
+    let group = group.accesskit_node().id();
+    let radios: Vec<(String, Option<Toggled>)> = h
+        .query_all(By::new().role(Role::RadioButton))
+        .filter(|n| {
+            let n = n.accesskit_node();
+            std::iter::successors(n.parent(), |p| p.parent()).any(|p| p.id() == group)
+        })
+        .map(|n| {
+            let a = n.accesskit_node();
+            (a.label().unwrap_or_default().to_string(), a.toggled())
+        })
+        .collect();
+    let checked = |name: &str| (name.to_string(), Some(Toggled::True));
+    let unchecked = |name: &str| (name.to_string(), Some(Toggled::False));
+    assert_eq!(
+        radios,
+        [
+            checked("SSH"),
+            unchecked("Telnet"),
+            unchecked("Serial"),
+            unchecked("Raw")
+        ]
+    );
+}
+
 fn session_of(app: &mut App, protocol: linecon_config::Protocol) -> Id {
     app.config
         .add_session(
@@ -8172,6 +9988,45 @@ fn the_settings_footer_says_why_it_is_not_saved() {
         "notice and footer"
     );
     writable_again(&dir);
+}
+
+#[test]
+fn saved_passwords_can_be_locked_again_without_quitting() {
+    let (mut app, ssh, ..) = locked_app_with_sessions();
+    assert!(
+        !app.palette_labels_for_test()
+            .iter()
+            .any(|l| l == "Lock saved passwords"),
+        "offered while already locked"
+    );
+    app.unlock_vault_for_test("right");
+    assert!(!app.vault_locked_for_test());
+    assert!(app
+        .palette_labels_for_test()
+        .iter()
+        .any(|l| l == "Lock saved passwords"));
+    let ctx = egui::Context::default();
+    app.run_command_for_test(&ctx, crate::app::Command::LockPasswords);
+    assert!(app.vault_locked_for_test());
+    assert!(!app
+        .palette_labels_for_test()
+        .iter()
+        .any(|l| l == "Lock saved passwords"));
+    app.open_saved_for_test(ssh);
+    assert!(
+        app.unlock_open_for_test(),
+        "the next session did not ask again"
+    );
+}
+
+#[test]
+fn a_system_keychain_vault_is_never_locked_by_the_command() {
+    let mut app = App::new(location());
+    app.use_vault(Box::new(MemoryStore::default()));
+    assert!(!app
+        .palette_labels_for_test()
+        .iter()
+        .any(|l| l == "Lock saved passwords"));
 }
 
 /// A locked-vault app with one login that has a saved password, and sessions on it.

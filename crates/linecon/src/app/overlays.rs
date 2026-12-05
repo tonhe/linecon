@@ -277,6 +277,16 @@ impl App {
             };
             add(toggle, "", Command::ToggleUpdateChecks);
         }
+        {
+            let vault = self.vault.lock().unwrap();
+            if vault.is_file_backed() && !vault.is_locked() {
+                add(
+                    "Lock saved passwords",
+                    "connected sessions stay connected",
+                    Command::LockPasswords,
+                );
+            }
+        }
         add("Search scrollback", &shortcut("F"), Command::Search);
         add("Reconnect", &shortcut("R"), Command::Reconnect);
         let break_keys = shortcut("J");
