@@ -468,3 +468,53 @@ fn the_usage_text_names_open() {
         "the usage text leaves out --open: {text}"
     );
 }
+
+#[test]
+fn a_wrong_command_says_what_was_wrong_and_points_to_help() {
+    for (args, says) in [
+        (&["ssh", "sw1.example.net"][..], "ssh needs a user"),
+        (
+            &["ssh", "sw1.example.net", "99999", "admin"][..],
+            "99999 is not a port (1 to 65535)",
+        ),
+        (
+            &["serial", "/dev/ttyUSB0", "fast"][..],
+            "fast is not a baud rate",
+        ),
+        (
+            &["shh", "sw1.example.net", "admin"][..],
+            "unknown command shh",
+        ),
+        (&["raw", "sw1.example.net", "x"][..], "x is not a port"),
+        (&["telnet"][..], "telnet needs a host"),
+        (
+            &["probe", "sw1.example.net", "70000"][..],
+            "70000 is not a port",
+        ),
+    ] {
+        let (code, err) = stderr_of(args);
+        assert_eq!(code, Some(2), "{args:?}: {err}");
+        assert!(err.contains(says), "{args:?} should say {says:?}: {err}");
+        assert!(err.contains("linecon --help"), "{args:?}: {err}");
+        assert!(
+            !err.contains("usage:"),
+            "{args:?} printed the whole usage: {err}"
+        );
+    }
+}
+
+#[test]
+fn help_as_a_word_prints_the_usage_on_stdout() {
+    let long = Command::new(binary()).arg("--help").output().unwrap();
+    let word = Command::new(binary()).arg("help").output().unwrap();
+    assert_eq!(word.status.code(), Some(0));
+    assert_eq!(word.stdout, long.stdout);
+    assert!(word.stderr.is_empty());
+}
+
+#[test]
+fn the_usage_text_lists_the_help_forms() {
+    let out = Command::new(binary()).arg("--help").output().unwrap();
+    let text = String::from_utf8_lossy(&out.stdout);
+    assert!(text.contains("linecon --help"), "{text}");
+}

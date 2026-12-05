@@ -53,13 +53,62 @@ fn in_word(c: char) -> bool {
     c.is_alphanumeric() || c == '_' || c == '-'
 }
 
+/// The words and addresses to colour, from the built-in list and what the user changed.
+pub struct Matcher {
+    /// Longest first, in lower case.
+    words: Vec<(Vec<char>, Tone)>,
+    ips: bool,
+    macs: bool,
+}
+
+impl Matcher {
+    pub fn new(keywords: &linecon_config::Keywords) -> Self {
+        let custom: Vec<(String, Tone)> = keywords
+            .added
+            .iter()
+            .map(|k| (k.word.trim().to_lowercase(), group_tone(k.group)))
+            .filter(|(word, _)| !word.is_empty())
+            .collect();
+        let off = |word: &str| keywords.off.iter().any(|o| o.eq_ignore_ascii_case(word));
+        let mut words: Vec<(Vec<char>, Tone)> = WORDS
+            .iter()
+            .filter(|(w, _)| !off(w) && !custom.iter().any(|(c, _)| c == w))
+            .map(|(w, t)| (w.chars().collect(), *t))
+            .chain(custom.iter().map(|(w, t)| (w.chars().collect(), *t)))
+            .collect();
+        // Longest first, so a phrase wins over the words in it.
+        words.sort_by_key(|(w, _)| std::cmp::Reverse(w.len()));
+        Self {
+            words,
+            ips: !keywords.no_ip,
+            macs: !keywords.no_mac,
+        }
+    }
+}
+
+fn group_tone(group: linecon_config::KeywordGroup) -> Tone {
+    match group {
+        linecon_config::KeywordGroup::Good => Tone::Good,
+        linecon_config::KeywordGroup::Warn => Tone::Warn,
+        linecon_config::KeywordGroup::Bad => Tone::Bad,
+    }
+}
+
+/// The built-in words of one group, for the settings window to list.
+pub fn built_in(group: linecon_config::KeywordGroup) -> impl Iterator<Item = &'static str> {
+    WORDS
+        .iter()
+        .filter(move |(_, t)| *t == group_tone(group))
+        .map(|(w, _)| *w)
+}
+
 /// The tone of each column of a row of the screen, one entry per column.
-pub fn row_tones(row: &[char]) -> Vec<Option<Tone>> {
+pub fn row_tones(row: &[char], matcher: &Matcher) -> Vec<Option<Tone>> {
     let mut tones = vec![None; row.len()];
     let lower: Vec<char> = row.iter().flat_map(|c| c.to_lowercase().take(1)).collect();
-    addresses(row, &mut tones);
-    for (word, tone) in WORDS {
-        let word: Vec<char> = word.chars().collect();
+    addresses(row, &mut tones, matcher);
+    for (word, tone) in &matcher.words {
+        let tone = *tone;
         let mut start = 0;
         while start + word.len() <= lower.len() {
             let end = start + word.len();
@@ -79,7 +128,7 @@ pub fn row_tones(row: &[char]) -> Vec<Option<Tone>> {
 }
 
 /// Marks IPv4, IPv6 and MAC addresses, with an IPv4 prefix length if one follows.
-fn addresses(row: &[char], tones: &mut [Option<Tone>]) {
+fn addresses(row: &[char], tones: &mut [Option<Tone>], matcher: &Matcher) {
     let token_char = |c: char| c.is_ascii_hexdigit() || matches!(c, '.' | ':' | '/' | '-');
     let mut start = 0;
     while start < row.len() {
@@ -101,7 +150,11 @@ fn addresses(row: &[char], tones: &mut [Option<Tone>]) {
         let followed_by_word = end < row.len() && in_word(row[end]);
         let token: String = row[start..trimmed].iter().collect();
         if !followed_by_word {
-            if let Some(tone) = classify(&token) {
+            let wanted = |tone: &Tone| match tone {
+                Tone::Hardware => matcher.macs,
+                _ => matcher.ips,
+            };
+            if let Some(tone) = classify(&token).filter(wanted) {
                 tones[start..trimmed].fill(Some(tone));
             }
         }
@@ -152,8 +205,13 @@ mod tests {
 
     /// The highlighted pieces of a line, as text and tone.
     fn picked(line: &str) -> Vec<(String, Tone)> {
+        picked_with(line, &linecon_config::Keywords::default())
+    }
+
+    fn picked_with(line: &str, keywords: &linecon_config::Keywords) -> Vec<(String, Tone)> {
+        let matcher = Matcher::new(keywords);
         let row: Vec<char> = line.chars().collect();
-        let tones = row_tones(&row);
+        let tones = row_tones(&row, &matcher);
         let mut out: Vec<(String, Tone)> = Vec::new();
         let mut last = None;
         for (c, tone) in row.iter().zip(&tones) {
@@ -220,5 +278,78 @@ mod tests {
         // Times, versions and counters stay as they are.
         assert!(texts("uptime 12:34:56, version 15.2.4, 999.1.1.1, ::").is_empty());
         assert!(texts("Version 17.09.04a").is_empty());
+    }
+
+    fn keywords(
+        off: &[&str],
+        added: &[(&str, linecon_config::KeywordGroup)],
+    ) -> linecon_config::Keywords {
+        linecon_config::Keywords {
+            off: off.iter().map(|w| w.to_string()).collect(),
+            added: added
+                .iter()
+                .map(|(word, group)| linecon_config::CustomKeyword {
+                    word: word.to_string(),
+                    group: *group,
+                })
+                .collect(),
+            ..Default::default()
+        }
+    }
+
+    #[test]
+    fn a_word_added_is_coloured_in_its_group() {
+        use linecon_config::KeywordGroup;
+        let k = keywords(&[], &[("flapping", KeywordGroup::Warn)]);
+        assert_eq!(
+            picked_with("Gi1/0/1 is flapping", &k),
+            [("flapping".to_string(), Tone::Warn)]
+        );
+        // A phrase counts as one, and capitals do not matter.
+        let k = keywords(&[], &[("Line Protocol Is Down", KeywordGroup::Bad)]);
+        assert_eq!(
+            picked_with("line protocol is down", &k),
+            [("line protocol is down".to_string(), Tone::Bad)]
+        );
+    }
+
+    #[test]
+    fn a_built_in_word_can_be_switched_off() {
+        let k = keywords(&["up"], &[]);
+        assert_eq!(
+            picked_with("Gi1/0/1 is up, line protocol is down", &k),
+            [("down".to_string(), Tone::Bad)]
+        );
+    }
+
+    #[test]
+    fn a_word_added_wins_over_the_built_in_one() {
+        use linecon_config::KeywordGroup;
+        let k = keywords(&[], &[("down", KeywordGroup::Warn)]);
+        assert_eq!(
+            picked_with("line protocol is down", &k),
+            [("down".to_string(), Tone::Warn)]
+        );
+    }
+
+    #[test]
+    fn addresses_can_be_left_alone_one_kind_at_a_time() {
+        let line = "10.0.0.1 at 0011.2233.4455";
+        let k = linecon_config::Keywords {
+            no_ip: true,
+            ..Default::default()
+        };
+        assert_eq!(
+            picked_with(line, &k),
+            [("0011.2233.4455".to_string(), Tone::Hardware)]
+        );
+        let k = linecon_config::Keywords {
+            no_mac: true,
+            ..Default::default()
+        };
+        assert_eq!(
+            picked_with(line, &k),
+            [("10.0.0.1".to_string(), Tone::Address)]
+        );
     }
 }

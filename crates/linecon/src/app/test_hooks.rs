@@ -40,6 +40,12 @@ impl App {
         self.font_scan_started = true;
     }
 
+    /// The installed fonts are still being read, and arrive only when the test sets them.
+    pub fn hold_font_scan_for_test(&mut self) {
+        self.system_fonts = Arc::new(std::sync::OnceLock::new());
+        self.font_scan_started = true;
+    }
+
     pub fn inspect_root_for_test(&mut self) {
         self.inspector = Some(InspectTarget::Root);
     }
@@ -85,6 +91,36 @@ impl App {
     pub fn imported_passwords_busy(&self) -> bool {
         let state = &self.imported_passwords;
         state.running > 0 || !state.ready.is_empty()
+    }
+
+    /// Leaves `n` imported passwords waiting for a passphrase, as if read from `file`.
+    pub fn lock_imports_for_test(&mut self, n: usize, file: Option<&str>) {
+        let state = &mut self.imported_passwords;
+        state.locked = (0..n as u64)
+            .map(|owner| linecon_config::securecrt_crypto::PendingPassword {
+                owner,
+                encrypted: "not a real password".to_string(),
+            })
+            .collect();
+        state.file = file.map(str::to_string);
+    }
+
+    pub fn imported_locked_for_test(&self) -> usize {
+        self.imported_passwords.locked.len()
+    }
+
+    pub fn imported_wrong_for_test(&mut self, wrong: bool) {
+        self.imported_passwords.wrong_passphrase = wrong;
+    }
+
+    /// Looks as if `n` passwords are being tried against a passphrase.
+    pub fn imported_checking_for_test(&mut self, n: usize) {
+        self.imported_passwords.checking = n;
+        self.imported_passwords.running = 1;
+    }
+
+    pub fn imported_running_for_test(&self) -> usize {
+        self.imported_passwords.running
     }
 
     pub fn set_update_key(&mut self, key: [u8; 32]) {
@@ -183,6 +219,21 @@ impl App {
 
     pub fn palette_labels_for_test(&self) -> Vec<String> {
         self.palette_items().into_iter().map(|i| i.label).collect()
+    }
+
+    pub fn focused_agent_mark_for_test(&self) -> Option<&'static str> {
+        self.agent_mark(self.focused_pane()?).map(|(text, _)| text)
+    }
+
+    pub fn palette_hints_for_test(&self) -> Vec<(String, String)> {
+        self.palette_items()
+            .into_iter()
+            .map(|i| (i.label, i.hint))
+            .collect()
+    }
+
+    pub fn tab_agent_level_for_test(&self, index: usize) -> Access {
+        self.tab_agent_level(index)
     }
 
     pub fn info_for_test(&self) -> Option<&str> {
@@ -415,6 +466,47 @@ impl App {
             .sftp
             .as_ref()
             .is_some_and(|s| s.state.lock().unwrap().busy)
+    }
+
+    /// True while the focused pane's file browser has its Rename form open.
+    pub fn files_pane_renaming(&self) -> bool {
+        let id = self.focused_pane().unwrap();
+        self.panes[&id]
+            .sftp
+            .as_ref()
+            .is_some_and(|s| s.renaming.is_some())
+    }
+
+    pub fn other_widget_has_focus_for_test(&self, ctx: &egui::Context) -> bool {
+        self.other_widget_has_focus(ctx)
+    }
+
+    /// The folder the next "Download to..." answers with.
+    pub fn choose_download_folder_for_test(&mut self, dir: &std::path::Path) {
+        self.chosen_download_folder_for_test = Some(dir.to_path_buf());
+    }
+
+    pub fn last_download_dir_for_test(&self) -> Option<&std::path::Path> {
+        self.last_download_dir.as_deref()
+    }
+
+    /// Makes the focused pane's file browser show a failed connection.
+    pub fn files_pane_fail_connect(&mut self, error: &str) {
+        let id = self.focused_pane().unwrap();
+        let sftp = self.panes[&id].sftp.as_ref().unwrap();
+        let mut s = sftp.state.lock().unwrap();
+        s.connected = false;
+        s.busy = false;
+        s.error = Some(error.to_string());
+    }
+
+    /// Makes the focused pane's file browser show a finished download in `dir`.
+    pub fn files_pane_finish_download(&mut self, notice: &str, dir: &std::path::Path) {
+        let id = self.focused_pane().unwrap();
+        let sftp = self.panes[&id].sftp.as_ref().unwrap();
+        let mut s = sftp.state.lock().unwrap();
+        s.info = Some(notice.to_string());
+        s.saved_dir = Some(dir.to_path_buf());
     }
 
     pub fn files_open(&self) -> bool {
