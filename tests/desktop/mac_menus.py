@@ -271,9 +271,14 @@ def run_once(binary, steps):
         time.sleep(1)
 
         # The Session Manager opens with its search holding the keyboard.
+        # It is a window of its own, and AccessKit builds a new window's tree only once
+        # something asks for it, so the first answer can be the bare window.
         chord("o", "command down")
-        time.sleep(1.5)
+        end = time.time() + 10
         role, name, _ = focused(app.pid)
+        while name != "Search sessions" and time.time() < end:
+            time.sleep(0.5)
+            role, name, _ = focused(app.pid)
         steps.check("Command+O opens the Session Manager with its search focused",
                     name == "Search sessions", "'Search sessions' with the keyboard",
                     f"{role or 'nothing'} {name!r}")
