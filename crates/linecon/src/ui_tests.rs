@@ -6564,6 +6564,56 @@ fn a_serial_port_without_access_or_in_use_says_what_to_do() {
     h.get_by_label("COM3 is in use by another program. Close it there and try again.");
 }
 
+fn open_theme_list(size: egui::Vec2) -> (Harness<'static, App>, egui::Rect) {
+    let mut app = App::new(location());
+    app.inspect_root_for_test();
+    let mut h = Harness::builder()
+        .with_size(size)
+        .with_pixels_per_point(2.0)
+        .with_max_steps(8)
+        .build_ui_state(|ui, app: &mut App| app.show(ui), app);
+    h.run_steps(4);
+    h.get_by_label("Terminal").click();
+    h.run_steps(3);
+    let theme_box = h.get_by_label("Theme").rect();
+    h.get_by_label("Theme").click();
+    h.run_steps(4);
+    (h, theme_box)
+}
+
+/// In a small window the open list stays by its box: not at the top left, not over the menus.
+#[test]
+fn the_theme_list_stays_beside_its_box_in_a_small_window() {
+    let (h, theme_box) = open_theme_list(egui::vec2(560.0, 380.0));
+    let first = h.get_by_label("One Dark").rect();
+    assert!(
+        first.left() >= theme_box.left() && first.right() <= theme_box.right() + 1.0,
+        "the list at {first:?} is not under or over its box {theme_box:?}"
+    );
+    let menu_bottom = h.get_by_label("File").rect().bottom();
+    assert!(
+        first.top() >= menu_bottom,
+        "the list covers the menu bar (ends {menu_bottom}): {first:?}"
+    );
+    assert!(
+        first.bottom() <= theme_box.top() || first.top() >= theme_box.bottom(),
+        "the list sits on its own box"
+    );
+}
+
+/// With room to spare, every theme shows and the list does not end on half a row.
+#[test]
+fn the_theme_list_shows_every_theme_when_the_window_is_tall() {
+    let (h, theme_box) = open_theme_list(egui::vec2(1180.0, 720.0));
+    let last = h.get_by_label("PuTTY Classic").rect();
+    assert!(
+        last.bottom() < 720.0 && last.top() > theme_box.bottom(),
+        "the last theme {last:?} is cut off or not below the box"
+    );
+    let first = h.get_by_label("One Dark").rect();
+    assert!(first.top() > theme_box.bottom());
+}
+
 /// Closing the file browser while a transfer runs asks first, instead of
 /// ending the transfer and leaving a half-written file.
 #[test]
