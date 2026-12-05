@@ -117,6 +117,8 @@ pub struct SftpPane {
     pub confirm_overwrite: Option<PathBuf>,
     /// Closing was asked for while a transfer runs; waiting for the answer.
     pub confirm_close: bool,
+    /// What the path box holds while it is being typed in.
+    pub path_text: String,
 }
 
 struct WindowAuth {
@@ -249,6 +251,7 @@ impl SftpPane {
             confirm_delete: None,
             confirm_overwrite: None,
             confirm_close: false,
+            path_text: String::new(),
         }
     }
 
@@ -275,6 +278,7 @@ impl SftpPane {
             confirm_delete: None,
             confirm_overwrite: None,
             confirm_close: false,
+            path_text: String::new(),
         }
     }
 
