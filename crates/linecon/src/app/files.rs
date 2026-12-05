@@ -273,22 +273,36 @@ pub(super) fn files_body(ui: &mut Ui, pane: super::PaneId, sftp: &mut SftpPane, 
                     ui.painter().rect_filled(rect, 5, chrome.hover);
                 }
                 let color = if is_dir { chrome.accent } else { chrome.text };
-                ui.painter().text(
-                    rect.left_center() + vec2(6.0, 0.0),
-                    Align2::LEFT_CENTER,
-                    &entry.name,
-                    FontId::proportional(13.0),
-                    color,
-                );
+                let name_font = FontId::proportional(13.0);
+                let mut name_room = rect.width() - 12.0;
                 if let (false, Some(size)) = (is_dir, entry.attrs.size) {
-                    ui.painter().text(
-                        rect.right_center() - vec2(6.0, 0.0),
-                        Align2::RIGHT_CENTER,
+                    let size_galley = ui.painter().layout_no_wrap(
                         human_size(size),
                         FontId::proportional(11.0),
                         chrome.muted,
                     );
+                    name_room -= size_galley.size().x + 8.0;
+                    ui.painter().galley(
+                        rect.right_center()
+                            - vec2(6.0 + size_galley.size().x, size_galley.size().y / 2.0),
+                        size_galley,
+                        chrome.muted,
+                    );
                 }
+                let shown = fit_name(ui, &entry.name, &name_font, name_room);
+                let cut = shown != entry.name;
+                ui.painter().text(
+                    rect.left_center() + vec2(6.0, 0.0),
+                    Align2::LEFT_CENTER,
+                    &shown,
+                    name_font,
+                    color,
+                );
+                let row = if cut {
+                    row.on_hover_text(&entry.name)
+                } else {
+                    row
+                };
                 if row.double_clicked() {
                     if is_dir {
                         sftp.list(&linecon_engine::sftp::join(&path, &entry.name));
@@ -315,6 +329,39 @@ pub(super) fn files_body(ui: &mut Ui, pane: super::PaneId, sftp: &mut SftpPane, 
                 });
             }
         });
+}
+
+/// Cut `name` in the middle with an ellipsis so it is at most `max_width`
+/// wide, keeping the start and the end (the extension).
+pub(crate) fn fit_name(ui: &Ui, name: &str, font: &FontId, max_width: f32) -> String {
+    let width = |t: &str| {
+        ui.painter()
+            .layout_no_wrap(t.to_owned(), font.clone(), Color32::WHITE)
+            .size()
+            .x
+    };
+    if width(name) <= max_width {
+        return name.to_owned();
+    }
+    let chars: Vec<char> = name.chars().collect();
+    let build = |keep: usize| {
+        let tail = keep / 2;
+        let head = keep - tail;
+        let mut out: String = chars[..head].iter().collect();
+        out.push('…');
+        out.extend(&chars[chars.len() - tail..]);
+        out
+    };
+    let (mut lo, mut hi) = (0, chars.len());
+    while lo < hi {
+        let mid = (lo + hi).div_ceil(2);
+        if width(&build(mid)) <= max_width {
+            lo = mid;
+        } else {
+            hi = mid - 1;
+        }
+    }
+    build(lo)
 }
 
 impl App {
