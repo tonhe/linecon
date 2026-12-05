@@ -15191,3 +15191,22 @@ fn escape_in_the_passphrase_field_skips_the_prompt() {
         .query_by_label_contains("imported passwords are protected")
         .is_none());
 }
+
+/// While the file browser waits for the device it says so and will not take a second click.
+#[test]
+fn a_busy_file_browser_says_so_and_disables_its_buttons() {
+    let mut h = files_harness();
+    h.run_steps(3);
+    assert!(h.query_by_label("Loading...").is_none());
+    assert!(!is_disabled(&h, "Refresh"));
+    h.state_mut().files_pane_set_busy(true);
+    h.run_steps(3);
+    assert!(h.query_by_label("Loading...").is_some(), "no sign of work");
+    for label in ["Up", "Refresh", "New folder"] {
+        assert!(is_disabled(&h, label), "{label} is still clickable");
+    }
+    h.state_mut().files_pane_set_busy(false);
+    h.run_steps(3);
+    assert!(h.query_by_label("Loading...").is_none());
+    assert!(!is_disabled(&h, "Refresh"));
+}

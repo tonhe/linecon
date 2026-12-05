@@ -127,14 +127,21 @@ pub(super) fn files_body(ui: &mut Ui, pane: super::PaneId, sftp: &mut SftpPane, 
             .color(chrome.muted),
     );
     ui.horizontal(|ui| {
-        if ui.button("Up").clicked() {
-            sftp.list(&linecon_engine::sftp::parent(&path));
-        }
-        if ui.button("Refresh").clicked() {
-            sftp.list(&path);
-        }
-        if ui.button("New folder").clicked() {
-            sftp.new_folder = Some(String::new());
+        // While the device is answering, a second click would only queue the action again.
+        ui.add_enabled_ui(!busy, |ui| {
+            if ui.button("Up").clicked() {
+                sftp.list(&linecon_engine::sftp::parent(&path));
+            }
+            if ui.button("Refresh").clicked() {
+                sftp.list(&path);
+            }
+            if ui.button("New folder").clicked() {
+                sftp.new_folder = Some(String::new());
+            }
+        });
+        if busy {
+            ui.spinner();
+            ui.label(RichText::new("Loading...").color(chrome.muted).size(12.0));
         }
     });
     if let Some(info) = &info {
