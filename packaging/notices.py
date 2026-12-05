@@ -51,7 +51,7 @@ def build():
         for path in files:
             texts.setdefault(read(path), []).append(label)
     parts = [HEADER]
-    for name in ("Inter-OFL.txt", "JetBrainsMono-OFL.txt"):
+    for name in ("Inter-OFL.txt", "JetBrainsMono-OFL.txt", "NerdFonts-NOTICE.txt"):
         parts.append(read(os.path.join("crates/linecon/assets/fonts", name)) + "\n\n")
     if no_file:
         parts.append("Crates\n------\nThese state their licence in their metadata:\n")
