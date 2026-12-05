@@ -847,6 +847,46 @@ fn the_search_bar_keeps_its_buttons_inside_whatever_it_says() {
 }
 
 #[test]
+fn every_match_on_screen_is_marked_not_only_the_current_one() {
+    let mut h = harness(App::new(location()));
+    h.run_steps(3);
+    h.state_mut().add_demo_tab(
+        "s",
+        None,
+        b"Gi1 unset\r\nGi2 up\r\nGi3 unset\r\nGi4 UNSET\r\n",
+    );
+    h.run_steps(3);
+    h.state_mut().search_for_test("unset");
+    assert_eq!(h.state().marked_matches_for_test(), 3);
+}
+
+#[test]
+fn the_search_shortcut_with_the_bar_open_keeps_it_open_and_takes_the_keyboard() {
+    use egui_kittest::kittest::NodeT;
+    let mut h = harness(App::new(location()));
+    h.run_steps(3);
+    h.state_mut().add_demo_tab("s", None, b"up\r\n");
+    h.run_steps(3);
+    let ctx = h.ctx.clone();
+    h.state_mut().search_for_test("up");
+    h.run_steps(3);
+    h.state().blur_search_for_test(&ctx);
+    h.run_steps(2);
+    h.state_mut()
+        .run_command_for_test(&ctx, crate::app::Command::Search);
+    h.run_steps(3);
+    assert!(
+        h.state().search_open_for_test(),
+        "the shortcut closed the bar"
+    );
+    let field = h.get_by_label("Search scrollback");
+    assert!(
+        field.accesskit_node().is_focused(),
+        "the box has no keyboard"
+    );
+}
+
+#[test]
 fn the_search_bar_never_covers_the_current_match() {
     use crate::terminal_view::search_bar_rect;
     let mut h = harness(App::new(location()));
@@ -854,8 +894,7 @@ fn the_search_bar_never_covers_the_current_match() {
     h.state_mut().add_demo_tab("s", None, b"");
     h.run_steps(3);
     // Text on the top row, out near the right edge of the window.
-    h.state_mut()
-        .feed_focused_for_test(b"\x1b[1;100HE10");
+    h.state_mut().feed_focused_for_test(b"\x1b[1;100HE10");
     h.state_mut().search_for_test("E10");
     h.run_steps(3);
     let (bar, found) = h.state().search_rects_for_test();
