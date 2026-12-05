@@ -1527,6 +1527,9 @@ impl App {
                     })
                     .inner;
             }
+            if target == InspectTarget::Root && section == SettingsSection::Terminal {
+                changed |= self.imported_themes_section(ui, chrome);
+            }
         }
         if section == SettingsSection::Terminal && target == InspectTarget::Root {
             // The look of the window itself. It is one setting for the whole app, so it has
@@ -1580,6 +1583,79 @@ impl App {
         }
         self.take_picked_log_folder(ui.ctx());
         changed
+    }
+
+    /// The imported colour schemes, each with a Remove button, and a way to the themes folder.
+    /// Built-in themes are not listed: they cannot be removed.
+    fn imported_themes_section(&mut self, ui: &mut Ui, chrome: &Chrome) -> bool {
+        let built_in: Vec<String> = crate::themes::builtin()
+            .into_iter()
+            .map(|t| t.name)
+            .collect();
+        let imported: Vec<String> = self
+            .themes
+            .iter()
+            .map(|t| t.name.clone())
+            .filter(|n| !built_in.contains(n))
+            .collect();
+        ui.add_space(8.0);
+        ui.separator();
+        ui.horizontal(|ui| {
+            ui.label(RichText::new("Imported colour schemes").strong());
+            if ui.button("Open themes folder").clicked() {
+                let dir = self.location.themes_dir();
+                let _ = std::fs::create_dir_all(&dir);
+                self.reveal(&dir);
+            }
+        });
+        if imported.is_empty() {
+            ui.label(
+                RichText::new("None. Drop an .itermcolors or Windows Terminal .json file on the window to add one.")
+                    .color(chrome.muted),
+            );
+        }
+        if let Some(name) = self.pending_theme_removal.clone() {
+            let (sessions, folders, global) = self.theme_users(&name);
+            let mut used = Vec::new();
+            if global {
+                used.push("the global theme".to_string());
+            }
+            if sessions > 0 {
+                used.push(super::transfer::counted(sessions, "session"));
+            }
+            if folders > 0 {
+                used.push(super::transfer::counted(folders, "folder"));
+            }
+            ui.label(format!(
+                "{name} is used by {}. They go back to their inherited theme, and the global theme to the default.",
+                used.join(", ")
+            ));
+            ui.horizontal(|ui| {
+                if ui.button("Remove scheme").clicked() {
+                    self.remove_imported_theme(&name);
+                }
+                if ui.button("Keep").clicked() {
+                    self.pending_theme_removal = None;
+                }
+            });
+        }
+        let mut remove = None;
+        for name in &imported {
+            ui.horizontal(|ui| {
+                ui.label(name);
+                if ui.button("Remove").clicked() {
+                    remove = Some(name.clone());
+                }
+            });
+        }
+        if let Some(name) = remove {
+            if self.theme_users(&name) == (0, 0, false) {
+                self.remove_imported_theme(&name);
+            } else {
+                self.pending_theme_removal = Some(name);
+            }
+        }
+        false
     }
 
     /// Asks for a new session. Nothing exists until it is saved.

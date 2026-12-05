@@ -13169,6 +13169,130 @@ fn every_divider_key_is_shown_in_the_session_menu() {
     }
 }
 
+const CAMPBELL_SCHEME: &str = r##"{"name":"Campbell","foreground":"#CCCCCC","background":"#0C0C0C",
+      "cursorColor":"#FFFFFF","selectionBackground":"#FFFFFF",
+      "black":"#0C0C0C","red":"#C50F1F","green":"#13A10E","yellow":"#C19C00","blue":"#0037DA",
+      "purple":"#881798","cyan":"#3A96DD","white":"#CCCCCC","brightBlack":"#767676",
+      "brightRed":"#E74856","brightGreen":"#16C60C","brightYellow":"#F9F1A5","brightBlue":"#3B78FF",
+      "brightPurple":"#B4009E","brightCyan":"#61D6D6","brightWhite":"#F2F2F2"}"##;
+
+/// An app with the sample sessions, Campbell imported, and the global Terminal settings open.
+fn settings_with_imported_scheme(tag: &str) -> (Harness<'static, App>, Id, PathBuf) {
+    let s = sample();
+    let id = s.core_sw;
+    let dir = std::env::temp_dir().join(format!("linecon-rm-theme-{tag}-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let path = dir.join("Campbell.json");
+    std::fs::write(&path, CAMPBELL_SCHEME).unwrap();
+    let mut h = harness(s.app);
+    h.run_steps(3);
+    h.input_mut()
+        .dropped_files
+        .push(std::sync::Arc::new(Dropped(path)));
+    h.run_steps(3);
+    let ctx = h.ctx.clone();
+    h.state_mut()
+        .run_command_for_test(&ctx, crate::app::Command::GlobalSettings);
+    h.run_steps(3);
+    h.get_by_label("Terminal").click();
+    h.run_steps(3);
+    (h, id, dir)
+}
+
+/// An imported scheme nobody uses is removed with one click, and its file goes too (#287).
+#[test]
+fn an_unused_imported_scheme_can_be_removed_from_the_global_settings() {
+    let (mut h, _, dir) = settings_with_imported_scheme("unused");
+    let themes_dir = h.state().themes_dir_for_test();
+    assert!(themes_dir.join("Campbell.json").exists());
+    // The drop made it the global theme, so put the global theme back first.
+    h.state_mut().config.settings.theme = None;
+    h.run_steps(2);
+    let remove = h.get_by_label("Remove");
+    remove.scroll_to_me();
+    h.run_steps(3);
+    h.get_by_label("Remove").click();
+    h.run_steps(3);
+    assert!(
+        !themes_dir.join("Campbell.json").exists(),
+        "file is still there"
+    );
+    let labels = h.state().palette_labels_for_test();
+    assert!(!labels.iter().any(|l| l.contains("Campbell")), "{labels:?}");
+    assert_eq!(
+        h.state().info_for_test(),
+        Some("Removed the theme \"Campbell\".")
+    );
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// One in use asks first and says how many. Removing it sends them back to what they inherit.
+#[test]
+fn removing_a_scheme_in_use_asks_and_falls_back_to_the_default() {
+    let (mut h, id, dir) = settings_with_imported_scheme("inuse");
+    h.state_mut().config.overrides_mut(id).unwrap().theme = Some("Campbell".into());
+    // The drop made Campbell the global theme as well.
+    assert_eq!(h.state().config.settings.theme.as_deref(), Some("Campbell"));
+    h.get_by_label("Remove").scroll_to_me();
+    h.run_steps(3);
+    h.get_by_label("Remove").click();
+    h.run_steps(3);
+    h.get_by_label_contains("Campbell is used by the global theme, 1 session");
+    // Keeping it changes nothing.
+    h.get_by_label("Keep").scroll_to_me();
+    h.run_steps(3);
+    h.get_by_label("Keep").click();
+    h.run_steps(2);
+    assert!(h.query_by_label("Remove scheme").is_none());
+    assert_eq!(h.state().config.settings.theme.as_deref(), Some("Campbell"));
+    h.get_by_label("Remove").scroll_to_me();
+    h.run_steps(3);
+    h.get_by_label("Remove").click();
+    h.run_steps(3);
+    h.get_by_label("Remove scheme").scroll_to_me();
+    h.run_steps(3);
+    h.get_by_label("Remove scheme").click();
+    h.run_steps(3);
+    assert_eq!(h.state().config.settings.theme, None);
+    assert_eq!(h.state_mut().config.overrides_mut(id).unwrap().theme, None);
+    let resolved = h.state().config.resolve(id).unwrap().theme.value;
+    assert!(
+        h.state()
+            .palette_labels_for_test()
+            .iter()
+            .any(|l| l.contains(&resolved)),
+        "{resolved} is not a theme that exists"
+    );
+    assert_eq!(
+        h.state().info_for_test(),
+        Some("Removed the theme \"Campbell\". 1 session went back to the inherited theme. The global theme is back to the default.")
+    );
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// Built-in themes are not listed as imported, so they cannot be removed.
+#[test]
+fn built_in_themes_are_not_offered_for_removal() {
+    let mut h = harness(App::new(location()));
+    h.run_steps(3);
+    let ctx = h.ctx.clone();
+    h.state_mut()
+        .run_command_for_test(&ctx, crate::app::Command::GlobalSettings);
+    h.run_steps(3);
+    h.get_by_label("Terminal").click();
+    h.run_steps(3);
+    assert!(h.query_by_label("Remove").is_none());
+    let folder = h.get_by_label("Open themes folder");
+    folder.scroll_to_me();
+    h.run_steps(3);
+    h.get_by_label("Open themes folder").click();
+    h.run_steps(3);
+    assert_eq!(
+        h.state().revealed_for_test(),
+        Some(h.state().themes_dir_for_test())
+    );
+}
+
 /// Choosing a global theme from the palette says so (#285).
 #[test]
 fn choosing_a_theme_in_the_palette_says_it_is_the_global_one() {
