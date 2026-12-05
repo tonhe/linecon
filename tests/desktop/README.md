@@ -88,8 +88,8 @@ Close ends only its connection, and File > Quit asks, with Cancel leaving the ap
 | Every shortcut shows on its menu item | automated | automated |
 | Main shortcuts run once | automated | automated |
 | Items that need a session are greyed out without one | automated | automated |
-| Sidebar check marks follow the sidebar | not checked yet | automated |
-| Log Session check mark follows logging | not checked yet | automated |
+| Sidebar check marks follow the sidebar | not checked yet (#499) | automated |
+| Log Session check mark follows logging | not checked yet (#499) | automated |
 | Move Tab to New Window, Move Tab to Window | automated | automated |
 | Close a connected tab or pane: asks, Cancel keeps it, Close ends it | automated | automated |
 | Quit with a connected session asks, Cancel keeps the app running | automated | automated |
