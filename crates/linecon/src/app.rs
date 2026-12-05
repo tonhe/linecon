@@ -351,6 +351,8 @@ pub struct App {
     folder_pick_asked: bool,
     /// An agent's proposal being changed before it is approved, and the text so far.
     proposal_edit: Option<(u64, String)>,
+    /// The proposal whose text has been scrolled to the end, so it can be approved.
+    proposal_end_seen: Option<u64>,
 }
 
 const AUTHOR: &str = "Tony Mattke";
@@ -623,6 +625,7 @@ impl App {
             #[cfg(test)]
             folder_pick_asked: false,
             proposal_edit: None,
+            proposal_end_seen: None,
             vault,
             agent_view: Arc::default(),
             agent_server: None,
