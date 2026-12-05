@@ -429,7 +429,7 @@ impl App {
                                 entry.remember_key = true;
                                 entry.stale_key_ticked = true;
                             }
-                            (key_login && !entry.quick).then(|| Remember::KeyPassphrase {
+                            (key_login && !entry.quick).then_some(Remember::KeyPassphrase {
                                 tick: &mut entry.remember_key,
                                 stale,
                             })

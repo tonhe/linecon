@@ -1958,13 +1958,12 @@ impl App {
         let Some(identity) = self.config.identity(id).cloned() else {
             return;
         };
-        if identity.has_password || identity.has_key_passphrase {
-            if self.vault.lock().unwrap().is_locked() {
-                self.error = Some(
-                    "Unlock saved passwords first, so this one is not left behind.".to_string(),
-                );
-                return;
-            }
+        if (identity.has_password || identity.has_key_passphrase)
+            && self.vault.lock().unwrap().is_locked()
+        {
+            self.error =
+                Some("Unlock saved passwords first, so this one is not left behind.".to_string());
+            return;
         }
         self.forget_login(id);
     }
