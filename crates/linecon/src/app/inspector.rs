@@ -1795,7 +1795,10 @@ impl App {
             }
             if forget {
                 if self.vault.lock().unwrap().is_locked() {
-                    self.unlock = Some(Unlock::default());
+                    self.unlock = Some(Unlock::because(
+                        "The passphrase is needed to remove this saved password.",
+                        "Skip leaves the password saved.",
+                    ));
                 } else {
                     let _ = self.vault.lock().unwrap().remove(&identity.secret_key());
                     edited.has_password = false;

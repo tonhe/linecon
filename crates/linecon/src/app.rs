@@ -45,6 +45,8 @@ mod menus;
 mod overlays;
 #[cfg(test)]
 pub(crate) use overlays::fit_place_for_test;
+#[cfg(test)]
+pub(crate) use overlays::unlock_error_text;
 mod panes;
 mod remembered;
 mod saver;
@@ -1434,15 +1436,34 @@ impl App {
     fn open_saved(&mut self, id: Id) {
         // A saved password needs the vault open first; asking now beats failing
         // over to a password prompt the user thought they had dealt with.
+        // Only a connection that can use the password is worth asking for: serial never
+        // does, and Telnet or Raw only through a jump host.
         let needs_vault = self
             .config
             .resolve(id)
-            .and_then(|r| r.identity(&self.config).map(|i| i.has_password))
-            .unwrap_or(false);
+            .zip(self.config.session(id))
+            .is_some_and(|(r, s)| {
+                let uses_password = match s.target.protocol {
+                    Protocol::Ssh => true,
+                    Protocol::Telnet | Protocol::Raw => !r.jump_host.value.is_empty(),
+                    Protocol::Serial => false,
+                };
+                uses_password && r.identity(&self.config).is_some_and(|i| i.has_password)
+            });
         if needs_vault && self.vault.lock().unwrap().is_locked() {
+            let name = self
+                .config
+                .session(id)
+                .map(|s| s.name.clone())
+                .unwrap_or_default();
             self.unlock = Some(Unlock {
                 then_open: Some(id),
-                ..Default::default()
+                ..Unlock::because(
+                    format!(
+                        "{name} signs in with a saved password, and saved passwords are locked."
+                    ),
+                    "Skip opens the session and asks for the password there.",
+                )
             });
             return;
         }

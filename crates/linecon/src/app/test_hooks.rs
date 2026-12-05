@@ -426,6 +426,10 @@ impl App {
         self.unlock = Some(Unlock::default());
     }
 
+    pub fn unlock_open_for_test(&self) -> bool {
+        self.unlock.is_some()
+    }
+
     pub fn unlock_error_for_test(&self) -> Option<String> {
         self.unlock.as_ref().and_then(|u| u.error.clone())
     }
