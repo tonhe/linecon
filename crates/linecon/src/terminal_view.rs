@@ -221,6 +221,8 @@ fn flush_run(
 pub struct Prefs {
     pub right_click: linecon_config::RightClick,
     pub backspace_key: linecon_config::BackspaceKey,
+    /// The pane shares its tab with others, so it can move out to a tab of its own.
+    pub in_split: bool,
 }
 
 /// Draws one pane and handles its input if it has focus.
@@ -920,7 +922,7 @@ fn handle_mouse(
     let chord_open = chord_since.is_some();
     if prefs.right_click == linecon_config::RightClick::Menu || chord_open {
         response.context_menu(|ui| {
-            output.menu_command = pane_menu(ui, &ctx, pane);
+            output.menu_command = pane_menu(ui, &ctx, pane, prefs.in_split);
         });
         // The menu only counts as open from the pass after the click.
         if chord_since.is_some_and(|since| since < ctx.cumulative_pass_nr())
@@ -932,7 +934,12 @@ fn handle_mouse(
 }
 
 /// The right-click menu. Returns what the app has to do, when the pick is not the pane's own.
-fn pane_menu(ui: &mut Ui, ctx: &egui::Context, pane: &Pane) -> Option<crate::app::Command> {
+fn pane_menu(
+    ui: &mut Ui,
+    ctx: &egui::Context,
+    pane: &Pane,
+    in_split: bool,
+) -> Option<crate::app::Command> {
     use crate::app::Command;
     let mut command = None;
     let has_selection = pane
@@ -976,6 +983,13 @@ fn pane_menu(ui: &mut Ui, ctx: &egui::Context, pane: &Pane) -> Option<crate::app
             command = Some(pick);
             ui.close();
         }
+    }
+    if ui
+        .add_enabled(in_split, egui::Button::new("Move Pane to New Tab"))
+        .clicked()
+    {
+        command = Some(Command::MovePaneToNewTab);
+        ui.close();
     }
     command
 }

@@ -5530,6 +5530,63 @@ fn right_click_menu_is_an_option_and_paste_stays_the_default() {
     assert!(h.query_by_label("Paste").is_some(), "the menu has Paste");
 }
 
+/// The pane's own right-click menu moves that pane out of a split into a tab of its own
+/// (#488), and has nothing to move with one pane.
+#[test]
+fn the_pane_menu_moves_the_right_clicked_pane_to_a_new_tab() {
+    use egui_kittest::kittest::NodeT;
+    let s = sample();
+    let core_sw = s.core_sw;
+    let mut app = s.app;
+    app.config.overrides_mut(core_sw).unwrap().right_click = Some(linecon_config::RightClick::Menu);
+    app.add_demo_tab("core-sw1", Some(core_sw), b"hello\r\n");
+    let mut h = harness(app);
+    h.run_steps(3);
+    right_click_terminal(&mut h);
+    assert!(
+        h.get_by_label("Move Pane to New Tab")
+            .accesskit_node()
+            .is_disabled(),
+        "one pane: nothing to move out"
+    );
+    h.key_press(egui::Key::Escape);
+    h.run_steps(2);
+
+    h.state_mut().split_demo(b"second\r\n");
+    h.run_steps(3);
+    let rects = h.state().window_pane_rects_for_test(0);
+    assert_eq!(rects.len(), 2);
+    // The pane that is not focused, so the move has to follow the click, not the focus.
+    let focused = h.state().focused_pane_for_test();
+    let (clicked, rect) = *rects.iter().find(|(id, _)| Some(*id) != focused).unwrap();
+    let at = rect.center();
+    h.hover_at(at);
+    h.run();
+    for pressed in [true, false] {
+        h.event(egui::Event::PointerButton {
+            pos: at,
+            button: egui::PointerButton::Secondary,
+            pressed,
+            modifiers: egui::Modifiers::NONE,
+        });
+        h.step();
+    }
+    h.run_steps(2);
+    h.get_by_label("Move Pane to New Tab").click();
+    h.run_steps(3);
+    assert_eq!(h.state().tab_count_for_test(), 2, "a tab of its own");
+    assert_eq!(
+        h.state().window_pane_rects_for_test(0).len(),
+        1,
+        "the new tab holds one pane"
+    );
+    assert_eq!(
+        h.state().focused_pane_for_test(),
+        Some(clicked),
+        "the pane that was right-clicked moved"
+    );
+}
+
 #[test]
 fn backspace_key_is_a_terminal_setting_that_applies_to_the_session() {
     let s = sample();
@@ -14482,6 +14539,9 @@ fn right_click_menu_search_and_split_act_on_the_pane() {
     h.get_by_label("Split Right").click();
     h.run_steps(3);
     assert_eq!(h.state().pane_count(), before + 1);
+    // The new pane is in the tab, not left out by the layout drawn that frame.
+    assert_eq!(h.state().window_pane_rects_for_test(0).len(), 2);
+    h.state().assert_tabs_consistent();
 }
 
 #[test]
