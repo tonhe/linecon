@@ -225,7 +225,10 @@ impl App {
         if self.vault.lock().unwrap().is_locked() {
             self.unlock = Some(Unlock {
                 then_save: Some((identity, password, pane)),
-                ..Default::default()
+                ..Unlock::because(
+                    "The passphrase is needed to store this password.",
+                    "Skip leaves the password unsaved.",
+                )
             });
             return;
         }

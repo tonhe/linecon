@@ -132,6 +132,7 @@ impl App {
             || self.about_open
             || self.new_session.is_some()
             || self.pending_delete.is_some()
+            || self.pending_connect_all.is_some()
             || self.pending_import.is_some()
             || self.close_ask.is_some()
             || !self.imported_passwords.locked.is_empty();
@@ -560,6 +561,11 @@ impl App {
                                         format!("{head}…")
                                     } else {
                                         title.clone()
+                                    };
+                                    let short = if self.tabs[index].zoom().is_some() {
+                                        format!("[zoom] {short}")
+                                    } else {
+                                        short
                                     };
                                     let dot = dot_for(status);
                                     let fill = if selected {
