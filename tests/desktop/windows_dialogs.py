@@ -51,6 +51,25 @@ def get_clipboard():
     return out.rstrip("\r\n")
 
 
+def wait_clipboard_change(timeout=10.0):
+    """Reads the clipboard once it no longer holds SENTINEL, or when the time runs out.
+
+    The copy happens in the app after the click, so on a slow machine it can land after a
+    fixed sleep. Waiting is not looser: the caller still compares the text exactly, and a
+    copy that never happens still reads SENTINEL and fails. The delay is printed when it
+    passes 2 seconds, so a slow copy shows up in the log before it turns into a failure.
+    """
+    start = time.monotonic()
+    got = get_clipboard()
+    while got == SENTINEL and time.monotonic() - start < timeout:
+        time.sleep(0.25)
+        got = get_clipboard()
+    waited = time.monotonic() - start
+    if waited > 2:
+        print(f"INFO  the copy took {waited:.1f}s to reach the clipboard", flush=True)
+    return got
+
+
 def screenshot(path):
     ImageGrab.grab(all_screens=True).save(path)
 
@@ -236,7 +255,7 @@ def paste_checks(window, device):
     set_clipboard_text(many)
     device.take()
     keyboard.send_keys("+{INSERT}", pause=0.05)
-    hit = wait_text(window, "Paste 2 lines?")
+    hit = wait_text(window, "Paste 2 lines")
     device.record("a multi-line paste asks first", bool(hit), f": {hit[:1]}")
     if not hit:
         screenshot("press-paste-card-missing.png")
@@ -244,12 +263,12 @@ def paste_checks(window, device):
     time.sleep(1)
     device.record("nothing is sent while the paste card is open", device.take() == b"")
     press(window, "Cancel")
-    device.record("the paste card closes on Cancel", wait_gone(window, "Paste 2 lines?"))
+    device.record("the paste card closes on Cancel", wait_gone(window, "Paste 2 lines"))
     time.sleep(1)
     device.record("cancelling a multi-line paste sends nothing", device.take() == b"")
 
     keyboard.send_keys("+{INSERT}", pause=0.05)
-    hit = wait_text(window, "Paste 2 lines?")
+    hit = wait_text(window, "Paste 2 lines")
     device.record("the paste card shows again", bool(hit))
     if not hit:
         return
@@ -378,7 +397,7 @@ def main():
         time.sleep(0.3)
         mouse.release(coords=(x_to, y0))
         time.sleep(1)
-        got = get_clipboard()
+        got = wait_clipboard_change()
         device.record("dragging over a word copies exactly that word", got == "beta", f": clipboard {got!r}")
 
         set_clipboard(SENTINEL)
@@ -389,7 +408,7 @@ def main():
         time.sleep(0.5)
         mouse.double_click(coords=word)
         time.sleep(1)
-        got = get_clipboard()
+        got = wait_clipboard_change()
         device.record("double-clicking a word copies that word", got == "gamma", f": clipboard {got!r}")
 
         set_clipboard(SENTINEL)
