@@ -729,6 +729,8 @@ pub struct App {
     last_focus: Option<egui::Id>,
     last_focused_session: Option<Id>,
     pending_delete: Option<Id>,
+    /// An imported colour scheme the owner asked to remove while sessions or folders use it.
+    pending_theme_removal: Option<String>,
     /// Questions to draw over the settings sheet this frame, and where.
     sheet_prompts: Vec<(PaneId, Rect)>,
     /// A folder whose sessions are about to open all at once, waiting on the answer.
@@ -1084,6 +1086,7 @@ impl App {
             last_focus: None,
             last_focused_session: None,
             pending_delete: None,
+            pending_theme_removal: None,
             sheet_prompts: Vec::new(),
             pending_connect_all: None,
             marked: Vec::new(),

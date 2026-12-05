@@ -365,6 +365,10 @@ impl App {
         self.config.settings.log_dir.clone()
     }
 
+    pub fn themes_dir_for_test(&self) -> std::path::PathBuf {
+        self.location.themes_dir()
+    }
+
     pub fn revealed_for_test(&self) -> Option<std::path::PathBuf> {
         self.revealed.clone()
     }
