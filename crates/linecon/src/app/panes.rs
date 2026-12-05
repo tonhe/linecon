@@ -416,31 +416,6 @@ impl App {
     }
 
     pub(super) fn empty_state(&mut self, ui: &mut Ui, rect: Rect, chrome: &Chrome) {
-        let painter = ui.painter();
-        let mut y = rect.center().y - 70.0;
-        let center = rect.center().x;
-        painter.text(
-            pos2(center, y),
-            Align2::CENTER_CENTER,
-            "linecon0",
-            FontId::proportional(30.0),
-            chrome.text,
-        );
-        y += 32.0;
-        for line in [
-            format!("by {AUTHOR}"),
-            format!("Version {}", linecon_engine::VERSION),
-        ] {
-            painter.text(
-                pos2(center, y),
-                Align2::CENTER_CENTER,
-                line,
-                FontId::proportional(13.0),
-                chrome.muted,
-            );
-            y += 20.0;
-        }
-        y += 22.0;
         let shortcut = if cfg!(target_os = "macos") {
             "⌘"
         } else {
@@ -459,26 +434,44 @@ impl App {
         if !self.config.use_session_manager {
             hints.push(format!("{shortcut}B  toggle sidebar"));
         }
-        for hint in hints {
-            painter.text(
-                pos2(center, y),
-                Align2::CENTER_CENTER,
-                hint,
-                FontId::proportional(13.0),
-                chrome.muted,
-            );
-            y += 22.0;
-        }
-        // Sessions from last time connect only when asked to.
-        if let Some(text) = self.reopen_offer_text() {
-            let width = (text.len() as f32 * 7.5 + 32.0).min(rect.width() - 32.0);
-            let place = Rect::from_center_size(pos2(center, y + 22.0), vec2(width, 28.0));
-            let button = ui
-                .put(place, egui::Button::new(text))
-                .on_hover_text("Reconnects the saved sessions that were open when linecon0 closed");
-            if button.clicked() {
-                self.reopen_last_sessions();
-            }
+        let offer = self.reopen_offer_text();
+        let inner = rect.shrink2(vec2(16.0, 0.0));
+        let mut child = ui.new_child(
+            egui::UiBuilder::new()
+                .max_rect(inner)
+                .layout(UiLayout::top_down(Align::Center)),
+        );
+        let mut reopen = false;
+        egui::ScrollArea::vertical()
+            .id_salt("welcome")
+            .auto_shrink([false, false])
+            .show(&mut child, |ui| {
+                ui.add_space((rect.height() / 2.0 - 120.0).max(8.0));
+                ui.label(RichText::new("linecon0").size(30.0).color(chrome.text));
+                ui.add_space(4.0);
+                for line in [
+                    format!("by {AUTHOR}"),
+                    format!("Version {}", linecon_engine::VERSION),
+                ] {
+                    ui.label(RichText::new(line).size(13.0).color(chrome.muted));
+                }
+                ui.add_space(16.0);
+                for hint in hints {
+                    ui.add(
+                        egui::Label::new(RichText::new(hint).size(13.0).color(chrome.muted)).wrap(),
+                    );
+                }
+                // Sessions from last time connect only when asked to.
+                if let Some(text) = offer {
+                    ui.add_space(12.0);
+                    let button = ui.button(text).on_hover_text(
+                        "Reconnects the saved sessions that were open when linecon0 closed",
+                    );
+                    reopen = button.clicked();
+                }
+            });
+        if reopen {
+            self.reopen_last_sessions();
         }
     }
 }

@@ -129,7 +129,16 @@ impl App {
                         let text = self.quick_connect.clone();
                         if self.quick_connect_to(&text) {
                             self.quick_connect.clear();
+                        } else if !text.trim().is_empty() {
+                            self.quick_connect_error = Some(quick_connect_problem(&text));
+                            connect.request_focus();
                         }
+                    }
+                    if connect.changed() {
+                        self.quick_connect_error = None;
+                    }
+                    if let Some(problem) = self.quick_connect_error {
+                        ui.label(RichText::new(problem).color(chrome.danger).small());
                     }
                 });
                 self.status_messages(ui, chrome);

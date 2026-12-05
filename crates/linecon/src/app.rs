@@ -293,6 +293,8 @@ pub struct App {
     /// Those still to open, after the offer was taken.
     reopening: Vec<Id>,
     quick_connect: String,
+    /// Why the last Enter in the quick connect box did nothing. Cleared on the next edit.
+    quick_connect_error: Option<&'static str>,
     palette: Option<(String, usize)>,
     /// The palette is only finding connections, not commands.
     palette_connections_only: bool,
@@ -522,6 +524,33 @@ pub fn parse_quick_connect(text: &str) -> Option<(Target, String)> {
     Some((target, user.to_string()))
 }
 
+/// Why `parse_quick_connect` turned this text down, in a few words for the box.
+pub fn quick_connect_problem(text: &str) -> &'static str {
+    let text = text.trim();
+    if let Some((scheme, _)) = text.split_once("://") {
+        if !["ssh", "telnet", "raw"].contains(&scheme) {
+            return "Use ssh://, telnet:// or raw://";
+        }
+    }
+    let rest = text.split_once("://").map_or(text, |(_, r)| r);
+    let host_port = rest.rsplit_once('@').map_or(rest, |(_, h)| h);
+    let tail = match host_port.strip_prefix('[') {
+        Some(v6) => match v6.split_once(']') {
+            Some((_, tail)) => tail,
+            None => return "Close the IPv6 address with ]",
+        },
+        None => host_port.split_once(':').map_or("", |(_, p)| p),
+    };
+    let tail = tail.strip_prefix(':').unwrap_or(tail);
+    if !tail.is_empty() && tail.parse::<u16>().is_err() {
+        return "The port must be a number from 0 to 65535";
+    }
+    if text.starts_with("raw://") && tail.is_empty() {
+        return "raw:// needs a port, like raw://host:2000";
+    }
+    "Type a host, user@host:port, or a serial port"
+}
+
 impl App {
     pub fn new(location: ConfigLocation) -> Self {
         let (config, config_error) = match linecon_config::load(&location.config_file()) {
@@ -584,6 +613,7 @@ impl App {
             reopen_offer: Vec::new(),
             reopening: Vec::new(),
             quick_connect: String::new(),
+            quick_connect_error: None,
             palette: None,
             palette_connections_only: false,
             picking_new_tab: false,
