@@ -385,9 +385,40 @@ pub fn load_dir(dir: &std::path::Path) -> Vec<Theme> {
     themes
 }
 
+/// Deletes the saved file of every scheme in the folder named `name`. Gives how many went.
+pub fn remove_from_dir(dir: &std::path::Path, name: &str) -> Result<usize, String> {
+    let Ok(entries) = std::fs::read_dir(dir) else {
+        return Ok(0);
+    };
+    let mut removed = 0;
+    for entry in entries.flatten() {
+        let path = entry.path();
+        if import_file(&path).is_ok_and(|t| t.name == name) {
+            std::fs::remove_file(&path).map_err(|e| format!("{}: {e}", path.display()))?;
+            removed += 1;
+        }
+    }
+    Ok(removed)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn removing_a_scheme_deletes_only_its_own_file() {
+        let dir = std::env::temp_dir().join(format!("linecon-themes-rm-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(dir.join("campbell.json"), WT).unwrap();
+        std::fs::write(dir.join("notes.txt"), "hello").unwrap();
+        assert_eq!(remove_from_dir(&dir, "Other"), Ok(0));
+        assert!(dir.join("campbell.json").exists());
+        let name = load_dir(&dir)[0].name.clone();
+        assert_eq!(remove_from_dir(&dir, &name), Ok(1));
+        assert!(!dir.join("campbell.json").exists());
+        assert!(dir.join("notes.txt").exists());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
 
     #[test]
     fn saved_schemes_are_loaded_and_bad_files_ignored() {

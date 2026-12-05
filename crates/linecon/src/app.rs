@@ -453,6 +453,8 @@ pub(crate) enum Command {
     /// Changes the passphrase of the encrypted file that holds saved passwords.
     ChangePassphrase,
     SetTheme(String),
+    /// Sets the theme on one saved session itself, not on its folder or the global settings.
+    SetSessionTheme(Id, String),
     SetAppearance(Appearance),
     RunSnippet(String),
     ToggleFiles,
@@ -661,6 +663,14 @@ pub struct App {
     reopen_offer: Vec<Id>,
     /// Those still to open, after the offer was taken.
     reopening: Vec<Id>,
+    /// The window as it was, when that was remembered: offered in place of the plain list.
+    reopen_layout: Option<remembered::RememberedLayout>,
+    /// Tabs of that layout still to rebuild, after the offer was taken. One per frame.
+    restoring: Vec<remembered::RememberedTab>,
+    /// The tab to bring to the front once the last one is rebuilt.
+    restore_active: usize,
+    /// The vault question for the whole layout was asked already.
+    restore_unlock_asked: bool,
     quick_connect: String,
     /// Why the last Enter in the quick connect box did nothing. Cleared on the next edit.
     quick_connect_error: Option<&'static str>,
@@ -723,6 +733,8 @@ pub struct App {
     last_focus: Option<egui::Id>,
     last_focused_session: Option<Id>,
     pending_delete: Option<Id>,
+    /// An imported colour scheme the owner asked to remove while sessions or folders use it.
+    pending_theme_removal: Option<String>,
     /// Questions to draw over the settings sheet this frame, and where.
     sheet_prompts: Vec<(PaneId, Rect)>,
     /// A folder whose sessions are about to open all at once, waiting on the answer.
@@ -1031,6 +1043,10 @@ impl App {
             tab_drag: None,
             reopen_offer: Vec::new(),
             reopening: Vec::new(),
+            reopen_layout: None,
+            restoring: Vec::new(),
+            restore_active: 0,
+            restore_unlock_asked: false,
             quick_connect: String::new(),
             quick_connect_error: None,
             palette: None,
@@ -1074,6 +1090,7 @@ impl App {
             last_focus: None,
             last_focused_session: None,
             pending_delete: None,
+            pending_theme_removal: None,
             sheet_prompts: Vec::new(),
             pending_connect_all: None,
             marked: Vec::new(),
@@ -1327,6 +1344,52 @@ impl App {
 
     fn focused_pane(&self) -> Option<PaneId> {
         self.current_tab().map(|t| t.focused)
+    }
+
+    /// Makes `name` the global theme and says so, and says when the session in front keeps
+    /// another theme, so a command that changes nothing on screen does not look broken.
+    fn set_global_theme(&mut self, name: String) {
+        let note = self.global_theme_note(&name);
+        self.config.settings.theme = Some(name);
+        self.dirty = true;
+        self.info = Some(note);
+        self.error = None;
+    }
+
+    /// Gives one saved session its own theme and says so.
+    fn set_session_theme(&mut self, id: Id, name: String) {
+        let Some(o) = self.config.overrides_mut(id) else {
+            return;
+        };
+        o.theme = Some(name.clone());
+        self.dirty = true;
+        let session = self
+            .panes
+            .values()
+            .find(|e| e.pane.spec.session_id == Some(id))
+            .map(|e| e.pane.spec.name.clone())
+            .unwrap_or_else(|| "The session".into());
+        self.info = Some(format!("{session} now uses the theme {name}."));
+        self.error = None;
+    }
+
+    /// The notice for making `name` the global theme: `Global theme is now Nord.`, and where
+    /// the focused session's own theme comes from when it differs.
+    fn global_theme_note(&self, name: &str) -> String {
+        let focused = self
+            .focused_pane()
+            .and_then(|id| self.panes.get(&id))
+            .and_then(|e| {
+                let id = e.pane.spec.session_id?;
+                let r = self.config.resolve(id)?;
+                Some((e.pane.spec.name.clone(), r.theme.value, r.theme.source))
+            });
+        global_theme_notice(
+            name,
+            focused
+                .as_ref()
+                .map(|(session, theme, source)| (session.as_str(), theme.as_str(), source)),
+        )
     }
 
     fn theme_named(&self, name: &str) -> Theme {
@@ -1617,7 +1680,9 @@ impl App {
         self.claim_fresh = true;
     }
 
-    fn open_saved(&mut self, id: Id) {
+    /// Why the vault must be open before this session connects, and what Skip does: only
+    /// when it is locked and the session would use something saved in it.
+    fn vault_wanted_for(&self, id: Id) -> Option<(String, &'static str)> {
         // A saved password needs the vault open first; asking now beats failing
         // over to a password prompt the user thought they had dealt with.
         // Only a connection that can use the password is worth asking for: serial never
@@ -1643,25 +1708,30 @@ impl App {
                 )
             })
             .unwrap_or_default();
-        if (needs_password || needs_key) && self.vault.lock().unwrap().is_locked() {
-            let name = self
-                .config
-                .session(id)
-                .map(|s| s.name.clone())
-                .unwrap_or_default();
-            let (why, skip) = if needs_password {
-                (
-                    format!(
-                        "{name} signs in with a saved password, and saved passwords are locked."
-                    ),
-                    "Skip opens the session and asks for the password there.",
-                )
-            } else {
-                (
-                    format!("{name} uses a saved key passphrase, and saved passwords are locked."),
-                    "Skip opens the session and asks for the key passphrase there.",
-                )
-            };
+        if !(needs_password || needs_key) || !self.vault.lock().unwrap().is_locked() {
+            return None;
+        }
+        let name = self
+            .config
+            .session(id)
+            .map(|s| s.name.clone())
+            .unwrap_or_default();
+        let (why, skip) = if needs_password {
+            (
+                format!("{name} signs in with a saved password, and saved passwords are locked."),
+                "Skip opens the session and asks for the password there.",
+            )
+        } else {
+            (
+                format!("{name} uses a saved key passphrase, and saved passwords are locked."),
+                "Skip opens the session and asks for the key passphrase there.",
+            )
+        };
+        Some((why, skip))
+    }
+
+    fn open_saved(&mut self, id: Id) {
+        if let Some((why, skip)) = self.vault_wanted_for(id) {
             self.unlock = Some(Unlock {
                 then_open: Some(id),
                 ..Unlock::because(why, skip)
@@ -1858,10 +1928,8 @@ impl App {
             }
             Command::GlobalSettings => self.inspector = Some(InspectTarget::Root),
             Command::ChangePassphrase => self.ask_to_change_passphrase(),
-            Command::SetTheme(name) => {
-                self.config.settings.theme = Some(name);
-                self.dirty = true;
-            }
+            Command::SetTheme(name) => self.set_global_theme(name),
+            Command::SetSessionTheme(id, name) => self.set_session_theme(id, name),
             Command::SetAppearance(appearance) => {
                 self.config.appearance = appearance;
                 self.dirty = true;
@@ -2464,6 +2532,23 @@ impl eframe::App for App {
     // where the session manager was, has no business coming back.
     fn persist_egui_memory(&self) -> bool {
         false
+    }
+}
+
+/// What to say when `name` becomes the global theme. `focused` is the session in front, the
+/// theme it shows and where that comes from.
+pub(crate) fn global_theme_notice(name: &str, focused: Option<(&str, &str, &Source)>) -> String {
+    let base = format!("Global theme is now {name}.");
+    match focused {
+        Some((session, theme, source)) if theme != name => {
+            let from = match source {
+                Source::Folder { name, .. } => format!(" from the folder {name}"),
+                Source::Own => ", set on the session".to_owned(),
+                _ => String::new(),
+            };
+            format!("{base} {session} uses {theme}{from}.")
+        }
+        _ => base,
     }
 }
 

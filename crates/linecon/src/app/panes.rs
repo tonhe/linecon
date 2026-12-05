@@ -8,6 +8,55 @@ pub(super) fn search_field_id(id: PaneId) -> egui::Id {
     egui::Id::unique(("linecon-search", id))
 }
 
+/// What each tab's name shows when it has to be shortened to `max` characters. A name that
+/// fits stays whole. For one that does not, the first label of a host name (`core-sw-01` of
+/// `core-sw-01.example.net`) is kept whole when it fits and no other cut name has the same;
+/// else the middle goes, so the end, where names usually differ, still shows.
+pub(super) fn tab_labels(titles: &[String], max: usize) -> Vec<String> {
+    let first_label = |t: &str| t.split('.').next().unwrap_or(t).to_owned();
+    let long = |t: &String| t.chars().count() > max;
+    titles
+        .iter()
+        .map(|title| {
+            if !long(title) {
+                return title.clone();
+            }
+            let label = first_label(title);
+            let shared = titles
+                .iter()
+                .filter(|t| long(t) && first_label(t) == label)
+                .count();
+            if label.len() < title.len() && label.chars().count() <= max && shared == 1 {
+                return label;
+            }
+            // Names with the same first label: drop the domain parts they all end with.
+            let group: Vec<&String> = titles
+                .iter()
+                .filter(|t| long(t) && first_label(t) == label)
+                .collect();
+            let mut trimmed = title.as_str();
+            while let Some((rest, _)) = trimmed.rsplit_once('.') {
+                let suffix = &title[rest.len()..];
+                if group.iter().all(|t| t.ends_with(suffix)) {
+                    trimmed = rest;
+                } else {
+                    break;
+                }
+            }
+            if trimmed.chars().count() <= max {
+                return trimmed.to_owned();
+            }
+            let keep = max.saturating_sub(1);
+            let head = keep / 3;
+            let tail = keep - head;
+            let chars: Vec<char> = trimmed.chars().collect();
+            let start: String = chars[..head].iter().collect();
+            let end: String = chars[chars.len() - tail..].iter().collect();
+            format!("{start}…{end}")
+        })
+        .collect()
+}
+
 impl App {
     pub(super) fn other_widget_has_focus(&self, ctx: &egui::Context) -> bool {
         let focused = ctx.memory(|m| m.focused());
@@ -480,13 +529,17 @@ impl App {
         // Tabs give up characters before the row has to scroll.
         let per_tab = (ui.available_width() - 90.0) / tabs.len().max(1) as f32;
         let max_chars = (((per_tab - 70.0) / 7.0) as usize).clamp(14, 24);
+        let titles: Vec<String> = tabs.iter().map(|(title, _)| title.clone()).collect();
+        let labels = tab_labels(&titles, max_chars);
         let active_tab = self.active_tab();
         let active_changed = {
             // Each window remembers its own.
             let id = egui::Id::unique("linecon-tab-bar-active").with(self.window().key);
-            let seen = ui.data_mut(|d| d.get_temp::<usize>(id));
-            ui.data_mut(|d| d.insert_temp(id, active_tab));
-            seen != Some(active_tab)
+            // The open tab is brought back into view when the room for the row changes too.
+            let room = ui.available_width();
+            let seen = ui.data_mut(|d| d.get_temp::<(usize, f32)>(id));
+            ui.data_mut(|d| d.insert_temp(id, (active_tab, room)));
+            seen.is_none_or(|(tab, was)| tab != active_tab || (was - room).abs() > 0.5)
         };
         let picking_new_tab = self.picking_new_tab();
         ui.horizontal_centered(|ui| {
@@ -535,7 +588,14 @@ impl App {
                         egui::WidgetInfo::labeled(egui::Role::Button, true, "All tabs")
                     });
                     let screen_height = ui.ctx().content_rect().height();
+                    // The list opens at the open tab, once, so it can still be scrolled.
+                    let opened_id = list.id.with("list-pass");
+                    let pass = ui.ctx().cumulative_pass_nr();
+                    let last = ui.data(|d| d.get_temp::<u64>(opened_id));
+                    let just_opened = last.is_none_or(|last| pass.saturating_sub(last) > 1);
+                    ui.data_mut(|d| d.remove::<u64>(opened_id));
                     egui::Popup::menu(&list).show(|ui| {
+                        ui.data_mut(|d| d.insert_temp(opened_id, pass));
                         // Taller than the window would put rows out of reach.
                         egui::ScrollArea::vertical()
                             .max_height((screen_height - 80.0).max(120.0))
@@ -556,6 +616,9 @@ impl App {
                                             Status::Closed { .. } => format!("{title} (closed)"),
                                         };
                                         let row = ui.selectable_label(index == active_tab, text);
+                                        if index == active_tab && just_opened {
+                                            row.scroll_to_me(Some(egui::Align::Center));
+                                        }
                                         if row.clicked() {
                                             choose = Some(index);
                                             ui.close();
@@ -589,14 +652,8 @@ impl App {
                             ui.horizontal_centered(|ui| {
                                 for (index, (title, status)) in tabs.iter().enumerate() {
                                     let selected = index == active_tab && !picking_new_tab;
-                                    let cut = title.chars().count() > max_chars;
-                                    let short = if cut {
-                                        let head: String =
-                                            title.chars().take(max_chars - 1).collect();
-                                        format!("{head}…")
-                                    } else {
-                                        title.clone()
-                                    };
+                                    let short = labels[index].clone();
+                                    let cut = short != *title;
                                     let short = if self.tabs()[index].zoom().is_some() {
                                         format!("[zoom] {short}")
                                     } else {
@@ -1000,6 +1057,7 @@ impl App {
             hints.push(format!("{shortcut}B  toggle sidebar"));
         }
         let offer = self.reopen_offer_text();
+        let not_kept = self.reopen_not_kept_text();
         let inner = rect.shrink2(vec2(16.0, 0.0));
         let mut child = ui.new_child(
             egui::UiBuilder::new()
@@ -1033,6 +1091,9 @@ impl App {
                         "Reconnects the saved sessions that were open when linecon0 closed",
                     );
                     reopen = button.clicked();
+                    if let Some(line) = not_kept {
+                        ui.label(RichText::new(line).size(12.0).color(chrome.muted));
+                    }
                 }
             });
         if reopen {
@@ -1067,4 +1128,53 @@ fn drop_slot(places: &[Rect], x: f32) -> Option<usize> {
             .take_while(|place| place.center().x < x)
             .count(),
     )
+}
+
+#[cfg(test)]
+mod tab_label_tests {
+    use super::tab_labels;
+
+    fn names(list: &[&str]) -> Vec<String> {
+        list.iter().map(|s| (*s).to_owned()).collect()
+    }
+
+    #[test]
+    fn names_that_fit_stay_whole() {
+        assert_eq!(
+            tab_labels(&names(&["core-sw1", "edge"]), 14),
+            ["core-sw1", "edge"]
+        );
+    }
+
+    #[test]
+    fn host_names_keep_their_first_label() {
+        let titles: Vec<String> = (1..=14)
+            .map(|n| format!("core-switch-{n:02}.example.net"))
+            .collect();
+        let shown = tab_labels(&titles, 14);
+        let want: Vec<String> = (1..=14).map(|n| format!("core-switch-{n:02}")).collect();
+        assert_eq!(shown, want);
+    }
+
+    #[test]
+    fn names_that_differ_at_the_end_stay_apart() {
+        let titles = names(&["backbone-router-north-1", "backbone-router-north-2"]);
+        let shown = tab_labels(&titles, 14);
+        assert_ne!(shown[0], shown[1], "{shown:?}");
+        assert!(shown.iter().all(|s| s.chars().count() <= 14), "{shown:?}");
+        assert!(
+            shown[0].ends_with('1') && shown[1].ends_with('2'),
+            "{shown:?}"
+        );
+    }
+
+    #[test]
+    fn hosts_sharing_a_first_label_do_not_collapse() {
+        let titles = names(&[
+            "core-switch-01.east.example.net",
+            "core-switch-01.west.example.net",
+        ]);
+        let shown = tab_labels(&titles, 14);
+        assert_ne!(shown[0], shown[1], "{shown:?}");
+    }
 }
