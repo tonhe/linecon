@@ -207,6 +207,18 @@ impl App {
         *self.panes[&id].pane.shared.pending.lock().unwrap() = Some(pending);
     }
 
+    pub fn set_focused_auto_reconnect_for_test(&mut self) {
+        let id = self.focused_pane().unwrap();
+        self.panes.get_mut(&id).unwrap().pane.spec.auto_reconnect = true;
+    }
+
+    pub fn focused_retry_pending_for_test(&self) -> bool {
+        self.panes[&self.focused_pane().unwrap()]
+            .pane
+            .reconnect_at
+            .is_some()
+    }
+
     /// Drops the question the focused pane is showing, as answering it would.
     pub fn clear_focused_pending_for_test(&mut self) {
         let id = self.focused_pane().unwrap();

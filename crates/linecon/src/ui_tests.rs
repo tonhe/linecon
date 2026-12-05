@@ -516,6 +516,63 @@ fn dropping_session_files_imports_them() {
     std::fs::remove_dir_all(dir).unwrap();
 }
 
+/// A countdown to reconnect can be stopped without closing the tab and its scrollback.
+#[test]
+fn stop_retrying_keeps_the_tab_and_ends_the_countdown() {
+    use std::io::Write;
+    use std::time::{Duration, Instant};
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let port = listener.local_addr().unwrap().port();
+    let (tx, rx) = std::sync::mpsc::channel();
+    std::thread::spawn(move || {
+        let (mut first, _) = listener.accept().unwrap();
+        first.write_all(b"last words\r\n").unwrap();
+        std::thread::sleep(Duration::from_millis(200));
+        drop(first);
+        // Any later connection means it kept retrying.
+        while let Ok((stream, _)) = listener.accept() {
+            let _ = tx.send(());
+            std::mem::forget(stream);
+        }
+    });
+    let mut h = harness(App::new(location()));
+    h.run_steps(3);
+    h.state_mut().quick_open(&format!("raw://127.0.0.1:{port}"));
+    h.state_mut().set_focused_auto_reconnect_for_test();
+    let deadline = Instant::now() + Duration::from_secs(20);
+    while !h.state().focused_retry_pending_for_test() {
+        assert!(Instant::now() < deadline, "no retry was ever scheduled");
+        h.step();
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    h.run_steps(2);
+    h.get_by_label("Stop retrying").click();
+    h.run_steps(3);
+    assert!(!h.state().focused_retry_pending_for_test());
+    assert!(h.query_by_label_contains("Reconnecting in").is_none());
+    assert!(h.query_by_label("Stop retrying").is_none());
+    // Wait well past the first retry delay.
+    let until = Instant::now() + Duration::from_millis(2500);
+    while Instant::now() < until {
+        h.step();
+        std::thread::sleep(Duration::from_millis(50));
+    }
+    assert!(
+        rx.try_recv().is_err(),
+        "it reconnected after being told to stop"
+    );
+    assert_eq!(h.state().tab_count_for_test(), 1);
+    assert!(h.state().focused_screen_contains("last words"));
+    // Reconnecting by hand turns retrying back on.
+    h.get_by_label("Reconnect").click();
+    let deadline = Instant::now() + Duration::from_secs(10);
+    while rx.try_recv().is_err() {
+        assert!(Instant::now() < deadline, "Reconnect did not connect");
+        h.step();
+        std::thread::sleep(Duration::from_millis(20));
+    }
+}
+
 /// A console server dropping the connection comes back by itself.
 #[test]
 fn a_dropped_connection_reconnects_when_asked_to() {
