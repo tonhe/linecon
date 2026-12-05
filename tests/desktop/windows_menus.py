@@ -120,21 +120,35 @@ def focused():
         return "", ""
 
 
+def short(names):
+    return sorted(n.split(" Ctrl")[0][:14] for n in names)
+
+
 def open_menu(window, keyboard, title):
-    """Clicks a menu title and returns the buttons that appeared: {name: enabled}."""
+    """Trace: what the tree shows, over time, after the click and after Esc."""
+    t0 = time.time()
     before = buttons(window)
+    print(f"  TRACE {title}: before has {len(before)} buttons", flush=True)
     window.child_window(title=title, control_type="Button", found_index=0).click_input()
-    # The screen reader tree can show a menu before all its items are in it, and a reading taken
-    # while the tree changes can skip an item, so read until four readings in a row agree.
-    end = time.time() + 8
-    items, same = {}, 0
-    while time.time() < end and same < 4:
-        time.sleep(0.3)
+    print(f"  TRACE {title}: clicked at +{time.time() - t0:.2f}s", flush=True)
+    last, items = None, {}
+    end = time.time() + 5
+    while time.time() < end:
         now = {name: on for name, on in buttons(window).items() if name not in before}
-        same = same + 1 if now and now == items else 1
+        if now != last:
+            print(f"  TRACE {title}: +{time.time() - t0:.2f}s new={short(now)} gone={short(set(before) - set(buttons(window)))}", flush=True)
+            last = now
         items = now
+        time.sleep(0.1)
     keyboard.send_keys("{ESC}")
-    time.sleep(0.5)
+    t1 = time.time()
+    seen = None
+    while time.time() < t1 + 3:
+        b = set(buttons(window))
+        if b != seen:
+            print(f"  TRACE {title} after Esc: +{time.time() - t1:.2f}s extra={short(b - set(before))} missing={short(set(before) - b)}", flush=True)
+            seen = b
+        time.sleep(0.1)
     return items
 
 
