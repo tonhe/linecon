@@ -986,6 +986,7 @@ impl App {
             hints.push(format!("{shortcut}B  toggle sidebar"));
         }
         let offer = self.reopen_offer_text();
+        let not_kept = self.reopen_not_kept_text();
         let inner = rect.shrink2(vec2(16.0, 0.0));
         let mut child = ui.new_child(
             egui::UiBuilder::new()
@@ -1019,6 +1020,9 @@ impl App {
                         "Reconnects the saved sessions that were open when linecon0 closed",
                     );
                     reopen = button.clicked();
+                    if let Some(line) = not_kept {
+                        ui.label(RichText::new(line).size(12.0).color(chrome.muted));
+                    }
                 }
             });
         if reopen {

@@ -415,6 +415,77 @@ impl App {
         self.reopen_offer_text()
     }
 
+    /// The line under the offer saying what was not brought back.
+    pub fn reopen_not_kept_for_test(&self) -> Option<String> {
+        self.reopen_not_kept_text()
+    }
+
+    /// Every tab's shape, in order: a session or quick connection by name, and a split as
+    /// `h` (side by side) or `v` (stacked), its ratio, and the two halves.
+    pub fn tab_shapes_for_test(&self) -> Vec<String> {
+        fn walk(app: &App, layout: &Layout) -> String {
+            match layout {
+                Layout::Leaf(id) => app
+                    .panes
+                    .get(id)
+                    .map(|e| match e.pane.spec.session_id {
+                        Some(_) => e.pane.spec.name.clone(),
+                        None => format!("quick:{}", e.pane.spec.name),
+                    })
+                    .unwrap_or_default(),
+                Layout::Split {
+                    vertical,
+                    ratio,
+                    a,
+                    b,
+                } => format!(
+                    "{}{ratio:.2}({} {})",
+                    if *vertical { "v" } else { "h" },
+                    walk(app, a),
+                    walk(app, b)
+                ),
+            }
+        }
+        self.windows
+            .iter()
+            .flat_map(|w| &w.tabs)
+            .map(|t| walk(self, &t.layout))
+            .collect()
+    }
+
+    /// Sets the outermost split of the tab in front.
+    pub fn set_outer_ratio_for_test(&mut self, value: f32) {
+        if let Some(Tab {
+            layout: Layout::Split { ratio, .. },
+            ..
+        }) = self.current_tab_mut()
+        {
+            *ratio = value;
+        }
+    }
+
+    /// Clicks "Open ... again".
+    pub fn take_reopen_offer_for_test(&mut self) {
+        self.reopen_last_sessions();
+    }
+
+    /// The focused pane's connection as `user@host:port`.
+    pub fn focused_quick_target_for_test(&self) -> Option<String> {
+        let id = self.focused_pane()?;
+        let s = &self.panes.get(&id)?.pane.spec.settings;
+        Some(format!(
+            "{}@{}:{}",
+            s.get("UserName").unwrap_or_default(),
+            s.get("HostName").unwrap_or_default(),
+            s.get("PortNumber").unwrap_or_default()
+        ))
+    }
+
+    /// The window-state file as written, for checking what it holds.
+    pub fn remembered_text_for_test(&self) -> String {
+        serde_json::to_string(&self.remembered_now()).unwrap_or_default()
+    }
+
     pub fn open_saved_for_test(&mut self, id: Id) {
         self.open_saved(id);
     }
