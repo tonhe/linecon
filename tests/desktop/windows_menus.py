@@ -56,6 +56,10 @@ def windows_text(kind, key):
         return f"Ctrl+{key}"
     if kind == "Alt":
         return f"Alt+{key.removeprefix('Arrow')}"
+    if kind == "AltShift":
+        return f"Alt+Shift+{key.removeprefix('Arrow')}"
+    if kind == "CommandAlt":
+        return f"Ctrl+Shift+Alt+{key.removeprefix('Arrow')}"
     raise RuntimeError(f"menus.rs has a chord kind this check does not know: {kind}")
 
 
