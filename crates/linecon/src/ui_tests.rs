@@ -5796,6 +5796,64 @@ fn the_view_menu_shows_and_follows_where_sessions_live() {
     );
 }
 
+/// Menu items that need a session are greyed out until there is one, and the file browser
+/// stays greyed for a session that is not SSH.
+#[test]
+fn session_menu_items_are_greyed_without_a_session() {
+    if cfg!(target_os = "macos") {
+        return; // native there
+    }
+    use egui_kittest::kittest::NodeT;
+    let mut h = harness(App::new(location()));
+    h.run_steps(3);
+    let disabled = |h: &Harness<'_, App>, label: &str| {
+        h.get_by_label_contains(label)
+            .accesskit_node()
+            .is_disabled()
+    };
+    h.get_by_label("Session").click();
+    h.run_steps(3);
+    for label in [
+        "Reconnect",
+        "Send Break",
+        "Log Session",
+        "Split Right",
+        "Next Pane",
+    ] {
+        assert!(
+            disabled(&h, label),
+            "{label} should be greyed with no session"
+        );
+    }
+    h.key_press(egui::Key::Escape);
+    h.run_steps(3);
+    h.get_by_label("View").click();
+    h.run_steps(3);
+    assert!(disabled(&h, "Search Scrollback"));
+    assert!(disabled(&h, "File Browser"));
+    assert!(!disabled(&h, "Session Settings"));
+    h.key_press(egui::Key::Escape);
+    h.state_mut().add_demo_tab("lab", None, b"hello");
+    h.run_steps(3);
+    h.get_by_label("Session").click();
+    h.run_steps(3);
+    for label in [
+        "Reconnect",
+        "Send Break",
+        "Log Session",
+        "Split Right",
+        "Next Pane",
+    ] {
+        assert!(!disabled(&h, label), "{label} should work with a session");
+    }
+    h.key_press(egui::Key::Escape);
+    h.run_steps(3);
+    h.get_by_label("View").click();
+    h.run_steps(3);
+    assert!(!disabled(&h, "Search Scrollback"));
+    assert!(disabled(&h, "File Browser"), "the demo session is not SSH");
+}
+
 fn import_twice_file(name: &str, hosts: &str) -> std::path::PathBuf {
     let dir = std::env::temp_dir().join(format!("linecon-twice-{name}-{}", std::process::id()));
     std::fs::create_dir_all(&dir).unwrap();

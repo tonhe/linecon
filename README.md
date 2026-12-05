@@ -69,6 +69,7 @@ keeps config, known hosts and logs in a `linecon-data` folder beside it.
 
 Sessions can be browsed in the sidebar or in the session manager window. The View menu has "Sessions in Sidebar" and "Sessions in Separate Window" (the one in use is marked), and the palette
 can switch too. The session manager removes the sidebar altogether, and the sidebar items in the View menu are greyed out then. Hovering a session shows where it connects, such as `admin@10.0.0.1`
+can switch too. The session manager removes the sidebar altogether, and the sidebar items in the View menu are greyed out then. Items that need a session (Reconnect, Send Break, Split and so on) are greyed out until one is open, and File Browser until the session is SSH. Hovering a session shows where it connects, such as `admin@10.0.0.1`
 or `/dev/ttyUSB0 9600`, and the manager window prints that in the row.
 
 | Shortcut (Cmd on macOS) | |
