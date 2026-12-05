@@ -155,6 +155,15 @@ enum InspectTarget {
     Node(Id),
 }
 
+/// What is waiting for the answer to the close question.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum CloseAsk {
+    Quit,
+    Pane(PaneId),
+    /// A tab, by its first pane, since tab numbers shift.
+    Tab(PaneId),
+}
+
 #[derive(Clone, PartialEq)]
 pub(crate) enum Command {
     SplitRight,
@@ -335,6 +344,10 @@ pub struct App {
     selected_node: Option<Id>,
     /// Panes to close once drawing has finished.
     closing: Vec<PaneId>,
+    /// A close or quit waiting for the answer to "connected sessions will be lost".
+    close_ask: Option<CloseAsk>,
+    /// Set once a quit is decided, so the window's close request goes through.
+    quitting: bool,
     last_focus: Option<egui::Id>,
     last_focused_session: Option<Id>,
     pending_delete: Option<Id>,
@@ -616,6 +629,8 @@ impl App {
             repaint: None,
             selected_node: None,
             closing: Vec::new(),
+            close_ask: None,
+            quitting: false,
             last_focus: None,
             last_focused_session: None,
             pending_delete: None,
@@ -1134,7 +1149,7 @@ impl App {
             Command::SplitDown => self.split_focused(true),
             Command::ClosePane => {
                 if let Some(id) = focused {
-                    self.close_pane(id);
+                    self.ask_to_close(ctx, CloseAsk::Pane(id));
                 }
             }
             Command::NextTab => {
@@ -1247,7 +1262,7 @@ impl App {
                 self.manager_open = self.config.use_session_manager;
                 self.dirty = true;
             }
-            Command::Quit => ctx.send_viewport_cmd(egui::ViewportCommand::Close),
+            Command::Quit => self.ask_to_close(ctx, CloseAsk::Quit),
             Command::RunSnippet(text) => self.run_snippet(&text),
             Command::ToggleFiles => self.toggle_files(),
             Command::SessionSettings => {
@@ -1360,7 +1375,7 @@ impl App {
     }
 
     fn handle_shortcuts(&mut self, ctx: &egui::Context) {
-        if self.new_session.is_some() || self.pending_delete.is_some() {
+        if self.new_session.is_some() || self.pending_delete.is_some() || self.close_ask.is_some() {
             return;
         }
         let pressed = |key: Key, mods: Modifiers| ctx.input_mut(|i| i.consume_key(mods, key));
@@ -1612,6 +1627,8 @@ impl App {
         self.poll_imported_passwords();
         self.imported_passphrase_overlay(&ctx, &chrome);
         self.agent_proposal_overlay(&ctx, &chrome);
+        self.window_close_request(&ctx);
+        self.close_ask_overlay(&ctx, &chrome);
         self.about_overlay(&ctx, &chrome);
         self.session_manager(&ctx, &chrome);
         if self
