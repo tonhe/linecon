@@ -12692,3 +12692,147 @@ fn every_divider_key_is_shown_in_the_session_menu() {
         );
     }
 }
+
+/// The theme names in the order the Theme list shows them.
+fn theme_list() -> Vec<String> {
+    crate::themes::builtin()
+        .into_iter()
+        .map(|t| t.name)
+        .collect()
+}
+
+/// Global settings open on Terminal, with `theme` chosen and the Theme box focused.
+fn theme_box_focused(theme: &str) -> Harness<'static, App> {
+    use egui::accesskit::Role;
+    let mut app = App::new(location());
+    app.config.settings.theme = Some(theme.into());
+    app.inspect_root_for_test();
+    let mut h = harness(app);
+    h.run_steps(3);
+    h.get_by_label("Terminal").click();
+    h.run_steps(3);
+    row_control(&h, Role::ComboBox, "Theme").focus();
+    h.run_steps(2);
+    h
+}
+
+fn press(h: &mut Harness<'static, App>, key: egui::Key) {
+    h.key_press(key);
+    h.run_steps(2);
+}
+
+fn chosen_theme(h: &Harness<'static, App>) -> Option<String> {
+    h.state().config.settings.theme.clone()
+}
+
+/// Whether the Theme list is open: its entries are on screen, not just the chosen one.
+fn theme_list_open(h: &Harness<'static, App>, other: &str) -> bool {
+    h.query_by_label(other).is_some()
+}
+
+#[test]
+fn a_dropdown_list_opens_and_moves_with_the_keyboard() {
+    let names = theme_list();
+    let mut h = theme_box_focused(&names[1]);
+
+    // Down opens the list on the current entry, and Up and Down move from there.
+    press(&mut h, egui::Key::ArrowDown);
+    assert!(theme_list_open(&h, &names[0]), "Down opens the list");
+    press(&mut h, egui::Key::ArrowDown);
+    press(&mut h, egui::Key::ArrowDown);
+    press(&mut h, egui::Key::ArrowUp);
+    press(&mut h, egui::Key::Enter);
+    assert_eq!(chosen_theme(&h), Some(names[2].clone()));
+    assert!(!theme_list_open(&h, &names[0]), "Enter closes the list");
+
+    // Space opens it too, and End goes to the last entry.
+    press(&mut h, egui::Key::Space);
+    assert!(theme_list_open(&h, &names[0]), "Space opens the list");
+    press(&mut h, egui::Key::End);
+    press(&mut h, egui::Key::Space);
+    assert_eq!(chosen_theme(&h), names.last().cloned());
+
+    // Enter opens it, and Home goes to the first.
+    press(&mut h, egui::Key::Enter);
+    assert!(theme_list_open(&h, &names[0]), "Enter opens the list");
+    press(&mut h, egui::Key::Home);
+    press(&mut h, egui::Key::Enter);
+    assert_eq!(chosen_theme(&h), Some(names[0].clone()));
+}
+
+#[test]
+fn typing_in_an_open_dropdown_list_jumps_to_an_entry_starting_with_it() {
+    let names = theme_list();
+    let starts = |prefix: &str| {
+        names
+            .iter()
+            .filter(|n| n.to_lowercase().starts_with(prefix))
+            .count()
+    };
+    // A name that shares its first letter with another, so one letter is not enough: type
+    // as much of it as it takes to tell it apart.
+    let (target, typed) = names
+        .iter()
+        .skip(1)
+        .filter(|n| starts(&n[..1].to_lowercase()) > 1)
+        .find_map(|n| {
+            let len = (2..=n.len()).find(|&l| starts(&n[..l].to_lowercase()) == 1)?;
+            Some((n.clone(), n[..len].to_lowercase()))
+        })
+        .expect("two themes start with the same letter");
+    let mut h = theme_box_focused(&names[0]);
+    press(&mut h, egui::Key::ArrowDown);
+    for c in typed.chars() {
+        h.event(egui::Event::Text(c.to_string()));
+        h.run_steps(2);
+    }
+    press(&mut h, egui::Key::Enter);
+    assert_eq!(chosen_theme(&h), Some(target));
+}
+
+#[test]
+fn escape_closes_a_dropdown_list_without_changing_it() {
+    let names = theme_list();
+    let mut h = theme_box_focused(&names[1]);
+    press(&mut h, egui::Key::ArrowDown);
+    press(&mut h, egui::Key::ArrowDown);
+    press(&mut h, egui::Key::Escape);
+    assert!(!theme_list_open(&h, &names[0]), "Esc closes the list");
+    assert_eq!(chosen_theme(&h), Some(names[1].clone()));
+}
+
+/// Enter in the New session dialog saves, but not while a list is open: there it picks.
+#[test]
+fn enter_in_the_new_session_folder_list_picks_a_folder_and_does_not_save() {
+    use egui::accesskit::Role;
+    use egui_kittest::kittest::NodeT;
+    let mut s = sample();
+    let folder = s.app.config.add_folder(None, "Lab").unwrap();
+    s.app.selected_node_for_test(folder);
+    s.app.start_new_session_in_selection_for_test();
+    let mut h = harness(s.app);
+    h.run_steps(4);
+    // Ready to save: a name and a host.
+    h.event(egui::Event::Text("inside".into()));
+    h.run_steps(2);
+    press(&mut h, egui::Key::Tab);
+    press(&mut h, egui::Key::Tab);
+    h.event(egui::Event::Text("10.0.0.9".into()));
+    h.run_steps(2);
+    let shown = |h: &Harness<'static, App>| {
+        row_control(h, Role::ComboBox, "Folder")
+            .accesskit_node()
+            .value()
+    };
+    assert_eq!(shown(&h).as_deref(), Some("Lab"));
+    row_control(&h, Role::ComboBox, "Folder").focus();
+    h.run_steps(2);
+    press(&mut h, egui::Key::ArrowDown);
+    press(&mut h, egui::Key::Home);
+    press(&mut h, egui::Key::Enter);
+    assert_eq!(shown(&h).as_deref(), Some("Top level"));
+    assert!(
+        session_named(h.state(), "inside").is_none(),
+        "nothing saved"
+    );
+}
