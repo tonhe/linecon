@@ -13981,6 +13981,35 @@ fn the_terminal_font_list_works_from_the_keyboard() {
     );
 }
 
+/// The installed fonts arrive from a thread at any moment. When they do, the Terminal page
+/// keeps its layout, so a click aimed a moment earlier still lands on its button (#538).
+#[test]
+fn the_terminal_page_does_not_move_when_the_installed_fonts_arrive() {
+    let mut app = App::new(location());
+    app.hold_font_scan_for_test();
+    let mut h = harness(app);
+    h.run_steps(3);
+    let ctx = h.ctx.clone();
+    h.state_mut()
+        .run_command_for_test(&ctx, crate::app::Command::GlobalSettings);
+    h.run_steps(3);
+    h.get_by_label("Terminal").click();
+    h.run_steps(3);
+    h.get_by_label("Open themes folder").scroll_to_me();
+    h.run_steps(3);
+    let before = h.get_by_label("Open themes folder").rect();
+    // The fonts arrive between finding the button and clicking it.
+    h.state_mut().set_system_fonts_for_test(installed_fonts());
+    h.get_by_label("Open themes folder").click();
+    h.run_steps(3);
+    let after = h.get_by_label("Open themes folder").rect();
+    assert_eq!(before, after, "the page moved when the fonts arrived");
+    assert_eq!(
+        h.state().revealed_for_test(),
+        Some(h.state().themes_dir_for_test())
+    );
+}
+
 #[test]
 fn a_saved_terminal_font_is_used_from_the_start() {
     let mut app = App::new(location());
