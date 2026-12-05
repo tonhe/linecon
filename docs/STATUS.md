@@ -48,6 +48,10 @@
   unlock prompt, after a confirmation, moves the file aside (kept) and clears the saved-password marks.
   Change passphrase… (palette, and the menu by Preferences) gives that file a new passphrase,
   in the same format, so older versions still open it.
+- A login's key passphrase can be saved the same way: tick "Remember this passphrase" in the key prompt, and it is
+  saved once the session connects. It is not offered through a jump host or for a quick connect. If a saved one stops
+  opening the key, the prompt comes back with a note and the box ticked, and the new one replaces it. "Forget
+  passphrase" on the login form removes it, as do changing the login's key file and deleting the login (#313).
 
 - Jump hosts through PuTTY's SSH proxy, with each hop's legacy settings, port forwards (local, remote,
   dynamic) and ssh-agent login, tested against the Docker server. Changed host keys block. New hosts can be trusted
@@ -143,7 +147,8 @@
 - OpenSSH private keys are converted once for PuTTY, kept beside the settings. Keys PuTTY cannot import, such as hardware-backed
   ones, still need an agent.
 - A key passphrase that opened a key is kept in memory until linecon0 quits, so later tabs and splits on the same key
-  don't ask again. It is never written to disk, and it is dropped when the key file changes. The file browser still asks.
+  don't ask again. It is never written to disk, and it is dropped when the key file changes. The file browser uses it
+  too, or the saved one, and sends it once before asking.
 - PuTTY does not read ~/.ssh/config. Use the import command.
 - Windows and macOS do not run the Docker legacy test, because hosted runners lack a Linux
   container runtime. They run the loopback tests, and the protocol code is shared.

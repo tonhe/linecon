@@ -690,6 +690,32 @@ impl App {
         });
     }
 
+    /// Acts as if the user answered a key prompt with "Remember this passphrase" ticked.
+    pub fn demo_remember_key(&mut self, passphrase: &str) {
+        let id = self.focused_pane().unwrap();
+        let entry = self.panes.get_mut(&id).unwrap();
+        entry.remember_key = true;
+        entry.pending_key_passphrase = Some(Zeroizing::new(passphrase.to_string()));
+    }
+
+    /// Acts as if the focused pane sent the saved key passphrase and it did not open the key.
+    pub fn demo_saved_key_failed(&mut self) {
+        let id = self.focused_pane().unwrap();
+        self.panes[&id]
+            .pane
+            .shared
+            .saved_key_failed
+            .store(true, std::sync::atomic::Ordering::SeqCst);
+    }
+
+    pub fn focused_spec_has_key_passphrase_for_test(&self) -> bool {
+        self.panes[&self.focused_pane().unwrap()]
+            .pane
+            .spec
+            .key_passphrase
+            .is_some()
+    }
+
     pub fn demo_set_settings(&mut self, settings: Settings) {
         let id = self.focused_pane().unwrap();
         self.panes.get_mut(&id).unwrap().pane.spec.settings = settings;
@@ -712,6 +738,17 @@ impl App {
         self.quick_open(text);
         let id = self.focused_pane().unwrap();
         self.panes.get_mut(&id).unwrap().quick = true;
+    }
+
+    /// Makes the focused pane a quick connection: typed in, with no saved session.
+    pub fn mark_focused_quick_for_test(&mut self) {
+        let id = self.focused_pane().unwrap();
+        let entry = self.panes.get_mut(&id).unwrap();
+        entry.quick = true;
+        entry.pane.spec.session_id = None;
+        // Still at a prompt, so not yet Live: a Live quick pane is saved as
+        // a session on the next frame.
+        *entry.pane.shared.status.lock().unwrap() = Status::Connecting;
     }
 
     pub fn quick_folder_sessions(&self) -> Vec<String> {

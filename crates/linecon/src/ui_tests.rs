@@ -425,6 +425,7 @@ fn saved_password_logs_in_without_asking() {
 
     let run = |password: &'static str| {
         let spec = PaneSpec {
+            key_passphrase: None,
             name: "lab".into(),
             session_id: None,
             settings: settings.clone(),
@@ -616,6 +617,7 @@ fn a_dropped_connection_reconnects_when_asked_to() {
         std::thread::sleep(Duration::from_secs(30));
     });
     let spec = PaneSpec {
+        key_passphrase: None,
         name: "console".into(),
         session_id: None,
         settings: Settings::raw("127.0.0.1", port),
@@ -722,6 +724,7 @@ fn legacy_toggle_reaches_an_ssh1_only_device() {
         ..Default::default()
     };
     let spec = PaneSpec {
+        key_passphrase: None,
         name: "ancient".into(),
         session_id: None,
         settings: resolved.engine_settings(&target, "lab"),
@@ -766,6 +769,7 @@ fn search_finds_scrollback_and_steps_between_matches() {
     use std::sync::Arc;
 
     let spec = PaneSpec {
+        key_passphrase: None,
         name: "s".into(),
         session_id: None,
         settings: linecon_engine::settings::Settings::raw("demo", 1),
@@ -839,6 +843,7 @@ fn pane_with_output(lines: &[&str]) -> crate::pane::Pane {
     use crate::pane::{Pane, PaneSpec};
     use std::sync::Arc;
     let spec = PaneSpec {
+        key_passphrase: None,
         name: "s".into(),
         session_id: None,
         settings: linecon_engine::settings::Settings::raw("demo", 1),
@@ -1099,6 +1104,7 @@ fn file_browser_moves_files_against_the_legacy_server() {
         Some(Arc::new(|| {
             Some(Zeroizing::new("lab-password".to_string()))
         })),
+        None,
         true,
         false,
         Arc::new(|| {}),
@@ -1652,6 +1658,289 @@ fn a_prompt_without_a_jump_host_has_no_jump_host_line() {
     h.get_by_label("Remember this login");
 }
 
+/// core-sw1 with a saved login that uses a key file, its pane open on a prompt.
+fn key_login_harness(
+    prompt: Prompt,
+    key_file: &str,
+    setup: impl FnOnce(&mut App),
+) -> Harness<'static, App> {
+    let mut s = sample();
+    let who = s.app.config.add_identity("lab", "lab");
+    s.app.config.identity_mut(who).unwrap().key_file = key_file.into();
+    s.app.config.settings.identity = Some(who);
+    s.app.add_demo_tab("core-sw1", Some(s.core_sw), b"");
+    setup(&mut s.app);
+    s.app.demo_pending(Pending::Prompt(prompt));
+    let mut h = harness(s.app);
+    h.run_steps(3);
+    h
+}
+
+fn converted_key_prompt() -> Prompt {
+    Prompt {
+        name: Some("SSH key passphrase".into()),
+        instruction: Some(
+            "The key id_ed25519 for lab@10.20.0.2 is protected by a passphrase.".into(),
+        ),
+        from_server: false,
+        error: None,
+        fields: vec![PromptField {
+            text: "Passphrase".into(),
+            echo: false,
+        }],
+    }
+}
+
+fn putty_key_prompt() -> Prompt {
+    Prompt {
+        name: Some("SSH key passphrase".into()),
+        instruction: None,
+        from_server: false,
+        error: None,
+        fields: vec![PromptField {
+            text: "Passphrase for key \"lab@bench\": ".into(),
+            echo: false,
+        }],
+    }
+}
+
+fn is_ticked(h: &Harness<'_, App>, label: &str) -> bool {
+    use egui_kittest::kittest::NodeT;
+    h.get_by_label(label).accesskit_node().toggled() == Some(egui::accesskit::Toggled::True)
+}
+
+#[test]
+fn a_key_prompt_offers_to_remember_the_passphrase_unticked() {
+    for prompt in [converted_key_prompt(), putty_key_prompt()] {
+        let h = key_login_harness(prompt, "/keys/id_ed25519", |_| {});
+        assert!(!is_ticked(&h, "Remember this passphrase"));
+        assert!(h.query_by_label("Remember this login").is_none());
+    }
+}
+
+#[test]
+fn a_key_prompt_through_a_jump_host_does_not_offer_to_remember() {
+    let h = key_login_harness(converted_key_prompt(), "/keys/id_ed25519", |app| {
+        app.set_focused_jump_host_for_test()
+    });
+    assert!(h.query_by_label("Remember this passphrase").is_none());
+}
+
+#[test]
+fn a_quick_connect_key_prompt_does_not_offer_to_remember() {
+    let h = key_login_harness(converted_key_prompt(), "/keys/id_ed25519", |app| {
+        app.mark_focused_quick_for_test()
+    });
+    assert!(h.query_by_label("Remember this passphrase").is_none());
+}
+
+#[test]
+fn a_key_prompt_for_a_login_without_a_key_file_does_not_offer_to_remember() {
+    let h = key_login_harness(putty_key_prompt(), "", |_| {});
+    assert!(h.query_by_label("Remember this passphrase").is_none());
+}
+
+#[test]
+fn a_password_prompt_offers_the_login_not_the_passphrase() {
+    let password = Prompt {
+        name: None,
+        instruction: None,
+        from_server: false,
+        error: None,
+        fields: vec![PromptField {
+            text: "lab@10.20.0.2's password: ".into(),
+            echo: false,
+        }],
+    };
+    let h = key_login_harness(password, "/keys/id_ed25519", |_| {});
+    h.get_by_label("Remember this login");
+    assert!(h.query_by_label("Remember this passphrase").is_none());
+}
+
+fn lab_login(app: &App) -> linecon_config::Identity {
+    app.config
+        .identities
+        .iter()
+        .find(|i| i.name == "lab")
+        .unwrap()
+        .clone()
+}
+
+/// Answers the key prompt on screen, ticking the box first when asked to.
+fn answer_key_prompt(h: &mut Harness<'static, App>, passphrase: &str, tick: bool) {
+    if tick {
+        h.get_by_label("Remember this passphrase").click();
+        h.run_steps(2);
+    }
+    h.get_by_role(egui::accesskit::Role::PasswordInput)
+        .type_text(passphrase);
+    h.run_steps(2);
+    h.get_by_label("Continue").click();
+    h.run_steps(3);
+}
+
+#[test]
+fn a_ticked_key_passphrase_is_saved_once_the_session_connects() {
+    let mut h = key_login_harness(converted_key_prompt(), "/keys/id_ed25519", |app| {
+        app.use_vault(Box::<MemoryStore>::default())
+    });
+    answer_key_prompt(&mut h, "sesame", true);
+    let app = h.state();
+    let login = lab_login(app);
+    assert!(login.has_key_passphrase);
+    assert_eq!(
+        app.vault_get(&login.key_passphrase_secret_key()).as_deref(),
+        Some("sesame")
+    );
+    // The password entry is a separate thing and is left alone.
+    assert!(!login.has_password);
+    assert!(app.vault_get(&login.secret_key()).is_none());
+    // Reconnecting this pane uses what was just saved.
+    assert!(app.focused_spec_has_key_passphrase_for_test());
+    assert!(!toml_of(app).contains("sesame"));
+}
+
+#[test]
+fn an_unticked_key_passphrase_is_not_saved() {
+    let mut h = key_login_harness(converted_key_prompt(), "/keys/id_ed25519", |app| {
+        app.use_vault(Box::<MemoryStore>::default())
+    });
+    answer_key_prompt(&mut h, "sesame", false);
+    let app = h.state();
+    let login = lab_login(app);
+    assert!(!login.has_key_passphrase);
+    assert!(app.vault_get(&login.key_passphrase_secret_key()).is_none());
+}
+
+#[test]
+fn a_key_passphrase_is_not_saved_when_the_session_fails_first() {
+    let mut s = sample();
+    s.app.use_vault(Box::<MemoryStore>::default());
+    let who = s.app.config.add_identity("lab", "lab");
+    s.app.config.identity_mut(who).unwrap().key_file = "/keys/id_ed25519".into();
+    s.app.config.settings.identity = Some(who);
+    s.app.add_demo_tab("core-sw1", Some(s.core_sw), b"");
+    s.app.demo_remember_key("wrong");
+    s.app.demo_close_focused_connection();
+    let mut h = harness(s.app);
+    h.run_steps(3);
+    // Reconnecting after the failure must not save the old answer either.
+    h.state_mut().set_focused_live_for_test(true);
+    h.run_steps(3);
+    let app = h.state();
+    let login = lab_login(app);
+    assert!(!login.has_key_passphrase);
+    assert!(app.vault_get(&login.key_passphrase_secret_key()).is_none());
+}
+
+/// A login whose saved key passphrase is "old", and a card asking again because it failed.
+fn stale_key_harness() -> Harness<'static, App> {
+    key_login_harness(converted_key_prompt(), "/keys/id_ed25519", |app| {
+        use linecon_config::secrets::SecretStore;
+        let who = app.config.settings.identity.unwrap();
+        let login = app.config.identity_mut(who).unwrap();
+        login.has_key_passphrase = true;
+        let mut store = MemoryStore::default();
+        store
+            .set(&login.key_passphrase_secret_key(), "old")
+            .unwrap();
+        app.use_vault(Box::new(store));
+        app.demo_saved_key_failed();
+    })
+}
+
+#[test]
+fn a_saved_key_passphrase_that_failed_asks_again_with_the_box_ticked() {
+    use egui_kittest::kittest::NodeT;
+    let h = stale_key_harness();
+    h.get_by_label("The saved passphrase did not open the key.");
+    assert_eq!(
+        h.get_by_label("Remember this passphrase")
+            .accesskit_node()
+            .toggled(),
+        Some(egui::accesskit::Toggled::True)
+    );
+}
+
+#[test]
+fn a_new_key_passphrase_replaces_the_one_that_failed() {
+    let mut h = stale_key_harness();
+    answer_key_prompt(&mut h, "new", false);
+    let app = h.state();
+    let login = lab_login(app);
+    assert!(login.has_key_passphrase);
+    assert_eq!(
+        app.vault_get(&login.key_passphrase_secret_key()).as_deref(),
+        Some("new")
+    );
+}
+
+#[test]
+fn unticking_after_a_failed_key_passphrase_keeps_the_old_one() {
+    let mut h = stale_key_harness();
+    answer_key_prompt(&mut h, "new", true);
+    let app = h.state();
+    let login = lab_login(app);
+    assert!(login.has_key_passphrase);
+    assert_eq!(
+        app.vault_get(&login.key_passphrase_secret_key()).as_deref(),
+        Some("old")
+    );
+}
+
+#[test]
+fn cancelling_after_a_failed_key_passphrase_keeps_the_old_one() {
+    let mut h = stale_key_harness();
+    h.get_by_label("Cancel").click();
+    h.run_steps(3);
+    let app = h.state();
+    let login = lab_login(app);
+    assert!(login.has_key_passphrase);
+    assert_eq!(
+        app.vault_get(&login.key_passphrase_secret_key()).as_deref(),
+        Some("old")
+    );
+}
+/// A secret store that refuses every write.
+#[derive(Default)]
+struct ReadOnlyStore;
+
+impl linecon_config::secrets::SecretStore for ReadOnlyStore {
+    fn get(
+        &self,
+        _key: &str,
+    ) -> Result<Option<zeroize::Zeroizing<String>>, linecon_config::secrets::SecretError> {
+        Ok(None)
+    }
+    fn set(
+        &mut self,
+        _key: &str,
+        _value: &str,
+    ) -> Result<(), linecon_config::secrets::SecretError> {
+        Err(linecon_config::secrets::SecretError::Unavailable(
+            "the store is read-only".into(),
+        ))
+    }
+    fn remove(&mut self, _key: &str) -> Result<(), linecon_config::secrets::SecretError> {
+        Ok(())
+    }
+}
+
+#[test]
+fn a_key_passphrase_the_store_refuses_is_reported_and_not_marked() {
+    let mut h = key_login_harness(converted_key_prompt(), "/keys/id_ed25519", |app| {
+        app.use_vault(Box::<ReadOnlyStore>::default())
+    });
+    answer_key_prompt(&mut h, "sesame", true);
+    let app = h.state();
+    assert!(!lab_login(app).has_key_passphrase);
+    let error = app.error_for_test().expect("the failure is shown");
+    assert!(
+        error.starts_with("Could not save the passphrase:"),
+        "{error}"
+    );
+}
+
 #[test]
 fn enter_answers_the_password_prompt() {
     let mut s = sample();
@@ -1804,6 +2093,7 @@ fn real_devices_through_the_window_path() {
         };
         let password = password.to_string();
         let spec = PaneSpec {
+            key_passphrase: None,
             name: name.into(),
             session_id: None,
             settings: resolved.engine_settings(&target, user),
@@ -3346,6 +3636,7 @@ fn the_trust_setting_only_covers_new_hosts() {
         settings.algorithms(&AlgorithmPolicy::legacy());
         Pane::new(
             PaneSpec {
+                key_passphrase: None,
                 name: "lab".into(),
                 session_id: None,
                 settings,
@@ -5715,6 +6006,7 @@ fn a_key_passphrase_is_never_sent_as_a_password() {
     settings.set("PublicKeyFile", key.display().to_string());
     settings.set("TryAgent", 0);
     let spec = PaneSpec {
+        key_passphrase: None,
         name: "lab".into(),
         session_id: None,
         settings,
@@ -5864,6 +6156,7 @@ fn a_second_tab_on_the_same_key_does_not_ask_again() {
         settings.set("PublicKeyFile", key.display().to_string());
         settings.set("TryAgent", 0);
         let spec = PaneSpec {
+            key_passphrase: None,
             name: "lab".into(),
             session_id: None,
             settings,
@@ -5920,6 +6213,184 @@ fn a_second_tab_on_the_same_key_does_not_ask_again() {
     let _ = std::fs::remove_dir_all(&dir);
 }
 
+/// A login's saved key passphrase opens the key with no prompt, and later tabs on that key
+/// need none either. A saved one that no longer opens the key is sent once, then the prompt
+/// comes back marked as a failed saved passphrase.
+#[test]
+fn a_saved_key_passphrase_connects_without_asking() {
+    use crate::pane::{Pane, PaneSpec, PasswordLookup, Status};
+    use linecon_engine::HostKeyVerdict;
+    use std::process::Command;
+    use std::sync::Arc;
+    use std::time::{Duration, Instant};
+    use zeroize::Zeroizing;
+
+    let dir = std::env::temp_dir().join(format!("linecon-key-saved-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    // One key for the good saved passphrase and one for the stale one, each in both formats.
+    let mut keys = Vec::new();
+    let mut authorized = String::new();
+    for name in ["good", "stale"] {
+        let openssh = dir.join(name);
+        let made = Command::new("ssh-keygen")
+            .args(["-q", "-t", "ed25519", "-N", "sesame", "-f"])
+            .arg(&openssh)
+            .status();
+        if !made.is_ok_and(|s| s.success()) {
+            eprintln!("SKIPPED: no ssh-keygen");
+            return;
+        }
+        let ppk = dir.join(format!("{name}.ppk"));
+        linecon_engine::convert_key(openssh.to_str().unwrap(), "sesame", ppk.to_str().unwrap())
+            .expect("convert to ppk");
+        authorized.push_str(&std::fs::read_to_string(dir.join(format!("{name}.pub"))).unwrap());
+        keys.push((openssh, ppk));
+    }
+    crate::openssh_keys::set_cache_dir(
+        std::env::temp_dir().join(format!("linecon-key-saved-cache-{}", std::process::id())),
+    );
+
+    let docker = |args: &[&str]| -> Option<String> {
+        let out = Command::new("docker").args(args).output().ok()?;
+        out.status
+            .success()
+            .then(|| String::from_utf8_lossy(&out.stdout).trim().to_string())
+    };
+    let context = concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/../../tests/docker/legacy-sshd"
+    );
+    let name = format!("linecon-key-saved-{}", std::process::id());
+    let started = docker(&["build", "-q", "-t", "linecon-legacy-sshd", context]).and_then(|_| {
+        docker(&[
+            "run",
+            "-d",
+            "--rm",
+            "--name",
+            &name,
+            "-P",
+            "linecon-legacy-sshd",
+        ])
+    });
+    if started.is_none() {
+        assert!(
+            std::env::var_os("LINECON_REQUIRE_DOCKER").is_none(),
+            "Docker is required here"
+        );
+        eprintln!("SKIPPED: no container runtime");
+        return;
+    }
+    struct Stop<'a>(&'a str);
+    impl Drop for Stop<'_> {
+        fn drop(&mut self) {
+            let _ = Command::new("docker").args(["rm", "-f", self.0]).output();
+        }
+    }
+    let _stop = Stop(&name);
+    let install = format!(
+        "mkdir -p ~lab/.ssh && printf '%s' '{authorized}' > ~lab/.ssh/authorized_keys && chown -R lab ~lab/.ssh && chmod 700 ~lab/.ssh && chmod 600 ~lab/.ssh/authorized_keys"
+    );
+    docker(&["exec", &name, "sh", "-c", &install]).expect("install the keys");
+    let port: u16 = docker(&["port", &name, "2201"])
+        .and_then(|out| out.lines().next()?.rsplit(':').next()?.trim().parse().ok())
+        .expect("the container's port");
+    std::thread::sleep(Duration::from_secs(1));
+
+    let mut config = linecon_config::Config::default();
+    let who = config.add_identity("lab", "lab");
+    config.settings.identity = Some(who);
+    config.settings.legacy_algorithms = Some(true);
+    let target = Target {
+        host: "127.0.0.1".into(),
+        port: Some(port),
+        ..Default::default()
+    };
+    let resolved = config.resolve_root();
+    let saved = |value: &'static str| -> PasswordLookup {
+        Arc::new(move || Some(Zeroizing::new(value.to_string())))
+    };
+    // Opens a tab on the key and returns it once live, with how often it asked for the
+    // passphrase and whether the prompt said the saved one failed.
+    let open = |key: &std::path::Path, lookup: Option<PasswordLookup>| -> (Pane, usize, bool) {
+        let mut settings = resolved.engine_settings_for(&config, &target, "");
+        settings.set("PublicKeyFile", key.display().to_string());
+        settings.set("TryAgent", 0);
+        let spec = PaneSpec {
+            key_passphrase: lookup,
+            name: "lab".into(),
+            session_id: None,
+            settings,
+            policy: resolved.algorithm_policy(),
+            log: None,
+            log_at_start: false,
+            scrollback: 1000,
+            copy_on_select: true,
+            auto_reconnect: false,
+            accept_weak: true,
+            trust_new_host_keys: false,
+            password: None,
+        };
+        let mut pane = Pane::new(spec, Arc::new(|| {}));
+        let mut asked = 0;
+        let mut failed_note = false;
+        let deadline = Instant::now() + Duration::from_secs(30);
+        while pane.status() != Status::Live {
+            assert!(
+                Instant::now() < deadline,
+                "{} never went live: {:?}",
+                key.display(),
+                pane.status()
+            );
+            assert!(
+                !matches!(pane.status(), Status::Closed { .. }),
+                "{} closed: {:?}",
+                key.display(),
+                pane.status()
+            );
+            pane.tick_reconnect();
+            let pending = pane.shared.pending.lock().unwrap().clone();
+            match pending {
+                Some(Pending::HostKey(_)) => pane.answer_hostkey(HostKeyVerdict::AcceptOnce),
+                Some(Pending::Prompt(p)) if crate::pane::is_key_passphrase_prompt(&p) => {
+                    asked += 1;
+                    assert!(asked < 3, "asked for the passphrase again and again: {p:?}");
+                    failed_note |= pane.saved_key_failed();
+                    pane.answer_prompt(&["sesame"]);
+                }
+                Some(Pending::Prompt(p)) => panic!("{}: unexpected prompt {p:?}", key.display()),
+                None => {}
+            }
+            std::thread::sleep(Duration::from_millis(20));
+        }
+        (pane, asked, failed_note)
+    };
+
+    let (good, stale) = (&keys[0], &keys[1]);
+    for key in [&good.0, &good.1] {
+        let (first, asked, _) = open(key, Some(saved("sesame")));
+        assert_eq!(
+            asked,
+            0,
+            "{}: the saved passphrase was not used",
+            key.display()
+        );
+        let (_second, asked, _) = open(key, None);
+        assert_eq!(asked, 0, "{}: a later tab asked again", key.display());
+        drop(first);
+    }
+    for key in [&stale.0, &stale.1] {
+        let (_pane, asked, failed_note) = open(key, Some(saved("wrong")));
+        assert_eq!(asked, 1, "{}: the stale saved passphrase", key.display());
+        assert!(
+            failed_note,
+            "{}: the prompt did not say the saved one failed",
+            key.display()
+        );
+    }
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
 /// Pressing on the first letter of a word and dragging across it selects the whole word: the
 /// selection starts at the press, not where egui decides the press has become a drag.
 #[test]
@@ -5929,6 +6400,7 @@ fn a_drag_selects_from_the_press_point() {
     use alacritty_terminal::index::Point;
     use std::sync::Arc;
     let spec = PaneSpec {
+        key_passphrase: None,
         name: "s".into(),
         session_id: None,
         settings: linecon_engine::settings::Settings::raw("demo", 1),
@@ -11638,6 +12110,336 @@ fn the_unlock_prompt_says_why_it_appeared_and_what_skip_does() {
         h.query_by_label("Passphrase").is_some(),
         "field has no label"
     );
+}
+
+/// Turns the locked app's login into one with only a saved key passphrase.
+fn key_only_login(app: &mut App, marker: bool) -> Id {
+    let who = app.config.settings.identity.unwrap();
+    let login = app.config.identity_mut(who).unwrap();
+    login.has_password = false;
+    login.has_key_passphrase = marker;
+    login.key_file = "/keys/id_ed25519".into();
+    who
+}
+
+#[test]
+fn a_saved_key_passphrase_asks_to_unlock_saved_passwords() {
+    let (mut app, ssh, ..) = locked_app_with_sessions();
+    key_only_login(&mut app, true);
+    app.open_saved_for_test(ssh);
+    assert!(app.unlock_open_for_test());
+    let mut h = harness(app);
+    h.run_steps(2);
+    assert!(h.query_by_label_contains("saved key passphrase").is_some());
+    assert!(h
+        .query_by_label_contains("asks for the key passphrase there")
+        .is_some());
+}
+
+#[test]
+fn a_key_file_without_a_saved_passphrase_does_not_ask_to_unlock() {
+    let (mut app, ssh, ..) = locked_app_with_sessions();
+    key_only_login(&mut app, false);
+    app.open_saved_for_test(ssh);
+    assert!(!app.unlock_open_for_test());
+    assert_eq!(app.tab_count_for_test(), 1);
+}
+
+#[test]
+fn a_saved_key_passphrase_through_a_jump_host_does_not_ask_to_unlock() {
+    let (mut app, ssh, ..) = locked_app_with_sessions();
+    key_only_login(&mut app, true);
+    app.config.overrides_mut(ssh).unwrap().jump_host = Some("ops@bastion".into());
+    app.open_saved_for_test(ssh);
+    assert!(!app.unlock_open_for_test());
+    assert_eq!(app.tab_count_for_test(), 1);
+}
+
+fn locked_key_save_harness() -> (Harness<'static, App>, Id) {
+    let (mut app, ssh, ..) = locked_app_with_sessions();
+    let who = key_only_login(&mut app, false);
+    app.add_demo_tab("sw1", Some(ssh), b"");
+    app.demo_remember_key("sesame");
+    let mut h = harness(app);
+    h.state_mut().set_focused_live_for_test(true);
+    h.run_steps(3);
+    (h, who)
+}
+
+#[test]
+fn a_ticked_key_passphrase_waits_for_the_vault_to_unlock() {
+    let (mut h, who) = locked_key_save_harness();
+    assert!(h
+        .query_by_label_contains("needed to store this key passphrase")
+        .is_some());
+    h.get_by_role(egui::accesskit::Role::PasswordInput)
+        .type_text("right");
+    h.run_steps(2);
+    h.get_by_label("Unlock").click();
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(20);
+    while h.state().unlock_open_for_test() {
+        assert!(std::time::Instant::now() < deadline, "never unlocked");
+        h.step();
+        std::thread::sleep(std::time::Duration::from_millis(20));
+    }
+    let app = h.state();
+    let login = app.config.identity(who).unwrap().clone();
+    assert!(login.has_key_passphrase);
+    assert_eq!(
+        app.vault_get(&login.key_passphrase_secret_key()).as_deref(),
+        Some("sesame")
+    );
+}
+
+/// A remembered key passphrase lives only in the secret store: not in the settings
+/// file or an exported bundle. The session log records what the terminal shows, and the
+/// passphrase is answered inside the SSH engine, so it never reaches the terminal. The
+/// assistant's tools are not checked
+/// here because none of them reads a login's secrets (`git grep -e vault -e secret crates/linecon/src/mcp.rs`
+/// finds nothing).
+#[test]
+fn a_remembered_key_passphrase_stays_out_of_files() {
+    let (mut h, who) = locked_key_save_harness();
+    h.get_by_role(egui::accesskit::Role::PasswordInput)
+        .type_text("right");
+    h.run_steps(2);
+    h.get_by_label("Unlock").click();
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(20);
+    while h.state().unlock_open_for_test() {
+        assert!(std::time::Instant::now() < deadline, "never unlocked");
+        h.step();
+        std::thread::sleep(std::time::Duration::from_millis(20));
+    }
+    h.run_steps(3);
+    let app = h.state_mut();
+    assert!(app.config.identity(who).unwrap().has_key_passphrase);
+    app.save_now_for_test();
+    let saved = std::fs::read_to_string(app.config_file_for_test()).unwrap();
+    assert!(
+        saved.contains("has_key_passphrase"),
+        "the settings were not saved"
+    );
+    assert!(!saved.contains("sesame"));
+    let bundle = linecon_config::import::export_bundle(&app.config, None, true).unwrap();
+    assert!(!bundle.contains("sesame"));
+}
+
+#[test]
+fn skipping_the_unlock_leaves_the_key_passphrase_unsaved() {
+    let (mut h, who) = locked_key_save_harness();
+    h.get_by_label("Skip").click();
+    h.run_steps(3);
+    assert!(h
+        .query_by_label_contains("The key passphrase was not saved")
+        .is_some());
+    let app = h.state();
+    assert!(!app.config.identity(who).unwrap().has_key_passphrase);
+}
+
+/// The Logins section open on "ops", a login with a real key file, and the secrets asked
+/// for saved under it. A locked app keeps them in a passphrase-protected file ("right").
+fn login_form_harness(password: bool, key: bool, locked: bool) -> (Harness<'static, App>, Id) {
+    use linecon_config::secrets::SecretStore;
+    let place = location();
+    std::fs::create_dir_all(&place.dir).unwrap();
+    let key_file = place.dir.join("id_ed25519");
+    std::fs::write(&key_file, b"key").unwrap();
+    let secrets = place.secrets_file();
+    if locked {
+        let mut made = linecon_config::secrets::EncryptedFile::open(&secrets, "right").unwrap();
+        made.set("probe", "v").unwrap();
+    }
+    let mut app = App::new(place);
+    let ops = app.config.add_identity("ops", "netops");
+    let login = app.config.identity_mut(ops).unwrap();
+    login.key_file = key_file.to_string_lossy().into_owned();
+    login.has_password = password;
+    login.has_key_passphrase = key;
+    let login = login.clone();
+    let mut store: Box<dyn SecretStore> = if locked {
+        Box::new(linecon_config::secrets::EncryptedFile::open(&secrets, "right").unwrap())
+    } else {
+        Box::<MemoryStore>::default()
+    };
+    if password {
+        store.set(&login.secret_key(), "pw").unwrap();
+    }
+    if key {
+        store.set(&login.key_passphrase_secret_key(), "kp").unwrap();
+    }
+    if !locked {
+        app.use_vault(store);
+    }
+    app.inspect_root_for_test();
+    let mut h = harness(app);
+    h.run_steps(3);
+    choose_section(&mut h, "Logins");
+    h.get_by_label("ops").click();
+    h.run_steps(3);
+    (h, ops)
+}
+
+fn ops_login(h: &Harness<'static, App>, ops: Id) -> linecon_config::Identity {
+    h.state().config.identity(ops).unwrap().clone()
+}
+
+/// Types the vault's passphrase into an open unlock prompt and waits for it to open.
+fn unlock_with_right(h: &mut Harness<'static, App>) {
+    h.get_by_role(egui::accesskit::Role::PasswordInput)
+        .type_text("right");
+    h.run_steps(2);
+    h.get_by_label("Unlock").click();
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(20);
+    while h.state().unlock_open_for_test() {
+        assert!(std::time::Instant::now() < deadline, "never unlocked");
+        h.step();
+        std::thread::sleep(std::time::Duration::from_millis(20));
+    }
+}
+
+#[test]
+fn forget_passphrase_shows_only_with_a_saved_key_passphrase() {
+    let (h, _) = login_form_harness(false, false, false);
+    assert!(h.query_by_label("Forget passphrase").is_none());
+    let (h, _) = login_form_harness(false, true, false);
+    assert!(h.query_by_label("Forget passphrase").is_some());
+}
+
+#[test]
+fn forget_passphrase_removes_it_and_the_copy_in_memory() {
+    let (mut h, ops) = login_form_harness(false, true, false);
+    let path = ops_login(&h, ops).key_file;
+    crate::key_passphrases::remember(&path, "kp");
+    assert!(crate::key_passphrases::recall(&path).is_some());
+    h.get_by_label("Forget passphrase").click();
+    h.run_steps(3);
+    let login = ops_login(&h, ops);
+    assert!(!login.has_key_passphrase);
+    assert!(h
+        .state()
+        .vault_get(&login.key_passphrase_secret_key())
+        .is_none());
+    assert!(
+        crate::key_passphrases::recall(&path).is_none(),
+        "the next connect would not ask"
+    );
+    assert!(h.query_by_label("Forget passphrase").is_none());
+}
+
+#[test]
+fn forget_passphrase_keeps_the_password() {
+    let (mut h, ops) = login_form_harness(true, true, false);
+    h.get_by_label("Forget passphrase").click();
+    h.run_steps(3);
+    let login = ops_login(&h, ops);
+    assert!(login.has_password);
+    assert_eq!(
+        h.state().vault_get(&login.secret_key()).as_deref(),
+        Some("pw")
+    );
+}
+
+#[test]
+fn forget_password_keeps_the_key_passphrase() {
+    let (mut h, ops) = login_form_harness(true, true, false);
+    h.get_by_label("Forget").click();
+    h.run_steps(3);
+    let login = ops_login(&h, ops);
+    assert!(!login.has_password);
+    assert!(login.has_key_passphrase);
+    assert_eq!(
+        h.state()
+            .vault_get(&login.key_passphrase_secret_key())
+            .as_deref(),
+        Some("kp")
+    );
+}
+
+#[test]
+fn forget_passphrase_asks_to_unlock_first() {
+    let (mut h, ops) = login_form_harness(false, true, true);
+    h.get_by_label("Forget passphrase").click();
+    h.run_steps(3);
+    assert!(h.state().unlock_open_for_test());
+    assert!(h
+        .query_by_label_contains("needed to remove this saved key passphrase")
+        .is_some());
+    assert!(
+        ops_login(&h, ops).has_key_passphrase,
+        "forgotten while locked"
+    );
+}
+
+#[test]
+fn changing_the_key_file_removes_its_saved_passphrase() {
+    let (mut h, ops) = login_form_harness(true, true, false);
+    h.get_by_label("Key file (.ppk or OpenSSH)").click();
+    h.run_steps(2);
+    h.get_by_label("Key file (.ppk or OpenSSH)").type_text("2");
+    h.run_steps(3);
+    let login = ops_login(&h, ops);
+    assert_eq!(login.key_file, "2", "the key file did not change");
+    assert!(!login.has_key_passphrase);
+    assert!(h
+        .state()
+        .vault_get(&login.key_passphrase_secret_key())
+        .is_none());
+    assert_eq!(
+        h.state().vault_get(&login.secret_key()).as_deref(),
+        Some("pw")
+    );
+}
+
+#[test]
+fn changing_the_key_file_while_locked_removes_the_passphrase_after_unlock() {
+    let (mut h, ops) = login_form_harness(true, true, true);
+    h.get_by_label("Key file (.ppk or OpenSSH)").click();
+    h.run_steps(2);
+    h.get_by_label("Key file (.ppk or OpenSSH)").type_text("2");
+    h.run_steps(3);
+    assert!(!ops_login(&h, ops).has_key_passphrase);
+    h.state_mut().open_unlock_for_test();
+    h.run_steps(2);
+    unlock_with_right(&mut h);
+    let login = ops_login(&h, ops);
+    assert_eq!(
+        h.state().vault_get(&login.secret_key()).as_deref(),
+        Some("pw"),
+        "the vault did not open"
+    );
+    assert!(h
+        .state()
+        .vault_get(&login.key_passphrase_secret_key())
+        .is_none());
+}
+
+#[test]
+fn deleting_a_login_removes_both_saved_secrets() {
+    let (mut h, ops) = login_form_harness(true, true, false);
+    let login = ops_login(&h, ops);
+    h.get_by_label("Delete login").scroll_to_me();
+    h.run_steps(3);
+    h.get_by_label("Delete login").click();
+    h.run_steps(3);
+    h.get_by_label("Delete").click();
+    h.run_steps(3);
+    assert!(h.state().config.identity(ops).is_none());
+    assert!(h.state().vault_get(&login.secret_key()).is_none());
+    assert!(h
+        .state()
+        .vault_get(&login.key_passphrase_secret_key())
+        .is_none());
+}
+
+#[test]
+fn deleting_a_login_with_a_saved_key_passphrase_asks_first() {
+    let (mut h, ops) = login_form_harness(false, true, false);
+    h.get_by_label("Delete login").scroll_to_me();
+    h.run_steps(3);
+    h.get_by_label("Delete login").click();
+    h.run_steps(3);
+    h.get_by_label_contains("saved key passphrase is removed too");
+    assert!(h.state().config.identity(ops).is_some());
 }
 
 #[test]
