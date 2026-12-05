@@ -13153,12 +13153,24 @@ fn bell_device() -> (u16, std::sync::mpsc::Sender<()>) {
     (port, ring)
 }
 
+/// Steps the app until the pane shows `text`. Every session shares one engine thread, and in
+/// a full test run other tests keep it busy for seconds at a time (unlocking encrypted keys,
+/// for one), so this allows as long as the other tests on a raw device do.
+fn wait_for_screen(h: &mut Harness<'static, App>, pane: crate::app::PaneId, text: &str) {
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(20);
+    while !h.state().pane_screen_contains_for_test(pane, text) {
+        assert!(std::time::Instant::now() < deadline, "the pane never showed {text:?}");
+        h.step();
+        std::thread::sleep(std::time::Duration::from_millis(10));
+    }
+}
+
 /// Opens a session on the bell device, and returns its pane once it shows "ready".
 fn open_bell_device(h: &mut Harness<'static, App>, port: u16) -> crate::app::PaneId {
     h.state_mut().quick_open(&format!("raw://127.0.0.1:{port}"));
     h.run_steps(2);
     let pane = h.state().focused_pane_for_test().unwrap();
-    assert!(settle(h, |app| app.pane_screen_contains_for_test(pane, "ready")));
+    wait_for_screen(h, pane, "ready");
     pane
 }
 
@@ -13170,7 +13182,7 @@ fn ring(
     pane: crate::app::PaneId,
 ) {
     device.send(()).unwrap();
-    assert!(settle(h, |app| app.pane_screen_contains_for_test(pane, "rung")));
+    wait_for_screen(h, pane, "rung");
     h.run_steps(3);
 }
 
