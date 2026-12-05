@@ -2393,7 +2393,30 @@ fn a_delivered_install_result_is_not_undone_by_the_real_thread() {
     h.state_mut()
         .finish_update_install_for_test(Err("the download stopped halfway".to_string()));
     h.run_steps(3);
+    h.state_mut().pause_update_results_for_test();
     h.get_by_label("Try again").click();
+    h.step();
+    h.state_mut().hold_update_thread_result_for_test();
+    h.state_mut()
+        .finish_update_install_for_test(Err("still failing".to_string()));
+    h.run_steps(3);
+    h.get_by_label_contains("still failing");
+    h.get_by_label("Close");
+}
+
+/// The same, when the real thread reports before the next frame. The thread fails at once,
+/// so on a busy machine this is the usual order, and the test above once failed on it.
+#[test]
+fn a_delivered_install_result_holds_when_the_real_thread_reports_before_a_frame() {
+    let mut h = harness(app_with_updates(Some(false)));
+    h.state_mut().hide_sidebar_for_test();
+    h.state_mut()
+        .finish_update_install_for_test(Err("the download stopped halfway".to_string()));
+    h.run_steps(3);
+    h.state_mut().pause_update_results_for_test();
+    h.get_by_label("Try again").click();
+    h.step();
+    std::thread::sleep(std::time::Duration::from_millis(500));
     h.step();
     h.state_mut().hold_update_thread_result_for_test();
     h.state_mut()
@@ -6640,6 +6663,38 @@ fn splitting_a_pane_puts_the_keyboard_in_the_new_pane() {
     h.run_steps(4);
     let _ = name;
     assert!(h.state().keyboard_on_terminal_for_test(&h.ctx));
+}
+
+/// A pane dropped into a split can be moved out again, still connected, in a tab of its own (#488).
+#[test]
+fn move_pane_to_new_tab_takes_the_split_pane_out_and_is_off_with_one_pane() {
+    let (app, _, _) = open_focus_app();
+    let mut h = harness(app);
+    h.run();
+    let port = silent_device();
+    h.state_mut().quick_open(&format!("raw://127.0.0.1:{port}"));
+    h.run_steps(3);
+    h.get_by_label("Quick connect").click();
+    h.run_steps(2);
+    let ctx = h.ctx.clone();
+    assert!(!h
+        .state()
+        .menu_enabled_for_test(&crate::app::Command::MovePaneToNewTab));
+    h.state_mut().split_focused_for_test();
+    h.run_steps(4);
+    assert!(h
+        .state()
+        .menu_enabled_for_test(&crate::app::Command::MovePaneToNewTab));
+    let panes = h.state().pane_count();
+    let tabs = h.state().window_tabs_for_test()[0].len();
+    h.state_mut()
+        .choose_native_menu_for_test(&ctx, 0, crate::app::Command::MovePaneToNewTab);
+    h.run_steps(4);
+    assert_eq!(h.state().pane_count(), panes, "the session stayed open");
+    assert_eq!(h.state().window_tabs_for_test()[0].len(), tabs + 1);
+    assert!(!h
+        .state()
+        .menu_enabled_for_test(&crate::app::Command::MovePaneToNewTab));
 }
 
 // A fast double click can put both presses in one frame: the press that opens the session

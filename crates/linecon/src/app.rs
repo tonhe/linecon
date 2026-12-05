@@ -421,6 +421,7 @@ pub(crate) enum Command {
     SplitRight,
     SplitDown,
     ClosePane,
+    MovePaneToNewTab,
     NextTab,
     /// Moves the active tab one place along the tab bar.
     MoveTabLeft,
@@ -610,6 +611,9 @@ pub struct App {
     update_state: UpdateState,
     update_rx: Option<std::sync::mpsc::Receiver<UpdateEvent>>,
     update_started: bool,
+    /// Frames leave the update thread's result unread, so a test can hold it.
+    #[cfg(test)]
+    update_results_paused: bool,
     /// The message `info` held last frame and when it appeared, so it can fade.
     info_shown: Option<(String, Instant)>,
     /// The windows tabs live in; the main window is first and always there.
@@ -983,6 +987,8 @@ impl App {
             update_state: UpdateState::Idle,
             update_rx: None,
             update_started: false,
+            #[cfg(test)]
+            update_results_paused: false,
             info_shown: None,
             windows: vec![windows::TabWindow::new(0)],
             current: 0,
@@ -1716,6 +1722,11 @@ impl App {
             Command::ClosePane => {
                 if let Some(id) = focused {
                     self.ask_to_close(ctx, CloseAsk::Pane(id));
+                }
+            }
+            Command::MovePaneToNewTab => {
+                if let Some(id) = focused {
+                    self.break_pane(id);
                 }
             }
             Command::NextTab => {

@@ -245,6 +245,7 @@ impl App {
         add("New tab", &shortcut("T"), Command::NewTab);
         add("Split right", &shortcut("D"), Command::SplitRight);
         add("Split down", &shortcut("E"), Command::SplitDown);
+        add("Move pane to new tab", "", Command::MovePaneToNewTab);
         add("Close pane", &shortcut("W"), Command::ClosePane);
         add("Zoom pane", &shortcut("Z"), Command::ZoomPane);
         for (label, key, direction) in [
