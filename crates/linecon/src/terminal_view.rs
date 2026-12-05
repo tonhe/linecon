@@ -695,7 +695,9 @@ fn handle_keyboard(ui: &mut Ui, pane: &Pane, output: &mut ViewOutput) {
                         continue;
                     }
                 }
-                if let Some(bytes) = keys::encode_key(key, modifiers, mode) {
+                if key == Key::Backspace {
+                    out.extend(keys::encode_backspace(modifiers, pane.spec.backspace_key));
+                } else if let Some(bytes) = keys::encode_key(key, modifiers, mode) {
                     out.extend(bytes);
                 } else if modifiers.alt && !modifiers.ctrl && !cfg!(target_os = "macos") {
                     // Alt+letter is ESC then the letter.

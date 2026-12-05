@@ -74,6 +74,7 @@ inheritable! {
     font_size: u16 = 14;
     scrollback_lines: u32 = 100_000;
     copy_on_select: bool = true;
+    backspace_key: BackspaceKey = BackspaceKey::Delete;
     highlight_keywords: bool = false;
     jump_host: String = String::new();
     port_forwards: Vec<String> = Vec::new();
@@ -581,5 +582,20 @@ mod tests {
             .unwrap()
             .engine_settings(&target(), "admin");
         assert_eq!(s.get("PortForwardings"), Some("L8080=web:80,D1080="));
+    }
+
+    #[test]
+    fn backspace_key_inherits_and_old_files_still_load() {
+        let mut t = tree();
+        assert_eq!(
+            t.config.resolve(t.sw).unwrap().backspace_key.value,
+            BackspaceKey::Delete
+        );
+        t.config.overrides_mut(t.site).unwrap().backspace_key = Some(BackspaceKey::CtrlH);
+        let r = t.config.resolve(t.sw).unwrap();
+        assert_eq!(r.backspace_key.value, BackspaceKey::CtrlH);
+        assert!(matches!(r.backspace_key.source, Source::Folder { .. }));
+        let o: Overrides = toml::from_str("").unwrap();
+        assert_eq!(o.backspace_key, None);
     }
 }

@@ -425,6 +425,29 @@ fn terminal_rows(
         chrome,
         changed
     );
+    let header = row_header(
+        ui,
+        "Backspace sends",
+        &r.backspace_key,
+        o.backspace_key.is_some(),
+        chrome,
+    );
+    if header.clear {
+        o.backspace_key = None;
+        changed = true;
+    }
+    let backspace = o.backspace_key.unwrap_or(r.backspace_key.value);
+    ui.horizontal(|ui| {
+        for (value, text) in [
+            (linecon_config::BackspaceKey::Delete, "Delete (^?)"),
+            (linecon_config::BackspaceKey::CtrlH, "Ctrl+H (^H)"),
+        ] {
+            if ui.selectable_label(backspace == value, text).clicked() {
+                o.backspace_key = Some(value);
+                changed = true;
+            }
+        }
+    });
     toggle_row!(
         ui,
         "Highlight states and addresses",
