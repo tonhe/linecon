@@ -124,10 +124,13 @@ def open_menu(window, keyboard, title):
     """Clicks a menu title and returns the buttons that appeared: {name: enabled}."""
     before = buttons(window)
     window.child_window(title=title, control_type="Button", found_index=0).click_input()
+    # The screen reader tree can show a menu before all its items are in it, so read until two
+    # readings in a row agree.
     end = time.time() + 5
-    items = {}
-    while time.time() < end and not items:
+    items, last = {}, None
+    while time.time() < end and (not items or items != last):
         time.sleep(0.3)
+        last = items
         items = {name: on for name, on in buttons(window).items() if name not in before}
     keyboard.send_keys("{ESC}")
     time.sleep(0.5)
