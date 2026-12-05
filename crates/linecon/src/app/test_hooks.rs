@@ -39,6 +39,10 @@ impl App {
         self.inspector = Some(InspectTarget::Node(id));
     }
 
+    pub fn config_mut_for_test(&mut self) -> &mut Config {
+        &mut self.config
+    }
+
     pub fn config_for_test(&self) -> &Config {
         &self.config
     }

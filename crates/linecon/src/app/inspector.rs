@@ -1126,16 +1126,21 @@ impl App {
                         InspectTarget::Node(id) => self.config.overrides_mut(id),
                     };
                     if let Some(overrides) = overrides {
-                        changed |= settings_rows(
-                            ui,
-                            &resolved,
-                            overrides,
-                            &theme_names,
-                            section,
-                            &default_log_dir,
-                            &mut folder_action,
-                            chrome,
-                        );
+                        // Keyed by target, so typed-but-unsaved text (a baud rate) stays with its session.
+                        changed |= ui
+                            .push_id(target, |ui| {
+                                settings_rows(
+                                    ui,
+                                    &resolved,
+                                    overrides,
+                                    &theme_names,
+                                    section,
+                                    &default_log_dir,
+                                    &mut folder_action,
+                                    chrome,
+                                )
+                            })
+                            .inner;
                     }
                 }
             });

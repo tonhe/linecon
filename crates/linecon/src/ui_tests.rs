@@ -5145,6 +5145,48 @@ fn a_baud_rate_that_is_not_a_number_is_refused_with_a_message() {
     }
 }
 
+/// Text typed into the baud box and not saved belongs to its session, not to the next one opened.
+#[test]
+fn an_unsaved_baud_entry_does_not_follow_to_another_session() {
+    let mut s = sample();
+    let bench = session_named(&s.app, "Bench console").unwrap();
+    let other = s
+        .app
+        .config_mut_for_test()
+        .add_session(
+            None,
+            "Rack console",
+            Target {
+                protocol: Protocol::Serial,
+                line: "/dev/ttyUSB1".into(),
+                ..Default::default()
+            },
+        )
+        .unwrap();
+    s.app.inspect(bench);
+    let mut h = harness(s.app);
+    h.run_steps(3);
+    h.get_all_by_label("Serial").next().unwrap().click();
+    h.run_steps(3);
+    let message = "Type the baud rate as a whole number, like 9600";
+    h.get_by_label("Baud rate").click();
+    h.key_press_modifiers(egui::Modifiers::COMMAND, egui::Key::A);
+    h.get_by_label("Baud rate").type_text("abc");
+    h.key_press(egui::Key::Enter);
+    h.run_steps(4);
+    assert!(h.query_by_label(message).is_some());
+    h.state_mut().inspect(other);
+    h.run_steps(4);
+    assert!(
+        h.query_by_label("Baud rate").is_some(),
+        "the Serial section is not showing for the second session"
+    );
+    assert!(
+        h.query_by_label(message).is_none(),
+        "the error from the other session is still showing"
+    );
+}
+
 fn files_form_harness() -> Harness<'static, App> {
     use crate::sftp_pane::SftpPane;
     use linecon_engine::sftp::{Attrs, DirEntry};
