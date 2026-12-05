@@ -609,6 +609,11 @@ impl App {
         self.panes.get_mut(&id).unwrap().search.open = true;
     }
 
+    /// Whether the bell has flashed any pane.
+    pub fn bell_flashed_for_test(&self) -> bool {
+        self.panes.values().any(|e| e.bell_last.is_some())
+    }
+
     /// Writes output into the focused pane as if the device had sent it.
     pub fn feed_focused_for_test(&mut self, output: &[u8]) {
         let id = self.focused_pane().unwrap();
