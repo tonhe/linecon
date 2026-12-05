@@ -1539,10 +1539,12 @@ impl App {
             let Some(chord) = entry.shortcut else {
                 continue;
             };
-            if chord
-                .key()
-                .is_some_and(|key| pressed(key, chord.modifiers()))
-            {
+            let Some(key) = chord.key() else { continue };
+            // A held key repeats. One break is what is wanted, since a stream of them
+            // during a boot drops the device into its monitor.
+            let fresh = !matches!(entry.command, Command::SendBreak)
+                || ctx.input(|i| menus::has_fresh_press(&i.events, key));
+            if pressed(key, chord.modifiers()) && fresh {
                 self.run_command(ctx, entry.command);
             }
         }

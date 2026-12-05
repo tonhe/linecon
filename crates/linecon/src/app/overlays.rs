@@ -216,7 +216,8 @@ impl App {
         }
         add("Search scrollback", &shortcut("F"), Command::Search);
         add("Reconnect", &shortcut("R"), Command::Reconnect);
-        add("Send break", "console", Command::SendBreak);
+        let break_keys = shortcut("J");
+        add("Send break", &break_keys, Command::SendBreak);
         add("File browser (SFTP)", &shortcut("S"), Command::ToggleFiles);
         let logging = self
             .focused_pane()
