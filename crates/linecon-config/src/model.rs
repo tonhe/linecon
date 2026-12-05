@@ -43,6 +43,17 @@ pub enum LogRotate {
     Hourly,
 }
 
+/// What the Backspace key sends. Ctrl+Backspace sends the other one.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
+#[serde(rename_all = "lowercase")]
+pub enum BackspaceKey {
+    /// Delete, `^?` (0x7f). What most Unix and Linux hosts expect.
+    #[default]
+    Delete,
+    /// Backspace, `^H` (0x08). What some switches and older systems expect.
+    CtrlH,
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
 #[serde(rename_all = "lowercase")]
 pub enum FlowControl {
@@ -82,6 +93,9 @@ pub struct Overrides {
     pub scrollback_lines: Option<u32>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub copy_on_select: Option<bool>,
+    /// Which byte the Backspace key sends.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub backspace_key: Option<BackspaceKey>,
     /// Colors link states and addresses in what a device prints.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub highlight_keywords: Option<bool>,
