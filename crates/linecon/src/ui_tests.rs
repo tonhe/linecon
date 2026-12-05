@@ -6140,6 +6140,175 @@ fn a_second_tab_on_the_same_key_does_not_ask_again() {
     let _ = std::fs::remove_dir_all(&dir);
 }
 
+/// A login's saved key passphrase opens the key with no prompt, and later tabs on that key
+/// need none either. A saved one that no longer opens the key is sent once, then the prompt
+/// comes back marked as a failed saved passphrase.
+#[test]
+fn a_saved_key_passphrase_connects_without_asking() {
+    use crate::pane::{Pane, PaneSpec, PasswordLookup, Status};
+    use linecon_engine::HostKeyVerdict;
+    use std::process::Command;
+    use std::sync::Arc;
+    use std::time::{Duration, Instant};
+    use zeroize::Zeroizing;
+
+    let dir = std::env::temp_dir().join(format!("linecon-key-saved-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    // One key for the good saved passphrase and one for the stale one, each in both formats.
+    let mut keys = Vec::new();
+    let mut authorized = String::new();
+    for name in ["good", "stale"] {
+        let openssh = dir.join(name);
+        let made = Command::new("ssh-keygen")
+            .args(["-q", "-t", "ed25519", "-N", "sesame", "-f"])
+            .arg(&openssh)
+            .status();
+        if !made.is_ok_and(|s| s.success()) {
+            eprintln!("SKIPPED: no ssh-keygen");
+            return;
+        }
+        let ppk = dir.join(format!("{name}.ppk"));
+        linecon_engine::convert_key(openssh.to_str().unwrap(), "sesame", ppk.to_str().unwrap())
+            .expect("convert to ppk");
+        authorized.push_str(&std::fs::read_to_string(dir.join(format!("{name}.pub"))).unwrap());
+        keys.push((openssh, ppk));
+    }
+    crate::openssh_keys::set_cache_dir(
+        std::env::temp_dir().join(format!("linecon-key-saved-cache-{}", std::process::id())),
+    );
+
+    let docker = |args: &[&str]| -> Option<String> {
+        let out = Command::new("docker").args(args).output().ok()?;
+        out.status
+            .success()
+            .then(|| String::from_utf8_lossy(&out.stdout).trim().to_string())
+    };
+    let context = concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/../../tests/docker/legacy-sshd"
+    );
+    let name = format!("linecon-key-saved-{}", std::process::id());
+    let started = docker(&["build", "-q", "-t", "linecon-legacy-sshd", context]).and_then(|_| {
+        docker(&[
+            "run",
+            "-d",
+            "--rm",
+            "--name",
+            &name,
+            "-P",
+            "linecon-legacy-sshd",
+        ])
+    });
+    if started.is_none() {
+        assert!(
+            std::env::var_os("LINECON_REQUIRE_DOCKER").is_none(),
+            "Docker is required here"
+        );
+        eprintln!("SKIPPED: no container runtime");
+        return;
+    }
+    struct Stop<'a>(&'a str);
+    impl Drop for Stop<'_> {
+        fn drop(&mut self) {
+            let _ = Command::new("docker").args(["rm", "-f", self.0]).output();
+        }
+    }
+    let _stop = Stop(&name);
+    let install = format!(
+        "mkdir -p ~lab/.ssh && printf '%s' '{authorized}' > ~lab/.ssh/authorized_keys && chown -R lab ~lab/.ssh && chmod 700 ~lab/.ssh && chmod 600 ~lab/.ssh/authorized_keys"
+    );
+    docker(&["exec", &name, "sh", "-c", &install]).expect("install the keys");
+    let port: u16 = docker(&["port", &name, "2201"])
+        .and_then(|out| out.lines().next()?.rsplit(':').next()?.trim().parse().ok())
+        .expect("the container's port");
+    std::thread::sleep(Duration::from_secs(1));
+
+    let mut config = linecon_config::Config::default();
+    let who = config.add_identity("lab", "lab");
+    config.settings.identity = Some(who);
+    config.settings.legacy_algorithms = Some(true);
+    let target = Target {
+        host: "127.0.0.1".into(),
+        port: Some(port),
+        ..Default::default()
+    };
+    let resolved = config.resolve_root();
+    let saved = |value: &'static str| -> PasswordLookup {
+        Arc::new(move || Some(Zeroizing::new(value.to_string())))
+    };
+    // Opens a tab on the key and returns it once live, with how often it asked for the
+    // passphrase and whether the prompt said the saved one failed.
+    let open = |key: &std::path::Path, lookup: Option<PasswordLookup>| -> (Pane, usize, bool) {
+        let mut settings = resolved.engine_settings_for(&config, &target, "");
+        settings.set("PublicKeyFile", key.display().to_string());
+        settings.set("TryAgent", 0);
+        let spec = PaneSpec {
+            key_passphrase: lookup,
+            name: "lab".into(),
+            session_id: None,
+            settings,
+            policy: resolved.algorithm_policy(),
+            log: None,
+            log_at_start: false,
+            scrollback: 1000,
+            copy_on_select: true,
+            auto_reconnect: false,
+            accept_weak: true,
+            trust_new_host_keys: false,
+            password: None,
+        };
+        let mut pane = Pane::new(spec, Arc::new(|| {}));
+        let mut asked = 0;
+        let mut failed_note = false;
+        let deadline = Instant::now() + Duration::from_secs(30);
+        while pane.status() != Status::Live {
+            assert!(
+                Instant::now() < deadline,
+                "{} never went live: {:?}",
+                key.display(),
+                pane.status()
+            );
+            assert!(
+                !matches!(pane.status(), Status::Closed { .. }),
+                "{} closed: {:?}",
+                key.display(),
+                pane.status()
+            );
+            pane.tick_reconnect();
+            let pending = pane.shared.pending.lock().unwrap().clone();
+            match pending {
+                Some(Pending::HostKey(_)) => pane.answer_hostkey(HostKeyVerdict::AcceptOnce),
+                Some(Pending::Prompt(p)) if crate::pane::is_key_passphrase_prompt(&p) => {
+                    asked += 1;
+                    assert!(asked < 3, "asked for the passphrase again and again: {p:?}");
+                    failed_note |= pane.saved_key_failed();
+                    pane.answer_prompt(&["sesame"]);
+                }
+                Some(Pending::Prompt(p)) => panic!("{}: unexpected prompt {p:?}", key.display()),
+                None => {}
+            }
+            std::thread::sleep(Duration::from_millis(20));
+        }
+        (pane, asked, failed_note)
+    };
+
+    let (good, stale) = (&keys[0], &keys[1]);
+    for key in [&good.0, &good.1] {
+        let (first, asked, _) = open(key, Some(saved("sesame")));
+        assert_eq!(asked, 0, "{}: the saved passphrase was not used", key.display());
+        let (_second, asked, _) = open(key, None);
+        assert_eq!(asked, 0, "{}: a later tab asked again", key.display());
+        drop(first);
+    }
+    for key in [&stale.0, &stale.1] {
+        let (_pane, asked, failed_note) = open(key, Some(saved("wrong")));
+        assert_eq!(asked, 1, "{}: the stale saved passphrase", key.display());
+        assert!(failed_note, "{}: the prompt did not say the saved one failed", key.display());
+    }
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
 /// Pressing on the first letter of a word and dragging across it selects the whole word: the
 /// selection starts at the press, not where egui decides the press has become a drag.
 #[test]

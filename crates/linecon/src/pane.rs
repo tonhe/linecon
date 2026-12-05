@@ -483,6 +483,16 @@ impl Pane {
             .unwrap()
             .clone()
             .or_else(|| crate::key_passphrases::recall(&path));
+        // Failing those, the one saved with the login, unless it has already failed.
+        let mut from_saved = false;
+        let passphrase = passphrase.or_else(|| {
+            if self.shared.saved_key_failed.load(Ordering::SeqCst) {
+                return None;
+            }
+            let saved = self.spec.key_passphrase.as_ref().and_then(|lookup| lookup());
+            from_saved = saved.is_some();
+            saved
+        });
         let ask = |error: Option<&str>| {
             self.shared.asking_for_key.store(true, Ordering::SeqCst);
             let host = settings.get("HostName").unwrap_or_default();
@@ -497,6 +507,10 @@ impl Pane {
             Prepared::AsIs => true,
             Prepared::Converted(out) => {
                 settings.set("PublicKeyFile", out.display().to_string());
+                if let Some(passphrase) = passphrase {
+                    // Kept for later tabs once this one connects.
+                    self.shared.key_candidate.lock().unwrap().get_or_insert(passphrase);
+                }
                 true
             }
             Prepared::NeedsPassphrase => {
@@ -506,7 +520,14 @@ impl Pane {
             Prepared::WrongPassphrase => {
                 *self.shared.key_passphrase.lock().unwrap() = None;
                 crate::key_passphrases::forget(&path);
-                ask(Some("That passphrase does not open this key."));
+                if from_saved {
+                    // The saved one is kept: the card says it failed and typing a new
+                    // one replaces it.
+                    self.shared.saved_key_failed.store(true, Ordering::SeqCst);
+                    ask(None);
+                } else {
+                    ask(Some("That passphrase does not open this key."));
+                }
                 false
             }
             Prepared::Failed(reason) => {
@@ -807,7 +828,10 @@ fn pump(session: Arc<Session>, shared: Arc<PaneShared>, spec: PaneSpec, repaint:
                     sent_started = true;
                     shared.ever_live.store(true, Ordering::SeqCst);
                     *shared.status.lock().unwrap() = Status::Live;
-                    // The key opened, so later tabs on it need not ask.
+                    // The key opened, so later tabs on it need not ask, and a reconnect may
+                    // send the saved passphrase again.
+                    shared.saved_key_tried.store(false, Ordering::SeqCst);
+                    shared.saved_key_failed.store(false, Ordering::SeqCst);
                     let candidate = shared.key_candidate.lock().unwrap().take();
                     if let (Some(passphrase), Some(path)) =
                         (candidate, spec.settings.get("PublicKeyFile"))
@@ -840,10 +864,23 @@ fn pump(session: Arc<Session>, shared: Arc<PaneShared>, spec: PaneSpec, repaint:
                         if tried_known_key {
                             // Asked again after it was sent: it no longer opens the key.
                             crate::key_passphrases::forget(key_path);
+                            if shared.saved_key_tried.load(Ordering::SeqCst) {
+                                shared.saved_key_failed.store(true, Ordering::SeqCst);
+                            }
                             return None;
                         }
                         tried_known_key = true;
-                        crate::key_passphrases::recall(key_path)
+                        crate::key_passphrases::recall(key_path).or_else(|| {
+                            if shared.saved_key_failed.load(Ordering::SeqCst) {
+                                return None;
+                            }
+                            // The one saved with the login, sent once.
+                            let saved = spec.key_passphrase.as_ref().and_then(|lookup| lookup());
+                            if saved.is_some() {
+                                shared.saved_key_tried.store(true, Ordering::SeqCst);
+                            }
+                            saved
+                        })
                     })
                 } else {
                     None
