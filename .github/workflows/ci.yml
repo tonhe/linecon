@@ -133,6 +133,8 @@ jobs:
             smoke-screen.png
             keys-screen.png
             dialogs-screen.png
+            menus-screen.png
+            launch-screen.png
             launch-screen.png
             menus-screen.png
             press-*.png
