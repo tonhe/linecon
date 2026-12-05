@@ -1552,27 +1552,6 @@ impl App {
                 }
             });
         }
-        if section == SettingsSection::Terminal && target == InspectTarget::Root {
-            // The look of the window itself. It is one setting for the whole app, so it has
-            // no inherited value and no "x" to clear.
-            ui.add_space(4.0);
-            ui.label(RichText::new("Window appearance").size(13.0));
-            ui.horizontal(|ui| {
-                for (value, text) in [
-                    (Appearance::Auto, "Follow theme"),
-                    (Appearance::Light, "Light"),
-                    (Appearance::Dark, "Dark"),
-                ] {
-                    if ui
-                        .selectable_label(self.config.appearance == value, text)
-                        .clicked()
-                    {
-                        self.config.appearance = value;
-                        changed = true;
-                    }
-                }
-            });
-        }
         // The New session dialog draws rows too, and they keep their tags.
         ui.data_mut(|d| d.remove::<bool>(rows_untagged_id()));
         match folder_action {
