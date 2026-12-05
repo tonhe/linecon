@@ -104,3 +104,5 @@
 - MCP is tested with its own client code and has not been run against a real MCP client.
 - `linecon0 -h` prints the usage and exits 0, like `--help` (and `/?` on Windows).
 - Saved passwords are not used through a jump host, because the prompt may be the jump host's. The prompt card says so (#338).
+- Saved passwords are not used through a jump host, because the prompt may be the jump host's.
+- Holding a file over the window outlines it and says what a drop will do: upload, import sessions, add snippets or use as a colour scheme.
