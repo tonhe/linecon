@@ -48,7 +48,8 @@ Downloads are on the [releases page](https://github.com/tonhe/linecon/releases).
   as a bare executable for terminal use, with no app icon.
 - **Linux**: unpack `linecon-linux-*.tar.gz` and run `./linecon`.
 - **Windows**: run `linecon-windows-x64.exe`. SmartScreen may warn, since it is unsigned. See the
-  [code signing policy](docs/code-signing-policy.md). A console window may flash when starting it from Explorer.
+  [code signing policy](docs/code-signing-policy.md). Started from Explorer it shows no console window on Windows 11
+  24H2 and later. Older Windows may flash one for a moment.
 
 ### Updates
 

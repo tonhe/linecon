@@ -53,7 +53,8 @@
 
 - The real window is driven with real input against real devices by `tests/gui`. 21 flows pass on Linux, on both
   drawing paths. On Windows and macOS, CI presses real keys in the real window and checks the bytes a device gets
-  (`tests/desktop`).
+  (`tests/desktop`). Started from Explorer on Windows 11 24H2 and later, no console window shows; CI checks it by
+  starting the program the way Explorer does and watching every window shown (`tests/desktop/windows_launch.py`).
 
 - Optional highlighting of link states and addresses in device output, per session.
 
@@ -79,6 +80,7 @@
 
 ## Known gaps
 - On Windows, CI drives the host-key card, the password prompt, a refused connection, drag select, double-click and clearing a selection with real input (`tests/desktop/windows_dialogs.py`). On macOS the same checks run, plus the multi-line paste warning (`tests/desktop/mac_dialogs.py`, against a throwaway local account and sshd). The update offer is not automated on either. Drag anchors about 6 px late (#92).
+- On Windows before 11 24H2 (build 26100), starting from Explorer may flash a console window for a moment (#462).
 - OpenSSH private keys are converted once for PuTTY, kept beside the settings. Keys PuTTY cannot import, such as hardware-backed
   ones, still need an agent.
 - PuTTY does not read ~/.ssh/config. Use the import command.
