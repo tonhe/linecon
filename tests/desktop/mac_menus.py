@@ -58,7 +58,7 @@ tell application "System Events"
   set p to first process whose unix id is %d
   set out to ""
   repeat with bar_item in menu bar items of menu bar 1 of p
-    set title to name of bar_item
+    set menu_title to name of bar_item
     try
       set entries to menu items of menu 1 of bar_item
     on error
@@ -67,7 +67,7 @@ tell application "System Events"
     repeat with e in entries
       set n to name of e
       if n is not missing value then
-        set out to out & title & US & n & US & my attr(e, "AXMenuItemCmdChar") & US & my attr(e, "AXMenuItemCmdModifiers") & US & my attr(e, "AXMenuItemCmdVirtualKey") & US & ((enabled of e) as text) & US & my attr(e, "AXMenuItemMarkChar") & RS
+        set out to out & menu_title & US & n & US & my attr(e, "AXMenuItemCmdChar") & US & my attr(e, "AXMenuItemCmdModifiers") & US & my attr(e, "AXMenuItemCmdVirtualKey") & US & ((enabled of e) as text) & US & my attr(e, "AXMenuItemMarkChar") & RS
       end if
     end repeat
   end repeat
