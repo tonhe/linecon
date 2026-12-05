@@ -317,6 +317,38 @@ impl App {
     }
 
     /// Starts or stops the agent server, and shares the current panes with it.
+    /// What a pane says about agent access, and the level it stands for. Never anything
+    /// the agent could not really do right now.
+    pub(super) fn agent_mark(&self, id: PaneId) -> Option<(&'static str, Access)> {
+        if !self.config.mcp_enabled {
+            return None;
+        }
+        let access = self.panes.get(&id).map_or(Access::None, |e| e.agent);
+        let text = match access {
+            Access::None => return None,
+            Access::Control => "agent can type here",
+            Access::Ask => "agent can read this and ask to type",
+            _ => "agent can read this",
+        };
+        Some((text, access))
+    }
+
+    /// A small steady mark while agent access is on, with a way to turn it off.
+    pub(super) fn agent_access_mark(&mut self, ui: &mut egui::Ui, chrome: &Chrome) {
+        ui.horizontal(|ui| {
+            ui.menu_button(
+                egui::RichText::new("Agent access on").color(chrome.accent),
+                |ui| {
+                    if ui.button("Turn off").clicked() {
+                        self.config.mcp_enabled = false;
+                        self.dirty = true;
+                        ui.close();
+                    }
+                },
+            );
+        });
+    }
+
     pub(super) fn sync_agent_server(&mut self, ctx: &egui::Context) {
         if !self.config.mcp_enabled {
             // A window that was killed leaves its token file and port behind. With access off

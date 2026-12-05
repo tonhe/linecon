@@ -439,7 +439,8 @@ impl App {
         } else {
             "Agent access: start the server"
         };
-        add(server, "MCP, off by default", Command::ToggleAgentServer);
+        let state = if self.config.mcp_enabled { "on" } else { "off" };
+        add(server, state, Command::ToggleAgentServer);
         if self.config.mcp_enabled {
             add(
                 "Agent access for this pane: none",

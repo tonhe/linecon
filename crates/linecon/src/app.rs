@@ -2322,6 +2322,15 @@ impl App {
                 )
                 .show(ui, |ui| self.settings_notice(ui, &chrome));
         }
+        if self.config.mcp_enabled {
+            Panel::bottom("agent-access")
+                .frame(
+                    Frame::new()
+                        .fill(chrome.sidebar)
+                        .inner_margin(Margin::symmetric(10, 2)),
+                )
+                .show(ui, |ui| self.agent_access_mark(ui, &chrome));
+        }
         let use_sidebar = !self.config.use_session_manager;
         if !(use_sidebar && self.sidebar_open) && self.has_status_messages() {
             // These normally live in the sidebar, and must not go unseen when it is not showing.
