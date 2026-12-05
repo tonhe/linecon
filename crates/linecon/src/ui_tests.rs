@@ -13036,6 +13036,23 @@ fn the_all_tabs_list_opens_at_the_open_tab() {
     );
 }
 
+/// Tabs named alike up to a long domain stay readable when the row shortens them (#291).
+#[test]
+fn shortened_tab_names_still_tell_tabs_apart() {
+    let mut app = App::new(location());
+    for n in 1..=3 {
+        app.add_demo_tab(&format!("core-switch-{n:02}.example.net"), None, b"");
+    }
+    let mut h = harness(app);
+    h.run_steps(3);
+    for n in 1..=3 {
+        assert!(
+            h.query_by_label(&format!("core-switch-{n:02}")).is_some(),
+            "tab {n} should read core-switch-{n:02}"
+        );
+    }
+}
+
 /// Answers a prompt through the card with "Remember this login" ticked, as a person
 /// would, then lets the device accept it. Returns the app and the pane's login.
 fn remember_through_the_card(
