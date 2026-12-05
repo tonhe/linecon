@@ -1,7 +1,10 @@
 # Status
 
 ## Done
+- "Lock saved passwords" in the command palette forgets the opened passwords again, for the encrypted file; connected sessions stay connected.
+- The unlock-saved-passwords prompt says why it appeared and what Skip does, labels its field, keeps Unlock greyed while the field is empty, and reports a wrong passphrase in plain words. Serial sessions, and Telnet or Raw sessions with no jump host, no longer ask for it.
 - Opening a session from the sidebar, a menu or the editor puts the keyboard in its terminal; a prompt that comes first keeps it until it closes.
+- In the session list the telnet, serial or raw tag keeps clear of the "···" settings button, so it can be read on the hovered and selected row.
 - PuTTY shim and engine: SSH, Telnet, serial and raw through one event API.
 - CI builds and tests macOS arm64/x64, Linux x64/arm64 and Windows x64.
 - Releases are listed at https://github.com/tonhe/linecon/releases, newest first.
@@ -13,11 +16,37 @@
   folder field shows the real folder, has Browse and Open buttons, and says when the folder will not work.
 - Session tree with inheritance and provenance, config persistence, portable mode. Rows copy, paste and duplicate
   (Ctrl+C / Ctrl+V or right-click). New sessions go beside the selected one and can pick or make their login.
-- Terminal window: sidebar, tabs, splits, palette, inspector, cards, themes and import, session
-  logs, broadcast, search, auto-reconnect. Tested headlessly only.
+  Deleting a login that sessions use, or that has a saved password, asks first and says how many are affected.
+- Terminal window: sidebar, tabs (drag or Ctrl+Shift+PageUp/PageDown to reorder), splits, palette, settings sheet, cards, themes and import, session
+  logs, broadcast, search, auto-reconnect. Quit, close tab and close pane ask while a session is connected. Tested headlessly only.
+  With more tabs than fit, the row scrolls (mouse wheel), the open tab stays in view, "+" stays at the right, and the
+  all-tabs button lists every tab.
+- Move a tab to a new window: right-click the tab, the Window menu, the palette, or drag the tab out of its
+  window. The tab keeps its connection and splits. Needs the GPU window. Tested headlessly only.
+  The sidebar opens sessions in the main window; the palette, quick connect, the session manager
+  and the macOS menu bar act on the window in front. Sessions open in any window are offered
+  again next start, all in the main window.
+  The palette, quick connect box, paste question, unlock box and other overlays open in that window too.
+- Move a tab into another open window: right-click the tab, the Window menu or the palette, and
+  pick the window by name. An extra window left with no tabs closes; the main window stays open.
+  A tab can also be dragged onto another window's tab row, or anywhere over that window to go
+  at the end of its row. Where the system does not say where windows are, as on Wayland, a
+  dragged tab always opens a new window.
+  Dropped near the edge of a pane, in its own window or another, a tab's panes split that pane
+  on that side instead, and the tab closes. The half it will take is shaded while hovering.
+  The macOS menu bar's Window menu has Move Tab to Window too, with one item for each other
+  window, kept current as windows open and close. Tested headlessly only; the macOS menu itself
+  is checked only by the macOS build so far.
+  Panes not on screen in the window in front (windows behind it, tabs behind others) redraw
+  their output about 20 times a second at most, so busy windows in the back do not slow typing.
+
+- Quitting, closing the window or restarting for an update while the settings cannot be saved asks first: try again, save a copy to a path you type, or quit anyway.
 
 - Saved identities: username, key file, agent and password, inherited through folders. Passwords
-  use the OS store, or a passphrase-encrypted file in portable mode, and are answered once.
+  use the OS store, or a passphrase-encrypted file in portable mode, and are answered once. A forgotten passphrase can be given up: "Forgot the passphrase?" in the
+  unlock prompt, after a confirmation, moves the file aside (kept) and clears the saved-password marks.
+  Change passphrase… (palette, and the menu by Preferences) gives that file a new passphrase,
+  in the same format, so older versions still open it.
 
 - Jump hosts through PuTTY's SSH proxy, with each hop's legacy settings, port forwards (local, remote,
   dynamic) and ssh-agent login, tested against the Docker server. Changed host keys block. New hosts can be trusted
@@ -25,16 +54,23 @@
 
 - Machines with no GPU paint with the processor directly. Forced with `LINECON_RENDERER=cpu`.
 
+- Palette: typing puts the highlight on the first match, the mouse moves the highlight, a click outside closes it, an empty result says so, and long session names and folder paths are cut with an ellipsis and shown in full on hover.
 - Imports from ~/.ssh/config, PuTTY and KiTTY (registry, .reg, portable files) and SecureCRT, by palette
   or by dropping files on the window. SecureCRT passwords go to the secret store, and other tools' stored passwords are not imported. Snippets with folder scope.
   A SecureCRT XML export nested more than 128 levels deep is refused, names and settings longer than 512 bytes are cut, a folder path is held to 512 bytes, and a long ssh config imports in linear time.
   A file dropped on the window is refused over 32 MB unread, as File > Import does.
+  Importing a file again asks before adding sessions that are already there (same name, address and user): Skip existing is the default, Import as copies puts them in a numbered folder, and nothing is changed or deleted.
 
 - The legacy toggle now reaches SSH-1-only devices by itself. Auto-reconnect retries real drops only.
+- While a session counts down to reconnect, "Stop retrying" on the card ends the countdown and leaves the tab and its scrollback open. Reconnect turns retrying back on for that tab.
 
 - Serial port discovery and console presets. The device list says what each adapter is (maker and model on Linux, the Device Manager name on Windows), and the field says when no adapter is found or the saved one is not plugged in. A serial port that will not open (missing, no access, in use) says so in plain words and offers the other ports. Algorithm order chosen by the user is what PuTTY negotiates.
 
-- SFTP file browser on request (Ctrl+Shift+S): list, download, upload by drop, mkdir, rename, delete.
+- SFTP file browser on request (Ctrl+Shift+S): list, Open and Download on folders (whole folder, links skipped), download, upload by drop, mkdir, rename, delete. Closing it during a transfer asks first. Long file names are cut in the middle before the size column; hover shows the full name.
+- Command line: `linecon ssh` also takes `user@host`, `host:port` (`[2001:db8::1]:2222` for IPv6) and `-p <port>`, and `telnet` takes `host:port` and `-p`. An option linecon does not know stops the command with `unknown option ...` (and the nearest real one) and exit code 2, instead of being ignored.
+
+- SFTP file browser on request (Ctrl+Shift+S): list, download, upload by drop, mkdir, rename, delete. Closing it during a transfer asks first.
+- SFTP file browser on request (Ctrl+Shift+S): list, download, upload by drop, mkdir, rename, delete. Long file names are cut in the middle before the size column; hover shows the full name.
 - File browser: New folder and Rename take the keyboard when opened (Rename selects the name up to the extension); Enter confirms, Esc cancels.
 
 - MCP server: off by default, loopback with a token, per-pane read or control that is never saved.
@@ -67,7 +103,30 @@
 - The New session dialog scrolls in a short window, so Save and Cancel stay on screen.
 - A paste containing Ctrl+Z or Ctrl+O now asks for confirmation, like one with a line ending.
 - Dragging to select text starts at the point where the button went down, so a word pressed at its first letter is copied whole.
+- The serial baud rate can be typed (any whole number above zero, Enter to apply) as well as picked from the list, which now also has 300, 460800 and 921600. The box is named Baud rate for screen readers (#301, #302). The session file field is unchanged.
 - A font size or keepalive interval read from a file is held to the range the settings window offers (font 8 to 40, keepalive 0 to 3600 seconds), so an out-of-range value no longer crashes the window or stops keepalives.
+- Session and global settings open as a sheet over the window instead of a side panel, so the terminal keeps its size. Esc, Done or a click outside closes it and gives the keyboard back to the terminal, or to the sidebar row when no tab is open. Keys typed in the sheet no longer reach the device.
+- The settings sheet lists its sections down the left side: Connection, Terminal, Logging and SSH, plus Serial for serial sessions, Snippets for folders and global settings, and Logins for global settings. Only the settings scroll, and the sheet reopens on the section you last used.
+- A session's settings show SSH only for SSH sessions, and a serial session no longer shows a Login picker it would never use. Reconnect automatically moved from SSH to Connection, since it works for Telnet, Raw and serial sessions too. Saved settings are unchanged.
+- The settings sheet's header says what you are editing: a session's protocol, address and folder, how many sessions a folder holds, or that global settings apply to every session that does not set its own. A folder's Connection section has a Name field that renames it, and global settings no longer tag every row "default".
+- The settings sheet takes the keyboard when it opens. The section list is one Tab stop and Up and Down change section, Tab stays inside the sheet, and a screen reader hears it as a dialog named after what it edits, with a list of sections.
+- A password or host key question that arrives while the settings sheet is open now shows over the sheet and can be answered there, and the sheet stays open. So does the question before deleting a login. Session settings does nothing while the sheet or the New session dialog is already open.
+- Splitting a pane the same way again shares the row or column equally: three splits right give four panes of 25%.
+- Pane dividers move from the keyboard (Alt+Shift+Left/Right/Up/Down, or the Session menu), a double-click on a divider evens out its row or column, and Session, Make Panes Equal evens every split in the tab.
+- Zoom Pane (Ctrl+Shift+Z, Cmd+Z on macOS) fills the tab with the focused pane and marks the tab; the same key, a split, or moving to another pane puts the rest back. Focus Pane Left/Right/Up/Down (Ctrl+Shift+Alt+arrows, Cmd+Option+arrows on macOS) moves to the neighbouring pane.
+- A settings file that cannot be read shows a plain notice across the top with the file, line and column, and Open file, Show in folder and Try again. The file is never overwritten while it is unreadable.
+- `linecon --open <name>` starts the window on a saved session; `--open ssh://user@host:port` on a host that is not saved. An unknown name opens the window and says so.
+- Quick connect says why it did not connect (bad port, raw needs a port, unknown scheme) and keeps the text. Hovering the box lists the forms it takes. The welcome text wraps in a narrow window (#328, #329, #330).
+- Drop-down lists (Theme, Login, Console preset, Folder) stay attached to their box in a small window, open above when there is no room below, never cover the menu bar, and end on a whole row with a visible scroll bar when they scroll (#298, #315).
+- Password and passphrase fields have a Show button, so a typo can be checked before Enter. The key passphrase prompt names the key file and the session in plain words, and a wrong passphrase shows as an error under the field (#311, #312, #314).
+- The host key question fits a small window: the fingerprint comes first, the text scrolls, and the three buttons wrap instead of running off the card.
+- The login prompt card stays inside the window: a long banner scrolls, many fields scroll, and Continue and Cancel stay in view.
+- A port forward that fails to start (a port already in use, or a remote forward the server refuses) shows a notice in the terminal. Other engine log lines stay out.
+- A failed update install keeps the update card open with what went wrong, that nothing was changed, and Try again, Open download page and Close (#345).
+- The Jump host field suggests saved SSH sessions by name and address as you type. The stored text is still `user@host:port` (#339).
+- Send Break has a shortcut: Ctrl+Shift+J (Cmd+J on macOS), shown in the Session menu and the command palette. Holding the keys sends one break, not a stream, and the keys are not sent to the device (#309).
+- A saved login answers a prompt that asks for the username and the password together, once per connection. A prompt with any other question still goes to the person (#374).
+- A serial session no longer shows a Login it can never use, in its settings or in New session. Telnet and Raw sessions say the login is for the jump host only (#360).
 
 ## In progress
 - Fixes from real use on macOS.
@@ -83,6 +142,8 @@
 - On Windows before 11 24H2 (build 26100), starting from Explorer may flash a console window for a moment (#462).
 - OpenSSH private keys are converted once for PuTTY, kept beside the settings. Keys PuTTY cannot import, such as hardware-backed
   ones, still need an agent.
+- A key passphrase that opened a key is kept in memory until linecon0 quits, so later tabs and splits on the same key
+  don't ask again. It is never written to disk, and it is dropped when the key file changes. The file browser still asks.
 - PuTTY does not read ~/.ssh/config. Use the import command.
 - Windows and macOS do not run the Docker legacy test, because hosted runners lack a Linux
   container runtime. They run the loopback tests, and the protocol code is shared.
@@ -93,4 +154,9 @@
 - Pageant and the 1Password agent are untested.
 - Importers are tested against samples written from the formats, not exports from real installs.
 - MCP is tested with its own client code and has not been run against a real MCP client.
+- `linecon0 -h` prints the usage and exits 0, like `--help` (and `/?` on Windows).
 - Saved passwords are not used through a jump host, because the prompt may be the jump host's. The prompt card says so (#338).
+- Notices that carry a count read as one for one: "Imported 1 session and 1 login", "Added 1 snippet".
+- Snippet export and program import notices name what was counted and where it went, a failed export names the file and the reason, and the export item is hidden when there are no snippets.
+- The Jump host field shows `user@host:port` as its hint, says user and port are optional, and explains a mistake in a sentence.
+- Holding a file over the window outlines it and says what a drop will do: upload, import sessions, add snippets or use as a colour scheme.

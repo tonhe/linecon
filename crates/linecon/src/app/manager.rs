@@ -1,5 +1,5 @@
 //! The session manager: a window of its own for browsing and changing sessions. It works over
-//! the same tree and settings panel as the sidebar, so the two cannot drift apart.
+//! the same tree and settings sheet as the sidebar, so the two cannot drift apart.
 
 use super::*;
 
@@ -10,19 +10,20 @@ impl App {
         if !self.manager_open {
             self.manager_wants_focus = true;
             self.manager_position = None;
-            self.manager_tabs_seen = self.tabs.len();
+            self.manager_tabs_seen = self.tab_total();
             return;
         }
-        // What was just opened is in the main window, so that is where to go.
-        if self.tabs.len() > self.manager_tabs_seen {
-            self.manager_tabs_seen = self.tabs.len();
+        // What was just opened is in the window in front, so that is where to go.
+        if self.tab_total() > self.manager_tabs_seen {
+            self.manager_tabs_seen = self.tab_total();
             self.manager_open = false;
             self.manager_search.clear();
-            ctx.send_viewport_cmd_to(egui::ViewportId::ROOT, egui::ViewportCommand::Focus);
+            let window = self.windows[self.front()].viewport();
+            ctx.send_viewport_cmd_to(window, egui::ViewportCommand::Focus);
             ctx.request_repaint();
             return;
         }
-        self.manager_tabs_seen = self.tabs.len();
+        self.manager_tabs_seen = self.tab_total();
         const SIZE: egui::Vec2 = vec2(900.0, 600.0);
         if self.manager_position.is_none() {
             // Over the main window, whichever monitor that is on.
@@ -44,8 +45,9 @@ impl App {
             builder,
             |ui, _| {
                 self.session_manager_contents(ui, chrome);
+                let ctx = ui.ctx().clone();
+                self.settings_sheet(&ctx, chrome);
                 if self.new_session.as_ref().is_some_and(|d| d.in_manager) {
-                    let ctx = ui.ctx().clone();
                     self.new_session_dialog(&ctx, chrome);
                 }
                 if ui.input(|i| i.viewport().close_requested()) {
@@ -54,7 +56,7 @@ impl App {
             },
         );
         // Opened during this frame: the next one closes the window.
-        if self.tabs.len() > self.manager_tabs_seen {
+        if self.tab_total() > self.manager_tabs_seen {
             ctx.request_repaint();
         }
     }
@@ -129,22 +131,20 @@ impl App {
                         let text = self.quick_connect.clone();
                         if self.quick_connect_to(&text) {
                             self.quick_connect.clear();
+                        } else if !text.trim().is_empty() {
+                            self.quick_connect_error = Some(quick_connect_problem(&text));
+                            connect.request_focus();
                         }
+                    }
+                    if connect.changed() {
+                        self.quick_connect_error = None;
+                    }
+                    if let Some(problem) = self.quick_connect_error {
+                        ui.label(RichText::new(problem).color(chrome.danger).small());
                     }
                 });
                 self.status_messages(ui, chrome);
             });
-        if self.inspector.is_some() {
-            Panel::right("manager-settings")
-                .resizable(true)
-                .default_size(340.0)
-                .frame(
-                    Frame::new()
-                        .fill(chrome.sidebar)
-                        .inner_margin(Margin::same(12)),
-                )
-                .show(ui, |ui| self.inspector_panel(ui, chrome));
-        }
         Frame::new()
             .fill(chrome.sidebar)
             .inner_margin(Margin::same(10))

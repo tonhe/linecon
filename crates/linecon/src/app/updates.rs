@@ -9,6 +9,8 @@ pub(super) enum UpdateState {
     Offered(update::Offer),
     Installing(update::Offer),
     Installed(update::Offer),
+    /// The install did not work. The card stays up so the user can try again.
+    Failed(update::Offer, String),
 }
 
 pub(super) enum UpdateEvent {
@@ -107,7 +109,17 @@ impl App {
                     self.update_state = UpdateState::Installed(offer);
                 }
             }
-            UpdateEvent::Installed(Err(e)) => self.error = Some(e),
+            UpdateEvent::Installed(Err(e)) => match state {
+                UpdateState::Installing(offer) => {
+                    let reason = e.trim().trim_end_matches('.');
+                    let message = format!(
+                        "linecon0 {} could not be installed: {reason}. Nothing was changed.",
+                        offer.version
+                    );
+                    self.update_state = UpdateState::Failed(offer, message);
+                }
+                _ => self.error = Some(e),
+            },
         }
     }
 
@@ -126,6 +138,7 @@ impl App {
         enum Choice {
             Automatic(bool),
             Install(update::Offer),
+            Retry(update::Offer),
             OpenPage(String),
             Dismiss,
             Restart,
@@ -160,6 +173,10 @@ impl App {
                 UpdateState::Installed(offer) => (
                     format!("linecon0 {} is ready", offer.version),
                     format!("It starts the next time you open linecon0.{closes}"),
+                ),
+                UpdateState::Failed(offer, message) => (
+                    format!("linecon0 {} was not installed", offer.version),
+                    message.clone(),
                 ),
                 _ => return,
             }
@@ -211,6 +228,17 @@ impl App {
                                         choice = Some(Choice::Dismiss);
                                     }
                                 }
+                                UpdateState::Failed(offer, _) => {
+                                    if ui.button("Try again").clicked() {
+                                        choice = Some(Choice::Retry(offer.clone()));
+                                    }
+                                    if ui.button("Open download page").clicked() {
+                                        choice = Some(Choice::OpenPage(offer.page.clone()));
+                                    }
+                                    if ui.button("Close").clicked() {
+                                        choice = Some(Choice::Dismiss);
+                                    }
+                                }
                                 _ => {}
                             }
                         });
@@ -221,7 +249,7 @@ impl App {
                 self.config.update_checks = Some(on);
                 self.dirty = true;
             }
-            Some(Choice::Install(offer)) => self.start_update_install(offer),
+            Some(Choice::Install(offer) | Choice::Retry(offer)) => self.start_update_install(offer),
             Some(Choice::OpenPage(page)) => {
                 ctx.open_url(egui::OpenUrl::new_tab(page));
                 self.update_state = UpdateState::Idle;
@@ -229,17 +257,9 @@ impl App {
             Some(Choice::Dismiss) => self.update_state = UpdateState::Idle,
             Some(Choice::Restart) => {
                 // The new copy reads the file as soon as it starts.
-                self.save_now();
-                let started = update::program_path().and_then(|exe| update::restart(&exe));
-                match started {
-                    Ok(()) => ctx.send_viewport_cmd(egui::ViewportCommand::Close),
-                    // The update is in place either way: only the automatic start failed.
-                    Err(e) => {
-                        self.error = Some(format!(
-                            "Updated, but could not start the new version ({e}). Close linecon0 \
-                             and open it again to finish."
-                        ))
-                    }
+                let saved = self.can_leave(overlays::Leave::Restart);
+                if saved {
+                    self.restart_after_update(ctx);
                 }
             }
             None => {}
