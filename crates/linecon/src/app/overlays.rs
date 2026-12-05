@@ -697,11 +697,13 @@ impl App {
                             "Saved passwords are encrypted with this. It cannot be recovered if forgotten.",
                         ).color(chrome.muted));
                     }
-                    let edit = TextEdit::singleline(&mut *unlock.passphrase)
-                        .password(true)
-                        .id(egui::Id::unique("linecon-unlock-input"))
-                        .desired_width(f32::INFINITY);
-                    let response = ui.add_enabled(!working, edit).labelled_by(label);
+                    let response = secret_edit(
+                        ui,
+                        &mut unlock.passphrase,
+                        egui::Id::unique("linecon-unlock-input"),
+                        !working,
+                    )
+                    .labelled_by(label);
                     if !working {
                         response.request_focus();
                     }
@@ -801,6 +803,71 @@ impl App {
                 && peer.pane.shared.pending.lock().unwrap().is_none();
             ready.then_some(peer)
         })
+    }
+
+    /// Asks what to do with sessions an earlier import of the same file already added.
+    pub(super) fn import_again_overlay(&mut self, ctx: &egui::Context, chrome: &Chrome) {
+        let Some((result, existing)) = &self.pending_import else {
+            return;
+        };
+        let names: Vec<&str> = existing
+            .iter()
+            .map(|&i| result.sessions[i].name.as_str())
+            .collect();
+        let list = match names.as_slice() {
+            [one] => format!("{one} is"),
+            [a, b] => format!("{a} and {b} are"),
+            [a, b, rest @ ..] => format!("{a}, {b} and {} more are", rest.len()),
+            [] => String::new(),
+        };
+        let again = if names.len() == 1 { "it" } else { "them" };
+        let question = format!("{list} already here. Import {again} again?");
+        // Read first: the modal takes Escape for itself.
+        let cancel_key = ctx.input(|i| i.key_pressed(Key::Escape));
+        let mut decision = None;
+        egui::Modal::new(egui::Id::unique("linecon-import-again")).show(ctx, |ui| {
+            ui.set_width(380.0);
+            ui.label(RichText::new(question).size(15.0));
+            ui.add_space(4.0);
+            ui.label(
+                RichText::new("Nothing is deleted or changed either way.").color(chrome.muted),
+            );
+            ui.add_space(12.0);
+            ui.horizontal(|ui| {
+                let skip = ui.button("Skip existing");
+                // Enter takes the answer that adds no copies.
+                if ui.memory(|m| m.focused().is_none()) {
+                    skip.request_focus();
+                }
+                if skip.clicked() {
+                    decision = Some(true);
+                }
+                if ui.button("Import as copies").clicked() {
+                    decision = Some(false);
+                }
+                if ui.button("Cancel").clicked() || cancel_key {
+                    decision = None;
+                    self.pending_import = None;
+                }
+            });
+        });
+        let Some(skip_existing) = decision else {
+            return;
+        };
+        let Some((mut result, existing)) = self.pending_import.take() else {
+            return;
+        };
+        if skip_existing {
+            let n = existing.len();
+            let mut index = 0;
+            result.sessions.retain(|_| {
+                index += 1;
+                !existing.contains(&(index - 1))
+            });
+            self.complete_import(result, n);
+        } else {
+            self.complete_import(result, 0);
+        }
     }
 
     pub(super) fn paste_overlay(&mut self, ctx: &egui::Context, chrome: &Chrome) {

@@ -34,13 +34,18 @@ fn main() {
         .filter(|a| !a.starts_with("-psn_"))
         .collect();
     if let ["--smoke-test", file] = args.iter().map(String::as_str).collect::<Vec<_>>()[..] {
-        std::process::exit(run_window(Some(file.into())));
+        std::process::exit(run_window(Some(file.into()), None));
+    }
+    // `--open <name or link>` starts the window with that session already open.
+    if let ["--open", what] = args.iter().map(String::as_str).collect::<Vec<_>>()[..] {
+        hide_own_console();
+        std::process::exit(run_window(None, Some(what.to_string())));
     }
     if !args.is_empty() {
         std::process::exit(cli::run(args));
     }
     hide_own_console();
-    std::process::exit(run_window(None));
+    std::process::exit(run_window(None, None));
 }
 
 /// OpenGL is the lighter of the two and the usual default. Windows starts with
@@ -95,6 +100,7 @@ fn use_processor() -> bool {
 fn run_with_processor(
     location: &linecon_config::ConfigLocation,
     smoke: Option<&std::path::Path>,
+    open: Option<&str>,
 ) -> Result<(), String> {
     update::clean_up_after_update();
     let hold = std::env::var("LINECON_SMOKE_FRAMES")
@@ -104,6 +110,9 @@ fn run_with_processor(
     // Drawn without a GPU there is one window only, so tabs cannot tear off.
     let mut app = app::App::new(location.clone());
     app.set_multi_window(false);
+    if let Some(what) = open {
+        app.set_start_open(what);
+    }
     cpu_window::run(
         app,
         viewport(),
@@ -117,14 +126,14 @@ fn run_with_processor(
     )
 }
 
-fn run_window(smoke: Option<std::path::PathBuf>) -> i32 {
+fn run_window(smoke: Option<std::path::PathBuf>, open: Option<String>) -> i32 {
     let location = linecon_config::ConfigLocation::detect();
     let error_log = location.dir.join("linecon-error.log");
     install_panic_report(error_log.clone(), smoke.clone());
     let mut failures = Vec::new();
     #[cfg(not(target_os = "macos"))]
     if use_processor() {
-        match run_with_processor(&location, smoke.as_deref()) {
+        match run_with_processor(&location, smoke.as_deref(), open.as_deref()) {
             Ok(()) => return 0,
             Err(e) => failures.push(format!("processor: {e}")),
         }
@@ -148,6 +157,7 @@ fn run_window(smoke: Option<std::path::PathBuf>) -> i32 {
         };
         let location = location.clone();
         let smoke = smoke.clone();
+        let open = open.clone();
         let result = eframe::run_native(
             "linecon",
             options,
@@ -156,6 +166,9 @@ fn run_window(smoke: Option<std::path::PathBuf>) -> i32 {
                 let wake = cc.egui_ctx.clone();
                 native_menu::install(move || wake.request_repaint());
                 let mut app = app::App::new(location);
+                if let Some(what) = &open {
+                    app.set_start_open(what);
+                }
                 app.set_renderer_info(match &cc.wgpu_render_state {
                     Some(state) => {
                         let info = state.adapter.get_info();
@@ -185,7 +198,7 @@ fn run_window(smoke: Option<std::path::PathBuf>) -> i32 {
     // Nothing else worked, and this asks for nothing but a window.
     #[cfg(not(target_os = "macos"))]
     if !failures.iter().any(|f| f.starts_with("processor")) {
-        match run_with_processor(&location, smoke.as_deref()) {
+        match run_with_processor(&location, smoke.as_deref(), open.as_deref()) {
             Ok(()) => return 0,
             Err(e) => failures.push(format!("processor: {e}")),
         }
