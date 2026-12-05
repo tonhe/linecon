@@ -10,6 +10,7 @@ mod cpu_paint;
 #[cfg(not(target_os = "macos"))]
 mod cpu_window;
 mod highlight;
+mod key_passphrases;
 mod keys;
 mod mcp;
 mod native_menu;
