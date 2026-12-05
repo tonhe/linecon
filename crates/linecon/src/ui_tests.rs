@@ -8163,3 +8163,106 @@ fn a_double_click_on_a_divider_makes_both_sides_equal() {
     h.run_steps(3);
     assert!((h.state().split_ratios_for_test()[0] - 0.5).abs() < 1e-4);
 }
+
+fn zoom_mods() -> egui::Modifiers {
+    if cfg!(target_os = "macos") {
+        egui::Modifiers::MAC_CMD
+    } else {
+        egui::Modifiers::CTRL | egui::Modifiers::SHIFT
+    }
+}
+
+#[test]
+fn zoom_fills_the_tab_with_one_pane_and_toggles_back() {
+    let mut s = sample();
+    s.app
+        .add_demo_tab("core-sw1", Some(s.core_sw), SHOW_VERSION);
+    s.app.split_demo(TOP);
+    let mut h = harness(s.app);
+    h.run_steps(3);
+    assert!(!h.state().zoomed_for_test());
+    h.key_press_modifiers(zoom_mods(), egui::Key::Z);
+    h.run_steps(3);
+    assert!(h.state().zoomed_for_test());
+    h.key_press_modifiers(zoom_mods(), egui::Key::Z);
+    h.run_steps(3);
+    assert!(!h.state().zoomed_for_test());
+}
+
+#[test]
+fn zoom_does_nothing_on_a_single_pane_and_ends_when_the_focus_moves() {
+    let mut s = sample();
+    s.app
+        .add_demo_tab("core-sw1", Some(s.core_sw), SHOW_VERSION);
+    let mut h = harness(s.app);
+    h.run_steps(3);
+    h.key_press_modifiers(zoom_mods(), egui::Key::Z);
+    h.run_steps(3);
+    assert!(
+        !h.state().zoomed_for_test(),
+        "one pane has nothing to zoom out of"
+    );
+    h.state_mut().split_demo(TOP);
+    h.run_steps(3);
+    h.key_press_modifiers(zoom_mods(), egui::Key::Z);
+    h.run_steps(3);
+    assert!(h.state().zoomed_for_test());
+    h.key_press_modifiers(egui::Modifiers::ALT, egui::Key::ArrowRight);
+    h.run_steps(3);
+    assert!(
+        !h.state().zoomed_for_test(),
+        "stepping to another pane leaves the zoom"
+    );
+}
+
+#[test]
+fn focus_moves_by_direction_with_the_command_and_alt_arrows() {
+    let mut s = sample();
+    s.app
+        .add_demo_tab("core-sw1", Some(s.core_sw), SHOW_VERSION);
+    s.app.split_demo(TOP);
+    let mut h = harness(s.app);
+    h.run_steps(3);
+    let first = h.state().focused_pane_for_test();
+    let mods = zoom_mods() | egui::Modifiers::ALT;
+    h.key_press_modifiers(mods, egui::Key::ArrowLeft);
+    h.run_steps(3);
+    assert_eq!(
+        h.state().focused_pane_for_test(),
+        first,
+        "nothing further left"
+    );
+    h.key_press_modifiers(mods, egui::Key::ArrowRight);
+    h.run_steps(3);
+    let right = h.state().focused_pane_for_test();
+    assert_ne!(right, first, "right moved the focus");
+    h.key_press_modifiers(mods, egui::Key::ArrowRight);
+    h.run_steps(3);
+    assert_eq!(
+        h.state().focused_pane_for_test(),
+        right,
+        "nothing further right"
+    );
+    h.key_press_modifiers(mods, egui::Key::ArrowLeft);
+    h.run_steps(3);
+    assert_eq!(h.state().focused_pane_for_test(), first);
+}
+
+#[test]
+fn every_divider_key_is_shown_in_the_session_menu() {
+    let mut s = sample();
+    s.app
+        .add_demo_tab("core-sw1", Some(s.core_sw), SHOW_VERSION);
+    let hints = s.app.session_menu_hints_for_test();
+    for label in [
+        "Move Divider Right",
+        "Move Divider Left",
+        "Move Divider Down",
+        "Move Divider Up",
+    ] {
+        assert!(
+            hints.iter().any(|(l, hint)| l == label && !hint.is_empty()),
+            "{label} shows its key"
+        );
+    }
+}

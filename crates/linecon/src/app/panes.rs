@@ -562,6 +562,11 @@ impl App {
                                     } else {
                                         title.clone()
                                     };
+                                    let short = if self.tabs[index].zoom().is_some() {
+                                        format!("[zoom] {short}")
+                                    } else {
+                                        short
+                                    };
                                     let dot = dot_for(status);
                                     let fill = if selected {
                                         chrome.raised
