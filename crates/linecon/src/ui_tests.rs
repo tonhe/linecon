@@ -5659,12 +5659,11 @@ fn right_click_terminal(h: &mut Harness<'static, App>) {
     right_click_terminal_with(h, egui::Modifiers::NONE);
 }
 
-fn right_click_terminal_with(h: &mut Harness<'static, App>, modifiers: egui::Modifiers) {
-    let at = h.state().window_pane_rects_for_test(0)[0].1.center();
-    h.hover_at(at);
-    h.run();
-    // The keys are held down for the whole click, as a person's would be.
-    h.event(egui::Event::ModifiersChanged(modifiers));
+/// Presses and releases the right button one frame apart. egui takes a press held longer
+/// than `max_click_duration` (0.8 s) for a long press, not a click, and each frame is 0.25 s
+/// here, so the release must not wait on `run()`: a repaint asked for by a background thread
+/// adds frames to it.
+fn secondary_click_at(h: &mut Harness<'static, App>, at: egui::Pos2, modifiers: egui::Modifiers) {
     for pressed in [true, false] {
         h.event(egui::Event::PointerButton {
             pos: at,
@@ -5672,8 +5671,18 @@ fn right_click_terminal_with(h: &mut Harness<'static, App>, modifiers: egui::Mod
             pressed,
             modifiers,
         });
-        h.run();
+        h.step();
     }
+    h.run();
+}
+
+fn right_click_terminal_with(h: &mut Harness<'static, App>, modifiers: egui::Modifiers) {
+    let at = h.state().window_pane_rects_for_test(0)[0].1.center();
+    h.hover_at(at);
+    h.run();
+    // The keys are held down for the whole click, as a person's would be.
+    h.event(egui::Event::ModifiersChanged(modifiers));
+    secondary_click_at(h, at, modifiers);
     h.event(egui::Event::ModifiersChanged(egui::Modifiers::NONE));
     h.run_steps(2);
 }
@@ -7607,15 +7616,7 @@ fn right_click_empty_sidebar(h: &mut Harness<'static, App>) {
     let at = egui::pos2(100.0, 690.0);
     h.hover_at(at);
     h.run();
-    for pressed in [true, false] {
-        h.event(egui::Event::PointerButton {
-            pos: at,
-            button: egui::PointerButton::Secondary,
-            pressed,
-            modifiers: egui::Modifiers::NONE,
-        });
-        h.run();
-    }
+    secondary_click_at(h, at, egui::Modifiers::NONE);
     h.run_steps(2);
 }
 
@@ -7729,6 +7730,40 @@ fn right_click_on_empty_sidebar_space_has_a_top_level_menu() {
     h.get_by_label("Paste").click();
     h.run_steps(3);
     assert_eq!(top(&h), before + 1, "the copy is at the top level");
+}
+
+/// Something else asking for frames while the button is down, a save finishing in the
+/// background say, must not turn the right-click into a long press that opens no menu.
+#[test]
+fn a_right_click_on_empty_sidebar_space_opens_the_menu_while_other_frames_come_in() {
+    use std::sync::atomic::{AtomicU32, Ordering};
+    use std::sync::Arc;
+    let s = sample();
+    let extra = Arc::new(AtomicU32::new(2));
+    let asks = extra.clone();
+    let mut h = Harness::builder()
+        .with_size(egui::vec2(1180.0, 720.0))
+        .with_pixels_per_point(2.0)
+        .with_max_steps(8)
+        .build_ui_state(
+            move |ui, app: &mut App| {
+                app.show(ui);
+                let left = asks.load(Ordering::SeqCst);
+                if ui.input(|i| i.pointer.secondary_down()) && left > 0 {
+                    asks.store(left - 1, Ordering::SeqCst);
+                    ui.ctx().request_repaint();
+                }
+            },
+            s.app,
+        );
+    h.run_steps(3);
+    right_click_empty_sidebar(&mut h);
+    assert!(
+        extra.load(Ordering::SeqCst) < 2,
+        "a frame was asked for while the button was down"
+    );
+    h.get_by_label("New session");
+    h.get_by_label("New folder");
 }
 
 /// Deleting a folder says how much goes with it.
