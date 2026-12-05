@@ -1234,11 +1234,13 @@ pub fn import_bundle(config: &mut Config, text: &str) -> Result<BundleImport, St
         let existing = config
             .identities
             .iter()
-            // Never one with a saved password, which the file's hosts would then receive.
+            // Never one with a saved password, which the file's hosts would then receive,
+            // or a saved key passphrase, which would open the key for them without asking.
             .find(|i| {
                 i.username == identity.username
                     && i.key_file == identity.key_file
                     && !i.has_password
+                    && !i.has_key_passphrase
             })
             .map(|i| i.id);
         let id = existing.unwrap_or_else(|| {
@@ -1537,6 +1539,23 @@ mod bundle_tests {
         assert_eq!(ids.len(), count);
         // A fresh id never collides with imported ones.
         assert!(!ids.contains(&dest.add_folder(None, "later").unwrap()));
+    }
+
+    #[test]
+    fn a_bundle_never_shares_a_login_with_a_saved_key_passphrase() {
+        let (mut source, ..) = sample();
+        for identity in &mut source.identities {
+            identity.has_password = false;
+            identity.has_key_passphrase = true;
+        }
+        let text = export_bundle(&source, None, true).unwrap();
+        assert!(!text.contains("has_key_passphrase"), "{text}");
+        let mut dest = source.clone();
+        let before = dest.identities.len();
+        assert_eq!(import_bundle(&mut dest, &text).unwrap().new_logins, before);
+        assert!(dest.identities[before..]
+            .iter()
+            .all(|i| !i.has_key_passphrase));
     }
 
     #[test]

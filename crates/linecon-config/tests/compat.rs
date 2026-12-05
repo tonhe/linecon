@@ -126,3 +126,82 @@ fn old_bundle_imports_and_exports_the_same_bytes() {
     let config = load(&dir().join("config.toml")).unwrap();
     assert_eq!(export_bundle(&config, None, true).unwrap(), text);
 }
+
+/// The login shape of the release before saved key passphrases. A newer
+/// config must still load into it, so an older build keeps working.
+#[derive(serde::Deserialize, serde::Serialize, Default, Debug, PartialEq)]
+#[serde(default)]
+struct OldIdentity {
+    id: u64,
+    name: String,
+    username: String,
+    #[serde(skip_serializing_if = "String::is_empty")]
+    key_file: String,
+    use_agent: bool,
+    has_password: bool,
+}
+
+#[derive(serde::Deserialize, Default)]
+#[serde(default)]
+struct OldLogins {
+    identities: Vec<OldIdentity>,
+}
+
+fn with_saved_key_passphrase() -> Config {
+    let mut config = sample();
+    let who = config.identities[0].id;
+    config.identity_mut(who).unwrap().has_key_passphrase = true;
+    config
+}
+
+#[test]
+fn saved_key_passphrase_marker_round_trips() {
+    let config = with_saved_key_passphrase();
+    let text = encode(&config).unwrap();
+    assert!(text.contains("has_key_passphrase = true"), "{text}");
+    let back: Config = toml::from_str(&text).unwrap();
+    assert!(back.identities[0].has_key_passphrase);
+    assert_eq!(back, config);
+}
+
+#[test]
+fn key_passphrase_marker_is_left_out_when_off() {
+    let text = encode(&sample()).unwrap();
+    assert!(!text.contains("has_key_passphrase"), "{text}");
+}
+
+#[test]
+fn old_config_has_no_saved_key_passphrase() {
+    let config = load(&dir().join("config.toml")).unwrap();
+    assert!(!config.identities[0].has_key_passphrase);
+}
+
+#[test]
+fn older_build_reads_a_login_with_a_saved_key_passphrase() {
+    let config = with_saved_key_passphrase();
+    let text = encode(&config).unwrap();
+    let old: OldLogins = toml::from_str(&text).unwrap();
+    let new = &config.identities[0];
+    let expected = OldIdentity {
+        id: old.identities[0].id,
+        name: new.name.clone(),
+        username: new.username.clone(),
+        key_file: new.key_file.clone(),
+        use_agent: new.use_agent,
+        has_password: new.has_password,
+    };
+    assert_eq!(old.identities, vec![expected]);
+    let again = toml::to_string(&old.identities[0]).unwrap();
+    assert_eq!(toml::from_str::<OldIdentity>(&again).unwrap(), old.identities[0]);
+}
+
+#[test]
+fn key_passphrase_entry_is_named_after_the_login() {
+    let config = sample();
+    let login = &config.identities[0];
+    assert_eq!(
+        login.key_passphrase_secret_key(),
+        format!("{}-key", login.secret_key())
+    );
+    assert!(login.key_passphrase_secret_key().starts_with("identity-"));
+}
