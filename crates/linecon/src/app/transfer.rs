@@ -277,9 +277,14 @@ impl App {
                 .map(str::to_ascii_lowercase);
             if matches!(extension.as_deref(), Some("itermcolors" | "json")) {
                 match self.import_theme(&path) {
-                    Ok(name) => {
-                        self.config.settings.theme = Some(name);
+                    Ok((name, replaced)) => {
+                        let verb = if replaced { "Updated" } else { "Added" };
+                        self.config.settings.theme = Some(name.clone());
                         self.dirty = true;
+                        self.info = Some(format!(
+                            "{verb} the theme \"{name}\" and made it the global theme."
+                        ));
+                        self.error = None;
                     }
                     Err(e) => self.error = Some(format!("{}: {e}", path.display())),
                 }
@@ -317,7 +322,11 @@ impl App {
         }
     }
 
-    pub(super) fn import_theme(&mut self, path: &std::path::Path) -> Result<String, String> {
+    /// Adds a colour scheme from a file. Gives its name, and whether it replaced one of that name.
+    pub(super) fn import_theme(
+        &mut self,
+        path: &std::path::Path,
+    ) -> Result<(String, bool), String> {
         let theme = themes::import_file(path)?;
         let dir = self.location.themes_dir();
         std::fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
@@ -325,9 +334,11 @@ impl App {
             std::fs::copy(path, dir.join(file_name)).map_err(|e| e.to_string())?;
         }
         let name = theme.name.clone();
+        let before = self.themes.len();
         self.themes.retain(|t| t.name != name);
+        let replaced = self.themes.len() != before;
         self.themes.push(theme);
-        Ok(name)
+        Ok((name, replaced))
     }
 }
 
