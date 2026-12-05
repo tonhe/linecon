@@ -39,6 +39,7 @@ mod cards;
 pub(crate) mod files;
 mod imported_passwords;
 mod inspector;
+mod keyword_list;
 mod logins;
 mod manager;
 mod menus;
@@ -458,6 +459,7 @@ pub(crate) enum Command {
     GlobalSettings,
     /// Changes the passphrase of the encrypted file that holds saved passwords.
     ChangePassphrase,
+    DecryptImported,
     SetTheme(String),
     /// Sets the theme on one saved session itself, not on its folder or the global settings.
     SetSessionTheme(Id, String),
@@ -737,6 +739,8 @@ pub struct App {
     /// Set once a quit is decided, so the window's close request goes through.
     quitting: bool,
     last_focus: Option<egui::Id>,
+    /// A sidebar row had the keyboard in the last frame.
+    tree_row_focused: bool,
     last_focused_session: Option<Id>,
     pending_delete: Option<Id>,
     /// An imported colour scheme the owner asked to remove while sessions or folders use it.
@@ -1106,6 +1110,7 @@ impl App {
             close_ask: None,
             quitting: false,
             last_focus: None,
+            tree_row_focused: false,
             last_focused_session: None,
             pending_delete: None,
             pending_theme_removal: None,
@@ -1953,6 +1958,7 @@ impl App {
             }
             Command::GlobalSettings => self.inspector = Some(InspectTarget::Root),
             Command::ChangePassphrase => self.ask_to_change_passphrase(),
+            Command::DecryptImported => self.ask_for_imported_passphrase_again(),
             Command::SetTheme(name) => self.set_global_theme(name),
             Command::SetSessionTheme(id, name) => self.set_session_theme(id, name),
             Command::SetAppearance(appearance) => {
@@ -2198,10 +2204,12 @@ impl App {
                 self.run_command(ctx, Command::MoveDivider(direction));
             }
         }
-        if pressed(Key::ArrowDown, Modifiers::ALT) {
+        // With a sidebar row focused the same keys move the row.
+        let row_has_keys = std::mem::take(&mut self.tree_row_focused);
+        if !row_has_keys && pressed(Key::ArrowDown, Modifiers::ALT) {
             self.run_command(ctx, Command::NextPane);
         }
-        if pressed(Key::ArrowUp, Modifiers::ALT) {
+        if !row_has_keys && pressed(Key::ArrowUp, Modifiers::ALT) {
             self.run_command(ctx, Command::PreviousPane);
         }
     }
@@ -2405,6 +2413,15 @@ impl App {
                         .inner_margin(Margin::symmetric(10, 5)),
                 )
                 .show(ui, |ui| self.settings_notice(ui, &chrome));
+        }
+        if self.config.mcp_enabled {
+            Panel::bottom("agent-access")
+                .frame(
+                    Frame::new()
+                        .fill(chrome.sidebar)
+                        .inner_margin(Margin::symmetric(10, 2)),
+                )
+                .show(ui, |ui| self.agent_access_mark(ui, &chrome));
         }
         let use_sidebar = !self.config.use_session_manager;
         if !(use_sidebar && self.sidebar_open) && self.has_status_messages() {
