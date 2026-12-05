@@ -3820,19 +3820,23 @@ fn deleting_asks_and_the_keyboard_keeps_it() {
     s.app.ask_delete_first_folder();
     let mut h = harness(s.app);
     h.run_steps(4);
-    h.get_by_label_contains("and everything in it?");
+    h.get_by_label_contains("sessions in 2 folders?");
     assert!(has_keyboard(&h, "Keep"));
     h.key_press(egui::Key::Enter);
     h.run_steps(3);
     assert_eq!(h.state().config.nodes.len(), count);
-    assert!(h.query_by_label_contains("everything in it?").is_none());
+    assert!(h
+        .query_by_label_contains("sessions in 2 folders?")
+        .is_none());
 
     h.state_mut().ask_delete_first_folder();
     h.run_steps(4);
     h.key_press(egui::Key::Escape);
     h.run_steps(3);
     assert_eq!(h.state().config.nodes.len(), count);
-    assert!(h.query_by_label_contains("everything in it?").is_none());
+    assert!(h
+        .query_by_label_contains("sessions in 2 folders?")
+        .is_none());
 
     h.state_mut().ask_delete_first_folder();
     h.run_steps(4);
@@ -6621,6 +6625,136 @@ fn right_click_on_empty_sidebar_space_has_a_top_level_menu() {
     assert_eq!(top(&h), before + 1, "the copy is at the top level");
 }
 
+/// Deleting a folder says how much goes with it.
+#[test]
+fn deleting_a_folder_says_how_many_sessions_go() {
+    let s = sample();
+    let mut h = harness(s.app);
+    h.run_steps(3);
+    h.get_by_label("Datacenter").click_secondary();
+    h.run_steps(2);
+    h.get_by_label("Delete").click();
+    h.run_steps(3);
+    h.get_by_label("Delete Datacenter and the 3 sessions in 2 folders?");
+    h.get_by_label("Keep").click();
+    h.run_steps(3);
+
+    h.get_by_label("Edge").click_secondary();
+    h.run_steps(2);
+    h.get_by_label("Delete").click();
+    h.run_steps(3);
+    h.get_by_label("Delete Edge and the 1 session in it?");
+    h.get_by_label("Keep").click();
+    h.run_steps(3);
+
+    // Several rows with a folder among them: one total.
+    h.get_by_label("Branch office").click();
+    h.run_steps(2);
+    h.get_by_label("Datacenter")
+        .click_modifiers(egui::Modifiers::COMMAND);
+    h.run_steps(2);
+    h.key_press(egui::Key::Delete);
+    h.run_steps(3);
+    h.get_by_label("Delete these 2 items and the 5 sessions in them?");
+}
+
+/// An empty folder is asked about by name only.
+#[test]
+fn deleting_an_empty_folder_has_no_count() {
+    let mut s = sample();
+    s.app.config.add_folder(None, "Empty").unwrap();
+    let mut h = harness(s.app);
+    h.run_steps(3);
+    h.get_by_label("Empty").click_secondary();
+    h.run_steps(2);
+    h.get_by_label("Delete").click();
+    h.run_steps(3);
+    h.get_by_label("Delete Empty?");
+}
+
+/// Sessions open in tabs are mentioned, and the tabs stay.
+#[test]
+fn deleting_a_folder_says_when_its_sessions_are_open() {
+    let mut s = sample();
+    s.app.open_saved_for_test(s.core_sw);
+    let mut h = harness(s.app);
+    h.run_steps(3);
+    h.get_by_label("Datacenter").click_secondary();
+    h.run_steps(2);
+    h.get_by_label("Delete").click();
+    h.run_steps(3);
+    h.get_by_label("1 of them is open. Their tabs stay open.");
+    h.get_by_label("Delete").click();
+    h.run_steps(3);
+    assert_eq!(h.state().tab_count_for_test(), 1, "the tab stays");
+}
+
+/// A folder's menu connects the sessions directly in it, and leaves the keyboard on the first.
+#[test]
+fn a_folder_menu_connects_all_its_sessions() {
+    use egui_kittest::kittest::NodeT;
+    let s = sample();
+    let mut h = harness(s.app);
+    h.run_steps(3);
+    // Datacenter has only folders in it.
+    h.get_by_label("Datacenter").click_secondary();
+    h.run_steps(2);
+    assert!(
+        h.get_by_label("Connect all").accesskit_node().is_disabled(),
+        "no sessions directly in it"
+    );
+    h.key_press(egui::Key::Escape);
+    h.run_steps(2);
+
+    h.get_by_label("Branch office").click_secondary();
+    h.run_steps(2);
+    h.get_by_label("Connect all").click();
+    h.run_steps(4);
+    assert_eq!(h.state().tab_count_for_test(), 2, "a tab for each");
+    assert_eq!(h.state().active_tab_for_test(), 0, "the first one shows");
+    assert!(h.state().keyboard_on_terminal_for_test(&h.ctx));
+}
+
+/// More than ten asks first, and Cancel is the default.
+#[test]
+fn connect_all_on_a_big_folder_asks_first() {
+    let mut s = sample();
+    let big = s.app.config.add_folder(None, "Big").unwrap();
+    for n in 0..11 {
+        s.app
+            .config
+            .add_session(Some(big), &format!("big-{n}"), target("10.99.0.1"))
+            .unwrap();
+    }
+    let mut h = harness(s.app);
+    h.run_steps(3);
+    h.get_by_label("Big").click_secondary();
+    h.run_steps(2);
+    h.get_by_label("Connect all").click();
+    h.run_steps(3);
+    h.get_by_label("Open 11 sessions?");
+    h.get_by_label("Cancel").click();
+    h.run_steps(3);
+    assert_eq!(h.state().tab_count_for_test(), 0);
+
+    h.get_by_label("Big").click_secondary();
+    h.run_steps(2);
+    h.get_by_label("Connect all").click();
+    h.run_steps(3);
+    h.key_press(egui::Key::Enter);
+    h.run_steps(3);
+    assert_eq!(h.state().tab_count_for_test(), 0, "Enter takes Cancel");
+    assert!(h.query_by_label("Open 11 sessions?").is_none(), "closed");
+
+    h.get_by_label("Big").click_secondary();
+    h.run_steps(2);
+    h.get_by_label("Connect all").click();
+    h.run_steps(3);
+    h.get_by_label("Open").click();
+    h.run_steps(4);
+    assert_eq!(h.state().tab_count_for_test(), 11);
+}
+
 /// A screen reader hears the baud rate box as "Baud rate", the list of usual rates as
 /// "Common baud rates", and no list is left without a name.
 #[test]
@@ -8180,4 +8314,107 @@ fn a_double_click_on_a_divider_makes_both_sides_equal() {
     }
     h.run_steps(3);
     assert!((h.state().split_ratios_for_test()[0] - 0.5).abs() < 1e-4);
+}
+
+fn zoom_mods() -> egui::Modifiers {
+    if cfg!(target_os = "macos") {
+        egui::Modifiers::MAC_CMD
+    } else {
+        egui::Modifiers::CTRL | egui::Modifiers::SHIFT
+    }
+}
+
+#[test]
+fn zoom_fills_the_tab_with_one_pane_and_toggles_back() {
+    let mut s = sample();
+    s.app
+        .add_demo_tab("core-sw1", Some(s.core_sw), SHOW_VERSION);
+    s.app.split_demo(TOP);
+    let mut h = harness(s.app);
+    h.run_steps(3);
+    assert!(!h.state().zoomed_for_test());
+    h.key_press_modifiers(zoom_mods(), egui::Key::Z);
+    h.run_steps(3);
+    assert!(h.state().zoomed_for_test());
+    h.key_press_modifiers(zoom_mods(), egui::Key::Z);
+    h.run_steps(3);
+    assert!(!h.state().zoomed_for_test());
+}
+
+#[test]
+fn zoom_does_nothing_on_a_single_pane_and_ends_when_the_focus_moves() {
+    let mut s = sample();
+    s.app
+        .add_demo_tab("core-sw1", Some(s.core_sw), SHOW_VERSION);
+    let mut h = harness(s.app);
+    h.run_steps(3);
+    h.key_press_modifiers(zoom_mods(), egui::Key::Z);
+    h.run_steps(3);
+    assert!(
+        !h.state().zoomed_for_test(),
+        "one pane has nothing to zoom out of"
+    );
+    h.state_mut().split_demo(TOP);
+    h.run_steps(3);
+    h.key_press_modifiers(zoom_mods(), egui::Key::Z);
+    h.run_steps(3);
+    assert!(h.state().zoomed_for_test());
+    h.key_press_modifiers(egui::Modifiers::ALT, egui::Key::ArrowRight);
+    h.run_steps(3);
+    assert!(
+        !h.state().zoomed_for_test(),
+        "stepping to another pane leaves the zoom"
+    );
+}
+
+#[test]
+fn focus_moves_by_direction_with_the_command_and_alt_arrows() {
+    let mut s = sample();
+    s.app
+        .add_demo_tab("core-sw1", Some(s.core_sw), SHOW_VERSION);
+    s.app.split_demo(TOP);
+    let mut h = harness(s.app);
+    h.run_steps(3);
+    let first = h.state().focused_pane_for_test();
+    let mods = zoom_mods() | egui::Modifiers::ALT;
+    h.key_press_modifiers(mods, egui::Key::ArrowLeft);
+    h.run_steps(3);
+    assert_eq!(
+        h.state().focused_pane_for_test(),
+        first,
+        "nothing further left"
+    );
+    h.key_press_modifiers(mods, egui::Key::ArrowRight);
+    h.run_steps(3);
+    let right = h.state().focused_pane_for_test();
+    assert_ne!(right, first, "right moved the focus");
+    h.key_press_modifiers(mods, egui::Key::ArrowRight);
+    h.run_steps(3);
+    assert_eq!(
+        h.state().focused_pane_for_test(),
+        right,
+        "nothing further right"
+    );
+    h.key_press_modifiers(mods, egui::Key::ArrowLeft);
+    h.run_steps(3);
+    assert_eq!(h.state().focused_pane_for_test(), first);
+}
+
+#[test]
+fn every_divider_key_is_shown_in_the_session_menu() {
+    let mut s = sample();
+    s.app
+        .add_demo_tab("core-sw1", Some(s.core_sw), SHOW_VERSION);
+    let hints = s.app.session_menu_hints_for_test();
+    for label in [
+        "Move Divider Right",
+        "Move Divider Left",
+        "Move Divider Down",
+        "Move Divider Up",
+    ] {
+        assert!(
+            hints.iter().any(|(l, hint)| l == label && !hint.is_empty()),
+            "{label} shows its key"
+        );
+    }
 }
