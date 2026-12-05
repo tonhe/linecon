@@ -128,11 +128,22 @@ pub(super) fn prompt_card(
         .show(ui, |ui| {
             for (index, field) in prompt.fields.iter().enumerate() {
                 let label = ui.label(field.text.trim_end_matches([' ', ':'])).id;
-                let edit = TextEdit::singleline(&mut answers[index])
-                    .password(!field.echo)
-                    .id(egui::Id::unique(("linecon-prompt", index)))
-                    .desired_width(f32::INFINITY);
-                let response = ui.add(edit).labelled_by(label);
+                let field_id = egui::Id::unique(("linecon-prompt", index));
+                let response = if field.echo {
+                    ui.add(
+                        TextEdit::singleline(&mut answers[index])
+                            .id(field_id)
+                            .desired_width(f32::INFINITY),
+                    )
+                } else {
+                    secret_edit(ui, &mut answers[index], field_id, true)
+                }
+                .labelled_by(label);
+                if index + 1 == prompt.fields.len() {
+                    if let Some(error) = &prompt.error {
+                        ui.label(RichText::new(format!("\u{26a0} {error}")).color(chrome.danger));
+                    }
+                }
                 // Check Enter first. It takes focus from the field, and refocusing an
                 // unfocused field below would hide that it was ever pressed.
                 if response.lost_focus() && ui.input(|i| i.key_pressed(Key::Enter)) {
@@ -173,6 +184,11 @@ pub(super) fn prompt_card(
             action = CardAction::Cancel;
         }
     });
+    if !matches!(action, CardAction::None) {
+        for index in 0..prompt.fields.len() {
+            hide_secret(ui.ctx(), egui::Id::unique(("linecon-prompt", index)));
+        }
+    }
     action
 }
 

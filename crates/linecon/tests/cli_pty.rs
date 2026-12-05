@@ -403,6 +403,52 @@ fn version_names_the_build_rather_than_a_placeholder() {
     assert!(text.contains("PuTTY "), "{text}");
 }
 
+fn stderr_of(args: &[&str]) -> (Option<i32>, String) {
+    let out = Command::new(binary()).args(args).output().unwrap();
+    (
+        out.status.code(),
+        String::from_utf8_lossy(&out.stderr).into_owned(),
+    )
+}
+
+#[test]
+fn a_mistyped_option_stops_the_command_and_names_the_likely_one() {
+    let (code, err) = stderr_of(&["ssh", "127.0.0.1", "1", "admin", "--legcy"]);
+    assert_eq!(code, Some(2), "{err}");
+    assert!(err.contains("unknown option --legcy"), "{err}");
+    assert!(err.contains("did you mean --legacy?"), "{err}");
+    // Nothing close: the option is named and nothing is guessed.
+    let (code, err) = stderr_of(&["ssh", "127.0.0.1", "1", "admin", "--port=2222"]);
+    assert_eq!(code, Some(2), "{err}");
+    assert!(err.contains("unknown option --port=2222"), "{err}");
+    assert!(!err.contains("did you mean"), "{err}");
+}
+
+#[test]
+fn ssh_takes_user_at_host_and_dash_p() {
+    // Port 1 is closed, so each of these fails to connect, not at the usage text (exit 2).
+    for args in [
+        &["ssh", "admin@127.0.0.1", "-p", "1"][..],
+        &["ssh", "127.0.0.1:1", "admin"][..],
+        &["ssh", "admin@127.0.0.1:1"][..],
+        &["ssh", "admin@[::1]:1"][..],
+        &["telnet", "127.0.0.1:1"][..],
+        &["telnet", "127.0.0.1", "-p", "1"][..],
+    ] {
+        let (code, err) = stderr_of(args);
+        assert_ne!(code, Some(2), "{args:?}: {err}");
+        assert!(err.contains("Connection refused"), "{args:?}: {err}");
+        assert!(!err.contains("usage:"), "{args:?}: {err}");
+    }
+}
+
+#[test]
+fn a_port_given_twice_is_refused() {
+    let (code, err) = stderr_of(&["ssh", "admin@127.0.0.1:1", "-p", "2"]);
+    assert_eq!(code, Some(2), "{err}");
+    assert!(err.contains("port given twice"), "{err}");
+}
+
 #[test]
 fn short_h_is_help_like_long_help() {
     let long = Command::new(binary()).arg("--help").output().unwrap();
