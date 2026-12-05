@@ -594,6 +594,14 @@ pub struct App {
     change_passphrase: Option<overlays::ChangePassphrase>,
     /// The login a Delete is waiting on an answer for.
     delete_login_ask: Option<Id>,
+    /// Logins made from the settings sheet this visit. A blank one is dropped when the sheet
+    /// closes or another is made, so stray "New login" entries do not pile up.
+    fresh_logins: Vec<Id>,
+    /// What the last look at each key file path found, and when, so the login form does not
+    /// read the file every frame.
+    key_checks: std::collections::HashMap<String, (std::time::Instant, Option<&'static str>)>,
+    /// The login whose Username field takes the keyboard when it first shows.
+    focus_new_login: Option<Id>,
     /// Saved key passphrases whose login changed key file while saved passwords were
     /// locked, removed once they are unlocked.
     stale_key_passphrases: Vec<String>,
@@ -1083,6 +1091,9 @@ impl App {
             unlock: None,
             change_passphrase: None,
             delete_login_ask: None,
+            fresh_logins: Vec::new(),
+            key_checks: std::collections::HashMap::new(),
+            focus_new_login: None,
             stale_key_passphrases: Vec::new(),
             password_drafts: HashMap::new(),
         };

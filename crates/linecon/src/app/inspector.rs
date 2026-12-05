@@ -1875,7 +1875,7 @@ impl App {
                 });
             combo.response.labelled_by(header.label);
             if ui.button("New login").clicked() {
-                let id = self.config.add_identity("New login", "");
+                let id = self.make_login();
                 new_choice = Some(Some(id));
             }
         });
@@ -1887,6 +1887,7 @@ impl App {
             if let Some(o) = slot {
                 o.identity = choice;
             }
+            self.prune_blank_logins(choice.filter(|id| *id != 0));
             self.dirty = true;
             return;
         }
@@ -1980,6 +1981,46 @@ impl App {
         }
     }
 
+    /// What is wrong with a key file path, looked up at most every couple of seconds.
+    fn key_file_check(&mut self, path: &str) -> Option<&'static str> {
+        const FRESH: std::time::Duration = std::time::Duration::from_secs(2);
+        if let Some((when, found)) = self.key_checks.get(path) {
+            if when.elapsed() < FRESH {
+                return *found;
+            }
+        }
+        let found = super::logins::key_file_problem(path);
+        self.key_checks
+            .insert(path.to_string(), (std::time::Instant::now(), found));
+        found
+    }
+
+    /// Makes a login from the settings sheet, dropping any blank one made before it.
+    fn make_login(&mut self) -> Id {
+        let id = self.config.add_identity("New login", "");
+        self.prune_blank_logins(Some(id));
+        self.fresh_logins.push(id);
+        self.focus_new_login = Some(id);
+        self.dirty = true;
+        id
+    }
+
+    /// Drops logins made from the settings sheet that are still empty, except `keep`. A session
+    /// that was pointed at one goes back to inheriting.
+    pub(super) fn prune_blank_logins(&mut self, keep: Option<Id>) {
+        let made = std::mem::take(&mut self.fresh_logins);
+        for id in made {
+            let blank = self.config.identity(id).is_some_and(|i| i.is_blank());
+            if Some(id) == keep {
+                self.fresh_logins.push(id);
+            } else if blank {
+                self.config.remove_identity(id);
+                self.password_drafts.remove(&id);
+                self.dirty = true;
+            }
+        }
+    }
+
     /// Removes a login and any password or key passphrase saved for it.
     fn forget_login(&mut self, id: Id) {
         if let Some(identity) = self.config.identity(id).cloned() {
@@ -2016,20 +2057,28 @@ impl App {
                         .desired_width(f32::INFINITY),
                 )
                 .labelled_by(label)
-                .changed()
             };
-            let mut changed = field(ui, "Username", &mut edited.username, "");
+            let username = field(ui, "Username", &mut edited.username, "");
+            if self.focus_new_login == Some(id) {
+                self.focus_new_login = None;
+                username.request_focus();
+            }
+            let mut changed = username.changed();
             // A new login takes its name from the username until it has its own.
             if changed && (identity.name == "New login" || identity.name == identity.username) {
                 edited.name = edited.username.clone();
             }
-            changed |= field(ui, "Login name", &mut edited.name, "");
+            changed |= field(ui, "Login name", &mut edited.name, "").changed();
             changed |= field(
                 ui,
                 "Key file (.ppk or OpenSSH)",
                 &mut edited.key_file,
                 "None",
-            );
+            )
+            .changed();
+            if let Some(problem) = self.key_file_check(&edited.key_file) {
+                ui.label(RichText::new(problem).color(chrome.warning));
+            }
             let mut forget_key = false;
             if identity.has_key_passphrase {
                 ui.horizontal(|ui| {
@@ -2066,11 +2115,18 @@ impl App {
                     .labelled_by(label);
                 let enter = response.lost_focus() && ui.input(|i| i.key_pressed(Key::Enter));
                 let can_save = !draft.is_empty();
-                if ui
-                    .add_enabled(can_save, egui::Button::new("Save password"))
-                    .clicked()
-                    || (enter && can_save)
-                {
+                let mut save = egui::Button::new("Save password");
+                if can_save {
+                    save = save.fill(chrome.accent);
+                }
+                let pressed = ui.horizontal(|ui| {
+                    let pressed = ui.add_enabled(can_save, save).clicked();
+                    if can_save {
+                        ui.label(RichText::new("Not saved yet").color(chrome.warning));
+                    }
+                    pressed
+                });
+                if pressed.inner || (enter && can_save) {
                     if let Some(password) = self.password_drafts.remove(&id) {
                         self.save_password(id, password, None);
                     }
@@ -2147,8 +2203,7 @@ impl App {
             ui.label(RichText::new("All logins").size(13.0));
             ui.with_layout(UiLayout::right_to_left(Align::Center), |ui| {
                 if ui.button("New").clicked() {
-                    self.config.add_identity("New login", "");
-                    self.dirty = true;
+                    self.make_login();
                 }
             });
         });
@@ -2157,12 +2212,8 @@ impl App {
             let Some(identity) = self.config.identity(id).cloned() else {
                 continue;
             };
-            let header = if identity.name.is_empty() {
-                "(unnamed)"
-            } else {
-                identity.name.as_str()
-            };
-            egui::CollapsingHeader::new(header.to_string())
+            let header = self.login_summary(&identity);
+            egui::CollapsingHeader::new(header)
                 .id_salt(("identity", id))
                 .show(ui, |ui| {
                     self.identity_form(ui, id, chrome);
@@ -2181,6 +2232,47 @@ impl App {
                     }
                 });
         }
+    }
+
+    /// One line to tell a login from another without opening it: the name, the username, what
+    /// is saved and how many sessions use it.
+    fn login_summary(&self, identity: &linecon_config::Identity) -> String {
+        let mut parts = vec![if identity.name.is_empty() {
+            "(unnamed)".to_string()
+        } else {
+            identity.name.clone()
+        }];
+        if !identity.username.is_empty() {
+            parts.push(identity.username.clone());
+        }
+        if identity.has_password {
+            parts.push("password saved".to_string());
+        }
+        if !identity.key_file.is_empty() {
+            parts.push("key file".to_string());
+        }
+        if identity.use_agent {
+            parts.push("SSH agent".to_string());
+        }
+        let (sessions, folders) = self.config.login_use(identity.id);
+        let plural =
+            |n: usize, one: &str, many: &str| format!("{n} {}", if n == 1 { one } else { many });
+        let mut users = Vec::new();
+        if sessions > 0 {
+            users.push(plural(sessions, "session", "sessions"));
+        }
+        if folders > 0 {
+            users.push(plural(folders, "folder", "folders"));
+        }
+        if self.config.settings.identity == Some(identity.id) {
+            users.push("the default".to_string());
+        }
+        parts.push(if users.is_empty() {
+            "not used".to_string()
+        } else {
+            format!("used by {}", users.join(" and "))
+        });
+        parts.join(" \u{b7} ")
     }
 
     /// Removes a login and its saved password, once the vault is open to remove it from.
