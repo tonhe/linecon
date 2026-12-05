@@ -1070,6 +1070,24 @@ impl App {
                             )
                             .color(chrome.muted),
                         );
+                        ui.separator();
+                        // Stored the other way round, so an old file means "ask".
+                        let mut ask = !self.config.skip_close_confirm;
+                        if ui
+                            .checkbox(&mut ask, "Ask before closing connected sessions")
+                            .changed()
+                        {
+                            self.config.skip_close_confirm = !ask;
+                            changed = true;
+                        }
+                        ui.label(
+                            RichText::new(
+                                "Quitting, closing a tab and closing a pane ask first while a \
+                                 session is connected.",
+                            )
+                            .color(chrome.muted),
+                        );
+                        ui.separator();
                         self.identities_section(ui, chrome);
                     }
                 } else if section == SettingsSection::Snippets {
