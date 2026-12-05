@@ -68,7 +68,8 @@ client (`linecon --help` lists them). A file named `linecon.portable` next to th
 keeps config, known hosts and logs in a `linecon-data` folder beside it.
 
 Sessions can be browsed in the sidebar or in the session manager window. The palette can switch to the session manager
-for good, which removes the sidebar altogether.
+for good, which removes the sidebar altogether. Hovering a session shows where it connects, such as `admin@10.0.0.1`
+or `/dev/ttyUSB0 9600`, and the manager window prints that in the row.
 
 | Shortcut (Cmd on macOS) | |
 |---|---|
@@ -82,7 +83,7 @@ for good, which removes the sidebar altogether.
 | Ctrl+Shift+S | File browser |
 | Ctrl+Shift+D / E | Split right / down |
 | Ctrl+Shift+W | Close pane |
-| Ctrl+Shift+F | Search scrollback |
+| Ctrl+Shift+F | Search scrollback (text as typed, any case; `Aa` matches case, `.*` reads a pattern) |
 | Ctrl+Shift+C / V | Copy / paste (right-click also pastes, and selecting copies) |
 | Ctrl+Shift+R | Reconnect |
 | Alt+arrows | Move between panes |
@@ -124,6 +125,10 @@ selected folder, or in the folder of the selected session, and its login can be 
 Export everything from the command palette, or one folder by right-clicking it, to a readable file described in
 [docs/session-format.md](docs/session-format.md). Drop that file on another window to import it. Folders and
 inherited settings come along, usernames and key paths only if you ask, and passwords never.
+
+Only one window can save the settings. A second window shows a notice across the top, can still open saved sessions, and
+checks every few seconds (or on "Try again") whether the first has closed. When it takes over, it reads the settings
+file again and drops any changes made while it could not save.
 
 ## Agent access
 
