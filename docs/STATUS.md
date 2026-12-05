@@ -27,7 +27,9 @@
   dragged tab always opens a new window.
   Dropped near the edge of a pane, in its own window or another, a tab's panes split that pane
   on that side instead, and the tab closes. The half it will take is shaded while hovering.
-  Not yet in the macOS menu bar. Tested headlessly only.
+  The macOS menu bar's Window menu has Move Tab to Window too, with one item for each other
+  window, kept current as windows open and close. Tested headlessly only; the macOS menu itself
+  is checked only by the macOS build so far.
 
 - Saved identities: username, key file, agent and password, inherited through folders. Passwords
   use the OS store, or a passphrase-encrypted file in portable mode, and are answered once.

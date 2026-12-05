@@ -5719,6 +5719,102 @@ fn tab_window_names_tell_apart() {
 }
 
 /// The menu row's Window menu lists the other windows too.
+/// What the macOS menu bar's `Move Tab to Window` submenu lists after the last frame.
+fn native_moves() -> Vec<(u64, String)> {
+    crate::native_menu::shown_moves()
+}
+
+fn native_move_names() -> Vec<String> {
+    native_moves().into_iter().map(|(_, name)| name).collect()
+}
+
+/// Chooses `name` from the native `Move Tab to Window` submenu with `front` in front, by the
+/// id the menu item carries.
+fn choose_native_move(h: &mut Harness<'static, App>, front: usize, name: &str) {
+    h.state_mut().bring_to_front_for_test(front);
+    h.run_steps(2);
+    let (key, _) = native_moves()
+        .into_iter()
+        .find(|(_, n)| n == name)
+        .unwrap_or_else(|| panic!("{name} is not in {:?}", native_move_names()));
+    let command = crate::native_menu::command_for(&crate::native_menu::move_id(key), &[]).unwrap();
+    let ctx = h.ctx.clone();
+    h.state_mut()
+        .choose_native_menu_for_test(&ctx, front, command);
+    h.run_steps(3);
+}
+
+/// The macOS Window menu lists the other windows by the same names as the other menus, for
+/// the window in front, and keeps up as windows open, close and change their active tab.
+#[test]
+fn tab_window_native_menu_lists_other_windows() {
+    let mut app = App::new(location());
+    app.add_demo_tab("alpha", None, b"AAAA");
+    app.add_demo_tab("bravo", None, b"BBBB");
+    app.add_demo_tab("charlie", None, b"CCCC");
+    let mut h = harness(app);
+    h.run_steps(3);
+    assert!(
+        native_move_names().is_empty(),
+        "one window, nowhere to move to"
+    );
+
+    tear_off_by_menu(&mut h, "bravo");
+    assert_eq!(h.state().front_window_for_test(), 1);
+    assert_eq!(native_move_names(), ["main window"]);
+    h.state_mut().bring_to_front_for_test(0);
+    h.run_steps(2);
+    assert_eq!(native_move_names(), ["bravo"]);
+
+    // charlie joins bravo's window and becomes its active tab, so the name follows.
+    click_tab(&mut h, "charlie");
+    choose_native_move(&mut h, 0, "bravo");
+    assert_eq!(
+        h.state().window_tabs_for_test(),
+        [vec!["alpha"], vec!["bravo", "charlie"]]
+    );
+    h.state_mut().bring_to_front_for_test(0);
+    h.run_steps(2);
+    assert_eq!(native_move_names(), ["charlie"]);
+
+    // Both go back; the emptied window closes and the list is empty again.
+    choose_native_move(&mut h, 1, "main window");
+    choose_native_move(&mut h, 1, "main window");
+    assert_eq!(
+        h.state().window_tabs_for_test(),
+        [vec!["alpha", "charlie", "bravo"]]
+    );
+    assert!(native_move_names().is_empty());
+}
+
+/// A window with no tabs has nothing to move, so the native list is empty for it.
+#[test]
+fn tab_window_native_menu_empty_window_lists_nothing() {
+    let mut h = harness(two_tabs());
+    h.run_steps(3);
+    tear_off_by_menu(&mut h, "bravo");
+    choose_native_move(&mut h, 0, "bravo");
+    assert_eq!(
+        h.state().window_tabs_for_test(),
+        [vec![], vec!["bravo", "alpha"]]
+    );
+    h.state_mut().bring_to_front_for_test(0);
+    h.run_steps(2);
+    assert!(native_move_names().is_empty());
+}
+
+/// Native menu item ids: a number is a fixed item, `move-tab-to-<key>` a window.
+#[test]
+fn native_menu_ids_name_their_commands() {
+    use crate::app::Command;
+    use crate::native_menu::{command_for, move_id};
+    let fixed = [Command::NewTab, Command::MoveTabToNewWindow];
+    assert!(command_for("1", &fixed) == Some(Command::MoveTabToNewWindow));
+    assert!(command_for("2", &fixed).is_none());
+    assert!(command_for(&move_id(7), &fixed) == Some(Command::MoveTabToWindow(7)));
+    assert!(command_for("move-tab-to-x", &fixed).is_none());
+}
+
 #[test]
 fn tab_window_menu_row_moves_to_window() {
     if cfg!(target_os = "macos") {

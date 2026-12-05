@@ -293,11 +293,7 @@ impl App {
         let mut chosen = None;
         let columns = menu_columns(self.update_key.is_some());
         let tear_off_problem = self.tear_off_problem(self.current);
-        let targets = if self.tabs().is_empty() {
-            Vec::new()
-        } else {
-            self.move_targets(self.current)
-        };
+        let targets = self.menu_move_targets(self.current);
         ui.horizontal_centered(|ui| {
             for (title, entries) in &columns {
                 ui.menu_button(*title, |ui| {
@@ -350,9 +346,23 @@ impl App {
         }
     }
 
-    /// Brings the native menus up to date with this frame's state.
+    /// The windows the Window menu offers to move `window`'s active tab to: none when it
+    /// has no tab.
+    fn menu_move_targets(&self, window: usize) -> Vec<(u64, String)> {
+        if self.windows[window].tabs.is_empty() {
+            Vec::new()
+        } else {
+            self.move_targets(window)
+        }
+    }
+
+    /// Brings the native menus up to date with this frame's state. The menu bar acts on the
+    /// window in front, so it lists the windows that one's tab can move to.
     pub(super) fn refresh_native_menu(&self) {
-        crate::native_menu::refresh(|command| self.native_item_state(command));
+        crate::native_menu::refresh(
+            |command| self.native_item_state(command),
+            &self.menu_move_targets(self.front()),
+        );
     }
 
     /// Runs whatever was chosen from the native menus since the last frame.

@@ -94,7 +94,8 @@ Hovering a session shows where it connects, such as `admin@10.0.0.1` or `/dev/tt
 Tabs can have windows of their own. Drag a tab out of its row, or right-click it and pick Move Tab to New Window,
 and it opens in a new window with its connection still running. Drag it onto another window's tab row to move it there,
 or onto the edge of a pane to split that pane with it. Where window positions are not known, as on Wayland, dragging a
-tab out always opens a new window; Move Tab to Window in the tab's menu moves it to another.
+tab out always opens a new window; Move Tab to Window in the tab's menu, the Window menu or the macOS menu bar
+moves it to another.
 
 Drop sessions from another tool on the window to import them: a SecureCRT XML export or Sessions folder, PuTTY or
 KiTTY `.reg` files and portable sessions, or an OpenSSH config. Folders are kept. SecureCRT passwords are decrypted

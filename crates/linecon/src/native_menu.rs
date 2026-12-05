@@ -13,6 +13,58 @@ pub struct ItemState {
     pub checked: bool,
 }
 
+/// The id of the native item that moves the active tab to the window with this key.
+#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+pub(crate) fn move_id(key: u64) -> String {
+    format!("{MOVE_PREFIX}{key}")
+}
+
+#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+const MOVE_PREFIX: &str = "move-tab-to-";
+
+/// What the native item with this id runs: a number is an index into `commands`, and a
+/// `move-tab-to-` id moves the active tab to that window.
+#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+pub(crate) fn command_for(id: &str, commands: &[Command]) -> Option<Command> {
+    if let Some(key) = id.strip_prefix(MOVE_PREFIX) {
+        return key.parse().ok().map(Command::MoveTabToWindow);
+    }
+    id.parse::<usize>()
+        .ok()
+        .and_then(|index| commands.get(index))
+        .cloned()
+}
+
+thread_local! {
+    // What `Move Tab to Window` lists now, by window key and name. The menu belongs to the
+    // main thread, which draws every frame.
+    static MOVES: std::cell::RefCell<Vec<(u64, String)>> =
+        const { std::cell::RefCell::new(Vec::new()) };
+}
+
+/// What the `Move Tab to Window` submenu lists now.
+#[cfg_attr(not(test), allow(dead_code))]
+pub(crate) fn shown_moves() -> Vec<(u64, String)> {
+    MOVES.with(|moves| moves.borrow().clone())
+}
+
+/// Brings the menu bar up to date: each item's state, and the windows the active tab can
+/// move to, which are rebuilt only when that list changes.
+pub fn refresh(state: impl Fn(&Command) -> ItemState, moves: &[(u64, String)]) {
+    platform::refresh_items(state);
+    let changed = MOVES.with(|shown| {
+        let mut shown = shown.borrow_mut();
+        let changed = shown.as_slice() != moves;
+        if changed {
+            *shown = moves.to_vec();
+        }
+        changed
+    });
+    if changed {
+        platform::show_moves(moves);
+    }
+}
+
 #[cfg(target_os = "macos")]
 mod platform {
     use std::cell::RefCell;
@@ -35,6 +87,8 @@ mod platform {
         // muda's items belong to the main thread, which both builds and updates them. Each
         // is kept with whether it is enabled now, so an unchanged one is left alone.
         static ITEMS: RefCell<Vec<(Item, bool)>> = const { RefCell::new(Vec::new()) };
+        // The Window menu's `Move Tab to Window` submenu, refilled as windows come and go.
+        static MOVE_MENU: RefCell<Option<Submenu>> = const { RefCell::new(None) };
     }
 
     /// Installs the menu bar. It has to be called on the main thread, once the app exists.
@@ -75,6 +129,12 @@ mod platform {
                     }
                 };
             }
+            if title == "Window" {
+                // Empty until a second window opens.
+                let moves = Submenu::new("Move Tab to Window", false);
+                let _ = submenu.append(&moves);
+                MOVE_MENU.with(|cell| *cell.borrow_mut() = Some(moves));
+            }
             if index == 0 {
                 let _ = submenu.append(&PredefinedMenuItem::separator());
                 let _ = submenu.append(&PredefinedMenuItem::hide(None));
@@ -92,7 +152,7 @@ mod platform {
     }
 
     /// Brings every item up to date, touching only those whose state changed.
-    pub fn refresh(state: impl Fn(&Command) -> ItemState) {
+    pub fn refresh_items(state: impl Fn(&Command) -> ItemState) {
         let commands = COMMANDS.lock().unwrap();
         ITEMS.with(|cell| {
             for (command, (item, enabled)) in commands.iter().zip(cell.borrow_mut().iter_mut()) {
@@ -115,14 +175,27 @@ mod platform {
         });
     }
 
+    /// Lists `moves` in the `Move Tab to Window` submenu, greyed out when there are none.
+    pub fn show_moves(moves: &[(u64, String)]) {
+        MOVE_MENU.with(|cell| {
+            let Some(menu) = cell.borrow().clone() else {
+                return;
+            };
+            while menu.remove_at(0).is_some() {}
+            for (key, name) in moves {
+                let _ = menu.append(&MenuItem::with_id(move_id(*key), name, true, None));
+            }
+            menu.set_enabled(!moves.is_empty());
+        });
+    }
+
     pub fn take_chosen() -> Vec<Command> {
         let commands = COMMANDS.lock().unwrap();
         let mut chosen = Vec::new();
         if let Some(receiver) = CHOSEN.lock().unwrap().as_ref() {
             while let Ok(event) = receiver.try_recv() {
-                let index = event.id().0.parse::<usize>().ok();
-                if let Some(command) = index.and_then(|i| commands.get(i)) {
-                    chosen.push(command.clone());
+                if let Some(command) = command_for(&event.id().0, &commands) {
+                    chosen.push(command);
                 }
             }
         }
@@ -136,11 +209,13 @@ mod platform {
 
     pub fn install(_wake: impl Fn() + Send + Sync + 'static) {}
 
-    pub fn refresh(_state: impl Fn(&Command) -> ItemState) {}
+    pub fn refresh_items(_state: impl Fn(&Command) -> ItemState) {}
+
+    pub fn show_moves(_moves: &[(u64, String)]) {}
 
     pub fn take_chosen() -> Vec<Command> {
         Vec::new()
     }
 }
 
-pub use platform::{install, refresh, take_chosen};
+pub use platform::{install, take_chosen};
