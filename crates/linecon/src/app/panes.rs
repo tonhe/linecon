@@ -55,7 +55,7 @@ impl App {
                     rect.max.y as i32,
                     *vertical,
                 ));
-                let response = ui.interact(handle, id, Sense::drag());
+                let response = ui.interact(handle, id, Sense::click_and_drag());
                 if cfg!(test) {
                     ui.data_mut(|d| {
                         d.get_temp_mut_or_default::<Vec<Rect>>(egui::Id::unique("split-handles"))
@@ -89,12 +89,17 @@ impl App {
                     ui.painter()
                         .vline(handle.center().x, rect.y_range(), Stroke::new(1.0, color));
                 }
-                Layout::Split {
+                let mut split = Layout::Split {
                     vertical: *vertical,
                     ratio,
                     a: Box::new(a),
                     b: Box::new(b),
+                };
+                // A double-click puts the divider back in the middle, with the run it is in.
+                if response.double_clicked() {
+                    split.equalize(*vertical);
                 }
+                split
             }
         }
     }

@@ -79,6 +79,8 @@
 - Dragging to select text starts at the point where the button went down, so a word pressed at its first letter is copied whole.
 - The serial baud rate can be typed (any whole number above zero, Enter to apply) as well as picked from the list, which now also has 300, 460800 and 921600. The box is named Baud rate for screen readers (#301, #302). The session file field is unchanged.
 - A font size or keepalive interval read from a file is held to the range the settings window offers (font 8 to 40, keepalive 0 to 3600 seconds), so an out-of-range value no longer crashes the window or stops keepalives.
+- Splitting a pane the same way again shares the row or column equally: three splits right give four panes of 25%.
+- Pane dividers move from the keyboard (Alt+Shift+Left/Right/Up/Down, or the Session menu), a double-click on a divider evens out its row or column, and Session, Make Panes Equal evens every split in the tab.
 - A settings file that cannot be read shows a plain notice across the top with the file, line and column, and Open file, Show in folder and Try again. The file is never overwritten while it is unreadable.
 - `linecon --open <name>` starts the window on a saved session; `--open ssh://user@host:port` on a host that is not saved. An unknown name opens the window and says so.
 - Quick connect says why it did not connect (bad port, raw needs a port, unknown scheme) and keeps the text. Hovering the box lists the forms it takes. The welcome text wraps in a narrow window (#328, #329, #330).
