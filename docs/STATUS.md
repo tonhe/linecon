@@ -122,5 +122,6 @@
 - `linecon0 -h` prints the usage and exits 0, like `--help` (and `/?` on Windows).
 - Saved passwords are not used through a jump host, because the prompt may be the jump host's. The prompt card says so (#338).
 - Saved passwords are not used through a jump host, because the prompt may be the jump host's.
+- Notices that carry a count read as one for one: "Imported 1 session and 1 login", "Added 1 snippet".
 - The Jump host field shows `user@host:port` as its hint, says user and port are optional, and explains a mistake in a sentence.
 - Holding a file over the window outlines it and says what a drop will do: upload, import sessions, add snippets or use as a colour scheme.
