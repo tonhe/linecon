@@ -165,6 +165,14 @@ impl App {
             && !(keyboard_was_elsewhere && leaving_key)
             && !self.other_widget_has_focus(&ctx);
 
+        // A log that cannot be written is said on the pane it is about, above the terminal.
+        let mut rect = rect;
+        if let Some(problem) = self.panes.get(&id).and_then(|e| e.pane.log_problem()) {
+            let bar = Rect::from_min_size(rect.min, vec2(rect.width(), 30.0));
+            rect.min.y += 30.0;
+            self.log_bar(ui, id, bar, &problem, chrome);
+        }
+
         let entry = self.panes.get_mut(&id).unwrap();
         let output = terminal_view::show(
             ui,
@@ -240,6 +248,48 @@ impl App {
 
         self.search_bar(ui, id, rect, chrome);
         self.connection_card(ui, id, rect, chrome);
+    }
+
+    fn log_bar(&mut self, ui: &mut Ui, id: PaneId, bar: Rect, problem: &str, chrome: &Chrome) {
+        let mut open_settings = false;
+        let mut dismiss = false;
+        let mut child = ui.new_child(UiBuilder::new().max_rect(bar));
+        Frame::new()
+            .fill(chrome.raised)
+            .stroke(Stroke::new(1.0, chrome.warning))
+            .inner_margin(Margin::symmetric(8, 4))
+            .show(&mut child, |ui| {
+                ui.set_width(bar.width() - 18.0);
+                ui.horizontal(|ui| {
+                    ui.add(egui::Label::new(RichText::new(problem).color(chrome.text)).truncate());
+                    ui.with_layout(egui::Layout::right_to_left(Align::Center), |ui| {
+                        let x = ui.button("Dismiss");
+                        x.widget_info(|| {
+                            egui::WidgetInfo::labeled(
+                                egui::Role::Button,
+                                true,
+                                "Dismiss log warning",
+                            )
+                        });
+                        if x.clicked() {
+                            dismiss = true;
+                        }
+                        if ui.button("Log settings").clicked() {
+                            open_settings = true;
+                        }
+                    });
+                });
+            });
+        if dismiss {
+            if let Some(entry) = self.panes.get(&id) {
+                entry.pane.dismiss_log_problem();
+            }
+        }
+        if open_settings {
+            self.inspector = Some(InspectTarget::Root);
+            self.settings_section = inspector::SettingsSection::Logging;
+            self.settings_wants_focus = true;
+        }
     }
 
     pub(super) fn search_bar(&mut self, ui: &mut Ui, id: PaneId, rect: Rect, chrome: &Chrome) {
