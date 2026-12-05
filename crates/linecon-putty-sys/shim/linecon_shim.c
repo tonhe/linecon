@@ -346,6 +346,24 @@ static const LogPolicyVtable shim_lp_vt = {
 
 /* ------------------------------------------------------------ Sessions -- */
 
+/*
+ * Hold PuTTY's random pool for the rest of the process once something has built
+ * it. Each SSH session takes and drops a reference, and when the count falls to
+ * zero the pool is freed, so the next connect or key conversion builds it again.
+ * Building it gathers entropy by running system commands, which can take seconds
+ * (listing a large /tmp, for one), and it runs on the engine thread, so every
+ * open session stops reading and writing meanwhile. With this hold it is built
+ * once, and only in a run that needs it. Call while a reference is still held.
+ */
+static bool g_random_held;
+static void hold_random_pool(void)
+{
+    if (!g_random_held && random_active > 0) {
+        random_ref();
+        g_random_held = true;
+    }
+}
+
 lc_session *lc_session_open(const lc_setting *settings, size_t n, void *user,
                             char **error_out)
 {
@@ -411,6 +429,8 @@ lc_session *lc_session_open(const lc_setting *settings, size_t n, void *user,
                                conf_get_bool(conf, CONF_tcp_nodelay),
                                conf_get_bool(conf, CONF_tcp_keepalives));
     sfree(realhost);
+    /* An SSH backend holds the pool from here, even when it failed. */
+    hold_random_pool();
     if (error) {
         /*
          * Every backend sets its handle before it can fail, and a socket that
@@ -623,7 +643,10 @@ static bool loop_post(void *ctx, size_t extra_handle_index)
     return !g_stop;
 }
 
-void lc_engine_run(void) { cli_main_loop(loop_pre, loop_post, NULL); }
+void lc_engine_run(void)
+{
+    cli_main_loop(loop_pre, loop_post, NULL);
+}
 
 #else /* unix */
 
@@ -700,6 +723,8 @@ void lc_engine_stop(void)
     g_stop = true;
     lc_engine_wake();
 }
+
+int lc_random_pool_live(void) { return random_active > 0; }
 
 void lc_free_string(char *s) { sfree(s); }
 
@@ -784,6 +809,7 @@ int lc_key_convert(const char *path, const char *passphrase, const char *out,
     } else if (key) {
         /* Saving with a passphrase draws random salt. */
         random_ref();
+        hold_random_pool();
         if (ppk_save_f(out_file, key, passphrase && *passphrase ? passphrase : NULL,
                        &ppk_save_default_parameters)) {
             result = 0;
