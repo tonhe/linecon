@@ -4141,6 +4141,65 @@ fn a_proposal_too_long_to_show_is_not_sent_on_the_first_click() {
     );
 }
 
+/// Editing a long proposal: the warning names the button that is off, the count follows the
+/// edited text, and switching to the edit view after reading to the end keeps the end in view.
+#[test]
+fn editing_a_long_proposal_keeps_its_warning_count_and_scroll_honest() {
+    use serde_json::json;
+    let long = format!("show clock\n{}reload\n", "\n".repeat(60));
+    // Opening the editor before reading anything: the warning says "send", not "approve".
+    let (mut h, host, id) = live_agent_pane();
+    let (error, answer) = agent_call(
+        host.as_ref(),
+        "send_text",
+        json!({ "session": id, "text": long }),
+    );
+    assert!(!error, "{answer}");
+    h.run_steps(3);
+    h.get_by_label("Edit text").click();
+    h.run_steps(3);
+    h.get_by_label_contains("Scroll to the end to send");
+    // The count under the title follows the edited text.
+    h.get_by_role(egui::accesskit::Role::MultilineTextInput)
+        .focus();
+    h.run_steps(1);
+    h.key_press_modifiers(egui::Modifiers::COMMAND, egui::Key::A);
+    h.run_steps(1);
+    h.get_by_role(egui::accesskit::Role::MultilineTextInput)
+        .type_text("show clock");
+    h.run_steps(3);
+    h.get_by_label_contains("1 line");
+
+    // Reading to the end first, then Edit text: Send edited is on straight away.
+    let (mut h, host, id) = live_agent_pane();
+    let long = format!("show clock\n{}reload\n", "\n".repeat(60));
+    let (error, answer) = agent_call(
+        host.as_ref(),
+        "send_text",
+        json!({ "session": id, "text": long }),
+    );
+    assert!(!error, "{answer}");
+    h.run_steps(3);
+    let over = h.get_by_label_contains("reload").rect().left_top() + egui::vec2(20.0, 20.0);
+    h.hover_at(over);
+    h.event(egui::Event::MouseWheel {
+        unit: egui::MouseWheelUnit::Point,
+        delta: egui::vec2(0.0, -2000.0),
+        phase: egui::TouchPhase::Move,
+        source: egui::MouseWheelSource::Unknown,
+        modifiers: Default::default(),
+    });
+    h.run_steps(3);
+    h.get_by_label("Edit text").click();
+    h.run_steps(4);
+    h.get_by_label("Send edited").click();
+    h.run_steps(3);
+    assert_eq!(
+        agent_call(host.as_ref(), "get_proposal", json!({ "proposal": 1 })).1,
+        "sent"
+    );
+}
+
 /// A click meant for one proposal must not approve the next one that takes its place.
 #[test]
 fn a_proposal_that_takes_the_place_of_another_is_not_approved_by_a_quick_click() {
