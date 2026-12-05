@@ -1445,6 +1445,7 @@ impl App {
         self.check_saved();
         self.handle_shortcuts(&ctx);
         self.import_dropped_themes(&ctx);
+        self.show_drop_hint(&ctx, &chrome);
         self.continue_reopening();
         if !self.tabs.is_empty() {
             self.reopen_offer.clear();

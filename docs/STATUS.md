@@ -91,3 +91,4 @@
 - Importers are tested against samples written from the formats, not exports from real installs.
 - MCP is tested with its own client code and has not been run against a real MCP client.
 - Saved passwords are not used through a jump host, because the prompt may be the jump host's.
+- Holding a file over the window outlines it and says what a drop will do: upload, import sessions, add snippets or use as a colour scheme.

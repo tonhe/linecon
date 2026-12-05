@@ -2,6 +2,41 @@
 
 use super::*;
 
+/// What dropping the held files would do, told from their names.
+/// `upload_to` is the remote folder when a file browser has focus.
+fn drop_hint(hovered: &[Option<std::path::PathBuf>], upload_to: Option<&str>) -> Option<String> {
+    if hovered.is_empty() {
+        return None;
+    }
+    let paths: Option<Vec<&std::path::Path>> = hovered.iter().map(|p| p.as_deref()).collect();
+    let Some(paths) = paths else {
+        // Some systems don't say which file is being dragged.
+        return Some("Drop to import or upload".to_string());
+    };
+    if let Some(folder) = upload_to {
+        if paths.iter().all(|p| !p.is_dir()) {
+            return Some(format!("Upload to {folder}"));
+        }
+    }
+    let kind = |p: &std::path::Path| {
+        if p.is_dir() {
+            return Some("Import sessions");
+        }
+        let extension = p
+            .extension()
+            .and_then(|e| e.to_str())
+            .map(str::to_ascii_lowercase);
+        match extension.as_deref() {
+            Some("itermcolors" | "json") => Some("Use as colour scheme"),
+            Some("toml") => Some("Import sessions or add snippets"),
+            Some("reg" | "xml" | "ini" | "conf" | "config") | None => Some("Import sessions"),
+            _ => None,
+        }
+    };
+    let first = paths.first().and_then(|p| kind(p));
+    Some(first.unwrap_or("Can't use this file here").to_string())
+}
+
 impl App {
     pub(super) fn export_sessions(&mut self, root: Option<Id>, with_logins: bool) {
         let path = crate::sftp_pane::unused_path(&downloads_dir(), "linecon-sessions.toml");
@@ -108,6 +143,43 @@ impl App {
 
     /// Dropping a color scheme makes it current. Dropping session files or a
     /// folder of them imports the sessions.
+    /// While a file is held over the window, outlines it and says what a drop will do.
+    pub(super) fn show_drop_hint(&self, ctx: &egui::Context, chrome: &Chrome) {
+        let hovered: Vec<Option<std::path::PathBuf>> =
+            ctx.input(|i| i.raw.hovered_files.iter().map(|f| f.path.clone()).collect());
+        let upload_to = self
+            .focused_pane()
+            .and_then(|id| self.panes.get(&id))
+            .and_then(|e| e.sftp.as_ref())
+            .map(|sftp| sftp.state.lock().unwrap().path.clone());
+        let Some(hint) = drop_hint(&hovered, upload_to.as_deref()) else {
+            return;
+        };
+        let screen = ctx.content_rect();
+        egui::Area::new(egui::Id::unique("linecon-drop-hint"))
+            .order(egui::Order::Foreground)
+            .fixed_pos(screen.min)
+            .interactable(false)
+            .show(ctx, |ui| {
+                let (rect, _) = ui.allocate_exact_size(screen.size(), egui::Sense::hover());
+                ui.painter().rect_stroke(
+                    rect.shrink(4.0),
+                    6.0,
+                    egui::Stroke::new(3.0, chrome.accent),
+                    egui::StrokeKind::Inside,
+                );
+                let label = egui::Area::new(egui::Id::unique("linecon-drop-hint-text"))
+                    .order(egui::Order::Foreground)
+                    .fixed_pos(egui::pos2(rect.center().x - 120.0, rect.min.y + 24.0))
+                    .interactable(false);
+                label.show(ctx, |ui| {
+                    egui::Frame::popup(ui.style()).show(ui, |ui| {
+                        ui.label(RichText::new(hint).size(15.0));
+                    });
+                });
+            });
+    }
+
     pub(super) fn import_dropped_themes(&mut self, ctx: &egui::Context) {
         let dropped = ctx.input(|i| i.raw.dropped_files.clone());
         for path in dropped.into_iter().map(|f| f.path().to_path_buf()) {
@@ -183,5 +255,21 @@ impl App {
         self.themes.retain(|t| t.name != name);
         self.themes.push(theme);
         Ok(name)
+    }
+}
+
+#[cfg(test)]
+mod drop_hint_tests {
+    use super::drop_hint;
+    use std::path::PathBuf;
+
+    #[test]
+    fn over_a_file_browser_a_file_is_an_upload() {
+        let held = [Some(PathBuf::from("/home/sam/notes.txt"))];
+        assert_eq!(
+            drop_hint(&held, Some("/var/tmp")).as_deref(),
+            Some("Upload to /var/tmp")
+        );
+        assert_eq!(drop_hint(&[], Some("/var/tmp")), None);
     }
 }
