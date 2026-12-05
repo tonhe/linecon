@@ -60,6 +60,16 @@ def main():
         quick.wait("visible", timeout=30)
         device.record("the quick connect box has its name", True)
         quick.click_input()
+        # Keys typed before the click gives the box the keyboard go nowhere, and the run would
+        # only say the session never connected. Wait for the focus and fail under its own name.
+        deadline = time.monotonic() + 10
+        while not quick.has_keyboard_focus() and time.monotonic() < deadline:
+            time.sleep(0.1)
+        if not quick.has_keyboard_focus():
+            device.record("the quick connect box takes the keyboard", False)
+            if shot:
+                screenshot(shot)
+            return device.report()
         keyboard.send_keys(f"raw://127.0.0.1:{device.port}" + "{ENTER}", pause=0.03)
         if not device.connected.wait(20):
             device.record("the raw session connects", False)
