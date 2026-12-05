@@ -70,6 +70,17 @@ fn visible_rows(nodes: &[Node], parent: Option<Id>, out: &mut Vec<(Id, Option<Id
     }
 }
 
+/// Where the "···" settings button sits in a row.
+fn settings_button_rect(row: Rect) -> Rect {
+    Rect::from_center_size(row.right_center() - vec2(16.0, 0.0), vec2(34.0, 24.0))
+}
+
+/// Where a session's protocol tag ends (it is right-aligned there). The button's
+/// width is always kept free, so the tag does not move when the button appears.
+fn tag_anchor(row: Rect) -> egui::Pos2 {
+    pos2(settings_button_rect(row).left() - 4.0, row.center().y)
+}
+
 /// What a session row needs to say where it connects: the login and serial speed it
 /// inherits from the folders above it, and whether there is room to print it.
 #[derive(Clone, Copy)]
@@ -222,7 +233,7 @@ pub(super) fn tree_rows(
                     FontId::proportional(11.0),
                     chrome.muted,
                 );
-                let tag_right = rect.right() - 6.0;
+                let tag_right = tag_anchor(rect).x;
                 if let (true, Some(address)) = (info.wide, &address) {
                     let name_end = text_x
                         + ui.painter()
@@ -233,9 +244,9 @@ pub(super) fn tree_rows(
                             )
                             .size()
                             .x;
-                    // Clear of the name, the tag and the "···" button on a hovered row.
+                    // Clear of the name and the tag; the tag already stays clear of the button.
                     let from = name_end + 16.0;
-                    let to = tag_right - tag_galley.size().x - 44.0;
+                    let to = tag_right - tag_galley.size().x - 8.0;
                     if to - from > 30.0 {
                         let mut job = egui::text::LayoutJob::simple_singleline(
                             address.clone(),
@@ -306,8 +317,7 @@ pub(super) fn tree_rows(
 
         // Settings should not be something you have to know to right-click for.
         if response.hovered() || selected == Some(id) {
-            let button =
-                Rect::from_center_size(rect.right_center() - vec2(16.0, 0.0), vec2(34.0, 24.0));
+            let button = settings_button_rect(rect);
             let mut child = ui.new_child(UiBuilder::new().max_rect(button));
             let dots = egui::Button::new("···").wrap_mode(egui::TextWrapMode::Extend);
             if child.add(dots).on_hover_text("Settings").clicked() {
@@ -580,14 +590,29 @@ impl App {
     }
 
     pub(super) fn has_settings_notice(&self) -> bool {
-        self.held_elsewhere || self.config_error.is_some() || self.save_error.is_some()
+        self.held_elsewhere
+            || self.takeover_note.is_some()
+            || self.config_error.is_some()
+            || self.save_error.is_some()
     }
 
     /// Why changes are not being saved. It sits across the top of the window, so it is seen
     /// with the sidebar hidden too.
     pub(super) fn settings_notice(&mut self, ui: &mut Ui, chrome: &Chrome) {
         let mut try_again = false;
-        if self.held_elsewhere {
+        let mut reload = false;
+        if self.reload_waiting {
+            ui.horizontal_wrapped(|ui| {
+                ui.label(
+                    RichText::new(
+                        "The other window has closed. Changes made here are not saved. Reloading \
+                         the settings reads the file again and drops them.",
+                    )
+                    .color(chrome.danger),
+                );
+                reload = ui.button("Reload settings").clicked();
+            });
+        } else if self.held_elsewhere {
             ui.horizontal_wrapped(|ui| {
                 ui.label(
                     RichText::new(
@@ -599,11 +624,52 @@ impl App {
                 try_again = ui.button("Try again").clicked();
             });
         }
-        for message in self.config_error.iter().chain(self.save_error.iter()) {
+        let mut open_file = false;
+        let mut show_folder = false;
+        let mut retry_config = false;
+        if self.config_error.is_some() {
+            ui.horizontal_wrapped(|ui| {
+                ui.label(
+                    RichText::new(
+                        "Your settings file could not be read, so your sessions are not shown. \
+                         They are still in the file. Nothing will be saved until this is fixed.",
+                    )
+                    .color(chrome.danger),
+                );
+                open_file = ui.button("Open file").clicked();
+                show_folder = ui.button("Show in folder").clicked();
+                retry_config = ui.button("Try again").clicked();
+            });
+        }
+        if let Some(message) = &self.save_error {
             ui.label(RichText::new(message).color(chrome.danger));
+        }
+        if let Some(note) = self.takeover_note.clone() {
+            ui.horizontal_wrapped(|ui| {
+                ui.label(RichText::new(note).color(chrome.muted));
+                if ui.button("Dismiss").clicked() {
+                    self.takeover_note = None;
+                }
+            });
+        }
+        if reload {
+            self.reload_settings();
         }
         if try_again {
             self.retake_lock(true);
+        }
+        if let Some(problem) = self.config_error.clone() {
+            if open_file {
+                self.reveal(&problem.path);
+            }
+            if show_folder {
+                if let Some(dir) = problem.path.parent() {
+                    self.reveal(dir);
+                }
+            }
+        }
+        if retry_config {
+            self.retry_config();
         }
     }
 
@@ -764,7 +830,7 @@ impl App {
                     },
                 );
                 self.config.nodes = nodes;
-                if self.config.nodes.is_empty() {
+                if self.config.nodes.is_empty() && self.config_error.is_none() {
                     ui.add_space(12.0);
                     ui.label(RichText::new("No saved sessions yet.").color(chrome.muted));
                 }
@@ -1180,6 +1246,15 @@ fn tally(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_protocol_tag_stays_clear_of_the_settings_button() {
+        let row = Rect::from_min_size(pos2(0.0, 0.0), vec2(240.0, 26.0));
+        assert!(
+            tag_anchor(row).x <= settings_button_rect(row).left(),
+            "the tag is drawn under the button"
+        );
+    }
 
     fn target(protocol: Protocol, host: &str, port: Option<u16>) -> Target {
         Target {
