@@ -20,6 +20,9 @@ pub(super) struct Proposal {
 /// How long a proposal waits. Past this, what it was meant for may have moved on.
 pub(super) const PROPOSAL_LIFETIME: Duration = Duration::from_secs(300);
 
+/// How long Approve stays off after a different proposal takes the box.
+pub(super) const APPROVE_HOLD: Duration = Duration::from_millis(500);
+
 pub(super) const MAX_PENDING_PROPOSALS: usize = 5;
 
 pub(super) const MAX_REMEMBERED_PROPOSALS: usize = 100;
@@ -404,8 +407,24 @@ impl App {
     /// device can approve it by accident.
     pub(super) fn agent_proposal_overlay(&mut self, ctx: &egui::Context, chrome: &Chrome) {
         let Some(proposal) = self.agent_view.next_pending() else {
+            self.proposal_shown = None;
             return;
         };
+        // When one proposal gives way to the next in the same place, a click meant for the
+        // first must not land on the second: its buttons stay off for a moment.
+        // `None` is the first proposal shown, which has nothing to be mistaken for.
+        let swapped_at = match self.proposal_shown {
+            Some((id, at)) if id == proposal.id => at,
+            previous => {
+                let at = previous.map(|_| std::time::Instant::now());
+                self.proposal_shown = Some((proposal.id, at));
+                at
+            }
+        };
+        let held = swapped_at.is_some_and(|at| at.elapsed() < self.approve_hold);
+        if held {
+            ctx.request_repaint_after(self.approve_hold);
+        }
         let mut approved = None;
         // A person can change the text first. What they approve is what is sent.
         if self
@@ -493,7 +512,7 @@ impl App {
                             let editing = self.proposal_edit.is_some();
                             let approve = if editing { "Send edited" } else { "Approve" };
                             if ui
-                                .add_enabled(all_seen, egui::Button::new(approve))
+                                .add_enabled(all_seen && !held, egui::Button::new(approve))
                                 .clicked()
                             {
                                 approved = Some(true);
