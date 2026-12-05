@@ -1,7 +1,8 @@
-//! Gives the Windows executable its icon and version details. Other platforms set
-//! these elsewhere.
+//! Gives the Windows executable its icon, version details and manifest. Other
+//! platforms set these elsewhere.
 fn main() {
     println!("cargo:rerun-if-changed=assets/linecon.ico");
+    println!("cargo:rerun-if-changed=assets/linecon.exe.manifest");
     println!("cargo:rerun-if-env-changed=LINECON_RELEASE");
     #[cfg(windows)]
     windows_resources();
@@ -23,14 +24,19 @@ fn windows_resources() {
         numbers(parts.next().unwrap_or("0")),
         numbers(parts.next().unwrap_or("0")),
     );
-    let manifest = env::var("CARGO_MANIFEST_DIR").unwrap();
-    let icon = Path::new(&manifest)
-        .join("assets/linecon.ico")
-        .display()
-        .to_string()
-        .replace('\\', "\\\\");
+    let crate_dir = env::var("CARGO_MANIFEST_DIR").unwrap();
+    let asset = |name: &str| {
+        Path::new(&crate_dir)
+            .join("assets")
+            .join(name)
+            .display()
+            .to_string()
+            .replace('\\', "\\\\")
+    };
+    let (icon, app_manifest) = (asset("linecon.ico"), asset("linecon.exe.manifest"));
     let rc = format!(
         r#"1 ICON "{icon}"
+1 24 "{app_manifest}"
 1 VERSIONINFO
 FILEVERSION {major},{minor},{patch},0
 PRODUCTVERSION {major},{minor},{patch},0

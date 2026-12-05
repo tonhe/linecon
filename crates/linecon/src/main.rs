@@ -284,8 +284,10 @@ fn message_box(text: &str) {
 /// This is a console program, because the command line has to work properly from a
 /// shell: the shell waits for it, and they do not compete for the keyboard. Started
 /// from Explorer, Windows gives it a console of its own, which the window does not
-/// want. A console with only this process in it is that case. Started from a shell
-/// it stays attached, so any errors are visible there.
+/// want. On build 26100 and later the manifest (`assets/linecon.exe.manifest`) stops
+/// Windows making that console at all. Older Windows ignores the manifest setting, so
+/// this closes the console as soon as it can: a console with only this process in it
+/// is that case. Started from a shell it stays attached, so any errors are visible there.
 #[cfg(windows)]
 fn hide_own_console() {
     extern "system" {
