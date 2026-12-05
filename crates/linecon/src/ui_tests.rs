@@ -4538,14 +4538,21 @@ fn the_close_question_takes_the_keyboard_from_the_terminal() {
     h.state_mut()
         .run_command_for_test(&egui::Context::default(), crate::app::Command::ClosePane);
     h.run_steps(3);
-    h.key_press_modifiers(egui::Modifiers::SHIFT, egui::Key::Tab);
+    // Close comes before Cancel in the tab order on Linux and macOS, after it on Windows, where
+    // the buttons are added the other way round so Close sits on the left.
+    let modifiers = if cfg!(windows) {
+        egui::Modifiers::NONE
+    } else {
+        egui::Modifiers::SHIFT
+    };
+    h.key_press_modifiers(modifiers, egui::Key::Tab);
     h.run_steps(2);
     h.key_press(egui::Key::Enter);
     h.run_steps(3);
     assert_eq!(
         h.state().tab_count(),
         0,
-        "Shift+Tab then Return did not close"
+        "Tab to the Close button then Return did not close"
     );
 }
 
