@@ -521,9 +521,41 @@ impl App {
                 command: Command::RunSnippet(snippet.text.clone()),
             });
         }
+        let focused = self.snippet_scope();
+        let session_theme = focused
+            .and_then(|id| self.config.resolve(id))
+            .map(|r| r.theme.value);
+        let global_theme = self.config.resolve_root().theme.value;
+        let mark = |name: &str, in_use: &Option<String>| {
+            if in_use.as_deref() == Some(name) {
+                " (in use)"
+            } else {
+                ""
+            }
+        };
+        if let Some(id) = focused {
+            for theme in &self.themes {
+                items.push(PaletteItem {
+                    label: format!(
+                        "Theme for this session: {}{}",
+                        theme.name,
+                        mark(&theme.name, &session_theme)
+                    ),
+                    hint: String::new(),
+                    path: String::new(),
+                    place: String::new(),
+                    command: Command::SetSessionTheme(id, theme.name.clone()),
+                });
+            }
+        }
+        let global_theme = Some(global_theme);
         for theme in &self.themes {
             items.push(PaletteItem {
-                label: format!("Theme: {}", theme.name),
+                label: format!(
+                    "Global theme: {}{}",
+                    theme.name,
+                    mark(&theme.name, &global_theme)
+                ),
                 hint: String::new(),
                 path: String::new(),
                 place: String::new(),
