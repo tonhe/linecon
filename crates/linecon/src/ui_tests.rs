@@ -3177,6 +3177,40 @@ fn settings_are_split_into_sections() {
 }
 
 #[test]
+fn the_jump_host_field_offers_saved_ssh_sessions() {
+    let mut s = sample();
+    let ops = s.app.config.add_identity("ops login", "ops");
+    let mut t = target("bastion.example");
+    t.port = Some(2222);
+    let bastion = s.app.config.add_session(None, "bastion", t).unwrap();
+    s.app.config.overrides_mut(bastion).unwrap().identity = Some(ops);
+    let id = s.core_sw;
+    s.app.inspect(id);
+    let mut h = harness(s.app);
+    h.run_steps(3);
+    h.get_all_by_label("SSH").next().unwrap().click();
+    h.run_steps(3);
+    let field = h.get_by_label("Jump host");
+    field.click();
+    h.run_steps(2);
+    h.get_by_label("Jump host").type_text("bas");
+    h.run_steps(3);
+    h.get_by_label_contains("bastion (ops@bastion.example:2222)")
+        .click();
+    h.run_steps(3);
+    assert_eq!(
+        h.state()
+            .config
+            .session(id)
+            .unwrap()
+            .settings
+            .jump_host
+            .as_deref(),
+        Some("ops@bastion.example:2222")
+    );
+}
+
+#[test]
 fn new_things_go_in_the_selected_folder_or_the_selected_sessions_folder() {
     let mut s = sample();
     let folder = s.app.config.add_folder(None, "Lab").unwrap();
