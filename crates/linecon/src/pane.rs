@@ -875,10 +875,18 @@ mod forward_notice_tests {
     #[test]
     fn control_characters_in_a_host_name_never_reach_the_terminal() {
         let n = notice("Local port 8080 forwarding to a\x1b[2Jb:80 failed: refused\x07").unwrap();
-        let body = n.strip_prefix("\r\n").unwrap().strip_suffix("\r\n").unwrap();
+        let body = n
+            .strip_prefix("\r\n")
+            .unwrap()
+            .strip_suffix("\r\n")
+            .unwrap();
         assert!(!body.chars().any(char::is_control), "{body:?}");
         let r = notice("Remote port forwarding from \x1b[2J9000 refused").unwrap();
-        let body = r.strip_prefix("\r\n").unwrap().strip_suffix("\r\n").unwrap();
+        let body = r
+            .strip_prefix("\r\n")
+            .unwrap()
+            .strip_suffix("\r\n")
+            .unwrap();
         assert!(!body.chars().any(char::is_control), "{body:?}");
     }
 
