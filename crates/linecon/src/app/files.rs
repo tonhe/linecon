@@ -42,6 +42,17 @@ fn focus_form_field(
     }
 }
 
+/// A short plain sentence for the failures people meet most, so the panel says what to
+/// do about it. The server's own words stay in the hover text.
+fn friendly_error(error: &str) -> Option<&'static str> {
+    let lower = error.to_lowercase();
+    if lower.contains("subsystem") {
+        Some("This device doesn't offer SFTP, so its files can't be browsed here.")
+    } else {
+        None
+    }
+}
+
 pub(super) fn downloads_dir() -> std::path::PathBuf {
     directories::UserDirs::new()
         .and_then(|d| d.download_dir().map(ToOwned::to_owned))
@@ -122,11 +133,21 @@ pub(super) fn files_body(ui: &mut Ui, pane: super::PaneId, sftp: &mut SftpPane, 
     }
 
     if let Some(error) = &error {
-        ui.label(RichText::new(error).color(chrome.danger).size(12.0));
+        match friendly_error(error).filter(|_| !connected) {
+            Some(plain) => {
+                ui.label(RichText::new(plain).color(chrome.danger).size(12.0))
+                    .on_hover_text(error);
+            }
+            None => {
+                ui.label(RichText::new(error).color(chrome.danger).size(12.0));
+            }
+        }
     }
     if !connected {
         if busy {
             ui.label(RichText::new("Connecting...").color(chrome.muted));
+        } else if error.is_some() && ui.button("Try again").clicked() {
+            sftp.retry = true;
         }
         return;
     }
@@ -267,6 +288,10 @@ pub(super) fn files_body(ui: &mut Ui, pane: super::PaneId, sftp: &mut SftpPane, 
                         }
                     } else if ui.button("Download").clicked() {
                         sftp.download(&entry.name, &downloads_dir());
+                        ui.close();
+                    }
+                    if ui.button("Download to...").clicked() {
+                        sftp.pick_folder = Some((entry.name.clone(), is_dir));
                         ui.close();
                     }
                     if ui.button("Rename").clicked() {
@@ -466,6 +491,40 @@ impl App {
             return;
         };
         files_body(ui, id, sftp, chrome);
+        let pick = sftp.pick_folder.take();
+        let retry = std::mem::take(&mut sftp.retry);
+        if let Some((name, is_dir)) = pick {
+            self.download_to_chosen_folder(id, &name, is_dir);
+        }
+        if retry {
+            if let Some(entry) = self.panes.get_mut(&id) {
+                entry.sftp = None;
+            }
+            self.toggle_files();
+        }
+    }
+
+    /// Asks for a folder, starting where the last one was, and downloads there.
+    fn download_to_chosen_folder(&mut self, id: PaneId, name: &str, is_dir: bool) {
+        #[cfg(test)]
+        let chosen = self.chosen_download_folder_for_test.take();
+        #[cfg(not(test))]
+        let chosen = {
+            let start = self.last_download_dir.clone().unwrap_or_else(downloads_dir);
+            rfd::FileDialog::new()
+                .set_title("Download to")
+                .set_directory(start)
+                .pick_folder()
+        };
+        let Some(dir) = chosen else { return };
+        self.last_download_dir = Some(dir.clone());
+        if let Some(sftp) = self.panes.get(&id).and_then(|e| e.sftp.as_ref()) {
+            if is_dir {
+                sftp.download_folder(name, &dir);
+            } else {
+                sftp.download(name, &dir);
+            }
+        }
     }
 
     pub(super) fn toggle_files(&mut self) {

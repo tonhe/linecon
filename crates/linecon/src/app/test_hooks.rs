@@ -417,6 +417,25 @@ impl App {
             .is_some_and(|s| s.state.lock().unwrap().busy)
     }
 
+    /// The folder the next "Download to..." answers with.
+    pub fn choose_download_folder_for_test(&mut self, dir: &std::path::Path) {
+        self.chosen_download_folder_for_test = Some(dir.to_path_buf());
+    }
+
+    pub fn last_download_dir_for_test(&self) -> Option<&std::path::Path> {
+        self.last_download_dir.as_deref()
+    }
+
+    /// Makes the focused pane's file browser show a failed connection.
+    pub fn files_pane_fail_connect(&mut self, error: &str) {
+        let id = self.focused_pane().unwrap();
+        let sftp = self.panes[&id].sftp.as_ref().unwrap();
+        let mut s = sftp.state.lock().unwrap();
+        s.connected = false;
+        s.busy = false;
+        s.error = Some(error.to_string());
+    }
+
     pub fn files_open(&self) -> bool {
         let id = self.focused_pane().unwrap();
         self.panes.get(&id).unwrap().sftp.is_some()

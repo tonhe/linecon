@@ -754,6 +754,11 @@ pub struct App {
     /// What was last opened with the system, in tests, where nothing is.
     #[cfg(test)]
     revealed: Option<std::path::PathBuf>,
+    /// The folder last picked in "Download to...", kept for the rest of the run.
+    last_download_dir: Option<std::path::PathBuf>,
+    /// What the folder chooser answers in tests, which cannot show one.
+    #[cfg(test)]
+    chosen_download_folder_for_test: Option<std::path::PathBuf>,
     /// A folder chooser that is open: where its answer goes, and the channel it answers on.
     folder_pick: Option<(InspectTarget, std::sync::mpsc::Receiver<std::path::PathBuf>)>,
     #[cfg(test)]
@@ -1103,6 +1108,9 @@ impl App {
             copied_rows: None,
             #[cfg(test)]
             revealed: None,
+            last_download_dir: None,
+            #[cfg(test)]
+            chosen_download_folder_for_test: None,
             folder_pick: None,
             #[cfg(test)]
             folder_pick_asked: false,

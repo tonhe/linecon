@@ -117,6 +117,10 @@ pub struct SftpPane {
     pub confirm_overwrite: Option<PathBuf>,
     /// Closing was asked for while a transfer runs; waiting for the answer.
     pub confirm_close: bool,
+    /// A row to download to a folder the person picks: its name, and whether it is a folder.
+    pub pick_folder: Option<(String, bool)>,
+    /// "Try again" was pressed on a connection that failed.
+    pub retry: bool,
 }
 
 struct WindowAuth {
@@ -249,6 +253,8 @@ impl SftpPane {
             confirm_delete: None,
             confirm_overwrite: None,
             confirm_close: false,
+            pick_folder: None,
+            retry: false,
         }
     }
 
@@ -275,6 +281,8 @@ impl SftpPane {
             confirm_delete: None,
             confirm_overwrite: None,
             confirm_close: false,
+            pick_folder: None,
+            retry: false,
         }
     }
 
