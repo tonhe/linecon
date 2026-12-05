@@ -6,8 +6,10 @@ window the desktop shows, through a window event hook and by listing the windows
 until linecon's main window has been up for a second. Any other window that shows up fails
 the check, whatever its class, so a Windows Terminal window counts as well as a console.
 
-Then the command line: run from bash, `--help` prints its text there, and bash has the exit
-code, so it waited for the program to finish.
+linecon.exe is a window program and linecon-cli.exe, next to it, is the console one. The
+command line runs from bash in both: `--help` prints its text, and bash has the exit code, so
+it waited for the program to finish. The window program does that only because bash reads its
+output through a pipe, which is how scripts and the update check run it.
 
 Usage: python windows_launch.py path\\to\\linecon.exe [screenshot.png]
 Standard library only.
@@ -217,26 +219,27 @@ def shell_help(exe, steps_):
         [bash, "-c", '"$0" --help; echo "exit=$?"', exe], capture_output=True, text=True, timeout=60
     )
     printed = out.stdout
+    name = os.path.basename(exe)
     steps_.check(
-        "--help prints its text in the shell",
+        f"{name} --help prints its text in the shell",
         "usage:" in printed and "linecon --version" in printed,
         "the usage text",
         repr(printed[:200]),
     )
     steps_.check(
-        "the shell waits for the program and gets its exit code",
+        f"the shell waits for {name} and gets its exit code",
         printed.rstrip().endswith("exit=0"),
         "exit=0 after the help text",
         repr(printed[-80:]),
     )
 
 
-def console_subsystem(exe, steps_):
-    """A console program is what makes shells wait for it, so it must stay one."""
+def subsystem(exe, steps_, name, wanted, label):
+    """A console program is what makes shells wait for it; a window program gets no console."""
     data = open(exe, "rb").read(4096)
     pe = int.from_bytes(data[0x3C:0x40], "little")
-    subsystem = int.from_bytes(data[pe + 0x5C:pe + 0x5E], "little")
-    steps_.check("the program is still a console program", subsystem == 3, "subsystem 3 (console)", f"subsystem {subsystem}")
+    found = int.from_bytes(data[pe + 0x5C:pe + 0x5E], "little")
+    steps_.check(name, found == wanted, f"subsystem {wanted} ({label})", f"subsystem {found}")
 
 
 def run_once(binary, steps_):
@@ -247,11 +250,15 @@ def run_once(binary, steps_):
     home = tempfile.mkdtemp(prefix="linecon-launch-")
     exe = os.path.join(home, "linecon.exe")
     shutil.copy(binary, exe)
+    cli = os.path.join(home, "linecon-cli.exe")
+    shutil.copy(os.path.join(os.path.dirname(binary), "linecon-cli.exe"), cli)
     open(os.path.join(home, "linecon.portable"), "w").close()
     launched_pid = None
     try:
-        console_subsystem(exe, steps_)
+        subsystem(exe, steps_, "linecon.exe is a window program", 2, "window")
+        subsystem(cli, steps_, "linecon-cli.exe is a console program", 3, "console")
         explorer_launch(exe, home, steps_)
+        shell_help(cli, steps_)
         shell_help(exe, steps_)
     finally:
         if launched_pid:
