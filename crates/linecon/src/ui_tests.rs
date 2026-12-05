@@ -6168,6 +6168,46 @@ fn a_second_window_takes_over_when_the_first_closes() {
     assert!(!saved.contains("lost in the second window"));
 }
 
+fn hover(h: &mut egui_kittest::Harness<'_, App>, path: Option<&str>) {
+    h.input_mut().hovered_files.push(egui::HoveredFile {
+        path: path.map(std::path::PathBuf::from),
+        mime: String::new(),
+    });
+    h.run_steps(3);
+}
+
+#[test]
+fn a_file_held_over_the_window_says_what_a_drop_will_do() {
+    let mut h = harness(App::new(location()));
+    h.run();
+    assert!(h.query_by_label_contains("Drop").is_none());
+    hover(&mut h, Some("/home/sam/notes.txt"));
+    assert!(h.query_by_label("Can't use this file here").is_some());
+    h.input_mut().hovered_files.clear();
+    h.run_steps(3);
+    assert!(
+        h.query_by_label("Can't use this file here").is_none(),
+        "the hint stayed after the drag left"
+    );
+
+    let mut h = harness(App::new(location()));
+    h.run();
+    hover(&mut h, Some("/home/sam/sessions.toml"));
+    assert!(h
+        .query_by_label("Import sessions or add snippets")
+        .is_some());
+
+    let mut h = harness(App::new(location()));
+    h.run();
+    hover(&mut h, Some("/home/sam/Dracula.itermcolors"));
+    assert!(h.query_by_label("Use as colour scheme").is_some());
+
+    let mut h = harness(App::new(location()));
+    h.run();
+    hover(&mut h, None);
+    assert!(h.query_by_label("Drop to import or upload").is_some());
+}
+
 /// With nothing edited, the second window takes over on its own, and says so even with the
 /// sidebar hidden.
 #[test]
