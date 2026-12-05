@@ -5235,10 +5235,90 @@ fn highlighting_is_a_terminal_setting_that_applies_at_once() {
             .value
     };
     assert!(!resolved(&h), "off unless asked for");
+    h.get_by_label("Highlight states and addresses")
+        .scroll_to_me();
+    h.run_steps(3);
     h.get_by_label("Highlight states and addresses").click();
     h.run_steps(3);
     assert!(resolved(&h));
     screenshot(&mut h, "highlighting");
+}
+
+/// Right-clicks the middle of the first pane of the first window.
+fn right_click_terminal(h: &mut Harness<'static, App>) {
+    let at = h.state().window_pane_rects_for_test(0)[0].1.center();
+    h.hover_at(at);
+    h.run();
+    for pressed in [true, false] {
+        h.event(egui::Event::PointerButton {
+            pos: at,
+            button: egui::PointerButton::Secondary,
+            pressed,
+            modifiers: egui::Modifiers::NONE,
+        });
+        h.run();
+    }
+    h.run_steps(2);
+}
+
+#[test]
+fn right_click_menu_is_an_option_and_paste_stays_the_default() {
+    let s = sample();
+    let core_sw = s.core_sw;
+    let mut app = s.app;
+    app.add_demo_tab("core-sw1", Some(core_sw), b"hello\r\n");
+    let mut h = harness(app);
+    h.run_steps(3);
+    assert_eq!(
+        h.state()
+            .config_for_test()
+            .resolve(core_sw)
+            .unwrap()
+            .right_click
+            .value,
+        linecon_config::RightClick::Paste
+    );
+    right_click_terminal(&mut h);
+    assert!(
+        h.query_by_label("Copy").is_none(),
+        "no menu while right-click pastes"
+    );
+    h.state_mut()
+        .config
+        .overrides_mut(core_sw)
+        .unwrap()
+        .right_click = Some(linecon_config::RightClick::Menu);
+    h.run_steps(3);
+    right_click_terminal(&mut h);
+    assert!(h.query_by_label("Copy").is_some(), "the menu has Copy");
+    assert!(h.query_by_label("Paste").is_some(), "the menu has Paste");
+}
+
+#[test]
+fn backspace_key_is_a_terminal_setting_that_applies_to_the_session() {
+    let s = sample();
+    let core_sw = s.core_sw;
+    let mut app = s.app;
+    app.inspect(core_sw);
+    let mut h = harness(app);
+    h.run_steps(3);
+    h.get_by_label("Terminal").click();
+    h.run_steps(3);
+    let resolved = |h: &Harness<'static, App>| {
+        h.state()
+            .config_for_test()
+            .resolve(core_sw)
+            .unwrap()
+            .backspace_key
+            .value
+    };
+    assert_eq!(resolved(&h), linecon_config::BackspaceKey::Delete);
+    let choice = h.get_by_label("Ctrl+H (^H)");
+    choice.scroll_to_me();
+    h.run_steps(3);
+    h.get_by_label("Ctrl+H (^H)").click();
+    h.run_steps(3);
+    assert_eq!(resolved(&h), linecon_config::BackspaceKey::CtrlH);
 }
 
 #[test]
@@ -6458,6 +6538,7 @@ fn a_drag_selects_from_the_press_point() {
             &theme,
             14.0,
             false,
+            Default::default(),
             true,
             &Default::default(),
             &mut anchor,

@@ -216,6 +216,14 @@ fn flush_run(
 
 /// Draws one pane and handles its input if it has focus.
 #[allow(clippy::too_many_arguments)]
+/// Settings that change what a key or a click does, followed live.
+#[derive(Debug, Clone, Copy, Default)]
+pub struct Prefs {
+    pub right_click: linecon_config::RightClick,
+    pub backspace_key: linecon_config::BackspaceKey,
+}
+
+#[allow(clippy::too_many_arguments)]
 pub fn show(
     ui: &mut Ui,
     rect: Rect,
@@ -224,6 +232,7 @@ pub fn show(
     theme: &Theme,
     font_size: f32,
     highlight: bool,
+    prefs: Prefs,
     focused: bool,
     search: &Search,
     selection_anchor: &mut Option<Point>,
@@ -264,9 +273,18 @@ pub fn show(
                 },
             );
         });
-        handle_keyboard(ui, pane, &mut output);
+        handle_keyboard(ui, pane, prefs, &mut output);
     }
-    handle_mouse(ui, &response, pane, rect, origin, cell, selection_anchor);
+    handle_mouse(
+        ui,
+        &response,
+        pane,
+        prefs,
+        rect,
+        origin,
+        cell,
+        selection_anchor,
+    );
 
     let core = pane.shared.core.lock().unwrap();
     let term = &core.term;
@@ -591,7 +609,7 @@ fn take_paste_request(ctx: &egui::Context, events: &[UiEvent]) -> bool {
     answered && live
 }
 
-fn handle_keyboard(ui: &mut Ui, pane: &Pane, output: &mut ViewOutput) {
+fn handle_keyboard(ui: &mut Ui, pane: &Pane, prefs: Prefs, output: &mut ViewOutput) {
     let mode = pane.shared.core.lock().unwrap().mode();
     let events = ui.ctx().input(|i| i.events.clone());
     let current_mods = ui.ctx().input(|i| i.modifiers);
@@ -695,7 +713,9 @@ fn handle_keyboard(ui: &mut Ui, pane: &Pane, output: &mut ViewOutput) {
                         continue;
                     }
                 }
-                if let Some(bytes) = keys::encode_key(key, modifiers, mode) {
+                if key == Key::Backspace {
+                    out.extend(keys::encode_backspace(modifiers, prefs.backspace_key));
+                } else if let Some(bytes) = keys::encode_key(key, modifiers, mode) {
                     out.extend(bytes);
                 } else if modifiers.alt && !modifiers.ctrl && !cfg!(target_os = "macos") {
                     // Alt+letter is ESC then the letter.
@@ -738,6 +758,7 @@ fn handle_mouse(
     ui: &mut Ui,
     response: &egui::Response,
     pane: &Pane,
+    prefs: Prefs,
     rect: Rect,
     origin: egui::Pos2,
     cell: egui::Vec2,
@@ -871,6 +892,11 @@ fn handle_mouse(
         copy_selection(&ctx, pane);
     } else if response.clicked_by(PointerButton::Primary) {
         pane.shared.core.lock().unwrap().term.selection = None;
+    } else if response.clicked_by(PointerButton::Secondary)
+        && prefs.right_click == linecon_config::RightClick::Menu
+    {
+        // The menu itself is below; this click only gives the pane focus.
+        ctx.memory_mut(|m| m.request_focus(response.id));
     } else if response.clicked_by(PointerButton::Middle)
         || response.clicked_by(PointerButton::Secondary)
     {
@@ -878,6 +904,29 @@ fn handle_mouse(
         // It can land on a pane that is not focused yet, so that pane takes focus.
         ctx.memory_mut(|m| m.request_focus(response.id));
         request_paste(&ctx);
+    }
+    if prefs.right_click == linecon_config::RightClick::Menu {
+        response.context_menu(|ui| {
+            let has_selection = pane
+                .shared
+                .core
+                .lock()
+                .unwrap()
+                .term
+                .selection_to_string()
+                .is_some_and(|t| !t.is_empty());
+            if ui
+                .add_enabled(has_selection, egui::Button::new("Copy"))
+                .clicked()
+            {
+                copy_selection(&ctx, pane);
+                ui.close();
+            }
+            if ui.button("Paste").clicked() {
+                request_paste(&ctx);
+                ui.close();
+            }
+        });
     }
 }
 
