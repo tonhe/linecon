@@ -263,3 +263,9 @@ Window size and place, the selected row, the sidebar and which saved sessions we
 `window-cpu.json` and `window-state.json` next to `config.toml`, not in it. They describe one machine's window, and the
 config may be copied or synced between machines. Sessions that were open are offered on the empty window, and never
 reconnect on their own: a device should not see a login nobody asked for.
+
+## 2026-12-04: The folder chooser is the system's own
+
+Browse beside the log folder uses `rfd` with its portal backend on Linux (no GTK) and the native chooser on Windows and
+macOS. A chooser that looks like the rest of the desktop is worth one small dependency (MIT), and the same one can serve
+the SSH key file field later. Logging stays on by default; this only shows where the logs go.

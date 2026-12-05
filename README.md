@@ -105,6 +105,7 @@ per folder or session like any other setting:
   date and time. A `/` makes folders, so `%F/%S/%Y-%M-%D` keeps a folder per session and a file per day. The default is
   `%S-%Y%M%D-%h%m%s`, a file per connection.
   If a log cannot start, or stops on a write error, the window says so.
+  A name that Windows reserves for a device (COM1, NUL, CON and so on) gets an underscore in front.
 - **Add to a log with the same name**, or replace it.
 - **Text or raw**: by default the log holds what the screen showed, without colours, and with a pager's `--More--`
   and anything rubbed out removed. Raw keeps every byte as the device sent it.
@@ -126,6 +127,10 @@ selected folder, or in the folder of the selected session, and its login can be 
 Export everything from the command palette, or one folder by right-clicking it, to a readable file described in
 [docs/session-format.md](docs/session-format.md). Drop that file on another window to import it. Folders and
 inherited settings come along, usernames and key paths only if you ask, and passwords never.
+
+Only one window can save the settings. A second window shows a notice across the top, can still open saved sessions, and
+checks every few seconds (or on "Try again") whether the first has closed. When it takes over, it reads the settings
+file again and drops any changes made while it could not save.
 
 ## Agent access
 
