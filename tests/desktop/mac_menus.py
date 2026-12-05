@@ -29,15 +29,16 @@ MENUS_RS = os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "..", 
 ENTRY = re.compile(r'item\(\s*"([^"]+)",\s*Some\(Chord::(\w+)\("([^"]+)"\)\),\s*Command::(\w+)')
 
 # Keys that are not one printable character: the character AppKit reports, and the key code.
-NAMED = {"Tab": ("\t", 48), "ArrowRight": ("", 124), "ArrowLeft": ("", 123)}
+NAMED = {"Tab": ("\t", 48), "ArrowRight": ("", 124), "ArrowLeft": ("", 123),
+         "ArrowDown": ("", 125), "ArrowUp": ("", 126)}
 
-# AXMenuItemCmdModifiers: 0 is Command alone; 2 Option, 4 Control, 8 no Command.
-MODIFIERS = {"Command": 0, "Ctrl": 4 | 8, "Alt": 2 | 8}
+# AXMenuItemCmdModifiers: 0 is Command alone; 1 Shift, 2 Option, 4 Control, 8 no Command.
+MODIFIERS = {"Command": 0, "Ctrl": 4 | 8, "Alt": 2 | 8, "AltShift": 1 | 2 | 8, "CommandAlt": 2}
 
 # Copy and Paste leave their keys to the text fields, so they name the shortcut in the label.
 WINDOW_KEYS = {"Copy", "Paste"}
 
-SYMBOLS = {"Command": "⌘", "Ctrl": "⌃", "Alt": "⌥"}
+SYMBOLS = {"Command": "⌘", "Ctrl": "⌃", "Alt": "⌥", "AltShift": "⌥⇧", "CommandAlt": "⌘⌥"}
 
 MENU_ITEMS = """
 set US to ASCII character 31
