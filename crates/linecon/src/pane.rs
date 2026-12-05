@@ -2,7 +2,7 @@
 //! bytes between them.
 
 use std::net::ToSocketAddrs;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
@@ -44,6 +44,8 @@ pub struct PaneSpec {
     /// Fetches the saved password when the device asks for one. Held as a lookup
     /// so the secret spends as little time in memory as possible.
     pub password: Option<PasswordLookup>,
+    /// Fetches the login's saved key passphrase, tried once when the key asks for one.
+    pub key_passphrase: Option<PasswordLookup>,
 }
 
 pub type PasswordLookup = Arc<dyn Fn() -> Option<Zeroizing<String>> + Send + Sync>;
@@ -77,23 +79,125 @@ fn probe_unless_stopped(
 }
 
 /// PuTTY's own question for the passphrase of the key it was given.
-fn is_key_prompt(prompt: &Prompt) -> bool {
+pub(crate) fn is_key_prompt(prompt: &Prompt) -> bool {
     !prompt.from_server
         && prompt.fields.len() == 1
         && !prompt.fields[0].echo
         && prompt.fields[0].text.starts_with("Passphrase for key \"")
 }
 
-/// Whether to answer this prompt with the saved password. Only once per
+/// Is this the key file's passphrase being asked for, by PuTTY or by the conversion of
+/// an OpenSSH key?
+pub fn is_key_passphrase_prompt(prompt: &Prompt) -> bool {
+    is_key_prompt(prompt)
+        || (!prompt.from_server
+            && prompt.name.as_deref() == Some(KEY_PROMPT_NAME)
+            && prompt.fields.len() == 1
+            && !prompt.fields[0].echo)
+}
+
+const KEY_PROMPT_NAME: &str = "SSH key passphrase";
+
+/// What the saved login can answer.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum AutoAnswer {
+    /// A single hidden password field.
+    Password,
+    /// A visible username field followed by a hidden password field, asked together.
+    UserAndPassword,
+}
+
+impl AutoAnswer {
+    /// The answers, one per field. `None` when the prompt wants a username and there is none.
+    pub fn answers(self, username: Option<&str>, password: &str) -> Option<Vec<String>> {
+        match self {
+            AutoAnswer::Password => Some(vec![password.to_string()]),
+            AutoAnswer::UserAndPassword => username
+                .filter(|u| !u.is_empty())
+                .map(|u| vec![u.to_string(), password.to_string()]),
+        }
+    }
+}
+
+/// Whether to answer this prompt with the saved password, and in what shape. Only once per
 /// connection, so a wrong password falls back to the user instead of locking the
 /// account. Never through a jump host, because the prompt could be the jump
-/// host's own and the password would go to the wrong machine.
-pub fn should_auto_answer(prompt: &Prompt, already_tried: bool, through_proxy: bool) -> bool {
-    !already_tried
-        && !through_proxy
-        && prompt.fields.len() == 1
-        && !prompt.fields[0].echo
-        && prompt.fields[0].text.to_lowercase().contains("password")
+/// host's own and the password would go to the wrong machine. Any other question goes to
+/// the person.
+pub fn auto_answer_kind(
+    prompt: &Prompt,
+    already_tried: bool,
+    through_proxy: bool,
+) -> Option<AutoAnswer> {
+    if already_tried || through_proxy {
+        return None;
+    }
+    let asks = |field: &linecon_engine::PromptField, words: &[&str]| {
+        let text = field.text.to_lowercase();
+        words.iter().any(|w| text.contains(w))
+    };
+    match prompt.fields.as_slice() {
+        [pw] if !pw.echo && asks(pw, &["password"]) => Some(AutoAnswer::Password),
+        [user, pw]
+            if user.echo
+                && asks(user, &["user", "login"])
+                && !asks(user, &["password"])
+                && !pw.echo
+                && asks(pw, &["password"]) =>
+        {
+            Some(AutoAnswer::UserAndPassword)
+        }
+        _ => None,
+    }
+}
+
+/// Is this field asking for a password? Passphrases and one-time codes are not
+/// things to save as a login.
+pub fn is_password_field(field: &linecon_engine::PromptField) -> bool {
+    !field.echo && field.text.to_lowercase().contains("password")
+}
+
+/// Is this field asking for a username?
+pub fn is_username_field(field: &linecon_engine::PromptField) -> bool {
+    field.echo && {
+        let text = field.text.to_lowercase();
+        text.contains("login") || text.contains("user")
+    }
+}
+
+/// Why a prompt that goes to the user is being asked again. Only a hidden password field
+/// counts. The same question after the user answered it means their answer was refused;
+/// otherwise, if the saved password was sent, that one was.
+pub fn refusal_of(prompt: &Prompt, answered: &[String], saved_sent: bool) -> Refusal {
+    if !prompt.fields.iter().any(is_password_field) {
+        return Refusal::None;
+    }
+    let same = !answered.is_empty()
+        && answered.len() == prompt.fields.len()
+        && answered
+            .iter()
+            .zip(&prompt.fields)
+            .all(|(a, f)| *a == f.text);
+    match (same, saved_sent) {
+        (true, _) => Refusal::Typed,
+        (false, true) => Refusal::Saved,
+        (false, false) => Refusal::None,
+    }
+}
+
+/// The answers the saved login gives to this prompt, if any. The password is looked up
+/// only once the prompt is one we will answer, so a locked store is not asked for
+/// passphrase or code prompts, or after the saved password was already tried.
+pub fn saved_answers(
+    prompt: &Prompt,
+    already_tried: bool,
+    through_proxy: bool,
+    username: Option<&str>,
+    lookup: Option<&PasswordLookup>,
+) -> Option<Vec<String>> {
+    let kind = auto_answer_kind(prompt, already_tried, through_proxy)?;
+    let password = lookup?()?;
+    kind.answers(username, password.as_str())
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -101,6 +205,18 @@ pub enum Status {
     Connecting,
     Live,
     Closed { reason: Option<String> },
+}
+
+/// Why a password prompt on screen is a repeat.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum Refusal {
+    /// The first time this is asked.
+    #[default]
+    None,
+    /// The saved password was sent and the device refused it.
+    Saved,
+    /// The password the user typed for this same question was refused.
+    Typed,
 }
 
 /// A question the user has to answer before the session can go on.
@@ -125,10 +241,21 @@ pub struct PaneShared {
     pub may_retry: AtomicBool,
     /// The card on screen is asking for an OpenSSH key's passphrase, not PuTTY.
     asking_for_key: AtomicBool,
+    /// Why the prompt now pending is being asked again, if it is.
+    pub refusal: Mutex<Refusal>,
+    /// The questions the user last answered on this connection.
+    answered: Mutex<Vec<String>>,
     /// Answered, so connect again.
     retry_with_key: AtomicBool,
     /// Used to convert the key, then to answer PuTTY when it asks for the same thing.
     key_passphrase: Mutex<Option<Zeroizing<String>>>,
+    /// The last passphrase given for the key on this connection, kept for later tabs once
+    /// the session is live.
+    key_candidate: Mutex<Option<Zeroizing<String>>>,
+    /// The saved key passphrase was sent on this connection.
+    saved_key_tried: AtomicBool,
+    /// The key asked again after the saved passphrase was sent: it no longer opens it.
+    pub(crate) saved_key_failed: AtomicBool,
     lookup_done: Mutex<Option<(u64, LookupResult)>>,
     /// The device only speaks SSH-1, and the legacy toggle allows it.
     pub wants_ssh1: AtomicBool,
@@ -138,6 +265,14 @@ pub struct PaneShared {
     log_wanted: AtomicBool,
     /// The file written to most recently, still there after the log stops.
     last_log: Mutex<Option<PathBuf>>,
+    /// Not on screen in the window in front, so its output is drawn less often. Set by the
+    /// app each frame.
+    pub out_of_view: AtomicBool,
+    /// The device rang the bell since the app last looked.
+    pub bell: AtomicBool,
+    /// A log that could not start or stopped on a write error, for the window to show once.
+    log_problem: Mutex<Option<String>>,
+    log_problem_dismissed: AtomicBool,
 }
 
 impl PaneShared {
@@ -154,13 +289,22 @@ impl PaneShared {
             ever_live: AtomicBool::new(false),
             may_retry: AtomicBool::new(false),
             asking_for_key: AtomicBool::new(false),
+            refusal: Mutex::new(Refusal::None),
+            answered: Mutex::new(Vec::new()),
             retry_with_key: AtomicBool::new(false),
             key_passphrase: Mutex::new(None),
+            key_candidate: Mutex::new(None),
+            saved_key_tried: AtomicBool::new(false),
+            saved_key_failed: AtomicBool::new(false),
             lookup_done: Mutex::new(None),
             wants_ssh1: AtomicBool::new(false),
             log: Mutex::new(None),
             log_wanted: AtomicBool::new(log_wanted),
             last_log: Mutex::new(None),
+            out_of_view: AtomicBool::new(false),
+            bell: AtomicBool::new(false),
+            log_problem: Mutex::new(None),
+            log_problem_dismissed: AtomicBool::new(false),
         }
     }
 
@@ -173,10 +317,35 @@ impl PaneShared {
         if log.is_some() || !self.log_wanted.load(Ordering::SeqCst) {
             return Ok(());
         }
-        let opened = SessionLog::create(options.clone()).map_err(|e| e.to_string())?;
+        let opened =
+            SessionLog::create(options.clone()).map_err(|e| plain_log_error(&e, &options.dir))?;
         *self.last_log.lock().unwrap() = Some(opened.path().to_path_buf());
         *log = Some(opened);
+        // Logging works now, so whatever was said about it no longer holds.
+        *self.log_problem.lock().unwrap() = None;
         Ok(())
+    }
+
+    fn set_log_problem(&self, text: String) {
+        self.log_problem_dismissed.store(false, Ordering::SeqCst);
+        *self.log_problem.lock().unwrap() = Some(text);
+    }
+
+    /// Takes what the device sent: logs it, draws it, and keeps any title, clipboard text or
+    /// bell for the app. Returns the terminal's answers to send back, and whether it rang.
+    pub(crate) fn take_output(&self, data: &[u8]) -> (Vec<u8>, bool) {
+        self.log_output(data);
+        let out = self.core.lock().unwrap().feed(data);
+        if let Some(title) = out.title {
+            *self.title.lock().unwrap() = title;
+        }
+        if let Some(text) = out.clipboard {
+            *self.clipboard.lock().unwrap() = Some(text);
+        }
+        if out.bell {
+            self.bell.store(true, Ordering::Relaxed);
+        }
+        (out.replies, out.bell)
     }
 
     fn log_output(&self, data: &[u8]) {
@@ -184,6 +353,11 @@ impl PaneShared {
         let Some(open) = log.as_mut() else { return };
         if let Err(e) = open.write(data) {
             eprintln!("session log stopped: {e}");
+            self.set_log_problem(format!(
+                "Logging stopped and nothing more is being saved ({}). {}.",
+                open.path().display(),
+                capitalise(&plain_reason(&e))
+            ));
             *log = None;
             return;
         }
@@ -206,6 +380,8 @@ pub struct Pane {
     pump: Option<std::thread::JoinHandle<()>>,
     repaint: Repaint,
     pub reconnect_at: Option<Instant>,
+    /// The person told this tab to stop retrying. Lasts until they reconnect by hand.
+    pub retry_stopped: bool,
     /// This connection fell back to SSH-1. It lasts for the one connection: an attacker who
     /// forced it once should not keep it for the life of the pane.
     on_ssh1_fallback: bool,
@@ -231,6 +407,7 @@ impl Pane {
             pump: None,
             repaint,
             reconnect_at: None,
+            retry_stopped: false,
             reconnect_attempts: 0,
             on_ssh1_fallback: false,
             starting_ssh1_fallback: false,
@@ -254,6 +431,7 @@ impl Pane {
             pump: None,
             repaint,
             reconnect_at: None,
+            retry_stopped: false,
             reconnect_attempts: 0,
             on_ssh1_fallback: false,
             starting_ssh1_fallback: false,
@@ -275,6 +453,7 @@ impl Pane {
         }
         self.stop_pump();
         self.reconnect_at = None;
+        self.retry_stopped = false;
         self.shared.stop.store(false, Ordering::SeqCst);
         if self.shared.ever_live.load(Ordering::SeqCst) {
             self.shared.core.lock().unwrap().reset_modes();
@@ -282,6 +461,8 @@ impl Pane {
         }
         *self.shared.status.lock().unwrap() = Status::Connecting;
         *self.shared.pending.lock().unwrap() = None;
+        *self.shared.refusal.lock().unwrap() = Refusal::None;
+        self.shared.answered.lock().unwrap().clear();
         *self.shared.failure.lock().unwrap() = None;
 
         let mut settings = self.spec.settings.clone();
@@ -369,35 +550,66 @@ impl Pane {
         let Some(path) = settings.get("PublicKeyFile").map(str::to_string) else {
             return true;
         };
-        let passphrase = self.shared.key_passphrase.lock().unwrap().clone();
-        let ask = |note: &str| {
+        let passphrase = self
+            .shared
+            .key_passphrase
+            .lock()
+            .unwrap()
+            .clone()
+            .or_else(|| crate::key_passphrases::recall(&path));
+        // Failing those, the one saved with the login, unless it has already failed.
+        let mut from_saved = false;
+        let passphrase = passphrase.or_else(|| {
+            if self.shared.saved_key_failed.load(Ordering::SeqCst) {
+                return None;
+            }
+            let saved = self
+                .spec
+                .key_passphrase
+                .as_ref()
+                .and_then(|lookup| lookup());
+            from_saved = saved.is_some();
+            saved
+        });
+        let ask = |error: Option<&str>| {
             self.shared.asking_for_key.store(true, Ordering::SeqCst);
-            *self.shared.pending.lock().unwrap() = Some(Pending::Prompt(Prompt {
-                name: Some("SSH key passphrase".to_string()),
-                instruction: Some(note.to_string()),
-                from_server: false,
-                fields: vec![PromptField {
-                    text: format!("Passphrase for {path}: "),
-                    echo: false,
-                }],
-            }));
+            let host = settings.get("HostName").unwrap_or_default();
+            *self.shared.pending.lock().unwrap() = Some(Pending::Prompt(key_prompt(
+                &path,
+                &self.spec.name,
+                host,
+                error,
+            )));
         };
         match crate::openssh_keys::prepare(&path, passphrase.as_ref().map(|p| p.as_str())) {
             Prepared::AsIs => true,
             Prepared::Converted(out) => {
                 settings.set("PublicKeyFile", out.display().to_string());
+                if let Some(passphrase) = passphrase {
+                    // Kept for later tabs once this one connects.
+                    self.shared
+                        .key_candidate
+                        .lock()
+                        .unwrap()
+                        .get_or_insert(passphrase);
+                }
                 true
             }
             Prepared::NeedsPassphrase => {
-                ask(
-                    "This OpenSSH key is protected. It is converted once for PuTTY, keeping the \
-                     same passphrase.",
-                );
+                ask(None);
                 false
             }
             Prepared::WrongPassphrase => {
                 *self.shared.key_passphrase.lock().unwrap() = None;
-                ask("That passphrase does not open this key.");
+                crate::key_passphrases::forget(&path);
+                if from_saved {
+                    // The saved one is kept: the card says it failed and typing a new
+                    // one replaces it.
+                    self.shared.saved_key_failed.store(true, Ordering::SeqCst);
+                    ask(None);
+                } else {
+                    ask(Some("That passphrase does not open this key."));
+                }
                 false
             }
             Prepared::Failed(reason) => {
@@ -431,6 +643,21 @@ impl Pane {
         self.shared.close_log();
     }
 
+    /// Why this session is not being logged, until logging starts or it is dismissed.
+    pub fn log_problem(&self) -> Option<String> {
+        if self.shared.log_problem_dismissed.load(Ordering::SeqCst) {
+            return None;
+        }
+        self.shared.log_problem.lock().unwrap().clone()
+    }
+
+    /// Hides the warning. A new problem brings it back.
+    pub fn dismiss_log_problem(&self) {
+        self.shared
+            .log_problem_dismissed
+            .store(true, Ordering::SeqCst);
+    }
+
     pub fn is_logging(&self) -> bool {
         self.shared.log.lock().unwrap().is_some()
     }
@@ -442,6 +669,11 @@ impl Pane {
 
     pub fn status(&self) -> Status {
         self.shared.status.lock().unwrap().clone()
+    }
+
+    /// The saved key passphrase was sent and the key asked again.
+    pub fn saved_key_failed(&self) -> bool {
+        self.shared.saved_key_failed.load(Ordering::SeqCst)
     }
 
     pub fn send(&self, data: &[u8]) {
@@ -471,7 +703,16 @@ impl Pane {
     }
 
     pub fn answer_prompt(&self, answers: &[&str]) {
-        *self.shared.pending.lock().unwrap() = None;
+        let pending = self.shared.pending.lock().unwrap().take();
+        if let Some(Pending::Prompt(prompt)) = &pending {
+            *self.shared.answered.lock().unwrap() =
+                prompt.fields.iter().map(|f| f.text.clone()).collect();
+        }
+        *self.shared.refusal.lock().unwrap() = Refusal::None;
+        if matches!(&pending, Some(Pending::Prompt(p)) if is_key_prompt(p)) {
+            let answer = answers.first().copied().unwrap_or_default();
+            *self.shared.key_candidate.lock().unwrap() = Some(Zeroizing::new(answer.to_string()));
+        }
         if self.shared.asking_for_key.swap(false, Ordering::SeqCst) {
             let answer = answers.first().copied().unwrap_or_default();
             *self.shared.key_passphrase.lock().unwrap() = Some(Zeroizing::new(answer.to_string()));
@@ -486,6 +727,8 @@ impl Pane {
 
     pub fn cancel_prompt(&self) {
         *self.shared.pending.lock().unwrap() = None;
+        *self.shared.refusal.lock().unwrap() = Refusal::None;
+        *self.shared.key_candidate.lock().unwrap() = None;
         if self.shared.asking_for_key.swap(false, Ordering::SeqCst) {
             *self.shared.status.lock().unwrap() = Status::Closed {
                 reason: Some("the key's passphrase was not given".to_string()),
@@ -502,6 +745,13 @@ impl Pane {
         if let Some(session) = &self.session {
             session.answer_hostkey(verdict);
         }
+    }
+
+    /// Stop the countdown for this tab. The tab and its scrollback stay; the saved
+    /// auto reconnect setting is untouched, and connecting again turns retrying back on.
+    pub fn stop_retrying(&mut self) {
+        self.reconnect_at = None;
+        self.retry_stopped = true;
     }
 
     /// Follow-up after a closure: fall back to SSH-1 if that is what the device
@@ -525,7 +775,7 @@ impl Pane {
             self.connect();
             return;
         }
-        if !self.spec.auto_reconnect {
+        if !self.spec.auto_reconnect || self.retry_stopped {
             return;
         }
         match self.status() {
@@ -569,6 +819,42 @@ impl Drop for Pane {
     }
 }
 
+/// The usual reasons a log cannot be written, in plain words. The system's own text is the
+/// fallback.
+fn plain_reason(e: &std::io::Error) -> String {
+    use std::io::ErrorKind;
+    match e.kind() {
+        ErrorKind::NotADirectory => "not a folder".to_string(),
+        ErrorKind::PermissionDenied => "no permission".to_string(),
+        ErrorKind::StorageFull => "the disk is full".to_string(),
+        ErrorKind::ReadOnlyFilesystem => "the disk is read-only".to_string(),
+        _ => e.to_string(),
+    }
+}
+
+fn capitalise(text: &str) -> String {
+    let mut chars = text.chars();
+    chars
+        .next()
+        .map(|c| c.to_uppercase().collect::<String>() + chars.as_str())
+        .unwrap_or_default()
+}
+
+/// A plain file somewhere along the log folder's path. Windows reports that as "already
+/// exists" rather than "not a directory", so the error kind alone cannot say it.
+fn file_in_the_way(dir: &std::path::Path) -> bool {
+    dir.ancestors().any(|p| p.is_file())
+}
+
+fn plain_log_error(e: &std::io::Error, dir: &std::path::Path) -> String {
+    let reason = if file_in_the_way(dir) {
+        "not a folder".to_string()
+    } else {
+        plain_reason(e)
+    };
+    format!("Could not write to {} ({reason})", dir.display())
+}
+
 /// Marks the pane closed if its pump panics, rather than leaving it looking connected.
 struct PumpGuard(Arc<PaneShared>);
 
@@ -588,19 +874,23 @@ fn pump(session: Arc<Session>, shared: Arc<PaneShared>, spec: PaneSpec, repaint:
     if spec.log.is_some() {
         if let Err(e) = shared.open_log(spec.log.as_ref()) {
             eprintln!("could not start the session log: {e}");
+            shared.set_log_problem(format!("Not logging this session. {e}."));
+            repaint();
         }
     }
     let mut weak_reason = None;
     let mut sent_started = false;
     let mut tried_password = false;
+    let mut tried_known_key = false;
     let mut password_refused = false;
+    let mut frames = FrameGate::default();
     while !shared.stop.load(Ordering::SeqCst) {
-        let event = match session.recv_timeout(Duration::from_millis(100)) {
+        let event = match session.recv_timeout(frames.wait(Instant::now())) {
             Ok(event) => event,
             Err(RecvError::Timeout) => {
                 // A quiet device must not leave the screen held.
                 let released = shared.core.lock().unwrap().release_overdue_hold();
-                if released {
+                if frames.due(Instant::now()) || released {
                     repaint();
                 }
                 continue;
@@ -609,16 +899,12 @@ fn pump(session: Arc<Session>, shared: Arc<PaneShared>, spec: PaneSpec, repaint:
         };
         match event {
             Event::Output { data, .. } => {
-                shared.log_output(&data);
-                let out = shared.core.lock().unwrap().feed(&data);
-                if !out.replies.is_empty() {
-                    session.send(&out.replies);
+                let (replies, bell) = shared.take_output(&data);
+                if !replies.is_empty() {
+                    session.send(&replies);
                 }
-                if let Some(title) = out.title {
-                    *shared.title.lock().unwrap() = title;
-                }
-                if let Some(text) = out.clipboard {
-                    *shared.clipboard.lock().unwrap() = Some(text);
+                if bell {
+                    repaint();
                 }
             }
             Event::Started | Event::SendOk => {
@@ -626,6 +912,16 @@ fn pump(session: Arc<Session>, shared: Arc<PaneShared>, spec: PaneSpec, repaint:
                     sent_started = true;
                     shared.ever_live.store(true, Ordering::SeqCst);
                     *shared.status.lock().unwrap() = Status::Live;
+                    // The key opened, so later tabs on it need not ask, and a reconnect may
+                    // send the saved passphrase again.
+                    shared.saved_key_tried.store(false, Ordering::SeqCst);
+                    shared.saved_key_failed.store(false, Ordering::SeqCst);
+                    let candidate = shared.key_candidate.lock().unwrap().take();
+                    if let (Some(passphrase), Some(path)) =
+                        (candidate, spec.settings.get("PublicKeyFile"))
+                    {
+                        crate::key_passphrases::remember(path, &passphrase);
+                    }
                 }
             }
             Event::EchoEdit { echo, .. } => {
@@ -644,24 +940,57 @@ fn pump(session: Arc<Session>, shared: Arc<PaneShared>, spec: PaneSpec, repaint:
                 let through_proxy = spec.settings.get("ProxyHost").is_some();
                 // PuTTY asking for the passphrase just typed for the conversion. Only that
                 // question gets it: any other prompt, a password for one, must not.
-                let key_passphrase = is_key_prompt(&prompt)
-                    .then(|| shared.key_passphrase.lock().unwrap().take())
-                    .flatten();
+                // Failing that, the one that opened this key in an earlier tab, sent once.
+                let key_path = spec.settings.get("PublicKeyFile").unwrap_or_default();
+                let key_passphrase = if is_key_prompt(&prompt) {
+                    let typed = shared.key_passphrase.lock().unwrap().take();
+                    typed.or_else(|| {
+                        if tried_known_key {
+                            // Asked again after it was sent: it no longer opens the key.
+                            crate::key_passphrases::forget(key_path);
+                            if shared.saved_key_tried.load(Ordering::SeqCst) {
+                                shared.saved_key_failed.store(true, Ordering::SeqCst);
+                            }
+                            return None;
+                        }
+                        tried_known_key = true;
+                        crate::key_passphrases::recall(key_path).or_else(|| {
+                            if shared.saved_key_failed.load(Ordering::SeqCst) {
+                                return None;
+                            }
+                            // The one saved with the login, sent once.
+                            let saved = spec.key_passphrase.as_ref().and_then(|lookup| lookup());
+                            if saved.is_some() {
+                                shared.saved_key_tried.store(true, Ordering::SeqCst);
+                            }
+                            saved
+                        })
+                    })
+                } else {
+                    None
+                };
                 if let Some(passphrase) = key_passphrase {
                     session.answer_prompt(&[passphrase.as_str()]);
+                    *shared.key_candidate.lock().unwrap() = Some(passphrase);
                     continue;
                 }
-                let saved = spec
-                    .password
-                    .as_ref()
-                    .filter(|_| should_auto_answer(&prompt, tried_password, through_proxy))
-                    .and_then(|lookup| lookup());
-                if let Some(password) = saved {
+                let saved = saved_answers(
+                    &prompt,
+                    tried_password,
+                    through_proxy,
+                    spec.settings.get("UserName"),
+                    spec.password.as_ref(),
+                );
+                if let Some(answers) = saved {
                     tried_password = true;
-                    session.answer_prompt(&[password.as_str()]);
+                    let answers: Vec<&str> = answers.iter().map(String::as_str).collect();
+                    session.answer_prompt(&answers);
                 } else {
                     // Asked again after the saved one was sent: it was refused.
                     password_refused |= tried_password;
+                    let refusal =
+                        refusal_of(&prompt, &shared.answered.lock().unwrap(), tried_password);
+                    *shared.refusal.lock().unwrap() = refusal;
                     *shared.pending.lock().unwrap() = Some(Pending::Prompt(prompt));
                 }
             }
@@ -685,13 +1014,18 @@ fn pump(session: Arc<Session>, shared: Arc<PaneShared>, spec: PaneSpec, repaint:
                     session.answer_weak(false);
                 }
             }
-            Event::Log(_) => {}
+            Event::Log(line) => {
+                if let Some(notice) = forward_failure_notice(&line) {
+                    shared.core.lock().unwrap().feed(notice.as_bytes());
+                }
+            }
             Event::Fatal(reason) => {
                 weak_reason.get_or_insert(reason);
             }
             Event::Closed { reason, exit_code } => {
                 // A passphrase PuTTY never asked for does not wait for a later prompt.
                 *shared.key_passphrase.lock().unwrap() = None;
+                *shared.key_candidate.lock().unwrap() = None;
                 let reason = weak_reason.take().or(reason);
                 let is_ssh = spec.settings.get("Protocol") == Some("ssh");
                 let ever_live = shared.ever_live.load(Ordering::SeqCst);
@@ -729,15 +1063,248 @@ fn pump(session: Arc<Session>, shared: Arc<PaneShared>, spec: PaneSpec, repaint:
                 break;
             }
         }
-        repaint();
+        let in_view = !shared.out_of_view.load(Ordering::Relaxed);
+        if frames.changed(Instant::now(), in_view) {
+            repaint();
+        }
     }
     // Disconnected or closed: the disconnect line, and the file is let go.
     shared.close_log();
 }
 
+/// How often a pane out of view asks for a frame, about 20 a second. Every frame draws every
+/// window, so a few busy windows in the back asking for one per read would keep frames going
+/// back to back, and the key just typed in front would wait for them.
+const OUT_OF_VIEW_FRAME: Duration = Duration::from_millis(50);
+
+/// How long the pump waits for the engine before it checks on a held screen.
+const QUIET_WAIT: Duration = Duration::from_millis(100);
+
+/// Decides when a pane's changes ask for a frame.
+#[derive(Default)]
+struct FrameGate {
+    /// When this pane last asked for a frame.
+    last: Option<Instant>,
+    /// A change was held back and has not been drawn yet.
+    owed: bool,
+}
+
+impl FrameGate {
+    /// Something changed at `now`. Whether to ask for a frame for it now.
+    fn changed(&mut self, now: Instant, in_view: bool) -> bool {
+        let recent = self
+            .last
+            .is_some_and(|last| now.saturating_duration_since(last) < OUT_OF_VIEW_FRAME);
+        if in_view || !recent {
+            self.last = Some(now);
+            self.owed = false;
+            true
+        } else {
+            self.owed = true;
+            false
+        }
+    }
+
+    /// How long to wait for the next event, so a change held back is drawn on time.
+    fn wait(&self, now: Instant) -> Duration {
+        match self.last.filter(|_| self.owed) {
+            Some(last) => (last + OUT_OF_VIEW_FRAME)
+                .saturating_duration_since(now)
+                .min(QUIET_WAIT),
+            None => QUIET_WAIT,
+        }
+    }
+
+    /// Nothing new came. Whether a change held back is due a frame now.
+    fn due(&mut self, now: Instant) -> bool {
+        let due = self.owed && self.wait(now).is_zero();
+        if due {
+            self.last = Some(now);
+            self.owed = false;
+        }
+        due
+    }
+}
+
+/// The question asked for a protected key: what is asked, for which session, and what happens to
+/// the answer. A wrong answer comes back as `error`, shown apart from the help text.
+fn key_prompt(path: &str, session: &str, host: &str, error: Option<&str>) -> Prompt {
+    let file = Path::new(path)
+        .file_name()
+        .map_or_else(|| path.to_string(), |n| n.to_string_lossy().into_owned());
+    let target = if host.is_empty() || host == session {
+        session.to_string()
+    } else {
+        format!("{session} ({host})")
+    };
+    Prompt {
+        name: Some(KEY_PROMPT_NAME.to_string()),
+        instruction: Some(format!(
+            "The key {file} for {target} is protected by a passphrase. Your key file is not changed."
+        )),
+        from_server: false,
+        error: error.map(str::to_string),
+        fields: vec![PromptField {
+            text: "Passphrase".to_string(),
+            echo: false,
+            hover: Some(path.to_string()),
+        }],
+    }
+}
+
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn a_repeated_password_question_says_whose_answer_was_refused() {
+        use super::*;
+        let ask = |text: &str, echo: bool| Prompt {
+            name: None,
+            instruction: None,
+            from_server: false,
+            error: None,
+            fields: vec![PromptField {
+                text: text.into(),
+                echo,
+                hover: None,
+            }],
+        };
+        let password = ask("admin@sw1's password: ", false);
+        let answered = vec!["admin@sw1's password: ".to_string()];
+        // The first time, with nothing saved.
+        assert_eq!(refusal_of(&password, &[], false), Refusal::None);
+        // The saved one was sent.
+        assert_eq!(refusal_of(&password, &[], true), Refusal::Saved);
+        // The user answered this same question.
+        assert_eq!(refusal_of(&password, &answered, false), Refusal::Typed);
+        assert_eq!(refusal_of(&password, &answered, true), Refusal::Typed);
+        // A different question, or one with a visible field, is not a refusal.
+        let other = ask("Verification code: ", false);
+        assert_eq!(refusal_of(&other, &answered, true), Refusal::None);
+        let shown = ask("Password: ", true);
+        assert_eq!(refusal_of(&shown, &[], true), Refusal::None);
+    }
+
     use super::*;
+
+    #[test]
+    fn frame_gate_holds_back_changes_out_of_view() {
+        let start = Instant::now();
+        let at = |ms: u64| start + Duration::from_millis(ms);
+        let mut gate = FrameGate::default();
+        // In view, every change is drawn.
+        assert!((0..10).all(|ms| gate.changed(at(ms), true)));
+        assert_eq!(gate.wait(at(9)), QUIET_WAIT);
+        // Out of view, one frame for each 50 ms at most.
+        let drawn: Vec<u64> = (10..100)
+            .filter(|&ms| gate.changed(at(ms), false))
+            .collect();
+        assert_eq!(drawn, [59]);
+        // The last change still gets its frame once 50 ms have passed since the last one.
+        assert_eq!(gate.wait(at(100)), Duration::from_millis(9));
+        assert!(!gate.due(at(100)));
+        assert!(gate.due(at(109)));
+        assert!(!gate.due(at(200)));
+        assert_eq!(gate.wait(at(200)), QUIET_WAIT);
+    }
+
+    /// A pane out of view, its device sending without pause, asks for about 20 frames a
+    /// second rather than one for each read, and its last output is still drawn.
+    #[test]
+    fn busy_pane_out_of_view_asks_for_few_frames() {
+        use linecon_engine::settings::Settings;
+        use std::io::Write;
+        use std::sync::atomic::AtomicUsize;
+
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let (sent_tx, sent_rx) = std::sync::mpsc::channel();
+        let (go_tx, go_rx) = std::sync::mpsc::channel::<()>();
+        std::thread::spawn(move || {
+            let (mut stream, _) = listener.accept().unwrap();
+            stream.set_nodelay(true).unwrap();
+            stream.write_all(b"ready\r\n").unwrap();
+            go_rx.recv().unwrap();
+            let start = Instant::now();
+            let mut line = 0;
+            while start.elapsed() < Duration::from_millis(600) {
+                line += 1;
+                stream
+                    .write_all(format!("line {line}\r\n").as_bytes())
+                    .unwrap();
+                std::thread::sleep(Duration::from_millis(2));
+            }
+            stream.write_all(b"last line\r\n").unwrap();
+            sent_tx.send(line).unwrap();
+            std::thread::sleep(Duration::from_secs(30));
+        });
+        let frames = Arc::new(AtomicUsize::new(0));
+        let counted = frames.clone();
+        // Whether a frame was asked for once the last line was on the grid.
+        let watched: Arc<std::sync::OnceLock<Arc<PaneShared>>> = Arc::default();
+        let last_drawn = Arc::new(AtomicBool::new(false));
+        let (watching, drawn) = (watched.clone(), last_drawn.clone());
+        let spec = PaneSpec {
+            key_passphrase: None,
+            name: "console".into(),
+            session_id: None,
+            settings: Settings::raw("127.0.0.1", port),
+            policy: AlgorithmPolicy::modern(),
+            log: None,
+            log_at_start: false,
+            scrollback: 1000,
+            copy_on_select: true,
+            auto_reconnect: false,
+            accept_weak: false,
+            trust_new_host_keys: false,
+            password: None,
+        };
+        let pane = Pane::new(
+            spec,
+            Arc::new(move || {
+                counted.fetch_add(1, Ordering::SeqCst);
+                if let Some(shared) = watching.get() {
+                    let core = shared.core.lock().unwrap();
+                    if core.visible_lines().iter().any(|l| l.contains("last line")) {
+                        drawn.store(true, Ordering::SeqCst);
+                    }
+                }
+            }),
+        );
+        let _ = watched.set(pane.shared.clone());
+        let sees = |text: &str| {
+            let core = pane.shared.core.lock().unwrap();
+            core.visible_lines().iter().any(|l| l.contains(text))
+        };
+        let deadline = Instant::now() + Duration::from_secs(20);
+        while !sees("ready") {
+            assert!(Instant::now() < deadline, "the device never connected");
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        pane.shared.out_of_view.store(true, Ordering::Relaxed);
+        std::thread::sleep(Duration::from_millis(150));
+        frames.store(0, Ordering::SeqCst);
+        let start = Instant::now();
+        go_tx.send(()).unwrap();
+        let lines = sent_rx.recv_timeout(Duration::from_secs(20)).unwrap();
+        // A frame is asked for once the last line is on the grid, however slow the machine.
+        let deadline = Instant::now() + Duration::from_secs(20);
+        while !last_drawn.load(Ordering::SeqCst) {
+            assert!(
+                Instant::now() < deadline,
+                "no frame was asked for the last output"
+            );
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        let asked = frames.load(Ordering::SeqCst);
+        // One frame for each 50 ms at most, so about 12 for the 600 ms of output, plus the
+        // first and the last. No lower bound: on a loaded machine the pump can be late and
+        // read the whole stream at once, and one frame then covers it all.
+        let allowed = start.elapsed().as_millis() / 50 + 3;
+        assert!(
+            asked as u128 <= allowed,
+            "{asked} frames asked for, {allowed} allowed, while {lines} lines arrived out of view"
+        );
+    }
 
     use linecon_engine::PromptField;
 
@@ -746,11 +1313,58 @@ mod tests {
             name: None,
             instruction: None,
             from_server: false,
+            error: None,
             fields: vec![PromptField {
                 text: text.to_string(),
                 echo,
+                hover: None,
             }],
         }
+    }
+
+    /// Windows says "already exists" when a plain file sits where the log folder's parent
+    /// should be. The message must still say the folder is not a folder.
+    #[test]
+    fn a_file_in_the_log_path_is_called_not_a_folder_whatever_the_error_kind() {
+        let base = std::env::temp_dir().join(format!("linecon-logpath-{}", std::process::id()));
+        std::fs::create_dir_all(&base).unwrap();
+        let file = base.join("not-a-folder");
+        std::fs::write(&file, b"").unwrap();
+        let already = std::io::Error::from(std::io::ErrorKind::AlreadyExists);
+        let text = plain_log_error(&already, &file.join("logs"));
+        let _ = std::fs::remove_dir_all(&base);
+        assert!(text.contains("not a folder"), "{text}");
+    }
+
+    #[test]
+    fn the_key_prompt_names_the_key_and_the_session_and_not_putty() {
+        let p = key_prompt(
+            "/home/sam/.ssh/keys/lab/id_ed25519_core",
+            "core-sw1",
+            "10.0.0.1",
+            None,
+        );
+        let text = p.instruction.unwrap();
+        assert!(text.contains("id_ed25519_core"), "{text}");
+        assert!(!text.contains("/home/sam"), "{text}");
+        assert!(
+            text.contains("core-sw1") && text.contains("10.0.0.1"),
+            "{text}"
+        );
+        assert!(
+            !text.contains("PuTTY") && !text.contains("converted"),
+            "{text}"
+        );
+        assert_eq!(p.fields[0].text, "Passphrase");
+        // The full path is a hover away, not in the label.
+        assert_eq!(
+            p.fields[0].hover.as_deref(),
+            Some("/home/sam/.ssh/keys/lab/id_ed25519_core")
+        );
+        assert!(p.error.is_none());
+        let p = key_prompt("id", "core-sw1", "core-sw1", Some("nope"));
+        assert_eq!(p.error.as_deref(), Some("nope"));
+        assert!(!p.instruction.unwrap().contains("core-sw1 (core-sw1)"));
     }
 
     #[test]
@@ -799,30 +1413,150 @@ mod tests {
     #[test]
     fn answers_only_a_first_hidden_password_prompt() {
         let password = prompt("admin@sw1's password: ", false);
-        assert!(should_auto_answer(&password, false, false));
-        assert!(should_auto_answer(
-            &prompt("Password: ", false),
-            false,
-            false
-        ));
+        assert!(auto_answer_kind(&password, false, false).is_some());
+        assert!(auto_answer_kind(&prompt("Password: ", false), false, false).is_some());
         // A rejected password goes to the user rather than being retried.
-        assert!(!should_auto_answer(&password, true, false));
+        assert!(auto_answer_kind(&password, true, false).is_none());
         // A jump host's prompt must not get the target's password.
-        assert!(!should_auto_answer(&password, false, true));
-        assert!(!should_auto_answer(
-            &prompt("login as: ", true),
-            false,
-            false
+        assert!(auto_answer_kind(&password, false, true).is_none());
+        assert!(auto_answer_kind(&prompt("login as: ", true), false, false).is_none());
+        assert!(auto_answer_kind(&prompt("Passphrase for key: ", false), false, false).is_none());
+        assert!(auto_answer_kind(&prompt("Verification code: ", false), false, false).is_none());
+    }
+
+    #[test]
+    fn the_saved_password_is_looked_up_only_for_a_prompt_it_answers() {
+        use std::sync::atomic::{AtomicUsize, Ordering};
+        let calls = Arc::new(AtomicUsize::new(0));
+        let counter = calls.clone();
+        let lookup: PasswordLookup = Arc::new(move || {
+            counter.fetch_add(1, Ordering::SeqCst);
+            Some(Zeroizing::new("pw".to_string()))
+        });
+        let ask = |p: &Prompt, tried, proxy| saved_answers(p, tried, proxy, None, Some(&lookup));
+        assert_eq!(
+            ask(&prompt("Passphrase for key: ", false), false, false),
+            None
+        );
+        assert_eq!(
+            ask(&prompt("Verification code: ", false), false, false),
+            None
+        );
+        let password = prompt("Password: ", false);
+        assert_eq!(ask(&password, true, false), None);
+        assert_eq!(ask(&password, false, true), None);
+        assert_eq!(calls.load(Ordering::SeqCst), 0);
+        assert_eq!(ask(&password, false, false), Some(vec!["pw".to_string()]));
+        assert_eq!(calls.load(Ordering::SeqCst), 1);
+    }
+
+    fn two_field(user: &str, user_echo: bool, pw: &str) -> Prompt {
+        let mut p = prompt(user, user_echo);
+        p.fields.push(PromptField {
+            text: pw.to_string(),
+            echo: false,
+            hover: None,
+        });
+        p
+    }
+
+    #[test]
+    fn a_username_and_password_asked_together_get_the_saved_login() {
+        let both = two_field("Username: ", true, "Password: ");
+        let kind = auto_answer_kind(&both, false, false);
+        assert_eq!(kind, Some(AutoAnswer::UserAndPassword));
+        assert_eq!(
+            kind.unwrap().answers(Some("admin"), "pw"),
+            Some(vec!["admin".to_string(), "pw".to_string()])
+        );
+        // No username to give: the person answers.
+        assert_eq!(kind.unwrap().answers(None, "pw"), None);
+        assert_eq!(kind.unwrap().answers(Some(""), "pw"), None);
+        // Once, and never through a jump host.
+        assert_eq!(auto_answer_kind(&both, true, false), None);
+        assert_eq!(auto_answer_kind(&both, false, true), None);
+    }
+
+    #[test]
+    fn other_two_field_prompts_still_go_to_the_person() {
+        for (a, a_echo, b) in [
+            ("Verification code: ", true, "Password: "),
+            ("Username: ", true, "Verification code: "),
+            ("Username: ", false, "Password: "),
+            ("New password: ", true, "Password: "),
+        ] {
+            let p = two_field(a, a_echo, b);
+            assert_eq!(auto_answer_kind(&p, false, false), None, "{a} {b}");
+        }
+        let mut three = two_field("Username: ", true, "Password: ");
+        three.fields.push(three.fields[1].clone());
+        assert_eq!(auto_answer_kind(&three, false, false), None);
+    }
+}
+
+/// The terminal notice for an engine log line that says a port forward did not start, or
+/// None for every other log line, which stay out of the terminal.
+pub(crate) fn forward_failure_notice(line: &str) -> Option<String> {
+    let line = line.trim();
+    let failed =
+        (line.starts_with("Local ") && line.contains("forwarding") && line.contains(" failed: "))
+            || (line.starts_with("Remote port forwarding from ") && line.ends_with(" refused"))
+            || line.starts_with("Failed to listen on port ")
+            || line.starts_with("Service lookup failed for ");
+    failed.then(|| {
+        // Host names can come from an imported session, so nothing that could steer the
+        // terminal gets through.
+        let line: String = line.chars().filter(|c| !c.is_control()).collect();
+        match line.strip_prefix("Remote port forwarding from ") {
+            Some(rest) => format!(
+                "\r\n[linecon0: the server refused port forward {}]\r\n",
+                rest.trim_end_matches(" refused")
+            ),
+            None => format!("\r\n[linecon0: port forward failed: {line}]\r\n"),
+        }
+    })
+}
+
+#[cfg(test)]
+mod forward_notice_tests {
+    use super::forward_failure_notice as notice;
+
+    #[test]
+    fn a_local_forward_that_cannot_listen_is_reported() {
+        let n = notice("Local port 8080 forwarding to 10.20.0.5:80 failed: Address already in use");
+        assert!(n.unwrap().contains(
+            "[linecon0: port forward failed: Local port 8080 forwarding to 10.20.0.5:80 failed: Address already in use]"
         ));
-        assert!(!should_auto_answer(
-            &prompt("Passphrase for key: ", false),
-            false,
-            false
-        ));
-        assert!(!should_auto_answer(
-            &prompt("Verification code: ", false),
-            false,
-            false
-        ));
+    }
+
+    #[test]
+    fn a_refused_remote_forward_is_reported() {
+        let n = notice("Remote port forwarding from 9000 refused").unwrap();
+        assert!(n.contains("[linecon0: the server refused port forward 9000]"));
+    }
+
+    #[test]
+    fn control_characters_in_a_host_name_never_reach_the_terminal() {
+        let n = notice("Local port 8080 forwarding to a\x1b[2Jb:80 failed: refused\x07").unwrap();
+        let body = n
+            .strip_prefix("\r\n")
+            .unwrap()
+            .strip_suffix("\r\n")
+            .unwrap();
+        assert!(!body.chars().any(char::is_control), "{body:?}");
+        let r = notice("Remote port forwarding from \x1b[2J9000 refused").unwrap();
+        let body = r
+            .strip_prefix("\r\n")
+            .unwrap()
+            .strip_suffix("\r\n")
+            .unwrap();
+        assert!(!body.chars().any(char::is_control), "{body:?}");
+    }
+
+    #[test]
+    fn other_log_lines_and_working_forwards_stay_out() {
+        assert!(notice("Local port 8080 forwarding to 10.20.0.5:80").is_none());
+        assert!(notice("Remote port forwarding from 9000 enabled").is_none());
+        assert!(notice("Server version: SSH-2.0-OpenSSH").is_none());
     }
 }

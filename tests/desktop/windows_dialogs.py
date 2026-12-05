@@ -51,6 +51,26 @@ def get_clipboard():
     return out.rstrip("\r\n")
 
 
+def wait_clipboard_change(timeout=10.0):
+    """Reads the clipboard once it no longer holds SENTINEL, or when the time runs out.
+
+    The copy happens in the app after the click, so on a slow machine it can land after a
+    fixed sleep. Waiting is not looser: the caller still compares the text exactly, and a
+    copy that never happens still reads SENTINEL and fails. The delay is printed when it
+    passes 2 seconds, so a slow copy shows up in the log before it turns into a failure.
+    """
+    start = time.monotonic()
+    got = get_clipboard()
+    while got == SENTINEL and time.monotonic() - start < timeout:
+        time.sleep(0.25)
+        got = get_clipboard()
+    waited = time.monotonic() - start
+    wait_clipboard_change.waited = waited
+    if waited > 2:
+        print(f"INFO  the copy took {waited:.1f}s to reach the clipboard", flush=True)
+    return got
+
+
 def screenshot(path):
     ImageGrab.grab(all_screens=True).save(path)
 
@@ -236,7 +256,7 @@ def paste_checks(window, device):
     set_clipboard_text(many)
     device.take()
     keyboard.send_keys("+{INSERT}", pause=0.05)
-    hit = wait_text(window, "Paste 2 lines?")
+    hit = wait_text(window, "Paste 2 lines")
     device.record("a multi-line paste asks first", bool(hit), f": {hit[:1]}")
     if not hit:
         screenshot("press-paste-card-missing.png")
@@ -244,12 +264,12 @@ def paste_checks(window, device):
     time.sleep(1)
     device.record("nothing is sent while the paste card is open", device.take() == b"")
     press(window, "Cancel")
-    device.record("the paste card closes on Cancel", wait_gone(window, "Paste 2 lines?"))
+    device.record("the paste card closes on Cancel", wait_gone(window, "Paste 2 lines"))
     time.sleep(1)
     device.record("cancelling a multi-line paste sends nothing", device.take() == b"")
 
     keyboard.send_keys("+{INSERT}", pause=0.05)
-    hit = wait_text(window, "Paste 2 lines?")
+    hit = wait_text(window, "Paste 2 lines")
     device.record("the paste card shows again", bool(hit))
     if not hit:
         return
@@ -338,7 +358,7 @@ def main():
 
     app = Application(backend="uia").start(exe, timeout=30, wait_for_idle=False)
     try:
-        window = app.window(title="linecon0")
+        window = app.window(title_re="(.* - )?linecon0$")
         window.wait("visible ready", timeout=60)
         window.set_focus()
 
@@ -378,14 +398,29 @@ def main():
         time.sleep(0.3)
         mouse.release(coords=(x_to, y0))
         time.sleep(1)
-        got = get_clipboard()
+        got = wait_clipboard_change()
         device.record("dragging over a word copies exactly that word", got == "beta", f": clipboard {got!r}")
 
         set_clipboard(SENTINEL)
-        mouse.double_click(coords=(cell_x(g, 14, 0.5), cell_y(g, 0)))
+        # Rest the pointer on the word first, as the drag does: the window sees the pointer
+        # over the terminal for a frame before the two clicks arrive.
+        word = (cell_x(g, 14, 0.5), cell_y(g, 0))
+        mouse.move(coords=word)
+        time.sleep(0.5)
+        clicked_at = time.monotonic()
+        mouse.double_click(coords=word)
+        click_took = time.monotonic() - clicked_at
         time.sleep(1)
-        got = get_clipboard()
-        device.record("double-clicking a word copies that word", got == "gamma", f": clipboard {got!r}")
+        got = wait_clipboard_change()
+        # The app counts a double-click from its frame times, so a stalled frame between the
+        # two clicks (over 0.3 s) reads as two single clicks. These numbers tell that apart
+        # from a slow copy when the check fails.
+        device.record(
+            "double-clicking a word copies that word",
+            got == "gamma",
+            f": clipboard {got!r}, double_click call took {click_took:.2f}s, "
+            f"waited {wait_clipboard_change.waited:.1f}s for the clipboard",
+        )
 
         set_clipboard(SENTINEL)
         mouse.click(coords=(cell_x(g, 3, 0.5), cell_y(g, 1)))

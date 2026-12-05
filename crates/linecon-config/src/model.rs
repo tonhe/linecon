@@ -2,7 +2,7 @@ use serde::{Deserialize, Serialize};
 
 pub type Id = u64;
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize, Default)]
 #[serde(rename_all = "lowercase")]
 pub enum Protocol {
     #[default]
@@ -41,6 +41,28 @@ pub enum LogRotate {
     Never,
     Daily,
     Hourly,
+}
+
+/// What a right-click in the terminal does.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
+#[serde(rename_all = "lowercase")]
+pub enum RightClick {
+    /// Paste, as PuTTY does.
+    #[default]
+    Paste,
+    /// Open a menu with Copy and Paste.
+    Menu,
+}
+
+/// What the Backspace key sends. Ctrl+Backspace sends the other one.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
+#[serde(rename_all = "lowercase")]
+pub enum BackspaceKey {
+    /// Delete, `^?` (0x7f). What most Unix and Linux hosts expect.
+    #[default]
+    Delete,
+    /// Backspace, `^H` (0x08). What some switches and older systems expect.
+    CtrlH,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
@@ -82,6 +104,12 @@ pub struct Overrides {
     pub scrollback_lines: Option<u32>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub copy_on_select: Option<bool>,
+    /// What a right-click in the terminal does.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub right_click: Option<RightClick>,
+    /// Which byte the Backspace key sends.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub backspace_key: Option<BackspaceKey>,
     /// Colors link states and addresses in what a device prints.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub highlight_keywords: Option<bool>,
@@ -206,11 +234,58 @@ pub struct Identity {
     pub use_agent: bool,
     /// True if a password has been saved for this identity.
     pub has_password: bool,
+    /// True if the passphrase for `key_file` has been saved, under
+    /// [`Identity::key_passphrase_secret_key`]. Left out of the file when
+    /// false, so configs without a saved passphrase stay byte for byte the same.
+    #[serde(skip_serializing_if = "is_false")]
+    pub has_key_passphrase: bool,
+}
+
+/// Replaces a leading `~/` with `home`. Anything else, or no known home, is left as typed.
+pub fn expand_home(path: &str, home: Option<&std::path::Path>) -> String {
+    match (path.strip_prefix("~/"), home) {
+        (Some(rest), Some(home)) => home.join(rest).display().to_string(),
+        _ => path.to_string(),
+    }
+}
+
+fn is_false(value: &bool) -> bool {
+    !*value
 }
 
 impl Identity {
+    /// True for a login nothing has been entered into: still named "New login" (or unnamed),
+    /// with no username, key file, agent use or saved secret.
+    pub fn is_blank(&self) -> bool {
+        (self.name.is_empty() || self.name == "New login")
+            && self.username.is_empty()
+            && self.key_file.is_empty()
+            && !self.use_agent
+            && !self.has_password
+            && !self.has_key_passphrase
+    }
+
+    /// The key file path as the engine and the file system need it: PuTTY takes a path
+    /// literally, unlike a shell, so a leading `~/` becomes the home folder.
+    pub fn key_path(&self) -> String {
+        expand_home(
+            &self.key_file,
+            directories::BaseDirs::new().as_ref().map(|d| d.home_dir()),
+        )
+    }
+
     pub fn secret_key(&self) -> String {
         format!("identity-{}", self.id)
+    }
+
+    /// Where the saved key passphrase lives in the secret store.
+    pub fn key_passphrase_secret_key(&self) -> String {
+        format!("identity-{}-key", self.id)
+    }
+
+    /// A saved passphrase only counts while there is a key file to open.
+    pub fn uses_saved_key_passphrase(&self) -> bool {
+        self.has_key_passphrase && !self.key_file.is_empty()
     }
 }
 
@@ -223,6 +298,23 @@ pub enum Appearance {
     Auto,
     Light,
     Dark,
+}
+
+/// What the terminal bell does.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
+#[serde(rename_all = "lowercase")]
+pub enum Bell {
+    /// Nothing at all.
+    Off,
+    /// Flash the pane, and mark its tab and ask for attention when it is out of sight.
+    #[default]
+    Visual,
+}
+
+impl Bell {
+    fn is_default(&self) -> bool {
+        *self == Self::default()
+    }
 }
 
 /// Everything saved in the config file. Secrets are stored elsewhere by id.
@@ -239,10 +331,19 @@ pub struct Config {
     /// Browse sessions in the session manager, with no sidebar at all.
     #[serde(skip_serializing_if = "std::ops::Not::not")]
     pub use_session_manager: bool,
+    /// Close a tab, pane or the whole window without asking, even with sessions connected.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub skip_close_confirm: bool,
     /// Remember the key of a host seen for the first time without asking. A key that differs
     /// from a remembered one always asks.
     #[serde(skip_serializing_if = "std::ops::Not::not")]
     pub trust_new_host_keys: bool,
+    /// What a device's bell does.
+    #[serde(skip_serializing_if = "Bell::is_default")]
+    pub bell: Bell,
+    /// The terminal's font family, when it is not the built-in one. Only written once chosen.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub terminal_font: Option<String>,
     /// Settings applied at the root, beneath every folder.
     pub settings: Overrides,
     pub next_id: Id,
@@ -261,7 +362,10 @@ impl Default for Config {
             mcp_enabled: false,
             update_checks: None,
             use_session_manager: false,
+            skip_close_confirm: false,
             trust_new_host_keys: false,
+            bell: Bell::Visual,
+            terminal_font: None,
             settings: Overrides::default(),
             next_id: 1,
             identities: Vec::new(),
@@ -299,6 +403,41 @@ impl Config {
         };
         self.children_mut(parent)?.push(Node::Folder(folder));
         Some(id)
+    }
+
+    /// `base` if no row in `parent` has that name, otherwise `base 2`, `base 3` and so on.
+    pub fn free_name(&self, parent: Option<Id>, base: &str) -> String {
+        let siblings: &[Node] = match parent {
+            None => &self.nodes,
+            Some(id) => match self.find(id) {
+                Some(Node::Folder(f)) => &f.children,
+                _ => &[],
+            },
+        };
+        let taken = |name: &str| siblings.iter().any(|n| n.name() == name);
+        let mut name = base.to_string();
+        let mut n = 2;
+        while taken(&name) {
+            name = format!("{base} {n}");
+            n += 1;
+        }
+        name
+    }
+
+    /// Whether a row other than `id`, in the same folder, already has this name.
+    /// Sessions and folders share one list, so both count.
+    pub fn name_taken_beside(&self, id: Id, name: &str) -> bool {
+        let Some(parent) = self.parent_of(id) else {
+            return false;
+        };
+        let siblings: &[Node] = match parent {
+            None => &self.nodes,
+            Some(p) => match self.find(p) {
+                Some(Node::Folder(f)) => &f.children,
+                _ => &[],
+            },
+        };
+        siblings.iter().any(|n| n.id() != id && n.name() == name)
     }
 
     /// Adds a session, returning its id, or `None` if the parent is not a folder.
@@ -364,6 +503,24 @@ impl Config {
                 .sum()
         }
         usize::from(self.settings.identity == Some(id)) + count(&self.nodes, id)
+    }
+
+    /// How many sessions and folders name this login directly.
+    pub fn login_use(&self, id: Id) -> (usize, usize) {
+        fn count(nodes: &[Node], id: Id, acc: &mut (usize, usize)) {
+            for n in nodes {
+                match n {
+                    Node::Folder(f) => {
+                        acc.1 += usize::from(f.settings.identity == Some(id));
+                        count(&f.children, id, acc);
+                    }
+                    Node::Session(s) => acc.0 += usize::from(s.settings.identity == Some(id)),
+                }
+            }
+        }
+        let mut acc = (0, 0);
+        count(&self.nodes, id, &mut acc);
+        acc
     }
 
     /// Removes an identity and every reference to it, so nothing silently
@@ -533,8 +690,21 @@ fn find_in_subtree(node: &Node, id: Id) -> bool {
     }
 }
 
+#[cfg(test)]
+thread_local! {
+    /// How many nodes this thread's searches by id have looked at, for tests that check
+    /// work grows in step with the config rather than faster.
+    pub(crate) static NODES_SEARCHED: std::cell::Cell<u64> = const { std::cell::Cell::new(0) };
+}
+
+fn count_searched() {
+    #[cfg(test)]
+    NODES_SEARCHED.with(|n| n.set(n.get() + 1));
+}
+
 fn find(nodes: &[Node], id: Id) -> Option<&Node> {
     for node in nodes {
+        count_searched();
         if node.id() == id {
             return Some(node);
         }
@@ -549,6 +719,7 @@ fn find(nodes: &[Node], id: Id) -> Option<&Node> {
 
 fn find_mut(nodes: &mut [Node], id: Id) -> Option<&mut Node> {
     for node in nodes {
+        count_searched();
         if node.id() == id {
             return Some(node);
         }
@@ -584,6 +755,39 @@ mod tests {
             host: "sw1".into(),
             ..Default::default()
         }
+    }
+
+    /// The bell setting is only written once changed, so a file stays the same until then.
+    #[test]
+    fn bell_setting_round_trips() {
+        let default = crate::encode(&Config::default()).unwrap();
+        assert!(!default.contains("bell"), "{default}");
+        let quiet = Config {
+            bell: Bell::Off,
+            ..Default::default()
+        };
+        let text = crate::encode(&quiet).unwrap();
+        assert!(text.contains("bell = \"off\""), "{text}");
+        let back: Config = toml::from_str(&text).unwrap();
+        assert_eq!(back.bell, Bell::Off);
+        let old: Config = toml::from_str("next_id = 1").unwrap();
+        assert_eq!(old.bell, Bell::Visual);
+    }
+
+    #[test]
+    fn terminal_font_is_written_only_once_chosen() {
+        let default = crate::encode(&Config::default()).unwrap();
+        assert!(!default.contains("terminal_font"), "{default}");
+        let chosen = Config {
+            terminal_font: Some("Fira Mono".into()),
+            ..Default::default()
+        };
+        let text = crate::encode(&chosen).unwrap();
+        assert!(text.contains("terminal_font = \"Fira Mono\""), "{text}");
+        let back: Config = toml::from_str(&text).unwrap();
+        assert_eq!(back.terminal_font.as_deref(), Some("Fira Mono"));
+        let old: Config = toml::from_str("next_id = 1").unwrap();
+        assert_eq!(old.terminal_font, None);
     }
 
     #[test]

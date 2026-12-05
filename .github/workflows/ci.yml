@@ -6,6 +6,12 @@ on:
     tags: ["v*"]
   pull_request:
 
+# A new push to a pull request cancels that pull request's older run. Runs on main and on tags
+# each get their own group (the sha), so they are never cancelled.
+concurrency:
+  group: ${{ github.workflow }}-${{ github.event_name == 'pull_request' && github.event.pull_request.number || github.sha }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
 env:
   CARGO_TERM_COLOR: always
   # Empty except when building a tag, so release binaries name their release.
@@ -25,7 +31,7 @@ jobs:
       - run: cargo clippy --workspace --all-targets -- -D warnings
       # Only a tagged build has a real version, which turns on update checks.
       - name: Tests as a tagged build
-        run: cargo test -p linecon --bin linecon --locked
+        run: cargo test -p linecon --lib --locked
         env:
           LINECON_RELEASE: v0.0.0-alpha.0
       - name: Licence notices are current
@@ -45,14 +51,13 @@ jobs:
     name: ${{ matrix.name }}
     strategy:
       fail-fast: false
+      # macOS runners are scarce, and macos-15-intel the scarcest. A pull request builds on
+      # macOS arm64 only; macOS x64 builds on main and on tags, before any release.
       matrix:
-        include:
-          - { name: linux-x64, os: ubuntu-22.04, require_docker: "1" }
-          - { name: linux-arm64, os: ubuntu-22.04-arm, require_docker: "1" }
-          - { name: macos-arm64, os: macos-15 }
-          - { name: macos-x64, os: macos-15-intel }
-          # 2025 (build 26100): older Windows ignores the console policy in the manifest, so the launch check needs it.
-          - { name: windows-x64, os: windows-2025 }
+        include: >-
+          ${{ fromJSON(format('[{0}{1}]',
+          '{"name":"linux-x64","os":"ubuntu-22.04","require_docker":"1"},{"name":"linux-arm64","os":"ubuntu-22.04-arm","require_docker":"1"},{"name":"macos-arm64","os":"macos-15"},{"name":"windows-x64","os":"windows-2022"}',
+          github.event_name != 'pull_request' && ',{"name":"macos-x64","os":"macos-15-intel"}' || '')) }}
     runs-on: ${{ matrix.os }}
     env:
       LINECON_REQUIRE_DOCKER: ${{ matrix.require_docker }}
@@ -72,7 +77,9 @@ jobs:
         run: cargo build --release --locked -p linecon
       - name: Smoke test release binary
         shell: bash
-        run: target/release/linecon --version
+        run: |
+          target/release/linecon --version
+          if [ "$RUNNER_OS" = Windows ]; then target/release/linecon-cli --version; fi
       - name: Command-line tests against the release binary
         # The protocol tests above run a debug build; this is the one that ships.
         if: runner.os == 'Linux'
@@ -134,8 +141,6 @@ jobs:
             dialogs-screen.png
             menus-screen.png
             launch-screen.png
-            launch-screen.png
-            menus-screen.png
             press-*.png
           if-no-files-found: ignore
       - name: Package
@@ -178,6 +183,12 @@ jobs:
           pattern: linecon-*
           path: dist
           merge-multiple: true
+      - name: Both Windows programs are here
+        # The window program and the console program ship together (#462).
+        run: |
+          for file in linecon-windows-x64.exe linecon-windows-x64-cli.exe; do
+            [ -s "dist/$file" ] || { echo "dist/$file is missing" >&2; exit 1; }
+          done
       - name: Sign the update manifest
         env:
           UPDATE_SIGNING_KEY: ${{ secrets.UPDATE_SIGNING_KEY }}

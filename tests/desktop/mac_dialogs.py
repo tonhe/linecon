@@ -131,6 +131,25 @@ def get_clipboard():
     return subprocess.run(["pbpaste"], capture_output=True).stdout.decode(errors="replace").rstrip("\r\n")
 
 
+def wait_clipboard_change(timeout=10.0):
+    """Reads the clipboard once it no longer holds SENTINEL, or when the time runs out.
+
+    The copy happens in the app after the click, so on a slow machine it can land after a
+    fixed sleep. Waiting is not looser: the caller still compares the text exactly, and a
+    copy that never happens still reads SENTINEL and fails. The delay is printed when it
+    passes 2 seconds, so a slow copy shows up in the log before it turns into a failure.
+    """
+    start = time.monotonic()
+    got = get_clipboard()
+    while got == SENTINEL and time.monotonic() - start < timeout:
+        time.sleep(0.25)
+        got = get_clipboard()
+    waited = time.monotonic() - start
+    if waited > 2:
+        print(f"INFO  the copy took {waited:.1f}s to reach the clipboard", flush=True)
+    return got
+
+
 def screenshot(path, region=None):
     cmd = ["screencapture", "-x"]
     if region:
@@ -183,6 +202,11 @@ class Window:
 
     def texts(self):
         return [t for _, texts, _ in self.elements() for t in texts]
+
+    def count(self, text):
+        """How many elements show this text. A label can carry it as both its name and its
+        value, so counting texts would count it twice."""
+        return sum(1 for _, texts, _ in self.elements() if text in texts)
 
     def frame(self):
         out = subprocess.run(["osascript", "-e", FRAME % self.pid], capture_output=True, text=True).stdout
@@ -302,7 +326,8 @@ class Checks:
 
     def clipboard(self, name, wanted):
         time.sleep(1)
-        got = get_clipboard()
+        # A copy can land late on a slow machine; the clear check reads the sentinel at once.
+        got = get_clipboard() if wanted == SENTINEL else wait_clipboard_change()
         self.check(name, got == wanted, f"clipboard {wanted!r}", f"clipboard {got!r}")
 
 
@@ -514,7 +539,11 @@ def run_once(binary, steps):
         chord("v", "command down")
         c.shows("the paste card shows again", "Paste 2 lines")
         c.device("Return on the paste card sends the lines", device, lambda: code(RETURN), b"conf t\rno ip route")
+        # The session is still connected, so closing its tab asks first.
         close_tab()
+        c.shows("closing the connected session's tab asks first", "The session is connected")
+        c.press("Close")
+        c.check("Close ends the raw session", device.closed.wait(10), "the connection closed", "still open")
 
         ssh_checks(c, sshd, user)
         if len(sys.argv) > 2:

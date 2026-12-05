@@ -22,6 +22,10 @@ pub(super) enum Chord {
     Command(&'static str),
     Ctrl(&'static str),
     Alt(&'static str),
+    /// Alt and Shift together, which is how Windows Terminal moves a pane divider.
+    AltShift(&'static str),
+    /// Command and Alt together (Cmd+Option on macOS, Ctrl+Shift+Alt elsewhere).
+    CommandAlt(&'static str),
 }
 
 impl Chord {
@@ -33,12 +37,20 @@ impl Chord {
             Chord::Ctrl(key) => format!("Ctrl+{key}"),
             Chord::Alt(key) if cfg!(target_os = "macos") => format!("⌥{}", arrow_name(key)),
             Chord::Alt(key) => format!("Alt+{}", arrow_name(key)),
+            Chord::AltShift(key) if cfg!(target_os = "macos") => format!("⌥⇧{}", arrow_name(key)),
+            Chord::AltShift(key) => format!("Alt+Shift+{}", arrow_name(key)),
+            Chord::CommandAlt(key) if cfg!(target_os = "macos") => format!("⌘⌥{}", arrow_name(key)),
+            Chord::CommandAlt(key) => format!("Ctrl+Shift+Alt+{}", arrow_name(key)),
         }
     }
 
     pub(super) fn key(self) -> Option<Key> {
         match self {
-            Chord::Command(key) | Chord::Ctrl(key) | Chord::Alt(key) => Key::from_name(key),
+            Chord::Command(key)
+            | Chord::Ctrl(key)
+            | Chord::Alt(key)
+            | Chord::AltShift(key)
+            | Chord::CommandAlt(key) => Key::from_name(key),
         }
     }
 
@@ -48,6 +60,11 @@ impl Chord {
             Chord::Command(_) => Modifiers::CTRL | Modifiers::SHIFT,
             Chord::Ctrl(_) => Modifiers::CTRL,
             Chord::Alt(_) => Modifiers::ALT,
+            Chord::AltShift(_) => Modifiers::ALT | Modifiers::SHIFT,
+            Chord::CommandAlt(_) if cfg!(target_os = "macos") => {
+                Modifiers::MAC_CMD | Modifiers::ALT
+            }
+            Chord::CommandAlt(_) => Modifiers::CTRL | Modifiers::SHIFT | Modifiers::ALT,
         }
     }
 
@@ -58,8 +75,17 @@ impl Chord {
             Chord::Command(key) => format!("Cmd+{key}"),
             Chord::Ctrl(key) => format!("Ctrl+{key}"),
             Chord::Alt(key) => format!("Alt+{key}"),
+            Chord::AltShift(key) => format!("Alt+Shift+{key}"),
+            Chord::CommandAlt(key) => format!("Cmd+Alt+{key}"),
         }
     }
+}
+
+/// Whether the events hold a press of `key` that is not an auto-repeat.
+pub(super) fn has_fresh_press(events: &[egui::Event], key: Key) -> bool {
+    events.iter().any(
+        |e| matches!(e, egui::Event::Key { key: k, pressed: true, repeat: false, .. } if *k == key),
+    )
 }
 
 fn arrow_name(key: &str) -> &str {
@@ -68,9 +94,11 @@ fn arrow_name(key: &str) -> &str {
 
 /// Copy and paste have to reach text fields, and those only hear the keys themselves. A menu
 /// taking the keys would swallow them, so these two name their shortcut without claiming it.
+/// Send Break does the same: a native key equivalent repeats while held, and the window's own
+/// key handling can tell a repeat from a press.
 #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
 pub(super) fn window_handles_keys(command: &Command) -> bool {
-    matches!(command, Command::Copy | Command::Paste)
+    matches!(command, Command::Copy | Command::Paste | Command::SendBreak)
 }
 
 pub(super) type MenuColumn = (&'static str, Vec<Option<MenuEntry>>);
@@ -83,8 +111,21 @@ fn item(label: &'static str, shortcut: Option<Chord>, command: Command) -> Optio
     })
 }
 
-/// Everything the menus offer. `None` is a separator.
-pub(super) fn menu_columns(updates: bool) -> Vec<MenuColumn> {
+/// Whether an item can carry a mark, so the native menu makes it a check item. Every
+/// command `App::menu_checked` can mark has to be here.
+pub(super) fn menu_checkable(command: &Command) -> bool {
+    matches!(
+        command,
+        Command::ShowSessionsInSidebar
+            | Command::ShowSessionsInWindow
+            | Command::ToggleSidebar
+            | Command::ToggleLogging
+    )
+}
+
+/// Everything the menus offer. `None` is a separator. `passphrase` is true when saved
+/// passwords are kept in the encrypted file, whose passphrase can be changed.
+pub(super) fn menu_columns(updates: bool, passphrase: bool) -> Vec<MenuColumn> {
     let mut app = vec![item("About linecon0", None, Command::About)];
     if updates {
         app.push(item("Check for Updates…", None, Command::CheckForUpdates));
@@ -95,8 +136,12 @@ pub(super) fn menu_columns(updates: bool) -> Vec<MenuColumn> {
         Some(Chord::Command(",")),
         Command::GlobalSettings,
     ));
+    if passphrase {
+        app.push(item("Change Passphrase…", None, Command::ChangePassphrase));
+    }
     let mut file = vec![
         item("New Tab", Some(Chord::Command("T")), Command::NewTab),
+        item("Reopen Last Sessions", None, Command::ReopenLastSessions),
         item(
             "Find or Connect…",
             Some(Chord::Command("K")),
@@ -129,6 +174,13 @@ pub(super) fn menu_columns(updates: bool) -> Vec<MenuColumn> {
         vec![
             item("Copy", Some(Chord::Command("C")), Command::Copy),
             item("Paste", Some(Chord::Command("V")), Command::Paste),
+            None,
+            item("Clear Scrollback", None, Command::ClearScrollback),
+            item(
+                "Clear Screen and Scrollback",
+                None,
+                Command::ClearScreenAndScrollback,
+            ),
         ],
     ));
     columns.push((
@@ -139,21 +191,20 @@ pub(super) fn menu_columns(updates: bool) -> Vec<MenuColumn> {
                 Some(Chord::Command("O")),
                 Command::SessionManager,
             ),
-            item(
-                "Toggle Sidebar",
-                Some(Chord::Command("B")),
-                Command::ToggleSidebar,
-            ),
+            item("Sidebar", Some(Chord::Command("B")), Command::ToggleSidebar),
             item(
                 "Focus Sidebar",
                 Some(Chord::Command("L")),
                 Command::FocusSidebar,
             ),
+            None,
+            item("Sessions in Sidebar", None, Command::ShowSessionsInSidebar),
             item(
-                "Switch Sidebar / Session Manager",
+                "Sessions in Separate Window",
                 None,
-                Command::ToggleSessionManagerPreference,
+                Command::ShowSessionsInWindow,
             ),
+            None,
             item(
                 "Command Palette…",
                 Some(Chord::Command("P")),
@@ -181,7 +232,7 @@ pub(super) fn menu_columns(updates: bool) -> Vec<MenuColumn> {
         "Session",
         vec![
             item("Reconnect", Some(Chord::Command("R")), Command::Reconnect),
-            item("Send Break", None, Command::SendBreak),
+            item("Send Break", Some(Chord::Command("J")), Command::SendBreak),
             None,
             item("Log Session", None, Command::ToggleLogging),
             item("Open Current Log", None, Command::OpenCurrentLog),
@@ -193,8 +244,63 @@ pub(super) fn menu_columns(updates: bool) -> Vec<MenuColumn> {
                 Command::SplitRight,
             ),
             item("Split Down", Some(Chord::Command("E")), Command::SplitDown),
+            item("Move Pane to New Tab", None, Command::MovePaneToNewTab),
+            None,
+            item("Make Panes Equal", None, Command::MakePanesEqual),
+            item(
+                "Move Divider Right",
+                Some(Chord::AltShift("ArrowRight")),
+                Command::MoveDivider(Direction::Right),
+            ),
+            item(
+                "Move Divider Left",
+                Some(Chord::AltShift("ArrowLeft")),
+                Command::MoveDivider(Direction::Left),
+            ),
+            item(
+                "Move Divider Down",
+                Some(Chord::AltShift("ArrowDown")),
+                Command::MoveDivider(Direction::Down),
+            ),
+            item(
+                "Move Divider Up",
+                Some(Chord::AltShift("ArrowUp")),
+                Command::MoveDivider(Direction::Up),
+            ),
+            None,
+            item("Zoom Pane", Some(Chord::Command("Z")), Command::ZoomPane),
+            item(
+                "Focus Pane Left",
+                Some(Chord::CommandAlt("ArrowLeft")),
+                Command::FocusPane(Direction::Left),
+            ),
+            item(
+                "Focus Pane Right",
+                Some(Chord::CommandAlt("ArrowRight")),
+                Command::FocusPane(Direction::Right),
+            ),
+            item(
+                "Focus Pane Up",
+                Some(Chord::CommandAlt("ArrowUp")),
+                Command::FocusPane(Direction::Up),
+            ),
+            item(
+                "Focus Pane Down",
+                Some(Chord::CommandAlt("ArrowDown")),
+                Command::FocusPane(Direction::Down),
+            ),
             None,
             item("Next Tab", Some(Chord::Ctrl("Tab")), Command::NextTab),
+            item(
+                "Move Tab Left",
+                Some(Chord::Command("PageUp")),
+                Command::MoveTabLeft,
+            ),
+            item(
+                "Move Tab Right",
+                Some(Chord::Command("PageDown")),
+                Command::MoveTabRight,
+            ),
             item(
                 "Next Pane",
                 Some(Chord::Alt("ArrowRight")),
@@ -208,6 +314,14 @@ pub(super) fn menu_columns(updates: bool) -> Vec<MenuColumn> {
         ],
     ));
     columns.push((
+        "Window",
+        vec![item(
+            "Move Tab to New Window",
+            None,
+            Command::MoveTabToNewWindow,
+        )],
+    ));
+    columns.push((
         "Help",
         vec![
             item("linecon0 Help", None, Command::OpenUrl(HELP)),
@@ -219,10 +333,67 @@ pub(super) fn menu_columns(updates: bool) -> Vec<MenuColumn> {
 }
 
 impl App {
+    pub(super) fn menu_columns(&self) -> Vec<MenuColumn> {
+        menu_columns(
+            self.update_key.is_some(),
+            self.vault.lock().unwrap().uses_file(),
+        )
+    }
+
+    /// Whether a menu item does anything right now. The sidebar items do nothing while the
+    /// sessions live in the separate window, the session items need an open session, and the
+    /// file browser needs an SSH one.
+    pub(super) fn menu_enabled(&self, command: &Command) -> bool {
+        let pane = self.focused_pane().and_then(|id| self.panes.get(&id));
+        match command {
+            Command::ToggleSidebar | Command::FocusSidebar => !self.config.use_session_manager,
+            Command::Reconnect
+            | Command::SendBreak
+            | Command::ClearScrollback
+            | Command::ClearScreenAndScrollback
+            | Command::ToggleLogging
+            | Command::OpenCurrentLog
+            | Command::SplitRight
+            | Command::SplitDown
+            | Command::NextPane
+            | Command::PreviousPane
+            | Command::Search
+            | Command::ClosePane => pane.is_some(),
+            Command::ToggleFiles => {
+                pane.is_some_and(|e| e.pane.spec.settings.get("Protocol") == Some("ssh"))
+            }
+            Command::MovePaneToNewTab => self.current_tab().is_some_and(|tab| {
+                let mut ids = Vec::new();
+                tab.layout.panes(&mut ids);
+                ids.len() > 1
+            }),
+            Command::ReopenLastSessions => self.reopen_offer_available(),
+            Command::MoveTabToNewWindow => self.tear_off_problem(self.current).is_none(),
+            _ => true,
+        }
+    }
+
+    /// Whether a menu item carries a mark: where the sessions are shown, whether the sidebar is
+    /// open, whether the focused session is being logged.
+    pub(super) fn menu_checked(&self, command: &Command) -> bool {
+        match command {
+            Command::ShowSessionsInSidebar => !self.config.use_session_manager,
+            Command::ShowSessionsInWindow => self.config.use_session_manager,
+            Command::ToggleSidebar => self.sidebar_open && !self.config.use_session_manager,
+            Command::ToggleLogging => self
+                .focused_pane()
+                .and_then(|id| self.panes.get(&id))
+                .is_some_and(|e| e.pane.is_logging()),
+            _ => false,
+        }
+    }
+
     /// The menu row, where menus live inside the window.
     pub(super) fn menu_bar(&mut self, ui: &mut Ui) {
         let mut chosen = None;
-        let columns = menu_columns(self.update_key.is_some());
+        let columns = self.menu_columns();
+        let tear_off_problem = self.tear_off_problem(self.current);
+        let targets = self.menu_move_targets(self.current);
         ui.horizontal_centered(|ui| {
             for (title, entries) in &columns {
                 ui.menu_button(*title, |ui| {
@@ -232,16 +403,31 @@ impl App {
                                 ui.separator();
                             }
                             Some(entry) => {
-                                let mut button = egui::Button::new(entry.label);
-                                if let Some(chord) = entry.shortcut {
-                                    button = button.shortcut_text(chord.text());
+                                let checked = self.menu_checked(&entry.command);
+                                let enabled = self.menu_enabled(&entry.command);
+                                let off = (entry.command == Command::MoveTabToNewWindow)
+                                    .then_some(tear_off_problem)
+                                    .flatten();
+                                let mut response = check_row(ui, entry, checked, enabled);
+                                if let Some(why) = off {
+                                    response = response.on_disabled_hover_text(why);
                                 }
-                                if ui.add(button).clicked() {
+                                if response.clicked() {
                                     chosen = Some(entry.command.clone());
                                     ui.close();
                                 }
                             }
                         }
+                    }
+                    if *title == "Window" && !targets.is_empty() {
+                        ui.menu_button("Move Tab to Window", |ui| {
+                            for (key, name) in &targets {
+                                if ui.button(name).clicked() {
+                                    chosen = Some(Command::MoveTabToWindow(*key));
+                                    ui.close();
+                                }
+                            }
+                        });
                     }
                 });
             }
@@ -252,11 +438,49 @@ impl App {
         }
     }
 
+    /// How a native menu item should look now, from the same answers the window's menus use.
+    pub(crate) fn native_item_state(&self, command: &Command) -> crate::native_menu::ItemState {
+        crate::native_menu::ItemState {
+            enabled: self.menu_enabled(command),
+            checked: self.menu_checked(command),
+        }
+    }
+
+    /// The windows the Window menu offers to move `window`'s active tab to: none when it
+    /// has no tab.
+    fn menu_move_targets(&self, window: usize) -> Vec<(u64, String)> {
+        if self.windows[window].tabs.is_empty() {
+            Vec::new()
+        } else {
+            self.move_targets(window)
+        }
+    }
+
+    /// Brings the native menus up to date with this frame's state. The menu bar acts on the
+    /// window in front, so it lists the windows that one's tab can move to.
+    pub(super) fn refresh_native_menu(&self) {
+        crate::native_menu::refresh(
+            |command| self.native_item_state(command),
+            &self.menu_move_targets(self.front()),
+        );
+    }
+
     /// Runs whatever was chosen from the native menus since the last frame.
     pub(super) fn poll_native_menu(&mut self, ctx: &egui::Context) {
-        for command in crate::native_menu::take_chosen() {
+        self.run_menu_commands(ctx, crate::native_menu::take_chosen());
+    }
+
+    /// The native menu bar belongs to no window, so what it runs acts on the one in front.
+    pub(super) fn run_menu_commands(&mut self, ctx: &egui::Context, commands: Vec<Command>) {
+        if commands.is_empty() {
+            return;
+        }
+        let drawn = self.current;
+        self.current = self.front();
+        for command in commands {
             self.run_command(ctx, command);
         }
+        self.current = drawn.min(self.windows.len() - 1);
     }
 
     pub(super) fn about_overlay(&mut self, ctx: &egui::Context, chrome: &Chrome) {
@@ -319,12 +543,62 @@ impl App {
     }
 }
 
+/// One menu item. Every item leaves a gutter on the left so the labels line
+/// up; an item that is on gets a check mark there. A filled row never means
+/// "on" (it is only the hover highlight).
+fn check_row(ui: &mut Ui, entry: &MenuEntry, checked: bool, enabled: bool) -> egui::Response {
+    let salt = egui::IdSalt::new("menu-check-gutter");
+    let side = ui.text_style_height(&egui::TextStyle::Button);
+    let mut label = entry.label.to_string();
+    let mut button = egui::Button::new((
+        egui::Atom::custom(salt, egui::vec2(side, side)),
+        entry.label,
+    ));
+    if let Some(chord) = entry.shortcut {
+        button = button.shortcut_text(chord.text());
+        label = format!("{label} {}", chord.text());
+    }
+    let shown = ui.add_enabled_ui(enabled, |ui| button.atom_ui(ui)).inner;
+    if checked {
+        if let Some(rect) = shown.rect(salt) {
+            let color = if enabled {
+                ui.visuals().strong_text_color()
+            } else {
+                ui.visuals().weak_text_color()
+            };
+            paint_check(ui, rect, color);
+        }
+    }
+    shown.response.widget_info(|| {
+        egui::WidgetInfo::selected(egui::Role::Button, enabled, checked, label.clone())
+    });
+    shown.response
+}
+
+/// A check mark drawn from two strokes, so it needs no font glyph.
+fn paint_check(ui: &Ui, rect: egui::Rect, color: egui::Color32) {
+    let c = rect.center();
+    let u = rect.height() * 0.28;
+    let stroke = egui::Stroke::new(1.6, color);
+    ui.painter().line_segment(
+        [c + egui::vec2(-u, 0.0), c + egui::vec2(-u * 0.35, u * 0.7)],
+        stroke,
+    );
+    ui.painter().line_segment(
+        [
+            c + egui::vec2(-u * 0.35, u * 0.7),
+            c + egui::vec2(u, -u * 0.8),
+        ],
+        stroke,
+    );
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
 
     fn chords() -> Vec<(&'static str, Chord)> {
-        menu_columns(true)
+        menu_columns(true, true)
             .into_iter()
             .flat_map(|(_, entries)| entries)
             .flatten()
@@ -342,12 +616,22 @@ mod tests {
         }
     }
 
+    /// A label that joins two things with a slash reads badly.
+    #[test]
+    fn no_menu_label_joins_two_names_with_a_slash() {
+        for (_, entries) in menu_columns(true, true) {
+            for entry in entries.into_iter().flatten() {
+                assert!(!entry.label.contains(" / "), "{}", entry.label);
+            }
+        }
+    }
+
     /// Everything the window has always answered to is still there.
     #[test]
     fn the_menus_name_every_shortcut() {
         let chords: Vec<Chord> = chords().into_iter().map(|(_, chord)| chord).collect();
         for key in [
-            ",", "B", "C", "D", "E", "F", "I", "K", "L", "O", "P", "R", "S", "T", "V", "W",
+            ",", "B", "C", "D", "E", "F", "I", "J", "K", "L", "O", "P", "R", "S", "T", "V", "W",
         ] {
             assert!(chords.contains(&Chord::Command(key)), "{key}");
         }
@@ -356,10 +640,38 @@ mod tests {
         assert!(chords.contains(&Chord::Alt("ArrowLeft")));
     }
 
+    /// Ctrl+Shift+PageUp and PageDown off macOS, as browsers and terminals use.
+    #[test]
+    fn the_session_menu_moves_tabs() {
+        let chords = chords();
+        assert!(chords.contains(&("Move Tab Left", Chord::Command("PageUp"))));
+        assert!(chords.contains(&("Move Tab Right", Chord::Command("PageDown"))));
+    }
+
+    fn press(repeat: bool) -> egui::Event {
+        egui::Event::Key {
+            key: Key::J,
+            physical_key: None,
+            pressed: true,
+            repeat,
+            modifiers: Modifiers::CTRL | Modifiers::SHIFT,
+        }
+    }
+
+    /// A held Send Break key sends one break, not a stream.
+    #[test]
+    fn a_repeated_key_is_not_a_fresh_press() {
+        assert!(has_fresh_press(&[press(false)], Key::J));
+        assert!(!has_fresh_press(&[press(true)], Key::J));
+        assert!(!has_fresh_press(&[], Key::J));
+        assert!(!has_fresh_press(&[press(false)], Key::K));
+    }
+
     #[test]
     fn native_menus_leave_copy_and_paste_to_the_window() {
         assert!(window_handles_keys(&Command::Copy));
         assert!(window_handles_keys(&Command::Paste));
+        assert!(window_handles_keys(&Command::SendBreak));
         assert!(!window_handles_keys(&Command::SessionSettings));
     }
 }

@@ -29,15 +29,18 @@ MENUS_RS = os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "..", 
 ENTRY = re.compile(r'item\(\s*"([^"]+)",\s*Some\(Chord::(\w+)\("([^"]+)"\)\),\s*Command::(\w+)')
 
 # Keys that are not one printable character: the character AppKit reports, and the key code.
-NAMED = {"Tab": ("\t", 48), "ArrowRight": ("", 124), "ArrowLeft": ("", 123)}
+NAMED = {"Tab": ("\t", 48), "ArrowRight": ("", 124), "ArrowLeft": ("", 123),
+         "ArrowDown": ("", 125), "ArrowUp": ("", 126),
+         "PageUp": ("\uf72c", 116), "PageDown": ("\uf72d", 121)}
 
-# AXMenuItemCmdModifiers: 0 is Command alone; 2 Option, 4 Control, 8 no Command.
-MODIFIERS = {"Command": 0, "Ctrl": 4 | 8, "Alt": 2 | 8}
+# AXMenuItemCmdModifiers: 0 is Command alone; 1 Shift, 2 Option, 4 Control, 8 no Command.
+MODIFIERS = {"Command": 0, "Ctrl": 4 | 8, "Alt": 2 | 8, "AltShift": 1 | 2 | 8, "CommandAlt": 2}
 
-# Copy and Paste leave their keys to the text fields, so they name the shortcut in the label.
-WINDOW_KEYS = {"Copy", "Paste"}
+# The commands whose keys the window keeps (window_handles_keys in menus.rs): their menu items
+# name the shortcut in the label and claim no key.
+HANDLED = re.compile(r"fn window_handles_keys\(.*?matches!\(command,([^)]*)\)", re.S)
 
-SYMBOLS = {"Command": "⌘", "Ctrl": "⌃", "Alt": "⌥"}
+SYMBOLS = {"Command": "⌘", "Ctrl": "⌃", "Alt": "⌥", "AltShift": "⌥⇧", "CommandAlt": "⌘⌥"}
 
 MENU_ITEMS = """
 set US to ASCII character 31
@@ -57,7 +60,7 @@ tell application "System Events"
   set p to first process whose unix id is %d
   set out to ""
   repeat with bar_item in menu bar items of menu bar 1 of p
-    set title to name of bar_item
+    set menu_title to name of bar_item
     try
       set entries to menu items of menu 1 of bar_item
     on error
@@ -66,7 +69,7 @@ tell application "System Events"
     repeat with e in entries
       set n to name of e
       if n is not missing value then
-        set out to out & title & US & n & US & my attr(e, "AXMenuItemCmdChar") & US & my attr(e, "AXMenuItemCmdModifiers") & US & my attr(e, "AXMenuItemCmdVirtualKey") & US & ((enabled of e) as text) & US & my attr(e, "AXMenuItemMarkChar") & RS
+        set out to out & menu_title & US & n & US & my attr(e, "AXMenuItemCmdChar") & US & my attr(e, "AXMenuItemCmdModifiers") & US & my attr(e, "AXMenuItemCmdVirtualKey") & US & ((enabled of e) as text) & US & my attr(e, "AXMenuItemMarkChar") & RS
       end if
     end repeat
   end repeat
@@ -98,6 +101,16 @@ tell application "System Events"
 end tell
 """
 
+FOCUSED_WINDOW = """
+tell application "System Events"
+  try
+    return title of (value of attribute "AXFocusedWindow" of (first process whose unix id is %d))
+  on error
+    return ""
+  end try
+end tell
+"""
+
 FRONT = 'tell application "System Events" to return name of first process whose frontmost is true'
 
 run = {}
@@ -112,13 +125,20 @@ def osascript(source):
     return done.stdout.rstrip("\n")
 
 
-def expected_shortcuts():
-    """Every menu item with a shortcut in menus.rs: (label, kind, key, command)."""
+def read_menus():
+    """Every menu item with a shortcut in menus.rs, (label, kind, key, command), and the
+    commands whose keys the window keeps."""
     with open(MENUS_RS, encoding="utf-8") as f:
-        found = ENTRY.findall(f.read())
-    if not found:
+        source = f.read()
+    found = ENTRY.findall(source)
+    handled = HANDLED.search(source)
+    if not found or not handled:
         raise RuntimeError(f"no shortcuts found in {MENUS_RS}; has its layout changed?")
+    WINDOW_KEYS.update(re.findall(r"Command::(\w+)", handled.group(1)))
     return found
+
+
+WINDOW_KEYS = set()
 
 
 def menu_items(pid):
@@ -148,8 +168,15 @@ def wanted(kind, key, command):
     """What the native menu should show for one shortcut: (label suffix, char, modifiers, key code)."""
     if command in WINDOW_KEYS:
         return f" ({SYMBOLS[kind]}{key})", "", "", None
+    if len(key) > 1 and key not in NAMED:
+        raise RuntimeError(f"menus.rs uses a key this check does not know: {key}; add it to NAMED")
     char, vkey = NAMED.get(key, (key, None))
     return "", char, str(MODIFIERS[kind]), vkey
+
+
+# Items macOS shows under its own name: since macOS 13 the app menu's ⌘, item reads
+# "Settings…" whatever the app calls it.
+RENAMED = {"Preferences…": "Settings…"}
 
 
 def shows(entry, items):
@@ -157,6 +184,9 @@ def shows(entry, items):
     label, kind, key, command = entry
     suffix, char, mods, vkey = wanted(kind, key, command)
     item = items.get(label + suffix)
+    if item is None and label in RENAMED:
+        # macOS renames some standard items itself.
+        item = items.get(RENAMED[label] + suffix)
     if item is None:
         near = [name for name in items if name.startswith(label)]
         return False, f"no item named {label + suffix!r}" + (f"; found {near}" if near else "")
@@ -185,7 +215,7 @@ def run_once(binary, steps):
     shutil.copy(binary, exe)
     open(os.path.join(home, "linecon.portable"), "w").close()
     run.update(home=home, settings_before=os.path.exists(USER_SETTINGS))
-    expected = expected_shortcuts()
+    expected = read_menus()
 
     app = subprocess.Popen([exe])
     window = Window(app.pid)
@@ -209,12 +239,12 @@ def run_once(binary, steps):
             steps.check(f"the menu shows {entry[0]}'s shortcut", ok, shortcut_text(entry), seen)
 
         # New Tab opens the picker. Pressed once it is open; a second run would close it again.
-        before = window.texts().count("New tab")
+        before = window.count("New tab")
         chord("t", "command down")
         time.sleep(1.5)
-        after = window.texts().count("New tab")
+        after = window.count("New tab")
         steps.check("Command+T opens the new tab picker once", after == before + 1,
-                    f"{before + 1} 'New tab' texts", f"{after}")
+                    f"{before + 1} elements showing 'New tab'", f"{after}")
         code(ESCAPE)
         time.sleep(1)
 
@@ -239,24 +269,29 @@ def run_once(binary, steps):
         code(ESCAPE)
         time.sleep(1)
 
-        # Session Settings opens the settings once. With no session they are the global ones;
-        # the sidebar has a "Global settings" button of its own, so the count goes up by one.
-        before = window.texts().count("Global settings")
+        # Session Settings opens the settings once. With no session they are the global ones,
+        # in a sheet with one "Close settings" button; a second press would close it again.
+        before = window.count("Close settings")
         chord("i", "command down")
         time.sleep(1.5)
-        after = window.texts().count("Global settings")
-        steps.check("Command+I opens Session Settings once", after == before + 1,
-                    f"{before + 1} 'Global settings' texts", f"{after}")
+        after = window.count("Close settings")
+        steps.check("Command+I opens Session Settings once", before == 0 and after == 1,
+                    "one 'Close settings' button", f"{before} before, {after} after")
         code(ESCAPE)
         time.sleep(1)
 
-        # The Session Manager opens with its search holding the keyboard.
+        # The Session Manager opens as the window in front. It is a window of its own, and
+        # eframe gives only the main window an accessibility tree, so from here the window is
+        # all there is to see. That its search has the keyboard is checked in ui_tests.rs
+        # (the_session_manager_opens_with_the_keyboard_in_its_search).
         chord("o", "command down")
-        time.sleep(1.5)
-        role, name, _ = focused(app.pid)
-        steps.check("Command+O opens the Session Manager with its search focused",
-                    name == "Search sessions", "'Search sessions' with the keyboard",
-                    f"{role or 'nothing'} {name!r}")
+        end = time.time() + 10
+        title = osascript(FOCUSED_WINDOW % app.pid)
+        while title != "linecon0 sessions" and time.time() < end:
+            time.sleep(0.5)
+            title = osascript(FOCUSED_WINDOW % app.pid)
+        steps.check("Command+O opens the Session Manager in front", title == "linecon0 sessions",
+                    "the window 'linecon0 sessions' in front", repr(title))
         if len(sys.argv) > 2:
             steps_module.screenshot(os.path.abspath(sys.argv[2]))
     finally:

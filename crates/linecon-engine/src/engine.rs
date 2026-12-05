@@ -50,6 +50,8 @@ pub enum Event {
 pub struct PromptField {
     pub text: String,
     pub echo: bool,
+    /// Longer detail shown when the label is hovered, such as a full file path.
+    pub hover: Option<String>,
 }
 
 #[derive(Debug, Clone)]
@@ -57,6 +59,8 @@ pub struct Prompt {
     pub name: Option<String>,
     pub instruction: Option<String>,
     pub from_server: bool,
+    /// Why the last answer was not accepted, drawn as an error under the field.
+    pub error: Option<String>,
     pub fields: Vec<PromptField>,
 }
 
@@ -200,12 +204,14 @@ unsafe extern "C" fn on_event(ev: *const sys::lc_event) -> usize {
                 fields.push(PromptField {
                     text: opt_string(*ev.prompt_text.add(i)).unwrap_or_default(),
                     echo: *ev.prompt_echo.add(i) != 0,
+                    hover: None,
                 });
             }
             Event::Prompt(Prompt {
                 name: opt_string(ev.str1),
                 instruction: opt_string(ev.text),
                 from_server: ev.arg != 0,
+                error: None,
                 fields,
             })
         }

@@ -27,6 +27,17 @@ fn csi_tilde(code: u8, m: Modifiers) -> Vec<u8> {
     }
 }
 
+/// What the Backspace key sends. Ctrl swaps to the other byte and Alt puts ESC in front.
+pub fn encode_backspace(m: Modifiers, setting: linecon_config::BackspaceKey) -> Vec<u8> {
+    let ctrl_h = setting == linecon_config::BackspaceKey::CtrlH;
+    let byte = if m.ctrl != ctrl_h { 0x08 } else { 0x7f };
+    if m.alt {
+        vec![0x1b, byte]
+    } else {
+        vec![byte]
+    }
+}
+
 /// Encodes a key press that does not produce text, or a control combination.
 pub fn encode_key(key: Key, m: Modifiers, mode: TermMode) -> Option<Vec<u8>> {
     let app = mode.contains(TermMode::APP_CURSOR);
@@ -63,14 +74,7 @@ pub fn encode_key(key: Key, m: Modifiers, mode: TermMode) -> Option<Vec<u8>> {
         }
         Key::Tab if m.shift => b"\x1b[Z".to_vec(),
         Key::Tab => b"\t".to_vec(),
-        Key::Backspace => {
-            let byte = if m.ctrl { 0x08 } else { 0x7f };
-            if m.alt {
-                vec![0x1b, byte]
-            } else {
-                vec![byte]
-            }
-        }
+        Key::Backspace => encode_backspace(m, linecon_config::BackspaceKey::Delete),
         Key::Escape => vec![0x1b],
         _ if m.ctrl => return encode_ctrl(key, m),
         _ => return None,
@@ -280,6 +284,20 @@ mod tests {
             [0x1b]
         );
         assert_eq!(encode_key(Key::C, NONE, TermMode::NONE), None);
+    }
+
+    #[test]
+    fn backspace_follows_the_setting() {
+        use linecon_config::BackspaceKey::{CtrlH, Delete};
+        assert_eq!(encode_backspace(NONE, Delete), [0x7f]);
+        assert_eq!(encode_backspace(NONE, CtrlH), [0x08]);
+        assert_eq!(encode_backspace(ctrl(), Delete), [0x08]);
+        assert_eq!(encode_backspace(ctrl(), CtrlH), [0x7f]);
+        let alt = Modifiers {
+            alt: true,
+            ..Modifiers::NONE
+        };
+        assert_eq!(encode_backspace(alt, CtrlH), [0x1b, 0x08]);
     }
 
     #[test]

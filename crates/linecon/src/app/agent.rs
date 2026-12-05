@@ -20,6 +20,9 @@ pub(super) struct Proposal {
 /// How long a proposal waits. Past this, what it was meant for may have moved on.
 pub(super) const PROPOSAL_LIFETIME: Duration = Duration::from_secs(300);
 
+/// How long Approve stays off after a different proposal takes the box.
+pub(super) const APPROVE_HOLD: Duration = Duration::from_millis(500);
+
 pub(super) const MAX_PENDING_PROPOSALS: usize = 5;
 
 pub(super) const MAX_REMEMBERED_PROPOSALS: usize = 100;
@@ -404,8 +407,24 @@ impl App {
     /// device can approve it by accident.
     pub(super) fn agent_proposal_overlay(&mut self, ctx: &egui::Context, chrome: &Chrome) {
         let Some(proposal) = self.agent_view.next_pending() else {
+            self.proposal_shown = None;
             return;
         };
+        // When one proposal gives way to the next in the same place, a click meant for the
+        // first must not land on the second: its buttons stay off for a moment.
+        // `None` is the first proposal shown, which has nothing to be mistaken for.
+        let swapped_at = match self.proposal_shown {
+            Some((id, at)) if id == proposal.id => at,
+            previous => {
+                let at = previous.map(|_| std::time::Instant::now());
+                self.proposal_shown = Some((proposal.id, at));
+                at
+            }
+        };
+        let held = swapped_at.is_some_and(|at| at.elapsed() < self.approve_hold);
+        if held {
+            ctx.request_repaint_after(self.approve_hold);
+        }
         let mut approved = None;
         // A person can change the text first. What they approve is what is sent.
         if self
@@ -427,6 +446,7 @@ impl App {
                     .inner_margin(Margin::same(14))
                     .show(ui, |ui| {
                         ui.set_width(460.0);
+                        self.proposal_card_right = ui.max_rect().right();
                         ui.label(
                             RichText::new(format!(
                                 "An agent wants to send this to {}",
@@ -434,39 +454,48 @@ impl App {
                             ))
                             .size(15.0),
                         );
-                        let lines = proposal.text.lines().count().max(1);
+                        let shown_text = match &self.proposal_edit {
+                            Some((_, text)) => text.as_str(),
+                            None => proposal.text.as_str(),
+                        };
+                        let lines = shown_text.lines().count().max(1);
                         ui.label(
                             RichText::new(format!(
                                 "{lines} line{}, {} bytes",
                                 if lines == 1 { "" } else { "s" },
-                                proposal.text.len()
+                                shown_text.len()
                             ))
                             .weak()
                             .size(12.0),
                         );
                         ui.add_space(4.0);
-                        let scrolled =
-                            egui::ScrollArea::vertical()
-                                .max_height(160.0)
-                                .show(ui, |ui| match &mut self.proposal_edit {
-                                    Some((_, text)) => {
-                                        ui.add(
-                                            TextEdit::multiline(text)
-                                                .font(egui::TextStyle::Monospace)
-                                                .desired_width(f32::INFINITY)
-                                                .desired_rows(3),
-                                        );
-                                    }
-                                    None => {
-                                        ui.label(
-                                            RichText::new(crate::mcp::display_input(
-                                                &proposal.text,
-                                            ))
+                        let mut area = egui::ScrollArea::vertical()
+                            .max_height(160.0)
+                            .auto_shrink([false, true]);
+                        if std::mem::take(&mut self.proposal_scroll_end) {
+                            area = area.vertical_scroll_offset(1.0e7);
+                        }
+                        let scope = ui.scope(|ui| {
+                            area.show(ui, |ui| match &mut self.proposal_edit {
+                                Some((_, text)) => {
+                                    ui.add(
+                                        TextEdit::multiline(text)
+                                            .font(egui::TextStyle::Monospace)
+                                            .desired_width(f32::INFINITY)
+                                            .desired_rows(3),
+                                    );
+                                }
+                                None => {
+                                    ui.label(
+                                        RichText::new(crate::mcp::display_input(&proposal.text))
                                             .monospace()
                                             .size(12.0),
-                                        );
-                                    }
-                                });
+                                    );
+                                }
+                            })
+                        });
+                        let scrolled = scope.inner;
+                        self.proposal_area = scope.response.rect;
                         // Approving needs the whole text to have been on screen.
                         let visible = scrolled.inner_rect.height();
                         let end_in_view = scrolled.content_size.y <= visible + 1.0
@@ -482,9 +511,16 @@ impl App {
                         };
                         if !all_seen {
                             ui.label(
-                                RichText::new("There is more below. Scroll to the end to approve.")
-                                    .color(ui.visuals().warn_fg_color)
-                                    .size(12.0),
+                                RichText::new(format!(
+                                    "There is more below. Scroll to the end to {}.",
+                                    if self.proposal_edit.is_some() {
+                                        "send"
+                                    } else {
+                                        "approve"
+                                    }
+                                ))
+                                .color(ui.visuals().warn_fg_color)
+                                .size(12.0),
                             );
                         }
                         ui.add_space(8.0);
@@ -493,7 +529,7 @@ impl App {
                             let editing = self.proposal_edit.is_some();
                             let approve = if editing { "Send edited" } else { "Approve" };
                             if ui
-                                .add_enabled(all_seen, egui::Button::new(approve))
+                                .add_enabled(all_seen && !held, egui::Button::new(approve))
                                 .clicked()
                             {
                                 approved = Some(true);
@@ -512,6 +548,8 @@ impl App {
                     });
             });
         if start_edit {
+            // Someone who has read to the end should not have to scroll again.
+            self.proposal_scroll_end = self.proposal_end_seen == Some(proposal.id);
             self.proposal_edit = Some((proposal.id, proposal.text.clone()));
         }
         if stop_edit {

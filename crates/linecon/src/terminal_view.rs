@@ -4,7 +4,7 @@ use alacritty_terminal::grid::{Dimensions, Scroll};
 use alacritty_terminal::index::{Boundary, Column, Direction, Line, Point, Side};
 use alacritty_terminal::selection::{Selection, SelectionType};
 use alacritty_terminal::term::cell::Flags;
-use alacritty_terminal::term::search::RegexSearch;
+use alacritty_terminal::term::search::{RegexIter, RegexSearch};
 use alacritty_terminal::term::TermMode;
 use alacritty_terminal::vte::ansi::{Color, CursorShape, NamedColor};
 use egui::{
@@ -34,6 +34,64 @@ pub struct Search {
     pub regex: bool,
     /// Capital letters must match capital letters.
     pub match_case: bool,
+    /// Where the bar was drawn and where the current match is, last frame.
+    pub bar: Option<Rect>,
+    pub match_rect: Option<Rect>,
+}
+
+/// Room kept between the search bar and the pane's edges.
+const BAR_MARGIN: f32 = 8.0;
+const BAR_WIDTH: f32 = 308.0;
+const BAR_HEIGHT: f32 = 38.0;
+
+/// Where the search bar goes in a pane: the top right corner, as wide as fits inside the
+/// pane, and the bottom right instead when the current match is under it.
+pub fn search_bar_rect(pane: Rect, current: Option<Rect>) -> Rect {
+    let width = BAR_WIDTH.min((pane.width() - 2.0 * BAR_MARGIN).max(0.0));
+    let at = |top: f32| {
+        Rect::from_min_size(
+            pos2(pane.right() - BAR_MARGIN - width, top),
+            vec2(width, BAR_HEIGHT),
+        )
+    };
+    let top = at(pane.top() + BAR_MARGIN);
+    match current {
+        Some(m) if m.intersects(top.expand(2.0)) => at(pane.bottom() - BAR_MARGIN - BAR_HEIGHT),
+        _ => top,
+    }
+}
+
+/// Screen rectangle of the current match's first line, if it is on screen.
+pub fn match_rect(
+    pane: &Pane,
+    rect: Rect,
+    font_size: f32,
+    ui: &Ui,
+    search: &Search,
+) -> Option<Rect> {
+    let (start, end) = search.current?;
+    let cell = cell_size(ui, &mono_font(font_size, false, false));
+    let core = pane.shared.core.lock().unwrap();
+    let row = start.line.0 + core.term.grid().display_offset() as i32;
+    if row < 0 || row >= core.term.screen_lines() as i32 {
+        return None;
+    }
+    let last = if end.line == start.line {
+        end.column.0
+    } else {
+        core.term.last_column().0
+    };
+    let origin = pos2(rect.left() + PADDING, rect.top() + PADDING);
+    Some(Rect::from_min_max(
+        pos2(
+            origin.x + start.column.0 as f32 * cell.x,
+            origin.y + row as f32 * cell.y,
+        ),
+        pos2(
+            origin.x + (last + 1) as f32 * cell.x,
+            origin.y + (row + 1) as f32 * cell.y,
+        ),
+    ))
 }
 
 /// The pattern the search engine is given for the typed text. It is escaped unless the
@@ -54,6 +112,32 @@ fn search_pattern(search: &Search) -> String {
     out
 }
 
+/// Most matches marked at once, so a pattern that matches everything stays cheap.
+const MAX_MARKS: usize = 1000;
+
+/// Every match of the search in the lines on screen, in order.
+pub fn visible_matches<T>(
+    term: &alacritty_terminal::Term<T>,
+    search: &Search,
+) -> Vec<(Point, Point)> {
+    if search.query.is_empty() {
+        return Vec::new();
+    }
+    let Ok(mut regex) = RegexSearch::new(&search_pattern(search)) else {
+        return Vec::new();
+    };
+    let offset = term.grid().display_offset() as i32;
+    let start = Point::new(Line(-offset), Column(0));
+    let end = Point::new(
+        Line(term.screen_lines() as i32 - 1 - offset),
+        term.last_column(),
+    );
+    RegexIter::new(start, end, Direction::Right, term, &mut regex)
+        .take(MAX_MARKS)
+        .map(|m| (*m.start(), *m.end()))
+        .collect()
+}
+
 /// What the view wants the app to do.
 #[derive(Default)]
 pub struct ViewOutput {
@@ -62,16 +146,25 @@ pub struct ViewOutput {
     pub typed: Vec<u8>,
     /// A multi-line paste waiting for confirmation.
     pub paste_to_confirm: Option<String>,
+    /// A command picked from the right-click menu, for this pane.
+    pub menu_command: Option<crate::app::Command>,
 }
 
 /// Only keys that do something here. Others go to the device: Ctrl+Shift+6 is how Cisco
 /// gear is escaped from.
 fn is_app_shortcut(key: egui::Key, m: Modifiers) -> bool {
-    use egui::Key::{B, C, D, E, F, I, K, O, P, R, S, T, V, W};
+    use egui::Key::{Pause, B, C, D, E, F, I, J, K, O, P, R, S, T, V, W};
     if cfg!(target_os = "macos") {
         m.mac_cmd
     } else {
-        m.ctrl && m.shift && matches!(key, B | C | D | E | F | I | K | O | P | R | S | T | V | W)
+        // Ctrl+Break is Send Break, as in PuTTY.
+        (m.ctrl && !m.shift && key == Pause)
+            || (m.ctrl
+                && m.shift
+                && matches!(
+                    key,
+                    B | C | D | E | F | I | J | K | O | P | R | S | T | V | W
+                ))
     }
 }
 
@@ -91,7 +184,7 @@ pub fn size_for(rect: Rect, cell: egui::Vec2) -> TermSize {
 
 fn mono_font(size: f32, bold: bool, italic: bool) -> FontId {
     let family = match (bold, italic) {
-        (false, false) => FontFamily::Monospace,
+        (false, false) => FontFamily::Name(style::MONO_REGULAR.into()),
         (true, false) => FontFamily::Name(style::MONO_BOLD.into()),
         (false, true) => FontFamily::Name(style::MONO_ITALIC.into()),
         (true, true) => FontFamily::Name(style::MONO_BOLD_ITALIC.into()),
@@ -123,6 +216,13 @@ fn flush_run(
     text.clear();
 }
 
+/// Settings that change what a key or a click does, followed live.
+#[derive(Debug, Clone, Copy, Default)]
+pub struct Prefs {
+    pub right_click: linecon_config::RightClick,
+    pub backspace_key: linecon_config::BackspaceKey,
+}
+
 /// Draws one pane and handles its input if it has focus.
 #[allow(clippy::too_many_arguments)]
 pub fn show(
@@ -133,6 +233,7 @@ pub fn show(
     theme: &Theme,
     font_size: f32,
     highlight: bool,
+    prefs: Prefs,
     focused: bool,
     search: &Search,
     selection_anchor: &mut Option<Point>,
@@ -173,9 +274,19 @@ pub fn show(
                 },
             );
         });
-        handle_keyboard(ui, pane, &mut output);
+        handle_keyboard(ui, pane, prefs, &mut output);
     }
-    handle_mouse(ui, &response, pane, rect, origin, cell, selection_anchor);
+    handle_mouse(
+        ui,
+        &response,
+        pane,
+        prefs,
+        rect,
+        origin,
+        cell,
+        selection_anchor,
+        &mut output,
+    );
 
     let core = pane.shared.core.lock().unwrap();
     let term = &core.term;
@@ -185,6 +296,13 @@ pub fn show(
     let selection = content.selection;
     let cursor = content.cursor;
     let mode = content.mode;
+    // Every match on screen gets a quiet mark while the bar is open; the current one stays
+    // strong.
+    let marks = if search.open {
+        visible_matches(term, search)
+    } else {
+        Vec::new()
+    };
     let mut run = String::new();
     let mut run_start = 0usize;
     let mut run_line = i32::MIN;
@@ -253,6 +371,10 @@ pub fn show(
         let in_match = search
             .current
             .is_some_and(|(a, b)| a <= point && point <= b);
+        let marked = !in_match && {
+            let first = marks.partition_point(|&(_, end)| end < point);
+            marks.get(first).is_some_and(|&(start, _)| start <= point)
+        };
         let width_cells = if c.flags.contains(Flags::WIDE_CHAR) {
             2.0
         } else {
@@ -266,6 +388,12 @@ pub fn show(
             fg = theme.background;
         } else if selected {
             painter.rect_filled(cell_rect, CornerRadius::ZERO, to_color32(theme.selection));
+        } else if marked {
+            painter.rect_filled(
+                cell_rect,
+                CornerRadius::ZERO,
+                to_color32(theme.ansi[3]).gamma_multiply(0.35),
+            );
         } else if !is_default_bg {
             painter.rect_filled(cell_rect, CornerRadius::ZERO, to_color32(bg));
         }
@@ -483,7 +611,7 @@ fn take_paste_request(ctx: &egui::Context, events: &[UiEvent]) -> bool {
     answered && live
 }
 
-fn handle_keyboard(ui: &mut Ui, pane: &Pane, output: &mut ViewOutput) {
+fn handle_keyboard(ui: &mut Ui, pane: &Pane, prefs: Prefs, output: &mut ViewOutput) {
     let mode = pane.shared.core.lock().unwrap().mode();
     let events = ui.ctx().input(|i| i.events.clone());
     let current_mods = ui.ctx().input(|i| i.modifiers);
@@ -587,7 +715,9 @@ fn handle_keyboard(ui: &mut Ui, pane: &Pane, output: &mut ViewOutput) {
                         continue;
                     }
                 }
-                if let Some(bytes) = keys::encode_key(key, modifiers, mode) {
+                if key == Key::Backspace {
+                    out.extend(keys::encode_backspace(modifiers, prefs.backspace_key));
+                } else if let Some(bytes) = keys::encode_key(key, modifiers, mode) {
                     out.extend(bytes);
                 } else if modifiers.alt && !modifiers.ctrl && !cfg!(target_os = "macos") {
                     // Alt+letter is ESC then the letter.
@@ -630,14 +760,18 @@ fn handle_mouse(
     ui: &mut Ui,
     response: &egui::Response,
     pane: &Pane,
+    prefs: Prefs,
     rect: Rect,
     origin: egui::Pos2,
     cell: egui::Vec2,
     anchor: &mut Option<Point>,
+    output: &mut ViewOutput,
 ) {
     let ctx = ui.ctx().clone();
     let pointer = ctx.input(|i| i.pointer.latest_pos());
     let mods = ctx.input(|i| i.modifiers);
+    let menu_chord = mods.command || mods.ctrl;
+    let menu_flag = response.id.with("menu-chord");
     let Some(pos) = pointer else { return };
     if !rect.contains(pos) && !response.dragged() && !ctx.input(|i| i.pointer.any_released()) {
         return;
@@ -763,6 +897,15 @@ fn handle_mouse(
         copy_selection(&ctx, pane);
     } else if response.clicked_by(PointerButton::Primary) {
         pane.shared.core.lock().unwrap().term.selection = None;
+    } else if response.clicked_by(PointerButton::Secondary)
+        && (prefs.right_click == linecon_config::RightClick::Menu || menu_chord)
+    {
+        // The menu itself is below; this click only gives the pane focus.
+        ctx.memory_mut(|m| m.request_focus(response.id));
+        if menu_chord {
+            let pass = ctx.cumulative_pass_nr();
+            ctx.data_mut(|d| d.insert_temp(menu_flag, pass));
+        }
     } else if response.clicked_by(PointerButton::Middle)
         || response.clicked_by(PointerButton::Secondary)
     {
@@ -771,6 +914,80 @@ fn handle_mouse(
         ctx.memory_mut(|m| m.request_focus(response.id));
         request_paste(&ctx);
     }
+    // With right-click set to paste, Ctrl+right-click (Cmd on a Mac) still opens the menu,
+    // as in PuTTY. It stays open until it closes.
+    let chord_since = ctx.data(|d| d.get_temp::<u64>(menu_flag));
+    let chord_open = chord_since.is_some();
+    if prefs.right_click == linecon_config::RightClick::Menu || chord_open {
+        response.context_menu(|ui| {
+            output.menu_command = pane_menu(ui, &ctx, pane);
+        });
+        // The menu only counts as open from the pass after the click.
+        if chord_since.is_some_and(|since| since < ctx.cumulative_pass_nr())
+            && !response.context_menu_opened()
+        {
+            ctx.data_mut(|d| d.remove::<u64>(menu_flag));
+        }
+    }
+}
+
+/// The right-click menu. Returns what the app has to do, when the pick is not the pane's own.
+fn pane_menu(ui: &mut Ui, ctx: &egui::Context, pane: &Pane) -> Option<crate::app::Command> {
+    use crate::app::Command;
+    let mut command = None;
+    let has_selection = pane
+        .shared
+        .core
+        .lock()
+        .unwrap()
+        .term
+        .selection_to_string()
+        .is_some_and(|t| !t.is_empty());
+    if ui
+        .add_enabled(has_selection, egui::Button::new("Copy"))
+        .clicked()
+    {
+        copy_selection(ctx, pane);
+        ui.close();
+    }
+    if ui.button("Paste").clicked() {
+        request_paste(ctx);
+        ui.close();
+    }
+    if ui.button("Select All").clicked() {
+        select_all(pane);
+        ui.close();
+    }
+    ui.separator();
+    for (label, pick) in [
+        ("Search", Command::Search),
+        ("Clear Scrollback", Command::ClearScrollback),
+        (
+            "Clear Screen and Scrollback",
+            Command::ClearScreenAndScrollback,
+        ),
+        ("Split Right", Command::SplitRight),
+        ("Split Down", Command::SplitDown),
+    ] {
+        if label == "Split Right" {
+            ui.separator();
+        }
+        if ui.button(label).clicked() {
+            command = Some(pick);
+            ui.close();
+        }
+    }
+    command
+}
+
+/// Selects everything the pane holds, scrollback included.
+fn select_all(pane: &Pane) {
+    let mut core = pane.shared.core.lock().unwrap();
+    let start = Point::new(core.term.topmost_line(), Column(0));
+    let end = Point::new(core.term.bottommost_line(), core.term.last_column());
+    let mut selection = Selection::new(SelectionType::Simple, start, Side::Left);
+    selection.update(end, Side::Right);
+    core.term.selection = Some(selection);
 }
 
 /// Finds the next match from the current one, scrolling it into view.
@@ -871,6 +1088,17 @@ mod tests {
             for key in [egui::Key::C, egui::Key::V, egui::Key::P, egui::Key::D] {
                 assert!(is_app_shortcut(key, ctrl_shift), "{key:?}");
             }
+        }
+    }
+
+    /// Send Break's keys are the program's, so they never reach the device as typed text.
+    #[test]
+    fn send_break_keys_are_kept_from_the_device() {
+        let ctrl_shift = Modifiers::CTRL | Modifiers::SHIFT;
+        if cfg!(target_os = "macos") {
+            assert!(is_app_shortcut(egui::Key::J, Modifiers::MAC_CMD));
+        } else {
+            assert!(is_app_shortcut(egui::Key::J, ctrl_shift));
         }
     }
 

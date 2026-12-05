@@ -6,7 +6,7 @@ use crate::securecrt_crypto::PendingPassword;
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 
-use crate::model::{Config, Id, Node, Overrides, Protocol, Snippet, Target};
+use crate::model::{BackspaceKey, Config, Id, Node, Overrides, Protocol, Snippet, Target};
 
 /// One session found in another tool's data.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
@@ -20,6 +20,8 @@ pub struct Imported {
     pub jump_host: String,
     pub baud: Option<u32>,
     pub legacy: bool,
+    /// The Backspace byte the source asked for, when it is not the default (DEL).
+    pub backspace: Option<BackspaceKey>,
     /// SecureCRT's encrypted password, if it had one.
     pub encrypted_password: String,
     /// The SecureCRT credential this login comes from, which sessions share deliberately.
@@ -64,6 +66,96 @@ impl ImportResult {
     }
 }
 
+/// What identifies a session across imports: protocol, name, address and login name.
+type SessionKey = (Protocol, String, String, Option<u16>, String, String);
+
+fn imported_key(session: &Imported) -> SessionKey {
+    let line = if is_share_path(&session.target.line) {
+        String::new()
+    } else {
+        session.target.line.clone()
+    };
+    (
+        session.target.protocol,
+        session.name.clone(),
+        session.target.host.clone(),
+        session.target.port,
+        line,
+        session.username.clone(),
+    )
+}
+
+/// True for "Imported from X" and the numbered copies, "Imported from X 2".
+fn is_import_folder(name: &str, source: &str) -> bool {
+    let base = format!("Imported from {source}");
+    match name.strip_prefix(&base) {
+        Some("") => true,
+        Some(rest) => rest
+            .strip_prefix(' ')
+            .is_some_and(|n| !n.is_empty() && n.bytes().all(|b| b.is_ascii_digit())),
+        None => false,
+    }
+}
+
+/// The positions in `result.sessions` that an earlier import of the same source already
+/// added: same name, address and user, inside a top-level "Imported from" folder.
+pub fn already_imported(config: &Config, result: &ImportResult) -> Vec<usize> {
+    fn collect(config: &Config, nodes: &[Node], keys: &mut std::collections::HashSet<SessionKey>) {
+        for node in nodes {
+            match node {
+                Node::Folder(f) => collect(config, &f.children, keys),
+                Node::Session(s) => {
+                    let user = s
+                        .settings
+                        .identity
+                        .and_then(|id| config.identity(id))
+                        .map(|i| i.username.clone())
+                        .unwrap_or_default();
+                    keys.insert((
+                        s.target.protocol,
+                        s.name.clone(),
+                        s.target.host.clone(),
+                        s.target.port,
+                        s.target.line.clone(),
+                        user,
+                    ));
+                }
+            }
+        }
+    }
+    let mut keys = std::collections::HashSet::new();
+    for node in &config.nodes {
+        if let Node::Folder(f) = node {
+            if is_import_folder(&f.name, &result.source) {
+                collect(config, &f.children, &mut keys);
+            }
+        }
+    }
+    if keys.is_empty() {
+        return Vec::new();
+    }
+    result
+        .sessions
+        .iter()
+        .enumerate()
+        .filter(|(_, s)| keys.contains(&imported_key(s)))
+        .map(|(i, _)| i)
+        .collect()
+}
+
+/// "Imported from X", or "Imported from X 2", 3 and on when that name is taken.
+fn import_folder_name(config: &Config, source: &str) -> String {
+    let base = format!("Imported from {source}");
+    let taken = |name: &str| config.nodes.iter().any(|n| n.name() == name);
+    if !taken(&base) {
+        return base;
+    }
+    (2..)
+        .map(|n| format!("{base} {n}"))
+        .find(|name| !taken(name))
+        .expect("an unused number")
+}
+
 /// Adds sessions under a new folder and returns its id. Existing entries are
 /// untouched, so importing twice gives two folders rather than altered sessions.
 pub fn apply(config: &mut Config, result: &ImportResult) -> Option<Id> {
@@ -80,7 +172,7 @@ pub fn apply_with_passwords(
     let root = config.fresh_id();
     let mut top = crate::Folder {
         id: root,
-        name: format!("Imported from {}", result.source),
+        name: import_folder_name(config, &result.source),
         ..Default::default()
     };
     // Sessions with no login of their own stop here, short of any saved one above.
@@ -172,6 +264,7 @@ pub fn apply_with_passwords(
         if session.legacy {
             settings.legacy_algorithms = Some(true);
         }
+        settings.backspace_key = session.backspace;
         children_at(&mut top, &at)
             .children
             .push(Node::Session(crate::SessionEntry {
@@ -424,6 +517,9 @@ fn putty_session(name: &str, get: &dyn Fn(&str) -> Option<String>) -> Option<Imp
         key_file: get("PublicKeyFile").unwrap_or_default(),
         ..Default::default()
     };
+    if get("BackspaceIsDelete").as_deref() == Some("0") {
+        session.backspace = Some(BackspaceKey::CtrlH);
+    }
     session.target.port = number("PortNumber")
         .and_then(|p| u16::try_from(p).ok())
         .filter(|p| *p != 0);
@@ -656,6 +752,9 @@ fn securecrt_session(
             .and_then(|p| u16::try_from(*p).ok())
             .filter(|p| *p != 0)
     };
+    if numbers.get("Backspace Sends Delete") == Some(&0) {
+        session.backspace = Some(BackspaceKey::CtrlH);
+    }
     match protocol.as_str() {
         "ssh2" | "ssh1" => {
             session.target.protocol = Protocol::Ssh;
@@ -1144,11 +1243,13 @@ pub fn import_bundle(config: &mut Config, text: &str) -> Result<BundleImport, St
         let existing = config
             .identities
             .iter()
-            // Never one with a saved password, which the file's hosts would then receive.
+            // Never one with a saved password, which the file's hosts would then receive,
+            // or a saved key passphrase, which would open the key for them without asking.
             .find(|i| {
                 i.username == identity.username
                     && i.key_file == identity.key_file
                     && !i.has_password
+                    && !i.has_key_passphrase
             })
             .map(|i| i.id);
         let id = existing.unwrap_or_else(|| {
@@ -1450,6 +1551,23 @@ mod bundle_tests {
     }
 
     #[test]
+    fn a_bundle_never_shares_a_login_with_a_saved_key_passphrase() {
+        let (mut source, ..) = sample();
+        for identity in &mut source.identities {
+            identity.has_password = false;
+            identity.has_key_passphrase = true;
+        }
+        let text = export_bundle(&source, None, true).unwrap();
+        assert!(!text.contains("has_key_passphrase"), "{text}");
+        let mut dest = source.clone();
+        let before = dest.identities.len();
+        assert_eq!(import_bundle(&mut dest, &text).unwrap().new_logins, before);
+        assert!(dest.identities[before..]
+            .iter()
+            .all(|i| !i.has_key_passphrase));
+    }
+
+    #[test]
     fn a_matching_login_with_no_saved_password_is_shared() {
         let (mut source, ..) = sample();
         for identity in &mut source.identities {
@@ -1519,39 +1637,36 @@ mod tests {
         );
     }
 
-    /// Adding the sessions of one import takes time in step with their number: ten times
-    /// the sessions costs about ten times as long, not a hundred.
+    /// Adding the sessions of one import does not search the config once for each of them,
+    /// which made a large import stall: work grew with the square of the sessions. Counted
+    /// in nodes looked at rather than timed, so a slow machine cannot fail it.
     #[test]
     fn a_large_import_is_added_without_stalling() {
-        let time = |count: usize| {
-            let result = ImportResult {
-                source: "SecureCRT".to_string(),
-                sessions: (0..count)
-                    .map(|i| Imported {
-                        name: format!("sw{i}"),
-                        target: Target {
-                            host: "sw.example".to_string(),
-                            ..Default::default()
-                        },
+        let count = 5_000;
+        let result = ImportResult {
+            source: "SecureCRT".to_string(),
+            sessions: (0..count)
+                .map(|i| Imported {
+                    name: format!("sw{i}"),
+                    folders: vec![format!("site{}", i % 10)],
+                    target: Target {
+                        host: "sw.example".to_string(),
                         ..Default::default()
-                    })
-                    .collect(),
-                ..Default::default()
-            };
-            let mut config = Config::default();
-            let start = std::time::Instant::now();
-            apply(&mut config, &result).unwrap();
-            start.elapsed()
+                    },
+                    ..Default::default()
+                })
+                .collect(),
+            ..Default::default()
         };
-        // The fastest of several runs, so a slow moment on a shared machine does not count,
-        // and sizes big enough that the small one is not a few milliseconds of noise. Quadratic
-        // work would cost 100 times as much for ten times the sessions; the limit is 40.
-        let best = |count: usize| (0..5).map(|_| time(count)).min().unwrap();
-        let few = best(20_000);
-        let many = best(200_000);
+        let mut config = Config::default();
+        crate::model::NODES_SEARCHED.with(|n| n.set(0));
+        apply(&mut config, &result).unwrap();
+        let searched = crate::model::NODES_SEARCHED.with(|n| n.get());
+        // A few looks per session is in step with the import. A search of the tree for
+        // each one is millions.
         assert!(
-            many < few * 40,
-            "200000 sessions took {many:?}, 20000 took {few:?}"
+            searched < 10 * count as u64,
+            "{count} sessions looked at {searched} nodes"
         );
     }
 
@@ -1724,6 +1839,63 @@ Match host never\n    User matched\n";
         assert_eq!(console.target.protocol, Protocol::Serial);
         assert_eq!(console.target.line, "COM3");
         assert_eq!(console.baud, Some(9600));
+        assert_eq!(core.backspace, None);
+        assert_eq!(console.backspace, None);
+    }
+
+    #[test]
+    fn putty_backspace_choice_is_carried_over() {
+        let ctrl_h = "HostName=10.9.9.9\nProtocol=ssh\nBackspaceIsDelete=0\n";
+        let s = parse_putty_file("old gear", ctrl_h).unwrap();
+        assert_eq!(s.backspace, Some(BackspaceKey::CtrlH));
+        let del = "HostName=10.9.9.9\nProtocol=ssh\nBackspaceIsDelete=1\n";
+        assert_eq!(parse_putty_file("new", del).unwrap().backspace, None);
+        let reg = "Windows Registry Editor Version 5.00\r\n\r\n[HKEY_CURRENT_USER\\Software\\SimonTatham\\PuTTY\\Sessions\\gear]\r\n\"HostName\"=\"10.9.9.9\"\r\n\"Protocol\"=\"ssh\"\r\n\"BackspaceIsDelete\"=dword:00000000\r\n";
+        assert_eq!(
+            parse_reg(reg).sessions[0].backspace,
+            Some(BackspaceKey::CtrlH)
+        );
+    }
+
+    #[test]
+    fn securecrt_backspace_choice_is_carried_over() {
+        let ctrl_h = "S:\"Protocol Name\"=SSH2\nS:\"Hostname\"=10.9.9.9\nD:\"Backspace Sends Delete\"=00000000\n";
+        let s = parse_securecrt(vec![], "old", ctrl_h).unwrap();
+        assert_eq!(s.backspace, Some(BackspaceKey::CtrlH));
+        let del = "S:\"Protocol Name\"=SSH2\nS:\"Hostname\"=10.9.9.9\nD:\"Backspace Sends Delete\"=00000001\n";
+        assert_eq!(parse_securecrt(vec![], "new", del).unwrap().backspace, None);
+        let unset = "S:\"Protocol Name\"=SSH2\nS:\"Hostname\"=10.9.9.9\n";
+        assert_eq!(
+            parse_securecrt(vec![], "none", unset).unwrap().backspace,
+            None
+        );
+    }
+
+    #[test]
+    fn an_imported_backspace_choice_lands_on_the_session() {
+        let mut config = Config::default();
+        let mut s = Imported {
+            name: "old".into(),
+            ..Default::default()
+        };
+        s.target.host = "10.9.9.9".into();
+        s.backspace = Some(BackspaceKey::CtrlH);
+        let result = ImportResult {
+            source: "PuTTY".into(),
+            sessions: vec![s],
+            skipped: 0,
+        };
+        apply(&mut config, &result).unwrap();
+        fn find(nodes: &[Node]) -> Option<&crate::SessionEntry> {
+            nodes.iter().find_map(|n| match n {
+                Node::Session(s) => Some(s),
+                Node::Folder(f) => find(&f.children),
+            })
+        }
+        assert_eq!(
+            find(&config.nodes).unwrap().settings.backspace_key,
+            Some(BackspaceKey::CtrlH)
+        );
     }
 
     #[test]
@@ -2257,5 +2429,54 @@ host = "other.example"
             .expect("the import panicked");
         // Refusing the file is as good as reading it.
         assert!(matches!(outcome, Ok(1) | Err(_)), "{outcome:?}");
+    }
+
+    fn host_result(hosts: &[&str]) -> ImportResult {
+        ImportResult {
+            source: "SSH config".into(),
+            sessions: hosts
+                .iter()
+                .map(|h| Imported {
+                    name: (*h).into(),
+                    username: "ops".into(),
+                    target: Target {
+                        host: format!("{h}.example"),
+                        ..Default::default()
+                    },
+                    ..Default::default()
+                })
+                .collect(),
+            skipped: 0,
+        }
+    }
+
+    #[test]
+    fn sessions_from_an_earlier_import_are_found() {
+        let mut config = Config::default();
+        assert!(already_imported(&config, &host_result(&["sw7"])).is_empty());
+        apply(&mut config, &host_result(&["sw7", "sw8"]));
+        let again = host_result(&["sw7", "sw9", "sw8"]);
+        assert_eq!(already_imported(&config, &again), [0, 2]);
+        // A different user is a different session, and so is a different source.
+        let mut other_user = host_result(&["sw7"]);
+        other_user.sessions[0].username = "root".into();
+        assert!(already_imported(&config, &other_user).is_empty());
+        let mut other_source = host_result(&["sw7"]);
+        other_source.source = "PuTTY".into();
+        assert!(already_imported(&config, &other_source).is_empty());
+    }
+
+    #[test]
+    fn a_second_copy_gets_a_numbered_folder() {
+        let mut config = Config::default();
+        let first = apply(&mut config, &host_result(&["sw7"])).unwrap();
+        let second = apply(&mut config, &host_result(&["sw7"])).unwrap();
+        let third = apply(&mut config, &host_result(&["sw7"])).unwrap();
+        let name = |id| config.find(id).unwrap().name().to_string();
+        assert_eq!(name(first), "Imported from SSH config");
+        assert_eq!(name(second), "Imported from SSH config 2");
+        assert_eq!(name(third), "Imported from SSH config 3");
+        // Copies count as already imported too.
+        assert_eq!(already_imported(&config, &host_result(&["sw7"])), [0]);
     }
 }

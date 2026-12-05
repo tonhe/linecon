@@ -25,7 +25,7 @@ pub(super) fn host_key_buttons(
     terminal: Option<egui::Id>,
 ) -> Option<HostKeyVerdict> {
     let mut answer = None;
-    ui.horizontal(|ui| {
+    ui.horizontal_wrapped(|ui| {
         let trust = ui.button("Trust and remember");
         if trust.clicked() {
             answer = Some(HostKeyVerdict::AcceptAndStore);
@@ -58,19 +58,29 @@ pub(super) fn entry_policy(
         .map(|e| e.pane.spec.policy.clone())
         .unwrap_or_else(linecon_engine::algorithms::AlgorithmPolicy::legacy)
 }
+pub(super) use crate::pane::{is_password_field, is_username_field, Refusal};
 
-/// Is this field asking for a password? Passphrases and one-time codes are not
-/// things to save as a login.
-pub(super) fn is_password_field(field: &linecon_engine::PromptField) -> bool {
-    !field.echo && field.text.to_lowercase().contains("password")
+/// The label for a prompt field and its hover text. PuTTY asks for a key's passphrase with the
+/// whole path in the label, which wraps in a narrow pane, so that becomes "Passphrase" with the
+/// path on hover.
+fn field_label(field: &linecon_engine::PromptField) -> (String, Option<String>) {
+    let text = field.text.trim_end_matches([' ', ':']);
+    if field.hover.is_none() {
+        if let Some(path) = text
+            .strip_prefix("Passphrase for key \"")
+            .and_then(|rest| rest.strip_suffix('"'))
+        {
+            return ("Passphrase".to_string(), Some(path.to_string()));
+        }
+    }
+    (text.to_string(), field.hover.clone())
 }
 
-/// Is this field asking for a username?
-pub(super) fn is_username_field(field: &linecon_engine::PromptField) -> bool {
-    field.echo && {
-        let text = field.text.to_lowercase();
-        text.contains("login") || text.contains("user")
-    }
+/// Why the prompt card is asking, so it can say so.
+#[derive(Clone, Copy)]
+pub(super) struct CardWhy {
+    pub refusal: Refusal,
+    pub via_jump_host: bool,
 }
 
 pub(super) enum CardAction {
@@ -79,28 +89,49 @@ pub(super) enum CardAction {
     Cancel,
     HostKey(HostKeyVerdict),
     Reconnect,
+    StopRetrying,
     /// Open on this serial device for this connection only.
     UseSerialPort(String),
     Close,
     EnableLegacy,
 }
 
+/// What the box under a prompt's fields offers to save.
+pub(super) enum Remember<'a> {
+    /// The username and password, as a login.
+    Login(&'a mut bool),
+    /// The key file's passphrase. `stale` when the saved one was sent and did not open it.
+    KeyPassphrase { tick: &'a mut bool, stale: bool },
+}
+
 pub(super) fn prompt_card(
     ui: &mut Ui,
     prompt: &linecon_engine::Prompt,
     answers: &mut Vec<String>,
-    remember: Option<&mut bool>,
-    via_jump_host: bool,
+    remember: Option<Remember<'_>>,
+    why: CardWhy,
     terminal: egui::Id,
     chrome: &Chrome,
 ) -> CardAction {
+    let CardWhy {
+        refusal,
+        via_jump_host,
+    } = why;
     let mut action = CardAction::None;
     answers.resize(prompt.fields.len(), String::new());
     if let Some(name) = prompt.name.as_ref().filter(|n| !n.is_empty()) {
         ui.label(RichText::new(name).size(15.0));
     }
     if let Some(instruction) = prompt.instruction.as_ref().filter(|i| !i.is_empty()) {
-        ui.label(RichText::new(instruction).color(chrome.muted));
+        // A long banner scrolls inside the card, so the fields and buttons stay in view.
+        let room = (ui.available_height() * 0.4).clamp(48.0, 220.0);
+        egui::ScrollArea::vertical()
+            .id_salt("linecon-prompt-instruction")
+            .max_height(room)
+            .auto_shrink([false, true])
+            .show(ui, |ui| {
+                ui.label(RichText::new(instruction).color(chrome.muted));
+            });
     }
     if prompt.from_server {
         ui.label(
@@ -109,33 +140,90 @@ pub(super) fn prompt_card(
                 .size(12.0),
         );
     }
-    ui.add_space(4.0);
-    let mut submit = false;
-    for (index, field) in prompt.fields.iter().enumerate() {
-        let label = ui.label(field.text.trim_end_matches([' ', ':'])).id;
-        let edit = TextEdit::singleline(&mut answers[index])
-            .password(!field.echo)
-            .id(egui::Id::unique(("linecon-prompt", index)))
-            .desired_width(f32::INFINITY);
-        let response = ui.add(edit).labelled_by(label);
-        // Check Enter first. It takes focus from the field, and refocusing an
-        // unfocused field below would hide that it was ever pressed.
-        if response.lost_focus() && ui.input(|i| i.key_pressed(Key::Enter)) {
-            submit = true;
+    match refusal {
+        Refusal::None => {}
+        Refusal::Saved => {
+            ui.label(
+                RichText::new("The saved password was refused. Type the current one.")
+                    .color(chrome.warning),
+            );
         }
-        // Whoever was typing in the terminal is now being asked something.
-        let idle = ui
-            .ctx()
-            .memory(|m| m.focused().is_none_or(|f| f == terminal));
-        if index == 0 && idle && !submit {
-            response.request_focus();
+        Refusal::Typed => {
+            ui.label(RichText::new("That password was refused. Try again.").color(chrome.warning));
         }
     }
-    if let Some(remember) = remember {
-        ui.add_space(2.0);
-        ui.checkbox(remember, "Remember this login").on_hover_text(
-            "Saved only if the device accepts it. Passwords go in the secure store.",
-        );
+    ui.add_space(4.0);
+    let mut submit = false;
+    // Room for the checkbox and the buttons below stays reserved; many fields scroll.
+    let room = (ui.available_height() - if remember.is_some() { 80.0 } else { 56.0 }).max(60.0);
+    egui::ScrollArea::vertical()
+        .id_salt("linecon-prompt-fields")
+        .max_height(room)
+        .auto_shrink([false, true])
+        .show(ui, |ui| {
+            for (index, field) in prompt.fields.iter().enumerate() {
+                let (text, hover) = field_label(field);
+                let mut label = ui.label(text);
+                if let Some(hover) = hover {
+                    label = label.on_hover_text(hover);
+                }
+                let label = label.id;
+                let field_id = egui::Id::unique(("linecon-prompt", index));
+                let response = if field.echo {
+                    ui.add(
+                        TextEdit::singleline(&mut answers[index])
+                            .id(field_id)
+                            .desired_width(f32::INFINITY),
+                    )
+                } else {
+                    secret_edit(ui, &mut answers[index], field_id, true)
+                }
+                .labelled_by(label);
+                if index + 1 == prompt.fields.len() {
+                    if let Some(error) = &prompt.error {
+                        ui.label(RichText::new(format!("\u{26a0} {error}")).color(chrome.danger));
+                    }
+                }
+                // Check Enter first. It takes focus from the field, and refocusing an
+                // unfocused field below would hide that it was ever pressed.
+                if response.lost_focus() && ui.input(|i| i.key_pressed(Key::Enter)) {
+                    submit = true;
+                }
+                // Whoever was typing in the terminal is now being asked something.
+                let idle = ui
+                    .ctx()
+                    .memory(|m| m.focused().is_none_or(|f| f == terminal));
+                if index == 0 && idle && !submit {
+                    response.request_focus();
+                }
+            }
+        });
+    match remember {
+        Some(Remember::Login(tick)) => {
+            ui.add_space(2.0);
+            let label = if refusal == Refusal::Saved {
+                "Update the saved password"
+            } else {
+                "Remember this login"
+            };
+            ui.checkbox(tick, label).on_hover_text(
+                "Saved only if the device accepts it. Passwords go in the secure store.",
+            );
+        }
+        Some(Remember::KeyPassphrase { tick, stale }) => {
+            if stale {
+                ui.label(
+                    RichText::new("The saved passphrase did not open the key.")
+                        .color(chrome.danger),
+                );
+            }
+            ui.add_space(2.0);
+            ui.checkbox(tick, "Remember this passphrase").on_hover_text(
+                "Saved only if the session connects. It goes in the secure store, with this \
+                 login.",
+            );
+        }
+        None => {}
     }
     if via_jump_host {
         ui.add_space(2.0);
@@ -157,6 +245,11 @@ pub(super) fn prompt_card(
             action = CardAction::Cancel;
         }
     });
+    if !matches!(action, CardAction::None) {
+        for index in 0..prompt.fields.len() {
+            hide_secret(ui.ctx(), egui::Id::unique(("linecon-prompt", index)));
+        }
+    }
     action
 }
 
@@ -277,50 +370,138 @@ fn serial_open_card(
 impl App {
     /// Questions and failures appear as a card on the pane they belong to.
     pub(super) fn connection_card(&mut self, ui: &mut Ui, id: PaneId, rect: Rect, chrome: &Chrome) {
-        let Some(entry) = self.panes.get_mut(&id) else {
+        let Some(entry) = self.panes.get(&id) else {
             return;
         };
-        let pending = entry.pane.shared.pending.lock().unwrap().clone();
-        let status = entry.pane.status();
-        let failure = entry.pane.shared.failure.lock().unwrap().clone();
-
-        let mut action = CardAction::None;
+        let asking = entry.pane.shared.pending.lock().unwrap().is_some();
+        let visible = asking || matches!(entry.pane.status(), Status::Closed { .. });
+        if !visible {
+            return;
+        }
         let wide = (rect.width() - 40.0).clamp(200.0, 620.0);
         let card_rect = Rect::from_min_size(
             pos2(rect.center().x - wide / 2.0, rect.top() + 24.0),
             vec2(wide, (rect.height() - 40.0).max(40.0)),
         );
-        let visible = pending.is_some() || matches!(status, Status::Closed { .. });
-        if !visible {
+        // The settings sheet would cover a question and keep it from being answered, so
+        // the question is drawn over the sheet instead, once the sheet is drawn.
+        if asking && self.inspector.is_some() && !self.manager_open {
+            self.sheet_prompts.push((id, card_rect));
             return;
         }
-        let shadow = ui.visuals().popup_shadow;
         let mut child = ui.new_child(UiBuilder::new().max_rect(card_rect));
         child.set_max_width(wide);
+        self.card_contents(&mut child, id, wide, chrome);
+    }
+
+    /// Questions raised while the settings sheet is open, each in a dialog over it, where
+    /// the pane would show them.
+    pub(super) fn sheet_prompt_cards(&mut self, ctx: &egui::Context, chrome: &Chrome) {
+        for (id, card_rect) in std::mem::take(&mut self.sheet_prompts) {
+            let area_id = egui::Id::unique("linecon-sheet-prompt").with(id);
+            // The question takes the keyboard from the sheet when it first appears, so its
+            // own default answer gets it.
+            let pass = ctx.cumulative_pass_nr();
+            let shown_last = ctx.data(|d| d.get_temp::<u64>(area_id));
+            if shown_last != Some(pass.saturating_sub(1)) && shown_last != Some(pass) {
+                ctx.memory_mut(|m| {
+                    if let Some(held) = m.focused() {
+                        m.surrender_focus(held);
+                    }
+                });
+            }
+            ctx.data_mut(|d| d.insert_temp(area_id, pass));
+            let area = egui::Modal::default_area(area_id)
+                .anchor(Align2::LEFT_TOP, card_rect.min.to_vec2())
+                .default_width(card_rect.width());
+            egui::Modal::new(area_id)
+                .area(area)
+                .frame(Frame::NONE)
+                .backdrop_color(Color32::TRANSPARENT)
+                .show(ctx, |ui| {
+                    ui.set_max_width(card_rect.width());
+                    self.card_contents(ui, id, card_rect.width(), chrome);
+                });
+        }
+    }
+
+    /// The card itself: the question or failure, and what its answers do.
+    fn card_contents(&mut self, ui: &mut Ui, id: PaneId, wide: f32, chrome: &Chrome) {
+        // A key passphrase can be saved only with a saved login that names the key file.
+        let key_login = self
+            .panes
+            .get(&id)
+            .and_then(|e| e.pane.spec.session_id)
+            .and_then(|s| self.config.resolve(s))
+            .and_then(|r| r.identity(&self.config).map(|i| !i.key_file.is_empty()))
+            .unwrap_or(false);
+        let Some(entry) = self.panes.get_mut(&id) else {
+            return;
+        };
+        let pending = entry.pane.shared.pending.lock().unwrap().clone();
+        let refusal = *entry.pane.shared.refusal.lock().unwrap();
+        let status = entry.pane.status();
+        let failure = entry.pane.shared.failure.lock().unwrap().clone();
+
+        let mut action = CardAction::None;
+        let shadow = ui.visuals().popup_shadow;
         Frame::new()
             .fill(chrome.raised)
             .stroke(Stroke::new(1.0, chrome.border))
             .corner_radius(10)
             .inner_margin(Margin::same(16))
             .shadow(shadow)
-            .show(&mut child, |ui| {
+            .show(ui, |ui| {
                 ui.set_width(wide - 34.0);
                 match (&pending, &status) {
                     (Some(Pending::Prompt(prompt)), _) => {
                         // A jump host's prompt could be saved as the target's login, so it is not offered.
                         let via_jump_host = entry.pane.spec.settings.get("ProxyHost").is_some();
-                        let offer = !via_jump_host
+                        // After a refused saved password the box starts ticked, once, so the
+                        // right one replaces it. Unticking it keeps the old one.
+                        let offers_login = !via_jump_host
+                            && !crate::pane::is_key_passphrase_prompt(prompt)
                             && prompt
                                 .fields
                                 .iter()
                                 .any(|f| is_password_field(f) || is_username_field(f));
-                        let remember = offer.then_some(&mut entry.remember_login);
+                        if refusal != entry.ticked_for {
+                            entry.ticked_for = refusal;
+                            if offers_login && refusal == Refusal::Saved {
+                                entry.remember_login = true;
+                            }
+                        }
+                        let remember = if via_jump_host {
+                            None
+                        } else if crate::pane::is_key_passphrase_prompt(prompt) {
+                            let stale = entry.pane.saved_key_failed();
+                            // A new answer is most likely meant to replace the one that failed.
+                            if stale && !entry.stale_key_ticked {
+                                entry.remember_key = true;
+                                entry.stale_key_ticked = true;
+                            }
+                            (key_login && !entry.quick).then_some(Remember::KeyPassphrase {
+                                tick: &mut entry.remember_key,
+                                stale,
+                            })
+                        } else if prompt
+                            .fields
+                            .iter()
+                            .any(|f| is_password_field(f) || is_username_field(f))
+                        {
+                            Some(Remember::Login(&mut entry.remember_login))
+                        } else {
+                            None
+                        };
                         action = prompt_card(
                             ui,
                             prompt,
                             &mut entry.answers,
                             remember,
-                            via_jump_host,
+                            CardWhy {
+                                refusal,
+                                via_jump_host,
+                            },
                             terminal_id(id),
                             chrome,
                         );
@@ -328,21 +509,14 @@ impl App {
                     (Some(Pending::HostKey(key)), _) => {
                         let (heading, color) = host_key_heading(key, chrome);
                         ui.label(RichText::new(heading).color(color).size(15.0));
-                        if !key.known_types.is_empty() {
-                            ui.label(
-                                RichText::new(format!(
-                                    "You have trusted its {} key before, and it is now offering \
-                                     {}. Only continue if you know why this changed: this is \
-                                     also what someone intercepting the connection would do.",
-                                    key.known_types.join(", "),
-                                    key.key_type
-                                ))
-                                .color(chrome.muted),
-                            );
-                        }
                         ui.add_space(4.0);
+                        // The fingerprint comes first and the answers stay in view: only the text
+                        // scrolls, so a small window never pushes a button off the card.
+                        let room = (ui.available_height() - 80.0).clamp(40.0, 260.0);
                         egui::ScrollArea::vertical()
-                            .max_height(180.0)
+                            .id_salt(("linecon-hostkey-text", terminal_id(id)))
+                            .max_height(room)
+                            .auto_shrink([false, true])
                             .show(ui, |ui| {
                                 ui.label(
                                     RichText::new(&key.description)
@@ -350,6 +524,20 @@ impl App {
                                         .size(12.0)
                                         .color(chrome.muted),
                                 );
+                                if !key.known_types.is_empty() {
+                                    ui.add_space(6.0);
+                                    ui.label(
+                                        RichText::new(format!(
+                                            "You have trusted its {} key before, and it is now \
+                                             offering {}. Only continue if you know why this \
+                                             changed: this is also what someone intercepting the \
+                                             connection would do.",
+                                            key.known_types.join(", "),
+                                            key.key_type
+                                        ))
+                                        .color(chrome.muted),
+                                    );
+                                }
                             });
                         ui.add_space(8.0);
                         if let Some(verdict) = host_key_buttons(ui, key, Some(terminal_id(id))) {
@@ -383,10 +571,23 @@ impl App {
                                     .color(chrome.muted),
                                 );
                             }
+                            if entry.pane.retry_stopped {
+                                ui.label(
+                                    RichText::new(
+                                        "Auto reconnect stopped for this tab. Reconnect to start again.",
+                                    )
+                                    .color(chrome.muted),
+                                );
+                            }
                             ui.add_space(6.0);
-                            ui.horizontal(|ui| {
+                            ui.horizontal_wrapped(|ui| {
                                 if ui.button("Reconnect").clicked() {
                                     action = CardAction::Reconnect;
+                                }
+                                if entry.pane.reconnect_at.is_some()
+                                    && ui.button("Stop retrying").clicked()
+                                {
+                                    action = CardAction::StopRetrying;
                                 }
                                 if ui.button("Close").clicked() {
                                     action = CardAction::Close;
@@ -418,17 +619,27 @@ impl App {
                 } else {
                     entry.pending_login = None;
                 }
+                let key_prompt = matches!(&pending, Some(Pending::Prompt(p))
+                    if crate::pane::is_key_passphrase_prompt(p));
+                if key_prompt {
+                    entry.pending_key_passphrase = (entry.remember_key && key_login).then(|| {
+                        Zeroizing::new(entry.answers.first().cloned().unwrap_or_default())
+                    });
+                }
                 let answers: Vec<&str> = entry.answers.iter().map(String::as_str).collect();
                 entry.pane.answer_prompt(&answers);
+                entry.ticked_for = Refusal::None;
                 // Secrets do not linger in UI state.
                 entry.answers.clear();
             }
             CardAction::Cancel => {
                 entry.pane.cancel_prompt();
+                entry.ticked_for = Refusal::None;
                 entry.answers.clear();
             }
             CardAction::HostKey(verdict) => entry.pane.answer_hostkey(verdict),
             CardAction::Reconnect => entry.pane.connect(),
+            CardAction::StopRetrying => entry.pane.stop_retrying(),
             CardAction::UseSerialPort(port) => {
                 // This connection only: the saved session keeps its device.
                 entry.pane.spec.settings.set("SerialLine", port);
