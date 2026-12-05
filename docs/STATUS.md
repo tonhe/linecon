@@ -22,6 +22,7 @@
   logs, broadcast, search, auto-reconnect. Quit, close tab and close pane ask while a session is connected. Tested headlessly only.
   With more tabs than fit, the row scrolls (mouse wheel), the open tab stays in view, "+" stays at the right, and the
   all-tabs button lists every tab.
+- A tab behind the front one that has printed since it was last shown says "new output" on the tab and in the all tabs list. It clears when the tab is shown.
 - Move a tab to a new window: right-click the tab, the Window menu, the palette, or drag the tab out of its
   window. The tab keeps its connection and splits. Needs the GPU window. Tested headlessly only.
   The sidebar opens sessions in the main window; the palette, quick connect, the session manager
@@ -82,6 +83,9 @@
 - SFTP file browser on request (Ctrl+Shift+S): list, download, upload by drop, mkdir, rename, delete. Closing it during a transfer asks first.
 - SFTP file browser on request (Ctrl+Shift+S): list, download, upload by drop, mkdir, rename, delete. Long file names are cut in the middle before the size column; hover shows the full name.
 - File browser: New folder and Rename take the keyboard when opened (Rename selects the name up to the extension); Enter confirms, Esc cancels.
+- File browser: the path is a box. Type or paste a path and press Enter to go there (a missing folder shows the error under it), or select and copy it (#227).
+- File browser from the keyboard: Focus File Browser (Ctrl+Shift+G, or Cmd+G) opens it and moves the keyboard into the list. Up, Down, Home and End move a visible selection, Enter opens a folder or downloads a file, Backspace goes up, F2 renames, Delete asks to delete, Esc returns to the terminal (#219).
+- File browser: the row menu has "Download to..." (a folder chooser that starts where the last one was, for this run). A connection that fails shows a "Try again" button, and a device without SFTP says so in plain words (#216, #217).
 
 - MCP server: off by default, loopback with a token, per-pane read or control that is never saved.
 
@@ -141,6 +145,7 @@
 - The host key question fits a small window: the fingerprint comes first, the text scrolls, and the three buttons wrap instead of running off the card.
 - The login prompt card stays inside the window: a long banner scrolls, many fields scroll, and Continue and Cancel stay in view.
 - A port forward that fails to start (a port already in use, or a remote forward the server refuses) shows a notice in the terminal. Other engine log lines stay out.
+- Opening an SSH session or converting a key no longer stalls the other open sessions for seconds on a machine with a large temp folder. The random pool PuTTY builds for SSH is now built once per run, on the first SSH connect or key conversion, not again each time the last SSH session closes (#536).
 - The Terminal page of global settings no longer jumps when the installed fonts finish loading: the "Looking for installed fonts" note sits beside the font list, so a click aimed a moment earlier still lands (#538).
 - A failed update install keeps the update card open with what went wrong, that nothing was changed, and Try again, Open download page and Close (#345).
 - The Jump host field suggests saved SSH sessions by name and address as you type. The stored text is still `user@host:port` (#339).
@@ -160,11 +165,13 @@
 
 ## Known gaps
 - On Windows, CI drives the host-key card, the password prompt, a refused connection, drag select, double-click and clearing a selection with real input (`tests/desktop/windows_dialogs.py`). On macOS the same checks run, plus the multi-line paste warning (`tests/desktop/mac_dialogs.py`, against a throwaway local account and sshd). The update offer is not automated on either. Drag anchors about 6 px late (#92).
+- Dragging a selection above or below the pane scrolls the view and extends the selection, faster the further out the pointer is (#205).
 - OpenSSH private keys are converted once for PuTTY, kept beside the settings. Keys PuTTY cannot import, such as hardware-backed
   ones, still need an agent.
 - A key passphrase that opened a key is kept in memory until linecon0 quits, so later tabs and splits on the same key
   don't ask again. It is never written to disk, and it is dropped when the key file changes. The file browser uses it
-  too, or the saved one, and sends it once before asking.
+  too, or the saved one, and sends it once before asking. It also converts OpenSSH keys, and a passphrase typed there
+  is kept for later tabs.
 - PuTTY does not read ~/.ssh/config. Use the import command.
 - Windows and macOS do not run the Docker legacy test, because hosted runners lack a Linux
   container runtime. They run the loopback tests, and the protocol code is shared.
@@ -187,7 +194,7 @@
 - A password prompt that comes back says why in the warning colour: the saved password was refused, or the one just typed was. After a refused saved password, "Update the saved password" starts ticked and replaces it once the device accepts the new one.
 - The main window's title names the active session, like extra windows do, and macOS no longer adds its own tab bar under the title bar (#489, #239).
 - A hidden password or passphrase field says "Caps Lock is on" while it has the keyboard and Caps Lock is on (Windows and macOS; Linux gives programs no way to ask) (#469).
-- A pane can be moved out of a split into a tab of its own, still connected, from the Session menu, the palette and the tab's right-click menu. The drop preview says Split when a drop will split a pane (#488).
+- A pane can be moved out of a split into a tab of its own, still connected, from the Session menu, the palette, the tab's right-click menu and the pane's own right-click menu, which moves the pane it was opened over. Split Right and Split Down from the pane's right-click menu now put the new pane in the tab. The drop preview says Split when a drop will split a pane (#488). A pane in a split also has a handle at the middle of its top edge, shown while the pointer is over the pane: drag it to the tab row for a tab of its own, near another pane's edge to split that pane, or out of the window for a new window. Only that pane moves; the rest of its split stays. The tab row shows during the drag even with one tab.
 - The "Open ... again" offer stays until it is used or linecon quits, skips sessions already open, and is also File > Reopen Last Sessions and a palette command (greyed or hidden when nothing is left) (#245).
 - The "Open ... again" offer brings the window back as it was: the same tabs in order, their splits and sizes, two panes on one saved session, and quick connections by host and user (never a password). If a pane cannot come back, a line under the offer says how many (#276).
 - The open tab and its close button are brought back into view when the tab row gets narrower (a smaller window, a wider sidebar), and the all-tabs list opens scrolled to the open tab (#289, #290).

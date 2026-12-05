@@ -221,6 +221,8 @@ fn flush_run(
 pub struct Prefs {
     pub right_click: linecon_config::RightClick,
     pub backspace_key: linecon_config::BackspaceKey,
+    /// The pane shares its tab with others, so it can move out to a tab of its own.
+    pub in_split: bool,
 }
 
 /// Draws one pane and handles its input if it has focus.
@@ -890,6 +892,33 @@ fn handle_mouse(
             press_side,
         ));
     } else if response.dragged_by(PointerButton::Primary) && anchor.is_some() {
+        // With the pointer above or below the pane the view scrolls that way, faster the
+        // further out the pointer is, and the selection follows the edge row.
+        let past = if pos.y < rect.top() {
+            rect.top() - pos.y
+        } else if pos.y > rect.bottom() {
+            rect.bottom() - pos.y
+        } else {
+            0.0
+        };
+        let mut point = point;
+        if past != 0.0 {
+            let key = response.id.with("drag-scroll");
+            let dt = ctx.input(|i| i.stable_dt).min(0.1);
+            let owed =
+                ctx.data(|d| d.get_temp::<f32>(key)).unwrap_or(0.0) + (past / cell.y) * 8.0 * dt;
+            let whole = owed.trunc();
+            ctx.data_mut(|d| d.insert_temp(key, owed - whole));
+            let mut core = pane.shared.core.lock().unwrap();
+            if whole != 0.0 {
+                core.scroll(Scroll::Delta(whole as i32));
+            }
+            let now = core.term.grid().display_offset() as i32;
+            let edge = if past > 0.0 { 0 } else { size.rows as i32 - 1 };
+            point = Point::new(Line(edge - now), point.column);
+            drop(core);
+            ctx.request_repaint();
+        }
         if let Some(selection) = pane.shared.core.lock().unwrap().term.selection.as_mut() {
             selection.update(point, side);
         }
@@ -920,7 +949,7 @@ fn handle_mouse(
     let chord_open = chord_since.is_some();
     if prefs.right_click == linecon_config::RightClick::Menu || chord_open {
         response.context_menu(|ui| {
-            output.menu_command = pane_menu(ui, &ctx, pane);
+            output.menu_command = pane_menu(ui, &ctx, pane, prefs.in_split);
         });
         // The menu only counts as open from the pass after the click.
         if chord_since.is_some_and(|since| since < ctx.cumulative_pass_nr())
@@ -932,7 +961,12 @@ fn handle_mouse(
 }
 
 /// The right-click menu. Returns what the app has to do, when the pick is not the pane's own.
-fn pane_menu(ui: &mut Ui, ctx: &egui::Context, pane: &Pane) -> Option<crate::app::Command> {
+fn pane_menu(
+    ui: &mut Ui,
+    ctx: &egui::Context,
+    pane: &Pane,
+    in_split: bool,
+) -> Option<crate::app::Command> {
     use crate::app::Command;
     let mut command = None;
     let has_selection = pane
@@ -976,6 +1010,13 @@ fn pane_menu(ui: &mut Ui, ctx: &egui::Context, pane: &Pane) -> Option<crate::app
             command = Some(pick);
             ui.close();
         }
+    }
+    if ui
+        .add_enabled(in_split, egui::Button::new("Move Pane to New Tab"))
+        .clicked()
+    {
+        command = Some(Command::MovePaneToNewTab);
+        ui.close();
     }
     command
 }

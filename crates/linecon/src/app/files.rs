@@ -30,6 +30,17 @@ fn focus_form_field(
     }
 }
 
+/// A short plain sentence for the failures people meet most, so the panel says what to
+/// do about it. The server's own words stay in the hover text.
+fn friendly_error(error: &str) -> Option<&'static str> {
+    let lower = error.to_lowercase();
+    if lower.contains("subsystem") {
+        Some("This device doesn't offer SFTP, so its files can't be browsed here.")
+    } else {
+        None
+    }
+}
+
 pub(super) fn downloads_dir() -> std::path::PathBuf {
     directories::UserDirs::new()
         .and_then(|d| d.download_dir().map(ToOwned::to_owned))
@@ -111,21 +122,44 @@ pub(super) fn files_body(ui: &mut Ui, pane: super::PaneId, sftp: &mut SftpPane, 
     }
 
     if let Some(error) = &error {
-        ui.label(RichText::new(error).color(chrome.danger).size(12.0));
+        match friendly_error(error).filter(|_| !connected) {
+            Some(plain) => {
+                ui.label(RichText::new(plain).color(chrome.danger).size(12.0))
+                    .on_hover_text(error);
+            }
+            None => {
+                ui.label(RichText::new(error).color(chrome.danger).size(12.0));
+            }
+        }
     }
     if !connected {
         if busy {
             ui.label(RichText::new("Connecting...").color(chrome.muted));
+        } else if error.is_some() && ui.button("Try again").clicked() {
+            sftp.retry = true;
         }
         return;
     }
 
-    ui.label(
-        RichText::new(&path)
-            .monospace()
-            .size(12.0)
-            .color(chrome.muted),
+    // The path is a box: type or paste one and press Enter to go there, or select and copy it.
+    let path_id = ui.scope_id().with("linecon-files-path");
+    if !ui.memory(|m| m.has_focus(path_id)) {
+        sftp.path_text.clone_from(&path);
+    }
+    let path_box = ui.add(
+        TextEdit::singleline(&mut sftp.path_text)
+            .id(path_id)
+            .font(egui::TextStyle::Monospace)
+            .desired_width(f32::INFINITY),
     );
+    ui.ctx()
+        .accesskit_node_builder(path_box.id, |node| node.set_label("Path"));
+    if path_box.lost_focus() && ui.input(|i| i.key_pressed(Key::Enter)) {
+        let typed = sftp.path_text.trim().to_string();
+        if !typed.is_empty() && typed != path {
+            sftp.list(&typed);
+        }
+    }
     ui.horizontal(|ui| {
         if ui.button("Up").clicked() {
             sftp.list(&linecon_engine::sftp::parent(&path));
@@ -194,6 +228,73 @@ pub(super) fn files_body(ui: &mut Ui, pane: super::PaneId, sftp: &mut SftpPane, 
                 .size(12.0),
         );
     }
+    // The list as a whole takes the keyboard, so the terminal behind it stops hearing keys.
+    let list_id = ui.scope_id().with("linecon-files-list");
+    let list = ui.interact(
+        ui.available_rect_before_wrap(),
+        list_id,
+        Sense::focusable_noninteractive(),
+    );
+    list.widget_info(|| egui::WidgetInfo::labeled(egui::Role::List, true, "File list"));
+    if std::mem::take(&mut sftp.focus_list) {
+        list.request_focus();
+    }
+    let mut scroll_to_selected = false;
+    if list.has_focus() {
+        ui.memory_mut(|m| {
+            m.set_focus_lock_filter(
+                list_id,
+                egui::EventFilter {
+                    vertical_arrows: true,
+                    ..Default::default()
+                },
+            );
+        });
+        let no_form =
+            sftp.new_folder.is_none() && sftp.renaming.is_none() && sftp.confirm_delete.is_none();
+        let at = sftp
+            .selected
+            .as_ref()
+            .and_then(|name| entries.iter().position(|e| e.name == *name));
+        let press = |key: Key| ui.input_mut(|i| i.consume_key(egui::Modifiers::NONE, key));
+        if press(Key::Escape) {
+            ui.memory_mut(|m| m.surrender_focus(list_id));
+        } else if no_form && !entries.is_empty() {
+            let last = entries.len() - 1;
+            let moved = if press(Key::ArrowDown) {
+                Some(at.map_or(0, |at| (at + 1).min(last)))
+            } else if press(Key::ArrowUp) {
+                Some(at.map_or(0, |at| at.saturating_sub(1)))
+            } else if press(Key::Home) {
+                Some(0)
+            } else if press(Key::End) {
+                Some(last)
+            } else {
+                None
+            };
+            if let Some(to) = moved {
+                sftp.selected = Some(entries[to].name.clone());
+                scroll_to_selected = true;
+            }
+            if let Some(entry) = at.map(|at| &entries[at]) {
+                if press(Key::Enter) {
+                    if entry.attrs.is_dir() {
+                        sftp.list(&linecon_engine::sftp::join(&path, &entry.name));
+                    } else {
+                        sftp.download(&entry.name, &downloads_dir());
+                    }
+                } else if press(Key::F2) {
+                    sftp.renaming = Some((entry.name.clone(), entry.name.clone()));
+                } else if press(Key::Delete) {
+                    sftp.confirm_delete = Some((entry.name.clone(), entry.attrs.is_dir()));
+                }
+            }
+        }
+        if no_form && press(Key::Backspace) {
+            sftp.list(&linecon_engine::sftp::parent(&path));
+        }
+    }
+    let list_focused = list.has_focus();
     egui::ScrollArea::vertical()
         .auto_shrink([false, false])
         .show(ui, |ui| {
@@ -214,7 +315,14 @@ pub(super) fn files_body(ui: &mut Ui, pane: super::PaneId, sftp: &mut SftpPane, 
                 row.widget_info(|| {
                     egui::WidgetInfo::selected(egui::Role::Button, true, marked, &entry.name)
                 });
-                if marked {
+                let on_row = sftp.selected.as_deref() == Some(entry.name.as_str());
+                if row.clicked() || row.secondary_clicked() {
+                    sftp.selected = Some(entry.name.clone());
+                }
+                if on_row && scroll_to_selected {
+                    ui.scroll_to_rect(rect, None);
+                }
+                if marked || (on_row && list_focused) {
                     ui.painter().rect_filled(rect, 5, chrome.selected);
                 } else if row.hovered() {
                     ui.painter().rect_filled(rect, 5, chrome.hover);
@@ -269,6 +377,10 @@ pub(super) fn files_body(ui: &mut Ui, pane: super::PaneId, sftp: &mut SftpPane, 
                         }
                     } else if ui.button("Download").clicked() {
                         sftp.download(&entry.name, &downloads_dir());
+                        ui.close();
+                    }
+                    if ui.button("Download to...").clicked() {
+                        sftp.pick_folder = Some((entry.name.clone(), is_dir));
                         ui.close();
                     }
                     if ui.button("Rename").clicked() {
@@ -468,8 +580,101 @@ impl App {
             return;
         };
         files_body(ui, id, sftp, chrome);
-        if let Some(dir) = sftp.reveal.take() {
+        let reveal = sftp.reveal.take();
+        let pick = sftp.pick_folder.take();
+        let retry = std::mem::take(&mut sftp.retry);
+        if let Some(dir) = reveal {
             self.reveal(&dir);
+        }
+        if let Some((name, is_dir)) = pick {
+            self.download_to_chosen_folder(ui.ctx(), id, &name, is_dir);
+        }
+        if retry {
+            if let Some(entry) = self.panes.get_mut(&id) {
+                entry.sftp = None;
+            }
+            self.toggle_files();
+        }
+    }
+
+    /// Asks for a folder, starting where the last one was. The chooser runs on its own thread
+    /// so the window keeps drawing; `take_picked_download_folder` collects the answer.
+    fn download_to_chosen_folder(
+        &mut self,
+        ctx: &egui::Context,
+        id: PaneId,
+        name: &str,
+        is_dir: bool,
+    ) {
+        if self.download_pick.is_some() {
+            return;
+        }
+        #[cfg(test)]
+        {
+            let _ = ctx;
+            if let Some(dir) = self.chosen_download_folder_for_test.take() {
+                self.download_into(id, name, is_dir, dir);
+            }
+        }
+        #[cfg(not(test))]
+        {
+            let start = self.last_download_dir.clone().unwrap_or_else(downloads_dir);
+            let (tx, rx) = std::sync::mpsc::channel();
+            let ctx = ctx.clone();
+            std::thread::spawn(move || {
+                let mut dialog = rfd::FileDialog::new().set_title("Download to");
+                if start.is_dir() {
+                    dialog = dialog.set_directory(&start);
+                }
+                if let Some(path) = dialog.pick_folder() {
+                    let _ = tx.send(path);
+                }
+                ctx.request_repaint();
+            });
+            self.download_pick = Some((id, name.to_string(), is_dir, rx));
+        }
+    }
+
+    /// Starts the download the chooser was opened for, if it has answered. The answer is
+    /// dropped when the pane or its file browser is gone by then.
+    pub(super) fn take_picked_download_folder(&mut self, ctx: &egui::Context) {
+        let Some((id, name, is_dir, rx)) = &self.download_pick else {
+            return;
+        };
+        match rx.try_recv() {
+            Ok(dir) => {
+                let (id, name, is_dir) = (*id, name.clone(), *is_dir);
+                self.download_pick = None;
+                self.download_into(id, &name, is_dir, dir);
+            }
+            Err(std::sync::mpsc::TryRecvError::Disconnected) => self.download_pick = None,
+            Err(std::sync::mpsc::TryRecvError::Empty) => {
+                ctx.request_repaint_after(std::time::Duration::from_millis(200));
+            }
+        }
+    }
+
+    fn download_into(&mut self, id: PaneId, name: &str, is_dir: bool, dir: std::path::PathBuf) {
+        self.last_download_dir = Some(dir.clone());
+        if let Some(sftp) = self.panes.get(&id).and_then(|e| e.sftp.as_ref()) {
+            if is_dir {
+                sftp.download_folder(name, &dir);
+            } else {
+                sftp.download(name, &dir);
+            }
+        }
+    }
+
+    /// Opens the focused pane's file browser if it is closed, and gives its list the keyboard.
+    pub(super) fn focus_files(&mut self) {
+        let Some(id) = self.focused_pane() else {
+            return;
+        };
+        if self.panes.get(&id).is_some_and(|e| e.sftp.is_none()) {
+            self.toggle_files();
+        }
+        if let Some(sftp) = self.panes.get_mut(&id).and_then(|e| e.sftp.as_mut()) {
+            sftp.focus_list = true;
         }
     }
 

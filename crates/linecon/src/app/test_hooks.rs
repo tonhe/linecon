@@ -256,6 +256,12 @@ impl App {
         self.menu_enabled(command)
     }
 
+    /// Everything the focused pane has sent to its device.
+    pub fn focused_sent_for_test(&self) -> Vec<u8> {
+        let id = self.focused_pane().expect("a focused pane");
+        self.panes[&id].pane.shared.sent.lock().unwrap().clone()
+    }
+
     pub fn run_command_for_test(&mut self, ctx: &egui::Context, command: Command) {
         self.run_command(ctx, command);
     }
@@ -468,6 +474,38 @@ impl App {
             .is_some_and(|s| s.state.lock().unwrap().busy)
     }
 
+    /// True while the focused pane's file browser has its Rename form open.
+    pub fn files_pane_renaming(&self) -> bool {
+        let id = self.focused_pane().unwrap();
+        self.panes[&id]
+            .sftp
+            .as_ref()
+            .is_some_and(|s| s.renaming.is_some())
+    }
+
+    pub fn other_widget_has_focus_for_test(&self, ctx: &egui::Context) -> bool {
+        self.other_widget_has_focus(ctx)
+    }
+
+    /// The folder the next "Download to..." answers with.
+    pub fn choose_download_folder_for_test(&mut self, dir: &std::path::Path) {
+        self.chosen_download_folder_for_test = Some(dir.to_path_buf());
+    }
+
+    pub fn last_download_dir_for_test(&self) -> Option<&std::path::Path> {
+        self.last_download_dir.as_deref()
+    }
+
+    /// Makes the focused pane's file browser show a failed connection.
+    pub fn files_pane_fail_connect(&mut self, error: &str) {
+        let id = self.focused_pane().unwrap();
+        let sftp = self.panes[&id].sftp.as_ref().unwrap();
+        let mut s = sftp.state.lock().unwrap();
+        s.connected = false;
+        s.busy = false;
+        s.error = Some(error.to_string());
+    }
+
     /// Makes the focused pane's file browser show a finished download in `dir`.
     pub fn files_pane_finish_download(&mut self, notice: &str, dir: &std::path::Path) {
         let id = self.focused_pane().unwrap();
@@ -607,6 +645,10 @@ impl App {
 
     pub fn proposal_area_for_test(&self) -> (egui::Rect, f32) {
         (self.proposal_area, self.proposal_card_right)
+    }
+
+    pub fn proposal_target_for_test(&self) -> Option<PaneId> {
+        self.proposal_target()
     }
 
     pub fn agent_log_for_test(&self) -> std::path::PathBuf {
@@ -816,6 +858,18 @@ impl App {
     /// Writes output into the focused pane as if the device had sent it.
     pub fn feed_focused_for_test(&mut self, output: &[u8]) {
         let id = self.focused_pane().unwrap();
+        self.panes[&id]
+            .pane
+            .shared
+            .core
+            .lock()
+            .unwrap()
+            .feed(output);
+    }
+
+    /// Writes output into the focused pane of tab `index`, as if its device had sent it.
+    pub fn feed_tab_for_test(&mut self, index: usize, output: &[u8]) {
+        let id = self.tabs()[index].focused;
         self.panes[&id]
             .pane
             .shared
@@ -1170,6 +1224,7 @@ impl App {
             last_pos: None,
             target: super::DropTarget::Row { window: dst, slot },
             pinned: Some(false),
+            pane: None,
         });
     }
 
@@ -1201,6 +1256,7 @@ impl App {
                 side,
             },
             pinned: Some(false),
+            pane: None,
         });
     }
 
@@ -1219,12 +1275,21 @@ impl App {
             last_pos: None,
             target: super::DropTarget::Nothing,
             pinned: None,
+            pane: None,
         };
         let current = std::mem::replace(&mut self.current, src);
         let places = self.windows[src].row.clone();
         let target = self.drop_target(&drag, Some(pos), &places);
         self.current = current;
         format!("{target:?}")
+    }
+
+    /// Makes the drag held by `drag_tab_onto_row_for_test` or `drag_tab_onto_pane_for_test`
+    /// one of `pane` alone, as its handle would.
+    pub fn hold_pane_for_test(&mut self, pane: PaneId) {
+        if let Some(drag) = self.tab_drag.as_mut() {
+            drag.pane = Some(pane);
+        }
     }
 
     /// Lets go of the tab held by `drag_tab_onto_row_for_test`.

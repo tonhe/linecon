@@ -12,7 +12,12 @@ use linecon_engine::settings::Settings;
 use linecon_engine::sftp::{self, Auth, DirEntry, Sftp};
 use linecon_engine::{HostKeyPrompt, HostKeyVerdict, Prompt};
 
-use crate::pane::{auto_answer_kind, is_key_prompt, PasswordLookup, Repaint};
+use zeroize::Zeroizing;
+
+use crate::openssh_keys::Prepared;
+use crate::pane::{
+    auto_answer_kind, is_key_prompt, key_prompt, PasswordLookup, Repaint, KEY_PASSPHRASE_WRONG,
+};
 
 /// A file name from the server, made safe to create locally. A hostile server
 /// must not be able to write outside the downloads folder.
@@ -119,6 +124,16 @@ pub struct SftpPane {
     pub confirm_overwrite: Option<PathBuf>,
     /// Closing was asked for while a transfer runs; waiting for the answer.
     pub confirm_close: bool,
+    /// What the path box holds while it is being typed in.
+    pub path_text: String,
+    /// The row the keyboard is on, by name.
+    pub selected: Option<String>,
+    /// The file list was asked to take the keyboard (Focus Files).
+    pub focus_list: bool,
+    /// A row to download to a folder the person picks: its name, and whether it is a folder.
+    pub pick_folder: Option<(String, bool)>,
+    /// "Try again" was pressed on a connection that failed.
+    pub retry: bool,
     /// A folder the panel asked the window to show in the file manager.
     pub reveal: Option<PathBuf>,
 }
@@ -133,6 +148,10 @@ struct WindowAuth {
     key_path: String,
     key_passphrase: Option<PasswordLookup>,
     tried_key: bool,
+    /// The passphrase that opened the key or was last typed for it: sent first when PuTTY
+    /// asks, and kept for later tabs once the connection is made.
+    key_candidate: Option<Zeroizing<String>>,
+    host: String,
     username: Option<String>,
     through_proxy: bool,
     accept_weak: bool,
@@ -146,6 +165,51 @@ impl WindowAuth {
         let answer = self.answers.recv().ok();
         self.state.lock().unwrap().question = None;
         answer
+    }
+
+    /// Points the settings at a key PuTTY can read, converting an OpenSSH key as the terminal
+    /// does. Asks for the passphrase when the key is protected and none known opens it.
+    fn use_converted_key(&mut self, settings: &mut Settings) -> Result<(), String> {
+        if self.key_path.is_empty() {
+            return Ok(());
+        }
+        let path = self.key_path.clone();
+        let mut from_saved = false;
+        let mut passphrase = crate::key_passphrases::recall(&path);
+        if passphrase.is_none() {
+            passphrase = self.key_passphrase.as_ref().and_then(|lookup| lookup());
+            from_saved = passphrase.is_some();
+        }
+        loop {
+            let error = match crate::openssh_keys::prepare(
+                &path,
+                passphrase.as_deref().map(|p| p.as_str()),
+            ) {
+                Prepared::AsIs => return Ok(()),
+                Prepared::Converted(out) => {
+                    settings.set("PublicKeyFile", out.display().to_string());
+                    // PuTTY asks for the converted key's passphrase, which is the same one.
+                    self.key_candidate = passphrase;
+                    return Ok(());
+                }
+                Prepared::NeedsPassphrase => None,
+                Prepared::WrongPassphrase => {
+                    crate::key_passphrases::forget(&path);
+                    // A saved one that fails is not an error the user made just now.
+                    (!std::mem::take(&mut from_saved)).then_some(KEY_PASSPHRASE_WRONG)
+                }
+                Prepared::Failed(reason) => return Err(reason),
+            };
+            let prompt = key_prompt(&path, &self.host, &self.host, error);
+            match self.ask(Question::Prompt(prompt)) {
+                Some(Answer::Prompt(Some(answers))) => {
+                    passphrase = Some(Zeroizing::new(
+                        answers.into_iter().next().unwrap_or_default(),
+                    ));
+                }
+                _ => return Err("no passphrase was given for the key".to_string()),
+            }
+        }
     }
 }
 
@@ -173,22 +237,36 @@ impl Auth for WindowAuth {
                 return Some(answers);
             }
         }
-        // The key's passphrase from an earlier tab, else the one saved with the login,
-        // sent once. Asked again, it no longer opens the key, so the user is asked.
-        if is_key_prompt(prompt) {
+        // The passphrase that just opened the key for conversion, else the one from an
+        // earlier tab, else the one saved with the login, sent once. Asked again, it no
+        // longer opens the key, so the user is asked.
+        let key_prompt = is_key_prompt(prompt);
+        if key_prompt {
             if self.tried_key {
                 crate::key_passphrases::forget(&self.key_path);
+                self.key_candidate = None;
             } else {
                 self.tried_key = true;
-                let known = crate::key_passphrases::recall(&self.key_path)
+                let known = self
+                    .key_candidate
+                    .clone()
+                    .or_else(|| crate::key_passphrases::recall(&self.key_path))
                     .or_else(|| self.key_passphrase.as_ref().and_then(|lookup| lookup()));
                 if let Some(passphrase) = known {
-                    return Some(vec![passphrase.to_string()]);
+                    let answer = vec![passphrase.to_string()];
+                    self.key_candidate = Some(passphrase);
+                    return Some(answer);
                 }
             }
         }
         match self.ask(Question::Prompt(prompt.clone())) {
-            Some(Answer::Prompt(answers)) => answers,
+            Some(Answer::Prompt(answers)) => {
+                if key_prompt {
+                    let typed = answers.as_ref().and_then(|a| a.first());
+                    self.key_candidate = typed.map(|t| Zeroizing::new(t.clone()));
+                }
+                answers
+            }
             _ => None,
         }
     }
@@ -219,6 +297,7 @@ impl SftpPane {
             let cancel = cancel.clone();
             let through_proxy = settings.get("ProxyHost").is_some();
             let username = settings.get("UserName").map(str::to_string);
+            let host = settings.get("HostName").unwrap_or_default().to_string();
             let key_path = settings
                 .get("PublicKeyFile")
                 .unwrap_or_default()
@@ -233,12 +312,14 @@ impl SftpPane {
                     key_path,
                     key_passphrase,
                     tried_key: false,
+                    key_candidate: None,
+                    host,
                     username,
                     through_proxy,
                     accept_weak,
                     trust_new_host_keys,
                 };
-                worker(&settings, &mut auth, command_rx, state, cancel, repaint);
+                worker(settings, &mut auth, command_rx, state, cancel, repaint);
             });
         }
         Self {
@@ -253,6 +334,11 @@ impl SftpPane {
             confirm_delete: None,
             confirm_overwrite: None,
             confirm_close: false,
+            path_text: String::new(),
+            selected: None,
+            focus_list: false,
+            pick_folder: None,
+            retry: false,
             reveal: None,
         }
     }
@@ -280,6 +366,11 @@ impl SftpPane {
             confirm_delete: None,
             confirm_overwrite: None,
             confirm_close: false,
+            path_text: String::new(),
+            selected: None,
+            focus_list: false,
+            pick_folder: None,
+            retry: false,
             reveal: None,
         }
     }
@@ -390,7 +481,7 @@ impl SftpPane {
 }
 
 fn worker(
-    settings: &Settings,
+    mut settings: Settings,
     auth: &mut WindowAuth,
     commands: Receiver<Command>,
     state: Arc<Mutex<State>>,
@@ -405,10 +496,17 @@ fn worker(
         drop(s);
         repaint();
     };
-    let mut sftp = match Sftp::connect(settings, auth) {
+    if let Err(e) = auth.use_converted_key(&mut settings) {
+        return fail(format!("Could not open SFTP: {e}"));
+    }
+    let mut sftp = match Sftp::connect(&settings, auth) {
         Ok(sftp) => sftp,
         Err(e) => return fail(format!("Could not open SFTP: {e}")),
     };
+    // The key opened, so later tabs on it need not ask.
+    if let Some(passphrase) = auth.key_candidate.take() {
+        crate::key_passphrases::remember(&auth.key_path, &passphrase);
+    }
     let home = sftp.real_path(".").unwrap_or_else(|_| "/".to_string());
     state.lock().unwrap().connected = true;
     if let Err(e) = refresh(&mut sftp, &state, &home) {
@@ -788,6 +886,8 @@ mod tests {
             key_path: key_path.to_string(),
             key_passphrase: saved.map(|s| -> PasswordLookup { Arc::new(move || Some(s.clone())) }),
             tried_key: false,
+            key_candidate: None,
+            host: String::new(),
             username: None,
             through_proxy: false,
             accept_weak: false,

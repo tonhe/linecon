@@ -98,6 +98,9 @@ pub fn is_key_passphrase_prompt(prompt: &Prompt) -> bool {
 
 const KEY_PROMPT_NAME: &str = "SSH key passphrase";
 
+/// Said when a typed passphrase does not open the key.
+pub(crate) const KEY_PASSPHRASE_WRONG: &str = "That passphrase does not open this key.";
+
 /// What the saved login can answer.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum AutoAnswer {
@@ -234,6 +237,9 @@ pub struct PaneShared {
     pub title: Mutex<String>,
     pub clipboard: Mutex<Option<String>>,
     pub local_echo: AtomicBool,
+    /// Everything sent to the device, so tests can check exactly what went out.
+    #[cfg(test)]
+    pub sent: Mutex<Vec<u8>>,
     pub stop: AtomicBool,
     /// Has this pane ever had a working connection?
     pub ever_live: AtomicBool,
@@ -285,6 +291,8 @@ impl PaneShared {
             title: Mutex::new(String::new()),
             clipboard: Mutex::new(None),
             local_echo: AtomicBool::new(false),
+            #[cfg(test)]
+            sent: Mutex::new(Vec::new()),
             stop: AtomicBool::new(false),
             ever_live: AtomicBool::new(false),
             may_retry: AtomicBool::new(false),
@@ -608,7 +616,7 @@ impl Pane {
                     self.shared.saved_key_failed.store(true, Ordering::SeqCst);
                     ask(None);
                 } else {
-                    ask(Some("That passphrase does not open this key."));
+                    ask(Some(KEY_PASSPHRASE_WRONG));
                 }
                 false
             }
@@ -677,6 +685,8 @@ impl Pane {
     }
 
     pub fn send(&self, data: &[u8]) {
+        #[cfg(test)]
+        self.shared.sent.lock().unwrap().extend_from_slice(data);
         if let Some(session) = &self.session {
             session.send(data);
         }
@@ -1128,7 +1138,7 @@ impl FrameGate {
 
 /// The question asked for a protected key: what is asked, for which session, and what happens to
 /// the answer. A wrong answer comes back as `error`, shown apart from the help text.
-fn key_prompt(path: &str, session: &str, host: &str, error: Option<&str>) -> Prompt {
+pub(crate) fn key_prompt(path: &str, session: &str, host: &str, error: Option<&str>) -> Prompt {
     let file = Path::new(path)
         .file_name()
         .map_or_else(|| path.to_string(), |n| n.to_string_lossy().into_owned());
@@ -1291,7 +1301,9 @@ mod tests {
         while !last_drawn.load(Ordering::SeqCst) {
             assert!(
                 Instant::now() < deadline,
-                "no frame was asked for the last output"
+                "no frame was asked for the last output (on the grid: {}, frames asked: {})",
+                sees("last line"),
+                frames.load(Ordering::SeqCst)
             );
             std::thread::sleep(Duration::from_millis(5));
         }
