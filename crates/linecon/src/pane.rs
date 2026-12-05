@@ -556,6 +556,11 @@ impl Pane {
         self.shared.status.lock().unwrap().clone()
     }
 
+    /// The saved key passphrase was sent and the key asked again.
+    pub fn saved_key_failed(&self) -> bool {
+        self.shared.saved_key_failed.load(Ordering::SeqCst)
+    }
+
     pub fn send(&self, data: &[u8]) {
         if let Some(session) = &self.session {
             session.send(data);

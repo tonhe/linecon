@@ -1657,6 +1657,105 @@ fn a_prompt_without_a_jump_host_has_no_jump_host_line() {
     h.get_by_label("Remember this login");
 }
 
+/// core-sw1 with a saved login that uses a key file, its pane open on a prompt.
+fn key_login_harness(
+    prompt: Prompt,
+    key_file: &str,
+    setup: impl FnOnce(&mut App),
+) -> Harness<'static, App> {
+    let mut s = sample();
+    let who = s.app.config.add_identity("lab", "lab");
+    s.app.config.identity_mut(who).unwrap().key_file = key_file.into();
+    s.app.config.settings.identity = Some(who);
+    s.app.add_demo_tab("core-sw1", Some(s.core_sw), b"");
+    setup(&mut s.app);
+    s.app.demo_pending(Pending::Prompt(prompt));
+    let mut h = harness(s.app);
+    h.run_steps(3);
+    h
+}
+
+fn converted_key_prompt() -> Prompt {
+    Prompt {
+        name: Some("SSH key passphrase".into()),
+        instruction: Some(
+            "The key id_ed25519 for lab@10.20.0.2 is protected by a passphrase.".into(),
+        ),
+        from_server: false,
+        error: None,
+        fields: vec![PromptField {
+            text: "Passphrase".into(),
+            echo: false,
+        }],
+    }
+}
+
+fn putty_key_prompt() -> Prompt {
+    Prompt {
+        name: Some("SSH key passphrase".into()),
+        instruction: None,
+        from_server: false,
+        error: None,
+        fields: vec![PromptField {
+            text: "Passphrase for key \"lab@bench\": ".into(),
+            echo: false,
+        }],
+    }
+}
+
+fn is_ticked(h: &Harness<'_, App>, label: &str) -> bool {
+    use egui_kittest::kittest::NodeT;
+    h.get_by_label(label).accesskit_node().toggled() == Some(egui::accesskit::Toggled::True)
+}
+
+#[test]
+fn a_key_prompt_offers_to_remember_the_passphrase_unticked() {
+    for prompt in [converted_key_prompt(), putty_key_prompt()] {
+        let h = key_login_harness(prompt, "/keys/id_ed25519", |_| {});
+        assert!(!is_ticked(&h, "Remember this passphrase"));
+        assert!(h.query_by_label("Remember this login").is_none());
+    }
+}
+
+#[test]
+fn a_key_prompt_through_a_jump_host_does_not_offer_to_remember() {
+    let h = key_login_harness(converted_key_prompt(), "/keys/id_ed25519", |app| {
+        app.set_focused_jump_host_for_test()
+    });
+    assert!(h.query_by_label("Remember this passphrase").is_none());
+}
+
+#[test]
+fn a_quick_connect_key_prompt_does_not_offer_to_remember() {
+    let h = key_login_harness(converted_key_prompt(), "/keys/id_ed25519", |app| {
+        app.mark_focused_quick_for_test()
+    });
+    assert!(h.query_by_label("Remember this passphrase").is_none());
+}
+
+#[test]
+fn a_key_prompt_for_a_login_without_a_key_file_does_not_offer_to_remember() {
+    let h = key_login_harness(putty_key_prompt(), "", |_| {});
+    assert!(h.query_by_label("Remember this passphrase").is_none());
+}
+
+#[test]
+fn a_password_prompt_offers_the_login_not_the_passphrase() {
+    let password = Prompt {
+        name: None,
+        instruction: None,
+        from_server: false,
+        error: None,
+        fields: vec![PromptField {
+            text: "lab@10.20.0.2's password: ".into(),
+            echo: false,
+        }],
+    };
+    let h = key_login_harness(password, "/keys/id_ed25519", |_| {});
+    h.get_by_label("Remember this login");
+    assert!(h.query_by_label("Remember this passphrase").is_none());
+}
+
 #[test]
 fn enter_answers_the_password_prompt() {
     let mut s = sample();

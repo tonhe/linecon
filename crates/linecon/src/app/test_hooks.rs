@@ -689,6 +689,35 @@ impl App {
         });
     }
 
+    /// Acts as if the user answered a key prompt with "Remember this passphrase" ticked.
+    pub fn demo_remember_key(&mut self, passphrase: &str) {
+        let id = self.focused_pane().unwrap();
+        let entry = self.panes.get_mut(&id).unwrap();
+        entry.remember_key = true;
+        entry.pending_key_passphrase = Some(Zeroizing::new(passphrase.to_string()));
+    }
+
+    pub fn identity_has_key_passphrase_for_test(&self, id: Id) -> bool {
+        self.config
+            .identities
+            .iter()
+            .any(|i| i.id == id && i.has_key_passphrase)
+    }
+
+    pub fn focused_saved_key_failed_for_test(&self) -> bool {
+        self.panes[&self.focused_pane().unwrap()]
+            .pane
+            .saved_key_failed()
+    }
+
+    pub fn focused_spec_has_key_passphrase_for_test(&self) -> bool {
+        self.panes[&self.focused_pane().unwrap()]
+            .pane
+            .spec
+            .key_passphrase
+            .is_some()
+    }
+
     pub fn demo_set_settings(&mut self, settings: Settings) {
         let id = self.focused_pane().unwrap();
         self.panes.get_mut(&id).unwrap().pane.spec.settings = settings;
@@ -709,6 +738,11 @@ impl App {
 
     pub fn quick_open_like_the_sidebar(&mut self, text: &str) {
         self.quick_open(text);
+        let id = self.focused_pane().unwrap();
+        self.panes.get_mut(&id).unwrap().quick = true;
+    }
+
+    pub fn mark_focused_quick_for_test(&mut self) {
         let id = self.focused_pane().unwrap();
         self.panes.get_mut(&id).unwrap().quick = true;
     }

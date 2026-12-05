@@ -380,6 +380,10 @@ struct PaneEntry {
     remember_login: bool,
     /// What to save if the device accepts it.
     pending_login: Option<PendingLogin>,
+    /// "Remember this passphrase" is ticked on the key prompt card.
+    remember_key: bool,
+    /// The key passphrase to save if the session goes live.
+    pending_key_passphrase: Option<Zeroizing<String>>,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
@@ -1545,6 +1549,8 @@ impl App {
             quick: false,
             remember_login: false,
             pending_login: None,
+            remember_key: false,
+            pending_key_passphrase: None,
         };
         self.panes.insert(id, entry);
         id
