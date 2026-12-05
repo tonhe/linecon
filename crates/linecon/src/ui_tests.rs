@@ -14612,6 +14612,51 @@ fn a_typed_password_says_it_is_not_saved_until_save_password_is_pressed() {
     assert!(h.query_by_label("Not saved yet").is_none());
 }
 
+#[test]
+fn picking_the_protocol_a_session_already_has_saves_nothing() {
+    use egui::accesskit::Role;
+    let mut s = sample();
+    let id = s.core_sw;
+    s.app.inspect(id);
+    let mut h = harness(s.app);
+    h.run_steps(3);
+    h.get_by_label("Changes are saved as you type");
+    h.get_by_role_and_label(Role::RadioButton, "SSH").click();
+    h.run_steps(3);
+    assert!(
+        h.query_by_label("Saving…").is_none(),
+        "choosing the current protocol was taken for an edit"
+    );
+    h.get_by_label("Changes are saved as you type");
+}
+
+#[test]
+fn picking_the_appearance_already_chosen_saves_nothing() {
+    let mut app = sample().app;
+    app.inspect_root_for_test();
+    let mut h = harness(app);
+    h.run_steps(3);
+    h.get_by_label("Terminal").click();
+    h.run_steps(3);
+    let dark = h.get_by_label("Dark");
+    dark.scroll_to_me();
+    h.run_steps(3);
+    h.get_by_label("Dark").click();
+    h.run_steps(3);
+    h.state_mut().save_for_test();
+    h.run_steps(3);
+    assert!(
+        h.query_by_label("Saving…").is_none(),
+        "the first save never finished"
+    );
+    h.get_by_label("Dark").click();
+    h.run_steps(3);
+    assert!(
+        h.query_by_label("Saving…").is_none(),
+        "choosing the current appearance was taken for an edit"
+    );
+}
+
 /// Turning agent access off takes every pane's grant with it (#533 review).
 #[test]
 fn turning_agent_access_off_and_on_does_not_bring_grants_back() {
