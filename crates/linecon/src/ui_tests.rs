@@ -12469,6 +12469,89 @@ fn changing_the_key_file_while_locked_removes_the_passphrase_after_unlock() {
 }
 
 #[test]
+fn forgetting_a_key_passphrase_while_locked_removes_it_after_unlock() {
+    let (mut h, ops) = login_form_harness(true, true, true);
+    h.get_by_label("Forget passphrase").click();
+    h.run_steps(3);
+    unlock_with_right(&mut h);
+    h.run_steps(2);
+    let login = ops_login(&h, ops);
+    assert_eq!(
+        h.state().vault_get(&login.secret_key()).as_deref(),
+        Some("pw"),
+        "the vault did not open"
+    );
+    assert!(
+        h.state()
+            .vault_get(&login.key_passphrase_secret_key())
+            .is_none(),
+        "the key passphrase is still saved after unlocking"
+    );
+    assert!(!login.has_key_passphrase);
+}
+
+#[test]
+fn forgetting_a_password_while_locked_removes_it_after_unlock() {
+    let (mut h, ops) = login_form_harness(true, true, true);
+    h.get_by_label("Forget").click();
+    h.run_steps(3);
+    unlock_with_right(&mut h);
+    h.run_steps(2);
+    let login = ops_login(&h, ops);
+    assert_eq!(
+        h.state()
+            .vault_get(&login.key_passphrase_secret_key())
+            .as_deref(),
+        Some("kp"),
+        "the vault did not open"
+    );
+    assert!(
+        h.state().vault_get(&login.secret_key()).is_none(),
+        "the password is still saved after unlocking"
+    );
+    assert!(!login.has_password);
+}
+
+#[test]
+fn forgetting_a_key_passphrase_while_locked_drops_the_copy_in_memory_at_once() {
+    let (mut h, ops) = login_form_harness(false, true, true);
+    let key_file = ops_login(&h, ops).key_file;
+    crate::key_passphrases::remember(&key_file, "kp");
+    h.get_by_label("Forget passphrase").click();
+    h.run_steps(3);
+    assert!(
+        crate::key_passphrases::recall(&key_file).is_none(),
+        "the key passphrase is still kept in memory"
+    );
+}
+
+#[test]
+fn a_key_passphrase_no_login_uses_is_removed_on_unlock() {
+    // As left by a key file changed while locked, then a quit before unlocking.
+    let (mut h, ops) = login_form_harness(true, true, true);
+    h.state_mut()
+        .config
+        .identity_mut(ops)
+        .unwrap()
+        .has_key_passphrase = false;
+    h.state_mut().open_unlock_for_test();
+    h.run_steps(2);
+    unlock_with_right(&mut h);
+    let login = ops_login(&h, ops);
+    assert_eq!(
+        h.state().vault_get(&login.secret_key()).as_deref(),
+        Some("pw"),
+        "the vault did not open"
+    );
+    assert!(
+        h.state()
+            .vault_get(&login.key_passphrase_secret_key())
+            .is_none(),
+        "a key passphrase no login uses stayed saved"
+    );
+}
+
+#[test]
 fn deleting_a_login_removes_both_saved_secrets() {
     let (mut h, ops) = login_form_harness(true, true, false);
     let login = ops_login(&h, ops);

@@ -52,6 +52,8 @@
   saved once the session connects. It is not offered through a jump host or for a quick connect. If a saved one stops
   opening the key, the prompt comes back with a note and the box ticked, and the new one replaces it. "Forget
   passphrase" on the login form removes it, as do changing the login's key file and deleting the login (#313).
+  Forget pressed while saved passwords are locked asks for the passphrase and then removes the password or key
+  passphrase. A key passphrase that no login uses any more is removed the next time saved passwords are unlocked.
 
 - Jump hosts through PuTTY's SSH proxy, with each hop's legacy settings, port forwards (local, remote,
   dynamic) and ssh-agent login, tested against the Docker server. Changed host keys block. New hosts can be trusted

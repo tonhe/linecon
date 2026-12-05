@@ -1856,10 +1856,13 @@ impl App {
             }
             if forget {
                 if self.vault.lock().unwrap().is_locked() {
-                    self.unlock = Some(Unlock::because(
-                        "The passphrase is needed to remove this saved password.",
-                        "Skip leaves the password saved.",
-                    ));
+                    self.unlock = Some(Unlock {
+                        then_forget: Some(ThenForget::Password(id)),
+                        ..Unlock::because(
+                            "The passphrase is needed to remove this saved password.",
+                            "Skip leaves the password saved.",
+                        )
+                    });
                 } else {
                     let _ = self.vault.lock().unwrap().remove(&identity.secret_key());
                     edited.has_password = false;
@@ -1867,11 +1870,16 @@ impl App {
                 }
             }
             if forget_key {
+                // The copy in memory needs no unlock to go.
+                crate::key_passphrases::forget(&identity.key_file);
                 if self.vault.lock().unwrap().is_locked() {
-                    self.unlock = Some(Unlock::because(
-                        "The passphrase is needed to remove this saved key passphrase.",
-                        "Skip leaves the key passphrase saved.",
-                    ));
+                    self.unlock = Some(Unlock {
+                        then_forget: Some(ThenForget::KeyPassphrase(id)),
+                        ..Unlock::because(
+                            "The passphrase is needed to remove this saved key passphrase.",
+                            "Skip leaves the key passphrase saved.",
+                        )
+                    });
                 } else {
                     let _ = self
                         .vault
