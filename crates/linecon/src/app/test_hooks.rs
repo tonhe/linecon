@@ -372,6 +372,13 @@ impl App {
         self.revealed.clone()
     }
 
+    /// The text selected in the focused pane.
+    pub fn focused_selection_for_test(&self) -> Option<String> {
+        let id = self.focused_pane()?;
+        let core = self.panes[&id].pane.shared.core.lock().unwrap();
+        core.term.selection_to_string()
+    }
+
     pub fn focused_screen_contains(&self, text: &str) -> bool {
         let id = self.focused_pane().unwrap();
         let core = self.panes[&id].pane.shared.core.lock().unwrap();

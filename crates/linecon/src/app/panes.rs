@@ -216,6 +216,14 @@ impl App {
                 tab.focused = id;
             }
         }
+        if let Some(command) = output.menu_command {
+            // The menu acts on the pane it was opened over.
+            if let Some(tab) = self.current_tab_mut() {
+                tab.focused = id;
+            }
+            self.run_command(&ctx, command);
+            return;
+        }
         if let Some(text) = output.paste_to_confirm {
             self.paste_confirm = Some((id, text));
         }
