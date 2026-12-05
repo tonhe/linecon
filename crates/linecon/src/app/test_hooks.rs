@@ -113,14 +113,26 @@ impl App {
         self.finish_update_step(UpdateEvent::Checked { manual, result });
     }
 
+    /// Stops frames reading what the update thread sends, until
+    /// `hold_update_thread_result_for_test`. Call it before the thread starts: a thread that
+    /// fails at once can report before the next frame, which would read it first.
+    pub fn pause_update_results_for_test(&mut self) {
+        self.update_results_paused = true;
+    }
+
     /// Waits for the running update thread to report, and leaves what it sent waiting
-    /// for the next frame to pick up.
+    /// for the next frame to pick up. Needs `pause_update_results_for_test` first.
     pub fn hold_update_thread_result_for_test(&mut self) {
+        assert!(
+            self.update_results_paused,
+            "pause the update results before the thread starts"
+        );
         let rx = self.update_rx.take().expect("no update thread is running");
         let event = rx.recv().expect("the update thread sent nothing");
         let (tx, rx) = std::sync::mpsc::channel();
         tx.send(event).expect("the channel is open");
         self.update_rx = Some(rx);
+        self.update_results_paused = false;
     }
 
     /// Delivers the outcome of an install, as the install thread would. Like a real
