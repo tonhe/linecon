@@ -17,6 +17,8 @@ pub(super) struct Unlock {
     pub(super) passphrase: Zeroizing<String>,
     pub(super) error: Option<String>,
     pub(super) then_open: Option<Id>,
+    /// Asking whether to start again with no saved passwords.
+    pub(super) confirm_reset: bool,
     /// A password waiting to be stored once the vault is open.
     pub(super) then_save: Option<(Id, Zeroizing<String>, Option<PaneId>)>,
     /// The vault file being opened. Deriving its key takes a deliberate second or so.
@@ -630,6 +632,13 @@ impl App {
             }
         }
         let working = unlock.opening.is_some();
+        let saved_count = self
+            .config
+            .identities
+            .iter()
+            .filter(|i| i.has_password)
+            .count();
+        let mut reset = false;
         let screen = ctx.content_rect();
         egui::Area::new(egui::Id::unique("linecon-unlock"))
             .order(egui::Order::Foreground)
@@ -637,6 +646,30 @@ impl App {
             .show(ctx, |ui| {
                 Frame::popup(ui.style()).fill(chrome.raised).inner_margin(Margin::same(14)).show(ui, |ui| {
                     ui.set_width(380.0);
+                    if unlock.confirm_reset {
+                        ui.label(RichText::new("Start again with no saved passwords?").size(15.0));
+                        ui.label(
+                            RichText::new(
+                                "The passphrase cannot be recovered. This removes all "
+                                    .to_string()
+                                    + &format!(
+                                        "{saved_count} saved password{}. Sessions and logins are kept. The old file is kept under a new name.",
+                                        if saved_count == 1 { "" } else { "s" }
+                                    ),
+                            )
+                            .color(chrome.muted),
+                        );
+                        ui.add_space(8.0);
+                        ui.horizontal(|ui| {
+                            reset = ui.button("Remove saved passwords").clicked();
+                            if ui.button("Back").clicked()
+                                || ui.input(|i| i.key_pressed(Key::Escape))
+                            {
+                                unlock.confirm_reset = false;
+                            }
+                        });
+                        return;
+                    }
                     let heading = if is_new { "Choose a passphrase" } else { "Unlock saved passwords" };
                     let label = ui.label(RichText::new(heading).size(15.0)).id;
                     if is_new {
@@ -655,6 +688,15 @@ impl App {
                     if let Some(error) = &unlock.error {
                         ui.label(RichText::new(error).color(chrome.danger));
                     }
+                    if !is_new
+                        && !working
+                        && unlock.error.is_some()
+                        && ui
+                            .link(RichText::new("Forgot the passphrase?").color(chrome.muted))
+                            .clicked()
+                    {
+                        unlock.confirm_reset = true;
+                    }
                     ui.horizontal(|ui| {
                         if working {
                             ui.spinner();
@@ -669,6 +711,29 @@ impl App {
                     });
                 });
             });
+        if reset {
+            let moved = self.vault.lock().unwrap().set_aside();
+            match moved {
+                Ok(to) => {
+                    for identity in &mut self.config.identities {
+                        identity.has_password = false;
+                    }
+                    self.dirty = true;
+                    let name = to
+                        .file_name()
+                        .map(|n| n.to_string_lossy().into_owned())
+                        .unwrap_or_default();
+                    self.info = Some(format!(
+                        "Saved passwords removed. The old file is kept as {name}."
+                    ));
+                    cancel = true;
+                }
+                Err(e) => {
+                    unlock.confirm_reset = false;
+                    unlock.error = Some(format!("Could not move the file aside: {e}"));
+                }
+            }
+        }
         if submit && !working && !unlock.passphrase.is_empty() {
             // Off this thread, so the window keeps drawing while the key is derived.
             let file = self.vault.lock().unwrap().file().to_path_buf();
