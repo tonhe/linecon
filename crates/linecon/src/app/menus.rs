@@ -62,15 +62,24 @@ impl Chord {
     }
 }
 
+/// Whether the events hold a press of `key` that is not an auto-repeat.
+pub(super) fn has_fresh_press(events: &[egui::Event], key: Key) -> bool {
+    events.iter().any(
+        |e| matches!(e, egui::Event::Key { key: k, pressed: true, repeat: false, .. } if *k == key),
+    )
+}
+
 fn arrow_name(key: &str) -> &str {
     key.strip_prefix("Arrow").unwrap_or(key)
 }
 
 /// Copy and paste have to reach text fields, and those only hear the keys themselves. A menu
 /// taking the keys would swallow them, so these two name their shortcut without claiming it.
+/// Send Break does the same: a native key equivalent repeats while held, and the window's own
+/// key handling can tell a repeat from a press.
 #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
 pub(super) fn window_handles_keys(command: &Command) -> bool {
-    matches!(command, Command::Copy | Command::Paste)
+    matches!(command, Command::Copy | Command::Paste | Command::SendBreak)
 }
 
 pub(super) type MenuColumn = (&'static str, Vec<Option<MenuEntry>>);
@@ -192,7 +201,7 @@ pub(super) fn menu_columns(updates: bool) -> Vec<MenuColumn> {
         "Session",
         vec![
             item("Reconnect", Some(Chord::Command("R")), Command::Reconnect),
-            item("Send Break", None, Command::SendBreak),
+            item("Send Break", Some(Chord::Command("J")), Command::SendBreak),
             None,
             item("Log Session", None, Command::ToggleLogging),
             item("Open Current Log", None, Command::OpenCurrentLog),
@@ -531,7 +540,7 @@ mod tests {
     fn the_menus_name_every_shortcut() {
         let chords: Vec<Chord> = chords().into_iter().map(|(_, chord)| chord).collect();
         for key in [
-            ",", "B", "C", "D", "E", "F", "I", "K", "L", "O", "P", "R", "S", "T", "V", "W",
+            ",", "B", "C", "D", "E", "F", "I", "J", "K", "L", "O", "P", "R", "S", "T", "V", "W",
         ] {
             assert!(chords.contains(&Chord::Command(key)), "{key}");
         }
@@ -548,10 +557,30 @@ mod tests {
         assert!(chords.contains(&("Move Tab Right", Chord::Command("PageDown"))));
     }
 
+    fn press(repeat: bool) -> egui::Event {
+        egui::Event::Key {
+            key: Key::J,
+            physical_key: None,
+            pressed: true,
+            repeat,
+            modifiers: Modifiers::CTRL | Modifiers::SHIFT,
+        }
+    }
+
+    /// A held Send Break key sends one break, not a stream.
+    #[test]
+    fn a_repeated_key_is_not_a_fresh_press() {
+        assert!(has_fresh_press(&[press(false)], Key::J));
+        assert!(!has_fresh_press(&[press(true)], Key::J));
+        assert!(!has_fresh_press(&[], Key::J));
+        assert!(!has_fresh_press(&[press(false)], Key::K));
+    }
+
     #[test]
     fn native_menus_leave_copy_and_paste_to_the_window() {
         assert!(window_handles_keys(&Command::Copy));
         assert!(window_handles_keys(&Command::Paste));
+        assert!(window_handles_keys(&Command::SendBreak));
         assert!(!window_handles_keys(&Command::SessionSettings));
     }
 }
