@@ -5839,6 +5839,7 @@ fn deleting_a_used_login_asks_and_names_what_is_affected() {
     let (app, ops) = app_with_used_login();
     let mut h = harness(app);
     h.run_steps(3);
+    choose_section(&mut h, "Logins");
     h.get_by_label("ops").click();
     h.run_steps(3);
     h.get_by_label("Delete login").scroll_to_me();
@@ -5870,6 +5871,7 @@ fn a_login_nothing_uses_is_deleted_without_asking() {
     app.inspect_root_for_test();
     let mut h = harness(app);
     h.run_steps(3);
+    choose_section(&mut h, "Logins");
     h.get_by_label("spare").click();
     h.run_steps(3);
     h.get_by_label("Delete login").scroll_to_me();
