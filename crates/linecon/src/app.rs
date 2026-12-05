@@ -221,7 +221,7 @@ struct PaneEntry {
     pending_login: Option<PendingLogin>,
 }
 
-#[derive(Clone, Copy, PartialEq, Eq)]
+#[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
 enum InspectTarget {
     Root,
     Node(Id),

@@ -6301,9 +6301,10 @@ fn right_click_on_empty_sidebar_space_has_a_top_level_menu() {
     assert_eq!(top(&h), before + 1, "the copy is at the top level");
 }
 
-/// A screen reader hears the baud rate list as "Baud rate", not as the row under it.
+/// A screen reader hears the baud rate box as "Baud rate", the list of usual rates as
+/// "Common baud rates", and no list is left without a name.
 #[test]
-fn the_baud_rate_list_is_named_baud_rate() {
+fn the_baud_rate_controls_are_named() {
     use egui_kittest::kittest::NodeT;
     let mut s = sample();
     let bench = session_named(&s.app, "Bench console").unwrap();
@@ -6312,13 +6313,21 @@ fn the_baud_rate_list_is_named_baud_rate() {
     h.run_steps(3);
     h.get_all_by_label("Serial").next().unwrap().click();
     h.run_steps(3);
-    let combos: Vec<String> = h
-        .root()
-        .children_recursive()
-        .filter(|n| n.accesskit_node().role() == egui::accesskit::Role::ComboBox)
-        .map(|n| n.accesskit_node().label().unwrap_or_default().to_string())
-        .collect();
-    assert!(combos.iter().any(|l| l == "Baud rate"), "got {combos:?}");
+    let labelled = |role: Option<egui::accesskit::Role>| -> Vec<String> {
+        h.root()
+            .children_recursive()
+            .filter(|n| role.is_none_or(|r| n.accesskit_node().role() == r))
+            .map(|n| n.accesskit_node().label().unwrap_or_default().to_string())
+            .collect()
+    };
+    let all = labelled(None);
+    let combos = labelled(Some(egui::accesskit::Role::ComboBox));
+    assert!(all.iter().any(|l| l == "Baud rate"), "got {all:?}");
+    assert!(
+        combos.iter().any(|l| l == "Common baud rates"),
+        "got {combos:?}"
+    );
+    assert!(combos.iter().all(|l| !l.is_empty()), "got {combos:?}");
     assert!(!combos.iter().any(|l| l == "Parity"), "got {combos:?}");
 }
 
@@ -6733,6 +6742,115 @@ fn a_folder_menu_has_open_and_download() {
     h.get_by_label("Open").click();
     h.run_steps(3);
     assert!(h.state().files_pane_busy(), "Open did not list the folder");
+}
+
+/// A screen reader hears the baud rate box as "Baud rate", not as the row under it.
+#[test]
+fn the_baud_rate_box_is_named_baud_rate() {
+    use egui_kittest::kittest::NodeT;
+    let (h, _) = baud_harness();
+    let boxes: Vec<String> = h
+        .root()
+        .children_recursive()
+        .filter(|n| n.accesskit_node().role() == egui::accesskit::Role::TextInput)
+        .map(|n| n.accesskit_node().label().unwrap_or_default().to_string())
+        .collect();
+    assert!(boxes.iter().any(|l| l == "Baud rate"), "got {boxes:?}");
+    assert!(!boxes.iter().any(|l| l == "Parity"), "got {boxes:?}");
+}
+
+fn baud_harness() -> (Harness<'static, App>, Id) {
+    let mut s = sample();
+    let bench = session_named(&s.app, "Bench console").unwrap();
+    s.app.inspect(bench);
+    let mut h = harness(s.app);
+    h.run_steps(3);
+    h.get_all_by_label("Serial").next().unwrap().click();
+    h.run_steps(3);
+    (h, bench)
+}
+
+fn stored_baud(h: &Harness<'_, App>, id: Id) -> Option<u32> {
+    h.state()
+        .config_for_test()
+        .session(id)
+        .unwrap()
+        .settings
+        .serial_baud
+}
+
+#[test]
+fn a_baud_rate_can_be_typed() {
+    let (mut h, id) = baud_harness();
+    h.get_by_label("Baud rate").click();
+    h.key_press_modifiers(egui::Modifiers::COMMAND, egui::Key::A);
+    h.get_by_label("Baud rate").type_text("74880");
+    h.key_press(egui::Key::Enter);
+    h.run_steps(4);
+    assert_eq!(stored_baud(&h, id), Some(74880));
+    assert!(h.query_by_label_contains("must be").is_none());
+}
+
+#[test]
+fn a_baud_rate_that_is_not_a_number_is_refused_with_a_message() {
+    let (mut h, id) = baud_harness();
+    for (bad, message) in [
+        ("0", "The baud rate must be above zero"),
+        ("fast", "Type the baud rate as a whole number, like 9600"),
+    ] {
+        h.get_by_label("Baud rate").click();
+        h.key_press_modifiers(egui::Modifiers::COMMAND, egui::Key::A);
+        h.get_by_label("Baud rate").type_text(bad);
+        h.key_press(egui::Key::Enter);
+        h.run_steps(4);
+        assert_eq!(stored_baud(&h, id), None, "{bad} was stored");
+        assert!(
+            h.query_by_label(message).is_some(),
+            "no message for {bad:?}"
+        );
+    }
+}
+
+/// Text typed into the baud box and not saved belongs to its session, not to the next one opened.
+#[test]
+fn an_unsaved_baud_entry_does_not_follow_to_another_session() {
+    let mut s = sample();
+    let bench = session_named(&s.app, "Bench console").unwrap();
+    let other = s
+        .app
+        .config_mut_for_test()
+        .add_session(
+            None,
+            "Rack console",
+            Target {
+                protocol: Protocol::Serial,
+                line: "/dev/ttyUSB1".into(),
+                ..Default::default()
+            },
+        )
+        .unwrap();
+    s.app.inspect(bench);
+    let mut h = harness(s.app);
+    h.run_steps(3);
+    h.get_all_by_label("Serial").next().unwrap().click();
+    h.run_steps(3);
+    let message = "Type the baud rate as a whole number, like 9600";
+    h.get_by_label("Baud rate").click();
+    h.key_press_modifiers(egui::Modifiers::COMMAND, egui::Key::A);
+    h.get_by_label("Baud rate").type_text("abc");
+    h.key_press(egui::Key::Enter);
+    h.run_steps(4);
+    assert!(h.query_by_label(message).is_some());
+    h.state_mut().inspect(other);
+    h.run_steps(4);
+    assert!(
+        h.query_by_label("Baud rate").is_some(),
+        "the Serial section is not showing for the second session"
+    );
+    assert!(
+        h.query_by_label(message).is_none(),
+        "the error from the other session is still showing"
+    );
 }
 
 fn files_form_harness() -> Harness<'static, App> {
