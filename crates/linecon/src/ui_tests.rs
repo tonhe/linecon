@@ -6564,6 +6564,45 @@ fn a_serial_port_without_access_or_in_use_says_what_to_do() {
     h.get_by_label("COM3 is in use by another program. Close it there and try again.");
 }
 
+fn session_of(app: &mut App, protocol: linecon_config::Protocol) -> Id {
+    app.config
+        .add_session(
+            None,
+            "dev",
+            Target {
+                protocol,
+                host: "10.0.0.1".into(),
+                line: "/dev/ttyUSB0".into(),
+                ..Default::default()
+            },
+        )
+        .unwrap()
+}
+
+#[test]
+fn a_serial_session_shows_no_login_and_telnet_says_it_is_for_the_jump_host() {
+    use linecon_config::Protocol::{Serial, Ssh, Telnet};
+    for (protocol, login, note) in [
+        (Serial, false, false),
+        (Telnet, true, true),
+        (Ssh, true, false),
+    ] {
+        let mut s = sample();
+        let login_id = s.app.config.add_identity("netops", "ops");
+        s.app.config.settings.identity = Some(login_id);
+        let id = session_of(&mut s.app, protocol);
+        s.app.inspect(id);
+        let mut h = harness(s.app);
+        h.run_steps(3);
+        assert_eq!(h.query_by_label("Login").is_some(), login, "{protocol:?}");
+        assert_eq!(
+            h.query_by_label("Used for the jump host only.").is_some(),
+            note,
+            "{protocol:?}"
+        );
+    }
+}
+
 fn open_theme_list(size: egui::Vec2) -> (Harness<'static, App>, egui::Rect) {
     let mut app = App::new(location());
     app.inspect_root_for_test();
