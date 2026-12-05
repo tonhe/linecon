@@ -322,6 +322,165 @@ pub(super) fn combo_box(ui: &Ui, salt: &str) -> egui::ComboBox<'static> {
         }))
 }
 
+/// Where the keyboard is in an open list, and what has been typed to find an entry.
+#[derive(Clone, Default)]
+struct ListKeys {
+    highlight: usize,
+    typed: String,
+    typed_at: f64,
+    /// The highlight moved this frame, so the list scrolls to it.
+    moved: bool,
+}
+
+/// How long after the last letter typing starts a new search.
+const TYPE_AHEAD_SECONDS: f64 = 1.0;
+
+/// A [`combo_box`] that works from the keyboard as well as the mouse (#297). With the box
+/// focused, Down, Enter or Space opens the list. In the open list, Up and Down move,
+/// Home and End go to the ends, typing jumps to the entry that starts with what was typed,
+/// Enter or Space picks, and Esc closes it unchanged. Returns the box's response and the
+/// index of the entry picked this frame, by keyboard or mouse.
+pub(super) fn pick_list<S: AsRef<str>>(
+    ui: &mut Ui,
+    salt: &str,
+    style: impl FnOnce(egui::ComboBox<'static>) -> egui::ComboBox<'static>,
+    entries: &[S],
+    current: Option<usize>,
+) -> (egui::Response, Option<usize>) {
+    let ctx = ui.ctx().clone();
+    // The same id the box gives itself: `ComboBox` wraps its salt in an `IdSalt` first.
+    let button_id = ui.make_persistent_id(egui::IdSalt::new(salt));
+    let popup_id = button_id.with("popup");
+    let keys_id = button_id.with("keys");
+    let last = entries.len().saturating_sub(1);
+    let start = || ListKeys {
+        highlight: current.unwrap_or(0).min(last),
+        moved: true,
+        ..Default::default()
+    };
+    let mut picked = None;
+    let focused = ctx.memory(|m| m.has_focus(button_id));
+    if focused {
+        // Up and Down belong to the list, not to moving between controls.
+        ctx.memory_mut(|m| {
+            m.set_focus_lock_filter(
+                button_id,
+                egui::EventFilter {
+                    vertical_arrows: true,
+                    ..Default::default()
+                },
+            );
+        });
+    }
+    let open = egui::Popup::is_id_open(&ctx, popup_id);
+    let mut keys = if open {
+        ctx.data(|d| d.get_temp::<ListKeys>(keys_id))
+            .unwrap_or_else(start)
+    } else {
+        // Enter and Space open a closed list through the box's own click.
+        if focused && ctx.input_mut(|i| i.consume_key(Modifiers::NONE, Key::ArrowDown)) {
+            egui::Popup::open_id(&ctx, popup_id);
+        }
+        start()
+    };
+    if open && !entries.is_empty() {
+        let now = ctx.input(|i| i.time);
+        let (step, home, end, pick, typed) = ctx.input_mut(|i| {
+            let mut step = 0isize;
+            while i.consume_key(Modifiers::NONE, Key::ArrowDown) {
+                step += 1;
+            }
+            while i.consume_key(Modifiers::NONE, Key::ArrowUp) {
+                step -= 1;
+            }
+            let home = i.consume_key(Modifiers::NONE, Key::Home);
+            let end = i.consume_key(Modifiers::NONE, Key::End);
+            let mut pick = i.consume_key(Modifiers::NONE, Key::Enter);
+            // Space picks, unless it is part of a name being typed.
+            let typing = !keys.typed.is_empty() && now - keys.typed_at < TYPE_AHEAD_SECONDS;
+            if !typing {
+                pick |= i.consume_key(Modifiers::NONE, Key::Space);
+            }
+            let mut typed = String::new();
+            i.events.retain(|event| match event {
+                egui::Event::Text(text) => {
+                    if typing || text.trim() != "" {
+                        typed.push_str(text);
+                    }
+                    false
+                }
+                _ => true,
+            });
+            (step, home, end, pick, typed)
+        });
+        let before = keys.highlight;
+        if step != 0 {
+            keys.highlight = keys.highlight.saturating_add_signed(step).min(last);
+        }
+        if home {
+            keys.highlight = 0;
+        }
+        if end {
+            keys.highlight = last;
+        }
+        if !typed.is_empty() {
+            if now - keys.typed_at >= TYPE_AHEAD_SECONDS {
+                keys.typed.clear();
+            }
+            keys.typed.push_str(&typed.to_lowercase());
+            keys.typed_at = now;
+            if let Some(found) = type_ahead(entries, keys.highlight, &keys.typed) {
+                keys.highlight = found;
+            }
+        }
+        keys.moved |= keys.highlight != before;
+        if pick {
+            picked = Some(keys.highlight);
+            egui::Popup::close_id(&ctx, popup_id);
+        }
+        if !focused {
+            ctx.memory_mut(|m| m.request_focus(button_id));
+        }
+    }
+    let highlight = keys.highlight;
+    let scroll = std::mem::take(&mut keys.moved);
+    let combo = style(combo_box(ui, salt)).show_ui(ui, |ui| {
+        for (index, entry) in entries.iter().enumerate() {
+            let row = ui.selectable_label(index == highlight, entry.as_ref());
+            if index == highlight && scroll {
+                row.scroll_to_me(None);
+            }
+            if row.clicked() {
+                picked = Some(index);
+            }
+        }
+    });
+    if egui::Popup::is_id_open(&ctx, popup_id) {
+        ctx.data_mut(|d| d.insert_temp(keys_id, keys));
+    } else {
+        ctx.data_mut(|d| d.remove::<ListKeys>(keys_id));
+    }
+    (combo.response, picked)
+}
+
+/// The entry that `typed` (lowercase) finds, looking on from `highlight`. One letter, or the
+/// same letter again and again, steps to the next entry starting with it; more letters keep
+/// the highlight while it still matches.
+fn type_ahead<S: AsRef<str>>(entries: &[S], highlight: usize, typed: &str) -> Option<usize> {
+    let mut letters = typed.chars();
+    let first = letters.next()?;
+    let one_letter = letters.all(|c| c == first);
+    let prefix = if one_letter {
+        first.to_string()
+    } else {
+        typed.to_string()
+    };
+    let from = if one_letter { highlight + 1 } else { highlight };
+    (0..entries.len())
+        .map(|offset| (from + offset) % entries.len())
+        .find(|&i| entries[i].as_ref().to_lowercase().starts_with(&prefix))
+}
+
 /// The popup's own margins and border, which the list height does not include.
 const POPUP_FRAME: f32 = 20.0;
 
@@ -387,18 +546,19 @@ fn terminal_rows(
         changed = true;
     }
     let current = o.theme.clone().unwrap_or_else(|| r.theme.value.clone());
-    let combo = combo_box(ui, "theme")
-        .selected_text(&current)
-        .width(220.0)
-        .show_ui(ui, |ui| {
-            for name in theme_names {
-                if ui.selectable_label(*name == current, name).clicked() {
-                    o.theme = Some(name.clone());
-                    changed = true;
-                }
-            }
-        });
-    combo.response.labelled_by(header.label);
+    let at = theme_names.iter().position(|name| *name == current);
+    let (combo, picked) = pick_list(
+        ui,
+        "theme",
+        |c| c.selected_text(&current).width(220.0),
+        theme_names,
+        at,
+    );
+    if let Some(index) = picked {
+        o.theme = Some(theme_names[index].clone());
+        changed = true;
+    }
+    combo.labelled_by(header.label);
     number_row!(
         ui,
         "Font size",
@@ -932,22 +1092,24 @@ fn serial_rows(ui: &mut Ui, r: &Resolved, o: &mut Overrides, chrome: &Chrome) ->
     let mut changed = false;
     {
         let preset_label = ui.label(RichText::new("Console preset").size(13.0)).id;
-        let preset = combo_box(ui, "console-preset")
-            .selected_text("Choose a cable type")
-            .width(260.0)
-            .show_ui(ui, |ui| {
-                for preset in &crate::serial_ports::CONSOLE_PRESETS {
-                    if ui.selectable_label(false, preset.label).clicked() {
-                        o.serial_baud = Some(preset.baud);
-                        o.serial_data_bits = Some(preset.data_bits);
-                        o.serial_parity = Some(preset.parity);
-                        o.serial_stop_half_bits = Some(2);
-                        o.serial_flow = Some(FlowControl::None);
-                        changed = true;
-                    }
-                }
-            });
-        preset.response.labelled_by(preset_label);
+        let presets = &crate::serial_ports::CONSOLE_PRESETS;
+        let labels: Vec<&str> = presets.iter().map(|p| p.label).collect();
+        let (preset, picked) = pick_list(
+            ui,
+            "console-preset",
+            |c| c.selected_text("Choose a cable type").width(260.0),
+            &labels,
+            None,
+        );
+        if let Some(preset) = picked.map(|index| &presets[index]) {
+            o.serial_baud = Some(preset.baud);
+            o.serial_data_bits = Some(preset.data_bits);
+            o.serial_parity = Some(preset.parity);
+            o.serial_stop_half_bits = Some(2);
+            o.serial_flow = Some(FlowControl::None);
+            changed = true;
+        }
+        preset.labelled_by(preset_label);
         let header = row_header(
             ui,
             "Baud rate",
@@ -990,22 +1152,23 @@ fn serial_rows(ui: &mut Ui, r: &Resolved, o: &mut Overrides, chrome: &Chrome) ->
             } else if !edit.has_focus() && problem.is_none() {
                 text = baud.to_string();
             }
-            let presets = combo_box(ui, "baud-presets")
-                .selected_text("Common rates")
-                .show_ui(ui, |ui| {
-                    for preset in BAUD_PRESETS {
-                        if ui
-                            .selectable_label(preset == baud, preset.to_string())
-                            .clicked()
-                        {
-                            o.serial_baud = Some(preset);
-                            text = preset.to_string();
-                            problem = None;
-                            changed = true;
-                        }
-                    }
-                });
-            presets.response.widget_info(|| {
+            let labels: Vec<String> = BAUD_PRESETS.iter().map(u32::to_string).collect();
+            let at = BAUD_PRESETS.iter().position(|&preset| preset == baud);
+            let (presets, picked) = pick_list(
+                ui,
+                "baud-presets",
+                |c| c.selected_text("Common rates"),
+                &labels,
+                at,
+            );
+            if let Some(index) = picked {
+                let preset = BAUD_PRESETS[index];
+                o.serial_baud = Some(preset);
+                text = preset.to_string();
+                problem = None;
+                changed = true;
+            }
+            presets.widget_info(|| {
                 egui::WidgetInfo::labeled(egui::Role::ComboBox, true, "Common baud rates")
             });
             if let Some(why) = problem {
@@ -1408,16 +1571,25 @@ impl App {
                     let folder_label = ui
                         .label(RichText::new("Folder").size(12.0).color(chrome.muted))
                         .id;
-                    let combo = combo_box(ui, "new-session-folder")
-                        .selected_text(saved_in)
-                        .width(ui.available_width() - 8.0)
-                        .show_ui(ui, |ui| {
-                            ui.selectable_value(&mut draft.parent, None, "Top level");
-                            for (id, path) in &folders {
-                                ui.selectable_value(&mut draft.parent, Some(*id), path);
-                            }
-                        });
-                    combo.response.labelled_by(folder_label);
+                    let parents: Vec<Option<Id>> = std::iter::once(None)
+                        .chain(folders.iter().map(|(id, _)| Some(*id)))
+                        .collect();
+                    let labels: Vec<&str> = std::iter::once("Top level")
+                        .chain(folders.iter().map(|(_, path)| path.as_str()))
+                        .collect();
+                    let at = parents.iter().position(|p| *p == draft.parent);
+                    let width = ui.available_width() - 8.0;
+                    let (combo, picked) = pick_list(
+                        ui,
+                        "new-session-folder",
+                        |c| c.selected_text(saved_in).width(width),
+                        &labels,
+                        at,
+                    );
+                    if let Some(index) = picked {
+                        draft.parent = parents[index];
+                    }
+                    combo.labelled_by(folder_label);
                     ui.add_space(4.0);
                     self.new_session_login(ui, draft, chrome);
                 });
@@ -1643,21 +1815,25 @@ impl App {
             .find(|(id, _)| *id == current)
             .map_or(NONE_LABEL, |(_, n)| n.as_str());
         ui.horizontal(|ui| {
-            let combo = combo_box(ui, "login")
-                .selected_text(selected)
-                .width(190.0)
-                .show_ui(ui, |ui| {
-                    // Id 0 is no login, which also stops one being inherited.
-                    if ui.selectable_label(current == 0, NONE_LABEL).clicked() {
-                        new_choice = Some(Some(0));
-                    }
-                    for (id, name) in &names {
-                        if ui.selectable_label(*id == current, name).clicked() {
-                            new_choice = Some(Some(*id));
-                        }
-                    }
-                });
-            combo.response.labelled_by(header.label);
+            // Id 0 is no login, which also stops one being inherited.
+            let ids: Vec<Id> = std::iter::once(0)
+                .chain(names.iter().map(|(id, _)| *id))
+                .collect();
+            let labels: Vec<&str> = std::iter::once(NONE_LABEL)
+                .chain(names.iter().map(|(_, n)| n.as_str()))
+                .collect();
+            let at = ids.iter().position(|id| *id == current);
+            let (combo, picked) = pick_list(
+                ui,
+                "login",
+                |c| c.selected_text(selected).width(190.0),
+                &labels,
+                at,
+            );
+            if let Some(index) = picked {
+                new_choice = Some(Some(ids[index]));
+            }
+            combo.labelled_by(header.label);
             if ui.button("New login").clicked() {
                 let id = self.config.add_identity("New login", "");
                 new_choice = Some(Some(id));
@@ -1731,17 +1907,27 @@ impl App {
             ui.label(RichText::new(LOGIN_JUMP_ONLY).color(chrome.muted));
         }
         ui.horizontal(|ui| {
-            let combo = combo_box(ui, "new-session-login")
-                .selected_text(selected)
-                .width(ui.available_width() - 100.0)
-                .show_ui(ui, |ui| {
-                    ui.selectable_value(&mut draft.login, None, inherit_label);
-                    ui.selectable_value(&mut draft.login, Some(0), ASK);
-                    for (id, name) in &names {
-                        ui.selectable_value(&mut draft.login, Some(*id), name);
-                    }
-                });
-            combo.response.labelled_by(label);
+            let logins: Vec<Option<Id>> = [None, Some(0)]
+                .into_iter()
+                .chain(names.iter().map(|(id, _)| Some(*id)))
+                .collect();
+            let labels: Vec<&str> = [inherit_label.as_str(), ASK]
+                .into_iter()
+                .chain(names.iter().map(|(_, n)| n.as_str()))
+                .collect();
+            let at = logins.iter().position(|l| *l == draft.login);
+            let width = ui.available_width() - 100.0;
+            let (combo, picked) = pick_list(
+                ui,
+                "new-session-login",
+                |c| c.selected_text(selected).width(width),
+                &labels,
+                at,
+            );
+            if let Some(index) = picked {
+                draft.login = logins[index];
+            }
+            combo.labelled_by(label);
             if ui.button("New login").clicked() {
                 let id = self.config.add_identity("New login", "");
                 draft.made_logins.push(id);
