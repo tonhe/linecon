@@ -21,7 +21,9 @@ impl JumpHost {
         let text = text.trim();
         let (user, rest) = text.rsplit_once('@').unwrap_or(("", text));
         let (host, port) = if let Some(v6) = rest.strip_prefix('[') {
-            let (host, tail) = v6.split_once(']').ok_or("missing ] in the jump host")?;
+            let (host, tail) = v6
+                .split_once(']')
+                .ok_or("An IPv6 address needs a closing ].")?;
             (host, tail.strip_prefix(':'))
         } else {
             match rest.split_once(':') {
@@ -30,12 +32,14 @@ impl JumpHost {
             }
         };
         if host.is_empty() {
-            return Err("the jump host needs a host name".to_string());
+            return Err("Type the jump host's name or address.".to_string());
         }
         let port = match port {
             Some(port) => port
-                .parse()
-                .map_err(|_| format!("bad jump host port: {port}"))?,
+                .parse::<u16>()
+                .ok()
+                .filter(|p| *p != 0)
+                .ok_or("The port must be a number from 1 to 65535.")?,
             None => 22,
         };
         Ok(Self {
@@ -280,6 +284,19 @@ mod tests {
         assert!(JumpHost::parse("").is_err());
         assert!(JumpHost::parse("host:notaport").is_err());
         assert!(JumpHost::parse("[fe80::1").is_err());
+    }
+
+    #[test]
+    fn jump_host_mistakes_are_explained_as_sentences() {
+        let err = |t| JumpHost::parse(t).unwrap_err();
+        assert_eq!(
+            err("bastion.example:22x"),
+            "The port must be a number from 1 to 65535."
+        );
+        assert_eq!(err("bastion.example:0x"), err("bastion.example:"));
+        assert_eq!(err("bastion.example:0"), err("bastion.example:70000"));
+        assert_eq!(err("ops@"), "Type the jump host's name or address.");
+        assert_eq!(err("[2001:db8::1"), "An IPv6 address needs a closing ].");
     }
 
     #[test]

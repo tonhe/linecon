@@ -126,6 +126,7 @@ impl App {
             || self.about_open
             || self.new_session.is_some()
             || self.pending_delete.is_some()
+            || self.pending_import.is_some()
             || self.close_ask.is_some()
             || !self.imported_passwords.locked.is_empty();
         let has_pending = entry.pane.shared.pending.lock().unwrap().is_some();
@@ -242,6 +243,22 @@ impl App {
                 Stroke::new(2.0, chrome.danger),
                 StrokeKind::Inside,
             );
+            // Colour alone is not enough: say it, and keep the keyboard pane marked.
+            ui.painter().text(
+                rect.left_bottom() + vec2(10.0, -8.0),
+                Align2::LEFT_BOTTOM,
+                "broadcast",
+                FontId::proportional(12.0),
+                chrome.danger,
+            );
+            if multiple && is_focused_pane {
+                ui.painter().rect_stroke(
+                    rect.shrink(2.0),
+                    CornerRadius::ZERO,
+                    Stroke::new(1.0, chrome.accent),
+                    StrokeKind::Inside,
+                );
+            }
         } else if multiple && is_focused_pane {
             ui.painter().rect_stroke(
                 rect,
@@ -398,6 +415,16 @@ impl App {
                 }
             })
             .collect();
+        // Whether any pane of each tab is getting what is typed in the others.
+        let tab_broadcasts: Vec<bool> = (0..self.tabs.len())
+            .map(|index| {
+                let mut tab_panes = Vec::new();
+                self.tabs[index].layout.panes(&mut tab_panes);
+                tab_panes
+                    .iter()
+                    .any(|p| self.panes.get(p).is_some_and(|e| e.broadcast))
+            })
+            .collect();
         let dot_for = |status: &Status| match status {
             Status::Live => chrome.success,
             Status::Connecting => chrome.warning,
@@ -489,6 +516,22 @@ impl App {
                             });
                     });
                 }
+                let broadcasting = self.panes.values().filter(|e| e.broadcast).count();
+                if broadcasting > 0 {
+                    let word = if broadcasting == 1 { "pane" } else { "panes" };
+                    if ui
+                        .add(egui::Button::new(
+                            RichText::new(format!("Broadcasting to {broadcasting} {word}"))
+                                .color(chrome.danger),
+                        ))
+                        .on_hover_text("Click to turn broadcast off everywhere")
+                        .clicked()
+                    {
+                        for entry in self.panes.values_mut() {
+                            entry.broadcast = false;
+                        }
+                    }
+                }
                 ui.with_layout(egui::Layout::left_to_right(egui::Align::Center), |ui| {
                     egui::ScrollArea::horizontal()
                         .auto_shrink([false, true])
@@ -528,6 +571,13 @@ impl App {
                                                     chrome.muted
                                                 };
                                                 ui.label(RichText::new(short).color(color));
+                                                if tab_broadcasts[index] {
+                                                    ui.label(
+                                                        RichText::new("broadcast")
+                                                            .small()
+                                                            .color(chrome.danger),
+                                                    );
+                                                }
                                             });
                                         })
                                         .response
@@ -616,31 +666,6 @@ impl App {
             self.damaged_settings(ui, rect, chrome);
             return;
         }
-        let painter = ui.painter();
-        let mut y = rect.center().y - 70.0;
-        let center = rect.center().x;
-        painter.text(
-            pos2(center, y),
-            Align2::CENTER_CENTER,
-            "linecon0",
-            FontId::proportional(30.0),
-            chrome.text,
-        );
-        y += 32.0;
-        for line in [
-            format!("by {AUTHOR}"),
-            format!("Version {}", linecon_engine::VERSION),
-        ] {
-            painter.text(
-                pos2(center, y),
-                Align2::CENTER_CENTER,
-                line,
-                FontId::proportional(13.0),
-                chrome.muted,
-            );
-            y += 20.0;
-        }
-        y += 22.0;
         let shortcut = if cfg!(target_os = "macos") {
             "⌘"
         } else {
@@ -659,26 +684,44 @@ impl App {
         if !self.config.use_session_manager {
             hints.push(format!("{shortcut}B  toggle sidebar"));
         }
-        for hint in hints {
-            painter.text(
-                pos2(center, y),
-                Align2::CENTER_CENTER,
-                hint,
-                FontId::proportional(13.0),
-                chrome.muted,
-            );
-            y += 22.0;
-        }
-        // Sessions from last time connect only when asked to.
-        if let Some(text) = self.reopen_offer_text() {
-            let width = (text.len() as f32 * 7.5 + 32.0).min(rect.width() - 32.0);
-            let place = Rect::from_center_size(pos2(center, y + 22.0), vec2(width, 28.0));
-            let button = ui
-                .put(place, egui::Button::new(text))
-                .on_hover_text("Reconnects the saved sessions that were open when linecon0 closed");
-            if button.clicked() {
-                self.reopen_last_sessions();
-            }
+        let offer = self.reopen_offer_text();
+        let inner = rect.shrink2(vec2(16.0, 0.0));
+        let mut child = ui.new_child(
+            egui::UiBuilder::new()
+                .max_rect(inner)
+                .layout(UiLayout::top_down(Align::Center)),
+        );
+        let mut reopen = false;
+        egui::ScrollArea::vertical()
+            .id_salt("welcome")
+            .auto_shrink([false, false])
+            .show(&mut child, |ui| {
+                ui.add_space((rect.height() / 2.0 - 120.0).max(8.0));
+                ui.label(RichText::new("linecon0").size(30.0).color(chrome.text));
+                ui.add_space(4.0);
+                for line in [
+                    format!("by {AUTHOR}"),
+                    format!("Version {}", linecon_engine::VERSION),
+                ] {
+                    ui.label(RichText::new(line).size(13.0).color(chrome.muted));
+                }
+                ui.add_space(16.0);
+                for hint in hints {
+                    ui.add(
+                        egui::Label::new(RichText::new(hint).size(13.0).color(chrome.muted)).wrap(),
+                    );
+                }
+                // Sessions from last time connect only when asked to.
+                if let Some(text) = offer {
+                    ui.add_space(12.0);
+                    let button = ui.button(text).on_hover_text(
+                        "Reconnects the saved sessions that were open when linecon0 closed",
+                    );
+                    reopen = button.clicked();
+                }
+            });
+        if reopen {
+            self.reopen_last_sessions();
         }
     }
 }
