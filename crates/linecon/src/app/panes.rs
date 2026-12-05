@@ -174,7 +174,10 @@ impl App {
             .and_then(|s| self.config.resolve(s))
             .unwrap_or_else(|| self.config.resolve_root());
         let font_size = resolved.font_size.value as f32;
-        let highlight = resolved.highlight_keywords.value;
+        let highlight = resolved
+            .highlight_keywords
+            .value
+            .then(|| crate::highlight::Matcher::new(&resolved.highlight_words.value));
         let prefs = terminal_view::Prefs {
             right_click: resolved.right_click.value,
             backspace_key: resolved.backspace_key.value,
@@ -194,7 +197,7 @@ impl App {
             || self.pending_connect_all.is_some()
             || self.pending_import.is_some()
             || self.close_ask.is_some()
-            || !self.imported_passwords.locked.is_empty();
+            || prompt_wanted(&self.imported_passwords);
         let has_pending = entry.pane.shared.pending.lock().unwrap().is_some();
         // A field that had the keyboard last frame may have just given it up on this very key,
         // which was for the field. Only these keys do that. Anything else typed once a field
@@ -255,7 +258,7 @@ impl App {
             &entry.pane,
             &theme,
             font_size,
-            highlight,
+            highlight.as_ref(),
             prefs,
             focused,
             &entry.search,
@@ -297,12 +300,11 @@ impl App {
         let multiple = self
             .current_tab()
             .is_some_and(|t| matches!(t.layout, Layout::Split { .. }));
-        let agent = self.panes.get(&id).map_or(Access::None, |e| e.agent);
-        if agent != Access::None {
-            let (text, color) = match agent {
-                Access::Control => ("agent can type here", chrome.warning),
-                Access::Ask => ("agent can read this and ask to type", chrome.accent),
-                _ => ("agent can read this", chrome.accent),
+        if let Some((text, access)) = self.agent_mark(id) {
+            let color = if access == Access::Control {
+                chrome.warning
+            } else {
+                chrome.accent
             };
             ui.painter().rect_stroke(
                 rect,
@@ -535,6 +537,9 @@ impl App {
                     .any(|p| self.panes.get(p).is_some_and(|e| e.broadcast))
             })
             .collect();
+        let tab_agents: Vec<Access> = (0..self.tabs().len())
+            .map(|index| self.tab_agent_level(index))
+            .collect();
         // Whether the bell rang in a pane of each tab while it was out of sight.
         let tab_bells: Vec<bool> = (0..self.tabs().len())
             .map(|index| {
@@ -716,6 +721,27 @@ impl App {
                                                     )
                                                     .selectable(false),
                                                 );
+                                                if tab_agents[index] != Access::None {
+                                                    let (color, level) = match tab_agents[index] {
+                                                        Access::Control => (
+                                                            chrome.warning,
+                                                            "can type without asking",
+                                                        ),
+                                                        Access::Ask => (
+                                                            chrome.accent,
+                                                            "can read and ask to type",
+                                                        ),
+                                                        _ => (chrome.accent, "can read"),
+                                                    };
+                                                    ui.label(
+                                                            RichText::new("agent")
+                                                                .small()
+                                                                .color(color),
+                                                        )
+                                                        .on_hover_text(format!(
+                                                            "An agent {level} here"
+                                                        ));
+                                                }
                                                 if tab_bells[index] {
                                                     ui.label(
                                                         RichText::new("bell")
