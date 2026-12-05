@@ -14,6 +14,7 @@
   folder field shows the real folder, has Browse and Open buttons, and says when the folder will not work.
 - Session tree with inheritance and provenance, config persistence, portable mode. Rows copy, paste and duplicate
   (Ctrl+C / Ctrl+V or right-click). New sessions go beside the selected one and can pick or make their login.
+  Deleting a login that sessions use, or that has a saved password, asks first and says how many are affected.
 - Terminal window: sidebar, tabs, splits, palette, inspector, cards, themes and import, session
   logs, broadcast, search, auto-reconnect. Quit, close tab and close pane ask while a session is connected. Tested headlessly only.
   logs, broadcast, search, auto-reconnect. Tested headlessly only. With more tabs than fit, the row scrolls

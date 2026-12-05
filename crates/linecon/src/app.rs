@@ -390,6 +390,8 @@ pub struct App {
     agent_server: Option<McpServer>,
     /// Passphrase being typed, with the session to open once it is settled.
     unlock: Option<Unlock>,
+    /// The login a Delete is waiting on an answer for.
+    delete_login_ask: Option<Id>,
     /// Passwords being typed into identity forms, by identity.
     password_drafts: HashMap<Id, Zeroizing<String>>,
     error: Option<String>,
@@ -778,6 +780,7 @@ impl App {
             agent_view: Arc::default(),
             agent_server: None,
             unlock: None,
+            delete_login_ask: None,
             password_drafts: HashMap::new(),
         };
         let remembered = remembered::load(&app.location);
@@ -1810,6 +1813,7 @@ impl App {
         self.poll_imported_passwords();
         self.imported_passphrase_overlay(&ctx, &chrome);
         self.agent_proposal_overlay(&ctx, &chrome);
+        self.delete_login_overlay(&ctx, &chrome);
         self.window_close_request(&ctx);
         self.close_ask_overlay(&ctx, &chrome);
         self.about_overlay(&ctx, &chrome);
