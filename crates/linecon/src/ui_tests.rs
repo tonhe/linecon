@@ -13405,6 +13405,7 @@ fn busy_demo() -> Harness<'static, App> {
         out.push_str(&format!("row {i}\r\n"));
     }
     h.state_mut().add_demo_tab("lab", None, out.as_bytes());
+    h
 }
 
 #[test]
@@ -13527,6 +13528,7 @@ fn clear_commands_are_greyed_with_no_session() {
     assert!(app.menu_enabled_for_test(&Command::ClearScreenAndScrollback));
 }
 
+#[test]
 fn a_key_file_that_is_missing_or_not_a_key_is_flagged_under_the_field() {
     let dir = std::env::temp_dir().join(format!("linecon-keycheck-{}", std::process::id()));
     std::fs::create_dir_all(&dir).unwrap();
