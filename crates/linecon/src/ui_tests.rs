@@ -8007,7 +8007,13 @@ fn native_menu_makes_check_items_of_the_items_that_carry_a_mark() {
     ] {
         assert!(check(label), "{label} should be a check item");
     }
-    for label in ["Send Break", "Reconnect", "New Tab", "Session Manager"] {
+    // Send Break leaves its key to the window, so its item names the shortcut instead.
+    let send_break = if cfg!(target_os = "macos") {
+        "Send Break (⌘J)"
+    } else {
+        "Send Break (Ctrl+Shift+J)"
+    };
+    for label in [send_break, "Reconnect", "New Tab", "Session Manager"] {
         assert!(!check(label), "{label} should be a plain item");
     }
 }
