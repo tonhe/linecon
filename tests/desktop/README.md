@@ -61,6 +61,16 @@ and Command+O opens the Session Manager with its search focused.
 
     python3 tests/desktop/mac_menus.py target/release/linecon menus-screen.png   # uses mac_dialogs.py's helpers; needs Accessibility
 
+## Menu checks (Windows)
+
+`windows_menus.py` opens each title of the menu row the app draws, reads every item through UI
+Automation, and checks that each shortcut in `menus.rs` shows on its item as Windows spells it
+(Ctrl+Shift+T, Ctrl+Tab, Alt+Right). Each item's screen reader name is its label followed by
+its shortcut. Then it presses Ctrl+Shift+T, Ctrl+Shift+K and Ctrl+Shift+I once each, judged as
+on macOS. A window from another program in front of the app exits 2.
+
+    python tests/desktop/windows_menus.py target/release/linecon.exe menus-screen.png   # pip install pywinauto
+
 ## Writing a desktop check
 
 New checks, and the macOS scripts so far, use `steps.py`. A script defines
