@@ -443,6 +443,10 @@ pub(crate) enum Command {
     ToggleBroadcast,
     BroadcastAll,
     SendBreak,
+    /// Drops the lines above the screen. Nothing is sent to the device.
+    ClearScrollback,
+    /// Drops the screen and the lines above it.
+    ClearScreenAndScrollback,
     Reconnect,
     Search,
     GlobalSettings,
@@ -1890,6 +1894,12 @@ impl App {
             Command::SendBreak => {
                 if let Some(entry) = focused.and_then(|id| self.panes.get(&id)) {
                     entry.pane.send_break();
+                }
+            }
+            Command::ClearScrollback | Command::ClearScreenAndScrollback => {
+                if let Some(entry) = focused.and_then(|id| self.panes.get(&id)) {
+                    let screen = matches!(command, Command::ClearScreenAndScrollback);
+                    entry.pane.shared.core.lock().unwrap().clear(screen);
                 }
             }
             Command::Reconnect => {

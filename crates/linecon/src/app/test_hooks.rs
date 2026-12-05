@@ -209,6 +209,17 @@ impl App {
         self.run_command(ctx, command);
     }
 
+    /// The focused pane's text with up to `lines` of history, and how many history lines it has.
+    pub fn focused_text_for_test(&self, lines: usize) -> (String, usize) {
+        let core = self.panes[&self.focused_pane().unwrap()]
+            .pane
+            .shared
+            .core
+            .lock()
+            .unwrap();
+        (core.text_with_scrollback(lines), core.history_len())
+    }
+
     pub fn open_about_for_test(&mut self) {
         self.about_open = true;
     }
