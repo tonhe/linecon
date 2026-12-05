@@ -107,14 +107,33 @@ impl App {
     }
 
     pub(super) fn reopen_last_sessions(&mut self) {
-        self.reopening = std::mem::take(&mut self.reopen_offer);
+        self.reopening = self.pending_reopen();
+        self.reopen_offer.clear();
         self.continue_reopening();
+    }
+
+    /// The sessions that are open in some pane now.
+    fn open_session_ids(&self) -> Vec<Id> {
+        self.panes
+            .values()
+            .filter_map(|e| e.pane.spec.session_id)
+            .collect()
+    }
+
+    /// What is still on offer: the remembered sessions that are not open already.
+    pub(super) fn pending_reopen(&self) -> Vec<Id> {
+        let open = self.open_session_ids();
+        self.reopen_offer
+            .iter()
+            .copied()
+            .filter(|id| !open.contains(id) && self.config.session(*id).is_some())
+            .collect()
     }
 
     /// The names of the sessions on offer, for the empty window.
     pub(super) fn reopen_offer_text(&self) -> Option<String> {
-        let names: Vec<&str> = self
-            .reopen_offer
+        let pending = self.pending_reopen();
+        let names: Vec<&str> = pending
             .iter()
             .filter_map(|id| self.config.session(*id).map(|s| s.name.as_str()))
             .collect();

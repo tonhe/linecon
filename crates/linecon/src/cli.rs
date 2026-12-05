@@ -28,6 +28,7 @@ usage:
   linecon serial <line> <baud>
   linecon probe <host> [port]
   linecon mcp                     stdio bridge for an MCP client
+  linecon --open <session name or link>   start the window with that session open
 
 At the start of a line, ~. disconnects, ~b sends a break and ~~ types a tilde.
 ";

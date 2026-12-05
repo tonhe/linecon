@@ -341,6 +341,7 @@ impl App {
             None => {}
             Some(Close::Dismiss) => self.close_settings_sheet(ctx),
             Some(Close::Connect(id)) => {
+                self.prune_blank_logins(None);
                 self.save_if_needed();
                 self.inspector = None;
                 self.sheet_open = false;
@@ -354,6 +355,7 @@ impl App {
     /// otherwise to the widget that had it before, the sidebar row the sheet came from. That
     /// one gets it at the start of the next frame (see show_frame).
     pub(super) fn close_settings_sheet(&mut self, ctx: &egui::Context) {
+        self.prune_blank_logins(None);
         self.inspector = None;
         self.delete_login_ask = None;
         self.sheet_open = false;

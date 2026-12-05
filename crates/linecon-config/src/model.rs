@@ -43,6 +43,28 @@ pub enum LogRotate {
     Hourly,
 }
 
+/// What a right-click in the terminal does.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
+#[serde(rename_all = "lowercase")]
+pub enum RightClick {
+    /// Paste, as PuTTY does.
+    #[default]
+    Paste,
+    /// Open a menu with Copy and Paste.
+    Menu,
+}
+
+/// What the Backspace key sends. Ctrl+Backspace sends the other one.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
+#[serde(rename_all = "lowercase")]
+pub enum BackspaceKey {
+    /// Delete, `^?` (0x7f). What most Unix and Linux hosts expect.
+    #[default]
+    Delete,
+    /// Backspace, `^H` (0x08). What some switches and older systems expect.
+    CtrlH,
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
 #[serde(rename_all = "lowercase")]
 pub enum FlowControl {
@@ -82,6 +104,12 @@ pub struct Overrides {
     pub scrollback_lines: Option<u32>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub copy_on_select: Option<bool>,
+    /// What a right-click in the terminal does.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub right_click: Option<RightClick>,
+    /// Which byte the Backspace key sends.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub backspace_key: Option<BackspaceKey>,
     /// Colors link states and addresses in what a device prints.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub highlight_keywords: Option<bool>,
@@ -213,11 +241,39 @@ pub struct Identity {
     pub has_key_passphrase: bool,
 }
 
+/// Replaces a leading `~/` with `home`. Anything else, or no known home, is left as typed.
+pub fn expand_home(path: &str, home: Option<&std::path::Path>) -> String {
+    match (path.strip_prefix("~/"), home) {
+        (Some(rest), Some(home)) => home.join(rest).display().to_string(),
+        _ => path.to_string(),
+    }
+}
+
 fn is_false(value: &bool) -> bool {
     !*value
 }
 
 impl Identity {
+    /// True for a login nothing has been entered into: still named "New login" (or unnamed),
+    /// with no username, key file, agent use or saved secret.
+    pub fn is_blank(&self) -> bool {
+        (self.name.is_empty() || self.name == "New login")
+            && self.username.is_empty()
+            && self.key_file.is_empty()
+            && !self.use_agent
+            && !self.has_password
+            && !self.has_key_passphrase
+    }
+
+    /// The key file path as the engine and the file system need it: PuTTY takes a path
+    /// literally, unlike a shell, so a leading `~/` becomes the home folder.
+    pub fn key_path(&self) -> String {
+        expand_home(
+            &self.key_file,
+            directories::BaseDirs::new().as_ref().map(|d| d.home_dir()),
+        )
+    }
+
     pub fn secret_key(&self) -> String {
         format!("identity-{}", self.id)
     }
@@ -265,6 +321,9 @@ pub struct Config {
     /// from a remembered one always asks.
     #[serde(skip_serializing_if = "std::ops::Not::not")]
     pub trust_new_host_keys: bool,
+    /// The terminal's font family, when it is not the built-in one. Only written once chosen.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub terminal_font: Option<String>,
     /// Settings applied at the root, beneath every folder.
     pub settings: Overrides,
     pub next_id: Id,
@@ -285,6 +344,7 @@ impl Default for Config {
             use_session_manager: false,
             skip_close_confirm: false,
             trust_new_host_keys: false,
+            terminal_font: None,
             settings: Overrides::default(),
             next_id: 1,
             identities: Vec::new(),
@@ -674,6 +734,22 @@ mod tests {
             host: "sw1".into(),
             ..Default::default()
         }
+    }
+
+    #[test]
+    fn terminal_font_is_written_only_once_chosen() {
+        let default = crate::encode(&Config::default()).unwrap();
+        assert!(!default.contains("terminal_font"), "{default}");
+        let chosen = Config {
+            terminal_font: Some("Fira Mono".into()),
+            ..Default::default()
+        };
+        let text = crate::encode(&chosen).unwrap();
+        assert!(text.contains("terminal_font = \"Fira Mono\""), "{text}");
+        let back: Config = toml::from_str(&text).unwrap();
+        assert_eq!(back.terminal_font.as_deref(), Some("Fira Mono"));
+        let old: Config = toml::from_str("next_id = 1").unwrap();
+        assert_eq!(old.terminal_font, None);
     }
 
     #[test]

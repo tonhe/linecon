@@ -93,6 +93,27 @@ impl Unlock {
     }
 }
 
+/// The answer and Cancel of a yes-or-no question, at the right edge of the dialog in the
+/// order the platform's users expect: the answer on the left and Cancel on the right on
+/// Windows, Cancel on the left and the answer on the right on macOS and Linux.
+pub(super) fn confirm_buttons(
+    ui: &mut Ui,
+    answer: egui::Button<'_>,
+    cancel: &str,
+) -> (egui::Response, egui::Response) {
+    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+        // Added from the right edge inwards.
+        if cfg!(windows) {
+            let cancel = ui.button(cancel);
+            (ui.add(answer), cancel)
+        } else {
+            let answer = ui.add(answer);
+            (answer, ui.button(cancel))
+        }
+    })
+    .inner
+}
+
 impl App {
     /// Removes a login's saved password or key passphrase. The vault must be open.
     pub(super) fn forget_secret(&mut self, what: ThenForget) {
@@ -252,21 +273,27 @@ impl App {
             ui.label(RichText::new(question).size(15.0));
             ui.add_space(8.0);
             ui.checkbox(&mut skip, "Don't ask again");
+            ui.label(
+                RichText::new(
+                    "Applies to quitting and to closing tabs and panes. Turn it back on in \
+                     Settings, General.",
+                )
+                .size(12.0)
+                .color(chrome.muted),
+            );
             ui.add_space(8.0);
-            ui.horizontal(|ui| {
-                let go = egui::Button::new(RichText::new(answer).color(chrome.danger));
-                if ui.add(go).clicked() {
-                    confirmed = true;
-                }
-                let cancel = ui.button("Cancel");
-                // Enter takes the harmless answer.
-                if idle {
-                    cancel.request_focus();
-                }
-                if cancel.clicked() {
-                    cancelled = true;
-                }
-            });
+            let go = egui::Button::new(RichText::new(answer).color(chrome.danger));
+            let (go, cancel) = confirm_buttons(ui, go, "Cancel");
+            if go.clicked() {
+                confirmed = true;
+            }
+            // Enter takes the harmless answer.
+            if idle {
+                cancel.request_focus();
+            }
+            if cancel.clicked() {
+                cancelled = true;
+            }
         });
         ctx.data_mut(|d| d.insert_temp(skip_id, skip));
         if confirmed {
@@ -296,6 +323,9 @@ impl App {
         };
         add("Find or connect", &shortcut("K"), Command::FindConnection);
         add("New tab", &shortcut("T"), Command::NewTab);
+        if !self.pending_reopen().is_empty() {
+            add("Reopen last sessions", "", Command::ReopenLastSessions);
+        }
         add("Split right", &shortcut("D"), Command::SplitRight);
         add("Split down", &shortcut("E"), Command::SplitDown);
         add("Move pane to new tab", "", Command::MovePaneToNewTab);
@@ -451,18 +481,26 @@ impl App {
                 Command::ChangePassphrase,
             );
         }
+        let appearance_label = |name: &str, value: Appearance| {
+            let in_use = if self.config.appearance == value {
+                " (in use)"
+            } else {
+                ""
+            };
+            format!("Appearance: {name}{in_use}")
+        };
         add(
-            "Appearance: follow theme",
+            &appearance_label("follow theme", Appearance::Auto),
             "",
             Command::SetAppearance(Appearance::Auto),
         );
         add(
-            "Appearance: light",
+            &appearance_label("light", Appearance::Light),
             "",
             Command::SetAppearance(Appearance::Light),
         );
         add(
-            "Appearance: dark",
+            &appearance_label("dark", Appearance::Dark),
             "",
             Command::SetAppearance(Appearance::Dark),
         );
