@@ -358,6 +358,10 @@ impl App {
         }
     }
 
+    pub fn config_has_folder_for_test(&self, name: &str) -> bool {
+        self.config.nodes.iter().any(|n| n.name() == name)
+    }
+
     pub fn config_error_clear_for_test(&mut self) {
         self.config_error = None;
     }
