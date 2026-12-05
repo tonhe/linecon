@@ -218,6 +218,17 @@ fn is_false(value: &bool) -> bool {
 }
 
 impl Identity {
+    /// True for a login nothing has been entered into: still named "New login" (or unnamed),
+    /// with no username, key file, agent use or saved secret.
+    pub fn is_blank(&self) -> bool {
+        (self.name.is_empty() || self.name == "New login")
+            && self.username.is_empty()
+            && self.key_file.is_empty()
+            && !self.use_agent
+            && !self.has_password
+            && !self.has_key_passphrase
+    }
+
     pub fn secret_key(&self) -> String {
         format!("identity-{}", self.id)
     }

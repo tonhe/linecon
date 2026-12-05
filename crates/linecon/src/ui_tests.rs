@@ -6766,7 +6766,7 @@ fn deleting_a_used_login_asks_and_names_what_is_affected() {
     let mut h = harness(app);
     h.run_steps(3);
     choose_section(&mut h, "Logins");
-    h.get_by_label("ops").click();
+    h.get_by_label_contains("ops \u{b7} ").click();
     h.run_steps(3);
     h.get_by_label("Delete login").scroll_to_me();
     h.run_steps(3);
@@ -6798,7 +6798,7 @@ fn a_login_nothing_uses_is_deleted_without_asking() {
     let mut h = harness(app);
     h.run_steps(3);
     choose_section(&mut h, "Logins");
-    h.get_by_label("spare").click();
+    h.get_by_label_contains("spare \u{b7} ").click();
     h.run_steps(3);
     h.get_by_label("Delete login").scroll_to_me();
     h.run_steps(3);
@@ -11655,7 +11655,7 @@ fn sheet_stays_under_its_own_dialogs() {
     let mut h = harness(app);
     h.run_steps(3);
     choose_section(&mut h, "Logins");
-    h.get_by_label("Lab login").click();
+    h.get_by_label_contains("Lab login \u{b7} ").click();
     h.run_steps(3);
     h.get_by_label("Delete login").click();
     h.run_steps(3);
@@ -11686,7 +11686,7 @@ fn sheet_stays_under_its_own_dialogs() {
     let login = h.state_mut().config.add_identity("Spare", "netops");
     h.state_mut().config.settings.identity = Some(login);
     h.run_steps(3);
-    h.get_by_label("Spare").click();
+    h.get_by_label_contains("Spare \u{b7} ").click();
     h.run_steps(3);
     h.get_by_label("Delete login").click();
     h.run_steps(3);
@@ -12430,7 +12430,7 @@ fn login_form_harness(password: bool, key: bool, locked: bool) -> (Harness<'stat
     let mut h = harness(app);
     h.run_steps(3);
     choose_section(&mut h, "Logins");
-    h.get_by_label("ops").click();
+    h.get_by_label_contains("ops \u{b7} ").click();
     h.run_steps(3);
     (h, ops)
 }
@@ -13035,4 +13035,135 @@ fn a_first_password_prompt_says_nothing_was_refused() {
     assert!(h.query_by_label_contains("was refused").is_none());
     assert!(h.query_by_label("Remember this login").is_some());
     assert!(!h.state().remember_ticked_for_test());
+}
+
+#[test]
+fn an_empty_new_login_is_not_kept_when_the_settings_close() {
+    let mut s = sample();
+    let id = s.core_sw;
+    s.app.inspect(id);
+    let before = s.app.config.identities.len();
+    let mut h = harness(s.app);
+    h.run_steps(3);
+    // Pressing New login twice leaves one blank login, not two.
+    h.get_by_label("New login").click();
+    h.run_steps(3);
+    h.get_by_label("New login").click();
+    h.run_steps(3);
+    assert_eq!(h.state().config.identities.len(), before + 1);
+    assert!(
+        h.get_by_label("Username").is_focused(),
+        "the keyboard is not in the Username field"
+    );
+    h.key_press(egui::Key::Escape);
+    h.run_steps(3);
+    assert_eq!(
+        h.state().config.identities.len(),
+        before,
+        "an empty login stayed after the settings closed"
+    );
+    assert_eq!(
+        h.state().config.session(id).unwrap().settings.identity,
+        None,
+        "the session still points at the dropped login"
+    );
+}
+
+#[test]
+fn a_new_login_with_a_username_is_kept_when_the_settings_close() {
+    let mut s = sample();
+    let id = s.core_sw;
+    s.app.inspect(id);
+    let before = s.app.config.identities.len();
+    let mut h = harness(s.app);
+    h.run_steps(3);
+    h.get_by_label("New login").click();
+    h.run_steps(3);
+    h.get_by_label("Username").click();
+    h.get_by_label("Username").type_text("netops");
+    h.run_steps(3);
+    h.key_press(egui::Key::Escape);
+    h.run_steps(3);
+    assert_eq!(h.state().config.identities.len(), before + 1);
+}
+
+#[test]
+fn all_logins_rows_say_who_what_is_saved_and_where_it_is_used() {
+    let (mut app, ops) = app_with_used_login();
+    app.config.identity_mut(ops).unwrap().username = "netops".into();
+    app.config.identity_mut(ops).unwrap().has_password = true;
+    let lab = app.config.add_identity("lab key", "lab");
+    app.config.identity_mut(lab).unwrap().key_file = "/keys/lab".into();
+    let mut h = harness(app);
+    h.run_steps(3);
+    choose_section(&mut h, "Logins");
+    h.get_by_label(
+        "ops \u{b7} netops \u{b7} password saved \u{b7} used by 2 sessions and 1 folder",
+    );
+    h.get_by_label("lab key \u{b7} lab \u{b7} key file \u{b7} not used");
+}
+
+fn key_file_form(path: &str) -> Harness<'static, App> {
+    let mut app = App::new(location());
+    app.use_vault(Box::<MemoryStore>::default());
+    let login = app.config.add_identity("ops", "netops");
+    app.config.identity_mut(login).unwrap().key_file = path.to_string();
+    app.inspect_root_for_test();
+    let mut h = harness(app);
+    h.run_steps(3);
+    choose_section(&mut h, "Logins");
+    h.get_by_label_contains("ops \u{b7} ").click();
+    h.run_steps(3);
+    h
+}
+
+#[test]
+fn a_key_file_that_is_missing_or_not_a_key_is_flagged_under_the_field() {
+    let dir = std::env::temp_dir().join(format!("linecon-keycheck-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let missing = dir.join("does-not-exist.ppk");
+    let junk = dir.join("notes.txt");
+    std::fs::write(&junk, "just some text\n").unwrap();
+    let good = dir.join("id_ed25519");
+    std::fs::write(
+        &good,
+        "-----BEGIN OPENSSH PRIVATE KEY-----\nAAAA\n-----END OPENSSH PRIVATE KEY-----\n",
+    )
+    .unwrap();
+
+    let h = key_file_form(&missing.to_string_lossy());
+    h.get_by_label_contains("No file at this path.");
+    let h = key_file_form(&junk.to_string_lossy());
+    h.get_by_label_contains("This doesn't look like a .ppk or OpenSSH private key.");
+    let h = key_file_form(&good.to_string_lossy());
+    assert!(h.query_by_label_contains("No file at this path.").is_none());
+    assert!(h.query_by_label_contains("look like").is_none());
+    let h = key_file_form("");
+    assert!(h.query_by_label_contains("No file at this path.").is_none());
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn a_typed_password_says_it_is_not_saved_until_save_password_is_pressed() {
+    let mut app = App::new(location());
+    app.use_vault(Box::<MemoryStore>::default());
+    app.config.add_identity("ops", "netops");
+    app.inspect_root_for_test();
+    let mut h = harness(app);
+    h.run_steps(3);
+    choose_section(&mut h, "Logins");
+    h.get_by_label_contains("ops \u{b7} ").click();
+    h.run_steps(3);
+    assert!(h.query_by_label("Not saved yet").is_none());
+    h.get_by_role(egui::accesskit::Role::PasswordInput)
+        .scroll_to_me();
+    h.run_steps(3);
+    h.get_by_role(egui::accesskit::Role::PasswordInput).click();
+    h.get_by_role(egui::accesskit::Role::PasswordInput)
+        .type_text("hunter2");
+    h.run_steps(3);
+    h.get_by_label("Not saved yet");
+    h.get_by_label("Save password").click();
+    h.run_steps(3);
+    assert!(h.query_by_label("Not saved yet").is_none());
 }
