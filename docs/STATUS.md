@@ -15,6 +15,8 @@
   (Ctrl+C / Ctrl+V or right-click). New sessions go beside the selected one and can pick or make their login.
 - Terminal window: sidebar, tabs, splits, palette, inspector, cards, themes and import, session
   logs, broadcast, search, auto-reconnect. Quit, close tab and close pane ask while a session is connected. Tested headlessly only.
+  logs, broadcast, search, auto-reconnect. Tested headlessly only. With more tabs than fit, the row scrolls
+  (mouse wheel), the open tab stays in view, "+" stays at the right, and the all-tabs button lists every tab.
 
 - Saved identities: username, key file, agent and password, inherited through folders. Passwords
   use the OS store, or a passphrase-encrypted file in portable mode, and are answered once.
