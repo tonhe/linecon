@@ -6681,10 +6681,13 @@ fn a_key_passphrase_is_never_sent_as_a_password() {
 }
 
 /// A key passphrase typed once opens that key for every later tab until linecon0 quits. A
-/// second tab on the same key, OpenSSH or PuTTY format, connects without asking again.
+/// second tab on the same key, OpenSSH or PuTTY format, connects without asking again, and so
+/// does the file browser. A kept passphrase that no longer opens the key is asked for once,
+/// and the new one is kept.
 #[test]
 fn a_second_tab_on_the_same_key_does_not_ask_again() {
     use crate::pane::{Pane, PaneSpec, Status};
+    use crate::sftp_pane::{Question, SftpPane};
     use linecon_engine::HostKeyVerdict;
     use std::process::Command;
     use std::sync::Arc;
@@ -6768,10 +6771,14 @@ fn a_second_tab_on_the_same_key_does_not_ask_again() {
     let resolved = config.resolve_root();
     // Opens a tab on the key and returns it once live, with how often it asked for the
     // passphrase.
-    let open = |key: &std::path::Path| -> (Pane, usize) {
+    let settings_for = |key: &std::path::Path| {
         let mut settings = resolved.engine_settings_for(&config, &target, "");
         settings.set("PublicKeyFile", key.display().to_string());
         settings.set("TryAgent", 0);
+        settings
+    };
+    let open = |key: &std::path::Path| -> (Pane, usize) {
+        let settings = settings_for(key);
         let spec = PaneSpec {
             key_passphrase: None,
             name: "lab".into(),
@@ -6820,12 +6827,67 @@ fn a_second_tab_on_the_same_key_does_not_ask_again() {
         (pane, asked)
     };
 
+    // Opens the file browser on the key and returns how often it asked for the passphrase
+    // before it listed the home folder.
+    let browse = |key: &std::path::Path| -> usize {
+        let mut pane = SftpPane::open(settings_for(key), None, None, true, false, Arc::new(|| {}));
+        let mut asked = 0;
+        let deadline = Instant::now() + Duration::from_secs(30);
+        loop {
+            assert!(
+                Instant::now() < deadline,
+                "{}: the file browser never connected",
+                key.display()
+            );
+            let question = pane.state.lock().unwrap().question.clone();
+            match question {
+                Some(Question::HostKey(_)) => pane.answer_host_key(HostKeyVerdict::AcceptOnce),
+                Some(Question::Prompt(p)) if crate::pane::is_key_passphrase_prompt(&p) => {
+                    asked += 1;
+                    assert!(asked < 3, "the file browser asked again and again: {p:?}");
+                    pane.answer_prompt(Some(vec!["sesame".to_string()]));
+                }
+                Some(Question::Prompt(p)) => {
+                    panic!("{}: unexpected prompt {p:?}", key.display())
+                }
+                None => {}
+            }
+            let s = pane.state.lock().unwrap();
+            if !s.busy && (s.connected || s.error.is_some()) {
+                assert_eq!(s.error, None, "{}: the file browser failed", key.display());
+                break;
+            }
+            drop(s);
+            std::thread::sleep(Duration::from_millis(20));
+        }
+        asked
+    };
+
     for key in [&openssh, &ppk] {
         let (first, asked) = open(key);
         assert_eq!(asked, 1, "{}: the first tab asks once", key.display());
         let (_second, asked) = open(key);
         assert_eq!(asked, 0, "{}: the second tab asked again", key.display());
+        assert_eq!(
+            browse(key),
+            0,
+            "{}: the file browser asked again",
+            key.display()
+        );
         drop(first);
+
+        // A kept passphrase that no longer opens the key: asked once, and the new one kept.
+        let path = key.display().to_string();
+        crate::key_passphrases::remember(&path, "not it");
+        assert_eq!(browse(key), 1, "{}: a wrong kept passphrase", key.display());
+        assert_eq!(
+            crate::key_passphrases::recall(&path)
+                .as_deref()
+                .map(String::as_str),
+            Some("sesame"),
+            "{}: the passphrase typed in the file browser was not kept",
+            key.display()
+        );
     }
     let _ = std::fs::remove_dir_all(&dir);
 }
