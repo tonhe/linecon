@@ -4390,6 +4390,64 @@ fn logging_starts_and_stops_on_an_open_tab() {
     );
 }
 
+/// Logging is on by default, so a log that cannot start must be said in the window: a
+/// GUI has no terminal for a line on stderr, and the user would believe the session was
+/// being kept.
+#[test]
+fn a_log_that_cannot_start_at_connect_is_reported() {
+    use std::io::Write;
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let port = listener.local_addr().unwrap().port();
+    std::thread::spawn(move || {
+        let (mut stream, _) = listener.accept().unwrap();
+        let _ = stream.write_all(b"sw1#");
+        std::thread::sleep(std::time::Duration::from_secs(30));
+    });
+    let location = location();
+    std::fs::create_dir_all(&location.dir).unwrap();
+    let blocker = location.dir.join("not-a-folder");
+    std::fs::write(&blocker, b"").unwrap();
+    let mut app = App::new(location);
+    app.config.settings.log_dir = Some(blocker.join("logs").to_string_lossy().into_owned());
+    let mut h = harness(app);
+    h.run_steps(3);
+    h.state_mut()
+        .quick_open_logged(&format!("raw://127.0.0.1:{port}"));
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(20);
+    while !h.state().focused_screen_contains("sw1#") {
+        assert!(std::time::Instant::now() < deadline, "never connected");
+        h.step();
+        std::thread::sleep(std::time::Duration::from_millis(20));
+    }
+    h.run_steps(3);
+    assert!(
+        !h.state().focused_log_for_test().0,
+        "the log cannot be written under a file"
+    );
+    assert!(
+        h.query_by_label_contains("could not start the log")
+            .is_some(),
+        "the session is not being logged and nothing in the window says so"
+    );
+    assert!(
+        h.query_by_label_contains("not-a-folder").is_some(),
+        "the message does not say where the log was meant to go"
+    );
+    assert!(
+        h.query_by_label_contains("127.0.0.1: could not start")
+            .is_some(),
+        "the message does not name the session"
+    );
+    // With the sidebar hidden the message must still be on screen.
+    h.state_mut().hide_sidebar_for_test();
+    h.run_steps(3);
+    assert!(
+        h.query_by_label_contains("could not start the log")
+            .is_some(),
+        "hiding the sidebar hid the only place the problem was shown"
+    );
+}
+
 /// On a short window the last Logging rows start below the fold. They must still be
 /// reachable by scrolling, and a change made there must stick.
 #[test]
