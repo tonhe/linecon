@@ -66,6 +66,17 @@ fn visible_rows(nodes: &[Node], parent: Option<Id>, out: &mut Vec<(Id, Option<Id
     }
 }
 
+/// Where the "···" settings button sits in a row.
+fn settings_button_rect(row: Rect) -> Rect {
+    Rect::from_center_size(row.right_center() - vec2(16.0, 0.0), vec2(34.0, 24.0))
+}
+
+/// Where a session's protocol tag ends (it is right-aligned there). The button's
+/// width is always kept free, so the tag does not move when the button appears.
+fn tag_anchor(row: Rect) -> egui::Pos2 {
+    pos2(settings_button_rect(row).left() - 4.0, row.center().y)
+}
+
 /// What a session row needs to say where it connects: the login and serial speed it
 /// inherits from the folders above it, and whether there is room to print it.
 #[derive(Clone, Copy)]
@@ -218,7 +229,7 @@ pub(super) fn tree_rows(
                     FontId::proportional(11.0),
                     chrome.muted,
                 );
-                let tag_right = rect.right() - 6.0;
+                let tag_right = tag_anchor(rect).x;
                 if let (true, Some(address)) = (info.wide, &address) {
                     let name_end = text_x
                         + ui.painter()
@@ -229,9 +240,9 @@ pub(super) fn tree_rows(
                             )
                             .size()
                             .x;
-                    // Clear of the name, the tag and the "···" button on a hovered row.
+                    // Clear of the name and the tag; the tag already stays clear of the button.
                     let from = name_end + 16.0;
-                    let to = tag_right - tag_galley.size().x - 44.0;
+                    let to = tag_right - tag_galley.size().x - 8.0;
                     if to - from > 30.0 {
                         let mut job = egui::text::LayoutJob::simple_singleline(
                             address.clone(),
@@ -302,8 +313,7 @@ pub(super) fn tree_rows(
 
         // Settings should not be something you have to know to right-click for.
         if response.hovered() || selected == Some(id) {
-            let button =
-                Rect::from_center_size(rect.right_center() - vec2(16.0, 0.0), vec2(34.0, 24.0));
+            let button = settings_button_rect(rect);
             let mut child = ui.new_child(UiBuilder::new().max_rect(button));
             let dots = egui::Button::new("···").wrap_mode(egui::TextWrapMode::Extend);
             if child.add(dots).on_hover_text("Settings").clicked() {
@@ -1078,6 +1088,15 @@ impl App {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_protocol_tag_stays_clear_of_the_settings_button() {
+        let row = Rect::from_min_size(pos2(0.0, 0.0), vec2(240.0, 26.0));
+        assert!(
+            tag_anchor(row).x <= settings_button_rect(row).left(),
+            "the tag is drawn under the button"
+        );
+    }
 
     fn target(protocol: Protocol, host: &str, port: Option<u16>) -> Target {
         Target {
