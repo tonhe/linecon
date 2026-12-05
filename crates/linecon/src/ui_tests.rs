@@ -12191,6 +12191,39 @@ fn a_ticked_key_passphrase_waits_for_the_vault_to_unlock() {
     );
 }
 
+/// A remembered key passphrase lives only in the secret store: not in the settings
+/// file or an exported bundle. The session log records what the terminal shows, and the
+/// passphrase is answered inside the SSH engine, so it never reaches the terminal. The
+/// assistant's tools are not checked
+/// here because none of them reads a login's secrets (`git grep -e vault -e secret crates/linecon/src/mcp.rs`
+/// finds nothing).
+#[test]
+fn a_remembered_key_passphrase_stays_out_of_files() {
+    let (mut h, who) = locked_key_save_harness();
+    h.get_by_role(egui::accesskit::Role::PasswordInput)
+        .type_text("right");
+    h.run_steps(2);
+    h.get_by_label("Unlock").click();
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(20);
+    while h.state().unlock_open_for_test() {
+        assert!(std::time::Instant::now() < deadline, "never unlocked");
+        h.step();
+        std::thread::sleep(std::time::Duration::from_millis(20));
+    }
+    h.run_steps(3);
+    let app = h.state_mut();
+    assert!(app.config.identity(who).unwrap().has_key_passphrase);
+    app.save_now_for_test();
+    let saved = std::fs::read_to_string(app.config_file_for_test()).unwrap();
+    assert!(
+        saved.contains("has_key_passphrase"),
+        "the settings were not saved"
+    );
+    assert!(!saved.contains("sesame"));
+    let bundle = linecon_config::import::export_bundle(&app.config, None, true).unwrap();
+    assert!(!bundle.contains("sesame"));
+}
+
 #[test]
 fn skipping_the_unlock_leaves_the_key_passphrase_unsaved() {
     let (mut h, who) = locked_key_save_harness();
