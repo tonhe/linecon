@@ -19,6 +19,7 @@ const USAGE: &str = "\
 linecon0 (line con 0)
 
 usage:
+  linecon --help | -h | help
   linecon --version
   linecon --licenses
   linecon ssh <host> [port] <user> [--legacy] [--ssh1]
@@ -33,9 +34,20 @@ usage:
 At the start of a line, ~. disconnects, ~b sends a break and ~~ types a tilde.
 ";
 
-fn usage() -> i32 {
-    eprint!("{USAGE}");
+/// A mistake on the command line: the line that says what was wrong, and where the usage is.
+fn bad(what: &str) -> i32 {
+    eprintln!("{what}\nsee linecon --help");
     2
+}
+
+const SSH_FORM: &str = "linecon ssh <host> [port] <user>";
+
+fn port_text(word: &str) -> Option<u16> {
+    word.parse::<u16>().ok().filter(|p| *p != 0)
+}
+
+fn not_a_port(word: &str) -> String {
+    format!("{word} is not a port (1 to 65535)")
 }
 
 pub fn run(args: Vec<String>) -> i32 {
@@ -60,6 +72,7 @@ pub fn run(args: Vec<String>) -> i32 {
         };
     }
     if flags.contains(&"--help")
+        || words.as_slice() == ["help"]
         || args
             .iter()
             .any(|a| a == "-h" || (cfg!(windows) && a == "/?"))
@@ -93,40 +106,51 @@ pub fn run(args: Vec<String>) -> i32 {
     }
     let (words, dash_p) = match take_dash_p(&words) {
         Ok(found) => found,
-        Err(_) => return usage(),
+        Err(Refused::Form(what)) => return bad(&what),
+        Err(Refused::Twice) => return bad("port given twice"),
     };
-    let parse_port = |s: &str| s.parse::<u16>().ok();
     let settings = match words.as_slice() {
         ["ssh", rest @ ..] => match ssh_target(rest, dash_p) {
             Ok((host, port, user)) => ssh(&host, port, &user, &policy),
-            Err(Refused::Twice) => {
-                eprintln!("port given twice");
-                return 2;
-            }
-            Err(Refused::Form) => return usage(),
+            Err(Refused::Twice) => return bad("port given twice"),
+            Err(Refused::Form(what)) => return bad(&what),
         },
         ["telnet", rest @ ..] => match telnet_target(rest, dash_p) {
             Ok((host, port)) => Settings::telnet(&host, port),
-            Err(Refused::Twice) => {
-                eprintln!("port given twice");
-                return 2;
-            }
-            Err(Refused::Form) => return usage(),
+            Err(Refused::Twice) => return bad("port given twice"),
+            Err(Refused::Form(what)) => return bad(&what),
         },
-        ["raw", host, port] if dash_p.is_none() => match parse_port(port) {
+        ["raw", host, port] if dash_p.is_none() => match port_text(port) {
             Some(port) => Settings::raw(host, port),
-            None => return usage(),
+            None => return bad(&not_a_port(port)),
         },
         ["serial", line, baud] if dash_p.is_none() => match baud.parse() {
             Ok(baud) => Settings::serial(line, baud),
-            Err(_) => return usage(),
+            Err(_) => {
+                return bad(&format!(
+                    "{baud} is not a baud rate (a number such as 9600)"
+                ))
+            }
         },
         ["probe", host] if dash_p.is_none() => return probe(host, 22),
-        ["probe", host, port] if dash_p.is_none() => match parse_port(port) {
+        ["probe", host, port] if dash_p.is_none() => match port_text(port) {
             Some(port) => return probe(host, port),
-            None => return usage(),
+            None => return bad(&not_a_port(port)),
         },
-        _ => return usage(),
+        [] => return bad("no command given"),
+        [command @ ("raw" | "serial" | "probe"), ..] => {
+            let form = match *command {
+                "raw" => "raw needs a host and a port: linecon raw <host> <port>",
+                "serial" => "serial needs a line and a baud rate: linecon serial <line> <baud>",
+                _ => "probe needs a host: linecon probe <host> [port]",
+            };
+            return bad(if dash_p.is_some() {
+                "-p only goes with ssh and telnet"
+            } else {
+                form
+            });
+        }
+        [command, ..] => return bad(&format!("unknown command {command}")),
     };
     connect(&settings, &policy)
 }
@@ -171,8 +195,8 @@ fn edit_distance(a: &str, b: &str) -> usize {
 }
 
 enum Refused {
-    /// Not a form we know: show the usage text.
-    Form,
+    /// Not a form we know, with the line that says what was wrong.
+    Form(String),
     /// The port was given in two places.
     Twice,
 }
@@ -186,8 +210,8 @@ fn take_dash_p<'a>(words: &[&'a str]) -> Result<(Vec<&'a str>, Option<u16>), Ref
         if *word == "-p" {
             let n = it
                 .next()
-                .and_then(|p| p.parse::<u16>().ok())
-                .ok_or(Refused::Form)?;
+                .ok_or_else(|| Refused::Form("-p needs a port number".to_owned()))?;
+            let n = port_text(n).ok_or_else(|| Refused::Form(not_a_port(n)))?;
             if port.replace(n).is_some() {
                 return Err(Refused::Twice);
             }
@@ -223,10 +247,17 @@ fn split_target(spec: &str) -> Option<(Option<&str>, &str, Option<u16>)> {
     (!host.is_empty()).then_some((user, host, port))
 }
 
+fn port_word(word: &str) -> Result<u16, Refused> {
+    port_text(word).ok_or_else(|| Refused::Form(not_a_port(word)))
+}
+
 /// `ssh <host> [port] <user>` as before, and `[user@]host[:port] [user]` with `-p`.
 fn ssh_target(rest: &[&str], dash_p: Option<u16>) -> Result<(String, u16, String), Refused> {
-    let (spec, more) = rest.split_first().ok_or(Refused::Form)?;
-    let (at_user, host, spec_port) = split_target(spec).ok_or(Refused::Form)?;
+    let (spec, more) = rest
+        .split_first()
+        .ok_or_else(|| Refused::Form(format!("ssh needs a host and a user: {SSH_FORM}")))?;
+    let (at_user, host, spec_port) = split_target(spec)
+        .ok_or_else(|| Refused::Form(format!("{spec} is not a host: {SSH_FORM}")))?;
     let mut port = spec_port;
     let mut set_port = |p: u16| match port.replace(p) {
         Some(_) => Err(Refused::Twice),
@@ -237,25 +268,35 @@ fn ssh_target(rest: &[&str], dash_p: Option<u16>) -> Result<(String, u16, String
     }
     let mut user = at_user.map(str::to_owned);
     match (more, at_user) {
-        ([], Some(_)) => {}
+        ([], _) => {}
         ([word], None) => user = Some((*word).to_owned()),
-        ([word], Some(_)) => set_port(word.parse().map_err(|_| Refused::Form)?)?,
+        ([word], Some(_)) => set_port(port_word(word)?)?,
         ([p, word], None) => {
-            set_port(p.parse().map_err(|_| Refused::Form)?)?;
+            set_port(port_word(p)?)?;
             user = Some((*word).to_owned());
         }
-        _ => return Err(Refused::Form),
+        _ => {
+            return Err(Refused::Form(format!(
+                "too many words after ssh: {SSH_FORM}"
+            )))
+        }
     }
-    let user = user.filter(|u| !u.is_empty()).ok_or(Refused::Form)?;
+    let user = user
+        .filter(|u| !u.is_empty())
+        .ok_or_else(|| Refused::Form(format!("ssh needs a user: {SSH_FORM}")))?;
     Ok((host.to_owned(), port.unwrap_or(22), user))
 }
 
 /// `telnet <host> [port]`, and `host:port` or `-p`.
 fn telnet_target(rest: &[&str], dash_p: Option<u16>) -> Result<(String, u16), Refused> {
-    let (spec, more) = rest.split_first().ok_or(Refused::Form)?;
-    let (user, host, spec_port) = split_target(spec).ok_or(Refused::Form)?;
+    let form = "linecon telnet <host>[:port] | <host> [port]";
+    let (spec, more) = rest
+        .split_first()
+        .ok_or_else(|| Refused::Form(format!("telnet needs a host: {form}")))?;
+    let (user, host, spec_port) =
+        split_target(spec).ok_or_else(|| Refused::Form(format!("{spec} is not a host: {form}")))?;
     if user.is_some() {
-        return Err(Refused::Form);
+        return Err(Refused::Form(format!("telnet takes no user: {form}")));
     }
     let mut port = spec_port;
     let mut set_port = |p: u16| match port.replace(p) {
@@ -267,8 +308,12 @@ fn telnet_target(rest: &[&str], dash_p: Option<u16>) -> Result<(String, u16), Re
     }
     match more {
         [] => {}
-        [word] => set_port(word.parse().map_err(|_| Refused::Form)?)?,
-        _ => return Err(Refused::Form),
+        [word] => set_port(port_word(word)?)?,
+        _ => {
+            return Err(Refused::Form(format!(
+                "too many words after telnet: {form}"
+            )))
+        }
     }
     Ok((host.to_owned(), port.unwrap_or(23)))
 }
