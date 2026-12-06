@@ -20481,6 +20481,41 @@ fn renaming_a_scheme_to_a_taken_name_is_refused() {
 }
 
 #[test]
+fn the_session_manager_labels_its_search_and_quick_connect_boxes() {
+    let s = sample();
+    let mut h = harness(s.app);
+    h.state_mut().open_manager_for_test();
+    h.run_steps(4);
+    // Typed text hides the hints, so each box needs a label that stays.
+    h.get_by_label("Search");
+    h.get_by_label("Connect to");
+    // The button follows the box, not the other way round.
+    use egui_kittest::kittest::By;
+    let button_rect = h
+        .get_by_role_and_label(egui::accesskit::Role::Button, "Connect")
+        .rect();
+    let boxes: Vec<_> = h
+        .get_all(
+            By::new()
+                .role(egui::accesskit::Role::TextInput)
+                .label("Quick connect"),
+        )
+        .map(|n| n.rect())
+        .filter(|r| (r.center().y - button_rect.center().y).abs() < 10.0)
+        .collect();
+    assert!(
+        !boxes.is_empty(),
+        "no quick connect box on the button's row"
+    );
+    for box_rect in boxes {
+        assert!(
+            button_rect.min.x >= box_rect.max.x - 0.5,
+            "button {button_rect:?} should be right of box {box_rect:?}"
+        );
+    }
+}
+
+#[test]
 fn choosing_a_new_passphrase_asks_twice_and_says_set_passphrase() {
     use egui_kittest::kittest::NodeT;
     let mut app = App::new(location());
