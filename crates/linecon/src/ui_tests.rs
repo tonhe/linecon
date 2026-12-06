@@ -10194,6 +10194,70 @@ fn files_harness() -> Harness<'static, App> {
     h
 }
 
+/// One form at a time: the next one replaces a light form, and a delete question stays.
+#[test]
+fn the_file_browser_shows_one_form_at_a_time() {
+    let mut h = files_harness();
+    h.get_by_label("New folder").click();
+    h.run_steps(3);
+    assert_eq!(h.state().files_forms_open(), (true, false));
+    h.get_by_label("vlan.dat").click_secondary();
+    h.run_steps(3);
+    h.get_by_label("Rename").click();
+    h.run_steps(3);
+    assert_eq!(
+        h.state().files_forms_open(),
+        (false, true),
+        "Rename did not close New folder"
+    );
+
+    h.get_by_label("backups").click_secondary();
+    h.run_steps(3);
+    h.get_by_label("Delete").click();
+    h.run_steps(3);
+    assert_eq!(
+        h.state().files_forms_open(),
+        (false, false),
+        "Delete did not close Rename"
+    );
+    h.get_by_label("Keep");
+
+    // The question blocks the others until it is answered.
+    h.get_by_label("New folder").click();
+    h.run_steps(3);
+    assert_eq!(h.state().files_forms_open(), (false, false));
+    h.get_by_label("Keep");
+    h.get_by_label("Keep").click();
+    h.run_steps(3);
+    h.get_by_label("New folder").click();
+    h.run_steps(3);
+    assert_eq!(h.state().files_forms_open(), (true, false));
+}
+
+/// A file dropped while a delete question is open is not uploaded, and the panel says so.
+#[test]
+fn a_file_dropped_during_a_delete_question_gets_a_notice() {
+    let dir = std::env::temp_dir().join(format!("linecon-drop-q-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let file = dir.join("new-config.txt");
+    std::fs::write(&file, "x").unwrap();
+    let mut h = files_harness();
+    h.get_by_label("vlan.dat").click_secondary();
+    h.run_steps(3);
+    h.get_by_label("Delete").click();
+    h.run_steps(3);
+    h.input_mut()
+        .dropped_files
+        .push(std::sync::Arc::new(Dropped(file)));
+    h.run_steps(3);
+    let _ = std::fs::remove_dir_all(&dir);
+    assert!(
+        h.query_by_label_contains("Answer the question above first, then drop it again.")
+            .is_some(),
+        "the panel gave no notice"
+    );
+}
+
 /// In a small window the file browser gives way, so the terminal stays usable.
 #[test]
 fn the_file_browser_leaves_the_terminal_room_in_a_small_window() {

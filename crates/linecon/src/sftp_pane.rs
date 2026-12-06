@@ -477,6 +477,47 @@ impl SftpPane {
         });
     }
 
+    /// A question that cannot be undone is open. Nothing else opens a form until it is answered.
+    pub fn question_pending(&self) -> bool {
+        self.confirm_delete.is_some() || self.confirm_overwrite.is_some()
+    }
+
+    /// Closes the forms that can be abandoned without losing anything.
+    fn clear_light_forms(&mut self) {
+        self.new_folder = None;
+        self.renaming = None;
+    }
+
+    /// One form at a time: opening one closes the others, except that a delete or replace
+    /// question stays until answered and blocks the rest.
+    pub fn open_new_folder(&mut self) {
+        if !self.question_pending() {
+            self.clear_light_forms();
+            self.new_folder = Some(String::new());
+        }
+    }
+
+    pub fn open_rename(&mut self, name: &str) {
+        if !self.question_pending() {
+            self.clear_light_forms();
+            self.renaming = Some((name.to_string(), name.to_string()));
+        }
+    }
+
+    pub fn ask_delete(&mut self, name: &str, is_dir: bool) {
+        if !self.question_pending() {
+            self.clear_light_forms();
+            self.confirm_delete = Some((name.to_string(), is_dir));
+        }
+    }
+
+    pub fn ask_overwrite(&mut self, path: PathBuf) {
+        if !self.question_pending() {
+            self.clear_light_forms();
+            self.confirm_overwrite = Some(path);
+        }
+    }
+
     pub fn cancel_transfer(&self) {
         self.cancel.store(true, Ordering::SeqCst);
     }
