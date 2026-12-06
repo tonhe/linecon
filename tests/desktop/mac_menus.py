@@ -29,7 +29,7 @@ ESCAPE = 53
 # menus.rs). Written out here, not read from the app, so a change to it fails this check.
 NEEDS_SESSION = [
     ("File", "Close Pane"), ("View", "Search Scrollback"), ("View", "File Browser"),
-    ("Session", "Reconnect"), ("Session", "Send Break"), ("Session", "Log Session"),
+    ("Session", "Reconnect"), ("Session", "Disconnect"), ("Session", "Send Break"), ("Session", "Log Session"),
     ("Session", "Open Current Log"), ("Session", "Split Right"), ("Session", "Split Down"),
     ("Session", "Next Pane"), ("Session", "Previous Pane"),
     ("Edit", "Copy"), ("Session", "Next Tab"),

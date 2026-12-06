@@ -39,7 +39,7 @@ NEEDS_SESSION = {"Reconnect", "SendBreak", "ToggleLogging", "OpenCurrentLog", "S
                  # These need more than one session, but none still means greyed out: moving a
                  # pane needs two in the tab, and this check's fresh home has no layout to reopen
                  # and no closed tab.
-                 "MovePaneToNewTab", "ReopenLastSessions", "ReopenClosedTab", "NextTab"}
+                 "MovePaneToNewTab", "ReopenLastSessions", "ReopenClosedTab", "NextTab", "Disconnect"}
 
 # Commands whose state hangs on more than a session: the sidebar and the window count.
 OTHER_STATE = {"ToggleSidebar", "FocusSidebar", "MoveTabToNewWindow"}
