@@ -83,6 +83,7 @@ Hovering a session shows where it connects, such as `admin@10.0.0.1` or `/dev/tt
 | Shortcut (Cmd on macOS) | |
 |---|---|
 | Ctrl+Shift+T | New tab, with a session picker |
+| Ctrl+Shift+Alt+T (Cmd+Shift+T on macOS) | Reopen the last closed tab, with its splits (the last ten are kept while linecon runs) |
 | Ctrl+Shift+K | Search sessions, or type `user@host` to connect |
 | Ctrl+Shift+O | Session manager |
 | Ctrl+Shift+P | Command palette |

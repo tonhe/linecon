@@ -111,9 +111,9 @@ impl SystemFonts {
 mod tests {
     use super::*;
 
-    const REGULAR: &[u8] = include_bytes!("../assets/fonts/JetBrainsMono-Regular.ttf");
-    const BOLD: &[u8] = include_bytes!("../assets/fonts/JetBrainsMono-Bold.ttf");
-    const ITALIC: &[u8] = include_bytes!("../assets/fonts/JetBrainsMono-Italic.ttf");
+    const REGULAR: &[u8] = include_bytes!("../assets/fonts/JetBrainsMonoNerdFontMono-Regular.ttf");
+    const BOLD: &[u8] = include_bytes!("../assets/fonts/JetBrainsMonoNerdFontMono-Bold.ttf");
+    const ITALIC: &[u8] = include_bytes!("../assets/fonts/JetBrainsMonoNerdFontMono-Italic.ttf");
     const PROPORTIONAL: &[u8] = include_bytes!("../assets/fonts/Inter-Regular.otf");
 
     fn fonts(files: &[&[u8]]) -> SystemFonts {
@@ -127,13 +127,16 @@ mod tests {
     #[test]
     fn only_fixed_width_families_are_offered_once_each() {
         let fonts = fonts(&[REGULAR, BOLD, PROPORTIONAL]);
-        assert_eq!(fonts.families(), ["JetBrains Mono".to_string()]);
+        assert_eq!(
+            fonts.families(),
+            ["JetBrainsMono Nerd Font Mono".to_string()]
+        );
     }
 
     #[test]
     fn a_family_loads_each_of_its_faces() {
         let faces = fonts(&[ITALIC, BOLD, REGULAR])
-            .load("JetBrains Mono")
+            .load("JetBrainsMono Nerd Font Mono")
             .unwrap();
         assert_eq!(faces.regular.bytes, REGULAR);
         assert_eq!(faces.bold.bytes, BOLD);
@@ -144,7 +147,9 @@ mod tests {
 
     #[test]
     fn a_family_with_one_face_uses_it_for_every_style() {
-        let faces = fonts(&[REGULAR]).load("JetBrains Mono").unwrap();
+        let faces = fonts(&[REGULAR])
+            .load("JetBrainsMono Nerd Font Mono")
+            .unwrap();
         for face in [&faces.bold, &faces.italic, &faces.bold_italic] {
             assert_eq!(face.bytes, REGULAR);
         }
@@ -153,6 +158,8 @@ mod tests {
     #[test]
     fn a_family_that_is_not_installed_loads_nothing() {
         assert!(fonts(&[REGULAR]).load("Missing Mono").is_none());
-        assert!(SystemFonts::scan().load("JetBrains Mono").is_none());
+        assert!(SystemFonts::scan()
+            .load("JetBrainsMono Nerd Font Mono")
+            .is_none());
     }
 }

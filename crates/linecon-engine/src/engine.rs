@@ -76,12 +76,16 @@ pub struct HostKeyPrompt {
     pub known_types: Vec<String>,
     /// A different key is remembered for this host and key type.
     pub changed: bool,
+    /// A key for this host was forgotten on purpose, so this one is asked about even where a
+    /// new host would not be.
+    pub forgotten: bool,
 }
 
 impl HostKeyPrompt {
-    /// Nothing at all is remembered for this host, so there is nothing to contradict.
+    /// Nothing at all is remembered for this host, so there is nothing to contradict, and
+    /// no key for it was forgotten.
     pub fn is_new_host(&self) -> bool {
-        !self.changed && self.known_types.is_empty()
+        !self.changed && !self.forgotten && self.known_types.is_empty()
     }
 
     /// The fingerprint line of the description, or the key type if it has none.
@@ -226,6 +230,7 @@ unsafe extern "C" fn on_event(ev: *const sys::lc_event) -> usize {
                 store.check(&host, ev.arg, &key_type, &key),
                 HostKeyLookup::Changed
             );
+            let forgotten = store.forgotten(&host, ev.arg);
             Event::HostKey(HostKeyPrompt {
                 key_type,
                 key,
@@ -233,6 +238,7 @@ unsafe extern "C" fn on_event(ev: *const sys::lc_event) -> usize {
                 description: opt_string(ev.text).unwrap_or_default(),
                 known_types,
                 changed,
+                forgotten,
             })
         }
         sys::LC_EV_WEAK_CRYPTO => Event::WeakCrypto {

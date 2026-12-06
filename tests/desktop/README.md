@@ -57,8 +57,9 @@ each shortcut in `crates/linecon/src/app/menus.rs` shows on its item. A mismatch
 `menus.rs` says and what the menu shows. Then it presses the main shortcuts once each:
 Command+T opens the new tab picker, Command+K opens the finder with the keyboard in it,
 Command+V and Command+C paste into and copy from that field, Command+I opens Session Settings,
-and Command+O brings the Session Manager window to the front. Its search having the keyboard
-is checked in `ui_tests.rs`, as eframe gives only the main window an accessibility tree.
+and Command+O brings the Session Manager window to the front with the keyboard in its search.
+That last check reads the Session Manager's own accessibility tree, which eframe only builds for
+the main window without the patch in `vendor/eframe`.
 
 A second start opens two raw sessions against `fake_device.py`. Session > Reconnect is enabled
 and Log Session's check mark follows each click. Window > Move Tab to New Window opens a second
@@ -74,7 +75,7 @@ with Cancel leaving the app running.
 `windows_menus.py` opens each title of the menu row the app draws, reads every item through UI
 Automation, and checks that each shortcut in `menus.rs` shows on its item as Windows spells it
 (Ctrl+Shift+T, Ctrl+Tab, Alt+Right). Each item's screen reader name is its label followed by
-its shortcut. Then it presses Ctrl+Shift+T, Ctrl+Shift+K and Ctrl+Shift+I once each, judged as
+its shortcut. Then it presses Ctrl+Shift+T, Ctrl+Shift+K, Ctrl+Shift+I and Ctrl+Shift+O once each, judged as
 on macOS. A window from another program in front of the app exits 2.
 
 With no session, the items that need one are disabled and the rest are enabled. A second start

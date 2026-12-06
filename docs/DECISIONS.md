@@ -300,3 +300,16 @@ still runs the command, so scripts and older versions' update check keep working
 `linecon-cli.exe`. A small launcher that starts the window program and hands the console over was the other choice,
 and was not wanted: two real programs are simpler to build and to reason about.
 
+
+## 2026-12-05: eframe is patched so every window has an accessibility tree
+
+eframe 0.37 starts AccessKit only for the main window. The Session Manager, settings and other windows of their own
+had no accessibility tree, so a screen reader saw an empty window. linecon now builds eframe from a copy of exactly
+the released 0.37.0 in `vendor/eframe`, through `[patch.crates-io]` in the workspace `Cargo.toml`. The only change
+is the one proposed upstream in egui pull request 8810 ("Give child viewports an AccessKit adapter in eframe"): a
+window other than the main one starts hidden, gets its AccessKit adapter, and is shown after its first frame is
+painted. AccessKit refuses to attach to a window that is already showing, so the order matters.
+
+Drop the patch, the `[patch.crates-io]` entry and `vendor/eframe` when linecon moves to an eframe release that
+includes that change. Showing the Session Manager inside the main window was the other choice, and was not taken:
+it keeps a separate window where the platform can open one.

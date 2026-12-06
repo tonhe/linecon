@@ -46,6 +46,10 @@ impl App {
         self.font_scan_started = true;
     }
 
+    pub fn known_hosts_file_for_test(&self) -> std::path::PathBuf {
+        self.location.known_hosts_file()
+    }
+
     pub fn inspect_root_for_test(&mut self) {
         self.inspector = Some(InspectTarget::Root);
     }
@@ -463,6 +467,13 @@ impl App {
     pub fn demo_files(&mut self, sftp: SftpPane) {
         let id = self.focused_pane().unwrap();
         self.panes.get_mut(&id).unwrap().sftp = Some(sftp);
+    }
+
+    /// Makes the focused pane's file browser look busy, or idle again.
+    pub fn files_pane_set_busy(&mut self, busy: bool) {
+        let id = self.focused_pane().unwrap();
+        let sftp = self.panes[&id].sftp.as_ref().unwrap();
+        sftp.state.lock().unwrap().busy = busy;
     }
 
     /// True while the focused pane's file browser has a command in flight.
@@ -1094,9 +1105,50 @@ impl App {
     pub fn close_tab_for_test(&mut self, index: usize) {
         let mut panes = Vec::new();
         self.tabs()[index].layout.panes(&mut panes);
+        if let Some(first) = panes.first() {
+            self.remember_tab_holding(*first, false);
+        }
         for pane in panes {
             self.close_pane(pane);
         }
+    }
+
+    /// Closes an extra window as its close button does.
+    pub fn close_window_for_test(&mut self, index: usize) {
+        self.close_window(index);
+    }
+
+    pub fn closed_tabs_for_test(&self) -> String {
+        format!("{:?}", self.closed_tabs)
+    }
+
+    pub fn set_focused_setting_for_test(&mut self, key: &str, value: &str) {
+        let id = self.focused_pane().unwrap();
+        self.panes
+            .get_mut(&id)
+            .unwrap()
+            .pane
+            .spec
+            .settings
+            .set(key, value);
+    }
+
+    pub fn focused_setting_for_test(&self, key: &str) -> Option<String> {
+        let id = self.focused_pane()?;
+        let s = &self.panes.get(&id)?.pane.spec.settings;
+        s.get(key).map(str::to_string)
+    }
+
+    /// Which pane of the tab in front has the keyboard, counting from the first.
+    pub fn focused_index_in_tab_for_test(&self) -> Option<usize> {
+        let tab = self.current_tab()?;
+        let mut panes = Vec::new();
+        tab.layout.panes(&mut panes);
+        panes.iter().position(|p| *p == tab.focused)
+    }
+
+    pub fn closed_tab_count_for_test(&self) -> usize {
+        self.closed_tabs.len()
     }
 
     pub fn set_active_tab_for_test(&mut self, index: usize) {
@@ -1113,6 +1165,16 @@ impl App {
             .iter()
             .map(|tab| self.panes[&tab.focused].pane.spec.name.clone())
             .collect()
+    }
+
+    /// Makes window `index` the one commands act on.
+    pub fn set_current_window_for_test(&mut self, index: usize) {
+        self.current = index;
+    }
+
+    /// The key of window `index`, as Move Tab to Window takes it.
+    pub fn window_key_for_test(&self, index: usize) -> u64 {
+        self.windows[index].key
     }
 
     /// Each window's tab names, main window first.
