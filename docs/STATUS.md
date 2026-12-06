@@ -1,6 +1,7 @@
 # Status
 
 ## Done
+- Bigger Text, Smaller Text and Reset Text Size in the View menu and the command palette change the terminal text size of the window for this run: Command with +, - and 0 on macOS, Ctrl+Shift with +, - and 0 elsewhere, and Command or Ctrl with the mouse wheel over a pane. The saved size is not changed (#207).
 - Windows ships two programs: `linecon.exe` is a window program, so Explorer and the Start menu open it with no console window on any Windows version, and `linecon-cli.exe` is the console program for shells. An update replaces both when both are installed (#462).
 - "Lock saved passwords" in the command palette forgets the opened passwords again, for the encrypted file; connected sessions stay connected.
 - The unlock-saved-passwords prompt says why it appeared and what Skip does, labels its field, keeps Unlock greyed while the field is empty, and reports a wrong passphrase in plain words. Serial sessions, and Telnet or Raw sessions with no jump host, no longer ask for it.

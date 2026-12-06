@@ -433,6 +433,21 @@ impl App {
             "",
             Command::ClearScreenAndScrollback,
         );
+        add(
+            "Bigger text",
+            &menus::Chord::Command("Plus").text(),
+            Command::BiggerText,
+        );
+        add(
+            "Smaller text",
+            &menus::Chord::Command("Minus").text(),
+            Command::SmallerText,
+        );
+        add(
+            "Reset text size",
+            &menus::Chord::Command("0").text(),
+            Command::ResetTextSize,
+        );
         add("Reconnect", &shortcut("R"), Command::Reconnect);
         let break_keys = shortcut("J");
         add("Send break", &break_keys, Command::SendBreak);

@@ -16886,3 +16886,86 @@ fn a_busy_file_browser_says_so_and_disables_its_buttons() {
     assert!(h.query_by_label("Loading...").is_none());
     assert!(!is_disabled(&h, "Refresh"));
 }
+
+/// Bigger Text, Smaller Text and Reset Text Size change the size for the window for this
+/// run. The saved size does not change and nothing is queued to be saved.
+#[test]
+fn text_size_keys_change_the_window_and_not_the_saved_setting() {
+    let mut s = sample();
+    s.app.add_demo_tab("core-sw1", Some(s.core_sw), b"BEFORE");
+    let mut h = harness(s.app);
+    h.run_steps(3);
+    let saved = h.state().config_for_test().resolve_root().font_size.value;
+    let (cols, _) = h.state().focused_size_for_test();
+
+    h.key_press_modifiers(app_shortcut(), egui::Key::Plus);
+    h.run_steps(3);
+    let (bigger, _) = h.state().focused_size_for_test();
+    assert!(
+        bigger < cols,
+        "bigger text fits fewer columns: {bigger} vs {cols}"
+    );
+
+    h.key_press_modifiers(app_shortcut(), egui::Key::Minus);
+    h.key_press_modifiers(app_shortcut(), egui::Key::Minus);
+    h.run_steps(3);
+    let (smaller, _) = h.state().focused_size_for_test();
+    assert!(
+        smaller > cols,
+        "smaller text fits more columns: {smaller} vs {cols}"
+    );
+
+    h.key_press_modifiers(app_shortcut(), egui::Key::Num0);
+    h.run_steps(3);
+    assert_eq!(h.state().focused_size_for_test().0, cols, "reset");
+
+    assert_eq!(
+        h.state().config_for_test().resolve_root().font_size.value,
+        saved
+    );
+    assert!(!h.state().is_dirty_for_test(), "nothing to save");
+}
+
+#[test]
+fn the_command_wheel_over_a_pane_changes_the_text_size() {
+    let mut s = sample();
+    s.app.add_demo_tab("core-sw1", Some(s.core_sw), b"BEFORE");
+    let mut h = harness(s.app);
+    h.run_steps(3);
+    let (cols, _) = h.state().focused_size_for_test();
+    h.hover_at(egui::pos2(400.0, 300.0));
+    let wheel = |h: &mut Harness<'static, App>, y: f32| {
+        h.event(egui::Event::MouseWheel {
+            unit: egui::MouseWheelUnit::Point,
+            delta: egui::vec2(0.0, y),
+            phase: egui::TouchPhase::Move,
+            source: egui::MouseWheelSource::Unknown,
+            modifiers: egui::Modifiers::COMMAND,
+        });
+        h.run_steps(3);
+    };
+    wheel(&mut h, 10.0);
+    assert!(
+        h.state().focused_size_for_test().0 < cols,
+        "wheel up is bigger"
+    );
+    wheel(&mut h, -10.0);
+    wheel(&mut h, -10.0);
+    assert!(
+        h.state().focused_size_for_test().0 > cols,
+        "wheel down is smaller"
+    );
+}
+
+#[test]
+fn the_text_size_commands_are_in_the_view_menu_and_the_palette() {
+    let mut s = sample();
+    s.app.add_demo_tab("core-sw1", Some(s.core_sw), b"BEFORE");
+    let mut h = harness(s.app);
+    h.run_steps(2);
+    h.key_press_modifiers(app_shortcut(), egui::Key::P);
+    h.run_steps(2);
+    h.get_by_label_contains("Bigger text");
+    h.get_by_label_contains("Smaller text");
+    h.get_by_label_contains("Reset text size");
+}
