@@ -1122,6 +1122,16 @@ impl App {
         *self.panes[&id].pane.shared.status.lock().unwrap() = Status::Closed { reason: None };
     }
 
+    /// Closes the focused pane as a session that was connected and then dropped.
+    pub fn demo_drop_focused_connection(&mut self) {
+        let id = self.focused_pane().unwrap();
+        let shared = &self.panes[&id].pane.shared;
+        shared
+            .ever_live
+            .store(true, std::sync::atomic::Ordering::SeqCst);
+        *shared.status.lock().unwrap() = Status::Closed { reason: None };
+    }
+
     pub fn focused_session(&self) -> Option<Id> {
         self.snippet_scope()
     }

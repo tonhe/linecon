@@ -18632,7 +18632,7 @@ fn connect_once_is_taken_on_the_cards_first_frames() {
 fn the_disconnected_notice_leaves_the_output_uncovered() {
     let mut app = App::new(location());
     app.add_demo_tab("alpha", None, b"first line\r\nsecond line\r\n");
-    app.demo_close_focused_connection();
+    app.demo_drop_focused_connection();
     let mut h = harness(app);
     h.run_steps(3);
     let pane = h.state().window_pane_rects_for_test(0)[0].1;
