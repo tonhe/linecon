@@ -19,6 +19,8 @@ use crate::terminal::TermSize;
 use crate::themes::{Rgb8, Theme};
 
 pub const PADDING: f32 = 6.0;
+/// The strip at the right edge of a pane that holds the scrollbar.
+pub const SCROLLBAR_WIDTH: f32 = 12.0;
 
 /// Search state for one pane.
 #[derive(Default)]
@@ -177,7 +179,9 @@ pub fn cell_size(ui: &Ui, font: &FontId) -> egui::Vec2 {
 }
 
 pub fn size_for(rect: Rect, cell: egui::Vec2) -> TermSize {
-    let cols = ((rect.width() - 2.0 * PADDING) / cell.x).floor().max(2.0) as usize;
+    // The scrollbar strip sits over the right edge, so the text stops before it.
+    let right = PADDING.max(SCROLLBAR_WIDTH);
+    let cols = ((rect.width() - PADDING - right) / cell.x).floor().max(2.0) as usize;
     let rows = ((rect.height() - 2.0 * PADDING) / cell.y).floor().max(1.0) as usize;
     TermSize { cols, rows }
 }
@@ -253,6 +257,8 @@ pub fn show(
         output.clicked = true;
         ui.ctx().memory_mut(|m| m.request_focus(id));
     }
+
+    scrollbar_input(ui, rect, id, pane);
 
     let font = mono_font(font_size, false, false);
     let cell = cell_size(ui, &font);
@@ -502,18 +508,24 @@ pub fn show(
         );
     }
 
-    // Thin scroll position indicator, only while scrolled back.
     let history = term.history_size();
-    if display_offset > 0 && history > 0 {
-        let total = (history + term.screen_lines()) as f32;
-        let height = (term.screen_lines() as f32 / total * rect.height()).max(24.0);
-        let top = (1.0 - (display_offset as f32 + term.screen_lines() as f32) / total)
-            * (rect.height() - height);
+    if history > 0 {
+        let hovered = ui.rect_contains_pointer(scrollbar_rect(rect));
+        let (top, height) = thumb(rect, history, term.screen_lines(), display_offset as usize);
         let bar = Rect::from_min_size(
-            pos2(rect.right() - 5.0, rect.top() + top),
-            vec2(3.0, height),
+            pos2(rect.right() - SCROLLBAR_WIDTH + 3.0, rect.top() + top),
+            vec2(SCROLLBAR_WIDTH - 6.0, height),
         );
-        painter.rect_filled(bar, CornerRadius::same(2), to_color32(theme.selection));
+        let faint = if display_offset > 0 || hovered {
+            255
+        } else {
+            110
+        };
+        painter.rect_filled(
+            bar,
+            CornerRadius::same(3),
+            to_color32(theme.selection).gamma_multiply(faint as f32 / 255.0),
+        );
     }
     drop(core);
 
@@ -522,6 +534,114 @@ pub fn show(
     }
 
     output
+}
+
+fn scrollbar_rect(rect: Rect) -> Rect {
+    Rect::from_min_max(
+        pos2(rect.right() - SCROLLBAR_WIDTH, rect.top()),
+        rect.right_bottom(),
+    )
+}
+
+/// Where the scrollbar thumb sits: its distance from the top of the pane, and its height.
+fn thumb(rect: Rect, history: usize, screen: usize, offset: usize) -> (f32, f32) {
+    let total = (history + screen) as f32;
+    let height = (screen as f32 / total * rect.height()).max(24.0);
+    let top = (1.0 - (offset as f32 + screen as f32) / total) * (rect.height() - height);
+    (top.max(0.0), height)
+}
+
+/// The scrollbar at the pane's right edge: drag the thumb, click the track to move a page,
+/// and a button back to the newest output while scrolled back.
+fn scrollbar_input(ui: &mut Ui, rect: Rect, id: egui::Id, pane: &Pane) {
+    use alacritty_terminal::grid::Scroll;
+    let (history, screen, offset) = {
+        let core = pane.shared.core.lock().unwrap();
+        let term = &core.term;
+        (
+            term.history_size(),
+            term.screen_lines(),
+            term.grid().display_offset(),
+        )
+    };
+    if history == 0 {
+        return;
+    }
+    let bar = ui.interact(
+        scrollbar_rect(rect),
+        id.with("scrollbar"),
+        Sense::click_and_drag(),
+    );
+    let (top, height) = thumb(rect, history, screen, offset);
+    let thumb_top = rect.top() + top;
+    let grab_id = id.with("scrollbar-grab");
+    if bar.drag_started() {
+        let press = ui
+            .input(|i| i.pointer.press_origin())
+            .unwrap_or(rect.center());
+        let grab = if press.y >= thumb_top && press.y <= thumb_top + height {
+            press.y - thumb_top
+        } else {
+            height / 2.0
+        };
+        ui.ctx().data_mut(|d| d.insert_temp(grab_id, grab));
+    }
+    let mut scroll = None;
+    if bar.dragged() {
+        if let Some(pos) = bar.interact_pointer_pos() {
+            let grab = ui
+                .ctx()
+                .data(|d| d.get_temp::<f32>(grab_id))
+                .unwrap_or(height / 2.0);
+            let room = (rect.height() - height).max(1.0);
+            let fraction = ((pos.y - grab - rect.top()) / room).clamp(0.0, 1.0);
+            let target = ((1.0 - fraction) * history as f32).round() as i32;
+            scroll = Some(Scroll::Delta(target - offset as i32));
+        }
+    } else if bar.clicked() {
+        if let Some(pos) = bar.interact_pointer_pos() {
+            if pos.y < thumb_top {
+                scroll = Some(Scroll::PageUp);
+            } else if pos.y > thumb_top + height {
+                scroll = Some(Scroll::PageDown);
+            }
+        }
+    }
+    if offset > 0 {
+        let size = vec2(112.0, 22.0);
+        let button = Rect::from_min_size(
+            pos2(
+                rect.right() - SCROLLBAR_WIDTH - 8.0 - size.x,
+                rect.bottom() - 8.0 - size.y,
+            ),
+            size,
+        );
+        let response = ui.interact(button, id.with("jump-to-bottom"), Sense::click());
+        response
+            .widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, "Jump to bottom"));
+        let visuals = ui.style().interact(&response);
+        let painter = ui.painter_at(rect);
+        painter.rect_filled(button, CornerRadius::same(4), visuals.bg_fill);
+        painter.rect_stroke(
+            button,
+            CornerRadius::same(4),
+            visuals.bg_stroke,
+            StrokeKind::Inside,
+        );
+        painter.text(
+            button.center(),
+            egui::Align2::CENTER_CENTER,
+            "Jump to bottom",
+            egui::FontId::proportional(12.0),
+            visuals.text_color(),
+        );
+        if response.clicked() {
+            scroll = Some(Scroll::Bottom);
+        }
+    }
+    if let Some(scroll) = scroll {
+        pane.shared.core.lock().unwrap().scroll(scroll);
+    }
 }
 
 /// The web address under the pointer while the app modifier (Ctrl, Command on macOS) is held:
