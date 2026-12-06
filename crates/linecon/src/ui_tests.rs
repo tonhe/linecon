@@ -4582,7 +4582,7 @@ fn the_arrows_walk_the_menu_bar_and_enter_runs_an_item() {
     h.key_press(egui::Key::ArrowDown);
     h.run_steps(4);
     assert!(
-        menu_item_has_keyboard(&h, "Preferences"),
+        menu_item_has_keyboard(&h, "Global settings"),
         "Down did not open File on its first item"
     );
     h.key_press(egui::Key::Enter);
@@ -4590,7 +4590,7 @@ fn the_arrows_walk_the_menu_bar_and_enter_runs_an_item() {
     assert_eq!(
         h.state().settings_open_for_test(),
         Some(None),
-        "Enter on Preferences did not open the global settings"
+        "Enter on Global settings did not open the global settings"
     );
     assert!(h.state().focused_sent_for_test().is_empty());
 }
@@ -4606,7 +4606,7 @@ fn enter_on_a_menu_title_opens_it_on_its_first_item() {
     h.run_steps(3);
     h.key_press(egui::Key::Enter);
     h.run_steps(4);
-    assert!(menu_item_has_keyboard(&h, "Preferences"));
+    assert!(menu_item_has_keyboard(&h, "Global settings"));
     assert!(h.state().focused_sent_for_test().is_empty());
 }
 
