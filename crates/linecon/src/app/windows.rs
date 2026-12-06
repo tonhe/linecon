@@ -283,16 +283,25 @@ impl App {
             if seen {
                 entry.bell_unseen = false;
             }
-            if !rang || self.config.bell == Bell::Off {
+            let visual = self.config.bell == Bell::Visual;
+            if !rang || !(visual || self.config.bell_sound) {
                 continue;
             }
-            if !seen {
+            if visual && !seen {
                 entry.bell_unseen = true;
             }
             if entry.bell_last.is_some_and(|last| now - last < BELL_GAP) {
                 continue;
             }
             entry.bell_last = Some(now);
+            if self.config.bell_sound {
+                self.bell_sounds += 1;
+                #[cfg(not(test))]
+                crate::bell_sound::play();
+            }
+            if !visual {
+                continue;
+            }
             entry.bell_flash = Some(now + BELL_FLASH);
             ctx.request_repaint_after_for(BELL_FLASH, self.windows[window].viewport());
             if !seen && !attention.contains(&window) {
@@ -685,6 +694,7 @@ impl App {
                 )
                 .show(ui, |ui| self.tab_bar(ui, chrome));
         }
+        self.update_bar(ui, chrome);
 
         self.window_mut().panes.clear();
         let central = ui.available_rect_before_wrap();

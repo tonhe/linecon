@@ -147,6 +147,11 @@ def press(window, title, timeout=20, shot=None):
 
     The card text can appear a moment before its buttons reach the accessibility tree,
     so wait on the button itself. On failure, dump the control tree and a screenshot.
+
+    The app acts on the pointer as it last saw it. A click that jumps the pointer and
+    presses at once can reach the app before the move does, and then lands where the
+    pointer was (often on the last card's button, now gone), so nothing happens. Move
+    onto the button and let the app see it there before pressing, as windows_menus does.
     """
     button = window.child_window(title=title, control_type="Button")
     end = time.time() + timeout
@@ -155,7 +160,10 @@ def press(window, title, timeout=20, shot=None):
         try:
             if button.exists() and button.is_enabled() and button.is_visible():
                 rect = button.rectangle()
-                button.click_input()
+                centre = rect.mid_point()
+                mouse.move(coords=(centre.x, centre.y))
+                time.sleep(0.3)
+                mouse.click(coords=(centre.x, centre.y))
                 return rect
         except Exception as e:
             last = e
@@ -220,10 +228,16 @@ def ssh_checks(window, device, sshd, user):
     if not hit:
         print("INFO  window texts:", texts(window)[:60], flush=True)
         return
-    press(window, "Cancel")
+    clicked = press(window, "Cancel")
+    at = cursor()
     # The card is gone and the tab says the session ended: the choice was taken.
     ended = wait_text(window, "Session ended")
     device.record("cancelling the host key card ends the session", bool(ended))
+    if not ended:
+        card = window.child_window(title="Trust and remember", control_type="Button").exists(timeout=0)
+        print(f"INFO  after Cancel: {'card still up' if card else 'card gone'}; button {clicked}, cursor {at}", flush=True)
+        print("INFO  texts at failure:", texts(window)[:80], flush=True)
+        screenshot("press-host-key-cancel-no-end.png")
     device.record("cancelling the host key card logs nothing in", accepted(sshd) == 0)
     keyboard.send_keys("^+w", pause=0.05)
     wait_gone(window, "Session ended")

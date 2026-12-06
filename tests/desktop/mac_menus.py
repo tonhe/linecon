@@ -5,7 +5,9 @@ windows from the Window menu, and that closing a connected tab or pane, or quitt
 The shortcuts come from crates/linecon/src/app/menus.rs, the one list the app itself reads, so a
 menu that drifts from it fails here with both texts. Menus are read and driven through System
 Events, so the shell running this needs Accessibility access, which GitHub's macOS runners grant.
-Steps, exit codes and settings are in steps.py.
+Steps, exit codes and settings are in steps.py. It also checks the items macOS programs share:
+Settings… in the app menu, Minimize, Zoom, Bring All to Front and the window list in Window, and
+Enter Full Screen in View.
 
 Usage: python3 mac_menus.py path/to/linecon [screenshot.png]
 """
@@ -29,10 +31,11 @@ ESCAPE = 53
 # menus.rs). Written out here, not read from the app, so a change to it fails this check.
 NEEDS_SESSION = [
     ("File", "Close Pane"), ("View", "Search Scrollback"), ("View", "File Browser"),
-    ("Session", "Reconnect"), ("Session", "Send Break"), ("Session", "Log Session"),
+    ("Session", "Reconnect"), ("Session", "Disconnect"), ("Session", "Send Break"), ("Session", "Log Session"),
     ("Session", "Open Current Log"), ("Session", "Split Right"), ("Session", "Split Down"),
     ("Session", "Next Pane"), ("Session", "Previous Pane"),
     ("View", "Bigger Text"), ("View", "Smaller Text"), ("View", "Reset Text Size"),
+    ("Edit", "Copy"), ("Session", "Next Tab"),
 ]
 
 # What works with no session at all, so a menu greyed out whole fails too.
@@ -40,6 +43,14 @@ ALWAYS = [("File", "New Tab"), ("File", "Find or Connect…"), ("Session", "Open
           ("View", "Session Manager")]
 
 MARK = "✓"
+
+# The stock items every Mac program has, by menu and label, with the key and the modifiers it
+# may carry (as in MODIFIERS: 0 is Command alone, 4 is Control+Command), or None. AppKit picks
+# Enter Full Screen's key itself: Control+Command+F, or Fn+F (24: Fn, no Command) on Macs that
+# have the Globe key shortcut. The app menu goes by the program's name, so it is None here.
+STOCK = [(None, "Settings…", ",", {"0"}), ("Window", "Minimize", "M", {"0"}),
+         ("Window", "Zoom", None, None), ("Window", "Bring All to Front", None, None),
+         ("View", "Enter Full Screen", "F", {"4", "24"})]
 
 MENUS_RS = os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "..", "crates", "linecon",
                         "src", "app", "menus.rs")
@@ -183,7 +194,27 @@ def menu_items(pid):
         if len(fields) == 7:
             menu, name, char, mods, vkey, enabled, mark = fields
             items.setdefault(name, (menu, char, mods, vkey, enabled == "true", mark))
+    for name, item in items.items():
+        MENU_OF.setdefault(name, item[0])
     return items
+
+
+# Which menu each item is in, from the first full read. Reading every item takes several
+# seconds, so later checks read only the item they need.
+MENU_OF = {}
+
+ONE_ITEM = """
+tell application "System Events"
+  set p to first process whose unix id is %d
+  set e to menu item "%s" of menu 1 of menu bar item "%s" of menu bar 1 of p
+  set mark to ""
+  try
+    set v to value of attribute "AXMenuItemMarkChar" of e
+    if v is not missing value then set mark to v as text
+  end try
+  return ((enabled of e) as text) & (ASCII character 31) & mark
+end tell
+"""
 
 
 SUBMENU = """
@@ -254,8 +285,8 @@ def wanted(kind, key, command):
     return "", char, str(MODIFIERS[kind]), vkey
 
 
-# Items macOS shows under its own name: since macOS 13 the app menu's ⌘, item reads
-# "Settings…" whatever the app calls it.
+# Items macOS shows under another name: the ⌘, item is "Preferences…" in the File menu elsewhere,
+# and "Settings…" here, as macOS 13 and later call it.
 RENAMED = {"Preferences…": "Settings…"}
 
 
@@ -310,6 +341,7 @@ def run_once(binary, steps):
             ok, seen = shows(entry, items)
             steps.check(f"the menu shows {entry[0]}'s shortcut", ok, shortcut_text(entry), seen)
         greying(app.pid, items, steps)
+        stock_items(items, steps)
         sidebar_marks(app.pid, steps)
 
         # New Tab opens the picker. Pressed once it is open; a second run would close it again.
@@ -372,6 +404,7 @@ def run_once(binary, steps):
             role, name, _ = focused(app.pid)
         steps.check("the Session Manager's search has the keyboard", (role, name) == ("AXTextField", "Search sessions"),
                     "the text field 'Search sessions'", f"{role or 'nothing'} {name!r}")
+        window_menu(app.pid, steps)
     finally:
         app.kill()
         app.wait(10)
@@ -406,8 +439,17 @@ def start(exe, steps):
 
 def state(pid, label):
     """(enabled, marked) for one menu item, or None when the menus have no such item."""
-    item = menu_items(pid).get(native(label))
-    return None if item is None else (item[4], item[5] == MARK)
+    name = native(label)
+    if name not in MENU_OF:
+        item = menu_items(pid).get(name)
+        return None if item is None else (item[4], item[5] == MARK)
+    try:
+        enabled, mark = osascript(ONE_ITEM % (pid, name, MENU_OF[name])).split("\x1f", 1)
+    except RuntimeError:
+        # The item has gone from where it was; the full read says whether it is anywhere.
+        item = menu_items(pid).get(name)
+        return None if item is None else (item[4], item[5] == MARK)
+    return enabled == "true", mark == MARK
 
 
 def greying(pid, items, steps):
@@ -422,6 +464,44 @@ def greying(pid, items, steps):
         seen = "no such item" if item is None else f"greyed out in {item[0]}"
         steps.check(f"with no session, {menu} > {label} still works",
                     item is not None and item[0] == menu and item[4], "enabled", seen)
+
+
+def stock_items(items, steps):
+    """The items every Mac program has, each in its menu with its key."""
+    for menu, label, char, mods in STOCK:
+        item = items.get(label)
+        if item is None:
+            ok, seen = False, "no such item"
+        else:
+            got_menu, got_char, got_mods = item[0], item[1], item[2]
+            in_menu = got_menu == menu if menu else got_menu not in ("File", "Edit", "View", "Window")
+            ok = in_menu and (char is None or (got_char.lower() == char.lower()
+                                                         and got_mods in mods))
+            seen = f"in {got_menu}, char {got_char!r}, modifiers {got_mods or 'none'}"
+        want = f"in {menu or 'the app menu'}" + (f", char {char!r}, modifiers {' or '.join(sorted(mods))}" if char else "")
+        steps.check(f"{menu or 'the app menu'} > {label} is there", ok, want, seen)
+    steps.check("no item is still called Preferences…", "Preferences…" not in items,
+                "Settings… only", "a Preferences… item")
+
+
+def minimized(pid, title):
+    return osascript(f'tell application "System Events" to return value of attribute "AXMinimized" '
+                     f'of window "{title}" of (first process whose unix id is {pid})') == "true"
+
+
+def window_menu(pid, steps):
+    """The Window menu lists the open windows, Command+M minimizes the one in front, and
+    choosing it from the list brings it back. Called with the Session Manager in front."""
+    title = "linecon0 sessions"
+    seen = wait_for(lambda: menu_items(pid).get(title, ("",))[0], "Window")
+    steps.check("the Window menu lists the Session Manager window", seen == "Window",
+                f"'{title}' in Window", f"in {seen or 'no menu'}")
+    chord("m", "command down")
+    seen = wait_for(lambda: minimized(pid, title), True)
+    steps.check("Command+M minimizes the window in front", seen, "minimized", "still showing")
+    click_menu(pid, "Window", title)
+    seen = wait_for(lambda: minimized(pid, title), False)
+    steps.check("choosing it from the Window menu brings it back", not seen, "showing", "minimized")
 
 
 def sidebar_marks(pid, steps):

@@ -161,6 +161,21 @@ impl App {
         self.finish_update_step(UpdateEvent::Checked { manual, result });
     }
 
+    /// Delivers a check that found `version`, as the check thread would.
+    pub fn finish_update_found_for_test(&mut self, manual: bool, version: &str) {
+        self.offer_update(version, true);
+        let UpdateState::Offered(offer) =
+            std::mem::replace(&mut self.update_state, UpdateState::Idle)
+        else {
+            unreachable!()
+        };
+        self.finish_update_check_for_test(manual, Ok(Some(offer)));
+    }
+
+    pub fn skipped_update_for_test(&self) -> Option<String> {
+        self.config.skipped_update.clone()
+    }
+
     /// Stops frames reading what the update thread sends, until
     /// `hold_update_thread_result_for_test`. Call it before the thread starts: a thread that
     /// fails at once can report before the next frame, which would read it first.
@@ -197,6 +212,21 @@ impl App {
         self.finish_update_step(UpdateEvent::Installed(result));
     }
 
+    /// The update notice's buttons in reading order, each with how it is drawn.
+    pub fn update_buttons_for_test(&self) -> Vec<(&'static str, &'static str)> {
+        self.update_choices()
+            .into_iter()
+            .map(|(label, _, weight)| {
+                let weight = match weight {
+                    super::updates::Weight::Main => "main",
+                    super::updates::Weight::Plain => "plain",
+                    super::updates::Weight::Quiet => "quiet",
+                };
+                (label, weight)
+            })
+            .collect()
+    }
+
     pub fn update_installed(&mut self, version: &str) {
         self.offer_update(version, true);
         let UpdateState::Offered(offer) =
@@ -217,8 +247,21 @@ impl App {
             .and_then(|c| c.error.clone())
     }
 
-    pub fn export_snippets_into_for_test(&mut self, dir: &std::path::Path) {
-        self.export_snippets_into(dir);
+    pub fn export_snippets_to_for_test(&mut self, path: &std::path::Path) {
+        self.export_snippets_to(path);
+    }
+
+    /// The path the next export save dialog answers with. Without one it is cancelled.
+    pub fn choose_export_path_for_test(&mut self, path: &std::path::Path) {
+        self.chosen_export_path_for_test = Some(path.to_path_buf());
+    }
+
+    pub fn export_sessions_for_test(&mut self, with_logins: bool) {
+        self.export_sessions(None, with_logins);
+    }
+
+    pub fn export_snippets_for_test(&mut self) {
+        self.export_snippets();
     }
 
     pub fn palette_labels_for_test(&self) -> Vec<String> {
@@ -256,6 +299,10 @@ impl App {
         self.manager_open
     }
 
+    pub fn manager_search_for_test(&self) -> &str {
+        &self.manager_search
+    }
+
     pub fn menu_enabled_for_test(&self, command: &Command) -> bool {
         self.menu_enabled(command)
     }
@@ -283,6 +330,10 @@ impl App {
 
     pub fn open_about_for_test(&mut self) {
         self.about_open = true;
+    }
+
+    pub fn about_open_for_test(&self) -> bool {
+        self.about_open
     }
 
     pub fn focused_is_quick_for_test(&self) -> bool {
@@ -907,6 +958,11 @@ impl App {
         self.panes.get_mut(&id).unwrap().search.open = true;
     }
 
+    /// How many bells asked for a sound.
+    pub fn bell_sounds_for_test(&self) -> u32 {
+        self.bell_sounds
+    }
+
     /// Whether the bell has flashed any pane.
     pub fn bell_flashed_for_test(&self) -> bool {
         self.panes.values().any(|e| e.bell_last.is_some())
@@ -1146,6 +1202,17 @@ impl App {
         self.spec_for("somewhere", None, &target, user)
             .password
             .is_some()
+    }
+
+    pub fn sheet_open_for_test(&self) -> bool {
+        self.sheet_open
+    }
+
+    pub fn login_has_password_for_test(&self, name: &str) -> bool {
+        self.config
+            .identities
+            .iter()
+            .any(|i| i.name == name && i.has_password)
     }
 
     pub fn close_tab_for_test(&mut self, index: usize) {
