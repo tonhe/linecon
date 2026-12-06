@@ -1759,6 +1759,9 @@ impl App {
             if target == InspectTarget::Root && section == SettingsSection::Terminal {
                 changed |= self.imported_themes_section(ui, chrome);
             }
+            if section == SettingsSection::Ssh {
+                self.host_keys_section(ui, target, is_session, chrome);
+            }
         }
         if section == SettingsSection::Terminal && target == InspectTarget::Root {
             // The look of the window itself. It is one setting for the whole app, so it has
@@ -2607,6 +2610,200 @@ impl App {
             return;
         }
         self.forget_login(id);
+    }
+
+    /// The remembered keys, read again at most every couple of seconds while shown.
+    fn remembered_keys(&mut self) -> Vec<linecon_engine::hostkeys::RememberedKey> {
+        let Some(store) = &self.known_hosts else {
+            return Vec::new();
+        };
+        let fresh = self
+            .host_key_list
+            .as_ref()
+            .is_some_and(|(at, _)| at.elapsed() < Duration::from_secs(2));
+        if !fresh {
+            self.host_key_list = Some((Instant::now(), store.entries()));
+        }
+        self.host_key_list
+            .as_ref()
+            .map(|(_, list)| list.clone())
+            .unwrap_or_default()
+    }
+
+    /// The host keys remembered from earlier connections: every one in the global SSH
+    /// settings, and the one for its own host in a session's.
+    fn host_keys_section(
+        &mut self,
+        ui: &mut Ui,
+        target: InspectTarget,
+        is_session: bool,
+        chrome: &Chrome,
+    ) {
+        let own = match target {
+            InspectTarget::Node(id) if is_session => match self.config.session(id) {
+                Some(session) if !session.target.host.trim().is_empty() => Some((
+                    session.target.host.trim().to_string(),
+                    i32::from(
+                        session
+                            .target
+                            .port
+                            .unwrap_or(session.target.protocol.default_port()),
+                    ),
+                )),
+                _ => return,
+            },
+            InspectTarget::Root => None,
+            InspectTarget::Node(_) => return,
+        };
+        let Some(path) = self.known_hosts.as_ref().map(|s| s.path().to_path_buf()) else {
+            return;
+        };
+        let keys = self.remembered_keys();
+        ui.separator();
+        ui.label(RichText::new("Remembered host keys").size(13.0));
+        let row = |ui: &mut Ui, key: &linecon_engine::hostkeys::RememberedKey| {
+            ui.label(format!("{}:{}", key.host, key.port));
+            let fingerprint = key
+                .fingerprint()
+                .unwrap_or_else(|| "fingerprint unknown".to_string());
+            ui.label(
+                RichText::new(format!("{} {fingerprint}", key.type_name()))
+                    .monospace()
+                    .color(chrome.muted),
+            );
+        };
+        let mut forget = None;
+        if let Some((host, port)) = own {
+            let mine: Vec<_> = keys
+                .iter()
+                .filter(|k| k.port == port && k.host.eq_ignore_ascii_case(&host))
+                .collect();
+            if mine.is_empty() {
+                ui.label(
+                    RichText::new(format!(
+                        "No host key is remembered for {host}:{port}. The next connection \
+                         shows its fingerprint and asks."
+                    ))
+                    .color(chrome.muted),
+                );
+            }
+            for key in mine {
+                row(ui, key);
+                if ui.button("Forget host key").clicked() {
+                    forget = Some(key.clone());
+                }
+            }
+        } else {
+            ui.horizontal(|ui| {
+                ui.label(RichText::new(format!("Kept in {}", path.display())).color(chrome.muted));
+                if ui.button("Show in folder").clicked() {
+                    self.reveal_selecting(&path);
+                }
+            });
+            let search = ui.add(
+                TextEdit::singleline(&mut self.host_key_search)
+                    .id(egui::Id::unique("linecon-host-key-search"))
+                    .hint_text("Search host keys")
+                    .desired_width(f32::INFINITY),
+            );
+            ui.ctx()
+                .accesskit_node_builder(search.id, |node| node.set_label("Search host keys"));
+            let needle = self.host_key_search.trim().to_lowercase();
+            let shown: Vec<_> = keys
+                .iter()
+                .filter(|k| {
+                    needle.is_empty()
+                        || format!("{}:{}", k.host, k.port)
+                            .to_lowercase()
+                            .contains(&needle)
+                })
+                .collect();
+            if keys.is_empty() {
+                ui.label(RichText::new("No host keys are remembered yet.").color(chrome.muted));
+            } else if shown.is_empty() {
+                ui.label(RichText::new("No remembered host matches.").color(chrome.muted));
+            }
+            for key in shown {
+                ui.push_id((&key.host, key.port, &key.key_type), |ui| {
+                    ui.add_space(4.0);
+                    row(ui, key);
+                    if ui.button("Forget").clicked() {
+                        forget = Some(key.clone());
+                    }
+                });
+            }
+        }
+        if forget.is_some() {
+            self.forget_key_ask = forget;
+        }
+    }
+
+    /// The question before a remembered host key is forgotten.
+    pub(super) fn forget_key_overlay(&mut self, ctx: &egui::Context, chrome: &Chrome) {
+        let Some(key) = self.forget_key_ask.clone() else {
+            return;
+        };
+        let cancel_key = ctx.input(|i| i.key_pressed(egui::Key::Escape));
+        let mut confirmed = false;
+        let mut cancelled = cancel_key;
+        egui::Modal::new(egui::Id::unique("linecon-forget-host-key")).show(ctx, |ui| {
+            ui.set_width(380.0);
+            ui.label(
+                RichText::new(format!(
+                    "Forget the host key for {}:{}?",
+                    key.host, key.port
+                ))
+                .size(15.0),
+            );
+            ui.add_space(4.0);
+            ui.label(
+                RichText::new(
+                    "The next connection shows the host's fingerprint and asks before \
+                     trusting it, even when new host keys are trusted without asking.",
+                )
+                .color(chrome.muted),
+            );
+            ui.add_space(10.0);
+            ui.horizontal(|ui| {
+                let go = egui::Button::new(RichText::new("Forget key").color(chrome.danger));
+                confirmed = ui.add(go).clicked();
+                let cancel = ui.button("Cancel");
+                if ui.memory(|m| m.focused().is_none()) {
+                    cancel.request_focus();
+                }
+                cancelled |= cancel.clicked();
+            });
+        });
+        if confirmed {
+            self.forget_key_ask = None;
+            self.host_key_list = None;
+            let Some(store) = self.known_hosts.clone() else {
+                return;
+            };
+            match store.forget(&key) {
+                Ok(true) => {
+                    self.info = Some(format!(
+                        "Forgot the host key for {}:{}.",
+                        key.host, key.port
+                    ))
+                }
+                Ok(false) => {
+                    self.info = Some(format!(
+                        "The key for {}:{} changed since it was shown, so it was kept. \
+                         Look at the list again.",
+                        key.host, key.port
+                    ))
+                }
+                Err(e) => {
+                    self.error = Some(format!(
+                        "Could not forget the host key for {}:{}: {e}",
+                        key.host, key.port
+                    ))
+                }
+            }
+        } else if cancelled {
+            self.forget_key_ask = None;
+        }
     }
 
     /// The question before a login that is in use, or has a saved password, is removed.

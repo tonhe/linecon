@@ -1,7 +1,7 @@
 //! Host key storage. The engine asks; the application decides where keys live
 //! so the known-hosts file can sit next to a portable binary.
 
-use std::collections::HashMap;
+use std::collections::{BTreeSet, HashMap};
 use std::fs;
 use std::io::Write;
 use std::path::{Path, PathBuf};
@@ -20,6 +20,11 @@ pub trait HostKeyStore: Send + Sync {
     /// The key types already known for this host.
     fn known_types(&self, _host: &str, _port: i32) -> Vec<String> {
         Vec::new()
+    }
+    /// A key for this host was forgotten on purpose and none has been stored since, so
+    /// the next one is asked about even where a new host would not be.
+    fn forgotten(&self, _host: &str, _port: i32) -> bool {
+        false
     }
 }
 
@@ -77,6 +82,16 @@ fn decode_host(text: &str) -> String {
 
 type Keys = HashMap<(String, i32, String), String>;
 
+/// What the known hosts file holds: the keys, and the hosts whose key was forgotten.
+#[derive(Default)]
+struct Known {
+    keys: Keys,
+    forgotten: BTreeSet<(String, i32)>,
+}
+
+/// The key type field of a forgotten host's line, which has no key field.
+const FORGOTTEN: &str = "-";
+
 fn lookup(found: Option<&String>, key: &str) -> HostKeyLookup {
     match found {
         Some(stored) if stored == key => HostKeyLookup::Match,
@@ -110,34 +125,189 @@ impl HostKeyStore for MemoryHostKeys {
     }
 }
 
-/// One line per key: `host port type key`. Rewritten whole on each change, merged with what
+/// One remembered key, as listed in the settings.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct RememberedKey {
+    pub host: String,
+    pub port: i32,
+    /// PuTTY's name for the key type, such as `rsa2` or `ssh-ed25519`.
+    pub key_type: String,
+    /// The key as PuTTY stores it.
+    pub key: String,
+}
+
+impl RememberedKey {
+    /// The SHA256 fingerprint, as the host key question and `ssh-keygen -l` show it.
+    pub fn fingerprint(&self) -> Option<String> {
+        fingerprint(&self.key_type, &self.key)
+    }
+
+    /// The key type by the name SSH gives it.
+    pub fn type_name(&self) -> &str {
+        match self.key_type.as_str() {
+            "rsa2" => "ssh-rsa",
+            "dss" => "ssh-dss",
+            other => other,
+        }
+    }
+}
+
+/// The SHA256 fingerprint of a key stored the way PuTTY stores it: comma separated hex
+/// numbers, with the curve name first for ECDSA. `None` for a type or a value it cannot read.
+pub fn fingerprint(key_type: &str, key: &str) -> Option<String> {
+    use sha2::{Digest, Sha256};
+    let blob = public_blob(key_type, key)?;
+    let digest = Sha256::digest(&blob);
+    Some(format!("SHA256:{}", base64_unpadded(&digest)))
+}
+
+/// Rebuilds the SSH wire form of a public key from PuTTY's stored form.
+fn public_blob(key_type: &str, key: &str) -> Option<Vec<u8>> {
+    let mut fields: Vec<&str> = key.split(',').collect();
+    let curve = |name: &str, size: usize| (name.to_string(), size);
+    let ecdsa = match key_type {
+        "ecdsa-sha2-nistp256" => Some(curve("nistp256", 32)),
+        "ecdsa-sha2-nistp384" => Some(curve("nistp384", 48)),
+        "ecdsa-sha2-nistp521" => Some(curve("nistp521", 66)),
+        _ => None,
+    };
+    if let Some((name, _)) = &ecdsa {
+        if fields.first() != Some(&name.as_str()) {
+            return None;
+        }
+        fields.remove(0);
+    }
+    let numbers: Vec<Vec<u8>> = fields
+        .iter()
+        .map(|f| hex_number(f))
+        .collect::<Option<_>>()?;
+    let mut blob = Vec::new();
+    match (key_type, numbers.as_slice(), ecdsa) {
+        ("rsa2", [e, n], _) => {
+            put_string(&mut blob, b"ssh-rsa");
+            put_mpint(&mut blob, e);
+            put_mpint(&mut blob, n);
+        }
+        ("dss", [p, q, g, y], _) => {
+            put_string(&mut blob, b"ssh-dss");
+            for n in [p, q, g, y] {
+                put_mpint(&mut blob, n);
+            }
+        }
+        (_, [x, y], Some((name, size))) => {
+            let mut point = vec![4u8];
+            point.extend(fixed_width(x, size)?);
+            point.extend(fixed_width(y, size)?);
+            put_string(&mut blob, key_type.as_bytes());
+            put_string(&mut blob, name.as_bytes());
+            put_string(&mut blob, &point);
+        }
+        ("ssh-ed25519" | "ssh-ed448", [x, y], None) => {
+            let size = if key_type == "ssh-ed25519" { 32 } else { 57 };
+            // Little-endian y, with the low bit of x in the top bit.
+            let mut point = fixed_width(y, size)?;
+            point.reverse();
+            if point[size - 1] & 0x80 != 0 {
+                return None;
+            }
+            if x.last().is_some_and(|low| low & 1 == 1) {
+                point[size - 1] |= 0x80;
+            }
+            put_string(&mut blob, key_type.as_bytes());
+            put_string(&mut blob, &point);
+        }
+        _ => return None,
+    }
+    Some(blob)
+}
+
+/// `0x` and hex digits, as big-endian bytes without leading zeros.
+fn hex_number(text: &str) -> Option<Vec<u8>> {
+    let digits = text.strip_prefix("0x")?;
+    if digits.is_empty() || !digits.bytes().all(|b| b.is_ascii_hexdigit()) {
+        return None;
+    }
+    let digits = digits.trim_start_matches('0');
+    let padded = if digits.len() % 2 == 1 {
+        format!("0{digits}")
+    } else {
+        digits.to_string()
+    };
+    (0..padded.len())
+        .step_by(2)
+        .map(|i| u8::from_str_radix(&padded[i..i + 2], 16).ok())
+        .collect()
+}
+
+fn fixed_width(number: &[u8], size: usize) -> Option<Vec<u8>> {
+    let pad = size.checked_sub(number.len())?;
+    let mut out = vec![0u8; pad];
+    out.extend_from_slice(number);
+    Some(out)
+}
+
+fn put_string(out: &mut Vec<u8>, data: &[u8]) {
+    out.extend_from_slice(&(data.len() as u32).to_be_bytes());
+    out.extend_from_slice(data);
+}
+
+fn put_mpint(out: &mut Vec<u8>, number: &[u8]) {
+    if number.first().is_some_and(|b| b & 0x80 != 0) {
+        let mut padded = vec![0u8];
+        padded.extend_from_slice(number);
+        put_string(out, &padded);
+    } else {
+        put_string(out, number);
+    }
+}
+
+fn base64_unpadded(data: &[u8]) -> String {
+    const TABLE: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+    let mut out = String::new();
+    for chunk in data.chunks(3) {
+        let n = chunk
+            .iter()
+            .enumerate()
+            .fold(0u32, |n, (i, b)| n | (*b as u32) << (16 - 8 * i));
+        for i in 0..=chunk.len() {
+            out.push(TABLE[(n >> (18 - 6 * i) & 63) as usize] as char);
+        }
+    }
+    out
+}
+
+/// One line per key: `host port type key`, and `host port -` for a host whose key was
+/// forgotten (older versions read only lines of four fields, so they pass over it). Rewritten whole on each change, merged with what
 /// other processes wrote since, under a lock: the window and the command line share it.
 pub struct KnownHostsFile {
     path: PathBuf,
-    keys: Mutex<Keys>,
+    known: Mutex<Known>,
 }
 
 impl KnownHostsFile {
     pub fn open(path: &Path) -> std::io::Result<Self> {
         Ok(Self {
             path: path.to_path_buf(),
-            keys: Mutex::new(Self::read(path)?),
+            known: Mutex::new(Self::read(path)?),
         })
     }
 
-    fn read(path: &Path) -> std::io::Result<Keys> {
-        let mut keys = HashMap::new();
+    fn read(path: &Path) -> std::io::Result<Known> {
+        let mut known = Known::default();
         // Lossy, as one damaged line must not cost every other host its key.
         match fs::read(path) {
             Ok(data) => {
                 let text = String::from_utf8_lossy(&data);
                 for line in text.lines() {
                     let mut parts = line.splitn(4, ' ');
-                    if let (Some(host), Some(port), Some(key_type), Some(key)) =
-                        (parts.next(), parts.next(), parts.next(), parts.next())
-                    {
+                    let fields = (parts.next(), parts.next(), parts.next(), parts.next());
+                    if let (Some(host), Some(port), Some(FORGOTTEN), None) = fields {
                         if let Ok(port) = port.parse() {
-                            keys.insert(
+                            known.forgotten.insert((decode_host(host), port));
+                        }
+                    } else if let (Some(host), Some(port), Some(key_type), Some(key)) = fields {
+                        if let Ok(port) = port.parse() {
+                            known.keys.insert(
                                 (decode_host(host), port, key_type.to_string()),
                                 key.to_string(),
                             );
@@ -148,7 +318,7 @@ impl KnownHostsFile {
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
             Err(e) => return Err(e),
         }
-        Ok(keys)
+        Ok(known)
     }
 
     /// Holds the lock file for as long as it is kept.
@@ -161,12 +331,19 @@ impl KnownHostsFile {
         Ok(file)
     }
 
-    fn save(&self, keys: &Keys) -> std::io::Result<()> {
-        let mut lines: Vec<String> = keys
+    fn save(&self, known: &Known) -> std::io::Result<()> {
+        let mut lines: Vec<String> = known
+            .keys
             .iter()
             .map(|((host, port, key_type), key)| {
                 format!("{} {port} {key_type} {key}", encode_host(host))
             })
+            .chain(
+                known
+                    .forgotten
+                    .iter()
+                    .map(|(host, port)| format!("{} {port} {FORGOTTEN}", encode_host(host))),
+            )
             .collect();
         lines.sort();
         let tmp = self.path.with_extension("tmp");
@@ -179,10 +356,55 @@ impl KnownHostsFile {
         fs::rename(tmp, &self.path)
     }
 
-    /// Picks up keys another process remembered since this one last looked.
-    fn refresh(&self, keys: &mut Keys) {
+    /// Where the keys are kept.
+    pub fn path(&self) -> &Path {
+        &self.path
+    }
+
+    /// Every remembered key, including those another process remembered since, sorted by
+    /// host, port and type.
+    pub fn entries(&self) -> Vec<RememberedKey> {
+        let mut known = self.known.lock().unwrap();
+        self.refresh(&mut known);
+        let mut list: Vec<RememberedKey> = known
+            .keys
+            .iter()
+            .map(|((host, port, key_type), key)| RememberedKey {
+                host: host.clone(),
+                port: *port,
+                key_type: key_type.clone(),
+                key: key.clone(),
+            })
+            .collect();
+        list.sort_by(|a, b| (&a.host, a.port, &a.key_type).cmp(&(&b.host, b.port, &b.key_type)));
+        list
+    }
+
+    /// Removes one key, so the next connection asks about the host's key again. Only the
+    /// exact key shown is removed: if a different one has been stored for that host since,
+    /// nothing is, and this returns false. The host is marked as forgotten, so that question
+    /// is asked even where a new host would connect without one.
+    pub fn forget(&self, entry: &RememberedKey) -> std::io::Result<bool> {
+        let id = (entry.host.clone(), entry.port, entry.key_type.clone());
+        let mut known = self.known.lock().unwrap();
+        let _held = self.lock()?;
+        let mut on_disk = Self::read(&self.path)?;
+        if on_disk.keys.get(&id) != Some(&entry.key) {
+            return Ok(false);
+        }
+        on_disk.keys.remove(&id);
+        on_disk.forgotten.insert((entry.host.clone(), entry.port));
+        self.save(&on_disk)?;
+        *known = on_disk;
+        Ok(true)
+    }
+
+    /// Picks up keys another process remembered since this one last looked, and which
+    /// hosts are marked as forgotten now.
+    fn refresh(&self, known: &mut Known) {
         if let Ok(on_disk) = Self::read(&self.path) {
-            keys.extend(on_disk);
+            known.keys.extend(on_disk.keys);
+            known.forgotten = on_disk.forgotten;
         }
     }
 }
@@ -190,41 +412,45 @@ impl KnownHostsFile {
 impl HostKeyStore for KnownHostsFile {
     fn check(&self, host: &str, port: i32, key_type: &str, key: &str) -> HostKeyLookup {
         let id = (host.to_string(), port, key_type.to_string());
-        let mut keys = self.keys.lock().unwrap();
+        let mut known = self.known.lock().unwrap();
         // Unknown here may only mean another process remembered it since.
-        if !keys.contains_key(&id) {
-            self.refresh(&mut keys);
+        if !known.keys.contains_key(&id) {
+            self.refresh(&mut known);
         }
-        lookup(keys.get(&id), key)
+        lookup(known.keys.get(&id), key)
     }
 
     fn known_types(&self, host: &str, port: i32) -> Vec<String> {
-        let mut keys = self.keys.lock().unwrap();
-        self.refresh(&mut keys);
-        types_for(&keys, host, port)
+        let mut known = self.known.lock().unwrap();
+        self.refresh(&mut known);
+        types_for(&known.keys, host, port)
+    }
+
+    fn forgotten(&self, host: &str, port: i32) -> bool {
+        let mut known = self.known.lock().unwrap();
+        self.refresh(&mut known);
+        known.forgotten.contains(&(host.to_string(), port))
     }
 
     fn store(&self, host: &str, port: i32, key_type: &str, key: &str) {
         if host.is_empty() {
             return;
         }
-        let mut keys = self.keys.lock().unwrap();
+        let id = (host.to_string(), port, key_type.to_string());
+        let mut known = self.known.lock().unwrap();
         let result = self.lock().and_then(|_held| {
-            // What is on disk now includes what other processes stored, and wins over what
-            // this one read earlier. Then this key goes on top.
-            self.refresh(&mut keys);
-            keys.insert(
-                (host.to_string(), port, key_type.to_string()),
-                key.to_string(),
-            );
-            self.save(&keys)
+            // What is on disk now is the truth: it holds what other processes stored, and
+            // leaves out what was forgotten, which must not come back from this one's
+            // memory. Then this key goes on top.
+            *known = Self::read(&self.path)?;
+            known.keys.insert(id.clone(), key.to_string());
+            known.forgotten.remove(&(host.to_string(), port));
+            self.save(&known)
         });
         if let Err(e) = result {
             // Still remembered for this run, so the same question is not asked twice.
-            keys.insert(
-                (host.to_string(), port, key_type.to_string()),
-                key.to_string(),
-            );
+            known.keys.insert(id, key.to_string());
+            known.forgotten.remove(&(host.to_string(), port));
             eprintln!("could not save {}: {e}", self.path.display());
         }
     }
@@ -387,5 +613,237 @@ mod tests {
             HostKeyLookup::Unknown
         );
         let _ = fs::remove_dir_all(dir);
+    }
+}
+
+#[cfg(test)]
+mod forget_tests {
+    use super::*;
+
+    fn temp(name: &str) -> PathBuf {
+        let dir = std::env::temp_dir().join(format!("linecon-hkf-{}-{name}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(&dir).unwrap();
+        dir.join("known_hosts")
+    }
+
+    fn entry(host: &str, port: i32, key_type: &str, key: &str) -> RememberedKey {
+        RememberedKey {
+            host: host.to_string(),
+            port,
+            key_type: key_type.to_string(),
+            key: key.to_string(),
+        }
+    }
+
+    /// Public keys made with ssh-keygen, written the way PuTTY stores them, with the
+    /// fingerprint `ssh-keygen -l` gives for each.
+    const VECTORS: &[(&str, &str, &str)] = &[
+        ("dss", "0xcdfc01e12724a832274401b44aea3cc409885d11141e9b547e7fd045ffc096b543a4879324036e6fb835ec51bb1f1762d8a3881264a1d1fcd6311cfe7d8598f32a0bc1222f3d7fd504570a838eea28f8d3d2d62dec294f97dffd08eba2fe4717f1f2998eaa95b5949bff89badbbc00e38c01a27869705f68134ac495e5a6f5ff,0xd5f8f51aeea3a8a7bfe43821d7fe234b75780dd3,0x841d42c87a2a51d590d35d607dbaf4d27bf199bde10df23ad463dc9305b3491ec7757253de0a3be78eb204844475ec9137460c07cc524b99e483ffaba919f66b924682bdbbe117721f3cd5543b61284df3d71ac5fc8135c1357d970d270b4fbc14eed50529cf9404d8c3432e673d37a95e8e7b402016a0f023a665b11779acf,0x8fed30f7173cfffd1d1e02df0b66774894774d813a665ce6f9990dc3df859035ede0f5a61e0f584c015ae1898d6b22e16ebeb4ee432a538eb03cd755e52eb63cfb290ce5936aca1cc2819791233988ea659bc0ff24feb61040933b87b3080168257a53d5d6b5844c7e599af627c4774a4865b4ea573e79ac85577122b05f457", "SHA256:Ujk6Y7HqZo2zAJjxDBP38Z9UdssmbszhmtxFyOP8yyM"),
+        ("ecdsa-sha2-nistp256", "nistp256,0xba5e335e5a9289055b924b19fb803b04786568f9ee3a2f472752cadf1a34e49e,0x59b455bd3c712ad0f5e581760c80f6f0991b187cc604ca6376c6d67aba495a3f", "SHA256:pnuhjcttjZ7NOirJwAr49an4Rj0H+WtWNNk3aKHDM2Q"),
+        ("ecdsa-sha2-nistp384", "nistp384,0x915d0577256c3ac27021fffa536f15a6643bb22a67b06d0320ce0f585b62ba91800398932898932ebdf8c96b923b57f1,0xddcbd63982e2b163e3aef5bd2932162c59f22164ec0b3758f6d6e13c34faa205e1abb028a40e16e7c8ce356ed70e0fc6", "SHA256:SDDW9UUV8kGeM4eqAPOa+Q4ywz8ZUHULnNZiW+6hzEM"),
+        ("ecdsa-sha2-nistp521", "nistp521,0x1f69c808de1f91ac58c108699b286b6cd27eeab5fe1569815c59f4020a16fe529b7dd70343fc6e0f2631cffddda3c7de473dda5d0356ef88a42a0015a5d21bbd2eb,0x1949e199b2f3c5a72a7aae04c5eb33a3fe82302f468ae40ce16b65fe2f43deb547531f046e233aae85893737d9a44d14dbd1a44afcdb71c79ffb25a8c43b68d9f8b", "SHA256:ZFuIojz3AtF3fd+QBsEgKR2K4b6g/4YtDpRKd0Ew7Po"),
+        ("ssh-ed25519", "0x2ed6c25c3d564cbff378acc2643f961ada289a2477c656ad17bfa9b4614f6a5a,0x20a7667929119282d116f059fa3097e5f44f6bcbfd81fdb8d9fb9d219dc746d1", "SHA256:9LDzacnRwJvKZWDJqqrYNKYmVtzR7XQp0mJs+E702vc"),
+        ("rsa2", "0x10001,0xa244ab39b92c0753fd06facd542c02cf3ea66e17c0c8c3e80a9d99ace2df1f142d6eb102cfa2ef9762686f9ed11e94cb74a7228853c9f3d857b080eb392f5d678c24f55101d5ff3269d7632551de81a655f37c6f19bf0ad0efa3842edab0ac61dc91cc45748da598800f73060fe7013faffc0879a7f02aada42045e0a246477c4957fd2a7b0d3022590f1727946de7005a22a1a071ae5c3f28d0682a80ef57fc6dbbbbbf42ccf6e613bffaf0e0b58ee7c143baf2bce555814450371f69f9ff65d2fc3264e5ba6010e2aaea5363be38a5f95aba0984cc29747f2a7aa9911dd883ad865354f93a4a6e7b01175fa77cd5ec3b6cfca33e1e6472e9d8e503be8b79f1", "SHA256:8UhYobIVehP1lpbF2xfkv9gXgbTHtzlWd22sPbKfeFw"),
+    ];
+
+    #[test]
+    fn fingerprints_match_ssh_keygen() {
+        for (key_type, key, expected) in VECTORS {
+            assert_eq!(
+                fingerprint(key_type, key).as_deref(),
+                Some(*expected),
+                "{key_type}"
+            );
+        }
+    }
+
+    #[test]
+    fn a_key_that_cannot_be_read_has_no_fingerprint() {
+        for (key_type, key) in [
+            ("ssh-ed25519", ""),
+            ("ssh-ed25519", "0x1"),
+            ("ssh-ed25519", "0xzz,0x1"),
+            ("rsa2", "0x10001"),
+            ("ecdsa-sha2-nistp256", "nistp384,0x1,0x2"),
+            ("ecdsa-sha2-nistp256", "nistp256,0x1,0x2,0x3"),
+            ("something-new", "0x1,0x2"),
+        ] {
+            assert_eq!(fingerprint(key_type, key), None, "{key_type} {key}");
+        }
+    }
+
+    #[test]
+    fn entries_list_every_remembered_key() {
+        let path = temp("list");
+        let store = KnownHostsFile::open(&path).unwrap();
+        store.store("sw2", 22, "ssh-ed25519", "b");
+        store.store("sw1", 2222, "rsa2", "a");
+        store.store("with space", 22, "rsa2", "c");
+        let other = KnownHostsFile::open(&path).unwrap();
+        other.store("sw3", 22, "ssh-ed25519", "d");
+        // Sorted by host, and what another process remembered is included.
+        let hosts: Vec<_> = store.entries().into_iter().map(|e| e.host).collect();
+        assert_eq!(hosts, ["sw1", "sw2", "sw3", "with space"]);
+        assert_eq!(store.path(), path);
+    }
+
+    #[test]
+    fn forgetting_removes_only_that_key() {
+        let path = temp("only");
+        let store = KnownHostsFile::open(&path).unwrap();
+        store.store("sw1", 22, "ssh-ed25519", "a");
+        store.store("sw1", 22, "rsa2", "r");
+        store.store("sw1", 2222, "ssh-ed25519", "p");
+        store.store("sw10", 22, "ssh-ed25519", "t");
+        store.store("SW1", 22, "ssh-ed25519", "u");
+        assert!(store.forget(&entry("sw1", 22, "ssh-ed25519", "a")).unwrap());
+
+        for reader in [&store, &KnownHostsFile::open(&path).unwrap()] {
+            // The forgotten key is asked about again, as for a new key.
+            assert_eq!(
+                reader.check("sw1", 22, "ssh-ed25519", "a"),
+                HostKeyLookup::Unknown
+            );
+            assert_eq!(
+                reader.check("sw1", 22, "ssh-ed25519", "new"),
+                HostKeyLookup::Unknown
+            );
+            // Every other key still warns when it changes.
+            for (host, port, key_type) in [
+                ("sw1", 22, "rsa2"),
+                ("sw1", 2222, "ssh-ed25519"),
+                ("sw10", 22, "ssh-ed25519"),
+                ("SW1", 22, "ssh-ed25519"),
+            ] {
+                assert_eq!(
+                    reader.check(host, port, key_type, "evil"),
+                    HostKeyLookup::Changed,
+                    "{host} {port} {key_type}"
+                );
+            }
+            // The host still has a key of another type, so the prompt says it is not new.
+            assert_eq!(reader.known_types("sw1", 22), ["rsa2"]);
+        }
+    }
+
+    #[test]
+    fn a_key_that_changed_since_it_was_shown_is_not_forgotten() {
+        let path = temp("stale");
+        let window = KnownHostsFile::open(&path).unwrap();
+        window.store("sw1", 22, "ssh-ed25519", "old");
+        let shown = window.entries();
+        // Another process trusts a new key for the same host meanwhile.
+        let command_line = KnownHostsFile::open(&path).unwrap();
+        command_line.store("sw1", 22, "ssh-ed25519", "new");
+        assert!(!window.forget(&shown[0]).unwrap());
+        assert_eq!(
+            KnownHostsFile::open(&path)
+                .unwrap()
+                .check("sw1", 22, "ssh-ed25519", "new"),
+            HostKeyLookup::Match
+        );
+    }
+
+    /// With "Always trust new host keys" on, a new host connects without a question. A
+    /// host whose key was forgotten must still ask, or whatever key answers next, a changed
+    /// one included, would be trusted without a word.
+    #[test]
+    fn a_forgotten_host_asks_again_until_a_key_is_stored() {
+        let path = temp("mark");
+        fs::write(&path, "sw1 22 ssh-ed25519 a\nsw2 22 ssh-ed25519 b\n").unwrap();
+        let window = KnownHostsFile::open(&path).unwrap();
+        let command_line = KnownHostsFile::open(&path).unwrap();
+        assert!(!window.forgotten("sw1", 22));
+        assert!(window
+            .forget(&entry("sw1", 22, "ssh-ed25519", "a"))
+            .unwrap());
+        for store in [
+            &window,
+            &command_line,
+            &KnownHostsFile::open(&path).unwrap(),
+        ] {
+            assert!(store.forgotten("sw1", 22));
+            assert!(!store.forgotten("sw1", 2222));
+            assert!(!store.forgotten("sw2", 22));
+        }
+        // The command line keeps the key it read until it saves, and warns about a
+        // different one meanwhile; the others no longer have it.
+        assert!(window.known_types("sw1", 22).is_empty());
+        assert!(KnownHostsFile::open(&path)
+            .unwrap()
+            .known_types("sw1", 22)
+            .is_empty());
+        assert_eq!(window.entries().len(), 1, "the mark is not a key");
+        // Another process saving something else keeps the mark.
+        command_line.store("sw3", 22, "ssh-ed25519", "c");
+        assert!(KnownHostsFile::open(&path).unwrap().forgotten("sw1", 22));
+        // Trusting the new key ends it.
+        command_line.store("sw1", 22, "ssh-ed25519", "new");
+        for store in [
+            &window,
+            &command_line,
+            &KnownHostsFile::open(&path).unwrap(),
+        ] {
+            assert!(!store.forgotten("sw1", 22));
+        }
+    }
+
+    /// An older version reads only lines of four fields, so the mark costs it nothing.
+    #[test]
+    fn an_older_version_reads_past_the_mark() {
+        let path = temp("older");
+        fs::write(&path, "sw1 22 ssh-ed25519 a\nsw1 22 rsa2 r\n").unwrap();
+        let store = KnownHostsFile::open(&path).unwrap();
+        assert!(store.forget(&entry("sw1", 22, "ssh-ed25519", "a")).unwrap());
+        let text = fs::read_to_string(&path).unwrap();
+        let four: Vec<&str> = text
+            .lines()
+            .filter(|line| line.splitn(4, ' ').count() == 4)
+            .collect();
+        assert_eq!(four, ["sw1 22 rsa2 r"], "{text}");
+        assert_eq!(text.lines().count(), 2, "{text}");
+    }
+
+    #[test]
+    fn another_process_does_not_bring_a_forgotten_key_back() {
+        let path = temp("back");
+        let window = KnownHostsFile::open(&path).unwrap();
+        let command_line = KnownHostsFile::open(&path).unwrap();
+        window.store("sw1", 22, "ssh-ed25519", "a");
+        // The command line has seen it too.
+        assert_eq!(
+            command_line.check("sw1", 22, "ssh-ed25519", "a"),
+            HostKeyLookup::Match
+        );
+        assert!(window
+            .forget(&entry("sw1", 22, "ssh-ed25519", "a"))
+            .unwrap());
+        // Until it saves, the command line still holds the old key, and a different one
+        // still warns there.
+        assert_eq!(
+            command_line.check("sw1", 22, "ssh-ed25519", "evil"),
+            HostKeyLookup::Changed
+        );
+        command_line.store("sw2", 22, "ssh-ed25519", "b");
+        let reopened = KnownHostsFile::open(&path).unwrap();
+        assert_eq!(
+            reopened.check("sw1", 22, "ssh-ed25519", "a"),
+            HostKeyLookup::Unknown
+        );
+        assert_eq!(
+            reopened.check("sw2", 22, "ssh-ed25519", "b"),
+            HostKeyLookup::Match
+        );
+    }
+
+    #[test]
+    fn forgetting_what_is_not_there_changes_nothing() {
+        let path = temp("absent");
+        let store = KnownHostsFile::open(&path).unwrap();
+        store.store("sw1", 22, "ssh-ed25519", "a");
+        let before = fs::read(&path).unwrap();
+        assert!(!store.forget(&entry("sw9", 22, "ssh-ed25519", "a")).unwrap());
+        assert_eq!(fs::read(&path).unwrap(), before);
     }
 }
