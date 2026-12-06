@@ -731,6 +731,8 @@ pub struct App {
     /// The search result Enter would open.
     manager_pick: usize,
     manager_enter: bool,
+    /// The id the manager's tree rows are made under, for the keyboard to reach them.
+    manager_tree_base: Option<egui::Id>,
     new_session: Option<inspector::NewSessionDraft>,
     settings_section: inspector::SettingsSection,
     settings_wants_focus: bool,
@@ -1147,6 +1149,7 @@ impl App {
             manager_tabs_seen: 0,
             manager_pick: 0,
             manager_enter: false,
+            manager_tree_base: None,
             new_session: None,
             settings_section: inspector::SettingsSection::Connection,
             settings_wants_focus: false,
@@ -2221,7 +2224,8 @@ impl App {
                 self.vault.lock().unwrap().lock();
                 self.info = Some("Saved passwords are locked.".to_string());
             }
-            Command::SessionManager => self.manager_open = !self.manager_open,
+            Command::SessionManager if self.manager_open => self.close_manager(ctx),
+            Command::SessionManager => self.manager_open = true,
             Command::ToggleSessionManagerPreference => {
                 let window = !self.config.use_session_manager;
                 self.set_sessions_in_window(window);
@@ -2598,6 +2602,10 @@ impl App {
         }
         self.check_saved();
         if self.front() == 0 {
+            // Shown inside this window, the manager has the keys unless a terminal has them.
+            if ctx.embed_viewports() && !self.terminal_has_keyboard(&ctx) {
+                self.manager_keys(&ctx);
+            }
             self.handle_shortcuts(&ctx);
             // A command may have moved a tab out, which makes the new window current.
             self.current = 0;
