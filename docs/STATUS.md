@@ -5,6 +5,7 @@
 - A question or failure card in a narrow split pane is centred on the window, in front of every pane, instead of hanging over the sidebar and being clipped by the pane beside it (#212).
 - Shift+click in a terminal extends the selection from the last click, or from where a drag started, to the clicked cell; a second Shift+click moves the end.
 - Double-click selects a whole MAC or IPv6 address: a colon no longer ends a word. A word such as `Password:` is selected without its one trailing colon.
+- Ctrl+click (Cmd+click on macOS) on an http or https address in the terminal output opens it in the browser. While the key is held, the address under the pointer is underlined and the pointer becomes a hand. A plain click still selects text. An address wrapped across two rows is not joined.
 - Windows ships two programs: `linecon.exe` is a window program, so Explorer and the Start menu open it with no console window on any Windows version, and `linecon-cli.exe` is the console program for shells. An update replaces both when both are installed (#462).
 - "Lock saved passwords" in the command palette forgets the opened passwords again, for the encrypted file; connected sessions stay connected.
 - The unlock-saved-passwords prompt says why it appeared and what Skip does, labels its field, keeps Unlock greyed while the field is empty, and reports a wrong passphrase in plain words. Serial sessions, and Telnet or Raw sessions with no jump host, no longer ask for it.
