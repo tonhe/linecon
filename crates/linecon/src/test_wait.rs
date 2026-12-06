@@ -10,23 +10,45 @@ pub(crate) fn engine_was_busy() -> bool {
     asked.elapsed() >= Duration::from_millis(150)
 }
 
-/// Waits for `done`. The engine runs every session in the process on one thread, so while
-/// this waits it asks the engine something small now and then. If that has to wait, the
-/// engine is busy with someone else's work, and `patience` starts again from the moment
-/// it answered. It only gives up once the engine has been idle for `patience` and what was
-/// waited for has still not come.
-pub(crate) fn wait_for(patience: Duration, what: &dyn Fn() -> String, done: &dyn Fn() -> bool) {
-    let mut idle_since = Instant::now();
-    let mut probed = Instant::now();
-    while !done() {
-        if probed.elapsed() >= Duration::from_millis(100) {
-            linecon_engine::stall_for_test(Duration::ZERO);
-            if probed.elapsed() >= Duration::from_millis(250) {
-                idle_since = Instant::now();
-            }
-            probed = Instant::now();
+/// A deadline for a test that waits on engine work. The engine runs every session in the
+/// process on one thread, and other tests hold it. While this is asked whether there is
+/// patience left, it asks the engine something small now and then. If that has to wait,
+/// the engine was busy with someone else's work, and `patience` starts again from the
+/// moment it answered. So it runs out only once the engine has been idle for `patience`.
+pub(crate) struct Patience {
+    patience: Duration,
+    idle_since: Instant,
+    probed: Instant,
+}
+
+impl Patience {
+    pub(crate) fn new(patience: Duration) -> Self {
+        Self {
+            patience,
+            idle_since: Instant::now(),
+            probed: Instant::now(),
         }
-        assert!(idle_since.elapsed() < patience, "{}", what());
+    }
+
+    /// True while there is patience left.
+    pub(crate) fn left(&mut self) -> bool {
+        if self.probed.elapsed() >= Duration::from_millis(100) {
+            linecon_engine::stall_for_test(Duration::ZERO);
+            if self.probed.elapsed() >= Duration::from_millis(250) {
+                self.idle_since = Instant::now();
+            }
+            self.probed = Instant::now();
+        }
+        self.idle_since.elapsed() < self.patience
+    }
+}
+
+/// Waits for `done`, with [`Patience`]: it gives up only once the engine has been idle for
+/// `patience` and what was waited for has still not come.
+pub(crate) fn wait_for(patience: Duration, what: &dyn Fn() -> String, done: &dyn Fn() -> bool) {
+    let mut patience = Patience::new(patience);
+    while !done() {
+        assert!(patience.left(), "{}", what());
         std::thread::sleep(Duration::from_millis(5));
     }
 }
