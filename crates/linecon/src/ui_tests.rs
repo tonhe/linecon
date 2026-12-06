@@ -8413,6 +8413,54 @@ fn paste_confirmation_names_its_target_and_the_broadcast_panes() {
     h.get_by_label_contains(&format!("Paste 3 lines into {name} and 1 other pane?"));
 }
 
+/// One line ending in Enter is counted as one line, and the question says why it asks.
+#[test]
+fn paste_confirmation_of_one_line_says_it_runs_at_once() {
+    let mut app = App::new(location());
+    app.quick_open("raw://127.0.0.1:1");
+    let name = app.tab_title_for_test().unwrap();
+    app.ask_paste_for_test("show version\n");
+    let mut h = harness(app);
+    h.step();
+    h.get_by_label_contains(&format!("Paste 1 line into {name}?"));
+    h.get_by_label_contains("It ends with Enter, so it runs as soon as it is pasted.");
+}
+
+/// Ctrl+Z is the reason to ask, so the question names it and the preview shows it as ^Z.
+#[test]
+fn paste_confirmation_names_ctrl_z_and_shows_it() {
+    let mut app = App::new(location());
+    app.quick_open("raw://127.0.0.1:1");
+    app.ask_paste_for_test("no ip route 0.0.0.0 0.0.0.0\x1a");
+    let mut h = harness(app);
+    h.step();
+    h.get_by_label_contains("This text contains Ctrl+Z, which ends config mode on some devices.");
+    h.get_by_label_contains("no ip route 0.0.0.0 0.0.0.0^Z");
+}
+
+/// A long line in the paste preview stays on one row, so it can't pass for several commands.
+#[test]
+fn paste_preview_keeps_a_long_line_on_one_row() {
+    let mut app = App::new(location());
+    app.quick_open("raw://127.0.0.1:1");
+    let long = format!(
+        "access-list 101 permit tcp {}",
+        "10.1.1.0 0.0.0.255 ".repeat(9)
+    );
+    assert!(long.len() > 180);
+    app.ask_paste_for_test(&format!("conf t\n{long}\nend\n"));
+    let mut h = harness(app);
+    h.step();
+    let one_row = h
+        .ctx
+        .fonts_mut(|f| f.row_height(&egui::FontId::monospace(12.0)));
+    let row = h.get_by_label_contains("access-list 101").rect().height();
+    assert!(
+        row < one_row * 1.5,
+        "the long line takes {row} points, one row is {one_row}"
+    );
+}
+
 #[test]
 fn the_host_key_card_fits_a_small_window() {
     let mut s = sample();

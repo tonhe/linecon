@@ -1294,7 +1294,12 @@ impl App {
             return;
         };
         let mut decision = None;
-        let lines = text.lines().count();
+        let rows = keys::paste_preview_lines(&text);
+        let lines = match rows.len() {
+            1 => "1 line".to_string(),
+            n => format!("{n} lines"),
+        };
+        let reason = keys::paste_reason(&text);
         let target = self
             .panes
             .get(&id)
@@ -1309,9 +1314,9 @@ impl App {
             Vec::new()
         };
         let heading = match others.len() {
-            0 => format!("Paste {lines} lines into {target}?"),
-            1 => format!("Paste {lines} lines into {target} and 1 other pane?"),
-            n => format!("Paste {lines} lines into {target} and {n} other panes?"),
+            0 => format!("Paste {lines} into {target}?"),
+            1 => format!("Paste {lines} into {target} and 1 other pane?"),
+            n => format!("Paste {lines} into {target} and {n} other panes?"),
         };
         let screen = ctx.content_rect();
         egui::Area::new(egui::Id::unique("linecon-paste"))
@@ -1331,16 +1336,37 @@ impl App {
                         if !others.is_empty() {
                             ui.label(RichText::new(others.join(", ")).color(chrome.warning));
                         }
+                        if let Some(reason) = reason {
+                            ui.label(RichText::new(reason).color(chrome.text));
+                        }
                         ui.add_space(4.0);
-                        egui::ScrollArea::vertical()
+                        // One row per line, numbered, scrolling sideways rather than wrapping,
+                        // so a long line can't pass for several commands.
+                        let width = rows.len().to_string().len();
+                        egui::ScrollArea::both()
                             .max_height(220.0)
+                            .auto_shrink([false, true])
                             .show(ui, |ui| {
-                                ui.label(
-                                    RichText::new(&text)
-                                        .monospace()
-                                        .size(12.0)
-                                        .color(chrome.muted),
-                                );
+                                ui.spacing_mut().item_spacing.y = 0.0;
+                                for (n, row) in rows.iter().enumerate() {
+                                    ui.horizontal(|ui| {
+                                        ui.label(
+                                            RichText::new(format!("{:>width$}", n + 1))
+                                                .monospace()
+                                                .size(12.0)
+                                                .color(chrome.muted),
+                                        );
+                                        ui.add(
+                                            egui::Label::new(
+                                                RichText::new(row)
+                                                    .monospace()
+                                                    .size(12.0)
+                                                    .color(chrome.text),
+                                            )
+                                            .extend(),
+                                        );
+                                    });
+                                }
                             });
                         ui.add_space(8.0);
                         ui.horizontal(|ui| {
