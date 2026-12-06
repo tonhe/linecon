@@ -4,6 +4,12 @@
 set -eu
 name="$1"
 mkdir -p dist
+# A program built to take its updates from a test feed must never ship.
+for program in target/release/linecon target/release/linecon.exe target/release/linecon-cli.exe; do
+  if [ -f "$program" ]; then
+    sh packaging/no-test-feed.sh "$program"
+  fi
+done
 
 # Signs with a Developer ID and notarizes. See docs/macos-signing.md.
 sign_and_notarize() {
