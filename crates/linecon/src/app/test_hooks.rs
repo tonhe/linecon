@@ -499,6 +499,11 @@ impl App {
         self.other_widget_has_focus(ctx)
     }
 
+    /// What the Upload chooser answers.
+    pub fn choose_upload_file(&mut self, file: &std::path::Path) {
+        self.chosen_upload_file_for_test = Some(file.to_path_buf());
+    }
+
     /// The folder the next "Download to..." answers with.
     pub fn choose_download_folder_for_test(&mut self, dir: &std::path::Path) {
         self.chosen_download_folder_for_test = Some(dir.to_path_buf());
