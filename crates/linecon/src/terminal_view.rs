@@ -748,6 +748,33 @@ fn handle_keyboard(ui: &mut Ui, pane: &Pane, prefs: Prefs, output: &mut ViewOutp
     }
 }
 
+/// A word that ends in one colon and has no other (`Password:`) is selected without it.
+/// Addresses such as `fe80::` keep theirs.
+fn without_trailing_colon(
+    term: &alacritty_terminal::term::Term<crate::terminal::Listener>,
+    selection: Selection,
+) -> Selection {
+    let Some(range) = selection.to_range(term) else {
+        return selection;
+    };
+    if range.start.line != range.end.line || range.end.column.0 == 0 {
+        return selection;
+    }
+    let grid = term.grid();
+    let word: String = (range.start.column.0..=range.end.column.0)
+        .map(|c| grid[Point::new(range.start.line, Column(c))].c)
+        .collect();
+    if !word.ends_with(':') || word.matches(':').count() != 1 || word.len() < 2 {
+        return selection;
+    }
+    let mut trimmed = Selection::new(SelectionType::Simple, range.start, Side::Left);
+    trimmed.update(
+        Point::new(range.end.line, Column(range.end.column.0 - 1)),
+        Side::Right,
+    );
+    trimmed
+}
+
 pub fn copy_selection(ctx: &egui::Context, pane: &Pane) {
     let text = pane.shared.core.lock().unwrap().term.selection_to_string();
     if let Some(text) = text {
@@ -872,7 +899,12 @@ fn handle_mouse(
             SelectionType::Semantic
         };
         let mut core = pane.shared.core.lock().unwrap();
-        core.term.selection = Some(Selection::new(ty, point, side));
+        let selection = Selection::new(ty, point, side);
+        core.term.selection = Some(if ty == SelectionType::Semantic {
+            without_trailing_colon(&core.term, selection)
+        } else {
+            selection
+        });
         drop(core);
         if pane.spec.copy_on_select {
             copy_selection(&ctx, pane);
