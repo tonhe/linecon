@@ -257,10 +257,30 @@ impl App {
         }
     }
 
+    /// What the palette calls each of the notice's choices, in the same order, or nothing
+    /// when no notice shows.
+    pub(super) fn update_palette_names(&self) -> Vec<String> {
+        if self.update_notice().is_none() {
+            return Vec::new();
+        }
+        self.update_choices()
+            .into_iter()
+            .map(|(label, choice, _)| match choice {
+                UpdateChoice::Automatic(true) => "Updates: check automatically".to_string(),
+                UpdateChoice::Automatic(false) => "Updates: don't check".to_string(),
+                UpdateChoice::Install(offer) => format!("Update to linecon0 {}", offer.version),
+                UpdateChoice::OpenPage(_) => "Open the download page".to_string(),
+                UpdateChoice::Skip(version) => format!("Updates: skip linecon0 {version}"),
+                UpdateChoice::Restart => "Restart to finish updating".to_string(),
+                UpdateChoice::Dismiss => format!("Updates: {}", label.to_lowercase()),
+            })
+            .collect()
+    }
+
     /// The first-run question and the update offer, as a strip across the top of the
     /// window in front, which pushes the terminal down rather than covering its output.
-    /// They take the mouse only, because the keyboard may be in the middle of a session
-    /// with a device.
+    /// They never take the keyboard, which may be in the middle of a session with a device:
+    /// the palette lists their choices instead.
     pub(super) fn update_bar(&mut self, ui: &mut Ui, chrome: &Chrome) {
         if self.drawing != self.front() {
             return;
@@ -279,6 +299,11 @@ impl App {
                     .inner_margin(Margin::symmetric(12, 8)),
             )
             .show(ui, |ui| {
+                // Named by its title, so a screen reader can say what the strip is.
+                ui.ctx().accesskit_node_builder(ui.unique_id(), |node| {
+                    node.set_role(egui::accesskit::Role::Region);
+                    node.set_label(title.clone());
+                });
                 ui.with_layout(egui::Layout::right_to_left(Align::Center), |ui| {
                     // Right to left, so the last button goes in first.
                     for (label, pick, weight) in choices.iter().rev() {

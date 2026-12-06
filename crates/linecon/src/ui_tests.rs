@@ -2599,6 +2599,49 @@ fn a_ready_update_put_off_stays_in_reach() {
     h.get_by_label("Restart now");
 }
 
+/// The update notices never take the keyboard, so the palette lists their choices at the
+/// top while one shows, and the notice is named for screen readers (#161).
+#[test]
+fn the_palette_answers_the_update_notice() {
+    let top = |app: &App, n: usize| app.palette_labels_for_test()[..n].to_vec();
+    let mut app = app_with_updates(None);
+    assert_eq!(
+        top(&app, 2),
+        ["Updates: check automatically", "Updates: don't check"]
+    );
+    app.set_update_checks(Some(false));
+    app.offer_update("0.0.2", true);
+    assert_eq!(
+        top(&app, 4),
+        [
+            "Update to linecon0 0.0.2",
+            "Open the download page",
+            "Updates: skip linecon0 0.0.2",
+            "Updates: later"
+        ]
+    );
+    app.update_installed("0.0.2");
+    assert_eq!(
+        top(&app, 2),
+        ["Restart to finish updating", "Updates: later"]
+    );
+
+    let mut h = harness(app_with_updates(None));
+    h.run_steps(3);
+    h.get_by_role_and_label(
+        egui::accesskit::Role::Region,
+        "Check for updates automatically?",
+    );
+    h.state_mut().open_palette("don't check");
+    h.run_steps(3);
+    h.key_press(egui::Key::Enter);
+    h.run_steps(3);
+    assert_eq!(h.state().update_checks(), Some(false));
+    assert!(h
+        .query_by_label("Check for updates automatically?")
+        .is_none());
+}
+
 /// A skipped version is not offered again at startup, but a newer one is, and so is the
 /// skipped one when the user asks.
 #[test]
@@ -2609,7 +2652,10 @@ fn a_skipped_version_stays_quiet_at_startup_only() {
     h.get_by_label("Skip this version").click();
     h.run_steps(3);
     assert!(h.query_by_label("linecon0 0.0.2 is available").is_none());
-    assert_eq!(h.state().skipped_update_for_test().as_deref(), Some("0.0.2"));
+    assert_eq!(
+        h.state().skipped_update_for_test().as_deref(),
+        Some("0.0.2")
+    );
 
     h.state_mut().finish_update_found_for_test(false, "0.0.2");
     h.run_steps(3);

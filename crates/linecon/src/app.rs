@@ -479,6 +479,8 @@ pub(crate) enum Command {
     OpenCurrentLog,
     ToggleAgentServer,
     CheckForUpdates,
+    /// Answers the update notice showing now with its choice at this index.
+    AnswerUpdate(usize),
     ToggleUpdateChecks,
     SessionSettings,
     ExportSessions {
@@ -2025,6 +2027,11 @@ impl App {
                 }
             }
             Command::CheckForUpdates => self.start_update_check(true),
+            Command::AnswerUpdate(index) => {
+                if let Some((_, choice, _)) = self.update_choices().into_iter().nth(index) {
+                    self.run_update_choice(ctx, choice);
+                }
+            }
             Command::ToggleUpdateChecks => {
                 let on = self.config.update_checks != Some(true);
                 self.config.update_checks = Some(on);

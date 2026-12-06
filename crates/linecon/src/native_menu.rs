@@ -237,12 +237,7 @@ mod platform {
                 return;
             };
             if shown {
-                let item = MenuItem::with_id(
-                    RESTART_ID,
-                    crate::app::RESTART_TO_UPDATE,
-                    true,
-                    None,
-                );
+                let item = MenuItem::with_id(RESTART_ID, crate::app::RESTART_TO_UPDATE, true, None);
                 let _ = menu.insert(&item, 0);
                 let _ = menu.insert(&PredefinedMenuItem::separator(), 1);
             } else {
