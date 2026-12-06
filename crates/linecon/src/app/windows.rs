@@ -7,6 +7,8 @@ use egui::{Pos2, Vec2};
 const BELL_FLASH: Duration = Duration::from_millis(150);
 /// A stream of bells flashes once in this long.
 const BELL_GAP: Duration = Duration::from_secs(1);
+/// The least width the terminal keeps when the file browser is open.
+const MIN_TERMINAL_WIDTH: f32 = 200.0;
 
 /// One window's tabs. Window 0 is the main window and always exists.
 pub(super) struct TabWindow {
@@ -616,6 +618,24 @@ impl App {
         })
     }
 
+    /// A file transfer running in a pane of this tab, as the words its tab shows: the percent
+    /// when the size is known, else just `transfer`.
+    pub(super) fn tab_transfer(&self, tab: &Tab) -> Option<String> {
+        let mut ids = Vec::new();
+        tab.layout.panes(&mut ids);
+        ids.iter().find_map(|id| {
+            let sftp = self.panes.get(id)?.sftp.as_ref()?;
+            let state = sftp.state.lock().unwrap();
+            let progress = state.progress.as_ref()?;
+            Some(match progress.total {
+                Some(total) if total > 0 => {
+                    format!("transfer {}%", (progress.done.min(total) * 100 / total))
+                }
+                _ => "transfer".to_owned(),
+            })
+        })
+    }
+
     /// A tab's name: what the device calls itself, else the session's name.
     pub(super) fn tab_title(&self, tab: &Tab) -> String {
         let Some(entry) = self.panes.get(&tab.focused) else {
@@ -643,10 +663,13 @@ impl App {
             .and_then(|id| self.panes.get(&id))
             .is_some_and(|e| e.sftp.is_some())
         {
+            // The terminal keeps a usable width: the panel narrows first, even below its
+            // usual minimum, when the window is small.
+            let most = (ui.available_width() - MIN_TERMINAL_WIDTH).clamp(120.0, 600.0);
             Panel::right("files")
                 .resizable(true)
-                .default_size(320.0)
-                .size_range(240.0..=600.0)
+                .default_size(320.0_f32.min(most))
+                .size_range(240.0_f32.min(most)..=most)
                 .frame(
                     Frame::new()
                         .fill(chrome.sidebar)
