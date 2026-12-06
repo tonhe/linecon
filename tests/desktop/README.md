@@ -79,7 +79,10 @@ its shortcut. Then it presses Ctrl+Shift+T, Ctrl+Shift+K, Ctrl+Shift+I and Ctrl+
 on macOS. A window from another program in front of the app exits 2.
 
 With no session, the items that need one are disabled and the rest are enabled. A second start
-draws on the GPU path, opens two raw sessions, moves one tab to a window of its own, and moves
+draws on the GPU path. Each item's check mark is read from its UI Automation toggle state:
+Ctrl+Shift+B clears and sets the Sidebar mark, and View > Sessions in Separate Window and back
+moves the one mark between the two Sessions in ... items. Then it opens two raw sessions, checks
+that Log Session's mark follows each click, moves one tab to a window of its own, and moves
 the other after it from Window > Move Tab to Window. A third start checks the close and quit
 questions: Cancel on Ctrl+Shift+W keeps the session, a split pane (Ctrl+Shift+D) asks and
 Close ends only its connection, and File > Quit asks, with Cancel leaving the app running.
@@ -90,8 +93,8 @@ Close ends only its connection, and File > Quit asks, with Cancel leaving the ap
 | Every shortcut shows on its menu item | automated | automated |
 | Main shortcuts run once | automated | automated |
 | Items that need a session are greyed out without one | automated | automated |
-| Sidebar check marks follow the sidebar | not checked yet (#499) | automated |
-| Log Session check mark follows logging | not checked yet (#499) | automated |
+| Sidebar check marks follow the sidebar | automated | automated |
+| Log Session check mark follows logging | automated | automated |
 | Move Tab to New Window, Move Tab to Window | automated | automated |
 | Close a connected tab or pane: asks, Cancel keeps it, Close ends it | automated | automated |
 | Quit with a connected session asks, Cancel keeps the app running | automated | automated |
