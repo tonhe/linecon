@@ -489,10 +489,42 @@ impl App {
         }
     }
 
+    /// Which titles go on which row of the menu bar: all on one when they fit across
+    /// `width`, and otherwise wrapped onto more rows so every menu stays inside the window.
+    pub(super) fn menu_bar_rows(&self, ctx: &egui::Context, width: f32) -> Vec<Vec<usize>> {
+        let style = ctx.global_style();
+        let font = style
+            .text_styles
+            .get(&egui::TextStyle::Button)
+            .cloned()
+            .unwrap_or_default();
+        let pad = style.spacing.button_padding.x * 2.0;
+        let gap = style.spacing.item_spacing.x;
+        let mut rows: Vec<Vec<usize>> = vec![Vec::new()];
+        let mut used = 0.0;
+        for (index, (title, _)) in self.menu_columns().iter().enumerate() {
+            let wide =
+                ctx.fonts_mut(|f| {
+                    f.layout_no_wrap(title.to_string(), font.clone(), egui::Color32::WHITE)
+                })
+                .size()
+                .x + pad;
+            let row = rows.last_mut().expect("one row");
+            if !row.is_empty() && used + gap + wide > width {
+                rows.push(vec![index]);
+                used = wide;
+            } else {
+                used += if row.is_empty() { wide } else { gap + wide };
+                row.push(index);
+            }
+        }
+        rows
+    }
+
     /// The menu row, where menus live inside the window. F10, or Alt pressed and released on
     /// its own, moves the keyboard to the first title; leaving the menus gives it back. With
     /// `f10_to_device` on, F10 in the terminal is left for the device.
-    pub(super) fn menu_bar(&mut self, ui: &mut Ui) {
+    pub(super) fn menu_bar(&mut self, ui: &mut Ui, rows: &[Vec<usize>]) {
         let ctx = ui.ctx().clone();
         let tapped = ctx.input(|i| self.menu_keys.alt_tapped(&i.raw.events));
         let f10_for_device = self.config.f10_to_device
@@ -510,74 +542,77 @@ impl App {
         let mut titles = Vec::new();
         let mut popups = Vec::new();
         // egui's menu bar draws plain titles: no border or fill until hovered or open.
-        egui::MenuBar::new().ui(ui, |ui| {
-            for (index, (title, entries)) in columns.iter().enumerate() {
-                let shown = ui.menu_button(*title, |ui| {
-                    let mut first = None;
-                    for entry in entries {
-                        match entry {
-                            None => {
-                                ui.separator();
-                            }
-                            Some(entry) => {
-                                let checked = self.menu_checked(&entry.command);
-                                let enabled = self.menu_enabled(&entry.command);
-                                let off = (entry.command == Command::MoveTabToNewWindow)
-                                    .then_some(tear_off_problem)
-                                    .flatten();
-                                let mut response = check_row(ui, entry, checked, enabled);
-                                if let Some(why) = off {
-                                    response = response.on_disabled_hover_text(why);
+        for (row_number, row) in rows.iter().enumerate() {
+            egui::MenuBar::new().ui(ui, |ui| {
+                for &index in row {
+                    let (title, entries) = &columns[index];
+                    let shown = ui.menu_button(*title, |ui| {
+                        let mut first = None;
+                        for entry in entries {
+                            match entry {
+                                None => {
+                                    ui.separator();
                                 }
-                                if response.clicked() {
-                                    chosen = Some(entry.command.clone());
-                                    ui.close();
-                                }
-                                if enabled && first.is_none() {
-                                    first = Some(response);
+                                Some(entry) => {
+                                    let checked = self.menu_checked(&entry.command);
+                                    let enabled = self.menu_enabled(&entry.command);
+                                    let off = (entry.command == Command::MoveTabToNewWindow)
+                                        .then_some(tear_off_problem)
+                                        .flatten();
+                                    let mut response = check_row(ui, entry, checked, enabled);
+                                    if let Some(why) = off {
+                                        response = response.on_disabled_hover_text(why);
+                                    }
+                                    if response.clicked() {
+                                        chosen = Some(entry.command.clone());
+                                        ui.close();
+                                    }
+                                    if enabled && first.is_none() {
+                                        first = Some(response);
+                                    }
                                 }
                             }
                         }
-                    }
-                    if *title == "Window" && !targets.is_empty() {
-                        ui.menu_button("Move Tab to Window", |ui| {
-                            for (key, name) in &targets {
-                                if ui.button(name).clicked() {
-                                    chosen = Some(Command::MoveTabToWindow(*key));
-                                    ui.close();
+                        if *title == "Window" && !targets.is_empty() {
+                            ui.menu_button("Move Tab to Window", |ui| {
+                                for (key, name) in &targets {
+                                    if ui.button(name).clicked() {
+                                        chosen = Some(Command::MoveTabToWindow(*key));
+                                        ui.close();
+                                    }
                                 }
-                            }
-                        });
-                    }
-                    // Opened from the keyboard: its first item takes the keyboard once the
-                    // menu is really drawn (egui sizes a new popup invisibly first).
-                    if enter == Some(index) && !ui.is_sizing_pass() {
-                        match first {
-                            Some(first) if first.has_focus() => enter = None,
-                            Some(first) => first.request_focus(),
-                            None => enter = None,
+                            });
                         }
+                        // Opened from the keyboard: its first item takes the keyboard once the
+                        // menu is really drawn (egui sizes a new popup invisibly first).
+                        if enter == Some(index) && !ui.is_sizing_pass() {
+                            match first {
+                                Some(first) if first.has_focus() => enter = None,
+                                Some(first) => first.request_focus(),
+                                None => enter = None,
+                            }
+                        }
+                    });
+                    let popup = egui::Popup::default_response_id(&shown.response);
+                    // Enter on a focused title opens its menu: go on to the first item.
+                    if shown.response.clicked()
+                        && !ui.input(|i| i.pointer.any_click())
+                        && egui::Popup::is_id_open(ui.ctx(), popup)
+                    {
+                        enter = Some(index);
                     }
-                });
-                let popup = egui::Popup::default_response_id(&shown.response);
-                // Enter on a focused title opens its menu: go on to the first item.
-                if shown.response.clicked()
-                    && !ui.input(|i| i.pointer.any_click())
-                    && egui::Popup::is_id_open(ui.ctx(), popup)
-                {
-                    enter = Some(index);
+                    titles.push(shown.response.id);
+                    popups.push(popup);
                 }
-                titles.push(shown.response.id);
-                popups.push(popup);
-            }
-            if self.update_waiting() {
-                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                    if ui.link(RESTART_TO_UPDATE).clicked() {
-                        chosen = Some(Command::CheckForUpdates);
-                    }
-                });
-            }
-        });
+                if row_number + 1 == rows.len() && self.update_waiting() {
+                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                        if ui.link(RESTART_TO_UPDATE).clicked() {
+                            chosen = Some(Command::CheckForUpdates);
+                        }
+                    });
+                }
+            });
+        }
         self.menu_keys.enter = enter;
         self.menu_keys.titles = titles;
         self.menu_keys.popups = popups;

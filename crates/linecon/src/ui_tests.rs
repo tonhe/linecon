@@ -6708,6 +6708,46 @@ fn the_session_tree_works_from_the_keyboard() {
     assert_eq!(h.state().tab_count_for_test(), 1, "Enter connects");
 }
 
+/// #691: the smallest window at 200% zoom is 210 points wide. Every top-level menu is still
+/// inside the window and can be clicked, wrapping onto a second row when it has to.
+#[cfg(not(target_os = "macos"))]
+#[test]
+fn at_200_percent_in_the_smallest_window_every_menu_is_reachable() {
+    let s = sample();
+    let mut h = Harness::builder()
+        .with_size(egui::vec2(210.0, 130.0))
+        .with_pixels_per_point(4.0)
+        .with_max_steps(8)
+        .build_ui_state(|ui, app: &mut App| app.show(ui), s.app);
+    h.run_steps(3);
+    let screen = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(210.0, 130.0));
+    let titles = h.state().menu_titles_for_test();
+    assert!(titles.len() > 3);
+    for title in &titles {
+        let n = off_tab_row_menu(&h, title);
+        let r = n.rect();
+        assert!(
+            screen.expand(1.0).contains_rect(r),
+            "the {title} menu is outside the window: {r:?}"
+        );
+    }
+    // Clicking a title that had to wrap opens its menu.
+    let last = "Window";
+    off_tab_row_menu(&h, last).click();
+    h.run_steps(3);
+    assert!(
+        h.query_by_label_contains("Move Tab to New Window")
+            .is_some(),
+        "the {last} menu did not open"
+    );
+}
+
+/// The menu bar button with this title.
+#[cfg(not(target_os = "macos"))]
+fn off_tab_row_menu<'h>(h: &'h Harness<'static, App>, title: &'h str) -> egui_kittest::Node<'h> {
+    h.get_by_role_and_label(egui::accesskit::Role::Button, title)
+}
+
 #[test]
 fn several_sessions_move_and_delete_together() {
     let s = sample();
