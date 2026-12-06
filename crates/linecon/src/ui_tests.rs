@@ -2516,15 +2516,46 @@ fn listening_peer() -> u16 {
     port
 }
 
+/// Steps until `done`, for about 3 s of an idle engine. Every session in the test run
+/// shares one engine thread, so while another test holds it the patience starts again.
 fn settle(h: &mut Harness<'_, App>, done: impl Fn(&App) -> bool) -> bool {
-    for _ in 0..300 {
+    let mut steps = 0;
+    let mut probed = std::time::Instant::now();
+    while steps < 300 {
         h.step();
         if done(h.state()) {
             return true;
         }
         std::thread::sleep(std::time::Duration::from_millis(10));
+        steps += 1;
+        if probed.elapsed() >= std::time::Duration::from_millis(100) {
+            if crate::test_wait::engine_was_busy() {
+                steps = 0;
+            }
+            probed = std::time::Instant::now();
+        }
     }
     false
+}
+
+#[test]
+fn settle_waits_while_another_test_holds_the_engine() {
+    // PuTTY seeds its random pool on the shared engine thread at the first SSH connect
+    // in a run, and with a large /tmp that takes seconds, longer than settle's patience.
+    let s = sample();
+    let mut h = harness(s.app);
+    let answered = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let flag = answered.clone();
+    std::thread::spawn(move || {
+        linecon_engine::stall_for_test(std::time::Duration::from_secs(6));
+        flag.store(true, std::sync::atomic::Ordering::SeqCst);
+    });
+    std::thread::sleep(std::time::Duration::from_millis(50));
+    assert!(
+        settle(&mut h, |_| answered
+            .load(std::sync::atomic::Ordering::SeqCst)),
+        "gave up while the engine was busy"
+    );
 }
 
 #[test]

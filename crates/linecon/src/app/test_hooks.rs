@@ -457,6 +457,8 @@ impl App {
     /// Closes the focused pane with the engine's reason for failing to open.
     pub fn demo_closed_reason(&mut self, reason: &str) {
         let id = self.focused_pane().unwrap();
+        // The real connection must not close afterwards and replace the reason shown.
+        self.panes.get_mut(&id).unwrap().pane.disconnect();
         *self.panes[&id].pane.shared.status.lock().unwrap() = Status::Closed {
             reason: Some(reason.into()),
         };
@@ -465,6 +467,7 @@ impl App {
     /// Ends the focused pane with no reason, as cancelling a card or prompt does.
     pub fn demo_closed_without_reason(&mut self) {
         let id = self.focused_pane().unwrap();
+        self.panes.get_mut(&id).unwrap().pane.disconnect();
         *self.panes[&id].pane.shared.status.lock().unwrap() = Status::Closed { reason: None };
     }
 
