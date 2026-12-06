@@ -86,9 +86,13 @@
 - File browser: New folder and Rename take the keyboard when opened (Rename selects the name up to the extension); Enter confirms, Esc cancels.
 - File browser: the path is a box. Type or paste a path and press Enter to go there (a missing folder shows the error under it), or select and copy it (#227).
 - File browser: a long host key question scrolls inside the panel and the buttons stay in view in a small window (#223).
+- File browser from the keyboard: Focus File Browser (Ctrl+Shift+G, or Cmd+G) opens it and moves the keyboard into the list. Up, Down, Home and End move a visible selection, Enter opens a folder or downloads a file, Backspace goes up, F2 renames, Delete asks to delete, the menu key or Shift+F10 opens the row's menu, Esc returns to the terminal (#219).
+- File browser: the delete question names the file or folder and the device, says it cannot be undone, and says up front that only an empty folder can be deleted (#220).
 - File browser from the keyboard: Focus File Browser (Ctrl+Shift+G, or Cmd+G) opens it and moves the keyboard into the list. Up, Down, Home and End move a visible selection, Enter opens a folder or downloads a file, Backspace goes up, F2 renames, Delete asks to delete, Esc returns to the terminal (#219).
+- File browser: in a small window the panel narrows (below its usual minimum if it must) so the terminal keeps at least 200 points of width (#224).
 - File browser: the row menu has "Download to..." (a folder chooser that starts where the last one was, for this run). A connection that fails shows a "Try again" button, and a device without SFTP says so in plain words (#216, #217).
 - File browser: while it waits for the device it shows a spinner and "Loading...", and Up, Refresh and New folder are disabled until the answer arrives.
+- File browser: dropping a folder on it says "Folders can't be uploaded yet. Drop the files inside it." instead of treating it as sessions to import (#229).
 
 - MCP server: off by default, loopback with a token, per-pane read or control that is never saved.
 
@@ -120,6 +124,7 @@
   runs, cause unknown, and rerunning the job on a fresh machine passed.
 - The New session dialog scrolls in a short window, so Save and Cancel stay on screen.
 - A paste containing Ctrl+Z or Ctrl+O now asks for confirmation, like one with a line ending.
+- The paste question says "1 line" for one line, and says why it asks: the line ends with Enter, or the text holds Ctrl+Z or Ctrl+O, which the preview shows as ^Z or ^O. The preview numbers each line, keeps a long line on one row (it scrolls sideways) and uses the normal text colour (#201, #202).
 - Dragging to select text starts at the point where the button went down, so a word pressed at its first letter is copied whole.
 - The serial baud rate can be typed (any whole number above zero, Enter to apply) as well as picked from the list, which now also has 300, 460800 and 921600. The box is named Baud rate for screen readers (#301, #302). The session file field is unchanged.
 - The Console preset box in a serial session's settings shows the preset that matches the current baud rate, data bits, parity, stop bits and flow control (or Custom), and highlights it in the open list. It used to read "Choose a cable type" even after a pick (#300). The baud box is tied to its label (#301).

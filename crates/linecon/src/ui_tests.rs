@@ -8358,6 +8358,27 @@ fn connect_all_on_a_big_folder_asks_first() {
     assert_eq!(h.state().tab_count_for_test(), 11);
 }
 
+/// The delete question says what is going, from which device, and that it stays gone.
+#[test]
+fn deleting_in_the_file_browser_names_the_item_and_the_device() {
+    let mut h = files_harness();
+    h.get_by_label("vlan.dat").click_secondary();
+    h.run_steps(3);
+    h.get_by_label("Delete").click();
+    h.run_steps(3);
+    h.get_by_label("Delete the file \"vlan.dat\" from core-sw1? This can't be undone.");
+    h.get_by_label("Keep").click();
+    h.run_steps(3);
+
+    h.get_by_label("backups").click_secondary();
+    h.run_steps(3);
+    h.get_by_label("Delete").click();
+    h.run_steps(3);
+    h.get_by_label(
+        "Delete the folder \"backups\" from core-sw1? Only an empty folder can be deleted. This can't be undone.",
+    );
+}
+
 /// A screen reader hears the baud rate box as "Baud rate", the list of usual rates as
 /// "Common baud rates", and no list is left without a name.
 #[test]
@@ -8552,6 +8573,54 @@ fn paste_confirmation_names_its_target_and_the_broadcast_panes() {
         .run_command_for_test(&ctx, crate::app::Command::BroadcastAll);
     h.step();
     h.get_by_label_contains(&format!("Paste 3 lines into {name} and 1 other pane?"));
+}
+
+/// One line ending in Enter is counted as one line, and the question says why it asks.
+#[test]
+fn paste_confirmation_of_one_line_says_it_runs_at_once() {
+    let mut app = App::new(location());
+    app.quick_open("raw://127.0.0.1:1");
+    let name = app.tab_title_for_test().unwrap();
+    app.ask_paste_for_test("show version\n");
+    let mut h = harness(app);
+    h.step();
+    h.get_by_label_contains(&format!("Paste 1 line into {name}?"));
+    h.get_by_label_contains("It ends with Enter, so it runs as soon as it is pasted.");
+}
+
+/// Ctrl+Z is the reason to ask, so the question names it and the preview shows it as ^Z.
+#[test]
+fn paste_confirmation_names_ctrl_z_and_shows_it() {
+    let mut app = App::new(location());
+    app.quick_open("raw://127.0.0.1:1");
+    app.ask_paste_for_test("no ip route 0.0.0.0 0.0.0.0\x1a");
+    let mut h = harness(app);
+    h.step();
+    h.get_by_label_contains("This text contains Ctrl+Z, which ends config mode on some devices.");
+    h.get_by_label_contains("no ip route 0.0.0.0 0.0.0.0^Z");
+}
+
+/// A long line in the paste preview stays on one row, so it can't pass for several commands.
+#[test]
+fn paste_preview_keeps_a_long_line_on_one_row() {
+    let mut app = App::new(location());
+    app.quick_open("raw://127.0.0.1:1");
+    let long = format!(
+        "access-list 101 permit tcp {}",
+        "10.1.1.0 0.0.0.255 ".repeat(9)
+    );
+    assert!(long.len() > 180);
+    app.ask_paste_for_test(&format!("conf t\n{long}\nend\n"));
+    let mut h = harness(app);
+    h.step();
+    let one_row = h
+        .ctx
+        .fonts_mut(|f| f.row_height(&egui::FontId::monospace(12.0)));
+    let row = h.get_by_label_contains("access-list 101").rect().height();
+    assert!(
+        row < one_row * 1.5,
+        "the long line takes {row} points, one row is {one_row}"
+    );
 }
 
 #[test]
@@ -10165,6 +10234,35 @@ fn the_file_browser_host_key_question_fits_a_small_window() {
     }
 }
 
+/// In a small window the file browser gives way, so the terminal stays usable.
+#[test]
+fn the_file_browser_leaves_the_terminal_room_in_a_small_window() {
+    use crate::sftp_pane::SftpPane;
+    let mut s = sample();
+    s.app
+        .add_demo_tab("core-sw1", Some(s.core_sw), SHOW_VERSION);
+    let mut h = Harness::builder()
+        .with_size(egui::vec2(560.0, 380.0))
+        .with_max_steps(8)
+        .build_ui_state(|ui, app: &mut App| app.show(ui), s.app);
+    h.run_steps(2);
+    h.state_mut()
+        .demo_files(SftpPane::demo("/home/netops", Vec::new()));
+    h.run_steps(4);
+    let widest = h
+        .state()
+        .window_pane_rects_for_test(0)
+        .iter()
+        .map(|(_, r)| r.width())
+        .fold(0.0, f32::max);
+    let panes = h.state().window_pane_rects_for_test(0);
+    assert!(!panes.is_empty(), "no terminal was drawn at all");
+    assert!(
+        widest >= 200.0,
+        "the terminal is only {widest} wide: {panes:?}"
+    );
+}
+
 /// A folder's menu offers Open and Download; a file's offers Download.
 #[test]
 fn a_folder_menu_has_open_and_download() {
@@ -10361,7 +10459,7 @@ fn the_file_row_a_menu_or_form_is_about_stays_marked() {
     assert!(!marked(&h, "running-config.txt"));
     h.get_by_label("Delete").click();
     h.run_steps(3);
-    h.get_by_label("Delete startup-config.txt?");
+    h.get_by_label("Delete the file \"startup-config.txt\" from core-sw1? This can't be undone.");
     assert!(marked(&h, "startup-config.txt"), "question open");
     h.get_by_label("Keep").click();
     h.run_steps(3);
@@ -10384,7 +10482,7 @@ fn opening_a_file_form_does_not_move_the_list() {
     h.run_steps(2);
     h.get_by_label("Delete").click();
     h.run_steps(3);
-    h.get_by_label("Delete startup-config.txt?");
+    h.get_by_label("Delete the file \"startup-config.txt\" from core-sw1? This can't be undone.");
     assert_eq!(top(&h), before, "the list moved for the question");
     h.get_by_label("Keep").click();
     h.run_steps(3);
@@ -15791,6 +15889,67 @@ fn the_file_list_keys_rename_and_give_the_keyboard_back() {
     h.key_press(egui::Key::F2);
     h.run_steps(3);
     assert!(h.state().files_pane_renaming(), "F2 did not start a rename");
+}
+
+/// A folder dropped on the file browser is not an upload, and is never taken for sessions.
+#[test]
+fn a_dropped_folder_on_the_file_browser_says_it_cannot_be_uploaded() {
+    let dir = std::env::temp_dir().join(format!("linecon-drop-folder-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let mut h = files_harness();
+    h.run_steps(2);
+    h.input_mut()
+        .dropped_files
+        .push(std::sync::Arc::new(Dropped(dir.clone())));
+    h.run_steps(3);
+    let _ = std::fs::remove_dir_all(&dir);
+    assert!(
+        h.query_by_label_contains("Folders can't be uploaded yet")
+            .is_some(),
+        "the panel gave no notice"
+    );
+    assert!(
+        h.query_by_label_contains("not a file linecon0 recognises")
+            .is_none(),
+        "the folder went to the session importer"
+    );
+}
+
+/// The menu key opens the menu of the selected file, so it can be used without a mouse.
+#[test]
+fn the_menu_key_opens_the_selected_files_menu() {
+    let mut h = files_harness();
+    let ctx = h.ctx.clone();
+    h.state_mut()
+        .run_command_for_test(&ctx, crate::app::Command::FocusFiles);
+    h.run_steps(3);
+    h.key_press(egui::Key::ArrowDown);
+    h.run_steps(2);
+    assert!(h.query_by_label("Download to...").is_none());
+    h.key_press(egui::Key::Menu);
+    h.run_steps(3);
+    assert!(
+        h.query_by_label("Download to...").is_some(),
+        "the menu key did not open the row's menu"
+    );
+}
+
+/// Shift+F10 does the same for keyboards with no menu key.
+#[test]
+fn shift_f10_opens_the_selected_files_menu() {
+    let mut h = files_harness();
+    let ctx = h.ctx.clone();
+    h.state_mut()
+        .run_command_for_test(&ctx, crate::app::Command::FocusFiles);
+    h.run_steps(3);
+    h.key_press(egui::Key::ArrowDown);
+    h.run_steps(2);
+    h.key_press_modifiers(egui::Modifiers::SHIFT, egui::Key::F10);
+    h.run_steps(3);
+    assert!(
+        h.query_by_label("Download to...").is_some(),
+        "Shift+F10 did not open the row's menu"
+    );
 }
 
 #[test]

@@ -121,6 +121,8 @@ pub struct SftpPane {
     pub new_folder: Option<String>,
     pub renaming: Option<(String, String)>,
     pub confirm_delete: Option<(String, bool)>,
+    /// The session's name, for questions that say which device they are about.
+    pub device: String,
     pub confirm_overwrite: Option<PathBuf>,
     /// Closing was asked for while a transfer runs; waiting for the answer.
     pub confirm_close: bool,
@@ -130,6 +132,10 @@ pub struct SftpPane {
     pub selected: Option<String>,
     /// The file list was asked to take the keyboard (Focus Files).
     pub focus_list: bool,
+    /// The menu key was pressed: open the selected row's menu.
+    pub menu_request: bool,
+    /// Where a menu opened from the keyboard sits, and for which row.
+    pub menu_at: Option<(String, egui::Pos2)>,
     /// A row to download to a folder the person picks: its name, and whether it is a folder.
     pub pick_folder: Option<(String, bool)>,
     /// "Try again" was pressed on a connection that failed.
@@ -332,11 +338,14 @@ impl SftpPane {
             new_folder: None,
             renaming: None,
             confirm_delete: None,
+            device: String::new(),
             confirm_overwrite: None,
             confirm_close: false,
             path_text: String::new(),
             selected: None,
             focus_list: false,
+            menu_request: false,
+            menu_at: None,
             pick_folder: None,
             retry: false,
             reveal: None,
@@ -364,11 +373,14 @@ impl SftpPane {
             new_folder: None,
             renaming: None,
             confirm_delete: None,
+            device: String::new(),
             confirm_overwrite: None,
             confirm_close: false,
             path_text: String::new(),
             selected: None,
             focus_list: false,
+            menu_request: false,
+            menu_at: None,
             pick_folder: None,
             retry: false,
             reveal: None,

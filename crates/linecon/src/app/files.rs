@@ -301,6 +301,10 @@ pub(super) fn files_body(ui: &mut Ui, pane: super::PaneId, sftp: &mut SftpPane, 
                     } else {
                         sftp.download(&entry.name, &downloads_dir());
                     }
+                } else if press(Key::Menu)
+                    || ui.input_mut(|i| i.consume_key(egui::Modifiers::SHIFT, Key::F10))
+                {
+                    sftp.menu_request = true;
                 } else if press(Key::F2) {
                     sftp.renaming = Some((entry.name.clone(), entry.name.clone()));
                 } else if press(Key::Delete) {
@@ -383,7 +387,25 @@ pub(super) fn files_body(ui: &mut Ui, pane: super::PaneId, sftp: &mut SftpPane, 
                         sftp.download(&entry.name, &downloads_dir());
                     }
                 }
-                row.context_menu(|ui| {
+                // A menu asked for from the keyboard opens beside the row, not at the pointer.
+                let mut popup = egui::Popup::context_menu(&row);
+                let mut just_asked = false;
+                if on_row && std::mem::take(&mut sftp.menu_request) {
+                    just_asked = true;
+                    let at = rect.left_center() + vec2(24.0, 0.0);
+                    sftp.menu_at = Some((entry.name.clone(), at));
+                    popup = popup.open_memory(egui::SetOpenCommand::Bool(true));
+                }
+                if let Some((name, at)) = sftp.menu_at.clone() {
+                    if name == entry.name {
+                        if just_asked || popup.is_open() {
+                            popup = popup.at_position(at);
+                        } else {
+                            sftp.menu_at = None;
+                        }
+                    }
+                }
+                popup.show(|ui| {
                     if is_dir {
                         if ui.button("Open").clicked() {
                             sftp.list(&linecon_engine::sftp::join(&path, &entry.name));
@@ -485,7 +507,18 @@ fn files_forms(
     }
     // Deleting and replacing files on a device cannot be undone, so they ask first.
     if let Some((name, is_dir)) = sftp.confirm_delete.clone() {
-        ui.label(RichText::new(format!("Delete {name}?")).color(chrome.danger));
+        let what = if is_dir {
+            format!(
+                "Delete the folder \"{name}\" from {}? Only an empty folder can be deleted. This can't be undone.",
+                sftp.device
+            )
+        } else {
+            format!(
+                "Delete the file \"{name}\" from {}? This can't be undone.",
+                sftp.device
+            )
+        };
+        ui.label(RichText::new(what).color(chrome.danger));
         ui.horizontal(|ui| {
             if ui.button("Delete").clicked() {
                 sftp.delete(&name, is_dir);
@@ -715,13 +748,15 @@ impl App {
         }
         let spec = &entry.pane.spec;
         // The file browser asks here, not in the terminal behind it.
-        entry.sftp = Some(SftpPane::open(
+        let mut sftp = SftpPane::open(
             spec.settings.clone(),
             spec.password.clone(),
             spec.key_passphrase.clone(),
             spec.accept_weak,
             spec.trust_new_host_keys,
             repaint,
-        ));
+        );
+        sftp.device = spec.name.clone();
+        entry.sftp = Some(sftp);
     }
 }
