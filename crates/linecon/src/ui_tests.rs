@@ -7488,6 +7488,83 @@ fn quick_ctrl_insert_copies_and_ctrl_v_with_a_picture_still_reaches_the_peer() {
     assert_eq!(seen, [0x16, b'x'], "{:?}", String::from_utf8_lossy(&seen));
 }
 
+/// egui-winit drops the press of Ctrl+V when the clipboard has nothing it can paste, so the
+/// device would get nothing. The release of V still arrives, and stands in for the press.
+#[test]
+fn ctrl_v_with_an_empty_clipboard_still_reaches_the_peer_once() {
+    use std::io::{Read, Write};
+    if cfg!(target_os = "macos") {
+        return;
+    }
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let port = listener.local_addr().unwrap().port();
+    let (tx, rx) = std::sync::mpsc::channel();
+    std::thread::spawn(move || {
+        let (mut stream, _) = listener.accept().unwrap();
+        stream.write_all(b"ready\r\n").unwrap();
+        let mut buf = [0u8; 256];
+        while let Ok(n) = stream.read(&mut buf) {
+            if n == 0 {
+                break;
+            }
+            tx.send(buf[..n].to_vec()).unwrap();
+        }
+    });
+    let mut app = App::new(location());
+    app.quick_open(&format!("raw://127.0.0.1:{port}"));
+    let mut h = harness(app);
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(20);
+    while !h.state().focused_screen_contains("ready") {
+        assert!(std::time::Instant::now() < deadline, "never connected");
+        h.step();
+        std::thread::sleep(std::time::Duration::from_millis(20));
+    }
+    h.step();
+    let ctrl = egui::Modifiers::CTRL | egui::Modifiers::COMMAND;
+    let v_up = |modifiers| egui::Event::Key {
+        key: egui::Key::V,
+        physical_key: Some(egui::Key::V),
+        pressed: false,
+        repeat: false,
+        modifiers,
+    };
+    // An empty clipboard: no paste event at all, only the release of V.
+    let input = h.input_mut();
+    input.events.push(egui::Event::ModifiersChanged(ctrl));
+    input.events.push(v_up(ctrl));
+    h.step();
+    // A clipboard with text: the paste event stands for the press, and the release after it
+    // must not send a second one.
+    let input = h.input_mut();
+    input.events.push(egui::Event::Paste("abc".into()));
+    h.step();
+    let input = h.input_mut();
+    input.events.push(v_up(ctrl));
+    h.step();
+    // A release of V without Ctrl is just a key coming up.
+    let input = h.input_mut();
+    input
+        .events
+        .push(egui::Event::ModifiersChanged(egui::Modifiers::NONE));
+    input.events.push(v_up(egui::Modifiers::NONE));
+    h.step();
+    h.event(egui::Event::Text("x".into()));
+    h.step();
+    let mut seen = Vec::new();
+    while !seen.ends_with(b"x") {
+        seen.extend(
+            rx.recv_timeout(std::time::Duration::from_secs(20))
+                .expect("peer got input"),
+        );
+    }
+    assert_eq!(
+        seen,
+        [0x16, 0x16, b'x'],
+        "{:?}",
+        String::from_utf8_lossy(&seen)
+    );
+}
+
 /// Ctrl+Shift+V asks for the clipboard, and the text can arrive a frame or two later, after
 /// Shift has been let go. It is still a paste then, not Ctrl+V for the device.
 #[test]

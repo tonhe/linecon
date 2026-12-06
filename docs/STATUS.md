@@ -244,7 +244,7 @@
 - PuTTY does not read ~/.ssh/config. Use the import command.
 - Windows and macOS do not run the Docker legacy test, because hosted runners lack a Linux
   container runtime. They run the loopback tests, and the protocol code is shared.
-- On Windows, Ctrl+V with an empty clipboard sends nothing: egui-winit drops the key.
+- On Windows, Ctrl+V with an empty clipboard reaches the device: egui-winit drops the press, so the release of V stands in for it (only caught while Ctrl is still held).
 - The system clipboard on macOS awaits confirmation on a build that has the clipboard fix.
 - OS secret stores are only automatically tested on Windows. Keychain is confirmed by hand on a real Mac: a saved
   login appears under the service `linecon0` in the login keychain. secret-service needs a logged-in desktop session.

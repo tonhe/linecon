@@ -866,6 +866,11 @@ fn handle_keyboard(ui: &mut Ui, pane: &Pane, prefs: Prefs, output: &mut ViewOutp
         std::sync::Arc::as_ptr(&pane.shared) as usize,
     ));
     let mut sent_with_alt: Option<u8> = ui.ctx().data(|d| d.get_temp(alt_id)).flatten();
+    // egui-winit drops the press of Ctrl+V when the clipboard holds nothing it can paste, and
+    // sends no event for it. The release of V still comes, so it stands in for a press that
+    // sent nothing. Whether the press already sent Ctrl+V is kept across frames.
+    let ctrl_v_id = egui::Id::unique("linecon-ctrl-v-sent");
+    let mut ctrl_v_sent: bool = ui.ctx().data(|d| d.get_temp(ctrl_v_id)).unwrap_or(false);
     // A quick Ctrl+Insert can be let go before the frame that sees its Copy event, so a
     // release of Insert in the same frame counts as holding it.
     let insert_let_go = events.iter().any(|e| {
@@ -920,16 +925,31 @@ fn handle_keyboard(ui: &mut Ui, pane: &Pane, prefs: Prefs, output: &mut ViewOutp
                     && current_mods.command_only()
                     && !paste_requested =>
             {
+                ctrl_v_sent = true;
                 out.push(0x16)
             }
             UiEvent::Paste(text) => {
                 let ctrl_v = !cfg!(target_os = "macos") && current_mods.command_only();
                 if ctrl_v && !paste_requested {
+                    ctrl_v_sent = true;
                     out.push(0x16);
                 } else if keys::paste_needs_confirmation(&text) {
                     output.paste_to_confirm = Some(text);
                 } else {
                     out.extend(keys::encode_paste(&text, mode));
+                }
+            }
+            UiEvent::Key {
+                key: Key::V,
+                pressed: false,
+                modifiers,
+                ..
+            } => {
+                if !std::mem::take(&mut ctrl_v_sent)
+                    && !cfg!(target_os = "macos")
+                    && modifiers.command_only()
+                {
+                    out.push(0x16);
                 }
             }
             UiEvent::Key {
@@ -979,7 +999,10 @@ fn handle_keyboard(ui: &mut Ui, pane: &Pane, prefs: Prefs, output: &mut ViewOutp
             _ => {}
         }
     }
-    ui.ctx().data_mut(|d| d.insert_temp(alt_id, sent_with_alt));
+    ui.ctx().data_mut(|d| {
+        d.insert_temp(alt_id, sent_with_alt);
+        d.insert_temp(ctrl_v_id, ctrl_v_sent);
+    });
     if !out.is_empty() {
         // Typing returns to the live screen.
         pane.shared.core.lock().unwrap().scroll(Scroll::Bottom);
