@@ -283,3 +283,4 @@
 - A session that ends shows "Disconnected: <reason>" with Reconnect and Close as one bar along the bottom of the pane, so the output above it stays readable. Failures and questions still use the card (#184).
 - A first connection that fails reads "Couldn't connect to <target>: <reason>" with Try again and, for a typed address, Edit, which puts the text back in the quick connect box. "Disconnected" and Reconnect are for sessions that were connected (#185).
 - Connection state is shown by shape as well as colour: a filled dot is connected, a ring is connecting, a crossed red ring is disconnected. The tab dot and the sidebar row have hover text, and a tab's accessible name includes its state (#186).
+- With no saved sessions the sidebar shows New session and Import… buttons under the text, and the first screen says to choose + then New session (#126).
