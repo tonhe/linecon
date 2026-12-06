@@ -44,6 +44,8 @@ mod keyword_list;
 mod logins;
 mod manager;
 mod menus;
+#[cfg_attr(not(target_os = "macos"), allow(unused_imports))]
+pub(crate) use menus::RESTART_TO_UPDATE;
 mod overlays;
 #[cfg(test)]
 pub(crate) use inspector::BUILT_IN_FONT;

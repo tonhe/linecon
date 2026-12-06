@@ -9,6 +9,8 @@ pub(super) enum UpdateState {
     Offered(update::Offer),
     Installing(update::Offer),
     Installed(update::Offer),
+    /// Installed, with the card put away until the user asks for it again.
+    Waiting(update::Offer),
     /// The install did not work. The card stays up so the user can try again.
     Failed(update::Offer, String),
 }
@@ -47,6 +49,13 @@ impl App {
     /// Looks for an update on a thread, unless something is already under way.
     pub(super) fn start_update_check(&mut self, manual: bool) {
         let Some(key) = self.update_key else { return };
+        // The update is already here: show how to finish it rather than look again.
+        if let UpdateState::Waiting(offer) = &self.update_state {
+            if manual {
+                self.update_state = UpdateState::Installed(offer.clone());
+            }
+            return;
+        }
         if !matches!(self.update_state, UpdateState::Idle) {
             return;
         }
@@ -151,6 +160,11 @@ impl App {
                 _ => self.error = Some(e),
             },
         }
+    }
+
+    /// Whether an installed update waits behind the "Restart to Update" marker.
+    pub(super) fn update_waiting(&self) -> bool {
+        matches!(self.update_state, UpdateState::Waiting(_))
     }
 
     /// What the update notice says, or `None` when there is nothing to show.
@@ -308,7 +322,12 @@ impl App {
                 self.dirty = true;
                 self.update_state = UpdateState::Idle;
             }
-            UpdateChoice::Dismiss => self.update_state = UpdateState::Idle,
+            UpdateChoice::Dismiss => {
+                let state = std::mem::replace(&mut self.update_state, UpdateState::Idle);
+                if let UpdateState::Installed(offer) = state {
+                    self.update_state = UpdateState::Waiting(offer);
+                }
+            }
             UpdateChoice::Restart => {
                 // The new copy reads the file as soon as it starts.
                 let saved = self.can_leave(overlays::Leave::Restart);

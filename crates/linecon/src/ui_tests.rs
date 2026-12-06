@@ -2567,6 +2567,38 @@ fn each_update_notice_has_one_main_button() {
     );
 }
 
+/// "Later" on a ready update leaves a marker, and the marker or Check for Updates brings
+/// the ready card back rather than checking again.
+#[test]
+fn a_ready_update_put_off_stays_in_reach() {
+    let mut h = harness(app_with_updates(Some(true)));
+    h.state_mut().update_installed("0.0.2");
+    h.run_steps(3);
+    h.get_by_label("Later").click();
+    h.run_steps(3);
+    assert!(h.query_by_label("Restart now").is_none());
+    // On macOS the marker heads the app menu, and runs the same command.
+    assert!(crate::native_menu::shown_restart());
+    assert!(
+        crate::native_menu::command_for(crate::native_menu::RESTART_ID, &[])
+            == Some(crate::app::Command::CheckForUpdates)
+    );
+    h.get_by_label("Restart to Update").click();
+    h.run_steps(3);
+    h.get_by_label("linecon0 0.0.2 is ready");
+    h.get_by_label("Restart now");
+    assert!(h.query_by_label("Restart to Update").is_none());
+    assert!(!crate::native_menu::shown_restart());
+
+    h.get_by_label("Later").click();
+    h.run_steps(3);
+    let ctx = h.ctx.clone();
+    h.state_mut()
+        .run_command_for_test(&ctx, crate::app::Command::CheckForUpdates);
+    h.run_steps(3);
+    h.get_by_label("Restart now");
+}
+
 /// A skipped version is not offered again at startup, but a newer one is, and so is the
 /// skipped one when the user asks.
 #[test]
