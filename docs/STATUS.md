@@ -1,6 +1,8 @@
 # Status
 
 ## Done
+
+- Global settings has a gear button beside "+" in the sidebar (tooltip with the shortcut), and is no longer in the "+" menu, which now opens beside the button so it does not cover the quick connect field. The File menu item is named Global settings… like the button, palette and panel; macOS keeps Settings… (#139).
 - The Snippets tab says what a snippet is and how to run one when it is empty, and how commands are sent once there are some. Entries are separated, Delete is a quiet × on the name row with an Undo for a few seconds, and New puts the keyboard in the new snippet's name with its text selected (#143, #144).
 
 - The sidebar right-click menu shows F2 on Rename and Del on Delete, says "Copy session" / "Copy folder" and "Paste session" / "Paste here", puts an ellipsis on the two export items, and reads "Session Settings" or "Folder Settings" like the View menu (#137).
@@ -67,7 +69,7 @@
 - Saved identities: username, key file, agent and password, inherited through folders. Passwords
   use the OS store, or a passphrase-encrypted file in portable mode, and are answered once. A forgotten passphrase can be given up: "Forgot the passphrase?" in the
   unlock prompt, after a confirmation, moves the file aside (kept) and clears the saved-password marks.
-  Change passphrase… (palette, and the menu by Preferences, or Settings on macOS) gives that file a new passphrase,
+  Change passphrase… (palette, and the menu by Global settings, or Settings on macOS) gives that file a new passphrase,
   in the same format, so older versions still open it.
 - A login's key passphrase can be saved the same way: tick "Remember this passphrase" in the key prompt, and it is
   saved once the session connects. It is not offered through a jump host or for a quick connect. If a saved one stops
