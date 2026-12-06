@@ -347,8 +347,27 @@ impl App {
         }
         match close {
             None => {}
-            Some(Close::Dismiss) => self.close_settings_sheet(ctx),
-            Some(Close::Connect(id)) => {
+            Some(Close::Dismiss) => self.request_close_sheet(ctx, None),
+            Some(Close::Connect(id)) => self.request_close_sheet(ctx, Some(id)),
+        }
+    }
+
+    /// Closes the sheet, or first asks about a password that was typed and never saved.
+    /// `connect` is a session to open once the sheet has closed.
+    pub(super) fn request_close_sheet(&mut self, ctx: &egui::Context, connect: Option<Id>) {
+        let typed = self
+            .password_drafts
+            .iter()
+            .filter(|(id, draft)| !draft.is_empty() && self.config.identity(**id).is_some())
+            .map(|(id, _)| *id)
+            .min();
+        if let Some(id) = typed {
+            self.unsaved_password_ask = Some((id, connect));
+            return;
+        }
+        match connect {
+            None => self.close_settings_sheet(ctx),
+            Some(id) => {
                 self.prune_blank_logins(None);
                 self.save_if_needed();
                 self.inspector = None;
@@ -366,6 +385,7 @@ impl App {
         self.prune_blank_logins(None);
         self.inspector = None;
         self.delete_login_ask = None;
+        self.unsaved_password_ask = None;
         self.forget_key_ask = None;
         self.host_key_search.clear();
         self.sheet_open = false;

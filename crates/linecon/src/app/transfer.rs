@@ -59,17 +59,94 @@ fn drop_hint(hovered: &[Option<std::path::PathBuf>], upload_to: Option<&str>) ->
     Some(first.unwrap_or("Can't use this file here").to_string())
 }
 
+/// What an open export save dialog is for.
+#[derive(Clone, Copy)]
+pub(super) enum ExportKind {
+    Sessions { root: Option<Id>, with_logins: bool },
+    Snippets,
+}
+
 impl App {
+    /// Opens the save dialog for a sessions export. Cancelling writes nothing.
     pub(super) fn export_sessions(&mut self, root: Option<Id>, with_logins: bool) {
-        let path = crate::sftp_pane::unused_path(&downloads_dir(), "linecon-sessions.toml");
+        self.ask_export_path(
+            ExportKind::Sessions { root, with_logins },
+            "Export sessions",
+            "linecon-sessions.toml",
+        );
+    }
+
+    fn export_sessions_to(&mut self, root: Option<Id>, with_logins: bool, path: &std::path::Path) {
         let written = linecon_config::import::export_bundle(&self.config, root, with_logins)
-            .and_then(|text| std::fs::write(&path, text).map_err(|e| e.to_string()));
+            .and_then(|text| std::fs::write(path, text).map_err(|e| e.to_string()));
         match written {
             Ok(()) => {
                 self.error = None;
                 self.info = Some(format!("Exported to {}", path.display()));
             }
             Err(e) => self.error = Some(format!("Could not export: {e}")),
+        }
+    }
+
+    /// Shows the save dialog on its own thread, starting in Downloads with `name` filled in.
+    /// `take_picked_export_path` collects the answer.
+    fn ask_export_path(&mut self, kind: ExportKind, title: &'static str, name: &'static str) {
+        if self.export_pick.is_some() {
+            return;
+        }
+        #[cfg(test)]
+        {
+            let _ = (title, name);
+            if let Some(path) = self.chosen_export_path_for_test.take() {
+                self.finish_export(kind, &path);
+            }
+        }
+        #[cfg(not(test))]
+        {
+            let (tx, rx) = std::sync::mpsc::channel();
+            let ctx = self.frame_ctx.clone();
+            std::thread::spawn(move || {
+                let start = downloads_dir();
+                let mut dialog = rfd::FileDialog::new().set_title(title).set_file_name(name);
+                if start.is_dir() {
+                    dialog = dialog.set_directory(&start);
+                }
+                if let Some(path) = dialog.save_file() {
+                    let _ = tx.send(path);
+                }
+                if let Some(ctx) = ctx {
+                    ctx.request_repaint();
+                }
+            });
+            self.export_pick = Some((kind, rx));
+        }
+    }
+
+    fn finish_export(&mut self, kind: ExportKind, path: &std::path::Path) {
+        match kind {
+            ExportKind::Sessions { root, with_logins } => {
+                self.export_sessions_to(root, with_logins, path);
+            }
+            ExportKind::Snippets => self.export_snippets_to(path),
+        }
+    }
+
+    /// Writes the export the save dialog was opened for, once it has answered. A cancel
+    /// drops the request and says nothing.
+    pub(super) fn take_picked_export_path(&mut self, ctx: &egui::Context) {
+        let Some((kind, rx)) = &self.export_pick else {
+            return;
+        };
+        match rx.try_recv() {
+            Ok(path) => {
+                let kind = *kind;
+                self.export_pick = None;
+                self.finish_export(kind, &path);
+            }
+            Err(std::sync::mpsc::TryRecvError::Disconnected) => self.export_pick = None,
+            Err(std::sync::mpsc::TryRecvError::Empty) => {
+                ctx.request_repaint_after(std::time::Duration::from_millis(200));
+            }
         }
     }
 
@@ -107,32 +184,43 @@ impl App {
     }
 
     pub(super) fn export_snippets(&mut self) {
-        self.export_snippets_into(&downloads_dir());
+        if self.config.snippets_for(self.snippet_scope()).is_empty() {
+            self.info = Some("No snippets here to export.".to_string());
+            return;
+        }
+        self.ask_export_path(
+            ExportKind::Snippets,
+            "Export snippets",
+            "linecon-snippets.toml",
+        );
     }
 
-    pub(super) fn export_snippets_into(&mut self, dir: &std::path::Path) {
+    pub(super) fn export_snippets_to(&mut self, path: &std::path::Path) {
         let snippets = self.config.snippets_for(self.snippet_scope());
         if snippets.is_empty() {
             self.info = Some("No snippets here to export.".to_string());
             return;
         }
         let count = snippets.len();
-        let path = crate::sftp_pane::unused_path(dir, "linecon-snippets.toml");
         let written = linecon_config::import::export_snippets(&snippets)
-            .and_then(|text| std::fs::write(&path, text).map_err(|e| plain_io_reason(&e)));
+            .and_then(|text| std::fs::write(path, text).map_err(|e| plain_io_reason(&e)));
         match written {
             Ok(()) => {
                 let file = path
                     .file_name()
                     .map_or_else(String::new, |n| n.to_string_lossy().into_owned());
-                let folder = dir.file_name().map_or_else(
-                    || dir.display().to_string(),
-                    |n| n.to_string_lossy().into_owned(),
-                );
-                self.info = Some(format!(
-                    "Exported {} to {file} in {folder}",
-                    counted(count, "snippet")
-                ));
+                let folder = path
+                    .parent()
+                    .and_then(std::path::Path::file_name)
+                    .map(|n| n.to_string_lossy().into_owned());
+                self.error = None;
+                self.info = Some(match folder {
+                    Some(folder) => format!(
+                        "Exported {} to {file} in {folder}",
+                        counted(count, "snippet")
+                    ),
+                    None => format!("Exported {} to {file}", counted(count, "snippet")),
+                });
             }
             Err(e) => {
                 self.error = Some(format!(

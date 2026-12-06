@@ -174,7 +174,7 @@
 - Send Break has a shortcut: Ctrl+Shift+J (Cmd+J on macOS), shown in the Session menu and the command palette. Holding the keys sends one break, not a stream, and the keys are not sent to the device (#309).
 - A saved login answers a prompt that asks for the username and the password together, once per connection. A prompt with any other question still goes to the person (#374).
 - A serial session no longer shows a Login it can never use, in its settings or in New session. Telnet and Raw sessions say the login is for the jump host only (#360).
-- A bell from the device flashes the pane. A bell in a tab out of sight also puts "bell" on that tab until it is looked at, and asks the system for attention (taskbar, dock or urgency hint). A stream of bells flashes at most once a second. Settings, Terminal bell turns it off. No sound yet (#305).
+- A bell from the device flashes the pane. A bell in a tab out of sight also puts "bell" on that tab until it is looked at, and asks the system for attention (taskbar, dock or urgency hint). A stream of bells flashes at most once a second. Settings, Terminal bell turns it off. "Also play the system alert sound" adds the system sound (also at most once a second, and it works with the flash off).
 
 ## In progress
 - Fixes from real use on macOS.
@@ -208,6 +208,7 @@
 - Saved passwords are not used through a jump host, because the prompt may be the jump host's. The prompt card says so (#338).
 - Notices that carry a count read as one for one: "Imported 1 session and 1 login", "Added 1 snippet".
 - Snippet export and program import notices name what was counted and where it went, a failed export names the file and the reason, and the export item is hidden when there are no snippets.
+- Exporting sessions or snippets opens the system save dialog, starting in Downloads with the usual file name. Cancelling writes nothing and shows no message.
 - The Jump host field shows `user@host:port` as its hint, says user and port are optional, and explains a mistake in a sentence.
 - Tabs shortened to fit keep what tells them apart: a host name shows its first label whole (`core-switch-01` for `core-switch-01.example.net`), and other long names lose their middle, so the end still shows (#291).
 - Holding a file over the window outlines it and says what a drop will do: upload, import sessions, add snippets or use as a colour scheme.
@@ -217,6 +218,7 @@
 - The main window's title names the active session, like extra windows do, and macOS no longer adds its own tab bar under the title bar (#489, #239).
 - A hidden password or passphrase field says "Caps Lock is on" while it has the keyboard and Caps Lock is on (Windows and macOS; Linux gives programs no way to ask) (#469).
 - A pane can be moved out of a split into a tab of its own, still connected, from the Session menu, the palette, the tab's right-click menu and the pane's own right-click menu, which moves the pane it was opened over. Split Right and Split Down from the pane's right-click menu now put the new pane in the tab. The drop preview says Split when a drop will split a pane (#488). A pane in a split also has a handle at the middle of its top edge, shown while the pointer is over the pane: drag it to the tab row for a tab of its own, near another pane's edge to split that pane, or out of the window for a new window. Only that pane moves; the rest of its split stays. The tab row shows during the drag even with one tab.
+- Right-click a tab for Close, Close Other Tabs, Close Tabs to the Right, Reconnect, Duplicate, Split Right and Split Down, which act on the tab you clicked without bringing it to the front (#187). Closing several tabs that hold connected sessions asks once.
 - The "Open ... again" offer stays until it is used or linecon quits, skips sessions already open, and is also File > Reopen Last Sessions and a palette command (greyed or hidden when nothing is left) (#245).
 - The "Open ... again" offer brings the window back as it was: the same tabs in order, their splits and sizes, two panes on one saved session, and quick connections by host and user (never a password). If a pane cannot come back, a line under the offer says how many, including quick serial panes, which are not kept because their line settings would be lost (#276).
 - The "Open ... again" offer brings the window back as it was: the same tabs in order, their splits and sizes, two panes on one saved session, and quick connections by host and user (never a password). If a pane cannot come back, a line under the offer says how many (#276).
@@ -236,6 +238,7 @@
 - "All logins" rows read like `ops · netops · password saved · used by 14 sessions`, so two logins can be told apart and an unused one found without opening each (#281).
 - A key file path that does not exist, or is not a .ppk or OpenSSH key, gets a warning under the field. The path is still saved as typed (#282).
 - A typed password in a login says "Not saved yet" beside a highlighted "Save password" until it is saved (#283).
+- Closing the settings sheet with a typed, unsaved password asks "Save the password for ...?" with Save, Don't save and Cancel (#283).
 - The "Open ... again" offer stays until it is used or linecon quits, skips sessions already open, and is also File > Reopen Last Sessions and a palette command (greyed or hidden when nothing is left) (#245).
 - A file transfer running in a tab you are not looking at shows its percent on that tab, and in the all-tabs list (#226).
 - A running transfer reads like `Downloading 393.2 MB of 1.9 GB (20%), 4.1 MB/s, about 6 min left`, and the bar animates when the size is not known (#214).

@@ -5,6 +5,8 @@
 //! `src/main.rs` and, for Windows shells, `src/bin/linecon-cli.rs`.
 
 mod app;
+#[cfg(not(test))]
+mod bell_sound;
 mod caps_lock;
 mod cli;
 #[cfg(any(not(target_os = "macos"), test))]
@@ -301,6 +303,10 @@ impl eframe::App for SmokeTest {
             smoke_progress(&self.file, &format!("{} frames drawn", self.frames));
         }
         ui.ctx().request_repaint();
+        // Keep drawing if the window gets covered or minimized, which eframe
+        // would otherwise take as a reason to stop drawing (#564).
+        ui.ctx()
+            .send_viewport_cmd(egui::ViewportCommand::RequestPaintWhileHidden);
         let hold: u32 = std::env::var("LINECON_SMOKE_FRAMES")
             .ok()
             .and_then(|v| v.parse().ok())
@@ -312,6 +318,25 @@ impl eframe::App for SmokeTest {
             );
             ui.ctx().send_viewport_cmd(egui::ViewportCommand::Close);
         }
+    }
+
+    /// While the window is covered or minimized, eframe calls only this, not
+    /// `ui`. A smoke run counts frames drawn, so a hidden window would never reach
+    /// its count (#564). Ask for frames anyway, and say why in the progress file
+    /// in case they still don't come.
+    fn logic(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
+        if ctx.input(|i| i.viewport().visible()) != Some(false) {
+            return;
+        }
+        smoke_progress(
+            &self.file,
+            &format!(
+                "window hidden (covered or minimized) after {} frames drawn",
+                self.frames
+            ),
+        );
+        ctx.send_viewport_cmd(egui::ViewportCommand::RequestPaintWhileHidden);
+        ctx.request_repaint();
     }
 }
 

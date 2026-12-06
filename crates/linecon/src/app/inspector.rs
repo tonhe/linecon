@@ -1694,6 +1694,12 @@ impl App {
                         .radio_value(&mut self.config.bell, Bell::Off, "Off")
                         .changed();
                 });
+                changed |= ui
+                    .checkbox(
+                        &mut self.config.bell_sound,
+                        "Also play the system alert sound",
+                    )
+                    .changed();
                 ui.label(
                     RichText::new(
                         "With Flash, the pane flashes when the device rings the bell. A \
@@ -2872,6 +2878,56 @@ impl App {
             self.delete_login(id);
         } else if cancelled {
             self.delete_login_ask = None;
+        }
+    }
+}
+
+impl App {
+    /// The question before the settings sheet closes with a typed password that was never
+    /// saved. Save stores it, Don't save drops it, Cancel keeps the sheet open.
+    pub(super) fn unsaved_password_overlay(&mut self, ctx: &egui::Context, chrome: &Chrome) {
+        let Some((id, connect)) = self.unsaved_password_ask else {
+            return;
+        };
+        let Some(identity) = self.config.identity(id).cloned() else {
+            self.unsaved_password_ask = None;
+            return;
+        };
+        let mut save = false;
+        let mut drop_it = false;
+        let mut cancel = ctx.input(|i| i.key_pressed(egui::Key::Escape));
+        egui::Modal::new(egui::Id::unique("linecon-unsaved-password")).show(ctx, |ui| {
+            ui.set_width(360.0);
+            ui.label(
+                RichText::new(format!("Save the password for \"{}\"?", identity.name)).size(15.0),
+            );
+            ui.add_space(4.0);
+            ui.label(
+                RichText::new("You typed it but did not press Save password.").color(chrome.muted),
+            );
+            ui.add_space(10.0);
+            ui.horizontal(|ui| {
+                let go = egui::Button::new("Save").fill(chrome.accent);
+                let go = ui.add(go);
+                if ui.memory(|m| m.focused().is_none()) {
+                    go.request_focus();
+                }
+                save = go.clicked();
+                drop_it = ui.button("Don't save").clicked();
+                cancel |= ui.button("Cancel").clicked();
+            });
+        });
+        if save || drop_it {
+            self.unsaved_password_ask = None;
+            if let Some(password) = self.password_drafts.remove(&id) {
+                if save {
+                    self.save_password(id, password, None);
+                }
+            }
+            // Asks again if another login has a typed password, else closes.
+            self.request_close_sheet(ctx, connect);
+        } else if cancel {
+            self.unsaved_password_ask = None;
         }
     }
 }
