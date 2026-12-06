@@ -1078,8 +1078,8 @@ impl App {
                 }
             }
             TabAction::Duplicate => self.duplicate_tab(index),
-            TabAction::SplitRight => self.split_tab(index, false),
-            TabAction::SplitDown => self.split_tab(index, true),
+            TabAction::SplitRight => drop(self.split_tab(index, false)),
+            TabAction::SplitDown => drop(self.split_tab(index, true)),
         }
     }
 
