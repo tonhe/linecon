@@ -8,6 +8,7 @@ Usage: python windows_dialogs.py path\\to\\linecon.exe [screenshot.png]
 Needs: pip install pywinauto pillow
 """
 import ctypes
+import ctypes.wintypes
 import os
 import secrets
 import shutil
@@ -153,8 +154,9 @@ def press(window, title, timeout=20, shot=None):
     while time.time() < end:
         try:
             if button.exists() and button.is_enabled() and button.is_visible():
+                rect = button.rectangle()
                 button.click_input()
-                return
+                return rect
         except Exception as e:
             last = e
         time.sleep(0.3)
@@ -166,6 +168,45 @@ def press(window, title, timeout=20, shot=None):
 
 def accepted(sshd):
     return sshd.output().count("Accepted password")
+
+
+# LINECON_DIALOGS_ROUNDS=N answers the card with Connect once N times, to catch a rare miss.
+ROUNDS = int(os.environ.get("LINECON_DIALOGS_ROUNDS") or 1)
+
+
+def cursor():
+    point = ctypes.wintypes.POINT()
+    ctypes.windll.user32.GetCursorPos(ctypes.byref(point))
+    return (point.x, point.y)
+
+
+def connect_once(window, device, sshd, url, n):
+    """Answers the open card with Connect once, then checks the next connection asks again.
+
+    When no password prompt follows, says which of three things happened: the card is still
+    up (the click was not taken), the session ended (the connection dropped), or neither
+    (the session stalled after the answer). Then the sshd log and a screenshot.
+    """
+    tag = f" (round {n})" if ROUNDS > 1 else ""
+    clicked = press(window, "Connect once")
+    at = cursor()
+    foreground = ctypes.windll.user32.GetForegroundWindow() == window.wrapper_object().handle
+    prompt = wait_text(window, "password")
+    device.record("connect once goes on to the password prompt" + tag, bool(prompt), f": {prompt[:1]}")
+    if not prompt:
+        card = window.child_window(title="Connect once", control_type="Button").exists(timeout=0)
+        ended = any("session ended" in t.lower() for t in texts(window))
+        seen = "card still up" if card else "session ended" if ended else "no card, no prompt"
+        print(f"INFO  after connect once: {seen}; button {clicked}, cursor {at}, foreground {foreground}", flush=True)
+        print("INFO  texts at failure:", texts(window)[:80], flush=True)
+        print("INFO  sshd log tail:", sshd.output()[-1200:], flush=True)
+        screenshot(f"press-connect-once-prompt-missing{n}.png")
+    keyboard.send_keys("^+w", pause=0.05)
+    wait_gone(window, "password")
+    connect(window, url)
+    hit = wait_text(window, "Unknown host key")
+    device.record("connect once stores no key" + tag, bool(hit), f": {hit[:1]}")
+    return bool(hit)
 
 
 def ssh_checks(window, device, sshd, user):
@@ -196,19 +237,9 @@ def ssh_checks(window, device, sshd, user):
         print("INFO  texts at failure:", texts(window)[:80], flush=True)
         screenshot("press-card-missing.png")
         return
-    press(window, "Connect once")
-    prompt = wait_text(window, "password")
-    device.record("connect once goes on to the password prompt", bool(prompt), f": {prompt[:1]}")
-    if not prompt:
-        print("INFO  texts at failure:", texts(window)[:80], flush=True)
-        screenshot("press-connect-once-prompt-missing.png")
-    keyboard.send_keys("^+w", pause=0.05)
-    wait_gone(window, "password")
-    connect(window, url)
-    hit = wait_text(window, "Unknown host key")
-    device.record("connect once stores no key", bool(hit), f": {hit[:1]}")
-    if not hit:
-        return
+    for n in range(1, ROUNDS + 1):
+        if not connect_once(window, device, sshd, url, n):
+            return
 
     # Trust and remember, then the password prompt: cancel it, then type the throwaway password.
     press(window, "Trust and remember")
