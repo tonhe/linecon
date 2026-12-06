@@ -41,6 +41,8 @@ pub(super) enum TreeAction {
     PasteTopLevel,
     /// The File menu's import of an SSH config.
     ImportSshConfig,
+    /// Any other command, from a button in the sidebar.
+    Run(Command),
     /// A navigation key on a focused row, and the id the rows are made under.
     Key(Id, Key, egui::Id),
 }
@@ -1260,6 +1262,34 @@ impl App {
                 if self.config.nodes.is_empty() && self.config_error.is_none() {
                     ui.add_space(12.0);
                     ui.label(RichText::new("No saved sessions yet.").color(chrome.muted));
+                    ui.add_space(4.0);
+                    if ui.button("New session").clicked() {
+                        actions.push(TreeAction::NewSession(None));
+                    }
+                    ui.menu_button("Import\u{2026}", |ui| {
+                        #[allow(unused_mut)]
+                        let mut choices = vec![
+                            ("Import from a file\u{2026}", Command::ImportFiles),
+                            ("Import SSH config", Command::ImportSshConfig),
+                        ];
+                        #[cfg(windows)]
+                        {
+                            choices.push((
+                                "Import PuTTY sessions",
+                                Command::ImportRegistry { kitty: false },
+                            ));
+                            choices.push((
+                                "Import KiTTY sessions",
+                                Command::ImportRegistry { kitty: true },
+                            ));
+                        }
+                        for (label, command) in choices {
+                            if ui.button(label).clicked() {
+                                actions.push(TreeAction::Run(command));
+                                ui.close();
+                            }
+                        }
+                    });
                 }
                 // Clicking the empty space below clears the selection, back to the top level.
                 // Short of the bottom by the row spacing, or it would always need a scrollbar.
@@ -1649,6 +1679,7 @@ impl App {
                 }
             }
             TreeAction::ImportSshConfig => self.run_command(ctx, Command::ImportSshConfig),
+            TreeAction::Run(command) => self.run_command(ctx, command),
             TreeAction::Duplicate(id) => {
                 let rows = self.group_for(id);
                 for row in rows {

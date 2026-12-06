@@ -915,6 +915,10 @@ impl App {
         self.start_new_session(self.selected_folder(), false);
     }
 
+    pub fn new_session_form_open_for_test(&self) -> bool {
+        self.new_session.is_some()
+    }
+
     pub fn mark_dirty_for_test(&mut self) {
         self.dirty = true;
     }
