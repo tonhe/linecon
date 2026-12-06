@@ -434,6 +434,7 @@ impl App {
             Command::ClearScreenAndScrollback,
         );
         add("Reconnect", &shortcut("R"), Command::Reconnect);
+        add("Disconnect", "", Command::Disconnect);
         let break_keys = shortcut("J");
         add("Send break", &break_keys, Command::SendBreak);
         add("File browser (SFTP)", &shortcut("S"), Command::ToggleFiles);

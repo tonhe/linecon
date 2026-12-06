@@ -226,6 +226,7 @@
 - "All logins" rows read like `ops · netops · password saved · used by 14 sessions`, so two logins can be told apart and an unused one found without opening each (#281).
 - A key file path that does not exist, or is not a .ppk or OpenSSH key, gets a warning under the field. The path is still saved as typed (#282).
 - A typed password in a login says "Not saved yet" beside a highlighted "Save password" until it is saved (#283).
+- Session > Disconnect (and the palette) ends the connection and keeps the tab and its text, without the automatic reconnect; Reconnect is greyed while connected (#247).
 - The "Open ... again" offer stays until it is used or linecon quits, skips sessions already open, and is also File > Reopen Last Sessions and a palette command (greyed or hidden when nothing is left) (#245).
 - A file transfer running in a tab you are not looking at shows its percent on that tab, and in the all-tabs list (#226).
 - A running transfer reads like `Downloading 393.2 MB of 1.9 GB (20%), 4.1 MB/s, about 6 min left`, and the bar animates when the size is not known (#214).

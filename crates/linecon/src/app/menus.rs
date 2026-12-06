@@ -253,6 +253,7 @@ pub(super) fn menu_columns(updates: bool, passphrase: bool) -> Vec<MenuColumn> {
         "Session",
         vec![
             item("Reconnect", Some(Chord::Command("R")), Command::Reconnect),
+            item("Disconnect", None, Command::Disconnect),
             item("Send Break", Some(Chord::Command("J")), Command::SendBreak),
             None,
             item("Log Session", None, Command::ToggleLogging),
@@ -368,8 +369,9 @@ impl App {
         let pane = self.focused_pane().and_then(|id| self.panes.get(&id));
         match command {
             Command::ToggleSidebar | Command::FocusSidebar => !self.config.use_session_manager,
-            Command::Reconnect
-            | Command::SendBreak
+            Command::Reconnect => pane.is_some_and(|e| e.pane.status() != Status::Live),
+            Command::Disconnect => pane.is_some_and(|e| !matches!(e.pane.status(), Status::Closed { .. })),
+            Command::SendBreak
             | Command::ClearScrollback
             | Command::ClearScreenAndScrollback
             | Command::ToggleLogging

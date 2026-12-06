@@ -620,6 +620,75 @@ fn stop_retrying_keeps_the_tab_and_ends_the_countdown() {
     }
 }
 
+/// Disconnect ends the connection and keeps the tab and its text, without the automatic
+/// reconnect, and Reconnect brings it back (#247).
+#[test]
+fn disconnect_keeps_the_tab_and_its_text_until_reconnect() {
+    use egui_kittest::kittest::NodeT;
+    use std::io::Write;
+    use std::time::{Duration, Instant};
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let port = listener.local_addr().unwrap().port();
+    let (tx, rx) = std::sync::mpsc::channel();
+    std::thread::spawn(move || {
+        while let Ok((mut stream, _)) = listener.accept() {
+            let _ = stream.write_all(b"still here\r\n");
+            let _ = tx.send(());
+            std::mem::forget(stream);
+        }
+    });
+    let mut h = harness(App::new(location()));
+    h.run_steps(3);
+    h.state_mut().quick_open(&format!("raw://127.0.0.1:{port}"));
+    h.state_mut().set_focused_auto_reconnect_for_test();
+    let wait = |h: &mut Harness<'_, App>, what: &str, done: &dyn Fn(&App) -> bool| {
+        let deadline = Instant::now() + Duration::from_secs(10);
+        while !done(h.state()) {
+            assert!(Instant::now() < deadline, "{what}");
+            h.step();
+            std::thread::sleep(Duration::from_millis(20));
+        }
+    };
+    wait(&mut h, "never connected", &|a| {
+        a.focused_screen_contains("still here")
+    });
+    rx.recv_timeout(Duration::from_secs(5)).unwrap();
+    h.get_by_label("Session").click();
+    h.run_steps(3);
+    assert!(h
+        .get_by_label_contains("Reconnect")
+        .accesskit_node()
+        .is_disabled());
+    h.get_by_label_contains("Disconnect").click();
+    h.run_steps(3);
+    assert!(h.state().focused_pane_closed_for_test());
+    assert_eq!(h.state().tab_count_for_test(), 1);
+    assert!(h.state().focused_screen_contains("still here"));
+    assert!(!h.state().focused_retry_pending_for_test());
+    // No automatic reconnect follows.
+    let until = Instant::now() + Duration::from_millis(2500);
+    while Instant::now() < until {
+        h.step();
+        std::thread::sleep(Duration::from_millis(50));
+    }
+    assert!(rx.try_recv().is_err(), "it reconnected by itself");
+    h.get_by_label("Session").click();
+    h.run_steps(3);
+    assert!(h
+        .get_by_label("Disconnect")
+        .accesskit_node()
+        .is_disabled());
+    h.key_press(egui::Key::Escape);
+    h.run_steps(3);
+    h.get_by_label("Reconnect").click();
+    let deadline = Instant::now() + Duration::from_secs(10);
+    while rx.try_recv().is_err() {
+        assert!(Instant::now() < deadline, "Reconnect did not connect");
+        h.step();
+        std::thread::sleep(Duration::from_millis(20));
+    }
+}
+
 /// A console server dropping the connection comes back by itself.
 #[test]
 fn a_dropped_connection_reconnects_when_asked_to() {
@@ -11238,6 +11307,7 @@ fn session_menu_items_are_greyed_without_a_session() {
     h.run_steps(3);
     for label in [
         "Reconnect",
+        "Disconnect",
         "Send Break",
         "Log Session",
         "Split Right",
@@ -11261,7 +11331,7 @@ fn session_menu_items_are_greyed_without_a_session() {
     h.get_by_label("Session").click();
     h.run_steps(3);
     for label in [
-        "Reconnect",
+        "Disconnect",
         "Send Break",
         "Log Session",
         "Split Right",
@@ -11269,6 +11339,10 @@ fn session_menu_items_are_greyed_without_a_session() {
     ] {
         assert!(!disabled(&h, label), "{label} should work with a session");
     }
+    assert!(
+        disabled(&h, "Reconnect"),
+        "Reconnect is greyed while connected"
+    );
     h.key_press(egui::Key::Escape);
     h.run_steps(3);
     h.get_by_label("View").click();

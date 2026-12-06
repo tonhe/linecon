@@ -458,6 +458,8 @@ pub(crate) enum Command {
     /// Drops the screen and the lines above it.
     ClearScreenAndScrollback,
     Reconnect,
+    /// Ends the connection and keeps the tab and its text, as if the far end had closed.
+    Disconnect,
     Search,
     GlobalSettings,
     /// Changes the passphrase of the encrypted file that holds saved passwords.
@@ -2054,6 +2056,11 @@ impl App {
             Command::Reconnect => {
                 if let Some(entry) = focused.and_then(|id| self.panes.get_mut(&id)) {
                     entry.pane.connect();
+                }
+            }
+            Command::Disconnect => {
+                if let Some(entry) = focused.and_then(|id| self.panes.get_mut(&id)) {
+                    entry.pane.disconnect();
                 }
             }
             Command::Search => {

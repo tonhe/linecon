@@ -757,6 +757,21 @@ impl Pane {
         }
     }
 
+    /// Ends the connection and keeps the tab and its text, like a session the far end closed.
+    /// It does not start the automatic reconnect; Reconnect brings the session back.
+    pub fn disconnect(&mut self) {
+        self.stop_pump();
+        self.lookup_generation += 1;
+        self.waiting_on_lookup = None;
+        self.reconnect_at = None;
+        self.retry_stopped = true;
+        *self.shared.pending.lock().unwrap() = None;
+        *self.shared.refusal.lock().unwrap() = Refusal::None;
+        *self.shared.status.lock().unwrap() = Status::Closed {
+            reason: Some("You disconnected this session.".to_string()),
+        };
+    }
+
     /// Stop the countdown for this tab. The tab and its scrollback stay; the saved
     /// auto reconnect setting is untouched, and connecting again turns retrying back on.
     pub fn stop_retrying(&mut self) {
