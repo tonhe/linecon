@@ -19766,3 +19766,15 @@ fn renaming_a_scheme_to_a_taken_name_is_refused() {
         .any(|l| l.starts_with("Global theme: Campbell")));
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+#[test]
+fn the_session_manager_labels_its_search_and_quick_connect_boxes() {
+    let s = sample();
+    let mut h = harness(s.app);
+    h.state_mut().open_manager_for_test();
+    h.run_steps(4);
+    // Typed text hides the hints, so each box needs a label that stays.
+    h.get_by_label("Search");
+    h.get_by_label("Connect to");
+    h.get_by_label("Connect");
+}
