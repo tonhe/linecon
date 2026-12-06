@@ -272,17 +272,20 @@ fn parse_hex(text: &str) -> Option<Rgb8> {
 
 /// Imports a Windows Terminal scheme, or the first entry of a `schemes` array.
 pub fn import_windows_terminal(json: &str) -> Result<Theme, String> {
-    let value: serde_json::Value = serde_json::from_str(json).map_err(|e| e.to_string())?;
+    let value: serde_json::Value =
+        serde_json::from_str(json).map_err(|_| "it is not valid JSON".to_string())?;
     let scheme = value
         .get("schemes")
         .and_then(|s| s.get(0))
         .unwrap_or(&value);
     let color = |key: &str| -> Result<Rgb8, String> {
-        scheme
+        let value = scheme
             .get(key)
-            .and_then(|v| v.as_str())
+            .ok_or_else(|| format!("no \"{key}\" colour"))?;
+        value
+            .as_str()
             .and_then(parse_hex)
-            .ok_or_else(|| format!("missing or bad color: {key}"))
+            .ok_or_else(|| format!("\"{key}\" is not a colour"))
     };
     const NAMES: [&str; 16] = [
         "black",
@@ -325,15 +328,16 @@ pub fn import_windows_terminal(json: &str) -> Result<Theme, String> {
 
 /// Imports an iTerm2 `.itermcolors` property list.
 pub fn import_iterm2(name: &str, data: &[u8]) -> Result<Theme, String> {
-    let root: plist::Value = plist::from_bytes(data).map_err(|e| e.to_string())?;
+    let root: plist::Value =
+        plist::from_bytes(data).map_err(|_| "it is not a property list".to_string())?;
     let dict = root
         .as_dictionary()
-        .ok_or("not a property list dictionary")?;
+        .ok_or("it is not a property list dictionary")?;
     let color = |key: &str| -> Result<Rgb8, String> {
         let entry = dict
             .get(key)
             .and_then(|v| v.as_dictionary())
-            .ok_or_else(|| format!("missing color: {key}"))?;
+            .ok_or_else(|| format!("no \"{key}\" colour"))?;
         let part = |p: &str| -> Result<u8, String> {
             let v = entry
                 .get(p)
@@ -378,9 +382,9 @@ pub fn import_file(path: &std::path::Path) -> Result<Theme, String> {
         .as_deref()
     {
         Some("itermcolors") => import_iterm2(stem, &data),
-        Some("json") => {
-            import_windows_terminal(std::str::from_utf8(&data).map_err(|e| e.to_string())?)
-        }
+        Some("json") => import_windows_terminal(
+            std::str::from_utf8(&data).map_err(|_| "it is not valid JSON".to_string())?,
+        ),
         _ => Err("expected an .itermcolors or Windows Terminal .json file".to_string()),
     }
 }

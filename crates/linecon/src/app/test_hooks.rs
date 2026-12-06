@@ -261,6 +261,11 @@ impl App {
         self.chosen_export_path_for_test = Some(path.to_path_buf());
     }
 
+    /// The files the next Import chooser answers with. Without them it is cancelled.
+    pub fn choose_import_paths_for_test(&mut self, paths: &[std::path::PathBuf]) {
+        self.chosen_import_paths_for_test = Some(paths.to_vec());
+    }
+
     pub fn export_sessions_for_test(&mut self, with_logins: bool) {
         self.export_sessions(None, with_logins);
     }
@@ -807,7 +812,7 @@ impl App {
     }
 
     pub fn hide_sidebar_for_test(&mut self) {
-        self.sidebar_open = false;
+        self.hide_sidebar();
     }
 
     pub fn open_unlock_for_test(&mut self) {
@@ -873,6 +878,21 @@ impl App {
         self.error.clone()
     }
 
+    /// The tooltip of the error shown now.
+    pub fn error_detail_for_test(&self) -> Option<String> {
+        self.error_detail
+            .as_ref()
+            .filter(|(message, _)| self.error.as_ref() == Some(message))
+            .map(|(_, detail)| detail.clone())
+    }
+
+    /// Makes the error shown now look `age` older.
+    pub fn age_error_for_test(&mut self, age: std::time::Duration) {
+        if let Some((_, since)) = &mut self.error_expires {
+            *since -= age;
+        }
+    }
+
     pub fn ask_paste_for_test(&mut self, text: &str) {
         if let Some(id) = self.focused_pane() {
             self.paste_confirm = Some((id, text.to_string()));
@@ -902,6 +922,10 @@ impl App {
 
     pub fn mark_dirty_for_test(&mut self) {
         self.dirty = true;
+    }
+
+    pub fn is_dirty_for_test(&self) -> bool {
+        self.dirty
     }
 
     /// The ordinary save, through the saver's thread, then waits for it.
@@ -1186,7 +1210,13 @@ impl App {
     }
 
     pub fn import_bundle_for_test(&mut self, text: &str) {
-        self.import_bundle(text);
+        match self.add_bundle(text) {
+            Ok(notice) => {
+                self.error = None;
+                self.info = Some(notice);
+            }
+            Err(e) => self.error = Some(format!("Could not import: {e}")),
+        }
     }
 
     pub fn demo_session_login_password(&self, id: Id) -> Option<String> {

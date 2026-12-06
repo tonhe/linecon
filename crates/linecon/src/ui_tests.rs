@@ -7378,6 +7378,261 @@ fn a_dropped_file_over_the_import_limit_is_refused_unread() {
     assert!(refused, "the oversized file was read instead of refused");
 }
 
+/// A folder of its own for one drop test, emptied first.
+fn drop_dir(tag: &str) -> PathBuf {
+    let dir = std::env::temp_dir().join(format!("linecon-dropmsg-{tag}-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    dir
+}
+
+/// Drops `paths` together on a fresh window and gives back the error and notice it shows.
+fn drop_together(paths: &[PathBuf]) -> (Harness<'static, App>, Option<String>, Option<String>) {
+    let mut h = harness(App::new(location()));
+    h.run();
+    for path in paths {
+        h.input_mut()
+            .dropped_files
+            .push(std::sync::Arc::new(Dropped(path.clone())));
+    }
+    h.run();
+    let error = h.state().error_for_test();
+    let info = h.state().info_for_test().map(str::to_owned);
+    (h, error, info)
+}
+
+/// An import error gives the reason and the file's name, not its whole path, which wraps over
+/// several lines of the narrow sidebar. The path is kept for the tooltip (#190).
+#[test]
+fn an_import_error_names_the_file_not_its_path() {
+    let dir = drop_dir("path");
+    let nested = dir
+        .join("network")
+        .join("exports")
+        .join("2026")
+        .join("site-b");
+    std::fs::create_dir_all(&nested).unwrap();
+    let path = nested.join("notes-from-the-migration.txt");
+    std::fs::write(&path, "just some notes\n").unwrap();
+    let (h, error, _) = drop_together(std::slice::from_ref(&path));
+    let detail = h.state().error_detail_for_test();
+    let _ = std::fs::remove_dir_all(&dir);
+    let error = error.expect("no error shown");
+    assert!(
+        error.starts_with("Can't import notes-from-the-migration.txt"),
+        "{error}"
+    );
+    assert!(
+        !error.contains("site-b"),
+        "the folder path is in the message: {error}"
+    );
+    assert!(
+        detail.is_some_and(|d| d.contains(&path.display().to_string())),
+        "the full path is not kept for the tooltip"
+    );
+}
+
+/// A very long file name is cut short, so the message stays at a line or two (#190).
+#[test]
+fn a_long_file_name_is_cut_short_in_an_import_error() {
+    let dir = drop_dir("longname");
+    let name = format!("{}.txt", "a-very-long-file-name-".repeat(6));
+    let path = dir.join(&name);
+    std::fs::write(&path, "nothing to see\n").unwrap();
+    let (_, error, _) = drop_together(&[path]);
+    let _ = std::fs::remove_dir_all(&dir);
+    let error = error.expect("no error shown");
+    assert!(
+        !error.contains(&name),
+        "the whole name is in the message: {error}"
+    );
+    assert!(error.contains("..."), "the name was not cut: {error}");
+    assert!(error.contains(".txt"), "the extension was cut off: {error}");
+}
+
+/// A file nothing can import says what linecon0 does import (#191).
+#[test]
+fn an_unrecognised_file_says_what_can_be_imported() {
+    let dir = drop_dir("unknown");
+    let path = dir.join("notes.txt");
+    std::fs::write(&path, "just some notes\n").unwrap();
+    let (_, error, _) = drop_together(&[path]);
+    let _ = std::fs::remove_dir_all(&dir);
+    let error = error.expect("no error shown");
+    assert!(error.starts_with("Can't import notes.txt."), "{error}");
+    for kind in [
+        "SSH config",
+        "PuTTY",
+        "SecureCRT",
+        "snippet",
+        ".itermcolors",
+    ] {
+        assert!(error.contains(kind), "{kind} is not named: {error}");
+    }
+}
+
+/// A folder with nothing importable in it says so, and does not call it "not a file" (#191).
+#[test]
+fn a_folder_with_nothing_to_import_says_so() {
+    let dir = drop_dir("emptyfolder");
+    let folder = dir.join("old-configs");
+    std::fs::create_dir_all(&folder).unwrap();
+    std::fs::write(folder.join("readme.txt"), "hello\n").unwrap();
+    let (_, error, _) = drop_together(&[folder]);
+    let _ = std::fs::remove_dir_all(&dir);
+    assert_eq!(
+        error.as_deref(),
+        Some("Nothing to import in \"old-configs\"")
+    );
+}
+
+/// A .json file that is not a colour scheme says it was read as one, and which colour was
+/// missing, not the parser's bare "missing or bad color" (#192).
+#[test]
+fn a_json_file_that_is_not_a_scheme_says_what_was_tried() {
+    let dir = drop_dir("json");
+    let path = dir.join("package.json");
+    std::fs::write(&path, r#"{"name":"demo","version":"1.0.0"}"#).unwrap();
+    let broken = dir.join("broken.json");
+    std::fs::write(&broken, "{ not json").unwrap();
+    let (_, error, _) = drop_together(&[path]);
+    let (_, broken_error, _) = drop_together(&[broken]);
+    let _ = std::fs::remove_dir_all(&dir);
+    assert_eq!(
+        error.as_deref(),
+        Some("package.json is not a colour scheme linecon0 can read (no \"black\" colour).")
+    );
+    assert_eq!(
+        broken_error.as_deref(),
+        Some("broken.json is not a colour scheme linecon0 can read (it is not valid JSON).")
+    );
+}
+
+/// Several files dropped together get one report that accounts for every file, whichever
+/// order the system hands them over in (#193).
+#[test]
+fn a_drop_of_several_files_reports_every_file() {
+    let dir = drop_dir("several");
+    let config = dir.join("ssh_config");
+    std::fs::write(
+        &config,
+        "Host a1\n  HostName 10.0.0.1\nHost a2\n  HostName 10.0.0.2\n",
+    )
+    .unwrap();
+    let notes = dir.join("notes.txt");
+    std::fs::write(&notes, "just some notes\n").unwrap();
+    let logo = dir.join("logo.png");
+    std::fs::write(&logo, [0x89u8, b'P', b'N', b'G']).unwrap();
+
+    let (_, bad_first, bad_first_info) = drop_together(&[notes.clone(), config.clone()]);
+    let (_, good_first, good_first_info) = drop_together(&[config.clone(), notes.clone()]);
+    let (_, two_bad, _) = drop_together(&[notes.clone(), logo.clone()]);
+    let _ = std::fs::remove_dir_all(&dir);
+
+    for (error, info) in [(bad_first, bad_first_info), (good_first, good_first_info)] {
+        assert!(
+            error.as_deref().is_some_and(|e| e.contains("notes.txt")),
+            "the bad file was not named: {error:?}"
+        );
+        assert_eq!(info.as_deref(), Some("Imported 2 sessions from SSH config"));
+    }
+    let two_bad = two_bad.expect("no error shown");
+    assert!(
+        two_bad.contains("notes.txt") && two_bad.contains("logo.png"),
+        "both bad files are not named: {two_bad}"
+    );
+}
+
+/// An import error can be dismissed, and goes by itself once it is stale (#194).
+#[test]
+fn an_import_error_can_be_dismissed_and_goes_by_itself() {
+    let dir = drop_dir("dismiss");
+    let path = dir.join("notes.txt");
+    std::fs::write(&path, "just some notes\n").unwrap();
+    let (mut h, error, _) = drop_together(std::slice::from_ref(&path));
+    assert!(error.is_some());
+    h.get_by_label("Dismiss").click();
+    h.run();
+    assert_eq!(h.state().error_for_test(), None, "Dismiss left the error");
+
+    h.input_mut()
+        .dropped_files
+        .push(std::sync::Arc::new(Dropped(path)));
+    h.run();
+    let _ = std::fs::remove_dir_all(&dir);
+    assert!(h.state().error_for_test().is_some());
+    h.state_mut()
+        .age_error_for_test(std::time::Duration::from_secs(10));
+    h.run();
+    assert!(
+        h.state().error_for_test().is_some(),
+        "the error went before it could be read"
+    );
+    h.state_mut()
+        .age_error_for_test(std::time::Duration::from_secs(60));
+    h.run();
+    assert_eq!(h.state().error_for_test(), None, "the stale error stayed");
+}
+
+/// An SSH config with only wildcard entries names the file and says why nothing came of it
+/// (#196).
+#[test]
+fn an_ssh_config_with_only_wildcards_says_why_nothing_was_imported() {
+    let dir = drop_dir("wildcards");
+    let path = dir.join("config");
+    std::fs::write(&path, "Host *\n  ServerAliveInterval 30\n").unwrap();
+    let (_, error, _) = drop_together(&[path]);
+    let _ = std::fs::remove_dir_all(&dir);
+    assert_eq!(
+        error.as_deref(),
+        Some("No hosts to import in config: it has only wildcard entries (Host *).")
+    );
+}
+
+/// A file picked in the Import chooser comes in as the same file dropped would, with the same
+/// notice, and several can be picked at once (#232).
+#[test]
+fn a_file_picked_to_import_comes_in_as_a_dropped_one_would() {
+    let dir = drop_dir("picked");
+    let config = dir.join("ssh_config");
+    std::fs::write(
+        &config,
+        "Host a1\n  HostName 10.0.0.1\nHost a2\n  HostName 10.0.0.2\n",
+    )
+    .unwrap();
+    let notes = dir.join("notes.txt");
+    std::fs::write(&notes, "just some notes\n").unwrap();
+    let paths = [config, notes];
+    let (_, dropped_error, dropped_info) = drop_together(&paths);
+
+    let mut h = harness(App::new(location()));
+    h.run();
+    h.state_mut().choose_import_paths_for_test(&paths);
+    let ctx = h.ctx.clone();
+    h.state_mut()
+        .run_command_for_test(&ctx, crate::app::Command::ImportFiles);
+    h.run();
+    let _ = std::fs::remove_dir_all(&dir);
+    assert_eq!(
+        h.state().info_for_test(),
+        Some("Imported 2 sessions from SSH config")
+    );
+    assert_eq!(h.state().info_for_test().map(str::to_owned), dropped_info);
+    assert_eq!(h.state().error_for_test(), dropped_error);
+}
+
+/// Find or Connect offers the chooser too, for those who look there (#232).
+#[test]
+fn find_or_connect_offers_import_from_a_file() {
+    let app = App::new(location());
+    assert!(
+        app.palette_labels_for_test()
+            .iter()
+            .any(|l| l == "Import from a file\u{2026}"),
+        "Find or Connect has no import from a file"
+    );
+}
+
 #[derive(Debug)]
 struct Dropped(std::path::PathBuf);
 
@@ -16584,8 +16839,10 @@ fn clear_commands_are_greyed_with_no_session() {
 
 #[test]
 fn the_reconnect_card_buttons_stay_inside_a_narrow_window() {
-    // The sidebar takes its share, so the pane is narrow here.
-    let h = dropped_with_countdown(egui::vec2(420.0, 380.0));
+    // The sidebar, shown on request, takes its share, so the pane is narrow here.
+    let mut h = dropped_with_countdown(egui::vec2(420.0, 380.0));
+    h.get_by_label("›").click();
+    h.run_steps(3);
     let pane = h.get_by_label("Quick connect").rect().right();
     for name in ["Reconnect", "Stop retrying", "Close"] {
         let r = h.get_by_label(name).rect();
@@ -17117,9 +17374,15 @@ fn a_dropped_folder_on_the_file_browser_says_it_cannot_be_uploaded() {
             .is_some(),
         "the panel gave no notice"
     );
-    assert!(
-        h.query_by_label_contains("not a file linecon0 recognises")
-            .is_none(),
+    for importer_message in ["Nothing to import", "Can't import"] {
+        assert!(
+            h.query_by_label_contains(importer_message).is_none(),
+            "the folder went to the session importer"
+        );
+    }
+    assert_eq!(
+        h.state().error_for_test(),
+        None,
         "the folder went to the session importer"
     );
 }
@@ -18003,6 +18266,89 @@ fn a_busy_file_browser_says_so_and_disables_its_buttons() {
     assert!(!is_disabled(&h, "Refresh"));
 }
 
+/// Bigger Text, Smaller Text and Reset Text Size change the size for the window for this
+/// run. The saved size does not change and nothing is queued to be saved.
+#[test]
+fn text_size_keys_change_the_window_and_not_the_saved_setting() {
+    let mut s = sample();
+    s.app.add_demo_tab("core-sw1", Some(s.core_sw), b"BEFORE");
+    let mut h = harness(s.app);
+    h.run_steps(3);
+    let saved = h.state().config_for_test().resolve_root().font_size.value;
+    let (cols, _) = h.state().focused_size_for_test();
+
+    h.key_press_modifiers(app_shortcut(), egui::Key::Plus);
+    h.run_steps(3);
+    let (bigger, _) = h.state().focused_size_for_test();
+    assert!(
+        bigger < cols,
+        "bigger text fits fewer columns: {bigger} vs {cols}"
+    );
+
+    h.key_press_modifiers(app_shortcut(), egui::Key::Minus);
+    h.key_press_modifiers(app_shortcut(), egui::Key::Minus);
+    h.run_steps(3);
+    let (smaller, _) = h.state().focused_size_for_test();
+    assert!(
+        smaller > cols,
+        "smaller text fits more columns: {smaller} vs {cols}"
+    );
+
+    h.key_press_modifiers(app_shortcut(), egui::Key::Num0);
+    h.run_steps(3);
+    assert_eq!(h.state().focused_size_for_test().0, cols, "reset");
+
+    assert_eq!(
+        h.state().config_for_test().resolve_root().font_size.value,
+        saved
+    );
+    assert!(!h.state().is_dirty_for_test(), "nothing to save");
+}
+
+#[test]
+fn the_command_wheel_over_a_pane_changes_the_text_size() {
+    let mut s = sample();
+    s.app.add_demo_tab("core-sw1", Some(s.core_sw), b"BEFORE");
+    let mut h = harness(s.app);
+    h.run_steps(3);
+    let (cols, _) = h.state().focused_size_for_test();
+    h.hover_at(egui::pos2(400.0, 300.0));
+    let wheel = |h: &mut Harness<'static, App>, y: f32| {
+        h.event(egui::Event::MouseWheel {
+            unit: egui::MouseWheelUnit::Point,
+            delta: egui::vec2(0.0, y),
+            phase: egui::TouchPhase::Move,
+            source: egui::MouseWheelSource::Unknown,
+            modifiers: egui::Modifiers::COMMAND,
+        });
+        h.run_steps(3);
+    };
+    wheel(&mut h, 10.0);
+    assert!(
+        h.state().focused_size_for_test().0 < cols,
+        "wheel up is bigger"
+    );
+    wheel(&mut h, -10.0);
+    wheel(&mut h, -10.0);
+    assert!(
+        h.state().focused_size_for_test().0 > cols,
+        "wheel down is smaller"
+    );
+}
+
+#[test]
+fn the_text_size_commands_are_in_the_view_menu_and_the_palette() {
+    let mut s = sample();
+    s.app.add_demo_tab("core-sw1", Some(s.core_sw), b"BEFORE");
+    let mut h = harness(s.app);
+    h.run_steps(2);
+    h.key_press_modifiers(app_shortcut(), egui::Key::P);
+    h.run_steps(2);
+    h.get_by_label_contains("Bigger text");
+    h.get_by_label_contains("Smaller text");
+    h.get_by_label_contains("Reset text size");
+}
+
 /// Ctrl (Command on macOS) and click opens an http or https address from the output; a plain
 /// click, and a click on other text, open nothing (#208).
 #[test]
@@ -18571,6 +18917,197 @@ fn a_tab_has_its_own_close_and_split_menu() {
     assert_eq!(h.state().tab_names_for_test().len(), 4);
 }
 
+/// The window size the small-window issues were seen at, above the minimum of 420 x 260.
+const SMALL_WINDOW: egui::Vec2 = egui::vec2(560.0, 380.0);
+
+fn small_harness(app: App) -> Harness<'static, App> {
+    Harness::builder()
+        .with_size(SMALL_WINDOW)
+        .with_pixels_per_point(2.0)
+        .with_max_steps(8)
+        .build_ui_state(|ui, app: &mut App| app.show(ui), app)
+}
+
+fn assert_inside_small_window(name: &str, rect: egui::Rect) {
+    let screen = egui::Rect::from_min_size(egui::Pos2::ZERO, SMALL_WINDOW).expand(0.5);
+    assert!(
+        screen.contains_rect(rect),
+        "{name} is outside the window: {rect:?}"
+    );
+}
+
+/// In a small window the settings sheet fits inside it, nothing on either side is cut,
+/// and the terminal behind keeps its size (#197).
+#[test]
+fn the_settings_sheet_fits_a_small_window() {
+    let mut s = sample();
+    s.app
+        .add_demo_tab("core-sw1", Some(s.core_sw), SHOW_VERSION);
+    let mut h = small_harness(s.app);
+    h.run_steps(3);
+    let before = h.state().window_pane_rects_for_test(0);
+    h.state_mut().inspect_root_for_test();
+    h.run_steps(4);
+    let ctx = h.ctx.clone();
+    let sheet = h
+        .state()
+        .settings_sheet_rect_for_test(&ctx)
+        .expect("no sheet");
+    assert_inside_small_window("the sheet", sheet);
+    for name in ["Global settings", "Done"] {
+        use egui_kittest::kittest::NodeT;
+        // The dialog itself is named after what it edits, and has no rect of its own.
+        let drawn = h
+            .query_all_by_label(name)
+            .filter(|n| n.accesskit_node().bounding_box().is_some());
+        for node in drawn {
+            let rect = node.rect();
+            assert_inside_small_window(name, rect);
+            assert!(
+                sheet.expand(0.5).contains_rect(rect),
+                "{name} is cut by the sheet: {rect:?} in {sheet:?}"
+            );
+        }
+    }
+    let after = h.state().window_pane_rects_for_test(0);
+    assert_eq!(before, after, "the terminal changed size under the sheet");
+    // The section list stops above the footer: its last rows scroll into view rather than
+    // run into "Changes are saved" and Done.
+    let footer = h.get_by_label("Done").rect().top() - 8.0;
+    let top = h.get_by_label("Connection").rect().top();
+    screenshot(&mut h, "settings-sheet-small");
+    // Scrolling the list brings its last section into view.
+    h.hover_at(h.get_by_label("Connection").rect().center());
+    h.event(egui::Event::MouseWheel {
+        unit: egui::MouseWheelUnit::Point,
+        delta: egui::vec2(0.0, -400.0),
+        modifiers: egui::Modifiers::NONE,
+        source: egui::MouseWheelSource::Unknown,
+        phase: egui::TouchPhase::Move,
+    });
+    h.run_steps(4);
+    let logins = h.get_by_label("Logins").rect();
+    assert!(
+        logins.bottom() <= footer && logins.top() >= top - 0.5,
+        "Logins can't be scrolled into view: {logins:?}, list from {top} to {footer}"
+    );
+}
+
+/// A window too narrow for the sidebar and a usable terminal hides the sidebar, and
+/// widening it brings the sidebar back. A sidebar hidden by hand stays hidden (#189).
+#[test]
+fn the_sidebar_gives_way_in_a_narrow_window() {
+    let mut s = sample();
+    s.app
+        .add_demo_tab("core-sw1", Some(s.core_sw), SHOW_VERSION);
+    let mut h = small_harness(s.app);
+    h.run_steps(3);
+    assert!(
+        h.query_by_label("core-sw2").is_none(),
+        "the sidebar still shows in a 560 pt window"
+    );
+    assert!(h.query_by_label("›").is_some(), "no button to show it");
+    let terminal = h.state().window_pane_rects_for_test(0)[0].1;
+    assert!(
+        terminal.width() >= 480.0,
+        "the terminal is only {} wide",
+        terminal.width()
+    );
+    h.set_size(egui::vec2(1180.0, 720.0));
+    h.run_steps(4);
+    assert!(
+        h.query_by_label("core-sw2").is_some(),
+        "the sidebar did not come back in a wide window"
+    );
+    // Hidden by hand: narrowing and widening again leaves it hidden.
+    h.state_mut().hide_sidebar_for_test();
+    h.run_steps(2);
+    h.set_size(SMALL_WINDOW);
+    h.run_steps(3);
+    h.set_size(egui::vec2(1180.0, 720.0));
+    h.run_steps(4);
+    assert!(
+        h.query_by_label("core-sw2").is_none(),
+        "a sidebar hidden by hand came back"
+    );
+    assert!(!h.state().sidebar_open_for_test());
+}
+
+/// The command palette fits inside a small window, below the menu bar, and its list
+/// scrolls in the height that is left (#181).
+#[test]
+fn the_palette_fits_a_small_window() {
+    let mut s = sample();
+    s.app
+        .add_demo_tab("core-sw1", Some(s.core_sw), SHOW_VERSION);
+    s.app.open_palette("");
+    let mut h = small_harness(s.app);
+    h.run_steps(4);
+    let ctx = h.ctx.clone();
+    let palette = ctx
+        .memory(|m| m.area_rect(egui::Id::unique("linecon-palette")))
+        .expect("no palette");
+    assert_inside_small_window("the palette", palette);
+    if !cfg!(target_os = "macos") {
+        assert!(
+            palette.top() >= 26.0,
+            "the palette covers the menu bar: {palette:?}"
+        );
+    }
+}
+
+/// The algorithm failure card fits a small window with the sidebar showing: its text
+/// stays inside and its buttons are whole (#182).
+#[test]
+fn the_failure_card_fits_a_small_window() {
+    let mut s = sample();
+    s.app.add_demo_tab("core-sw1", Some(s.core_sw), b"");
+    s.app.demo_failure(failure());
+    let mut h = small_harness(s.app);
+    h.run_steps(3);
+    let pane = h.state().window_pane_rects_for_test(0)[0].1;
+    for name in [
+        "Could not agree on algorithms",
+        "Allow legacy algorithms and retry",
+        "Close",
+    ] {
+        let rect = h.get_by_label(name).rect();
+        assert_inside_small_window(name, rect);
+        assert!(
+            rect.right() <= pane.right() + 0.5,
+            "{name} runs past the pane: {rect:?} in {pane:?}"
+        );
+    }
+}
+
+/// The sidebar can still be asked for in a narrow window, and gives way again once the
+/// window has been widened and narrowed (#189).
+#[test]
+fn the_sidebar_shows_when_asked_for_in_a_narrow_window() {
+    let mut s = sample();
+    s.app
+        .add_demo_tab("core-sw1", Some(s.core_sw), SHOW_VERSION);
+    let mut h = small_harness(s.app);
+    h.run_steps(3);
+    h.get_by_label("›").click();
+    h.run_steps(3);
+    assert!(
+        h.query_by_label("core-sw2").is_some(),
+        "the sidebar did not show when asked for"
+    );
+    h.set_size(egui::vec2(1180.0, 720.0));
+    h.run_steps(3);
+    h.set_size(SMALL_WINDOW);
+    h.run_steps(3);
+    assert!(
+        h.query_by_label("core-sw2").is_none(),
+        "the sidebar did not give way the next time the window narrowed"
+    );
+    assert!(
+        h.state().sidebar_open_for_test(),
+        "the saved choice changed"
+    );
+}
 /// Labels of the sidebar rows the sample shows at the start.
 const SAMPLE_TOP_ROWS: [&str; 3] = ["Datacenter", "Branch office", "Bench console"];
 
@@ -18790,6 +19327,46 @@ fn disconnect_keeps_the_tab_and_its_text_until_reconnect() {
         h.step();
         std::thread::sleep(Duration::from_millis(20));
     }
+}
+
+const LONG_NAME: &str = "dist-sw-north-bldg14-fl3-rack2-uplink";
+
+/// A sample with a long session name three folders deep, shown in the sidebar.
+fn long_name_harness() -> Harness<'static, App> {
+    let mut app = App::new(location());
+    let c = &mut app.config;
+    let campus = c.add_folder(None, "Campus north").unwrap();
+    let building = c.add_folder(Some(campus), "Building 14").unwrap();
+    c.add_session(Some(building), LONG_NAME, target("10.9.9.9"))
+        .unwrap();
+    c.add_session(Some(building), "sw1", target("10.9.9.8"))
+        .unwrap();
+    let mut h = harness(app);
+    h.run_steps(3);
+    h
+}
+
+/// A name that does not fit the sidebar shows its whole self when the row is hovered (#180).
+#[test]
+fn hovering_a_cut_name_in_the_sidebar_shows_the_whole_name() {
+    let mut h = long_name_harness();
+    let before = h.query_all_by_label_contains(LONG_NAME).count();
+    h.get_by_label(LONG_NAME).hover();
+    h.run_steps(8);
+    assert!(
+        h.query_all_by_label_contains(LONG_NAME).count() > before,
+        "no tooltip with the full name"
+    );
+}
+
+/// A name that fits needs no tooltip of its own: the address is all a session row says.
+#[test]
+fn a_name_that_fits_gets_no_name_tooltip() {
+    let mut h = long_name_harness();
+    h.get_by_label("sw1").hover();
+    h.run_steps(8);
+    assert_eq!(h.query_all_by_label("sw1").count(), 1);
+    h.get_by_label("10.9.9.8");
 }
 
 /// The Theme list marks each row Light or Dark (#286).
