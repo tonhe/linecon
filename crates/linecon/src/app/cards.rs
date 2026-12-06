@@ -374,9 +374,19 @@ fn serial_open_card(
     action
 }
 
+/// The narrowest a question card is drawn in its pane.
+const MIN_CARD_WIDTH: f32 = 240.0;
+
 impl App {
     /// Questions and failures appear as a card on the pane they belong to.
-    pub(super) fn connection_card(&mut self, ui: &mut Ui, id: PaneId, rect: Rect, chrome: &Chrome) {
+    pub(super) fn connection_card(
+        &mut self,
+        ui: &mut Ui,
+        id: PaneId,
+        rect: Rect,
+        multiple: bool,
+        chrome: &Chrome,
+    ) {
         let Some(entry) = self.panes.get(&id) else {
             return;
         };
@@ -385,14 +395,32 @@ impl App {
         if !visible {
             return;
         }
-        let wide = (rect.width() - 40.0).clamp(200.0, 620.0);
-        let card_rect = Rect::from_min_size(
-            pos2(rect.center().x - wide / 2.0, rect.top() + 24.0),
-            vec2(wide, (rect.height() - 40.0).max(40.0)),
-        );
+        // A split pane too narrow for a usable card gets the card centred on the window and in
+        // front of every pane, so the pane beside it cannot clip it.
+        let narrow = multiple && rect.width() - 40.0 < MIN_CARD_WIDTH;
+        let (area, wide) = if narrow {
+            let screen = ui.ctx().content_rect();
+            let wide = (screen.width() - 40.0).clamp(MIN_CARD_WIDTH.min(screen.width()), 620.0);
+            let top = rect.top() + 24.0;
+            let high = (screen.bottom() - top - 16.0).max(40.0);
+            (
+                Rect::from_min_size(pos2(screen.center().x - wide / 2.0, top), vec2(wide, high)),
+                wide,
+            )
+        } else {
+            let wide = (rect.width() - 40.0).clamp(200.0_f32.min(rect.width() - 20.0), 620.0);
+            (
+                Rect::from_min_size(
+                    pos2(rect.center().x - wide / 2.0, rect.top() + 24.0),
+                    vec2(wide, (rect.height() - 40.0).max(40.0)),
+                ),
+                wide,
+            )
+        };
+        let card_rect = area;
         // The settings sheet would cover a question and keep it from being answered, so
         // the question is drawn over the sheet instead, once the sheet is drawn.
-        if asking && self.inspector.is_some() && !self.manager_open {
+        if narrow || asking && self.inspector.is_some() && !self.manager_open {
             self.sheet_prompts.push((id, card_rect));
             return;
         }

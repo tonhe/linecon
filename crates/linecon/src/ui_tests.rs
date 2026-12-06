@@ -2145,6 +2145,57 @@ fn enter_answers_the_password_prompt() {
     );
 }
 
+/// A prompt in a narrow split pane fits the pane or the window, and can be answered (#212).
+#[test]
+fn a_prompt_in_a_narrow_split_pane_fits_the_window() {
+    for left in [true, false] {
+        let mut s = sample();
+        s.app.add_demo_tab("core-sw1", Some(s.core_sw), b"");
+        s.app.split_demo(b"");
+        let mut h = Harness::builder()
+            .with_size(egui::vec2(560.0, 380.0))
+            .with_pixels_per_point(2.0)
+            .with_max_steps(8)
+            .build_ui_state(|ui, app: &mut App| app.show(ui), s.app);
+        h.run_steps(3);
+        let mut panes = h.state().window_pane_rects_for_test(0);
+        panes.sort_by(|a, b| a.1.min.x.total_cmp(&b.1.min.x));
+        let (id, pane) = if left { panes[0] } else { panes[1] };
+        h.state_mut().demo_pending_on(
+            id,
+            Pending::Prompt(Prompt {
+                name: None,
+                instruction: None,
+                from_server: false,
+                error: None,
+                fields: vec![PromptField {
+                    text: "admin@sw1's password: ".into(),
+                    echo: false,
+                    hover: None,
+                }],
+            }),
+        );
+        h.run_steps(3);
+        let screen = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(560.0, 380.0));
+        let field = h.get_by_role(egui::accesskit::Role::PasswordInput).rect();
+        let button = h.get_by_label("Continue").rect();
+        let card = field.union(button);
+        assert!(
+            pane.contains_rect(card) || screen.shrink(10.0).contains_rect(card),
+            "card {card:?} is neither inside its pane {pane:?} nor inside the window with a margin"
+        );
+        h.get_by_role(egui::accesskit::Role::PasswordInput)
+            .type_text("secret");
+        h.run_steps(1);
+        h.get_by_label("Continue").click();
+        h.run_steps(3);
+        assert!(
+            h.state().pane_pending_is_none_for_test(id),
+            "Continue could not be clicked (left pane: {left})"
+        );
+    }
+}
+
 fn listening_peer() -> u16 {
     use std::io::Read;
     let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
@@ -3387,6 +3438,32 @@ fn the_finder_connects_to_something_new() {
     h.key_press(egui::Key::Enter);
     h.run_steps(3);
     assert_eq!(h.state().tab_count(), 1);
+    assert!(h.state().focused_is_quick_for_test());
+}
+
+/// On a slow frame the last typed characters and Enter arrive together. Enter must still
+/// connect, to what was typed, and not be dropped.
+#[test]
+fn enter_typed_with_the_text_in_one_frame_still_connects() {
+    let app = App::new(location());
+    let mut h = harness(app);
+    h.state_mut().open_connection_finder_with("");
+    h.run_steps(2);
+    // Straight into one frame's input: queued events would each get a frame of their own.
+    let enter = |pressed| egui::Event::Key {
+        key: egui::Key::Enter,
+        physical_key: None,
+        pressed,
+        repeat: false,
+        modifiers: egui::Modifiers::NONE,
+    };
+    h.input_mut().events.extend([
+        egui::Event::Text("admin@127.0.0.1:1".into()),
+        enter(true),
+        enter(false),
+    ]);
+    h.run_steps(3);
+    assert_eq!(h.state().tab_count(), 1, "the Enter was dropped");
     assert!(h.state().focused_is_quick_for_test());
 }
 
@@ -17080,6 +17157,296 @@ fn a_busy_file_browser_says_so_and_disables_its_buttons() {
     h.run_steps(3);
     assert!(h.query_by_label("Loading...").is_none());
     assert!(!is_disabled(&h, "Refresh"));
+}
+
+/// Ctrl (Command on macOS) and click opens an http or https address from the output; a plain
+/// click, and a click on other text, open nothing (#208).
+#[test]
+fn command_click_opens_a_web_address_from_the_output() {
+    use crate::pane::{Pane, PaneSpec};
+    use crate::terminal_view::{cell_size, PADDING};
+    use alacritty_terminal::index::Point;
+    use std::sync::Arc;
+    let spec = PaneSpec {
+        key_passphrase: None,
+        name: "s".into(),
+        session_id: None,
+        settings: linecon_engine::settings::Settings::raw("demo", 1),
+        policy: AlgorithmPolicy::modern(),
+        log: None,
+        log_at_start: false,
+        scrollback: 100,
+        copy_on_select: false,
+        auto_reconnect: false,
+        accept_weak: false,
+        trust_new_host_keys: false,
+        password: None,
+    };
+    let pane = Arc::new(Pane::offline(spec, Arc::new(|| {})));
+    pane.shared
+        .core
+        .lock()
+        .unwrap()
+        .feed(b"see https://example.net/a?b=1. then ftp://example.net/f\r\n");
+    let theme = crate::themes::builtin().remove(0);
+    let cell = std::cell::Cell::new(egui::Vec2::ZERO);
+    let rect = std::cell::Cell::new(egui::Rect::NOTHING);
+    let mut anchor: Option<Point> = None;
+    let shown = pane.clone();
+    let pane_id = egui::Id::unique("pane");
+    let fonts = std::cell::Cell::new(false);
+    let mut h = Harness::new_ui(|ui| {
+        if !fonts.replace(true) {
+            crate::style::install_fonts(ui.ctx(), None);
+            return;
+        }
+        let area = ui.max_rect();
+        let font = egui::FontId::monospace(14.0);
+        cell.set(cell_size(ui, &font));
+        rect.set(area);
+        crate::terminal_view::show(
+            ui,
+            area,
+            pane_id,
+            &shown,
+            &theme,
+            14.0,
+            None,
+            Default::default(),
+            true,
+            &Default::default(),
+            &mut anchor,
+        );
+    });
+    h.run_steps(3);
+    let (c, r) = (cell.get(), rect.get());
+    let y = r.top() + PADDING + c.y / 2.0;
+    let opened = |h: &mut Harness<'_>, col: f32, modifiers: egui::Modifiers| {
+        let pos = egui::pos2(r.left() + PADDING + c.x * col, y);
+        h.hover_at(pos);
+        h.run_steps(2);
+        h.input_mut()
+            .events
+            .push(egui::Event::ModifiersChanged(modifiers));
+        h.step();
+        let mut urls = Vec::new();
+        for pressed in [true, false] {
+            h.input_mut().events.push(egui::Event::PointerButton {
+                pos,
+                button: egui::PointerButton::Primary,
+                pressed,
+                modifiers,
+            });
+            h.step();
+            for command in &h.output().platform_output.commands {
+                if let egui::OutputCommand::OpenUrl(open) = command {
+                    urls.push(open.url.clone());
+                }
+            }
+        }
+        h.input_mut()
+            .events
+            .push(egui::Event::ModifiersChanged(egui::Modifiers::NONE));
+        h.run_steps(2);
+        urls
+    };
+    // The address starts in column 4; the full stop after it is not part of it.
+    let plain = opened(&mut h, 12.5, egui::Modifiers::NONE);
+    assert!(plain.is_empty(), "a plain click opened {plain:?}");
+    let word = opened(&mut h, 1.5, egui::Modifiers::COMMAND);
+    assert!(word.is_empty(), "a click on other text opened {word:?}");
+    let ftp = opened(&mut h, 40.5, egui::Modifiers::COMMAND);
+    assert!(ftp.is_empty(), "an ftp address opened {ftp:?}");
+    let url = opened(&mut h, 12.5, egui::Modifiers::COMMAND);
+    assert_eq!(url, vec!["https://example.net/a?b=1".to_string()]);
+}
+
+/// Double-click selects a whole MAC or IPv6 address, and a trailing colon stays out (#204).
+#[test]
+fn double_click_selects_a_whole_mac_or_ipv6_address() {
+    use crate::pane::{Pane, PaneSpec};
+    use crate::terminal_view::{cell_size, PADDING};
+    use alacritty_terminal::index::Point;
+    use std::sync::Arc;
+    let spec = PaneSpec {
+        key_passphrase: None,
+        name: "s".into(),
+        session_id: None,
+        settings: linecon_engine::settings::Settings::raw("demo", 1),
+        policy: AlgorithmPolicy::modern(),
+        log: None,
+        log_at_start: false,
+        scrollback: 100,
+        copy_on_select: false,
+        auto_reconnect: false,
+        accept_weak: false,
+        trust_new_host_keys: false,
+        password: None,
+    };
+    let pane = Arc::new(Pane::offline(spec, Arc::new(|| {})));
+    pane.shared
+        .core
+        .lock()
+        .unwrap()
+        .feed(b"aa:bb:cc:dd:ee:ff 2001:db8::1 fe80:: Password:\r\n");
+    let theme = crate::themes::builtin().remove(0);
+    let cell = std::cell::Cell::new(egui::Vec2::ZERO);
+    let rect = std::cell::Cell::new(egui::Rect::NOTHING);
+    let mut anchor: Option<Point> = None;
+    let shown = pane.clone();
+    let pane_id = egui::Id::unique("pane");
+    let fonts = std::cell::Cell::new(false);
+    let mut h = Harness::new_ui(|ui| {
+        if !fonts.replace(true) {
+            crate::style::install_fonts(ui.ctx(), None);
+            return;
+        }
+        let area = ui.max_rect();
+        let font = egui::FontId::monospace(14.0);
+        cell.set(cell_size(ui, &font));
+        rect.set(area);
+        crate::terminal_view::show(
+            ui,
+            area,
+            pane_id,
+            &shown,
+            &theme,
+            14.0,
+            None,
+            Default::default(),
+            true,
+            &Default::default(),
+            &mut anchor,
+        );
+    });
+    h.run_steps(3);
+    let (c, r) = (cell.get(), rect.get());
+    let y = r.top() + PADDING + c.y / 2.0;
+    let double = |h: &mut Harness<'_>, col: f32| {
+        let pos = egui::pos2(r.left() + PADDING + c.x * col, y);
+        h.hover_at(pos);
+        h.run();
+        for _ in 0..2 {
+            for pressed in [true, false] {
+                h.input_mut().events.push(egui::Event::PointerButton {
+                    pos,
+                    button: egui::PointerButton::Primary,
+                    pressed,
+                    modifiers: egui::Modifiers::NONE,
+                });
+            }
+        }
+        h.run_steps(2);
+        pane.shared.core.lock().unwrap().term.selection_to_string()
+    };
+    assert_eq!(double(&mut h, 7.5).as_deref(), Some("aa:bb:cc:dd:ee:ff"));
+    assert_eq!(double(&mut h, 22.5).as_deref(), Some("2001:db8::1"));
+    assert_eq!(double(&mut h, 33.5).as_deref(), Some("fe80::"));
+    assert_eq!(double(&mut h, 40.5).as_deref(), Some("Password"));
+}
+
+/// A click puts down the start of a selection, and Shift+click extends it to the cell that
+/// is clicked, as in every terminal. Before, Shift+click only cleared the selection.
+#[test]
+fn shift_click_extends_a_selection_from_the_last_click() {
+    use crate::pane::{Pane, PaneSpec};
+    use crate::terminal_view::{cell_size, PADDING};
+    use alacritty_terminal::index::Point;
+    use std::sync::Arc;
+    let spec = PaneSpec {
+        key_passphrase: None,
+        name: "s".into(),
+        session_id: None,
+        settings: linecon_engine::settings::Settings::raw("demo", 1),
+        policy: AlgorithmPolicy::modern(),
+        log: None,
+        log_at_start: false,
+        scrollback: 100,
+        copy_on_select: false,
+        auto_reconnect: false,
+        accept_weak: false,
+        trust_new_host_keys: false,
+        password: None,
+    };
+    let pane = Arc::new(Pane::offline(spec, Arc::new(|| {})));
+    pane.shared
+        .core
+        .lock()
+        .unwrap()
+        .feed(b"alpha beta gamma\r\nsecond line\r\n");
+    let theme = crate::themes::builtin().remove(0);
+    let cell = std::cell::Cell::new(egui::Vec2::ZERO);
+    let rect = std::cell::Cell::new(egui::Rect::NOTHING);
+    let mut anchor: Option<Point> = None;
+    let shown = pane.clone();
+    let pane_id = egui::Id::unique("pane");
+    let fonts = std::cell::Cell::new(false);
+    let mut h = Harness::new_ui(|ui| {
+        if !fonts.replace(true) {
+            crate::style::install_fonts(ui.ctx(), None);
+            return;
+        }
+        let area = ui.max_rect();
+        let font = egui::FontId::monospace(14.0);
+        cell.set(cell_size(ui, &font));
+        rect.set(area);
+        crate::terminal_view::show(
+            ui,
+            area,
+            pane_id,
+            &shown,
+            &theme,
+            14.0,
+            None,
+            Default::default(),
+            true,
+            &Default::default(),
+            &mut anchor,
+        );
+    });
+    h.run_steps(3);
+    let (cell, rect) = (cell.get(), rect.get());
+    let y = rect.top() + PADDING + cell.y / 2.0;
+    let at = |col: f32| egui::pos2(rect.left() + PADDING + cell.x * col + 1.0, y);
+    let click = |h: &mut Harness<'_>, pos: egui::Pos2, shift: bool| {
+        let modifiers = if shift {
+            egui::Modifiers::SHIFT
+        } else {
+            egui::Modifiers::NONE
+        };
+        h.hover_at(pos);
+        h.run();
+        h.input_mut()
+            .events
+            .push(egui::Event::ModifiersChanged(modifiers));
+        h.step();
+        for pressed in [true, false] {
+            h.input_mut().events.push(egui::Event::PointerButton {
+                pos,
+                button: egui::PointerButton::Primary,
+                pressed,
+                modifiers,
+            });
+            h.step();
+        }
+        h.input_mut()
+            .events
+            .push(egui::Event::ModifiersChanged(egui::Modifiers::NONE));
+        h.run_steps(2);
+    };
+    // "beta" starts in column 6 and "gamma" ends in column 15.
+    click(&mut h, at(6.0), false);
+    assert_eq!(
+        pane.shared.core.lock().unwrap().term.selection_to_string(),
+        None
+    );
+    click(&mut h, at(15.8), true);
+    let text = pane.shared.core.lock().unwrap().term.selection_to_string();
+    assert_eq!(text.as_deref(), Some("beta gamma"));
+    // A second Shift+click moves the end and keeps the start.
+    click(&mut h, at(9.8), true);
+    let text = pane.shared.core.lock().unwrap().term.selection_to_string();
+    assert_eq!(text.as_deref(), Some("beta"));
 }
 
 /// A click on the host key card counts from the first frame the card is drawn, as the

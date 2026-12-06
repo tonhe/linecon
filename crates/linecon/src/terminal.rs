@@ -187,6 +187,8 @@ impl TermCore {
             scrolling_history: scrollback,
             // A device should not be able to change what the next paste sends elsewhere.
             osc52: alacritty_terminal::term::Osc52::Disabled,
+            // The default also ends a word at a colon, which splits a MAC or IPv6 address.
+            semantic_escape_chars: ",│`|\"' ()[]{}<>\t".into(),
             ..Config::default()
         };
         let listener = Listener {

@@ -1,6 +1,11 @@
 # Status
 
 ## Done
+- Enter in the palette or connection finder is no longer lost when it comes in the same moment as the last typed characters, as with fast typing or a paste followed by Enter. It acts on the list for the full text.
+- A question or failure card in a narrow split pane is centred on the window, in front of every pane, instead of hanging over the sidebar and being clipped by the pane beside it (#212).
+- Shift+click in a terminal extends the selection from the last click, or from where a drag started, to the clicked cell; a second Shift+click moves the end.
+- Double-click selects a whole MAC or IPv6 address: a colon no longer ends a word. A word such as `Password:` is selected without its one trailing colon.
+- Ctrl+click (Cmd+click on macOS) on an http or https address in the terminal output opens it in the browser. While the key is held, the address under the pointer is underlined and the pointer becomes a hand. A plain click still selects text. An address wrapped across two rows is not joined.
 - Windows ships two programs: `linecon.exe` is a window program, so Explorer and the Start menu open it with no console window on any Windows version, and `linecon-cli.exe` is the console program for shells. An update replaces both when both are installed (#462).
 - "Lock saved passwords" in the command palette forgets the opened passwords again, for the encrypted file; connected sessions stay connected.
 - The unlock-saved-passwords prompt says why it appeared and what Skip does, labels its field, keeps Unlock greyed while the field is empty, and reports a wrong passphrase in plain words. Serial sessions, and Telnet or Raw sessions with no jump host, no longer ask for it.
@@ -37,8 +42,7 @@
   Dropped near the edge of a pane, in its own window or another, a tab's panes split that pane
   on that side instead, and the tab closes. The half it will take is shaded while hovering.
   The macOS menu bar's Window menu has Move Tab to Window too, with one item for each other
-  window, kept current as windows open and close. Tested headlessly only; the macOS menu itself
-  is checked only by the macOS build so far.
+  window, kept current as windows open and close. CI checks it in the real macOS menu bar.
   Panes not on screen in the window in front (windows behind it, tabs behind others) redraw
   their output about 20 times a second at most, so busy windows in the back do not slow typing.
 
@@ -114,7 +118,11 @@
 - The real window is driven with real input against real devices by `tests/gui`. 21 flows pass on Linux, on both
   drawing paths. On Windows and macOS, CI presses real keys in the real window and checks the bytes a device gets
   (`tests/desktop`). Started from Explorer, no console window shows; CI checks it by starting the program the way
-  Explorer does and watching every window shown (`tests/desktop/windows_launch.py`).
+  Explorer does and watching every window shown (`tests/desktop/windows_launch.py`). CI also reads every menu item
+  and its shortcut, checks which items grey out, moves tabs between windows from the Window menu, and answers the
+  close and quit questions (`tests/desktop/mac_menus.py`, `tests/desktop/windows_menus.py`).
+- On macOS, Quit linecon0 in the app menu and Cmd+Q ask first while a session is connected, as File > Quit does elsewhere.
+  The stock item used to quit at once.
 
 - Optional highlighting of link states and addresses in device output, per session.
 - "Customize…" under that setting lists the words it colours, grouped as good, warning and bad, with a box for each, separate boxes for IP and MAC addresses, a field to add your own word or phrase in a group, a sample line that shows the result, and "Reset to defaults". The choices are saved only when changed, so older versions are unaffected until then (#277).
