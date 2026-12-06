@@ -2,6 +2,11 @@
 
 ## Done
 - Two windows on the same encrypted passwords file no longer drop each other's saved passwords: each save, and a change of passphrase, re-reads the file under a lock and applies only its own change. If the file was given a new passphrase meanwhile, the save is refused and says so (#660).
+- The Edit menu now reads Copy, Paste, Select All, Find… (the old View > Search Scrollback, same shortcut), then the clear items. Select All is also a menu item and not only in the right-click menu (#136).
+
+- Global settings has a gear button beside "+" in the sidebar (tooltip with the shortcut), and is no longer in the "+" menu, which now opens beside the button so it does not cover the quick connect field. The File menu item is named Global settings… like the button, palette and panel; macOS keeps Settings… (#139).
+
+- Keyword highlighting reaches 4.5 to 1 against the terminal background on every bundled theme: a colour that is too faint is darkened (light themes) or lightened (dark themes), keeping its hue. The device's own colours are untouched (#142).
 - The Snippets tab says what a snippet is and how to run one when it is empty, and how commands are sent once there are some. Entries are separated, Delete is a quiet × on the name row with an Undo for a few seconds, and New puts the keyboard in the new snippet's name with its text selected (#143, #144).
 
 - The sidebar right-click menu shows F2 on Rename and Del on Delete, says "Copy session" / "Copy folder" and "Paste session" / "Paste here", puts an ellipsis on the two export items, and reads "Session Settings" or "Folder Settings" like the View menu (#137).
@@ -23,6 +28,7 @@
 - Windows ships two programs: `linecon.exe` is a window program, so Explorer and the Start menu open it with no console window on any Windows version, and `linecon-cli.exe` is the console program for shells. An update replaces both when both are installed (#462).
 - "Lock saved passwords" in the command palette forgets the opened passwords again, for the encrypted file; connected sessions stay connected.
 - The unlock-saved-passwords prompt says why it appeared and what Skip does, labels its field, keeps Unlock greyed while the field is empty, and reports a wrong passphrase in plain words. Serial sessions, and Telnet or Raw sessions with no jump host, no longer ask for it.
+- Choosing the passphrase for the first saved password asks for it twice, with "Set passphrase" greyed until the two match, and says what Skip does (#115).
 - An empty Port field reads "22 (default)", or the port of the chosen protocol, so it is clear the default is in use (#116).
 - Opening a session from the sidebar, a menu or the editor puts the keyboard in its terminal; a prompt that comes first keeps it until it closes.
 - In the session list the telnet, serial or raw tag keeps clear of the "···" settings button, so it can be read on the hovered and selected row.
@@ -69,7 +75,7 @@
 - Saved identities: username, key file, agent and password, inherited through folders. Passwords
   use the OS store, or a passphrase-encrypted file in portable mode, and are answered once. A forgotten passphrase can be given up: "Forgot the passphrase?" in the
   unlock prompt, after a confirmation, moves the file aside (kept) and clears the saved-password marks.
-  Change passphrase… (palette, and the menu by Preferences, or Settings on macOS) gives that file a new passphrase,
+  Change passphrase… (palette, and the menu by Global settings, or Settings on macOS) gives that file a new passphrase,
   in the same format, so older versions still open it.
 - A login's key passphrase can be saved the same way: tick "Remember this passphrase" in the key prompt, and it is
   saved once the session connects. It is not offered through a jump host or for a quick connect. If a saved one stops
@@ -172,6 +178,7 @@
 - The settings sheet takes the keyboard when it opens. The section list is one Tab stop and Up and Down change section, Tab stays inside the sheet, and a screen reader hears it as a dialog named after what it edits, with a list of sections.
 - Screen readers can read the Session Manager window. Before, only the main window had an accessibility tree, so the Session Manager was an empty window to them (#532).
 - The Session Manager closes from the keyboard: Esc (the first Esc empties Search if it has text), Ctrl+W (Cmd+W on macOS), or Ctrl+Shift+O again, and the keyboard goes back to the terminal. The app's other shortcuts work while it is in front. Down from an empty Search moves into the session tree, Up from the top row goes back, and the arrow keys now work in the tree (#150, #151).
+- The Session Manager labels its two boxes: "Search" and "Connect to", the latter with a Connect button (#124).
 - A password or host key question that arrives while the settings sheet is open now shows over the sheet and can be answered there, and the sheet stays open. So does the question before deleting a login. Session settings does nothing while the sheet or the New session dialog is already open.
 - Splitting a pane the same way again shares the row or column equally: three splits right give four panes of 25%.
 - Pane dividers move from the keyboard (Alt+Shift+Left/Right/Up/Down, or the Session menu), a double-click on a divider evens out its row or column, and Session, Make Panes Equal evens every split in the tab.
@@ -192,8 +199,10 @@
 - The login prompt card stays inside the window: a long banner scrolls, many fields scroll, and Continue and Cancel stay in view.
 - A port forward that fails to start (a port already in use, or a remote forward the server refuses) shows a notice in the terminal. Other engine log lines stay out.
 - Opening an SSH session or converting a key no longer stalls the other open sessions for seconds on a machine with a large temp folder. The random pool PuTTY builds for SSH is now built once per run, on the first SSH connect or key conversion, not again each time the last SSH session closes (#536).
+- On Linux and macOS the first SSH connect or key conversion in a run no longer pauses every open session for seconds when /tmp holds many files. The random pool now takes its seed from the operating system's random source and no longer lists /tmp and the process table for extra entropy (#668).
 - Converting an OpenSSH key runs on the thread every session shares, so a key that is slow to decrypt (one saved with a high round count, such as `ssh-keygen -a 500`) pauses the other open sessions until it is done. Loading a slow .ppk key at login does the same (#620).
 - Opening several tabs at once on OpenSSH keys that need converting no longer makes some of the conversions fail with "unable to create key data structure". Conversions now take turns (#654).
+- A converted OpenSSH key is written under a temporary name and moved into place once whole. One left half written by an older version (a full disk, the app closed during the conversion) is converted again instead of failing every login until the key changes (#661).
 - The Terminal page of global settings no longer jumps when the installed fonts finish loading: the "Looking for installed fonts" note sits beside the font list, so a click aimed a moment earlier still lands (#538).
 - A failed update install keeps the update card open with what went wrong, that nothing was changed, and Try again, Open download page and Close (#345).
 - The update question, offer and restart notice are a strip across the top of the window in front, above the terminal, which moves down while it shows. It no longer covers the first lines of output (#153).
@@ -225,6 +234,7 @@
 - Dragging a selection above or below the pane scrolls the view and extends the selection, faster the further out the pointer is (#205).
 - OpenSSH private keys are converted once for PuTTY, kept beside the settings. Keys PuTTY cannot import, such as hardware-backed
   ones, still need an agent.
+- A .ppk key saved with heavy Argon2 settings pauses the other open sessions while it is decrypted at login, because PuTTY loads it on the thread every session shares. OpenSSH keys are converted off that thread and do not pause anything (#620).
 - A key passphrase that opened a key is kept in memory until linecon0 quits, so later tabs and splits on the same key
   don't ask again. It is never written to disk, and it is dropped when the key file changes. The file browser uses it
   too, or the saved one, and sends it once before asking. It also converts OpenSSH keys, and a passphrase typed there

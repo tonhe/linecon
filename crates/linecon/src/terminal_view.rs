@@ -397,14 +397,7 @@ pub fn show(
                 .copied()
                 .flatten();
             if let Some(tone) = tone {
-                use crate::highlight::Tone;
-                fg = theme.ansi[match tone {
-                    Tone::Good => 2,
-                    Tone::Bad => 1,
-                    Tone::Warn => 3,
-                    Tone::Address => 6,
-                    Tone::Hardware => 5,
-                }];
+                fg = crate::highlight::color(theme, tone);
             }
         }
         let mut bg = theme.resolve(c.bg, colors);
@@ -1319,7 +1312,7 @@ fn pane_menu(
 }
 
 /// Selects everything the pane holds, scrollback included.
-fn select_all(pane: &Pane) {
+pub fn select_all(pane: &Pane) {
     let mut core = pane.shared.core.lock().unwrap();
     let start = Point::new(core.term.topmost_line(), Column(0));
     let end = Point::new(core.term.bottommost_line(), core.term.last_column());

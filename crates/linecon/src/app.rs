@@ -479,6 +479,8 @@ pub(crate) enum Command {
     SendBreak,
     /// Drops the lines above the screen. Nothing is sent to the device.
     ClearScrollback,
+    /// Selects everything the pane holds, scrollback included.
+    SelectAll,
     /// Drops the screen and the lines above it.
     ClearScreenAndScrollback,
     Reconnect,
@@ -550,7 +552,7 @@ const LOCK_RETRY_GAP: Duration = Duration::from_millis(20);
 /// Only one window at a time can own the config folder. The lock goes when the process does,
 /// however it ends. `None` means another window holds it. A place where locks do not work at
 /// all, such as some network drives, must not stop every save, so that counts as ours.
-fn take_instance_lock(location: &ConfigLocation, tries: u32) -> Option<Option<std::fs::File>> {
+fn take_instance_lock(location: &ConfigLocation, tries: u32) -> Option<Option<InstanceLock>> {
     let path = location.config_file().with_file_name("instance.lock");
     let opened = path
         .parent()
@@ -559,12 +561,11 @@ fn take_instance_lock(location: &ConfigLocation, tries: u32) -> Option<Option<st
     let Ok(file) = opened else {
         return Some(None);
     };
-    // A program started on another thread just as the last window closed can hold a copy of
-    // its lock file for a few milliseconds, so a taken lock is asked for again briefly
-    // before it is believed.
+    // A window that is still closing, in a program that has not quite ended, holds the lock
+    // for a moment, so a taken lock is asked for again briefly before it is believed.
     for attempt in 0..tries {
         match file.try_lock() {
-            Ok(()) => return Some(Some(file)),
+            Ok(()) => return Some(Some(InstanceLock(file))),
             Err(std::fs::TryLockError::WouldBlock) => {
                 if attempt + 1 < tries {
                     std::thread::sleep(LOCK_RETRY_GAP);
@@ -574,6 +575,25 @@ fn take_instance_lock(location: &ConfigLocation, tries: u32) -> Option<Option<st
         }
     }
     None
+}
+
+/// This window's hold on the config folder. It lets go when dropped, even while a program
+/// started on another thread still holds a copy of the lock file: that copy lasts until the
+/// program is running, which on a busy machine can take long enough for the next window to
+/// believe another window owns the settings.
+pub(super) struct InstanceLock(std::fs::File);
+
+impl Drop for InstanceLock {
+    fn drop(&mut self) {
+        let _ = self.0.unlock();
+    }
+}
+
+impl InstanceLock {
+    #[cfg(test)]
+    pub(super) fn file(&self) -> &std::fs::File {
+        &self.0
+    }
 }
 
 /// A settings file that could not be read, split up so it can be explained.
@@ -629,7 +649,7 @@ pub struct App {
     unsaved_since: Option<String>,
     saver: saver::Saver,
     /// Held for as long as this window owns the config folder.
-    _instance_lock: Option<std::fs::File>,
+    _instance_lock: Option<InstanceLock>,
     /// Another window owns the settings, so this one cannot save.
     held_elsewhere: bool,
     /// The other window has closed and this one holds the lock, but it still has edits that
@@ -2332,6 +2352,11 @@ impl App {
             Command::Copy => {
                 if let Some(entry) = focused.and_then(|id| self.panes.get(&id)) {
                     terminal_view::copy_selection(ctx, &entry.pane);
+                }
+            }
+            Command::SelectAll => {
+                if let Some(entry) = focused.and_then(|id| self.panes.get(&id)) {
+                    terminal_view::select_all(&entry.pane);
                 }
             }
             Command::Paste => {

@@ -52,7 +52,12 @@ pub fn contrast(a: Color32, b: Color32) -> f32 {
 /// Moves a color toward black or white until it reads on every background given.
 /// Terminal colors are left as the theme defines them; this is for window chrome,
 /// where several themes' palettes would otherwise fall below WCAG AA.
-fn readable(color: Color32, backgrounds: &[Color32], ratio: f32, light_theme: bool) -> Color32 {
+pub(crate) fn readable(
+    color: Color32,
+    backgrounds: &[Color32],
+    ratio: f32,
+    light_theme: bool,
+) -> Color32 {
     let target = if light_theme {
         Color32::BLACK
     } else {

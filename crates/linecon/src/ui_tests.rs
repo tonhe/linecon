@@ -2516,15 +2516,46 @@ fn listening_peer() -> u16 {
     port
 }
 
+/// Steps until `done`, for about 3 s of an idle engine. Every session in the test run
+/// shares one engine thread, so while another test holds it the patience starts again.
 fn settle(h: &mut Harness<'_, App>, done: impl Fn(&App) -> bool) -> bool {
-    for _ in 0..300 {
+    let mut steps = 0;
+    let mut probed = std::time::Instant::now();
+    while steps < 300 {
         h.step();
         if done(h.state()) {
             return true;
         }
         std::thread::sleep(std::time::Duration::from_millis(10));
+        steps += 1;
+        if probed.elapsed() >= std::time::Duration::from_millis(100) {
+            if crate::test_wait::engine_was_busy() {
+                steps = 0;
+            }
+            probed = std::time::Instant::now();
+        }
     }
     false
+}
+
+#[test]
+fn settle_waits_while_another_test_holds_the_engine() {
+    // PuTTY seeds its random pool on the shared engine thread at the first SSH connect
+    // in a run, and with a large /tmp that takes seconds, longer than settle's patience.
+    let s = sample();
+    let mut h = harness(s.app);
+    let answered = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let flag = answered.clone();
+    std::thread::spawn(move || {
+        linecon_engine::stall_for_test(std::time::Duration::from_secs(6));
+        flag.store(true, std::sync::atomic::Ordering::SeqCst);
+    });
+    std::thread::sleep(std::time::Duration::from_millis(50));
+    assert!(
+        settle(&mut h, |_| answered
+            .load(std::sync::atomic::Ordering::SeqCst)),
+        "gave up while the engine was busy"
+    );
 }
 
 #[test]
@@ -3782,6 +3813,25 @@ fn the_next_window_owns_the_settings_while_other_threads_fork() {
     );
 }
 
+/// A program started on another thread just as a window closes holds a copy of that
+/// window's lock file until it starts running, which can take a long time on a busy
+/// machine. The closed window's lock must not outlive it through that copy.
+#[test]
+fn a_closed_window_frees_the_settings_while_a_started_program_holds_its_lock_file() {
+    let shared = location();
+    let first = App::new(shared.clone());
+    assert!(first.can_save());
+    // The same open file a forked child would hold.
+    let child_copy = first.instance_lock_copy_for_test();
+    drop(first);
+    let next = App::new(shared.clone());
+    assert!(
+        next.can_save(),
+        "the next window believed the closed one still owned the settings"
+    );
+    drop(child_copy);
+}
+
 /// Converted keys are kept outside every test's own settings folder, as some tests remove
 /// theirs when they end, which took a key another test was connecting with.
 #[test]
@@ -4315,7 +4365,7 @@ fn the_menus_run_the_same_commands_as_the_shortcuts() {
     h.run_steps(3);
     h.get_by_label("File").click();
     h.run_steps(3);
-    h.get_by_label_contains("Preferences").click();
+    h.get_by_label_contains("Global settings").click();
     h.run_steps(3);
     // The sheet opened: its dialog is named after what it edits.
     h.get(
@@ -12983,9 +13033,14 @@ fn session_menu_items_are_greyed_without_a_session() {
     }
     h.key_press(egui::Key::Escape);
     h.run_steps(3);
+    h.get_by_label("Edit").click();
+    h.run_steps(3);
+    assert!(disabled(&h, "Find"));
+    assert!(disabled(&h, "Select All"));
+    h.key_press(egui::Key::Escape);
+    h.run_steps(3);
     h.get_by_label("View").click();
     h.run_steps(3);
-    assert!(disabled(&h, "Search Scrollback"));
     assert!(disabled(&h, "File Browser"));
     assert!(!disabled(&h, "Session Settings"));
     h.key_press(egui::Key::Escape);
@@ -13005,9 +13060,14 @@ fn session_menu_items_are_greyed_without_a_session() {
 
     h.key_press(egui::Key::Escape);
     h.run_steps(3);
+    h.get_by_label("Edit").click();
+    h.run_steps(3);
+    assert!(!disabled(&h, "Find"));
+    assert!(!disabled(&h, "Select All"));
+    h.key_press(egui::Key::Escape);
+    h.run_steps(3);
     h.get_by_label("View").click();
     h.run_steps(3);
-    assert!(!disabled(&h, "Search Scrollback"));
     assert!(disabled(&h, "File Browser"), "the demo session is not SSH");
 }
 
@@ -13151,14 +13211,15 @@ fn native_items() -> Vec<crate::app::NativeItem> {
         .collect()
 }
 
-/// Current Macs call the ⌘, item "Settings…". Elsewhere it keeps the name the File menu uses.
+/// Current Macs call the ⌘, item "Settings…". Elsewhere it is "Global settings…", the name the
+/// sidebar and the palette use (#139).
 #[test]
 fn the_global_settings_item_is_named_settings_on_macos() {
     let labels: Vec<String> = native_items().into_iter().map(|item| item.label).collect();
     let (wanted, old) = if cfg!(target_os = "macos") {
         ("Settings…", "Preferences…")
     } else {
-        ("Preferences…", "Settings…")
+        ("Global settings…", "Settings…")
     };
     assert!(
         labels.iter().any(|l| l == wanted),
@@ -15957,7 +16018,14 @@ fn deleting_a_login_with_a_saved_key_passphrase_asks_first() {
 #[test]
 fn unlock_is_disabled_until_something_is_typed() {
     use egui_kittest::kittest::NodeT;
-    let mut app = App::new(location());
+    let place = location();
+    // An existing vault, so the dialog unlocks rather than choosing a new passphrase.
+    std::fs::create_dir_all(&place.dir).unwrap();
+    let mut made =
+        linecon_config::secrets::EncryptedFile::open(&place.secrets_file(), "right").unwrap();
+    linecon_config::secrets::SecretStore::set(&mut made, "probe", "value").unwrap();
+    drop(made);
+    let mut app = App::new(place);
     app.open_unlock_for_test();
     let mut h = harness(app);
     h.run_steps(2);
@@ -17965,6 +18033,36 @@ fn right_click_menu_select_all_selects_the_screen() {
     h.run_steps(3);
     let text = h.state().focused_selection_for_test().unwrap_or_default();
     assert!(text.contains("hello"), "{text:?}");
+}
+
+/// Edit holds Copy, Paste, Select All, Find and the clear items; Find is no longer under View (#136).
+#[test]
+fn the_edit_menu_has_select_all_and_find_and_view_does_not() {
+    if cfg!(target_os = "macos") {
+        return; // native there
+    }
+    let mut h = menu_app();
+    h.get_by_label("Edit").click();
+    h.run_steps(3);
+    for label in ["Copy", "Paste", "Select All", "Find", "Clear Scrollback"] {
+        assert!(
+            h.query_by_label_contains(label).is_some(),
+            "Edit lacks {label}"
+        );
+    }
+    h.get_by_label_contains("Select All").click();
+    h.run_steps(3);
+    let text = h.state().focused_selection_for_test().unwrap_or_default();
+    assert!(text.contains("hello"), "{text:?}");
+    h.get_by_label("Edit").click();
+    h.run_steps(3);
+    h.get_by_label_contains("Find").click();
+    h.run_steps(3);
+    assert!(h.state().search_open_for_test());
+    h.get_by_label("View").click();
+    h.run_steps(3);
+    assert!(h.query_by_label("Search Scrollback").is_none());
+    assert!(h.query_by_label_contains("Find").is_none());
 }
 
 #[test]
@@ -19996,13 +20094,44 @@ fn tab_meets_the_sidebar_buttons_in_reading_order() {
     let mut h = harness(sample().app);
     h.run_steps(3);
     let plus = h.get_by_label("+").rect().min.x;
+    let gear = h.get_by_label("Open global settings").rect().min.x;
     let hide = h.get_by_label("‹").rect().min.x;
-    assert!(plus < hide, "+ should stay left of ‹");
+    assert!(plus < gear && gear < hide, "order should be + gear ‹");
     h.get_by_label("+").focus();
     h.run_steps(3);
     h.key_press(egui::Key::Tab);
     h.run_steps(3);
-    assert!(has_keyboard(&h, "‹"), "Tab from + skipped ‹");
+    assert!(
+        has_keyboard(&h, "Open global settings"),
+        "Tab from + skipped the gear"
+    );
+    h.key_press(egui::Key::Tab);
+    h.run_steps(3);
+    assert!(has_keyboard(&h, "‹"), "Tab from the gear skipped ‹");
+}
+
+/// #139: Global settings is not a way to make something new, so it is not in the "+" menu.
+/// A gear button beside "+" opens it.
+#[test]
+fn global_settings_has_its_own_gear_button_not_a_place_in_the_plus_menu() {
+    let mut h = harness(sample().app);
+    h.run_steps(3);
+    h.get_by_label("+").click();
+    h.run_steps(3);
+    assert!(h.query_by_label("New folder").is_some());
+    assert!(
+        h.query_by_label("Global settings").is_none(),
+        "still in the + menu"
+    );
+    h.key_press(egui::Key::Escape);
+    h.run_steps(3);
+    h.get_by_label("Open global settings").click();
+    h.run_steps(3);
+    h.get(
+        egui_kittest::kittest::By::new()
+            .role(egui::accesskit::Role::Dialog)
+            .label("Global settings"),
+    );
 }
 
 /// Focus Sidebar puts the keyboard on the list, so the arrows work at once.
@@ -20395,6 +20524,106 @@ fn renaming_a_scheme_to_a_taken_name_is_refused() {
     let _ = std::fs::remove_dir_all(&dir);
 }
 
+#[test]
+fn the_session_manager_labels_its_search_and_quick_connect_boxes() {
+    let s = sample();
+    let mut h = harness(s.app);
+    h.state_mut().open_manager_for_test();
+    h.run_steps(4);
+    // Typed text hides the hints, so each box needs a label that stays.
+    h.get_by_label("Search");
+    h.get_by_label("Connect to");
+    // The button follows the box, not the other way round.
+    use egui_kittest::kittest::By;
+    let button_rect = h
+        .get_by_role_and_label(egui::accesskit::Role::Button, "Connect")
+        .rect();
+    let boxes: Vec<_> = h
+        .get_all(
+            By::new()
+                .role(egui::accesskit::Role::TextInput)
+                .label("Quick connect"),
+        )
+        .map(|n| n.rect())
+        .filter(|r| (r.center().y - button_rect.center().y).abs() < 10.0)
+        .collect();
+    assert!(
+        !boxes.is_empty(),
+        "no quick connect box on the button's row"
+    );
+    for box_rect in boxes {
+        assert!(
+            button_rect.min.x >= box_rect.max.x - 0.5,
+            "button {button_rect:?} should be right of box {box_rect:?}"
+        );
+    }
+}
+
+#[test]
+fn choosing_a_new_passphrase_asks_twice_and_says_set_passphrase() {
+    use egui_kittest::kittest::NodeT;
+    let mut app = App::new(location());
+    app.open_unlock_for_test();
+    let mut h = harness(app);
+    h.run_steps(2);
+    h.get_by_label("Choose a passphrase");
+    assert!(
+        h.query_by_label("Unlock").is_none(),
+        "nothing is being unlocked"
+    );
+    assert!(h
+        .get_by_label("Set passphrase")
+        .accesskit_node()
+        .is_disabled());
+    assert!(h
+        .query_by_label_contains("Skip saves no passwords")
+        .is_some());
+
+    h.get_by_label("Passphrase").type_text("sesame");
+    h.run_steps(1);
+    assert!(
+        h.get_by_label("Set passphrase")
+            .accesskit_node()
+            .is_disabled(),
+        "enabled before the passphrase was typed again"
+    );
+    h.get_by_label("Type it again").click();
+    h.run_steps(1);
+    h.get_by_label("Type it again").type_text("sesam");
+    h.run_steps(1);
+    assert!(
+        h.get_by_label("Set passphrase")
+            .accesskit_node()
+            .is_disabled(),
+        "enabled while the two fields differ"
+    );
+    h.key_press(egui::Key::Enter);
+    h.run_steps(2);
+    assert!(
+        h.state().vault_locked_for_test(),
+        "Enter set a mistyped passphrase"
+    );
+    h.get_by_label("Type it again").click();
+    h.run_steps(1);
+    h.key_press_modifiers(egui::Modifiers::COMMAND, egui::Key::A);
+    h.get_by_label("Type it again").type_text("sesame");
+    h.run_steps(1);
+    assert!(!h
+        .get_by_label("Set passphrase")
+        .accesskit_node()
+        .is_disabled());
+    h.get_by_label("Set passphrase").click();
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(20);
+    while h.state().vault_locked_for_test() {
+        assert!(
+            std::time::Instant::now() < deadline,
+            "the vault was not created"
+        );
+        h.step();
+        std::thread::sleep(std::time::Duration::from_millis(20));
+    }
+}
+
 /// An empty Port field says the protocol's default is in use, not just a grey number.
 #[test]
 fn an_empty_port_says_the_default_is_used() {
@@ -20517,7 +20746,24 @@ fn window_dialogs_have_one_main_button() {
     h.run_steps(3);
     assert_main(&h, "Close");
 
+    // No passwords file yet: the dialog chooses a passphrase.
     let mut app = App::new(location());
+    app.open_unlock_for_test();
+    let mut h = harness(app);
+    h.run_steps(3);
+    assert_main(&h, "Set passphrase");
+
+    // A passwords file saved earlier: the dialog unlocks it.
+    let place = location();
+    std::fs::create_dir_all(&place.dir).unwrap();
+    let mut made = linecon_config::secrets::EncryptedFile::open(&place.secrets_file(), "right")
+        .expect("create");
+    {
+        use linecon_config::secrets::SecretStore;
+        made.set("probe", "value").unwrap();
+    }
+    drop(made);
+    let mut app = App::new(place);
     app.open_unlock_for_test();
     let mut h = harness(app);
     h.run_steps(3);

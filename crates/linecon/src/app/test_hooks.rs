@@ -457,8 +457,8 @@ impl App {
     /// Closes the focused pane with the engine's reason for failing to open.
     pub fn demo_closed_reason(&mut self, reason: &str) {
         let id = self.focused_pane().unwrap();
-        // A real connection behind the pane would overwrite this when it ends.
-        self.panes.get_mut(&id).unwrap().pane.stop_engine_for_test();
+        // The real connection must not close afterwards and replace the reason shown.
+        self.panes.get_mut(&id).unwrap().pane.disconnect();
         *self.panes[&id].pane.shared.status.lock().unwrap() = Status::Closed {
             reason: Some(reason.into()),
         };
@@ -467,7 +467,7 @@ impl App {
     /// Ends the focused pane with no reason, as cancelling a card or prompt does.
     pub fn demo_closed_without_reason(&mut self) {
         let id = self.focused_pane().unwrap();
-        self.panes.get_mut(&id).unwrap().pane.stop_engine_for_test();
+        self.panes.get_mut(&id).unwrap().pane.disconnect();
         *self.panes[&id].pane.shared.status.lock().unwrap() = Status::Closed { reason: None };
     }
 
@@ -1007,6 +1007,17 @@ impl App {
 
     pub fn start_new_session_in_selection_for_test(&mut self) {
         self.start_new_session(self.selected_folder(), false);
+    }
+
+    /// A second handle on this window's lock file, as a child process forked from another
+    /// thread would hold.
+    pub fn instance_lock_copy_for_test(&self) -> std::fs::File {
+        self._instance_lock
+            .as_ref()
+            .expect("this window owns the settings")
+            .file()
+            .try_clone()
+            .expect("lock file copied")
     }
 
     pub fn new_session_form_open_for_test(&self) -> bool {
