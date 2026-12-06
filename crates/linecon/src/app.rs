@@ -425,6 +425,11 @@ enum CloseAsk {
     Pane(PaneId),
     /// A tab, by its first pane, since tab numbers shift.
     Tab(PaneId),
+    /// The other tabs of a window, or only those to the right of the one holding this pane.
+    TabsAround {
+        of: PaneId,
+        right_only: bool,
+    },
 }
 
 #[derive(Clone, PartialEq)]
@@ -1898,21 +1903,36 @@ impl App {
     }
 
     fn split_focused(&mut self, vertical: bool) {
-        let Some(focused) = self.focused_pane() else {
-            return;
-        };
-        let Some(spec) = self.panes.get(&focused).map(|e| e.pane.spec.clone()) else {
-            return;
-        };
+        if let Some(new) = self.split_tab(self.active_tab(), vertical) {
+            // Like a new tab, the new pane gets the keyboard from whatever had it.
+            self.claim_keyboard = Some(new);
+            self.claim_fresh = true;
+        }
+    }
+
+    /// Splits the focused pane of tab `index`, which need not be the one in front.
+    fn split_tab(&mut self, index: usize, vertical: bool) -> Option<PaneId> {
+        let focused = self.tabs().get(index).map(|t| t.focused)?;
+        let spec = self.panes.get(&focused).map(|e| e.pane.spec.clone())?;
         let repaint = self.repaint.clone().unwrap_or_else(|| Arc::new(|| {}));
         let new = self.add_pane(Pane::new(spec, repaint));
-        let tab = self.current_tab_mut().expect("a tab in front");
+        let tab = &mut self.tabs_mut()[index];
         tab.layout.split(focused, new, vertical);
         tab.focused = new;
         tab.zoomed = None;
-        // Like a new tab, the new pane gets the keyboard from whatever had it.
-        self.claim_keyboard = Some(new);
-        self.claim_fresh = true;
+        Some(new)
+    }
+
+    /// Opens the session of tab `index` again in a new tab.
+    fn duplicate_tab(&mut self, index: usize) {
+        let spec = self
+            .tabs()
+            .get(index)
+            .and_then(|t| self.panes.get(&t.focused))
+            .map(|e| e.pane.spec.clone());
+        if let Some(spec) = spec {
+            self.open_in_new_tab(spec);
+        }
     }
 
     fn close_pane(&mut self, id: PaneId) {
