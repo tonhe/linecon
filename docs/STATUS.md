@@ -2,6 +2,8 @@
 
 ## Done
 - The Snippets tab says what a snippet is and how to run one when it is empty, and how commands are sent once there are some. Entries are separated, Delete is a quiet × on the name row with an Undo for a few seconds, and New puts the keyboard in the new snippet's name with its text selected (#143, #144).
+
+- The sidebar right-click menu shows F2 on Rename and Del on Delete, says "Copy session" / "Copy folder" and "Paste session" / "Paste here", puts an ellipsis on the two export items, and reads "Session Settings" or "Folder Settings" like the View menu (#137).
 - Bigger Text, Smaller Text and Reset Text Size in the View menu and the command palette change the terminal text size of the window for this run: Command with +, - and 0 on macOS, Ctrl+Shift with +, - and 0 elsewhere, and Command or Ctrl with the mouse wheel over a pane. The saved size is not changed (#207).
 
 - Serial: data bits is a row of choices (5 to 8) like parity, and a new Stop bits row offers 1, 1.5 and 2 (default 1). It inherits from folders and global settings. Old session files load as before (#140, #141).
