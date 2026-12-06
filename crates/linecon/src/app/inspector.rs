@@ -820,7 +820,7 @@ fn terminal_rows(
         "Font size",
         r.font_size,
         o.font_size,
-        8..=40,
+        linecon_config::FONT_SIZE_RANGE,
         chrome,
         changed
     );
@@ -829,7 +829,7 @@ fn terminal_rows(
         "Scrollback lines",
         r.scrollback_lines,
         o.scrollback_lines,
-        1000..=1_000_000,
+        linecon_config::SCROLLBACK_RANGE,
         chrome,
         changed
     );
@@ -1418,7 +1418,7 @@ fn ssh_rows(
         "Keepalive seconds",
         r.keepalive_secs,
         o.keepalive_secs,
-        0..=3600,
+        linecon_config::KEEPALIVE_RANGE,
         chrome,
         changed
     );
