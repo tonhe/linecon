@@ -613,6 +613,15 @@ pub struct App {
     change_passphrase: Option<overlays::ChangePassphrase>,
     /// The login a Delete is waiting on an answer for.
     delete_login_ask: Option<Id>,
+    /// The host keys the engine checks against, for the list in the SSH settings. `None`
+    /// when the file could not be read.
+    known_hosts: Option<Arc<linecon_engine::hostkeys::KnownHostsFile>>,
+    /// The remembered keys as last read, and when, so the list does not read the file on
+    /// every frame.
+    host_key_list: Option<(Instant, Vec<linecon_engine::hostkeys::RememberedKey>)>,
+    host_key_search: String,
+    /// The remembered key a Forget is waiting on an answer for.
+    forget_key_ask: Option<linecon_engine::hostkeys::RememberedKey>,
     /// Logins made from the settings sheet this visit. A blank one is dropped when the sheet
     /// closes or another is made, so stray "New login" entries do not pile up.
     fresh_logins: Vec<Id>,
@@ -1010,13 +1019,16 @@ impl App {
         crate::openssh_keys::set_cache_dir(location.config_file().with_file_name("converted-keys"));
         let held_elsewhere = instance_lock.is_none();
         // Without this file a changed host key looks like a new one, so that gets said.
+        let mut known_hosts = None;
         let known_hosts_error =
             match linecon_engine::hostkeys::KnownHostsFile::open(&location.known_hosts_file()) {
                 Ok(store) => {
+                    let store = Arc::new(store);
                     // It is one store per process, and tests run many windows side by side.
                     if !cfg!(test) {
-                        linecon_engine::set_hostkey_store(Arc::new(store));
+                        linecon_engine::set_hostkey_store(store.clone());
                     };
+                    known_hosts = Some(store);
                     None
                 }
                 Err(e) => Some(format!(
@@ -1151,6 +1163,10 @@ impl App {
             unlock: None,
             change_passphrase: None,
             delete_login_ask: None,
+            known_hosts,
+            host_key_list: None,
+            host_key_search: String::new(),
+            forget_key_ask: None,
             fresh_logins: Vec::new(),
             key_checks: std::collections::HashMap::new(),
             focus_new_login: None,
@@ -2617,6 +2633,7 @@ impl App {
         self.imported_passphrase_overlay(ctx, chrome);
         self.agent_proposal_overlay(ctx, chrome);
         self.delete_login_overlay(ctx, chrome);
+        self.forget_key_overlay(ctx, chrome);
         self.close_ask_overlay(ctx, chrome);
         self.unsaved_overlay(ctx, chrome);
         self.about_overlay(ctx, chrome);
