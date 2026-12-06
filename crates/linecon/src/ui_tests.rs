@@ -15979,3 +15979,272 @@ fn escape_in_the_passphrase_field_skips_the_prompt() {
         .query_by_label_contains("imported passwords are protected")
         .is_none());
 }
+
+fn reopen_closed(h: &mut Harness<'static, App>) {
+    let ctx = h.ctx.clone();
+    h.state_mut()
+        .run_command_for_test(&ctx, crate::app::Command::ReopenClosedTab);
+    h.run_steps(4);
+}
+
+#[test]
+fn reopen_closed_tab_brings_back_a_quick_connection() {
+    let mut app = App::new(location());
+    app.quick_open("admin@192.0.2.20:2222");
+    let mut h = harness(app);
+    h.run_steps(3);
+    h.state_mut().close_tab_for_test(0);
+    h.run_steps(3);
+    assert!(h.state().tab_shapes_for_test().is_empty());
+    reopen_closed(&mut h);
+    assert_eq!(
+        h.state().tab_shapes_for_test(),
+        vec!["quick:192.0.2.20".to_string()]
+    );
+    assert_eq!(
+        h.state().focused_quick_target_for_test().as_deref(),
+        Some("admin@192.0.2.20:2222")
+    );
+    assert_eq!(h.state().closed_tab_count_for_test(), 0);
+}
+
+#[test]
+fn reopen_closed_tab_is_greyed_out_with_nothing_closed() {
+    let mut app = App::new(location());
+    app.quick_open("192.0.2.21");
+    let mut h = harness(app);
+    h.run_steps(3);
+    let command = crate::app::Command::ReopenClosedTab;
+    assert!(!h.state().menu_enabled_for_test(&command));
+    let labels = h.state().palette_labels_for_test();
+    assert!(
+        !labels.iter().any(|l| l == "Reopen closed tab"),
+        "{labels:?}"
+    );
+    h.state_mut().close_tab_for_test(0);
+    h.run_steps(3);
+    assert!(h.state().menu_enabled_for_test(&command));
+    let labels = h.state().palette_labels_for_test();
+    assert!(
+        labels.iter().any(|l| l == "Reopen closed tab"),
+        "{labels:?}"
+    );
+    reopen_closed(&mut h);
+    assert!(!h.state().menu_enabled_for_test(&command));
+}
+
+#[test]
+fn reopen_closed_tab_keeps_splits_ratios_and_focus() {
+    let mut app = App::new(location());
+    let a = app
+        .config
+        .add_session(None, "lab-a", target("127.0.0.1"))
+        .unwrap();
+    app.mark_dirty_for_test();
+    app.quick_open("192.0.2.30");
+    app.open_saved_for_test(a);
+    app.split_focused_for_test();
+    app.set_outer_ratio_for_test(0.7);
+    let mut h = harness(app);
+    h.run_steps(3);
+    h.state_mut().set_active_tab_for_test(1);
+    let focused = h.state().focused_index_in_tab_for_test();
+    assert_eq!(focused, Some(1));
+    let ctx = h.ctx.clone();
+    h.state_mut()
+        .run_command_for_test(&ctx, crate::app::Command::ZoomPane);
+    h.run_steps(2);
+    assert!(h.state().zoomed_for_test());
+    h.state_mut().close_tab_for_test(1);
+    h.run_steps(3);
+    assert_eq!(
+        h.state().tab_shapes_for_test(),
+        vec!["quick:192.0.2.30".to_string()]
+    );
+    reopen_closed(&mut h);
+    assert_eq!(
+        h.state().tab_shapes_for_test(),
+        vec![
+            "quick:192.0.2.30".to_string(),
+            "h0.70(lab-a lab-a)".to_string()
+        ]
+    );
+    assert_eq!(h.state().active_tab_for_test(), 1);
+    assert_eq!(h.state().focused_index_in_tab_for_test(), focused);
+    assert!(!h.state().zoomed_for_test());
+}
+
+#[test]
+fn reopen_closed_tab_keeps_a_quick_serial_line_settings() {
+    let mut app = App::new(location());
+    app.quick_open("/dev/ttyUSB7");
+    app.set_focused_setting_for_test("SerialSpeed", "9600");
+    app.set_focused_setting_for_test("SerialParity", "2");
+    let mut h = harness(app);
+    h.run_steps(3);
+    h.state_mut().close_tab_for_test(0);
+    h.run_steps(3);
+    reopen_closed(&mut h);
+    assert_eq!(h.state().tab_shapes_for_test().len(), 1);
+    assert_eq!(
+        h.state().focused_serial_line_for_test().as_deref(),
+        Some("/dev/ttyUSB7")
+    );
+    assert_eq!(
+        h.state().focused_setting_for_test("SerialSpeed").as_deref(),
+        Some("9600")
+    );
+    assert_eq!(
+        h.state()
+            .focused_setting_for_test("SerialParity")
+            .as_deref(),
+        Some("2")
+    );
+}
+
+#[test]
+fn reopen_closed_tab_steps_back_through_ten() {
+    let mut app = App::new(location());
+    for n in 1..=12 {
+        app.quick_open(&format!("192.0.2.{n}"));
+    }
+    let mut h = harness(app);
+    h.run_steps(3);
+    for _ in 1..=12 {
+        h.state_mut().close_tab_for_test(0);
+        h.run_steps(2);
+    }
+    assert_eq!(h.state().closed_tab_count_for_test(), 10);
+    let mut back = Vec::new();
+    for _ in 0..11 {
+        reopen_closed(&mut h);
+        back = h.state().tab_shapes_for_test();
+    }
+    let want: Vec<String> = (3..=12)
+        .rev()
+        .map(|n| format!("quick:192.0.2.{n}"))
+        .collect();
+    assert_eq!(back, want);
+    assert!(!h
+        .state()
+        .menu_enabled_for_test(&crate::app::Command::ReopenClosedTab));
+}
+
+#[test]
+fn reopen_closed_tab_after_closing_a_window() {
+    let mut app = App::new(location());
+    app.quick_open("192.0.2.40");
+    app.quick_open("192.0.2.41");
+    app.quick_open("192.0.2.42");
+    let mut h = harness(app);
+    h.run_steps(3);
+    let ctx = h.ctx.clone();
+    // Moving tabs between windows closes nothing.
+    h.state_mut()
+        .run_command_for_test(&ctx, crate::app::Command::MoveTabToNewWindow);
+    h.run_steps(3);
+    let key = h.state().window_key_for_test(1);
+    h.state_mut().set_current_window_for_test(0);
+    h.state_mut().set_active_tab_for_test(1);
+    h.state_mut()
+        .run_command_for_test(&ctx, crate::app::Command::MoveTabToWindow(key));
+    h.run_steps(3);
+    assert_eq!(h.state().window_tabs_for_test()[1].len(), 2);
+    assert_eq!(h.state().closed_tab_count_for_test(), 0);
+    h.state_mut().close_window_for_test(1);
+    h.run_steps(4);
+    assert_eq!(
+        h.state().tab_shapes_for_test(),
+        vec!["quick:192.0.2.40".to_string()]
+    );
+    assert_eq!(h.state().closed_tab_count_for_test(), 2);
+    reopen_closed(&mut h);
+    reopen_closed(&mut h);
+    let mut shapes = h.state().tab_shapes_for_test();
+    shapes.sort();
+    assert_eq!(
+        shapes,
+        vec![
+            "quick:192.0.2.40".to_string(),
+            "quick:192.0.2.41".to_string(),
+            "quick:192.0.2.42".to_string()
+        ]
+    );
+    assert_eq!(h.state().closed_tab_count_for_test(), 0);
+}
+
+#[test]
+fn reopen_closed_tab_leaves_out_a_deleted_session() {
+    let mut app = App::new(location());
+    let a = app
+        .config
+        .add_session(None, "lab-a", target("127.0.0.1"))
+        .unwrap();
+    app.mark_dirty_for_test();
+    app.quick_open("192.0.2.50");
+    app.open_saved_for_test(a);
+    app.split_focused_for_test();
+    let mut h = harness(app);
+    h.run_steps(3);
+    h.state_mut().close_tab_for_test(0);
+    h.run_steps(2);
+    h.state_mut().close_tab_for_test(0);
+    h.run_steps(2);
+    h.state_mut().config.remove(a);
+    reopen_closed(&mut h);
+    assert_eq!(
+        h.state().info_for_test(),
+        Some("2 panes were not brought back: their saved sessions were deleted.")
+    );
+    assert_eq!(
+        h.state().tab_shapes_for_test(),
+        vec!["quick:192.0.2.50".to_string()]
+    );
+}
+
+#[test]
+fn reopen_closed_tab_keeps_no_secret() {
+    let mut app = App::new(location());
+    app.quick_open("netops@192.0.2.60");
+    app.demo_remember(Some("netops"), Some("typed-at-the-prompt"));
+    let mut h = harness(app);
+    h.run_steps(3);
+    h.state_mut().close_tab_for_test(0);
+    h.run_steps(2);
+    let kept = h.state().closed_tabs_for_test();
+    assert!(kept.contains("192.0.2.60"), "{kept}");
+    assert!(!kept.contains("typed-at-the-prompt"), "{kept}");
+}
+
+#[test]
+fn reopen_closed_tab_shortcut_text() {
+    let mut app = App::new(location());
+    app.quick_open("192.0.2.70");
+    let mut h = harness(app);
+    h.run_steps(3);
+    h.state_mut().close_tab_for_test(0);
+    h.run_steps(2);
+    let hints = h.state().palette_hints_for_test();
+    let want = if cfg!(target_os = "macos") {
+        "⌘⇧T"
+    } else {
+        "Ctrl+Shift+Alt+T"
+    };
+    assert!(
+        hints
+            .iter()
+            .any(|(l, k)| l == "Reopen closed tab" && k == want),
+        "{hints:?}"
+    );
+    let mods = if cfg!(target_os = "macos") {
+        egui::Modifiers::MAC_CMD | egui::Modifiers::SHIFT
+    } else {
+        egui::Modifiers::CTRL | egui::Modifiers::SHIFT | egui::Modifiers::ALT
+    };
+    h.key_press_modifiers(mods, egui::Key::T);
+    h.run_steps(4);
+    assert_eq!(
+        h.state().tab_shapes_for_test(),
+        vec!["quick:192.0.2.70".to_string()]
+    );
+}
