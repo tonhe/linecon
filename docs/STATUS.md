@@ -191,6 +191,7 @@
 - A port forward that fails to start (a port already in use, or a remote forward the server refuses) shows a notice in the terminal. Other engine log lines stay out.
 - Opening an SSH session or converting a key no longer stalls the other open sessions for seconds on a machine with a large temp folder. The random pool PuTTY builds for SSH is now built once per run, on the first SSH connect or key conversion, not again each time the last SSH session closes (#536).
 - Converting an OpenSSH key that is slow to decrypt (one saved with a high round count, such as `ssh-keygen -a 500`) no longer freezes the other open sessions while it runs. The conversion now runs off the thread every session shares. Loading a slow .ppk key at login still runs on that thread (#620).
+- Opening several tabs at once on OpenSSH keys that need converting no longer makes some of the conversions fail with "unable to create key data structure". Conversions now take turns (#654).
 - The Terminal page of global settings no longer jumps when the installed fonts finish loading: the "Looking for installed fonts" note sits beside the font list, so a click aimed a moment earlier still lands (#538).
 - A failed update install keeps the update card open with what went wrong, that nothing was changed, and Try again, Open download page and Close (#345).
 - The update question, offer and restart notice are a strip across the top of the window in front, above the terminal, which moves down while it shows. It no longer covers the first lines of output (#153).

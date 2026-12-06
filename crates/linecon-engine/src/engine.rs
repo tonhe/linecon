@@ -407,7 +407,11 @@ pub fn convert_key(path: &str, passphrase: &str, out: &str) -> Result<(), KeyCon
             "the protocol engine is not running".to_string(),
         ));
     };
+    // PuTTY's curve arithmetic keeps one scratch buffer per curve, so two conversions of
+    // keys on the same curve can't run at once. Sessions don't wait on this lock.
+    static CONVERTING: Mutex<()> = Mutex::new(());
     let result = unsafe {
+        let _one_at_a_time = CONVERTING.lock().unwrap_or_else(|e| e.into_inner());
         let mut error: *mut c_char = std::ptr::null_mut();
         let status = sys::lc_key_convert(
             path.as_ptr(),
