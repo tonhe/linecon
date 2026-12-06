@@ -219,6 +219,7 @@ impl EncryptedFile {
     /// no longer fits and nothing is written.
     fn save_change(
         &mut self,
+        rekey: Option<NewPassphrase>,
         change: impl FnOnce(&mut BTreeMap<String, Zeroizing<String>>),
     ) -> Result<(), SecretError> {
         if let Some(dir) = self.path.parent() {
@@ -244,9 +245,20 @@ impl EncryptedFile {
         };
         change(&mut entries);
         let previous = std::mem::replace(&mut self.entries, entries);
+        // A new passphrase is applied to what was just read, under the same lock.
+        let old_key = rekey.map(|new| {
+            (
+                std::mem::replace(&mut self.key, new.key),
+                std::mem::replace(&mut self.salt, new.salt),
+            )
+        });
         let saved = self.save();
         if saved.is_err() {
             self.entries = previous;
+            if let Some((key, salt)) = old_key {
+                self.key = key;
+                self.salt = salt;
+            }
         }
         saved
     }
@@ -303,28 +315,23 @@ impl SecretStore for EncryptedFile {
     }
 
     fn set(&mut self, key: &str, value: &str) -> Result<(), SecretError> {
-        self.save_change(|entries| {
+        self.save_change(None, |entries| {
             entries.insert(key.to_string(), Zeroizing::new(value.to_string()));
         })
     }
 
     fn remove(&mut self, key: &str) -> Result<(), SecretError> {
-        self.save_change(|entries| {
+        self.save_change(None, |entries| {
             entries.remove(key);
         })
     }
 
     /// The file is written whole to a new file and renamed over the old one, so a crash
-    /// leaves one passphrase or the other working. If the write fails, the old one stays.
+    /// leaves one passphrase or the other working. If the write fails, the old one stays. It is
+    /// applied to the file as it is now, under the save lock, so a password another window saved
+    /// meanwhile is kept.
     fn change_key(&mut self, new: NewPassphrase) -> Result<(), SecretError> {
-        let old_key = std::mem::replace(&mut self.key, new.key);
-        let old_salt = std::mem::replace(&mut self.salt, new.salt);
-        let saved = self.save();
-        if saved.is_err() {
-            self.key = old_key;
-            self.salt = old_salt;
-        }
-        saved
+        self.save_change(Some(new), |_| {})
     }
 }
 
@@ -657,6 +664,21 @@ mod tests {
         assert!(a.set("late", "x").is_err());
         let seen: Vec<String> = entries(&path, "new").into_iter().map(|(k, _)| k).collect();
         assert_eq!(seen, ["k"]);
+    }
+
+    #[test]
+    fn changing_the_passphrase_keeps_what_another_window_saved() {
+        let path = temp_path("rekey-keeps");
+        let mut a = Vault::new(true, path.clone());
+        a.unlock_with(open(&path, "old").unwrap());
+        a.set("first", "1").unwrap();
+        let mut b = open(&path, "old").unwrap();
+        b.set("from-b", "2").unwrap();
+        let (opened, new) = EncryptedFile::prepare_passphrase_change(&path, "old", "new").unwrap();
+        a.change_passphrase(opened, new).unwrap();
+        let seen: Vec<String> = entries(&path, "new").into_iter().map(|(k, _)| k).collect();
+        assert_eq!(seen, ["first", "from-b"]);
+        assert!(open(&path, "old").is_err());
     }
 
     #[test]
