@@ -592,6 +592,9 @@ fn stop_retrying_keeps_the_tab_and_ends_the_countdown() {
         h.step();
         std::thread::sleep(Duration::from_millis(20));
     }
+    // As in `dropped_with_countdown`: the card must not start retrying before it is clicked.
+    h.state_mut().hold_focused_retry_for_test();
+    std::thread::sleep(Duration::from_millis(1500));
     h.run_steps(2);
     h.get_by_label("Stop retrying").click();
     h.run_steps(3);
@@ -16795,6 +16798,10 @@ fn dropped_with_countdown(size: egui::Vec2) -> Harness<'static, App> {
         h.step();
         std::thread::sleep(Duration::from_millis(20));
     }
+    // The first retry is due a second from now, and a busy machine can take longer than
+    // that to reach the card. Holding the countdown keeps the card on screen.
+    h.state_mut().hold_focused_retry_for_test();
+    std::thread::sleep(Duration::from_millis(1500));
     h.run_steps(2);
     h
 }
