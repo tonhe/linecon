@@ -37,6 +37,11 @@ free loopback port with a throwaway host key and a throwaway local account made 
     python tests/desktop/windows_dialogs.py target/release/linecon.exe dialogs-screen.png   # pip install pywinauto pillow
     python3 tests/desktop/mac_dialogs.py target/release/linecon dialogs-screen.png          # pip install pillow pyobjc-framework-Quartz; needs sudo and Accessibility
 
+`LINECON_DIALOGS_ROUNDS=N` makes the Windows script answer the host key card with Connect once
+N times in a row, to catch a miss that happens once in many runs. When Connect once reaches no
+password prompt, the script says whether the card was still up, the session had ended, or
+neither, and prints where it clicked and the tail of the sshd log.
+
 | Check | Windows | macOS |
 |---|---|---|
 | Refused connection shows its reason | automated | automated |
@@ -61,6 +66,13 @@ and Command+O brings the Session Manager window to the front with the keyboard i
 That last check reads the Session Manager's own accessibility tree, which eframe only builds for
 the main window without the patch in `vendor/eframe`.
 
+A second start opens two raw sessions against `fake_device.py`. Session > Reconnect is enabled
+and Log Session's check mark follows each click. Window > Move Tab to New Window opens a second
+window, and Move Tab to Window then lists the main window and moves the tab back. The close
+and quit questions come last: Command+W on a connected session asks, Cancel keeps it connected
+and Close ends it. A split pane (Command+D) asks the same way, and Command+Q asks before quitting,
+with Cancel leaving the app running.
+
     python3 tests/desktop/mac_menus.py target/release/linecon menus-screen.png   # uses mac_dialogs.py's helpers; needs Accessibility
 
 ## Menu checks (Windows)
@@ -70,6 +82,27 @@ Automation, and checks that each shortcut in `menus.rs` shows on its item as Win
 (Ctrl+Shift+T, Ctrl+Tab, Alt+Right). Each item's screen reader name is its label followed by
 its shortcut. Then it presses Ctrl+Shift+T, Ctrl+Shift+K, Ctrl+Shift+I and Ctrl+Shift+O once each, judged as
 on macOS. A window from another program in front of the app exits 2.
+
+With no session, the items that need one are disabled and the rest are enabled. A second start
+draws on the GPU path. Each item's check mark is read from its UI Automation toggle state:
+Ctrl+Shift+B clears and sets the Sidebar mark, and View > Sessions in Separate Window and back
+moves the one mark between the two Sessions in ... items. Then it opens two raw sessions, checks
+that Log Session's mark follows each click, moves one tab to a window of its own, and moves
+the other after it from Window > Move Tab to Window. A third start checks the close and quit
+questions: Cancel on Ctrl+Shift+W keeps the session, a split pane (Ctrl+Shift+D) asks and
+Close ends only its connection, and File > Quit asks, with Cancel leaving the app running.
+`windows_keys.py` checks that confirming Ctrl+Shift+W closes the tab.
+
+| Check | Windows | macOS |
+|---|---|---|
+| Every shortcut shows on its menu item | automated | automated |
+| Main shortcuts run once | automated | automated |
+| Items that need a session are greyed out without one | automated | automated |
+| Sidebar check marks follow the sidebar | automated | automated |
+| Log Session check mark follows logging | automated | automated |
+| Move Tab to New Window, Move Tab to Window | automated | automated |
+| Close a connected tab or pane: asks, Cancel keeps it, Close ends it | automated | automated |
+| Quit with a connected session asks, Cancel keeps the app running | automated | automated |
 
     python tests/desktop/windows_menus.py target/release/linecon.exe menus-screen.png   # pip install pywinauto
 
@@ -90,7 +123,7 @@ New checks, and the macOS scripts so far, use `steps.py`. A script defines
 
 Each passed step prints `ok  <step>`. The first failed step prints
 `FAIL <step>: <expected> / <seen>` and saves a screenshot to the path given as the second
-argument.
+argument, taken as the step fails, while the app is still on screen.
 
 | Exit code | Meaning |
 |---|---|
