@@ -48,6 +48,38 @@ pub(super) fn downloads_dir() -> std::path::PathBuf {
         .unwrap_or_else(std::env::temp_dir)
 }
 
+/// The height the host key buttons take when they wrap at the width left in `ui`. A button
+/// wider than the row wraps its own text, which makes it taller.
+fn host_key_buttons_height(ui: &Ui) -> f32 {
+    let style = ui.style();
+    let font = egui::TextStyle::Button.resolve(style);
+    let spacing = &style.spacing;
+    let avail = ui.available_width();
+    let (mut total, mut row_height, mut used) = (0.0_f32, 0.0_f32, 0.0_f32);
+    for text in ["Trust and remember", "Connect once", "Cancel"] {
+        let galley = ui
+            .painter()
+            .layout_no_wrap(text.into(), font.clone(), Color32::WHITE);
+        let width = galley.size().x + spacing.button_padding.x * 2.0;
+        let lines = (width / avail.max(1.0)).ceil().max(1.0);
+        let height =
+            (lines * galley.size().y + spacing.button_padding.y * 2.0).max(spacing.interact_size.y);
+        if used > 0.0 && used + spacing.item_spacing.x + width > avail {
+            total += row_height + spacing.item_spacing.y;
+            row_height = 0.0;
+            used = 0.0;
+        }
+        used += width.min(avail)
+            + if used > 0.0 {
+                spacing.item_spacing.x
+            } else {
+                0.0
+            };
+        row_height = row_height.max(height);
+    }
+    total + row_height + spacing.item_spacing.y
+}
+
 pub(super) fn files_body(ui: &mut Ui, pane: super::PaneId, sftp: &mut SftpPane, chrome: &Chrome) {
     // Each pane has its own forms, so each keeps its own "already took the keyboard" mark.
     let new_folder_key = egui::Id::unique(("files-new-folder-focused", pane));
@@ -70,9 +102,9 @@ pub(super) fn files_body(ui: &mut Ui, pane: super::PaneId, sftp: &mut SftpPane, 
     match &question {
         Some(Question::HostKey(key)) => {
             let (heading, color) = host_key_heading(key, chrome);
-            ui.label(RichText::new(heading).color(color));
-            // The long text scrolls, so the buttons below stay in view; they may wrap to two rows.
-            let room = (ui.available_height() - 64.0).max(48.0);
+            // The long text scrolls, so the buttons below stay in view. They wrap, so the room
+            // kept for them is worked out from how many rows they take at this width.
+            let room = (ui.available_height() - host_key_buttons_height(ui)).max(48.0);
             egui::ScrollArea::vertical()
                 .id_salt("linecon-files-host-key")
                 .max_height(room)
