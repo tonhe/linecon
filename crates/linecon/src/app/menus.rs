@@ -21,6 +21,8 @@ pub(super) enum Chord {
     /// Cmd on macOS, Ctrl+Shift elsewhere, since plain Ctrl belongs to the device.
     Command(&'static str),
     Ctrl(&'static str),
+    /// Ctrl and Shift on every platform, Ctrl being the real Control key on macOS too.
+    CtrlShift(&'static str),
     Alt(&'static str),
     /// Alt and Shift together, which is how Windows Terminal moves a pane divider.
     AltShift(&'static str),
@@ -38,6 +40,8 @@ impl Chord {
             Chord::Command(key) => shortcut(key),
             Chord::Ctrl(key) if cfg!(target_os = "macos") => format!("⌃{key}"),
             Chord::Ctrl(key) => format!("Ctrl+{key}"),
+            Chord::CtrlShift(key) if cfg!(target_os = "macos") => format!("⌃⇧{key}"),
+            Chord::CtrlShift(key) => format!("Ctrl+Shift+{key}"),
             Chord::Alt(key) if cfg!(target_os = "macos") => format!("⌥{}", arrow_name(key)),
             Chord::Alt(key) => format!("Alt+{}", arrow_name(key)),
             Chord::AltShift(key) if cfg!(target_os = "macos") => format!("⌥⇧{}", arrow_name(key)),
@@ -53,6 +57,7 @@ impl Chord {
         match self {
             Chord::Command(key)
             | Chord::Ctrl(key)
+            | Chord::CtrlShift(key)
             | Chord::Alt(key)
             | Chord::AltShift(key)
             | Chord::CommandAlt(key)
@@ -65,6 +70,7 @@ impl Chord {
             Chord::Command(_) if cfg!(target_os = "macos") => Modifiers::MAC_CMD,
             Chord::Command(_) => Modifiers::CTRL | Modifiers::SHIFT,
             Chord::Ctrl(_) => Modifiers::CTRL,
+            Chord::CtrlShift(_) => Modifiers::CTRL | Modifiers::SHIFT,
             Chord::Alt(_) => Modifiers::ALT,
             Chord::AltShift(_) => Modifiers::ALT | Modifiers::SHIFT,
             Chord::CommandAlt(_) if cfg!(target_os = "macos") => {
@@ -84,6 +90,7 @@ impl Chord {
         match self {
             Chord::Command(key) => format!("Cmd+{key}"),
             Chord::Ctrl(key) => format!("Ctrl+{key}"),
+            Chord::CtrlShift(key) => format!("Ctrl+Shift+{key}"),
             Chord::Alt(key) => format!("Alt+{key}"),
             Chord::AltShift(key) => format!("Alt+Shift+{key}"),
             Chord::CommandAlt(key) => format!("Cmd+Alt+{key}"),
@@ -313,6 +320,11 @@ pub(super) fn menu_columns(updates: bool, passphrase: bool) -> Vec<MenuColumn> {
             None,
             item("Next Tab", Some(Chord::Ctrl("Tab")), Command::NextTab),
             item(
+                "Previous Tab",
+                Some(Chord::CtrlShift("Tab")),
+                Command::PreviousTab,
+            ),
+            item(
                 "Move Tab Left",
                 Some(Chord::Command("PageUp")),
                 Command::MoveTabLeft,
@@ -379,7 +391,7 @@ impl App {
             | Command::Search
             | Command::Copy
             | Command::ClosePane => pane.is_some(),
-            Command::NextTab => self.tabs().len() > 1,
+            Command::NextTab | Command::PreviousTab => self.tabs().len() > 1,
             Command::NextPane | Command::PreviousPane => self.current_tab().is_some_and(|tab| {
                 let mut ids = Vec::new();
                 tab.layout.panes(&mut ids);
