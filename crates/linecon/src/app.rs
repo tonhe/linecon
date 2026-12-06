@@ -501,6 +501,8 @@ pub(crate) enum Command {
     ExportSnippets,
     SetAgentAccess(Access),
     ImportSshConfig,
+    /// Opens a file chooser and imports what is picked, as a drop would.
+    ImportFiles,
     #[cfg(windows)]
     ImportRegistry {
         kitty: bool,
@@ -846,6 +848,11 @@ pub struct App {
     /// What the export save dialog answers in tests, which cannot show one. None is a cancel.
     #[cfg(test)]
     chosen_export_path_for_test: Option<std::path::PathBuf>,
+    /// An Import file chooser that is open, and its channel.
+    import_pick: Option<std::sync::mpsc::Receiver<Vec<std::path::PathBuf>>>,
+    /// What the Import chooser answers in tests. None is a cancel.
+    #[cfg(test)]
+    chosen_import_paths_for_test: Option<Vec<std::path::PathBuf>>,
     /// An Upload file chooser that is open: the pane it is for, and its channel.
     upload_pick: Option<(PaneId, std::sync::mpsc::Receiver<std::path::PathBuf>)>,
     /// What the upload chooser answers in tests.
@@ -1232,6 +1239,9 @@ impl App {
             frame_ctx: None,
             #[cfg(test)]
             chosen_export_path_for_test: None,
+            import_pick: None,
+            #[cfg(test)]
+            chosen_import_paths_for_test: None,
             upload_pick: None,
             #[cfg(test)]
             chosen_upload_file_for_test: None,
@@ -2321,6 +2331,7 @@ impl App {
                     entry.agent = access;
                 }
             }
+            Command::ImportFiles => self.ask_import_paths(),
             Command::ImportSshConfig => {
                 let path =
                     directories::BaseDirs::new().map(|d| d.home_dir().join(".ssh").join("config"));
@@ -3000,6 +3011,7 @@ impl eframe::App for App {
         self.take_picked_download_folder(ui.ctx());
         self.frame_ctx = Some(ui.ctx().clone());
         self.take_picked_export_path(ui.ctx());
+        self.take_picked_import_paths(ui.ctx());
         self.take_picked_upload_file(ui.ctx());
         self.show(ui);
     }
