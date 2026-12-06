@@ -2,19 +2,117 @@
 
 use super::*;
 
-/// What a host key question is about, from least to most worrying.
+/// Who a host key question is for: the tab's name and the host the engine asked about, so
+/// with several tabs connecting at once it is clear which one is asking.
+pub(super) fn host_key_who(name: &str, key: &linecon_engine::HostKeyPrompt) -> String {
+    let host = if key.port > 0 && key.port != 22 {
+        format!("{} port {}", key.host, key.port)
+    } else {
+        key.host.clone()
+    };
+    if key.host.is_empty() || name.is_empty() {
+        if key.host.is_empty() {
+            name.to_string()
+        } else {
+            host
+        }
+    } else if name == key.host {
+        host
+    } else {
+        format!("{name} ({host})")
+    }
+}
+
+/// What a host key question is about, from least to most worrying, and who it is for.
 pub(super) fn host_key_heading(
     key: &linecon_engine::HostKeyPrompt,
+    who: &str,
     chrome: &Chrome,
-) -> (&'static str, Color32) {
+) -> (String, Color32) {
     if key.changed {
-        ("Host key has CHANGED", chrome.danger)
+        (format!("Host key has CHANGED for {who}"), chrome.danger)
     } else if !key.known_types.is_empty() {
-        ("This host is known with a different key", chrome.danger)
+        (format!("Different key type for {who}"), chrome.danger)
     } else if key.forgotten {
-        ("This host's key was forgotten", chrome.warning)
+        (format!("Forgotten host key for {who}"), chrome.warning)
     } else {
-        ("Unknown host key", chrome.warning)
+        (format!("New host key for {who}"), chrome.warning)
+    }
+}
+
+/// The SHA256 fingerprint from the engine's text, on its own.
+fn sha256_fingerprint(key: &linecon_engine::HostKeyPrompt) -> Option<&str> {
+    key.fingerprint()
+        .split_whitespace()
+        .find(|word| word.starts_with("SHA256:"))
+}
+
+/// The body of a host key question: what it means, the key type and fingerprint on their own
+/// lines with a way to copy the fingerprint, and the engine's own text. For a host never seen
+/// before that text folds away; for anything more worrying it stays in view.
+pub(super) fn host_key_details(
+    ui: &mut Ui,
+    key: &linecon_engine::HostKeyPrompt,
+    salt: egui::Id,
+    chrome: &Chrome,
+) {
+    if key.is_new_host() {
+        ui.label(
+            "This is the first connection to this host, so there is no saved key to check it \
+             against. If you can, check the fingerprint with the device.",
+        );
+    } else if !key.known_types.is_empty() {
+        ui.label(
+            RichText::new(format!(
+                "This host is known with a different key. You have trusted its {} key before, \
+                 and it is now offering {}. Only continue if you know why this changed: this \
+                 is also what someone intercepting the connection would do.",
+                key.known_types.join(", "),
+                key.key_type
+            ))
+            .color(chrome.danger),
+        );
+    } else if key.forgotten && !key.changed {
+        ui.label(
+            "Its remembered key was removed in settings. Check this fingerprint with the device \
+             before trusting it.",
+        );
+    }
+    ui.add_space(4.0);
+    let fingerprint = sha256_fingerprint(key);
+    // Rows, not a Grid: a new Grid asks egui for a second layout pass, and a question that
+    // arrives must not cost the user's field its keyboard focus on that pass.
+    ui.horizontal_wrapped(|ui| {
+        ui.label(RichText::new("Key type").color(chrome.muted));
+        ui.label(RichText::new(&key.key_type).monospace());
+    });
+    if let Some(fingerprint) = fingerprint {
+        ui.horizontal_wrapped(|ui| {
+            ui.label(RichText::new("Fingerprint").color(chrome.muted));
+            ui.add(egui::Label::new(RichText::new(fingerprint).monospace()).wrap());
+            if ui.small_button("Copy fingerprint").clicked() {
+                ui.ctx().copy_text(fingerprint.to_string());
+            }
+        });
+    }
+    ui.add_space(4.0);
+    let engine_text = |ui: &mut Ui| {
+        ui.add(
+            egui::Label::new(
+                RichText::new(&key.description)
+                    .monospace()
+                    .size(11.5)
+                    .color(chrome.muted),
+            )
+            .wrap(),
+        );
+    };
+    if key.is_new_host() && fingerprint.is_some() {
+        egui::CollapsingHeader::new("Details")
+            .id_salt(salt.with("details"))
+            .show(ui, engine_text);
+    } else {
+        engine_text(ui);
     }
 }
 
@@ -92,6 +190,8 @@ pub(super) enum CardAction {
     HostKey(HostKeyVerdict),
     Reconnect,
     StopRetrying,
+    /// Put what was typed in the quick connect box back, for editing.
+    EditTyped,
     /// Open on this serial device for this connection only.
     UseSerialPort(String),
     Close,
@@ -260,10 +360,15 @@ pub(super) fn prompt_card(
     action
 }
 
-/// Offered against allowed, with whatever the two sides share picked out.
+/// Why the connection failed, in plain words: what the device offers that is not used by
+/// default, and what the button changes. PuTTY's message and the full lists sit behind
+/// Details, each item marked in words as well as colour.
 pub(super) fn failure_card(
     ui: &mut Ui,
     failure: &NegotiationFailure,
+    name: &str,
+    saved: bool,
+    salt: egui::Id,
     chrome: &Chrome,
 ) -> CardAction {
     let mut action = CardAction::None;
@@ -272,72 +377,94 @@ pub(super) fn failure_card(
             .color(chrome.danger)
             .size(15.0),
     );
-    ui.label(RichText::new(&failure.reason).color(chrome.muted));
-    if let Some(offer) = &failure.offer {
-        ui.label(
-            RichText::new(&offer.banner)
-                .monospace()
-                .size(12.0)
-                .color(chrome.muted),
-        );
-    } else {
-        ui.label(RichText::new("The device's full offer could not be read.").color(chrome.muted));
+    ui.label(format!(
+        "{name} only offers older encryption that linecon0 does not use by default."
+    ));
+    let unusable = failure.unusable();
+    if !unusable.is_empty() {
+        ui.add_space(2.0);
+        for (kind, names) in &unusable {
+            ui.label(RichText::new(format!("{kind}: {names}")).monospace());
+        }
     }
-    ui.add_space(6.0);
+    ui.add_space(4.0);
     let empty = linecon_engine::negotiation::ServerOffer::default();
     let offer = failure.offer.as_ref().unwrap_or(&empty);
     // Leaves room under the list for the buttons, so a short pane scrolls the list instead.
-    let list_height = (ui.available_height() - 90.0).clamp(60.0, 320.0);
-    egui::ScrollArea::vertical()
-        .max_height(list_height)
+    let list_height = (ui.available_height() - 90.0).clamp(60.0, 260.0);
+    egui::CollapsingHeader::new("Details")
+        .id_salt(salt.with("failure-details"))
         .show(ui, |ui| {
-            let rows = [
-                ("Key exchange", &offer.kex, &failure.allowed_kex),
-                ("Host key", &offer.host_keys, &failure.allowed_host_keys),
-                ("Cipher", &offer.ciphers_c2s, &failure.allowed_ciphers),
-                ("MAC", &offer.macs_c2s, &failure.allowed_macs),
-            ];
-            for (label, offered, allowed) in rows {
-                ui.label(RichText::new(label).size(13.0));
-                let mut job = egui::text::LayoutJob::default();
-                let mono = FontId::monospace(11.5);
-                let mut push = |text: &str, color: Color32| {
-                    job.append(text, 0.0, egui::TextFormat::simple(mono.clone(), color));
-                };
-                push("device  ", chrome.muted);
-                if offered.is_empty() {
-                    push("(not read)", chrome.muted);
-                }
-                for (index, name) in offered.iter().enumerate() {
-                    if index > 0 {
-                        push(", ", chrome.muted);
+            egui::ScrollArea::vertical()
+                .max_height(list_height)
+                .show(ui, |ui| {
+                    ui.label(RichText::new(&failure.reason).color(chrome.muted));
+                    match &failure.offer {
+                        Some(offer) => ui.label(
+                            RichText::new(&offer.banner)
+                                .monospace()
+                                .size(12.0)
+                                .color(chrome.muted),
+                        ),
+                        None => ui.label(
+                            RichText::new("The device's full offer could not be read.")
+                                .color(chrome.muted),
+                        ),
+                    };
+                    ui.add_space(4.0);
+                    let rows = [
+                        ("Key exchange", &offer.kex, &failure.allowed_kex),
+                        ("Host key", &offer.host_keys, &failure.allowed_host_keys),
+                        ("Cipher", &offer.ciphers_c2s, &failure.allowed_ciphers),
+                        ("MAC", &offer.macs_c2s, &failure.allowed_macs),
+                    ];
+                    for (label, offered, allowed) in rows {
+                        ui.label(RichText::new(label).size(13.0));
+                        let mut job = egui::text::LayoutJob::default();
+                        let mono = FontId::monospace(11.5);
+                        let mut push = |text: &str, color: Color32| {
+                            job.append(text, 0.0, egui::TextFormat::simple(mono.clone(), color));
+                        };
+                        push("device  ", chrome.muted);
+                        if offered.is_empty() {
+                            push("(not read)", chrome.muted);
+                        }
+                        for (index, name) in offered.iter().enumerate() {
+                            if index > 0 {
+                                push(", ", chrome.muted);
+                            }
+                            if allowed.contains(name) {
+                                push(&format!("{name} (ok)"), chrome.success);
+                            } else {
+                                push(&format!("{name} (not allowed)"), chrome.danger);
+                            }
+                        }
+                        push("\nallowed ", chrome.muted);
+                        push(&allowed.join(", "), chrome.muted);
+                        ui.label(job);
+                        ui.add_space(4.0);
                     }
-                    let common = allowed.contains(name);
-                    push(
-                        name,
-                        if common {
-                            chrome.success
-                        } else {
-                            chrome.danger
-                        },
-                    );
-                }
-                push("\nallowed ", chrome.muted);
-                push(&allowed.join(", "), chrome.muted);
-                ui.label(job);
-                ui.add_space(4.0);
-            }
+                });
         });
     ui.add_space(6.0);
     // Wraps, so in a narrow pane Close goes under the retry button rather than off the edge.
     ui.horizontal_wrapped(|ui| {
-        if ui.button("Allow legacy algorithms and retry").clicked() {
+        if ui.button("Allow for this session and retry").clicked() {
             action = CardAction::EnableLegacy;
         }
         if ui.button("Close").clicked() {
             action = CardAction::Close;
         }
     });
+    ui.label(
+        RichText::new(if saved {
+            "This turns on Legacy algorithms in this session's saved settings."
+        } else {
+            "This applies to this connection only."
+        })
+        .color(chrome.muted)
+        .size(12.0),
+    );
     action
 }
 
@@ -450,10 +577,32 @@ impl App {
             return;
         };
         let reason = entry.pane.status_reason();
-        let mut text = format!(
-            "Disconnected: {}",
-            reason.as_deref().unwrap_or("session ended")
-        );
+        // Nothing was ever connected: say so, and say where it tried.
+        let never_live = !entry
+            .pane
+            .shared
+            .ever_live
+            .load(std::sync::atomic::Ordering::SeqCst);
+        let can_edit = never_live && entry.typed.is_some();
+        let mut text = if never_live && reason.is_none() {
+            // No reason means the user stopped it (a cancelled card or prompt), not that the
+            // device failed to answer.
+            format!(
+                "Session ended before it connected to {}",
+                tried_target(&entry.pane.spec.settings)
+            )
+        } else if never_live {
+            format!(
+                "Couldn't connect to {}: {}",
+                tried_target(&entry.pane.spec.settings),
+                reason.as_deref().unwrap_or_default()
+            )
+        } else {
+            format!(
+                "Disconnected: {}",
+                reason.as_deref().unwrap_or("session ended")
+            )
+        };
         if let Some(at) = entry.pane.reconnect_at {
             let left = at.saturating_duration_since(std::time::Instant::now());
             text.push_str(&format!(". Reconnecting in {}s", left.as_secs() + 1));
@@ -477,8 +626,12 @@ impl App {
                 ui.set_width(rect.width() - 18.0);
                 ui.horizontal_wrapped(|ui| {
                     ui.label(RichText::new(text).color(chrome.text));
-                    if ui.button("Reconnect").clicked() {
+                    let again = if never_live { "Try again" } else { "Reconnect" };
+                    if ui.button(again).clicked() {
                         action = CardAction::Reconnect;
+                    }
+                    if can_edit && ui.button("Edit…").clicked() {
+                        action = CardAction::EditTyped;
                     }
                     if retrying && ui.button("Stop retrying").clicked() {
                         action = CardAction::StopRetrying;
@@ -497,6 +650,16 @@ impl App {
             CardAction::StopRetrying => {
                 if let Some(entry) = self.panes.get_mut(&id) {
                     entry.pane.stop_retrying();
+                }
+            }
+            CardAction::EditTyped => {
+                // The attempt is replaced by the corrected one, so the dead tab goes.
+                if let Some(typed) = self.panes.get_mut(&id).and_then(|e| e.typed.take()) {
+                    self.quick_connect = typed;
+                    self.quick_connect_error = None;
+                    self.sidebar_open = true;
+                    self.focus_sidebar = true;
+                    self.closing.push(id);
                 }
             }
             CardAction::Close => self.closing.push(id),
@@ -617,46 +780,24 @@ impl App {
                         );
                     }
                     (Some(Pending::HostKey(key)), _) => {
-                        let (heading, color) = host_key_heading(key, chrome);
+                        let who = host_key_who(&entry.pane.spec.name, key);
+                        let (heading, color) = host_key_heading(key, &who, chrome);
                         ui.label(RichText::new(heading).color(color).size(15.0));
                         ui.add_space(4.0);
-                        // The fingerprint comes first and the answers stay in view: only the text
-                        // scrolls, so a small window never pushes a button off the card.
-                        let room = (ui.available_height() - 80.0).clamp(40.0, 260.0);
+                        // Only the text scrolls, so a small window never pushes a button off
+                        // the card.
+                        let room = (ui.available_height() - 80.0).clamp(40.0, 320.0);
                         egui::ScrollArea::vertical()
                             .id_salt(("linecon-hostkey-text", terminal_id(id)))
                             .max_height(room)
                             .auto_shrink([false, true])
                             .show(ui, |ui| {
-                                ui.label(
-                                    RichText::new(&key.description)
-                                        .monospace()
-                                        .size(12.0)
-                                        .color(chrome.muted),
+                                host_key_details(
+                                    ui,
+                                    key,
+                                    terminal_id(id).with("linecon-hostkey"),
+                                    chrome,
                                 );
-                                if !key.known_types.is_empty() {
-                                    ui.add_space(6.0);
-                                    ui.label(
-                                        RichText::new(format!(
-                                            "You have trusted its {} key before, and it is now \
-                                             offering {}. Only continue if you know why this \
-                                             changed: this is also what someone intercepting the \
-                                             connection would do.",
-                                            key.known_types.join(", "),
-                                            key.key_type
-                                        ))
-                                        .color(chrome.muted),
-                                    );
-                                } else if key.forgotten && !key.changed {
-                                    ui.add_space(6.0);
-                                    ui.label(
-                                        RichText::new(
-                                            "Its remembered key was removed in settings. Check \
-                                             this fingerprint with the device before trusting it.",
-                                        )
-                                        .color(chrome.muted),
-                                    );
-                                }
                             });
                         ui.add_space(8.0);
                         if let Some(verdict) = host_key_buttons(ui, key, Some(terminal_id(id))) {
@@ -665,7 +806,14 @@ impl App {
                     }
                     (None, Status::Closed { reason }) => {
                         if let Some(failure) = &failure {
-                            action = failure_card(ui, failure, chrome);
+                            action = failure_card(
+                                ui,
+                                failure,
+                                &entry.pane.spec.name,
+                                entry.pane.spec.session_id.is_some(),
+                                terminal_id(id),
+                                chrome,
+                            );
                         } else if let Some(open) = reason
                             .as_deref()
                             .and_then(crate::serial_ports::OpenFailure::parse)
@@ -759,6 +907,8 @@ impl App {
             CardAction::HostKey(verdict) => entry.pane.answer_hostkey(verdict),
             CardAction::Reconnect => entry.pane.connect(),
             CardAction::StopRetrying => entry.pane.stop_retrying(),
+            // Only the bar offers it.
+            CardAction::EditTyped => {}
             CardAction::UseSerialPort(port) => {
                 // This connection only: the saved session keeps its device.
                 entry.pane.spec.settings.set("SerialLine", port);
@@ -786,4 +936,26 @@ impl App {
             }
         }
     }
+}
+
+/// Where a connection that never came up was trying to go, such as `admin@10.20.0.9 port 22`
+/// or `/dev/ttyUSB0`.
+fn tried_target(settings: &linecon_engine::settings::Settings) -> String {
+    let protocol = settings.get("Protocol").unwrap_or("ssh");
+    if protocol == "serial" {
+        return settings.get("SerialLine").unwrap_or_default().to_string();
+    }
+    let host = settings.get("HostName").unwrap_or_default();
+    let mut text = String::new();
+    if protocol == "ssh" {
+        if let Some(user) = settings.get("UserName").filter(|u| !u.is_empty()) {
+            text.push_str(user);
+            text.push('@');
+        }
+    }
+    text.push_str(host);
+    if let Some(port) = settings.get("PortNumber").filter(|p| !p.is_empty()) {
+        text.push_str(&format!(" port {port}"));
+    }
+    text
 }
