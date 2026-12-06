@@ -1149,7 +1149,7 @@ impl App {
                     None
                 }
                 Err(e) => Some(format!(
-                    "Could not read known hosts, so changed host keys cannot be detected: {e}"
+                    "Could not read known hosts, so changed host keys cannot be detected and every host key will be asked about: {e}"
                 )),
             };
         let vault = Arc::new(Mutex::new(Vault::new(
@@ -1879,7 +1879,8 @@ impl App {
             copy_on_select: r.copy_on_select.value,
             auto_reconnect: r.auto_reconnect.value,
             accept_weak: r.legacy_algorithms.value,
-            trust_new_host_keys: self.config.trust_new_host_keys,
+            // Without the file every host looks new, a changed one too, so none is trusted unasked.
+            trust_new_host_keys: self.config.trust_new_host_keys && self.known_hosts.is_some(),
             password: r
                 .identity(&self.config)
                 .filter(|i| i.has_password)
@@ -2843,7 +2844,7 @@ impl App {
         }
 
         if !cfg!(target_os = "macos") {
-            Panel::top("menus")
+            let menus = Panel::top("menus")
                 .exact_size(26.0)
                 .frame(
                     Frame::new()
@@ -2851,6 +2852,7 @@ impl App {
                         .inner_margin(Margin::symmetric(6, 1)),
                 )
                 .show(ui, |ui| self.menu_bar(ui));
+            overlays::set_menus_bottom(&ctx, menus.response.rect.bottom());
             self.current = 0;
         }
         if self.held_elsewhere && !self.reload_waiting {
@@ -3062,6 +3064,7 @@ impl App {
         {
             self.new_session_dialog(ctx, chrome);
         }
+        overlays::settle_window_dialogs(ctx);
     }
 }
 
