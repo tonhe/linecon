@@ -2707,6 +2707,7 @@ impl App {
     }
 
     /// Set once, when the window opens on a machine with no usable GPU, like a cloud desktop.
+    #[cfg(not(target_os = "macos"))]
     pub fn set_software_rendering(&mut self, _ctx: &egui::Context) {
         self.software_rendering = true;
     }

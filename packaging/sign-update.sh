@@ -16,6 +16,11 @@ if [ -z "${UPDATE_SIGNING_KEY:-}" ]; then
   exit 0
 fi
 manifest="$dist/linecon-update.txt"
+# macOS has shasum, and only recent versions have sha256sum. The file is read from stdin, because
+# sha256sum puts a backslash before the hash when the file's path has one, as Windows paths do.
+file_hash() {
+  if command -v sha256sum >/dev/null 2>&1; then sha256sum < "$1"; else shasum -a 256 < "$1"; fi
+}
 {
   echo "linecon-update-1"
   echo "version $version"
@@ -25,7 +30,7 @@ manifest="$dist/linecon-update.txt"
     case "$name" in
       linecon-update.*) continue ;;
     esac
-    echo "file $name $(sha256sum "$file" | cut -d' ' -f1)"
+    echo "file $name $(file_hash "$file" | cut -d' ' -f1)"
   done
 } > "$manifest"
 umask 077

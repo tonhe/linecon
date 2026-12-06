@@ -18,7 +18,7 @@ use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::sync::atomic::{AtomicBool, Ordering as AtomicOrdering};
 use std::sync::OnceLock;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use ed25519_dalek::{Signature, Verifier, VerifyingKey};
 use sha2::{Digest, Sha256};
@@ -552,7 +552,7 @@ fn exe_from_tarball(data: &[u8]) -> Result<Vec<u8>, String> {
     Err("the update archive has no program in it".to_string())
 }
 
-fn old_path(exe: &Path) -> PathBuf {
+pub(crate) fn old_path(exe: &Path) -> PathBuf {
     let mut name = exe.file_name().unwrap_or_default().to_os_string();
     name.push(".old");
     exe.with_file_name(name)
@@ -568,13 +568,43 @@ pub fn program_path() -> io::Result<PathBuf> {
 }
 
 /// Removes what the last update left behind. A running Windows program cannot delete
-/// itself, so this happens at the next start.
-pub fn clean_up_after_update() {
+/// itself, so this happens at the next start. Right after an update that start is the old
+/// program's restart, and the old program is often still closing, so its file cannot be
+/// deleted yet either. The removal keeps trying in the background for a while; join the
+/// handle to wait for it.
+pub fn clean_up_after_update() -> std::thread::JoinHandle<()> {
+    let mut leftovers = Vec::new();
     if let Ok(exe) = program_path() {
-        let _ = fs::remove_file(old_path(&exe));
+        leftovers.push(old_path(&exe));
         if let Some(other) = companion_path(&exe) {
-            let _ = fs::remove_file(old_path(&other));
+            leftovers.push(old_path(&other));
         }
+    }
+    std::thread::spawn(move || {
+        remove_when_free(leftovers, CLEAN_UP_LIMIT, |path| fs::remove_file(path));
+    })
+}
+
+/// How long an old program gets to finish closing before its file is left for the next start.
+const CLEAN_UP_LIMIT: Duration = Duration::from_secs(30);
+
+/// Removes each path, trying again while one exists and cannot be removed yet, until `limit`
+/// has passed. Returns the paths still there.
+fn remove_when_free(
+    mut paths: Vec<PathBuf>,
+    limit: Duration,
+    remove: impl Fn(&Path) -> io::Result<()>,
+) -> Vec<PathBuf> {
+    let started = Instant::now();
+    loop {
+        paths.retain(|path| match remove(path) {
+            Ok(()) => false,
+            Err(e) => e.kind() != io::ErrorKind::NotFound,
+        });
+        if paths.is_empty() || started.elapsed() >= limit {
+            return paths;
+        }
+        std::thread::sleep(Duration::from_millis(100));
     }
 }
 
@@ -1592,15 +1622,10 @@ pub(crate) mod tests {
         }
     }
 
-    /// The release job's script and this program must agree on the format and signature.
+    /// Signs `dist` with a fresh key through the release script, and returns the manifest this
+    /// program accepts from it.
     #[cfg(target_os = "linux")]
-    #[test]
-    fn the_release_signing_script_produces_what_this_program_accepts() {
-        let dir = std::env::temp_dir().join(format!("linecon-sign-{}", std::process::id()));
-        let _ = fs::remove_dir_all(&dir);
-        let dist = dir.join("dist");
-        fs::create_dir_all(&dist).unwrap();
-        fs::write(dist.join("linecon-linux-x64.tar.gz"), b"payload").unwrap();
+    fn signed_by_the_release_script(dir: &Path, dist: &Path) -> Manifest {
         let key_file = dir.join("key.pem");
         let made = Command::new("openssl")
             .args(["genpkey", "-algorithm", "ed25519", "-out"])
@@ -1618,7 +1643,7 @@ pub(crate) mod tests {
         let script = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../packaging/sign-update.sh");
         let signed = Command::new("sh")
             .arg(script)
-            .arg(&dist)
+            .arg(dist)
             .args(["v0.0.2-alpha.3", "yes"])
             .env("UPDATE_SIGNING_KEY", fs::read_to_string(&key_file).unwrap())
             .status()
@@ -1626,7 +1651,19 @@ pub(crate) mod tests {
         assert!(signed.success());
         let text = fs::read(dist.join(MANIFEST_NAME)).unwrap();
         let signature = fs::read(dist.join(SIGNATURE_NAME)).unwrap();
-        let manifest = verified_manifest(&text, &signature, &public).unwrap();
+        verified_manifest(&text, &signature, &public).unwrap()
+    }
+
+    /// The release job's script and this program must agree on the format and signature.
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn the_release_signing_script_produces_what_this_program_accepts() {
+        let dir = std::env::temp_dir().join(format!("linecon-sign-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        let dist = dir.join("dist");
+        fs::create_dir_all(&dist).unwrap();
+        fs::write(dist.join("linecon-linux-x64.tar.gz"), b"payload").unwrap();
+        let manifest = signed_by_the_release_script(&dir, &dist);
         assert_eq!(manifest.version, "0.0.2-alpha.3", "the tag's v is dropped");
         assert!(manifest.notarized);
         assert_eq!(
@@ -1635,6 +1672,66 @@ pub(crate) mod tests {
         );
         assert_eq!(manifest.files.len(), 1, "the manifest does not list itself");
         let _ = fs::remove_dir_all(&dir);
+    }
+
+    /// On Windows the release folder's path has backslashes, which `sha256sum` escapes by
+    /// putting a backslash in front of the hash it prints.
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn the_release_signing_script_hashes_files_in_a_folder_with_a_backslash() {
+        let dir = std::env::temp_dir().join(format!("linecon-sign-bs-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        let dist = dir.join("C:\\work\\dist");
+        fs::create_dir_all(&dist).unwrap();
+        fs::write(dist.join("linecon-windows-x64.zip"), b"payload").unwrap();
+        let manifest = signed_by_the_release_script(&dir, &dist);
+        assert_eq!(
+            manifest.files["linecon-windows-x64.zip"],
+            encode_hex(&Sha256::digest(b"payload"))
+        );
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    /// A file still in use, like an old program that is closing, is removed once it is free.
+    #[test]
+    fn leftovers_in_use_are_removed_once_free() {
+        let tries = std::cell::Cell::new(0);
+        let left = remove_when_free(
+            vec![
+                PathBuf::from("linecon.exe.old"),
+                PathBuf::from("linecon-cli.exe.old"),
+            ],
+            Duration::from_secs(10),
+            |path| {
+                if path == Path::new("linecon.exe.old") {
+                    tries.set(tries.get() + 1);
+                    if tries.get() < 4 {
+                        return Err(io::ErrorKind::PermissionDenied.into());
+                    }
+                }
+                Ok(())
+            },
+        );
+        assert!(left.is_empty(), "{left:?}");
+        assert_eq!(tries.get(), 4);
+    }
+
+    #[test]
+    fn leftovers_never_freed_are_left_after_the_limit() {
+        let started = Instant::now();
+        let left = remove_when_free(
+            vec![PathBuf::from("linecon.exe.old"), PathBuf::from("gone.old")],
+            Duration::from_millis(300),
+            |path| {
+                if path == Path::new("gone.old") {
+                    Err(io::ErrorKind::NotFound.into())
+                } else {
+                    Err(io::ErrorKind::PermissionDenied.into())
+                }
+            },
+        );
+        assert_eq!(left, vec![PathBuf::from("linecon.exe.old")]);
+        assert!(started.elapsed() >= Duration::from_millis(300));
     }
 
     #[test]
