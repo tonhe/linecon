@@ -17163,8 +17163,8 @@ fn smoke_test_keeps_drawing_while_its_window_is_hidden() {
     });
     let asked: Vec<_> = out
         .viewport_commands
-        .iter()
-        .flat_map(|(_, cmds)| cmds.iter().cloned())
+        .values()
+        .flat_map(|cmds| cmds.iter().cloned())
         .collect();
     assert!(
         asked.contains(&egui::ViewportCommand::RequestPaintWhileHidden),
