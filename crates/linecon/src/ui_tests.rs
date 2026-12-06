@@ -10194,6 +10194,35 @@ fn files_harness() -> Harness<'static, App> {
     h
 }
 
+/// In a small window the file browser gives way, so the terminal stays usable.
+#[test]
+fn the_file_browser_leaves_the_terminal_room_in_a_small_window() {
+    use crate::sftp_pane::SftpPane;
+    let mut s = sample();
+    s.app
+        .add_demo_tab("core-sw1", Some(s.core_sw), SHOW_VERSION);
+    let mut h = Harness::builder()
+        .with_size(egui::vec2(560.0, 380.0))
+        .with_max_steps(8)
+        .build_ui_state(|ui, app: &mut App| app.show(ui), s.app);
+    h.run_steps(2);
+    h.state_mut()
+        .demo_files(SftpPane::demo("/home/netops", Vec::new()));
+    h.run_steps(4);
+    let widest = h
+        .state()
+        .window_pane_rects_for_test(0)
+        .iter()
+        .map(|(_, r)| r.width())
+        .fold(0.0, f32::max);
+    let panes = h.state().window_pane_rects_for_test(0);
+    assert!(!panes.is_empty(), "no terminal was drawn at all");
+    assert!(
+        widest >= 200.0,
+        "the terminal is only {widest} wide: {panes:?}"
+    );
+}
+
 /// A folder's menu offers Open and Download; a file's offers Download.
 #[test]
 fn a_folder_menu_has_open_and_download() {
