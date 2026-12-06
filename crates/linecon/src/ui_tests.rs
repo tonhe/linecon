@@ -10307,6 +10307,34 @@ fn a_file_dropped_during_a_delete_question_gets_a_notice() {
     );
 }
 
+/// Upload during a delete question neither replaces the question nor uploads, and says so.
+#[test]
+fn an_upload_chosen_during_a_delete_question_gets_a_notice() {
+    let dir = std::env::temp_dir().join(format!("linecon-upload-q-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let file = dir.join("vlan.dat");
+    std::fs::write(&file, "x").unwrap();
+    let mut h = files_harness();
+    h.get_by_label("backups").click_secondary();
+    h.run_steps(3);
+    h.get_by_label("Delete").click();
+    h.run_steps(3);
+    h.state_mut().choose_upload_file(&file);
+    h.get_by_label("Upload").click();
+    h.run_steps(4);
+    let _ = std::fs::remove_dir_all(&dir);
+    assert!(
+        h.query_by_label_contains("Replace vlan.dat on the device?")
+            .is_none(),
+        "the delete question was replaced by the overwrite question"
+    );
+    assert!(
+        h.query_by_label_contains("Answer the question above first, then drop it again.")
+            .is_some(),
+        "the panel gave no notice"
+    );
+}
+
 /// In a small window the file browser gives way, so the terminal stays usable.
 #[test]
 fn the_file_browser_leaves_the_terminal_room_in_a_small_window() {
