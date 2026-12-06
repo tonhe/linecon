@@ -144,16 +144,23 @@ fn off_tab_row<'h>(
     h: &'h Harness<'static, App>,
     by: egui_kittest::kittest::By<'h>,
 ) -> egui_kittest::Node<'h> {
+    let mut found = all_off_tab_row(h, by);
+    assert_eq!(found.len(), 1, "matches off the tab row");
+    found.pop().unwrap()
+}
+
+/// Every node matching `by` that is not on the main window's tab row.
+fn all_off_tab_row<'h>(
+    h: &'h Harness<'static, App>,
+    by: egui_kittest::kittest::By<'h>,
+) -> Vec<egui_kittest::Node<'h>> {
     let row = h
         .query_all_by_label("All tabs")
         .map(|n| n.rect().center().y)
         .reduce(f32::min);
-    let mut found: Vec<_> = h
-        .query_all(by)
+    h.query_all(by)
         .filter(|n| row.is_none_or(|y| (n.rect().center().y - y).abs() > 17.0))
-        .collect();
-    assert_eq!(found.len(), 1, "matches off the tab row");
-    found.pop().unwrap()
+        .collect()
 }
 
 fn screenshot(harness: &mut Harness<'_, App>, name: &str) {
@@ -352,13 +359,22 @@ fn a_failed_negotiation_says_what_the_device_wants_in_plain_words() {
     h.run_steps(3);
     h.get_by_label("core-sw1 only offers older encryption that linecon0 does not use by default.");
     h.get_by_label("Key exchange: diffie-hellman-group1-sha1");
-    assert!(h.query_by_label_contains("threshold").is_none());
+    // The card keeps PuTTY's wording behind Details. The tab's name carries the closed
+    // reason, so the tab row is left out.
+    assert!(all_off_tab_row(
+        &h,
+        egui_kittest::kittest::By::new().label_contains("threshold")
+    )
+    .is_empty());
     h.get_by_label("Allow for this session and retry");
     h.get_by_label_contains("turns on Legacy algorithms in this session's saved settings");
     // The lists are still there for whoever wants them.
     h.get_by_label("Details").click();
     h.run_steps(3);
-    h.get_by_label_contains("threshold");
+    off_tab_row(
+        &h,
+        egui_kittest::kittest::By::new().label_contains("threshold"),
+    );
 }
 
 /// A connection that is not a saved session has no setting to change.
@@ -5558,7 +5574,8 @@ fn a_session_made_in_a_collapsed_folder_is_shown() {
     h.key_press(egui::Key::Enter);
     h.run_steps(4);
     screenshot(&mut h, "new-session-saved");
-    h.get_by_label("inside");
+    // In the sidebar: saving also opens the session in a tab, whose title is on the row.
+    off_tab_row(&h, egui_kittest::kittest::By::new().label("inside"));
     let id = session_named(h.state(), "inside").unwrap();
     let path = h.state().config.ancestors(id).unwrap();
     assert_eq!(path.last().unwrap().id, folder);
