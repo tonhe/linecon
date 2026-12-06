@@ -1,6 +1,10 @@
 # Status
 
 ## Done
+- The terminal text stops before the scrollbar strip, so the last column can be clicked and selected once a pane has scrollback.
+- A pane with scrollback has a scrollbar at its right edge: drag the thumb, click the track to move a page, and a "Jump to bottom" button appears while scrolled back.
+- Two split panes that ask at once (a password each) keep separate password fields, so both can be answered.
+- A question or failure card in a narrow split pane is centred on the window, in front of every pane, instead of hanging over the sidebar and being clipped by the pane beside it (#212).
 - Enter in the palette or connection finder is no longer lost when it comes in the same moment as the last typed characters, as with fast typing or a paste followed by Enter. It acts on the list for the full text.
 - A question or failure card in a narrow split pane is centred on the window, in front of every pane, instead of hanging over the sidebar and being clipped by the pane beside it (#212).
 - Shift+click in a terminal extends the selection from the last click, or from where a drag started, to the clicked cell; a second Shift+click moves the end.
@@ -77,6 +81,7 @@
 - The legacy toggle now reaches SSH-1-only devices by itself. Auto-reconnect retries real drops only.
 - While a session counts down to reconnect, "Stop retrying" on the card ends the countdown and leaves the tab and its scrollback open. Reconnect turns retrying back on for that tab.
 - After "Stop retrying" the card says auto reconnect stopped for the tab, and its buttons wrap onto a second row in a narrow pane (#267, #268).
+- While the window is minimized or covered, sessions still reconnect, agent input still reaches its pane, changes are still saved and update checks still finish (#601).
 - Edit has "Clear Scrollback" and "Clear Screen and Scrollback" (also in the palette), with no shortcut. They empty the pane locally, send nothing to the device and leave the log alone (#246).
 
 - Serial port discovery and console presets. The device list says what each adapter is (maker and model on Linux, the Device Manager name on Windows), and the field says when no adapter is found or the saved one is not plugged in. A serial port that will not open (missing, no access, in use) says so in plain words and offers the other ports. Algorithm order chosen by the user is what PuTTY negotiates.
@@ -238,6 +243,7 @@
 - A typed password in a login says "Not saved yet" beside a highlighted "Save password" until it is saved (#283).
 - Closing the settings sheet with a typed, unsaved password asks "Save the password for ...?" with Save, Don't save and Cancel (#283).
 - The "Open ... again" offer stays until it is used or linecon quits, skips sessions already open, and is also File > Reopen Last Sessions and a palette command (greyed or hidden when nothing is left) (#245).
+- Next Tab, Next Pane, Previous Pane and Copy are greyed in the menus when there is nothing for them to act on (#173).
 - A file transfer running in a tab you are not looking at shows its percent on that tab, and in the all-tabs list (#226).
 - A running transfer reads like `Downloading 393.2 MB of 1.9 GB (20%), 4.1 MB/s, about 6 min left`, and the bar animates when the size is not known (#214).
 - A transfer also shows on its session's row in the sidebar, and a transfer that ends in a tab you are not looking at reads `transfer done` or `transfer failed` there until you look (#226).

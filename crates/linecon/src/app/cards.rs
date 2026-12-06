@@ -175,7 +175,7 @@ pub(super) fn prompt_card(
                     label = label.on_hover_text(hover);
                 }
                 let label = label.id;
-                let field_id = egui::Id::unique(("linecon-prompt", index));
+                let field_id = terminal.with(("linecon-prompt", index));
                 let response = if field.echo {
                     ui.add(
                         TextEdit::singleline(&mut answers[index])
@@ -254,7 +254,7 @@ pub(super) fn prompt_card(
     });
     if !matches!(action, CardAction::None) {
         for index in 0..prompt.fields.len() {
-            hide_secret(ui.ctx(), egui::Id::unique(("linecon-prompt", index)));
+            hide_secret(ui.ctx(), terminal.with(("linecon-prompt", index)));
         }
     }
     action
