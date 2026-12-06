@@ -100,13 +100,20 @@ end tell
 run = {}
 
 
+class Missing(RuntimeError):
+    """System Events could not find the element a script named (error -1719). Access is
+    fine, or it would have said so: the menu item or window is not there (yet)."""
+
+
 def events(script):
     done = subprocess.run(
         ["osascript", "-e", f'tell application "System Events" to {script}'],
         capture_output=True, text=True,
     )
     if done.returncode != 0:
-        if "assistive" in done.stderr or "-1719" in done.stderr or "-25211" in done.stderr:
+        if "-1719" in done.stderr:
+            raise Missing(done.stderr.strip()[:300])
+        if "assistive" in done.stderr or "-25211" in done.stderr:
             raise Unusable("this shell has no Accessibility access, so it cannot press keys")
         raise RuntimeError(f"System Events refused {script!r}: {done.stderr.strip()}")
 
