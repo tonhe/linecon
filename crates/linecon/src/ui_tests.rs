@@ -20564,7 +20564,24 @@ fn window_dialogs_have_one_main_button() {
     h.run_steps(3);
     assert_main(&h, "Close");
 
+    // No passwords file yet: the dialog chooses a passphrase.
     let mut app = App::new(location());
+    app.open_unlock_for_test();
+    let mut h = harness(app);
+    h.run_steps(3);
+    assert_main(&h, "Set passphrase");
+
+    // A passwords file saved earlier: the dialog unlocks it.
+    let place = location();
+    std::fs::create_dir_all(&place.dir).unwrap();
+    let mut made = linecon_config::secrets::EncryptedFile::open(&place.secrets_file(), "right")
+        .expect("create");
+    {
+        use linecon_config::secrets::SecretStore;
+        made.set("probe", "value").unwrap();
+    }
+    drop(made);
+    let mut app = App::new(place);
     app.open_unlock_for_test();
     let mut h = harness(app);
     h.run_steps(3);
