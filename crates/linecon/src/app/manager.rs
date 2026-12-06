@@ -248,13 +248,26 @@ impl App {
                 ui.add_space(4.0);
                 ui.horizontal(|ui| {
                     ui.label("Connect to");
-                    let go = ui.button("Connect");
+                    // The button sits after the box, so the box is sized to leave room for it.
+                    let button_w = ui.fonts_mut(|f| {
+                        f.layout_no_wrap(
+                            "Connect".into(),
+                            egui::TextStyle::Button.resolve(ui.style()),
+                            Color32::WHITE,
+                        )
+                        .size()
+                        .x
+                    }) + ui.spacing().button_padding.x * 2.0;
                     let connect = ui.add(
                         TextEdit::singleline(&mut self.quick_connect)
                             .id(egui::Id::unique("linecon-manager-connect"))
                             .hint_text("user@host:port")
-                            .desired_width(f32::INFINITY),
+                            .desired_width(
+                                (ui.available_width() - button_w - ui.spacing().item_spacing.x)
+                                    .max(40.0),
+                            ),
                     );
+                    let go = ui.button("Connect");
                     // The placeholder is not read out, so the box needs a name of its own.
                     ui.ctx()
                         .accesskit_node_builder(connect.id, |node| node.set_label("Quick connect"));

@@ -20379,7 +20379,30 @@ fn the_session_manager_labels_its_search_and_quick_connect_boxes() {
     // Typed text hides the hints, so each box needs a label that stays.
     h.get_by_label("Search");
     h.get_by_label("Connect to");
-    h.get_by_label("Connect");
+    // The button follows the box, not the other way round.
+    use egui_kittest::kittest::By;
+    let button_rect = h
+        .get_by_role_and_label(egui::accesskit::Role::Button, "Connect")
+        .rect();
+    let boxes: Vec<_> = h
+        .get_all(
+            By::new()
+                .role(egui::accesskit::Role::TextInput)
+                .label("Quick connect"),
+        )
+        .map(|n| n.rect())
+        .filter(|r| (r.center().y - button_rect.center().y).abs() < 10.0)
+        .collect();
+    assert!(
+        !boxes.is_empty(),
+        "no quick connect box on the button's row"
+    );
+    for box_rect in boxes {
+        assert!(
+            button_rect.min.x >= box_rect.max.x - 0.5,
+            "button {button_rect:?} should be right of box {box_rect:?}"
+        );
+    }
 }
 
 /// An empty Port field says the protocol's default is in use, not just a grey number.
