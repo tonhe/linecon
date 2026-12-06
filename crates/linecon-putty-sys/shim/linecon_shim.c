@@ -19,6 +19,10 @@
 #include <errno.h>
 #include <fcntl.h>
 #include <unistd.h>
+#include <sys/types.h>
+#include <sys/random.h>
+#include <sys/resource.h>
+#include <sys/time.h>
 #endif
 
 #include "linecon_shim.h"
@@ -346,14 +350,113 @@ static const LogPolicyVtable shim_lp_vt = {
 
 /* ------------------------------------------------------------ Sessions -- */
 
+#ifndef _WIN32
+/*
+ * PuTTY's unix/noise.c, replaced. Its noise_get_heavy runs `ps -axu` and
+ * `ls -al /tmp` on top of reading the system's random source, and listing a
+ * large /tmp takes seconds on the engine thread. These definitions live in
+ * this file because its object is always linked: the linker then never pulls
+ * noise.o out of PuTTY's sshclient library. A copy in its own file could lose
+ * to noise.o, or clash with it.
+ */
+static bool os_random(unsigned char *buf, size_t len)
+{
+    if (getentropy(buf, len) == 0)
+        return true;
+    int fd = open("/dev/urandom", O_RDONLY | O_CLOEXEC);
+    if (fd < 0)
+        return false;
+    size_t got = 0;
+    while (got < len) {
+        ssize_t ret = read(fd, buf + got, len - got);
+        if (ret < 0 && errno == EINTR)
+            continue;
+        if (ret <= 0) {
+            close(fd);
+            return false;
+        }
+        got += (size_t)ret;
+    }
+    close(fd);
+    return true;
+}
+
+static bool noise_from_command(const char *cmd, void (*func)(void *, int))
+{
+    char buf[512];
+    FILE *fp = popen(cmd, "r");
+    if (!fp)
+        return false;
+    size_t ret;
+    while ((ret = fread(buf, 1, sizeof(buf), fp)) > 0)
+        func(buf, (int)ret);
+    pclose(fp);
+    return true;
+}
+
+void noise_get_heavy(void (*func)(void *, int))
+{
+    unsigned char buf[32];
+    if (os_random(buf, sizeof(buf))) {
+        func(buf, sizeof(buf));
+        smemclr(buf, sizeof(buf));
+    } else {
+        /* No system random source: PuTTY's own fallback, slow as it is. */
+        bool ps = noise_from_command("ps -axu 2>/dev/null", func);
+        bool ls = noise_from_command("ls -al /tmp 2>/dev/null", func);
+        if (!ps && !ls) {
+            fprintf(stderr, "linecon: no source of entropy\n");
+            exit(1);
+        }
+    }
+    read_random_seed(func);
+}
+
+/* The rest is PuTTY's own, unchanged. */
+void noise_regular(void)
+{
+    int fd;
+    int ret;
+    char buf[512];
+    struct rusage rusage;
+
+    if ((fd = open("/proc/meminfo", O_RDONLY)) >= 0) {
+        while ((ret = read(fd, buf, sizeof(buf))) > 0)
+            random_add_noise(NOISE_SOURCE_MEMINFO, buf, ret);
+        close(fd);
+    }
+    if ((fd = open("/proc/stat", O_RDONLY)) >= 0) {
+        while ((ret = read(fd, buf, sizeof(buf))) > 0)
+            random_add_noise(NOISE_SOURCE_STAT, buf, ret);
+        close(fd);
+    }
+    getrusage(RUSAGE_SELF, &rusage);
+    random_add_noise(NOISE_SOURCE_RUSAGE, &rusage, sizeof(rusage));
+}
+
+void noise_ultralight(NoiseSourceId id, unsigned long data)
+{
+    struct timeval tv;
+    gettimeofday(&tv, NULL);
+    random_add_noise(NOISE_SOURCE_TIME, &tv, sizeof(tv));
+    random_add_noise(id, &data, sizeof(data));
+}
+
+uint64_t prng_reseed_time_ms(void)
+{
+    struct timeval tv;
+    gettimeofday(&tv, NULL);
+    return tv.tv_sec * 1000 + tv.tv_usec / 1000;
+}
+#endif
+
 /*
  * Hold PuTTY's random pool for the rest of the process once something has built
  * it. Each SSH session takes and drops a reference, and when the count falls to
  * zero the pool is freed, so the next connect or key conversion builds it again.
- * Building it gathers entropy by running system commands, which can take seconds
- * (listing a large /tmp, for one), and it runs on the engine thread, so every
- * open session stops reading and writing meanwhile. With this hold it is built
- * once, and only in a run that needs it. Call while a reference is still held.
+ * Building it runs on the engine thread, so every open session stops reading
+ * and writing meanwhile. With this hold it is built once, and only in a run
+ * that needs it. Call while a reference is still held.
  */
 static bool g_random_held;
 static void hold_random_pool(void)
