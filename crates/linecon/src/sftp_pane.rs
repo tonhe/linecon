@@ -121,6 +121,8 @@ pub struct SftpPane {
     pub new_folder: Option<String>,
     pub renaming: Option<(String, String)>,
     pub confirm_delete: Option<(String, bool)>,
+    /// The host being browsed, shown when the panel has to ask for a login.
+    pub host: String,
     pub confirm_overwrite: Option<PathBuf>,
     /// Closing was asked for while a transfer runs; waiting for the answer.
     pub confirm_close: bool,
@@ -292,12 +294,13 @@ impl SftpPane {
         let (commands, command_rx) = mpsc::channel();
         let (answers, answer_rx) = mpsc::channel();
         let cancel = Arc::new(AtomicBool::new(false));
+        let host = settings.get("HostName").unwrap_or_default().to_string();
+        let shown_host = host.clone();
         {
             let state = state.clone();
             let cancel = cancel.clone();
             let through_proxy = settings.get("ProxyHost").is_some();
             let username = settings.get("UserName").map(str::to_string);
-            let host = settings.get("HostName").unwrap_or_default().to_string();
             let key_path = settings
                 .get("PublicKeyFile")
                 .unwrap_or_default()
@@ -332,6 +335,7 @@ impl SftpPane {
             new_folder: None,
             renaming: None,
             confirm_delete: None,
+            host: shown_host,
             confirm_overwrite: None,
             confirm_close: false,
             path_text: String::new(),
@@ -364,6 +368,7 @@ impl SftpPane {
             new_folder: None,
             renaming: None,
             confirm_delete: None,
+            host: String::new(),
             confirm_overwrite: None,
             confirm_close: false,
             path_text: String::new(),

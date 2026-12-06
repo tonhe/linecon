@@ -84,6 +84,11 @@ pub(super) fn files_body(ui: &mut Ui, pane: super::PaneId, sftp: &mut SftpPane, 
         }
         Some(Question::Prompt(prompt)) => {
             sftp.answer_text.resize(prompt.fields.len(), String::new());
+            if !sftp.host.is_empty() {
+                ui.label(RichText::new(format!("Signing in to {}", sftp.host)).color(chrome.muted));
+            }
+            super::cards::prompt_header(ui, prompt, chrome);
+            ui.add_space(4.0);
             let mut submit = false;
             for (index, field) in prompt.fields.iter().enumerate() {
                 let label = ui.label(field.text.trim_end_matches([' ', ':'])).id;

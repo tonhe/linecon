@@ -104,21 +104,8 @@ pub(super) enum Remember<'a> {
     KeyPassphrase { tick: &'a mut bool, stale: bool },
 }
 
-pub(super) fn prompt_card(
-    ui: &mut Ui,
-    prompt: &linecon_engine::Prompt,
-    answers: &mut Vec<String>,
-    remember: Option<Remember<'_>>,
-    why: CardWhy,
-    terminal: egui::Id,
-    chrome: &Chrome,
-) -> CardAction {
-    let CardWhy {
-        refusal,
-        via_jump_host,
-    } = why;
-    let mut action = CardAction::None;
-    answers.resize(prompt.fields.len(), String::new());
+/// The prompt's title, the server's text and the note that it came from the server.
+pub(super) fn prompt_header(ui: &mut Ui, prompt: &linecon_engine::Prompt, chrome: &Chrome) {
     if let Some(name) = prompt.name.as_ref().filter(|n| !n.is_empty()) {
         ui.label(RichText::new(name).size(15.0));
     }
@@ -140,6 +127,24 @@ pub(super) fn prompt_card(
                 .size(12.0),
         );
     }
+}
+
+pub(super) fn prompt_card(
+    ui: &mut Ui,
+    prompt: &linecon_engine::Prompt,
+    answers: &mut Vec<String>,
+    remember: Option<Remember<'_>>,
+    why: CardWhy,
+    terminal: egui::Id,
+    chrome: &Chrome,
+) -> CardAction {
+    let CardWhy {
+        refusal,
+        via_jump_host,
+    } = why;
+    let mut action = CardAction::None;
+    answers.resize(prompt.fields.len(), String::new());
+    prompt_header(ui, prompt, chrome);
     match refusal {
         Refusal::None => {}
         Refusal::Saved => {
