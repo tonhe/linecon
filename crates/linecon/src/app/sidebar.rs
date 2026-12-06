@@ -680,21 +680,44 @@ pub(super) fn tree_rows(
                     ui.close();
                 }
             }
-            if ui.button("Settings").clicked() {
+            let is_folder = matches!(node, Node::Folder(_));
+            let settings = if is_folder {
+                "Folder Settings"
+            } else {
+                "Session Settings"
+            };
+            if ui.button(settings).clicked() {
                 actions.push(TreeAction::Inspect(id));
                 ui.close();
             }
-            if ui.button("Rename").clicked() {
+            if ui
+                .add(egui::Button::new("Rename").shortcut_text("F2"))
+                .clicked()
+            {
                 actions.push(TreeAction::StartRename(id, node.name().to_string()));
                 ui.close();
             }
             ui.separator();
-            if ui.button("Copy").clicked() {
+            if ui
+                .button(if is_folder {
+                    "Copy folder"
+                } else {
+                    "Copy session"
+                })
+                .clicked()
+            {
                 actions.push(TreeAction::Copy(id));
                 ui.close();
             }
             if ui
-                .add_enabled(can_paste, egui::Button::new("Paste"))
+                .add_enabled(
+                    can_paste,
+                    egui::Button::new(if is_folder {
+                        "Paste here"
+                    } else {
+                        "Paste session"
+                    }),
+                )
                 .clicked()
             {
                 actions.push(TreeAction::Paste(id, None));
@@ -722,18 +745,21 @@ pub(super) fn tree_rows(
                     actions.push(TreeAction::NewFolder(Some(id)));
                     ui.close();
                 }
-                if ui.button("Export this folder").clicked() {
+                if ui.button("Export this folder…").clicked() {
                     actions.push(TreeAction::Export(id, false));
                     ui.close();
                 }
-                if ui.button("Export this folder with logins").clicked() {
+                if ui.button("Export this folder with logins…").clicked() {
                     actions.push(TreeAction::Export(id, true));
                     ui.close();
                 }
             }
             ui.separator();
             if ui
-                .button(RichText::new("Delete").color(chrome.danger))
+                .add(
+                    egui::Button::new(RichText::new("Delete").color(chrome.danger))
+                        .shortcut_text("Del"),
+                )
                 .clicked()
             {
                 actions.push(TreeAction::AskDelete(id));
