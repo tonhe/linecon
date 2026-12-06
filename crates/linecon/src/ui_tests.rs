@@ -19485,13 +19485,13 @@ fn focus_sidebar_lands_on_the_session_list() {
 
 /// With no sessions saved, Focus Sidebar still goes to the quick connect box.
 /// With no saved sessions the sidebar offers the next steps as buttons, and the first screen
-/// names the button instead of a bare "+".
+/// says where the button is.
 #[test]
 fn an_empty_sidebar_offers_new_session_and_import_buttons() {
     let mut h = harness(App::new(location()));
     h.run_steps(3);
     h.get_by_label("No saved sessions yet.");
-    h.get_by_label_contains("press New session");
+    h.get_by_label_contains("choose + then New session");
     assert!(!h.state().new_session_form_open_for_test());
     h.get_by_label("Import\u{2026}").click();
     h.run_steps(3);

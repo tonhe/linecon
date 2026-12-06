@@ -1326,7 +1326,7 @@ impl App {
             if self.config.use_session_manager {
                 format!("{shortcut}O  session manager")
             } else {
-                "Type user@host in the sidebar, or press New session in the sidebar".to_string()
+                "Type user@host in the sidebar, or choose + then New session".to_string()
             },
             format!("{shortcut}K  find or connect"),
             format!("{shortcut}P  command palette"),
