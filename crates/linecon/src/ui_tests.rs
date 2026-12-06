@@ -10194,6 +10194,46 @@ fn files_harness() -> Harness<'static, App> {
     h
 }
 
+/// The host key question in the file panel fits a small window: every button can be clicked.
+#[test]
+fn the_file_browser_host_key_question_fits_a_small_window() {
+    use crate::sftp_pane::{Question, SftpPane};
+    let mut s = sample();
+    s.app
+        .add_demo_tab("core-sw1", Some(s.core_sw), SHOW_VERSION);
+    let pane = SftpPane::demo("/home/netops", Vec::new());
+    pane.state.lock().unwrap().question = Some(Question::HostKey(HostKeyPrompt {
+        key_type: "ssh-rsa".into(),
+        key: "0x10001,0xabc".into(),
+        port: 22,
+        description: "The host key is not cached for this server:\n  10.20.0.2 (port 22)\n\
+             You have no guarantee that the server is the computer you think it is.\n\
+             The server's rsa2 key fingerprint is:\n  ssh-rsa 1024 SHA256:Qm1t9V0mB2Xk7eQe1n3Yp8Zr4Lw6Hc2Ud5Fa0Sg9Jk3\n\
+             If you trust this host, press \"Trust and remember\" to add the key to the cache and carry on connecting.\n\
+             If you want to carry on connecting just once, without adding the key to the cache, press \"Connect once\".\n\
+             If you do not trust this host, press \"Cancel\" to abandon the connection."
+            .into(),
+        known_types: Vec::new(),
+        changed: false,
+        forgotten: false,
+    }));
+    let mut h = Harness::builder()
+        .with_size(egui::vec2(560.0, 380.0))
+        .with_max_steps(8)
+        .build_ui_state(|ui, app: &mut App| app.show(ui), s.app);
+    h.run_steps(2);
+    h.state_mut().demo_files(pane);
+    h.run_steps(4);
+    let screen = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(560.0, 380.0));
+    for name in ["Trust and remember", "Connect once", "Cancel"] {
+        let rect = h.get_all_by_label(name).last().unwrap().rect();
+        assert!(
+            screen.contains_rect(rect),
+            "{name} is off the window: {rect:?}"
+        );
+    }
+}
+
 /// The file browser's login question carries the same words as the terminal's login card.
 #[test]
 fn the_file_browser_login_prompt_shows_title_host_and_server_text() {
