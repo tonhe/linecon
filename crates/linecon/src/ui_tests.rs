@@ -16886,3 +16886,112 @@ fn a_busy_file_browser_says_so_and_disables_its_buttons() {
     assert!(h.query_by_label("Loading...").is_none());
     assert!(!is_disabled(&h, "Refresh"));
 }
+
+/// A pane with history has a scrollbar that can be dragged, clicked in its track, and a button
+/// that returns to the newest output (#203).
+#[test]
+fn the_scrollbar_can_be_dragged_and_clicked_and_jumps_to_the_bottom() {
+    use crate::pane::{Pane, PaneSpec};
+    use crate::terminal_view::{cell_size, SCROLLBAR_WIDTH};
+    use alacritty_terminal::grid::Dimensions;
+    use alacritty_terminal::index::Point;
+    use std::sync::Arc;
+    let spec = PaneSpec {
+        key_passphrase: None,
+        name: "s".into(),
+        session_id: None,
+        settings: linecon_engine::settings::Settings::raw("demo", 1),
+        policy: AlgorithmPolicy::modern(),
+        log: None,
+        log_at_start: false,
+        scrollback: 1000,
+        copy_on_select: false,
+        auto_reconnect: false,
+        accept_weak: false,
+        trust_new_host_keys: false,
+        password: None,
+    };
+    let pane = Arc::new(Pane::offline(spec, Arc::new(|| {})));
+    {
+        let mut core = pane.shared.core.lock().unwrap();
+        for i in 0..300 {
+            core.feed(format!("line {i}\r\n").as_bytes());
+        }
+    }
+    let theme = crate::themes::builtin().remove(0);
+    let cell = std::cell::Cell::new(egui::Vec2::ZERO);
+    let rect = std::cell::Cell::new(egui::Rect::NOTHING);
+    let mut anchor: Option<Point> = None;
+    let shown = pane.clone();
+    let pane_id = egui::Id::unique("pane");
+    let fonts = std::cell::Cell::new(false);
+    let mut h = Harness::new_ui(|ui| {
+        if !fonts.replace(true) {
+            crate::style::install_fonts(ui.ctx(), None);
+            return;
+        }
+        let area = ui.max_rect();
+        let font = egui::FontId::monospace(14.0);
+        cell.set(cell_size(ui, &font));
+        rect.set(area);
+        crate::terminal_view::show(
+            ui,
+            area,
+            pane_id,
+            &shown,
+            &theme,
+            14.0,
+            None,
+            Default::default(),
+            true,
+            &Default::default(),
+            &mut anchor,
+        );
+    });
+    h.run_steps(3);
+    let r = rect.get();
+    let x = r.right() - SCROLLBAR_WIDTH / 2.0;
+    let offset = || pane.shared.core.lock().unwrap().term.grid().display_offset();
+    let history = pane.shared.core.lock().unwrap().term.grid().history_size();
+    assert!(history > 100 && offset() == 0);
+    let press = |h: &mut Harness<'_>, pos: egui::Pos2, pressed: bool| {
+        h.input_mut().events.push(egui::Event::PointerButton {
+            pos,
+            button: egui::PointerButton::Primary,
+            pressed,
+            modifiers: egui::Modifiers::NONE,
+        });
+        h.step();
+    };
+    let moved = |h: &mut Harness<'_>, pos: egui::Pos2| {
+        h.input_mut().events.push(egui::Event::PointerMoved(pos));
+        h.step();
+    };
+    // Drag the thumb, which sits at the bottom, to the top of the track.
+    let grab = egui::pos2(x, r.bottom() - 10.0);
+    moved(&mut h, grab);
+    press(&mut h, grab, true);
+    for y in [200.0, 100.0, 40.0, 0.0] {
+        moved(&mut h, egui::pos2(x, r.top() + y));
+    }
+    press(&mut h, egui::pos2(x, r.top()), false);
+    h.run_steps(2);
+    assert_eq!(offset(), history, "dragging the thumb to the top");
+    assert_eq!(
+        pane.shared.core.lock().unwrap().term.selection_to_string(),
+        None,
+        "dragging the scrollbar selected text"
+    );
+    // A click in the track below the thumb moves a page toward the newest output.
+    let below = egui::pos2(x, r.bottom() - 10.0);
+    moved(&mut h, below);
+    press(&mut h, below, true);
+    press(&mut h, below, false);
+    h.run_steps(2);
+    let page = pane.shared.core.lock().unwrap().term.grid().screen_lines();
+    assert_eq!(offset(), history - page, "a click in the track moves a page");
+    // The Jump to bottom button returns to the newest output.
+    h.get_by_label("Jump to bottom").click();
+    h.run_steps(3);
+    assert_eq!(offset(), 0, "Jump to bottom");
+}
