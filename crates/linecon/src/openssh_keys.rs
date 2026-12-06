@@ -16,6 +16,12 @@ pub fn set_cache_dir(dir: PathBuf) {
     let _ = CACHE.set(dir);
 }
 
+/// Where converted keys go, once set.
+#[cfg(test)]
+pub fn cache_dir() -> Option<PathBuf> {
+    CACHE.get().cloned()
+}
+
 #[derive(Debug, PartialEq, Eq)]
 pub enum Prepared {
     /// PuTTY can use the file as it is, or will explain the problem with it itself.

@@ -385,6 +385,9 @@ struct PaneEntry {
     agent_was_live: bool,
     /// Opened from the quick connect box, and not saved yet.
     quick: bool,
+    /// What was typed into the quick connect box for this pane, so a failed first connection
+    /// can put it back for editing.
+    typed: Option<String>,
     /// "Remember this login" is ticked on the prompt card.
     remember_login: bool,
     /// The refusal the tick box was last set for, so it is set once per refused prompt.
@@ -404,6 +407,14 @@ struct PaneEntry {
     bell_last: Option<Instant>,
     /// The bell rang out of sight and the pane has not been seen since.
     bell_unseen: bool,
+}
+
+/// A snippet taken out of a list, and where it came from.
+struct RemovedSnippet {
+    target: InspectTarget,
+    index: usize,
+    snippet: Snippet,
+    at: Instant,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
@@ -445,6 +456,7 @@ pub(crate) enum Command {
     ClosePane,
     MovePaneToNewTab,
     NextTab,
+    PreviousTab,
     /// Moves the active tab one place along the tab bar.
     MoveTabLeft,
     MoveTabRight,
@@ -652,6 +664,13 @@ pub struct App {
     /// What the last look at each key file path found, and when, so the login form does not
     /// read the file every frame.
     key_checks: std::collections::HashMap<String, (std::time::Instant, Option<&'static str>)>,
+    /// A key file chooser that is open, and the login it will fill in.
+    key_pick: Option<(Id, std::sync::mpsc::Receiver<std::path::PathBuf>)>,
+    /// A key file the chooser picked, waiting for its login form to take it.
+    key_picked: Option<(Id, String)>,
+    /// What the key file chooser answers in tests, which have no dialog.
+    #[cfg(test)]
+    chosen_key_file_for_test: Option<std::path::PathBuf>,
     /// The login whose Username field takes the keyboard when it first shows.
     focus_new_login: Option<Id>,
     /// Saved key passphrases whose login changed key file while saved passwords were
@@ -828,6 +847,8 @@ pub struct App {
     pending_delete: Option<Id>,
     /// An imported colour scheme the owner asked to remove while sessions or folders use it.
     pending_theme_removal: Option<String>,
+    /// The snippet just deleted from the settings, kept a few seconds for Undo.
+    removed_snippet: Option<RemovedSnippet>,
     /// The imported scheme being renamed, and the name typed so far.
     renaming_theme: Option<(String, String)>,
     /// Questions to draw over the settings sheet this frame, and where.
@@ -958,6 +979,8 @@ impl FrameStats {
         }
     }
 }
+/// Height of the strip that names each pane of a split.
+const PANE_STRIP: f32 = 20.0;
 /// The text sizes the shortcuts keep to.
 const MIN_TEXT: f32 = 6.0;
 const MAX_TEXT: f32 = 72.0;
@@ -1249,6 +1272,7 @@ impl App {
             last_focused_session: None,
             pending_delete: None,
             pending_theme_removal: None,
+            removed_snippet: None,
             renaming_theme: None,
             sheet_prompts: Vec::new(),
             pending_connect_all: None,
@@ -1295,6 +1319,10 @@ impl App {
             forget_key_ask: None,
             fresh_logins: Vec::new(),
             key_checks: std::collections::HashMap::new(),
+            key_pick: None,
+            key_picked: None,
+            #[cfg(test)]
+            chosen_key_file_for_test: None,
             focus_new_login: None,
             stale_key_passphrases: Vec::new(),
             password_drafts: HashMap::new(),
@@ -1890,6 +1918,7 @@ impl App {
             agent: Access::None,
             agent_was_live: false,
             quick: false,
+            typed: None,
             remember_login: false,
             ticked_for: Refusal::None,
             pending_login: None,
@@ -2110,6 +2139,12 @@ impl App {
             Command::NextTab => {
                 if !self.tabs().is_empty() {
                     self.set_active_tab((self.active_tab() + 1) % self.tabs().len());
+                }
+            }
+            Command::PreviousTab => {
+                let count = self.tabs().len();
+                if count > 0 {
+                    self.set_active_tab((self.active_tab() + count - 1) % count);
                 }
             }
             Command::MoveTabLeft => {
@@ -3043,6 +3078,7 @@ impl eframe::App for App {
         self.frame_ctx = Some(ui.ctx().clone());
         self.take_picked_export_path(ui.ctx());
         self.take_picked_import_paths(ui.ctx());
+        self.take_picked_key_file(ui.ctx());
         self.take_picked_upload_file(ui.ctx());
         self.show(ui);
     }
