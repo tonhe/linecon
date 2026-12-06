@@ -17422,3 +17422,195 @@ fn connect_once_is_taken_on_the_cards_first_frames() {
         );
     }
 }
+
+/// The window size the small-window issues were seen at, above the minimum of 420 x 260.
+const SMALL_WINDOW: egui::Vec2 = egui::vec2(560.0, 380.0);
+
+fn small_harness(app: App) -> Harness<'static, App> {
+    Harness::builder()
+        .with_size(SMALL_WINDOW)
+        .with_pixels_per_point(2.0)
+        .with_max_steps(8)
+        .build_ui_state(|ui, app: &mut App| app.show(ui), app)
+}
+
+fn assert_inside_small_window(name: &str, rect: egui::Rect) {
+    let screen = egui::Rect::from_min_size(egui::Pos2::ZERO, SMALL_WINDOW).expand(0.5);
+    assert!(
+        screen.contains_rect(rect),
+        "{name} is outside the window: {rect:?}"
+    );
+}
+
+/// In a small window the settings sheet fits inside it, nothing on either side is cut,
+/// and the terminal behind keeps its size (#197).
+#[test]
+fn the_settings_sheet_fits_a_small_window() {
+    let mut s = sample();
+    s.app
+        .add_demo_tab("core-sw1", Some(s.core_sw), SHOW_VERSION);
+    let mut h = small_harness(s.app);
+    h.run_steps(3);
+    let before = h.state().window_pane_rects_for_test(0);
+    h.state_mut().inspect_root_for_test();
+    h.run_steps(4);
+    let ctx = h.ctx.clone();
+    let sheet = h
+        .state()
+        .settings_sheet_rect_for_test(&ctx)
+        .expect("no sheet");
+    assert_inside_small_window("the sheet", sheet);
+    for name in ["Global settings", "Done"] {
+        use egui_kittest::kittest::NodeT;
+        // The dialog itself is named after what it edits, and has no rect of its own.
+        let drawn = h
+            .query_all_by_label(name)
+            .filter(|n| n.accesskit_node().bounding_box().is_some());
+        for node in drawn {
+            let rect = node.rect();
+            assert_inside_small_window(name, rect);
+            assert!(
+                sheet.expand(0.5).contains_rect(rect),
+                "{name} is cut by the sheet: {rect:?} in {sheet:?}"
+            );
+        }
+    }
+    let after = h.state().window_pane_rects_for_test(0);
+    assert_eq!(before, after, "the terminal changed size under the sheet");
+    // The section list stops above the footer: its last rows scroll into view rather than
+    // run into "Changes are saved" and Done.
+    let footer = h.get_by_label("Done").rect().top() - 8.0;
+    let top = h.get_by_label("Connection").rect().top();
+    screenshot(&mut h, "settings-sheet-small");
+    // Scrolling the list brings its last section into view.
+    h.hover_at(h.get_by_label("Connection").rect().center());
+    h.event(egui::Event::MouseWheel {
+        unit: egui::MouseWheelUnit::Point,
+        delta: egui::vec2(0.0, -400.0),
+        modifiers: egui::Modifiers::NONE,
+        source: egui::MouseWheelSource::Unknown,
+        phase: egui::TouchPhase::Move,
+    });
+    h.run_steps(4);
+    let logins = h.get_by_label("Logins").rect();
+    assert!(
+        logins.bottom() <= footer && logins.top() >= top - 0.5,
+        "Logins can't be scrolled into view: {logins:?}, list from {top} to {footer}"
+    );
+}
+
+/// A window too narrow for the sidebar and a usable terminal hides the sidebar, and
+/// widening it brings the sidebar back. A sidebar hidden by hand stays hidden (#189).
+#[test]
+fn the_sidebar_gives_way_in_a_narrow_window() {
+    let mut s = sample();
+    s.app
+        .add_demo_tab("core-sw1", Some(s.core_sw), SHOW_VERSION);
+    let mut h = small_harness(s.app);
+    h.run_steps(3);
+    assert!(
+        h.query_by_label("core-sw2").is_none(),
+        "the sidebar still shows in a 560 pt window"
+    );
+    assert!(h.query_by_label("›").is_some(), "no button to show it");
+    let terminal = h.state().window_pane_rects_for_test(0)[0].1;
+    assert!(
+        terminal.width() >= 480.0,
+        "the terminal is only {} wide",
+        terminal.width()
+    );
+    h.set_size(egui::vec2(1180.0, 720.0));
+    h.run_steps(4);
+    assert!(
+        h.query_by_label("core-sw2").is_some(),
+        "the sidebar did not come back in a wide window"
+    );
+    // Hidden by hand: narrowing and widening again leaves it hidden.
+    h.state_mut().hide_sidebar_for_test();
+    h.run_steps(2);
+    h.set_size(SMALL_WINDOW);
+    h.run_steps(3);
+    h.set_size(egui::vec2(1180.0, 720.0));
+    h.run_steps(4);
+    assert!(
+        h.query_by_label("core-sw2").is_none(),
+        "a sidebar hidden by hand came back"
+    );
+    assert!(!h.state().sidebar_open_for_test());
+}
+
+/// The command palette fits inside a small window, below the menu bar, and its list
+/// scrolls in the height that is left (#181).
+#[test]
+fn the_palette_fits_a_small_window() {
+    let mut s = sample();
+    s.app
+        .add_demo_tab("core-sw1", Some(s.core_sw), SHOW_VERSION);
+    s.app.open_palette("");
+    let mut h = small_harness(s.app);
+    h.run_steps(4);
+    let ctx = h.ctx.clone();
+    let palette = ctx
+        .memory(|m| m.area_rect(egui::Id::unique("linecon-palette")))
+        .expect("no palette");
+    assert_inside_small_window("the palette", palette);
+    if !cfg!(target_os = "macos") {
+        assert!(
+            palette.top() >= 26.0,
+            "the palette covers the menu bar: {palette:?}"
+        );
+    }
+}
+
+/// The algorithm failure card fits a small window with the sidebar showing: its text
+/// stays inside and its buttons are whole (#182).
+#[test]
+fn the_failure_card_fits_a_small_window() {
+    let mut s = sample();
+    s.app.add_demo_tab("core-sw1", Some(s.core_sw), b"");
+    s.app.demo_failure(failure());
+    let mut h = small_harness(s.app);
+    h.run_steps(3);
+    let pane = h.state().window_pane_rects_for_test(0)[0].1;
+    for name in [
+        "Could not agree on algorithms",
+        "Allow legacy algorithms and retry",
+        "Close",
+    ] {
+        let rect = h.get_by_label(name).rect();
+        assert_inside_small_window(name, rect);
+        assert!(
+            rect.right() <= pane.right() + 0.5,
+            "{name} runs past the pane: {rect:?} in {pane:?}"
+        );
+    }
+}
+
+/// The sidebar can still be asked for in a narrow window, and gives way again once the
+/// window has been widened and narrowed (#189).
+#[test]
+fn the_sidebar_shows_when_asked_for_in_a_narrow_window() {
+    let mut s = sample();
+    s.app
+        .add_demo_tab("core-sw1", Some(s.core_sw), SHOW_VERSION);
+    let mut h = small_harness(s.app);
+    h.run_steps(3);
+    h.get_by_label("›").click();
+    h.run_steps(3);
+    assert!(
+        h.query_by_label("core-sw2").is_some(),
+        "the sidebar did not show when asked for"
+    );
+    h.set_size(egui::vec2(1180.0, 720.0));
+    h.run_steps(3);
+    h.set_size(SMALL_WINDOW);
+    h.run_steps(3);
+    assert!(
+        h.query_by_label("core-sw2").is_none(),
+        "the sidebar did not give way the next time the window narrowed"
+    );
+    assert!(
+        h.state().sidebar_open_for_test(),
+        "the saved choice changed"
+    );
+}

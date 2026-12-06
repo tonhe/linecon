@@ -678,7 +678,7 @@ impl App {
             ui.label(RichText::new("linecon0").size(14.0).color(chrome.text));
             ui.with_layout(UiLayout::right_to_left(Align::Center), |ui| {
                 if ui.button("‹").on_hover_text("Hide the sidebar").clicked() {
-                    self.sidebar_open = false;
+                    self.hide_sidebar();
                 }
                 let add = ui.button("+").on_hover_text("New session or folder");
                 egui::Popup::menu(&add).show(|ui| {
