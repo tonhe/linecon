@@ -537,12 +537,22 @@ impl SftpPane {
         self.cancel.store(true, Ordering::SeqCst);
     }
 
+    /// Takes the question off the panel at once, so it is answered only once however long
+    /// the connection's thread takes to wake. False when nothing was being asked.
+    fn take_question(&self) -> bool {
+        self.state.lock().unwrap().question.take().is_some()
+    }
+
     pub fn answer_host_key(&self, verdict: HostKeyVerdict) {
-        let _ = self.answers.send(Answer::HostKey(verdict));
+        if self.take_question() {
+            let _ = self.answers.send(Answer::HostKey(verdict));
+        }
     }
 
     pub fn answer_prompt(&mut self, answers: Option<Vec<String>>) {
-        let _ = self.answers.send(Answer::Prompt(answers));
+        if self.take_question() {
+            let _ = self.answers.send(Answer::Prompt(answers));
+        }
         self.answer_text.clear();
         self.prompt_needs_focus = true;
     }
@@ -1222,5 +1232,38 @@ mod tests {
         std::fs::write(dir.join("noext"), "").unwrap();
         assert_eq!(unused_path(&dir, "noext"), dir.join("noext (1)"));
         std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    /// The panel stops showing a question the moment it is answered, before the connection's
+    /// thread takes the answer, so a busy machine cannot have one question answered twice.
+    #[test]
+    fn an_answered_question_goes_at_once_and_is_answered_only_once() {
+        let host_key = || {
+            Question::HostKey(HostKeyPrompt {
+                key_type: "ssh-ed25519".into(),
+                key: "abc".into(),
+                port: 22,
+                description: String::new(),
+                known_types: Vec::new(),
+                changed: false,
+                forgotten: false,
+            })
+        };
+        let mut pane = SftpPane::demo("/", Vec::new());
+        let (answers, taken) = mpsc::channel();
+        pane.answers = answers;
+
+        pane.state.lock().unwrap().question = Some(Question::Prompt(key_prompt("k")));
+        // Nothing takes the answer yet: the connection's thread is slow to wake.
+        pane.answer_prompt(Some(vec!["one".to_string()]));
+        assert!(pane.state.lock().unwrap().question.is_none(), "still asked");
+        pane.answer_prompt(Some(vec!["two".to_string()]));
+        assert_eq!(taken.try_iter().count(), 1, "answered twice");
+
+        pane.state.lock().unwrap().question = Some(host_key());
+        pane.answer_host_key(HostKeyVerdict::AcceptOnce);
+        assert!(pane.state.lock().unwrap().question.is_none(), "still asked");
+        pane.answer_host_key(HostKeyVerdict::AcceptOnce);
+        assert_eq!(taken.try_iter().count(), 1, "answered twice");
     }
 }
