@@ -19,6 +19,10 @@
 #include <errno.h>
 #include <fcntl.h>
 #include <unistd.h>
+#include <sys/types.h>
+#include <sys/random.h>
+#include <sys/resource.h>
+#include <sys/time.h>
 #endif
 
 #include "linecon_shim.h"
@@ -346,14 +350,113 @@ static const LogPolicyVtable shim_lp_vt = {
 
 /* ------------------------------------------------------------ Sessions -- */
 
+#ifndef _WIN32
+/*
+ * PuTTY's unix/noise.c, replaced. Its noise_get_heavy runs `ps -axu` and
+ * `ls -al /tmp` on top of reading the system's random source, and listing a
+ * large /tmp takes seconds on the engine thread. These definitions live in
+ * this file because its object is always linked: the linker then never pulls
+ * noise.o out of PuTTY's sshclient library. A copy in its own file could lose
+ * to noise.o, or clash with it.
+ */
+static bool os_random(unsigned char *buf, size_t len)
+{
+    if (getentropy(buf, len) == 0)
+        return true;
+    int fd = open("/dev/urandom", O_RDONLY | O_CLOEXEC);
+    if (fd < 0)
+        return false;
+    size_t got = 0;
+    while (got < len) {
+        ssize_t ret = read(fd, buf + got, len - got);
+        if (ret < 0 && errno == EINTR)
+            continue;
+        if (ret <= 0) {
+            close(fd);
+            return false;
+        }
+        got += (size_t)ret;
+    }
+    close(fd);
+    return true;
+}
+
+static bool noise_from_command(const char *cmd, void (*func)(void *, int))
+{
+    char buf[512];
+    FILE *fp = popen(cmd, "r");
+    if (!fp)
+        return false;
+    size_t ret;
+    while ((ret = fread(buf, 1, sizeof(buf), fp)) > 0)
+        func(buf, (int)ret);
+    pclose(fp);
+    return true;
+}
+
+void noise_get_heavy(void (*func)(void *, int))
+{
+    unsigned char buf[32];
+    if (os_random(buf, sizeof(buf))) {
+        func(buf, sizeof(buf));
+        smemclr(buf, sizeof(buf));
+    } else {
+        /* No system random source: PuTTY's own fallback, slow as it is. */
+        bool ps = noise_from_command("ps -axu 2>/dev/null", func);
+        bool ls = noise_from_command("ls -al /tmp 2>/dev/null", func);
+        if (!ps && !ls) {
+            fprintf(stderr, "linecon: no source of entropy\n");
+            exit(1);
+        }
+    }
+    read_random_seed(func);
+}
+
+/* The rest is PuTTY's own, unchanged. */
+void noise_regular(void)
+{
+    int fd;
+    int ret;
+    char buf[512];
+    struct rusage rusage;
+
+    if ((fd = open("/proc/meminfo", O_RDONLY)) >= 0) {
+        while ((ret = read(fd, buf, sizeof(buf))) > 0)
+            random_add_noise(NOISE_SOURCE_MEMINFO, buf, ret);
+        close(fd);
+    }
+    if ((fd = open("/proc/stat", O_RDONLY)) >= 0) {
+        while ((ret = read(fd, buf, sizeof(buf))) > 0)
+            random_add_noise(NOISE_SOURCE_STAT, buf, ret);
+        close(fd);
+    }
+    getrusage(RUSAGE_SELF, &rusage);
+    random_add_noise(NOISE_SOURCE_RUSAGE, &rusage, sizeof(rusage));
+}
+
+void noise_ultralight(NoiseSourceId id, unsigned long data)
+{
+    struct timeval tv;
+    gettimeofday(&tv, NULL);
+    random_add_noise(NOISE_SOURCE_TIME, &tv, sizeof(tv));
+    random_add_noise(id, &data, sizeof(data));
+}
+
+uint64_t prng_reseed_time_ms(void)
+{
+    struct timeval tv;
+    gettimeofday(&tv, NULL);
+    return tv.tv_sec * 1000 + tv.tv_usec / 1000;
+}
+#endif
+
 /*
  * Hold PuTTY's random pool for the rest of the process once something has built
  * it. Each SSH session takes and drops a reference, and when the count falls to
  * zero the pool is freed, so the next connect or key conversion builds it again.
- * Building it gathers entropy by running system commands, which can take seconds
- * (listing a large /tmp, for one), and it runs on the engine thread, so every
- * open session stops reading and writing meanwhile. With this hold it is built
- * once, and only in a run that needs it. Call while a reference is still held.
+ * Building it runs on the engine thread, so every open session stops reading
+ * and writing meanwhile. With this hold it is built once, and only in a run
+ * that needs it. Call while a reference is still held.
  */
 static bool g_random_held;
 static void hold_random_pool(void)
@@ -804,18 +907,70 @@ void lc_key_convert_prepare(unsigned char salt[LC_KEY_SALT_LEN])
     /*
      * PuTTY builds each elliptic curve, and picks each AES and SHA
      * implementation, on first use, writing to statics with no lock.
-     * Do all of that now, so a conversion on another thread only reads them.
+     * Each curve also finishes setting up its square roots the first time
+     * it reads a point from its compressed form. Do all of that now, by
+     * reading each curve's base point, before the first conversion.
      */
-    static const ssh_keyalg *const curves[] = {
-        &ssh_ecdsa_nistp256, &ssh_ecdsa_nistp384, &ssh_ecdsa_nistp521,
-        &ssh_ecdsa_ed25519, &ssh_ecdsa_ed448,
+    static const unsigned char ed25519_base[] = {
+        0x58, 0x66, 0x66, 0x66, 0x66, 0x66, 0x66, 0x66, 0x66, 0x66, 0x66,
+        0x66, 0x66, 0x66, 0x66, 0x66, 0x66, 0x66, 0x66, 0x66, 0x66, 0x66,
+        0x66, 0x66, 0x66, 0x66, 0x66, 0x66, 0x66, 0x66, 0x66, 0x66,
     };
-    for (size_t i = 0; i < lenof(curves); i++) {
-        /* An empty blob is refused, but only after the curve is built. */
-        ssh_key *key = ssh_key_new_pub(curves[i], PTRLEN_LITERAL(""));
+    static const unsigned char ed448_base[] = {
+        0x14, 0xfa, 0x30, 0xf2, 0x5b, 0x79, 0x08, 0x98, 0xad, 0xc8, 0xd7,
+        0x4e, 0x2c, 0x13, 0xbd, 0xfd, 0xc4, 0x39, 0x7c, 0xe6, 0x1c, 0xff,
+        0xd3, 0x3a, 0xd7, 0xc2, 0xa0, 0x05, 0x1e, 0x9c, 0x78, 0x87, 0x40,
+        0x98, 0xa3, 0x6c, 0x73, 0x73, 0xea, 0x4b, 0x62, 0xc7, 0xc9, 0x56,
+        0x37, 0x20, 0x76, 0x88, 0x24, 0xbc, 0xb6, 0x6e, 0x71, 0x46, 0x3f,
+        0x69, 0x00,
+    };
+    static const unsigned char p256_base[] = {
+        0x03, 0x6b, 0x17, 0xd1, 0xf2, 0xe1, 0x2c, 0x42, 0x47, 0xf8, 0xbc,
+        0xe6, 0xe5, 0x63, 0xa4, 0x40, 0xf2, 0x77, 0x03, 0x7d, 0x81, 0x2d,
+        0xeb, 0x33, 0xa0, 0xf4, 0xa1, 0x39, 0x45, 0xd8, 0x98, 0xc2, 0x96,
+    };
+    static const unsigned char p384_base[] = {
+        0x03, 0xaa, 0x87, 0xca, 0x22, 0xbe, 0x8b, 0x05, 0x37, 0x8e, 0xb1,
+        0xc7, 0x1e, 0xf3, 0x20, 0xad, 0x74, 0x6e, 0x1d, 0x3b, 0x62, 0x8b,
+        0xa7, 0x9b, 0x98, 0x59, 0xf7, 0x41, 0xe0, 0x82, 0x54, 0x2a, 0x38,
+        0x55, 0x02, 0xf2, 0x5d, 0xbf, 0x55, 0x29, 0x6c, 0x3a, 0x54, 0x5e,
+        0x38, 0x72, 0x76, 0x0a, 0xb7,
+    };
+    static const unsigned char p521_base[] = {
+        0x02, 0x00, 0xc6, 0x85, 0x8e, 0x06, 0xb7, 0x04, 0x04, 0xe9, 0xcd,
+        0x9e, 0x3e, 0xcb, 0x66, 0x23, 0x95, 0xb4, 0x42, 0x9c, 0x64, 0x81,
+        0x39, 0x05, 0x3f, 0xb5, 0x21, 0xf8, 0x28, 0xaf, 0x60, 0x6b, 0x4d,
+        0x3d, 0xba, 0xa1, 0x4b, 0x5e, 0x77, 0xef, 0xe7, 0x59, 0x28, 0xfe,
+        0x1d, 0xc1, 0x27, 0xa2, 0xff, 0xa8, 0xde, 0x33, 0x48, 0xb3, 0xc1,
+        0x85, 0x6a, 0x42, 0x9b, 0xf9, 0x7e, 0x7e, 0x31, 0xc2, 0xe5, 0xbd,
+        0x66,
+    };
+    static const struct {
+        const ssh_keyalg *alg;
+        const char *curve_name; /* NULL for the Edwards curves */
+        const unsigned char *point;
+        size_t len;
+    } curves[] = {
+        { &ssh_ecdsa_nistp256, "nistp256", p256_base, sizeof(p256_base) },
+        { &ssh_ecdsa_nistp384, "nistp384", p384_base, sizeof(p384_base) },
+        { &ssh_ecdsa_nistp521, "nistp521", p521_base, sizeof(p521_base) },
+        { &ssh_ecdsa_ed25519, NULL, ed25519_base, sizeof(ed25519_base) },
+        { &ssh_ecdsa_ed448, NULL, ed448_base, sizeof(ed448_base) },
+    };
+    static bool curves_ready = false;
+    for (size_t i = 0; !curves_ready && i < lenof(curves); i++) {
+        strbuf *blob = strbuf_new();
+        put_stringz(blob, curves[i].alg->ssh_id);
+        if (curves[i].curve_name)
+            put_stringz(blob, curves[i].curve_name);
+        put_string(blob, curves[i].point, curves[i].len);
+        ssh_key *key = ssh_key_new_pub(curves[i].alg, ptrlen_from_strbuf(blob));
+        assert(key != NULL);
         if (key)
             ssh_key_free(key);
+        strbuf_free(blob);
     }
+    curves_ready = true;
     static const ssh_cipheralg *const ciphers[] = {
         &ssh_aes128_sdctr, &ssh_aes192_sdctr, &ssh_aes256_sdctr,
         &ssh_aes128_cbc, &ssh_aes192_cbc, &ssh_aes256_cbc,

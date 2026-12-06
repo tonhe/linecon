@@ -52,7 +52,12 @@ pub fn contrast(a: Color32, b: Color32) -> f32 {
 /// Moves a color toward black or white until it reads on every background given.
 /// Terminal colors are left as the theme defines them; this is for window chrome,
 /// where several themes' palettes would otherwise fall below WCAG AA.
-fn readable(color: Color32, backgrounds: &[Color32], ratio: f32, light_theme: bool) -> Color32 {
+pub(crate) fn readable(
+    color: Color32,
+    backgrounds: &[Color32],
+    ratio: f32,
+    light_theme: bool,
+) -> Color32 {
     let target = if light_theme {
         Color32::BLACK
     } else {
@@ -117,6 +122,21 @@ impl Chrome {
     pub fn main_button<'a>(&self, text: &str) -> egui::Button<'a> {
         egui::Button::new(egui::RichText::new(text).color(self.on_accent())).fill(self.accent)
     }
+
+    /// Adds a dialog's main button: the safe choice, the one Enter means, filled with the
+    /// accent colour and named the default button so a screen reader says so.
+    pub fn add_main_button(&self, ui: &mut egui::Ui, text: &str) -> egui::Response {
+        let response = ui.add(self.main_button(text));
+        mark_main(ui, &response);
+        response
+    }
+}
+
+/// Names a button already drawn as its dialog's default, for one styled some other way.
+pub fn mark_main(ui: &egui::Ui, response: &egui::Response) {
+    ui.ctx().accesskit_node_builder(response.id, |node| {
+        node.set_role(egui::accesskit::Role::DefaultButton);
+    });
 }
 
 /// With no GPU these are paid for pixel by pixel, on every frame or forcing extra ones.

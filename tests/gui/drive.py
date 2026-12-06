@@ -423,7 +423,7 @@ def finder():
 @step("the menu row opens About and shows the version")
 def menus():
     click("File", 0)
-    wait("Preferences")
+    wait("Global settings")
     shot("menu-file")
     click("About", 0)
     wait("MIT licensed")

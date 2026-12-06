@@ -34,7 +34,7 @@ ITEM = re.compile(r'item\(\s*"([^"]+)",\s*(?:None|Some\(Chord::(\w+)\("([^"]+)"\
 
 # The commands menu_enabled in menus.rs greys out when no session is open.
 NEEDS_SESSION = {"Reconnect", "SendBreak", "ToggleLogging", "OpenCurrentLog", "SplitRight",
-                 "SplitDown", "NextPane", "PreviousPane", "Search", "ClosePane", "ToggleFiles", "Copy",
+                 "SplitDown", "NextPane", "PreviousPane", "Search", "ClosePane", "ToggleFiles", "Copy", "SelectAll",
                  "FocusFiles", "ClearScrollback", "ClearScreenAndScrollback",
                  # These need more than one session, but none still means greyed out: moving a
                  # pane needs two in the tab, and this check's fresh home has no layout to reopen
@@ -53,7 +53,7 @@ COLUMN = re.compile(r'columns\.push\(\(\s*"([^"]+)"')
 # Only the native macOS menu has this column.
 MAC_ONLY = {"linecon0"}
 
-# Labels menus.rs uses on macOS only: the Cmd+, item there is Settings…, here Preferences….
+# Labels menus.rs uses on macOS only: the Cmd+, item there is Settings…, here Global settings….
 MAC_LABELS = {"Settings…"}
 
 run = {"home": None, "pid": None}
