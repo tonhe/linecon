@@ -786,6 +786,7 @@ impl App {
         self.open_in_new_tab(spec);
         if let Some(entry) = self.focused_pane().and_then(|id| self.panes.get_mut(&id)) {
             entry.quick = true;
+            entry.quick_text = Some(text.trim().to_string());
         }
         true
     }
@@ -834,6 +835,9 @@ impl App {
         let response = response.on_hover_text(quick_connect_help());
         if response.changed() {
             self.quick_connect_error = None;
+        }
+        if std::mem::take(&mut self.focus_quick_connect) {
+            response.request_focus();
         }
         // Focus Sidebar lands on the list when there is one; the tree takes the flag below.
         if self.focus_sidebar && self.config.nodes.is_empty() {

@@ -1,6 +1,7 @@
 //! The questions and failures shown on a pane.
 
 use super::*;
+use std::sync::atomic::Ordering;
 
 /// What a host key question is about, from least to most worrying.
 pub(super) fn host_key_heading(
@@ -96,6 +97,8 @@ pub(super) enum CardAction {
     UseSerialPort(String),
     Close,
     EnableLegacy,
+    /// Close the tab and put what was typed back in the quick connect box.
+    EditQuickConnect(String),
 }
 
 /// What the box under a prompt's fields offers to save.
@@ -377,6 +380,69 @@ fn serial_open_card(
     action
 }
 
+/// Where a connection was going, as `admin@10.20.0.9 port 22`.
+pub(super) fn connection_target(settings: &Settings) -> String {
+    if let Some(line) = settings.get("SerialLine") {
+        return line.to_string();
+    }
+    let host = settings.get("HostName").unwrap_or_default();
+    let mut text = match settings.get("UserName").filter(|u| !u.is_empty()) {
+        Some(user) => format!("{user}@{host}"),
+        None => host.to_string(),
+    };
+    if let Some(port) = settings.get("PortNumber") {
+        text.push_str(&format!(" port {port}"));
+    }
+    text
+}
+
+/// Quick connect text that opens the same connection again, like `telnet://host:2323`, for a
+/// quick tab whose typed text is not known (one restored from an earlier run).
+pub(super) fn quick_connect_text(settings: &Settings) -> String {
+    if let Some(line) = settings.get("SerialLine") {
+        return line.to_string();
+    }
+    let protocol = settings.get("Protocol").unwrap_or("ssh");
+    let host = settings.get("HostName").unwrap_or_default();
+    let mut text = match protocol {
+        "telnet" | "raw" => format!("{protocol}://"),
+        _ => String::new(),
+    };
+    if let Some(user) = settings.get("UserName").filter(|u| !u.is_empty()) {
+        text.push_str(user);
+        text.push('@');
+    }
+    if host.contains(':') {
+        text.push_str(&format!("[{host}]"));
+    } else {
+        text.push_str(host);
+    }
+    let usual = match protocol {
+        "ssh" => Some("22"),
+        "telnet" => Some("23"),
+        _ => None,
+    };
+    if let Some(port) = settings.get("PortNumber").filter(|p| Some(*p) != usual) {
+        text.push(':');
+        text.push_str(port);
+    }
+    text
+}
+
+/// The engine's reason as the end of a sentence: "Network error: Connection refused" reads
+/// as "connection refused".
+fn failure_words(reason: &str) -> String {
+    let reason = reason.strip_prefix("Network error: ").unwrap_or(reason);
+    let mut chars = reason.chars();
+    match (chars.next(), chars.next()) {
+        (Some(first), Some(second)) if first.is_uppercase() && second.is_lowercase() => first
+            .to_lowercase()
+            .chain(reason[first.len_utf8()..].chars())
+            .collect(),
+        _ => reason.to_string(),
+    }
+}
+
 /// The narrowest a question card is drawn in its pane.
 const MIN_CARD_WIDTH: f32 = 240.0;
 
@@ -399,7 +465,9 @@ impl App {
             return;
         }
         // A plain disconnect leaves what is on the screen to read: a bar along the bottom says so.
+        // A connection that never got through has nothing on the screen, so it gets the card.
         if !asking
+            && entry.pane.shared.ever_live.load(Ordering::SeqCst)
             && entry.pane.shared.failure.lock().unwrap().is_none()
             && !entry
                 .pane
@@ -676,6 +744,31 @@ impl App {
                                 reason.as_deref().unwrap_or(""),
                                 chrome,
                             );
+                        } else if !entry.pane.shared.ever_live.load(Ordering::SeqCst) {
+                            ui.label(RichText::new("Couldn't connect").size(15.0));
+                            let target = connection_target(&entry.pane.spec.settings);
+                            let why = reason
+                                .as_deref()
+                                .map_or("it did not answer".to_string(), failure_words);
+                            ui.label(
+                                RichText::new(format!("{target}: {why}")).color(chrome.muted),
+                            );
+                            ui.add_space(6.0);
+                            ui.horizontal_wrapped(|ui| {
+                                if ui.button("Try again").clicked() {
+                                    action = CardAction::Reconnect;
+                                }
+                                if entry.quick && ui.button("Edit…").clicked() {
+                                    action = CardAction::EditQuickConnect(
+                                        entry.quick_text.clone().unwrap_or_else(|| {
+                                            quick_connect_text(&entry.pane.spec.settings)
+                                        }),
+                                    );
+                                }
+                                if ui.button("Close").clicked() {
+                                    action = CardAction::Close;
+                                }
+                            });
                         } else {
                             let text = reason.as_deref().unwrap_or("Session ended");
                             ui.label(RichText::new("Disconnected").size(15.0));
@@ -766,6 +859,13 @@ impl App {
             }
             // Not now: this runs while the layout is being drawn.
             CardAction::Close => self.closing.push(id),
+            CardAction::EditQuickConnect(text) => {
+                self.closing.push(id);
+                self.quick_connect = text;
+                self.quick_connect_error = None;
+                self.focus_quick_connect = true;
+                self.show_sidebar();
+            }
             CardAction::EnableLegacy => {
                 if let Some(session) = session_id {
                     if let Some(o) = self.config.overrides_mut(session) {
@@ -785,5 +885,47 @@ impl App {
                 }
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_target_reads_as_user_host_and_port() {
+        assert_eq!(
+            connection_target(&Settings::ssh("10.20.0.9", 22, "admin")),
+            "admin@10.20.0.9 port 22"
+        );
+        assert_eq!(
+            connection_target(&Settings::telnet("core-sw1", 2323)),
+            "core-sw1 port 2323"
+        );
+    }
+
+    #[test]
+    fn rebuilt_quick_connect_text_opens_the_same_place() {
+        for (settings, text) in [
+            (Settings::ssh("10.20.0.9", 22, "admin"), "admin@10.20.0.9"),
+            (Settings::ssh("10.20.0.9", 2222, ""), "10.20.0.9:2222"),
+            (Settings::telnet("core-sw1", 23), "telnet://core-sw1"),
+            (
+                Settings::raw("2001:db8::1", 7000),
+                "raw://[2001:db8::1]:7000",
+            ),
+        ] {
+            assert_eq!(quick_connect_text(&settings), text);
+            assert!(crate::app::parse_quick_connect(text).is_some(), "{text}");
+        }
+    }
+
+    #[test]
+    fn failure_words_end_a_sentence() {
+        assert_eq!(
+            failure_words("Network error: Connection refused"),
+            "connection refused"
+        );
+        assert_eq!(failure_words("SSH protocol error"), "SSH protocol error");
     }
 }

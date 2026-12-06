@@ -19442,3 +19442,64 @@ fn renaming_a_scheme_to_a_taken_name_is_refused() {
         .any(|l| l.starts_with("Global theme: Campbell")));
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+/// A connection that never got through is not a dropped one: the card says what was tried,
+/// offers to try again, and for a quick connection puts the typed text back to fix.
+#[test]
+fn a_first_connection_that_fails_says_couldnt_connect_and_names_the_target() {
+    use std::time::{Duration, Instant};
+    let port = {
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        listener.local_addr().unwrap().port()
+    };
+    let mut h = harness(App::new(location()));
+    h.run_steps(3);
+    let typed = format!("admin@127.0.0.1:{port}");
+    h.get_by_label("Quick connect").click();
+    h.get_by_label("Quick connect").type_text(&typed);
+    h.run_steps(2);
+    h.key_press(egui::Key::Enter);
+    h.run_steps(2);
+    let deadline = Instant::now() + Duration::from_secs(20);
+    while !h.state().focused_pane_closed_for_test() {
+        assert!(
+            Instant::now() < deadline,
+            "the refused connection never closed"
+        );
+        h.step();
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    h.run_steps(3);
+    h.get_by_label("Couldn't connect");
+    assert!(
+        h.query_by_label_contains(&format!("admin@127.0.0.1 port {port}: "))
+            .is_some(),
+        "the card does not name the target"
+    );
+    assert!(h.query_by_label_contains("Disconnected").is_none());
+    assert!(h.query_by_label("Reconnect").is_none());
+    h.get_by_label("Try again");
+    h.get_by_label("Close");
+    h.get_by_label("Edit…").click();
+    h.run_steps(3);
+    assert_eq!(
+        h.get_by_label("Quick connect").value().as_deref(),
+        Some(typed.as_str())
+    );
+    assert!(has_keyboard(&h, "Quick connect"));
+    assert_eq!(h.state().tab_count_for_test(), 0);
+}
+
+/// A saved session that never connected offers to try again, but has no typed text to edit.
+#[test]
+fn a_saved_session_that_never_connected_offers_no_edit() {
+    let mut s = sample();
+    s.app.add_demo_tab("core-sw1", None, b"");
+    s.app
+        .demo_closed_reason("Network error: Connection refused");
+    let mut h = harness(s.app);
+    h.run_steps(3);
+    h.get_by_label("Couldn't connect");
+    h.get_by_label("Try again");
+    assert!(h.query_by_label("Edit…").is_none());
+}

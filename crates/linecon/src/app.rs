@@ -385,6 +385,8 @@ struct PaneEntry {
     agent_was_live: bool,
     /// Opened from the quick connect box, and not saved yet.
     quick: bool,
+    /// What was typed in the quick connect box to open it, if it was.
+    quick_text: Option<String>,
     /// "Remember this login" is ticked on the prompt card.
     remember_login: bool,
     /// The refusal the tick box was last set for, so it is set once per refused prompt.
@@ -739,6 +741,8 @@ pub struct App {
     quick_connect: String,
     /// Why the last Enter in the quick connect box did nothing. Cleared on the next edit.
     quick_connect_error: Option<&'static str>,
+    /// Put the keyboard in the quick connect box on the next frame.
+    focus_quick_connect: bool,
     palette: Option<(String, usize)>,
     /// The palette is only finding connections, not commands.
     palette_connections_only: bool,
@@ -1178,6 +1182,7 @@ impl App {
             recorded: HashSet::new(),
             quick_connect: String::new(),
             quick_connect_error: None,
+            focus_quick_connect: false,
             palette: None,
             palette_connections_only: false,
             palette_enter_pending: false,
@@ -1862,6 +1867,7 @@ impl App {
             agent: Access::None,
             agent_was_live: false,
             quick: false,
+            quick_text: None,
             remember_login: false,
             ticked_for: Refusal::None,
             pending_login: None,
