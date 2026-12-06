@@ -484,6 +484,22 @@ pub(super) fn pick_list_rows<S: AsRef<str>>(
     (combo.response, picked)
 }
 
+/// Where the Theme list leaves the name it is previewing, for the app to read next frame.
+pub(super) fn theme_preview_id() -> egui::Id {
+    egui::Id::NULL.with("theme-preview")
+}
+
+/// The entry the keyboard is on in the open list `salt`, or `None` when it is closed.
+fn list_highlight(ui: &Ui, salt: &str) -> Option<usize> {
+    let ctx = ui.ctx();
+    let button_id = ui.make_persistent_id(egui::IdSalt::new(salt));
+    if !egui::Popup::is_id_open(ctx, button_id.with("popup")) {
+        return None;
+    }
+    ctx.data(|d| d.get_temp::<ListKeys>(button_id.with("keys")))
+        .map(|k| k.highlight)
+}
+
 /// The entry that `typed` (lowercase) finds, looking on from `highlight`. One letter, or the
 /// same letter again and again, steps to the next entry starting with it; more letters keep
 /// the highlight while it still matches.
@@ -741,6 +757,14 @@ fn terminal_rows(
             o.theme = Some(theme_names[index].to_string());
             changed = true;
         }
+    }
+    // The terminal shows the theme under the highlight while the list is open. It is only
+    // shown: nothing is saved until Enter, and Esc or a click away puts the old one back.
+    if let Some(index) = list_highlight(ui, "theme") {
+        ui.ctx().data_mut(|d| {
+            d.insert_temp(theme_preview_id(), theme_names[index].to_string());
+        });
+        ui.ctx().request_repaint();
     }
     combo.labelled_by(header.label);
     if let Some(font) = font {
@@ -1442,15 +1466,55 @@ fn serial_rows(ui: &mut Ui, r: &Resolved, o: &mut Overrides, chrome: &Chrome) ->
             }
         });
         ui.data_mut(|d| d.insert_temp(state_id, (text, problem)));
-        number_row!(
+        let header = row_header(
             ui,
             "Data bits",
-            r.serial_data_bits,
-            o.serial_data_bits,
-            5..=8,
+            &r.serial_data_bits,
+            o.serial_data_bits.is_some(),
             chrome,
-            changed
         );
+        if header.clear {
+            o.serial_data_bits = None;
+            changed = true;
+        }
+        let data_bits = o.serial_data_bits.unwrap_or(r.serial_data_bits.value);
+        ui.horizontal(|ui| {
+            for value in 5u8..=8 {
+                if ui
+                    .selectable_label(data_bits == value, value.to_string())
+                    .clicked()
+                    && o.serial_data_bits != Some(value)
+                {
+                    o.serial_data_bits = Some(value);
+                    changed = true;
+                }
+            }
+        });
+        let header = row_header(
+            ui,
+            "Stop bits",
+            &r.serial_stop_half_bits,
+            o.serial_stop_half_bits.is_some(),
+            chrome,
+        );
+        if header.clear {
+            o.serial_stop_half_bits = None;
+            changed = true;
+        }
+        // Kept as half bits (2, 3, 4), the way the engine takes them.
+        let stop = o
+            .serial_stop_half_bits
+            .unwrap_or(r.serial_stop_half_bits.value);
+        ui.horizontal(|ui| {
+            for (value, text) in [(2u8, "1"), (3, "1.5"), (4, "2")] {
+                if ui.selectable_label(stop == value, text).clicked()
+                    && o.serial_stop_half_bits != Some(value)
+                {
+                    o.serial_stop_half_bits = Some(value);
+                    changed = true;
+                }
+            }
+        });
         let header = row_header(
             ui,
             "Parity",
@@ -1733,6 +1797,26 @@ impl App {
                     self.show_agent_log();
                 }
                 ui.separator();
+                // Only builds that can update ask. Unanswered shows unticked, and
+                // ticking or unticking answers the first run question.
+                if self.update_key.is_some() {
+                    let mut check = self.config.update_checks == Some(true);
+                    if ui
+                        .checkbox(&mut check, "Check for updates when linecon0 starts")
+                        .changed()
+                    {
+                        self.config.update_checks = Some(check);
+                        changed = true;
+                    }
+                    ui.label(
+                        RichText::new(
+                            "Asks GitHub for a new release. Nothing installs without you \
+                             choosing to.",
+                        )
+                        .color(chrome.muted),
+                    );
+                    ui.separator();
+                }
                 // Stored the other way round, so an old file means "ask".
                 let mut ask = !self.config.skip_close_confirm;
                 if ui
