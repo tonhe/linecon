@@ -183,18 +183,21 @@ def focused():
         return "", ""
 
 
-def open_menu(window, keyboard, title):
-    """Clicks a menu title and returns the buttons that appeared: {name: enabled}."""
+def press(element):
+    """Clicks the middle of an element. The app acts on the pointer as it last saw it, and a
+    click that jumps the pointer and presses at once can arrive before the move, landing where
+    the pointer was. So move onto the element and let the app see it there before pressing."""
     from pywinauto import mouse
-
-    before = buttons(window)
-    # The app opens the menu under the pointer as it last saw it. A click that jumps the pointer
-    # and presses at once can arrive before the move, and open the menu clicked last time, so
-    # move onto the title and let the app see it there before pressing.
-    centre = window.child_window(title=title, control_type="Button", found_index=0).rectangle().mid_point()
+    centre = element.rectangle().mid_point()
     mouse.move(coords=(centre.x, centre.y))
     time.sleep(0.3)
     mouse.click(coords=(centre.x, centre.y))
+
+
+def open_menu(window, keyboard, title):
+    """Clicks a menu title and returns the buttons that appeared: {name: enabled}."""
+    before = buttons(window)
+    press(window.child_window(title=title, control_type="Button", found_index=0))
     # The menu's items appear together; wait for them, and for one more reading to agree.
     end = time.time() + 8
     items, same = {}, 0
@@ -211,13 +214,13 @@ def open_menu(window, keyboard, title):
 def click_item(window, keyboard, title, name):
     """Opens a menu and clicks one of its items. Returns False, with the menu closed, if the
     item is not there."""
-    window.child_window(title=title, control_type="Button", found_index=0).click_input()
+    press(window.child_window(title=title, control_type="Button", found_index=0))
     item = window.child_window(title=name, control_type="Button", found_index=0)
     if not item.exists(timeout=5):
         keyboard.send_keys("{ESC}")
         time.sleep(0.5)
         return False
-    item.click_input()
+    press(item)
     time.sleep(1.5)
     return True
 
@@ -262,7 +265,12 @@ def quick_connect(window, keyboard, device):
     window.set_focus()
     time.sleep(0.5)
     keyboard.send_keys("^+k")
-    time.sleep(1.5)
+    # Type only once the finder's field has the keyboard. A slow frame (the GPU path draws in
+    # software on a machine without one) can keep it from taking the keyboard for a while, and
+    # keys typed before then are lost.
+    if wait_for(lambda: focused()[0], "Edit") != "Edit":
+        print("     the finder's field did not take the keyboard within 10 s", flush=True)
+        return False
     keyboard.send_keys(f"raw://127.0.0.1:{device.port}" + "{ENTER}", pause=0.03)
     return device.connected.wait(20)
 
@@ -379,7 +387,7 @@ def with_sessions(app, window, keyboard, devices, steps):
 
     # The new window comes to the front; the menu row is in the main one.
     in_front(window, pid)
-    window.child_window(title="Window", control_type="Button", found_index=0).click_input()
+    press(window.child_window(title="Window", control_type="Button", found_index=0))
     sub = window.child_window(title="Move Tab to Window", control_type="Button", found_index=0)
     listed = sub.exists(timeout=5)
     steps.check("with two windows, Window has Move Tab to Window", listed, "the entry", "none")
@@ -387,7 +395,7 @@ def with_sessions(app, window, keyboard, devices, steps):
         keyboard.send_keys("{ESC}")
         return
     before = buttons(window)
-    sub.click_input()
+    press(sub)
     end = time.time() + 5
     targets = {}
     while time.time() < end and not targets:
@@ -400,7 +408,7 @@ def with_sessions(app, window, keyboard, devices, steps):
         time.sleep(0.5)
         keyboard.send_keys("{ESC}")
         return
-    window.child_window(title=name, control_type="Button", found_index=0).click_input()
+    press(window.child_window(title=name, control_type="Button", found_index=0))
     time.sleep(1.5)
 
     # The main window is left with no tab: its session items grey out and it has nothing to
