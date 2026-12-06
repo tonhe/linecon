@@ -363,8 +363,14 @@ def run_once(binary, steps):
 
         set_clipboard("menu-paste")
         chord("v", "command down")
-        time.sleep(1)
+        # The paste lands after the app's next frame, which on a slow runner can be later than
+        # a fixed sleep. Wait for the text; the comparison stays exact, and a paste that never
+        # happens still reads empty and fails.
+        end = time.time() + 10
         value = focused(app.pid)[2]
+        while value != "menu-paste" and time.time() < end:
+            time.sleep(0.5)
+            value = focused(app.pid)[2]
         steps.check("Command+V pastes into the field", value == "menu-paste", "'menu-paste'", repr(value))
         set_clipboard("something else")
         chord("a", "command down")
