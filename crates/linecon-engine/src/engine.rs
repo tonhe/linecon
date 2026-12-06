@@ -392,27 +392,40 @@ pub fn convert_key(path: &str, passphrase: &str, out: &str) -> Result<(), KeyCon
     let (path, out) = (text(path)?, text(out)?);
     let passphrase =
         Zeroizing::new(CString::new(passphrase).map_err(|_| KeyConvertError::WrongPassphrase)?);
-    let result = on_engine(move || unsafe {
+    // Only drawing the salt needs the engine thread. The slow part, decrypting the key and
+    // hashing the passphrase for the new file, runs here so no session waits on it.
+    let Some(salt) = on_engine(|| {
+        let mut salt = [0u8; sys::LC_KEY_SALT_LEN];
+        unsafe { sys::lc_key_convert_prepare(salt.as_mut_ptr()) };
+        salt
+    }) else {
+        return Err(KeyConvertError::Failed(
+            "the protocol engine is not running".to_string(),
+        ));
+    };
+    let result = unsafe {
         let mut error: *mut c_char = std::ptr::null_mut();
-        let status =
-            sys::lc_key_convert(path.as_ptr(), passphrase.as_ptr(), out.as_ptr(), &mut error);
+        let status = sys::lc_key_convert(
+            path.as_ptr(),
+            passphrase.as_ptr(),
+            out.as_ptr(),
+            salt.as_ptr(),
+            &mut error,
+        );
         let message = opt_string(error);
         if !error.is_null() {
             sys::lc_free_string(error);
         }
         (status, message)
-    });
+    };
     match result {
-        Some((0, _)) => Ok(()),
-        Some((1, _)) => Err(KeyConvertError::WrongPassphrase),
-        Some((_, message)) => {
+        (0, _) => Ok(()),
+        (1, _) => Err(KeyConvertError::WrongPassphrase),
+        (_, message) => {
             Err(KeyConvertError::Failed(message.unwrap_or_else(|| {
                 "this key could not be read".to_string()
             })))
         }
-        None => Err(KeyConvertError::Failed(
-            "the protocol engine is not running".to_string(),
-        )),
     }
 }
 
