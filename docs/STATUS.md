@@ -119,6 +119,7 @@
   runs, cause unknown, and rerunning the job on a fresh machine passed.
 - The New session dialog scrolls in a short window, so Save and Cancel stay on screen.
 - A paste containing Ctrl+Z or Ctrl+O now asks for confirmation, like one with a line ending.
+- The paste question says "1 line" for one line, and says why it asks: the line ends with Enter, or the text holds Ctrl+Z or Ctrl+O, which the preview shows as ^Z or ^O. The preview numbers each line, keeps a long line on one row (it scrolls sideways) and uses the normal text colour (#201, #202).
 - Dragging to select text starts at the point where the button went down, so a word pressed at its first letter is copied whole.
 - The serial baud rate can be typed (any whole number above zero, Enter to apply) as well as picked from the list, which now also has 300, 460800 and 921600. The box is named Baud rate for screen readers (#301, #302). The session file field is unchanged.
 - The Console preset box in a serial session's settings shows the preset that matches the current baud rate, data bits, parity, stop bits and flow control (or Custom), and highlights it in the open list. It used to read "Choose a cable type" even after a pick (#300). The baud box is tied to its label (#301).
