@@ -256,7 +256,9 @@ pub(super) fn tree_rows(
         let state = match node {
             Node::Session(_) => ui
                 .data(|d| {
-                    d.get_temp::<std::collections::HashMap<Id, crate::pane::Status>>(states_key())
+                    d.get_temp::<std::collections::HashMap<Id, (crate::pane::Status, bool)>>(
+                        states_key(),
+                    )
                 })
                 .and_then(|m| m.get(&id).cloned()),
             Node::Folder(_) => None,
@@ -303,7 +305,7 @@ pub(super) fn tree_rows(
             Node::Session(_) => {
                 // Shape as well as colour: filled when connected, a ring while connecting, a
                 // crossed ring once dropped, a plain muted ring when not open at all.
-                if let Some(status) = &state {
+                if let Some((status, _)) = &state {
                     super::panes::paint_state_dot(
                         ui.painter(),
                         pos2(x + 3.0, y),
@@ -398,7 +400,9 @@ pub(super) fn tree_rows(
             // The whole name when it is cut, and where a session connects.
             // How an open session is doing goes under where it connects.
             let where_to = address.as_ref().map(|text| match &state {
-                Some(status) => format!("{text}\n{}", super::panes::state_words(status)),
+                Some((status, ever_live)) => {
+                    format!("{text}\n{}", super::panes::state_words(status, *ever_live))
+                }
                 None => text.clone(),
             });
             let tip = match (&where_to, cut) {
@@ -1099,22 +1103,28 @@ impl App {
             .collect();
         ui.data_mut(|d| d.insert_temp(transfers_key(), transfers));
         // A session open in several panes shows its best state: connected, then connecting.
-        let mut states: std::collections::HashMap<Id, crate::pane::Status> =
+        // Whether that pane ever connected goes with it, for the words.
+        let mut states: std::collections::HashMap<Id, (crate::pane::Status, bool)> =
             std::collections::HashMap::new();
         for entry in self.panes.values() {
             let Some(id) = entry.pane.spec.session_id else {
                 continue;
             };
             let status = entry.pane.status();
+            let ever_live = entry
+                .pane
+                .shared
+                .ever_live
+                .load(std::sync::atomic::Ordering::SeqCst);
             let rank = |s: &crate::pane::Status| match s {
                 crate::pane::Status::Live => 2,
                 crate::pane::Status::Connecting => 1,
                 crate::pane::Status::Closed { .. } => 0,
             };
             match states.get(&id) {
-                Some(have) if rank(have) >= rank(&status) => {}
+                Some((have, _)) if rank(have) >= rank(&status) => {}
                 _ => {
-                    states.insert(id, status);
+                    states.insert(id, (status, ever_live));
                 }
             }
         }

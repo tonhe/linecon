@@ -427,6 +427,13 @@ impl Pane {
         pane
     }
 
+    /// Stops the engine behind this pane, so a test can set the state it wants without
+    /// the real connection's result landing on top of it later.
+    #[cfg(test)]
+    pub fn stop_engine_for_test(&mut self) {
+        self.stop_pump();
+    }
+
     /// A pane with no connection, for tests and screenshots.
     #[cfg(test)]
     pub fn offline(spec: PaneSpec, repaint: Repaint) -> Self {
