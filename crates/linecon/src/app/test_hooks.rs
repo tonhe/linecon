@@ -1129,6 +1129,17 @@ impl App {
             .is_some()
     }
 
+    pub fn sheet_open_for_test(&self) -> bool {
+        self.sheet_open
+    }
+
+    pub fn login_has_password_for_test(&self, name: &str) -> bool {
+        self.config
+            .identities
+            .iter()
+            .any(|i| i.name == name && i.has_password)
+    }
+
     pub fn close_tab_for_test(&mut self, index: usize) {
         let mut panes = Vec::new();
         self.tabs()[index].layout.panes(&mut panes);

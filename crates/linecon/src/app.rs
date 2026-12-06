@@ -616,6 +616,9 @@ pub struct App {
     change_passphrase: Option<overlays::ChangePassphrase>,
     /// The login a Delete is waiting on an answer for.
     delete_login_ask: Option<Id>,
+    /// A typed password that closing the settings sheet would drop: the login it is for, and
+    /// the session to open once the sheet has closed.
+    unsaved_password_ask: Option<(Id, Option<Id>)>,
     /// The host keys the engine checks against, for the list in the SSH settings. `None`
     /// when the file could not be read.
     known_hosts: Option<Arc<linecon_engine::hostkeys::KnownHostsFile>>,
@@ -1183,6 +1186,7 @@ impl App {
             unlock: None,
             change_passphrase: None,
             delete_login_ask: None,
+            unsaved_password_ask: None,
             known_hosts,
             host_key_list: None,
             host_key_search: String::new(),
@@ -2687,6 +2691,7 @@ impl App {
         self.imported_passphrase_overlay(ctx, chrome);
         self.agent_proposal_overlay(ctx, chrome);
         self.delete_login_overlay(ctx, chrome);
+        self.unsaved_password_overlay(ctx, chrome);
         self.forget_key_overlay(ctx, chrome);
         self.close_ask_overlay(ctx, chrome);
         self.unsaved_overlay(ctx, chrome);
