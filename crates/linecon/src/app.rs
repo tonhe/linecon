@@ -785,10 +785,9 @@ pub struct App {
     revealed: Option<std::path::PathBuf>,
     /// The folder last picked in "Download to...", kept for the rest of the run.
     last_download_dir: Option<std::path::PathBuf>,
-    /// A "Download to..." chooser that is open: the pane, row and kind it is for, and its channel.
     /// How many bells asked for a sound, counted for tests.
     bell_sounds: u32,
-    /// A "Download to..." picker, once it is open.
+    /// A "Download to..." chooser that is open: the pane, row and kind it is for, and its channel.
     download_pick: Option<(
         PaneId,
         String,

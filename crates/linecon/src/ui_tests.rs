@@ -14448,7 +14448,7 @@ fn with_the_bell_off_a_background_tab_is_not_marked() {
 }
 
 #[test]
-fn the_bell_sound_is_off_until_chosen_and_is_rate_limited() {
+fn the_bell_sound_is_off_until_chosen() {
     let mut h = harness(App::new(location()));
     h.run_steps(3);
     let pane = open_bell_device(&mut h);
