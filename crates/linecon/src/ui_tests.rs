@@ -4735,13 +4735,17 @@ fn the_window_comes_back_as_it_was_left_without_connecting() {
     {
         let mut app = App::new(place.clone());
         let lab = app.config.add_folder(None, "Lab").unwrap();
+        // A device that never answers: whatever listens on port 22 of the test machine would
+        // answer at its own pace, and each answer wakes the window for more frames.
+        let mut device = target("127.0.0.1");
+        device.port = Some(silent_device());
         sw1 = app
             .config
-            .add_session(Some(lab), "lab-sw1", target("127.0.0.1"))
+            .add_session(Some(lab), "lab-sw1", device.clone())
             .unwrap();
         sw2 = app
             .config
-            .add_session(Some(lab), "lab-sw2", target("127.0.0.1"))
+            .add_session(Some(lab), "lab-sw2", device)
             .unwrap();
         app.mark_dirty_for_test();
         app.open_saved_for_test(sw1);
@@ -4758,10 +4762,7 @@ fn the_window_comes_back_as_it_was_left_without_connecting() {
     let mut h = harness(app);
     h.run();
     h.get_by_label("Open lab-sw1 and lab-sw2 again").click();
-    // The two tabs start connecting, and how soon each attempt fails depends on the machine,
-    // so the window may not settle in a fixed number of frames. A few frames are enough for
-    // what is checked here.
-    h.run_steps(6);
+    h.run();
     assert_eq!(
         h.state().tab_count_for_test(),
         3,
