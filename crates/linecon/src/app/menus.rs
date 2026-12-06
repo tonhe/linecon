@@ -6,6 +6,8 @@ use super::*;
 pub(super) const RELEASES: &str = "https://github.com/tonhe/linecon/releases";
 pub(super) const ISSUES: &str = "https://github.com/tonhe/linecon/issues";
 pub(super) const HELP: &str = "https://github.com/tonhe/linecon#readme";
+/// The marker an installed update leaves once its card is put away. It brings the card back.
+pub(crate) const RESTART_TO_UPDATE: &str = "Restart to Update";
 
 #[derive(Clone)]
 pub(super) struct MenuEntry {
@@ -142,11 +144,20 @@ pub(super) fn menu_columns(updates: bool, passphrase: bool) -> Vec<MenuColumn> {
         app.push(item("Check for Updates…", None, Command::CheckForUpdates));
     }
     app.push(None);
-    app.push(item(
-        "Preferences…",
-        Some(Chord::Command(",")),
-        Command::GlobalSettings,
-    ));
+    // Current Macs call this item Settings; the File menu elsewhere keeps Preferences.
+    app.push(if cfg!(target_os = "macos") {
+        item(
+            "Settings…",
+            Some(Chord::Command(",")),
+            Command::GlobalSettings,
+        )
+    } else {
+        item(
+            "Preferences…",
+            Some(Chord::Command(",")),
+            Command::GlobalSettings,
+        )
+    });
     if passphrase {
         app.push(item("Change Passphrase…", None, Command::ChangePassphrase));
     }
@@ -253,6 +264,7 @@ pub(super) fn menu_columns(updates: bool, passphrase: bool) -> Vec<MenuColumn> {
         "Session",
         vec![
             item("Reconnect", Some(Chord::Command("R")), Command::Reconnect),
+            item("Disconnect", None, Command::Disconnect),
             item("Send Break", Some(Chord::Command("J")), Command::SendBreak),
             None,
             item("Log Session", None, Command::ToggleLogging),
@@ -368,6 +380,9 @@ impl App {
         let pane = self.focused_pane().and_then(|id| self.panes.get(&id));
         match command {
             Command::ToggleSidebar | Command::FocusSidebar => !self.config.use_session_manager,
+            Command::Disconnect => {
+                pane.is_some_and(|e| !matches!(e.pane.status(), Status::Closed { .. }))
+            }
             Command::Reconnect
             | Command::SendBreak
             | Command::ClearScrollback
@@ -415,15 +430,25 @@ impl App {
         }
     }
 
-    /// The menu row, where menus live inside the window.
+    /// The menu row, where menus live inside the window. F10, or Alt pressed and released on
+    /// its own, moves the keyboard to the first title; leaving the menus gives it back.
     pub(super) fn menu_bar(&mut self, ui: &mut Ui) {
+        let ctx = ui.ctx().clone();
+        let tapped = ctx.input(|i| self.menu_keys.alt_tapped(&i.raw.events));
+        let summoned = take_plain_key(&ctx, Key::F10) || tapped;
+        self.menu_keys_before_drawing(&ctx, summoned);
+
         let mut chosen = None;
         let columns = self.menu_columns();
         let tear_off_problem = self.tear_off_problem(self.current);
         let targets = self.menu_move_targets(self.current);
+        let mut enter = self.menu_keys.enter;
+        let mut titles = Vec::new();
+        let mut popups = Vec::new();
         ui.horizontal_centered(|ui| {
-            for (title, entries) in &columns {
-                ui.menu_button(*title, |ui| {
+            for (index, (title, entries)) in columns.iter().enumerate() {
+                let shown = ui.menu_button(*title, |ui| {
+                    let mut first = None;
                     for entry in entries {
                         match entry {
                             None => {
@@ -443,6 +468,9 @@ impl App {
                                     chosen = Some(entry.command.clone());
                                     ui.close();
                                 }
+                                if enabled && first.is_none() {
+                                    first = Some(response);
+                                }
                             }
                         }
                     }
@@ -456,13 +484,111 @@ impl App {
                             }
                         });
                     }
+                    // Opened from the keyboard: its first item takes the keyboard once the
+                    // menu is really drawn (egui sizes a new popup invisibly first).
+                    if enter == Some(index) && !ui.is_sizing_pass() {
+                        match first {
+                            Some(first) if first.has_focus() => enter = None,
+                            Some(first) => first.request_focus(),
+                            None => enter = None,
+                        }
+                    }
+                });
+                let popup = egui::Popup::default_response_id(&shown.response);
+                // Enter on a focused title opens its menu: go on to the first item.
+                if shown.response.clicked()
+                    && !ui.input(|i| i.pointer.any_click())
+                    && egui::Popup::is_id_open(ui.ctx(), popup)
+                {
+                    enter = Some(index);
+                }
+                titles.push(shown.response.id);
+                popups.push(popup);
+            }
+            if self.update_waiting() {
+                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                    if ui.link(RESTART_TO_UPDATE).clicked() {
+                        chosen = Some(Command::CheckForUpdates);
+                    }
                 });
             }
         });
+        self.menu_keys.enter = enter;
+        self.menu_keys.titles = titles;
+        self.menu_keys.popups = popups;
+        self.menu_keys_after_drawing(&ctx, chosen.is_some());
         if let Some(command) = chosen {
-            let ctx = ui.ctx().clone();
             self.run_command(&ctx, command);
         }
+    }
+
+    /// F10 or an Alt tap enters the menu row (or leaves it, when already there); on a title,
+    /// Left and Right move between titles and Down opens the menu.
+    fn menu_keys_before_drawing(&mut self, ctx: &egui::Context, summoned: bool) {
+        let keys = &mut self.menu_keys;
+        let focused = ctx.memory(|m| m.focused());
+        if summoned {
+            if let Some(back) = keys.active.take() {
+                keys.enter = None;
+                for popup in &keys.popups {
+                    egui::Popup::close_id(ctx, *popup);
+                }
+                give_keyboard_back(ctx, back, focused);
+            } else if let Some(first) = keys.titles.first() {
+                keys.active = Some(focused);
+                keys.last_focus = Some(*first);
+                ctx.memory_mut(|m| m.request_focus(*first));
+            }
+            return;
+        }
+        let Some(index) = focused.and_then(|f| keys.titles.iter().position(|t| *t == f)) else {
+            return;
+        };
+        let count = keys.titles.len();
+        let open = keys.popups.iter().any(|p| egui::Popup::is_id_open(ctx, *p));
+        let step = if take_plain_key(ctx, Key::ArrowRight) {
+            Some(1)
+        } else if take_plain_key(ctx, Key::ArrowLeft) {
+            Some(count - 1)
+        } else {
+            None
+        };
+        if let Some(step) = step {
+            let next = (index + step) % count;
+            ctx.memory_mut(|m| {
+                m.move_focus(egui::FocusDirection::None);
+                m.request_focus(keys.titles[next]);
+            });
+            keys.enter = None;
+            if open {
+                egui::Popup::open_id(ctx, keys.popups[next]);
+            }
+        } else if !open && take_plain_key(ctx, Key::ArrowDown) {
+            ctx.memory_mut(|m| m.move_focus(egui::FocusDirection::None));
+            egui::Popup::open_id(ctx, keys.popups[index]);
+            keys.enter = Some(index);
+        }
+    }
+
+    /// Once the keyboard leaves the menus, it goes back where it came from: on Esc, when a
+    /// command is picked, or when the menu it was in closes. It stays wherever Tab or a click
+    /// put it.
+    fn menu_keys_after_drawing(&mut self, ctx: &egui::Context, chosen: bool) {
+        let keys = &mut self.menu_keys;
+        let Some(back) = keys.active else {
+            return;
+        };
+        let focused = ctx.memory(|m| m.focused());
+        let open = keys.popups.iter().any(|p| egui::Popup::is_id_open(ctx, *p));
+        let on_title = focused.is_some_and(|f| keys.titles.contains(&f));
+        if chosen || !(open || on_title) {
+            keys.active = None;
+            keys.enter = None;
+            if chosen || focused.is_none() || focused == keys.last_focus {
+                give_keyboard_back(ctx, back, focused);
+            }
+        }
+        keys.last_focus = focused;
     }
 
     /// How a native menu item should look now, from the same answers the window's menus use.
@@ -489,6 +615,7 @@ impl App {
         crate::native_menu::refresh(
             |command| self.native_item_state(command),
             &self.menu_move_targets(self.front()),
+            self.update_waiting(),
         );
     }
 
@@ -566,6 +693,80 @@ impl App {
             });
         if close {
             self.about_open = false;
+        }
+    }
+}
+
+/// Keyboard access to the menu row (Windows and Linux; macOS has its own menu bar).
+#[derive(Default)]
+pub(super) struct MenuKeys {
+    /// The keyboard is in the menu row; it goes back to this widget (or nowhere) afterwards.
+    active: Option<Option<egui::Id>>,
+    /// Where the keyboard was at the end of the last frame while in the menus.
+    last_focus: Option<egui::Id>,
+    /// The menu opened from the keyboard whose first item still has to take the keyboard.
+    enter: Option<usize>,
+    /// Last frame's titles and their menus' popup ids, in order.
+    titles: Vec<egui::Id>,
+    popups: Vec<egui::Id>,
+    /// Alt went down on its own and nothing has happened since.
+    alt_armed: bool,
+    /// The modifiers held after the last event seen.
+    modifiers: Modifiers,
+}
+
+impl MenuKeys {
+    /// Whether Alt was pressed and released with no other key, text, click or scroll between,
+    /// which is how Windows users reach a menu bar. Reads the raw events, which earlier code
+    /// cannot have consumed.
+    fn alt_tapped(&mut self, events: &[egui::Event]) -> bool {
+        let mut tapped = false;
+        for event in events {
+            match event {
+                // The system may report the same modifiers again; that changes nothing.
+                egui::Event::ModifiersChanged(now) if *now == self.modifiers => {}
+                egui::Event::ModifiersChanged(now) => {
+                    if *now == Modifiers::ALT && !self.modifiers.any() {
+                        self.alt_armed = true;
+                    } else if !now.any() {
+                        tapped |= self.alt_armed && self.modifiers == Modifiers::ALT;
+                        self.alt_armed = false;
+                    } else {
+                        self.alt_armed = false;
+                    }
+                    self.modifiers = *now;
+                }
+                egui::Event::PointerMoved(_)
+                | egui::Event::MouseMoved(_)
+                | egui::Event::PointerGone => {}
+                _ => self.alt_armed = false,
+            }
+        }
+        tapped
+    }
+}
+
+/// Takes a press of `key` with no modifier at all. egui's `consume_key` would also take it
+/// with Shift or Alt held, and those combinations belong to the device or the file browser.
+fn take_plain_key(ctx: &egui::Context, key: Key) -> bool {
+    ctx.input_mut(|i| {
+        let before = i.events.len();
+        i.events.retain(|event| {
+            !matches!(event, egui::Event::Key { key: k, pressed: true, modifiers, .. }
+                if *k == key && modifiers.is_none())
+        });
+        i.events.len() != before
+    })
+}
+
+/// Gives the keyboard back to `back`, or takes it off the menus when it came from nowhere.
+fn give_keyboard_back(ctx: &egui::Context, back: Option<egui::Id>, focused: Option<egui::Id>) {
+    match back {
+        Some(id) => ctx.memory_mut(|m| m.request_focus(id)),
+        None => {
+            if let Some(id) = focused {
+                ctx.memory_mut(|m| m.surrender_focus(id));
+            }
         }
     }
 }
