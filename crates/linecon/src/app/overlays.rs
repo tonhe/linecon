@@ -23,6 +23,8 @@ pub(super) struct PaletteItem {
     /// from the left of the folders. Empty for a command.
     pub(super) path: String,
     pub(super) place: String,
+    /// For a theme: its colours, drawn at the start of the row.
+    pub(super) swatch: Option<[crate::themes::Rgb8; 6]>,
     pub(super) command: Command,
 }
 
@@ -436,6 +438,7 @@ impl App {
                 hint: hint.to_string(),
                 path: String::new(),
                 place: String::new(),
+                swatch: None,
                 command,
             });
         };
@@ -740,6 +743,7 @@ impl App {
                     .collect(),
                 path: String::new(),
                 place: String::new(),
+                swatch: None,
                 command: Command::RunSnippet(snippet.text.clone()),
             });
         }
@@ -766,6 +770,7 @@ impl App {
                     hint: theme_kind(theme),
                     path: String::new(),
                     place: String::new(),
+                    swatch: Some(theme.swatch()),
                     command: Command::SetSessionTheme(id, theme.name.clone()),
                 });
             }
@@ -781,6 +786,7 @@ impl App {
                 hint: theme_kind(theme),
                 path: String::new(),
                 place: String::new(),
+                swatch: Some(theme.swatch()),
                 command: Command::SetTheme(theme.name.clone()),
             });
         }
@@ -816,6 +822,7 @@ impl App {
                             },
                             path: path.to_string(),
                             place: place.clone(),
+                            swatch: None,
                             command: Command::Open(s.id),
                         });
                     }
@@ -863,6 +870,7 @@ impl App {
             hint: "new".to_string(),
             path: String::new(),
             place: String::new(),
+            swatch: None,
             command: Command::QuickConnect(typed.to_string()),
         });
         let mut matches: Vec<&PaletteItem> = items
@@ -980,7 +988,11 @@ impl App {
                                     }
                                     let name_font = FontId::proportional(13.5);
                                     let place_font = FontId::proportional(12.0);
-                                    let room = rect.width() - 16.0;
+                                    let cell = vec2(8.0, 12.0);
+                                    let shift = item
+                                        .swatch
+                                        .map_or(0.0, |sw| cell.x * sw.len() as f32 + 8.0);
+                                    let room = rect.width() - 16.0 - shift;
                                     let (name, place) = palette_row_text(
                                         item,
                                         room,
@@ -988,8 +1000,19 @@ impl App {
                                         &|t| measure(ctx, t, &place_font),
                                     );
                                     let clip = ui.painter().with_clip_rect(rect);
+                                    if let Some(swatch) = item.swatch {
+                                        let mut at = rect.left_center() + vec2(8.0, -cell.y / 2.0);
+                                        for c in swatch {
+                                            clip.rect_filled(
+                                                egui::Rect::from_min_size(at, cell),
+                                                0.0,
+                                                Color32::from_rgb(c.0, c.1, c.2),
+                                            );
+                                            at.x += cell.x;
+                                        }
+                                    }
                                     clip.text(
-                                        rect.left_center() + vec2(8.0, 0.0),
+                                        rect.left_center() + vec2(8.0 + shift, 0.0),
                                         Align2::LEFT_CENTER,
                                         &name,
                                         name_font,
@@ -1849,6 +1872,7 @@ mod row_tests {
             hint: "can type without asking, until it disconnects".into(),
             path: String::new(),
             place: String::new(),
+            swatch: None,
             command: Command::SetAgentAccess(crate::mcp::Access::Control),
         };
         let width = |t: &str| t.chars().count() as f32 * 7.0;

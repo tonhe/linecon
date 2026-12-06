@@ -16537,6 +16537,30 @@ fn moving_through_the_theme_list_previews_a_theme_and_esc_puts_the_old_one_back(
 }
 
 #[test]
+fn pointing_at_a_theme_in_the_list_previews_it_and_esc_puts_the_old_one_back() {
+    let names = theme_list();
+    let mut h = theme_box_focused(&names[1]);
+    press(&mut h, egui::Key::ArrowDown);
+    h.run_steps(2);
+    let target = &names[3];
+    h.get_all_by_role_and_label(egui::accesskit::Role::Button, target.as_str())
+        .next()
+        .expect("the entry is listed")
+        .hover();
+    h.run_steps(3);
+    assert_eq!(
+        h.state().theme_preview_for_test().map(String::from),
+        Some(target.clone()),
+        "pointing at an entry previews it"
+    );
+    assert_eq!(chosen_theme(&h), Some(names[1].clone()));
+    press(&mut h, egui::Key::Escape);
+    h.run_steps(2);
+    assert_eq!(h.state().theme_preview_for_test(), None);
+    assert_eq!(chosen_theme(&h), Some(names[1].clone()));
+}
+
+#[test]
 fn typing_in_an_open_dropdown_list_jumps_to_an_entry_starting_with_it() {
     let names = theme_list();
     let starts = |prefix: &str| {
@@ -16994,6 +17018,25 @@ fn the_palette_offers_a_theme_for_the_session_and_a_global_one() {
     let root = h.state().config.resolve_root().theme.value;
     assert!(labels.contains(&format!("Global theme: {root} (in use)")));
     assert!(!labels.iter().any(|l| l.starts_with("Theme: ")));
+}
+
+/// Every theme entry in the palette shows the theme's colours; no other entry does (#286).
+#[test]
+fn the_palette_shows_a_swatch_on_theme_entries_only() {
+    let mut s = sample();
+    s.app.add_demo_tab("core-sw1", Some(s.core_sw), b"");
+    let mut h = harness(s.app);
+    h.run_steps(3);
+    let is_theme =
+        |l: &str| l.starts_with("Global theme: ") || l.starts_with("Theme for this session: ");
+    let rows = h.state().palette_swatches_for_test();
+    let themes: Vec<_> = rows.iter().filter(|(l, _)| is_theme(l)).collect();
+    assert!(themes.len() > 20, "{} theme entries", themes.len());
+    assert!(themes.iter().all(|(_, swatch)| *swatch), "{themes:?}");
+    assert!(rows
+        .iter()
+        .filter(|(l, _)| !is_theme(l))
+        .all(|(_, swatch)| !*swatch));
 }
 
 /// With no session in front there is nothing to set a theme on, so only global ones show.

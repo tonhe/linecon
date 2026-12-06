@@ -360,6 +360,14 @@ impl App {
             .collect()
     }
 
+    /// The palette entries that show a theme's colours: (label, whether the swatch is there).
+    pub fn palette_swatches_for_test(&self) -> Vec<(String, bool)> {
+        self.palette_items()
+            .into_iter()
+            .map(|i| (i.label, i.swatch.is_some()))
+            .collect()
+    }
+
     pub fn tab_agent_level_for_test(&self, index: usize) -> Access {
         self.tab_agent_level(index)
     }
