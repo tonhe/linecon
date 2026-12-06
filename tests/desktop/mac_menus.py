@@ -43,12 +43,13 @@ ALWAYS = [("File", "New Tab"), ("File", "Find or Connect…"), ("Session", "Open
 
 MARK = "✓"
 
-# The stock items every Mac program has, by menu and label, with the key and modifiers each
-# should carry (modifiers as in MODIFIERS: 0 is Command alone, 4 is Control+Command), or None.
-# The app menu goes by the program's name, so it is None here.
-STOCK = [(None, "Settings…", ",", "0"), ("Window", "Minimize", "M", "0"),
+# The stock items every Mac program has, by menu and label, with the key and the modifiers it
+# may carry (as in MODIFIERS: 0 is Command alone, 4 is Control+Command), or None. AppKit picks
+# Enter Full Screen's key itself: Control+Command+F, or Fn+F (24: Fn, no Command) on Macs that
+# have the Globe key shortcut. The app menu goes by the program's name, so it is None here.
+STOCK = [(None, "Settings…", ",", {"0"}), ("Window", "Minimize", "M", {"0"}),
          ("Window", "Zoom", None, None), ("Window", "Bring All to Front", None, None),
-         ("View", "Enter Full Screen", "F", "4")]
+         ("View", "Enter Full Screen", "F", {"4", "24"})]
 
 MENUS_RS = os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "..", "crates", "linecon",
                         "src", "app", "menus.rs")
@@ -473,9 +474,9 @@ def stock_items(items, steps):
             got_menu, got_char, got_mods = item[0], item[1], item[2]
             in_menu = got_menu == menu if menu else got_menu not in ("File", "Edit", "View", "Window")
             ok = in_menu and (char is None or (got_char.lower() == char.lower()
-                                                         and got_mods == mods))
+                                                         and got_mods in mods))
             seen = f"in {got_menu}, char {got_char!r}, modifiers {got_mods or 'none'}"
-        want = f"in {menu or 'the app menu'}" + (f", char {char!r}, modifiers {mods}" if char else "")
+        want = f"in {menu or 'the app menu'}" + (f", char {char!r}, modifiers {' or '.join(sorted(mods))}" if char else "")
         steps.check(f"{menu or 'the app menu'} > {label} is there", ok, want, seen)
     steps.check("no item is still called Preferences…", "Preferences…" not in items,
                 "Settings… only", "a Preferences… item")
