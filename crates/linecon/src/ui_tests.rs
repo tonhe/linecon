@@ -620,6 +620,47 @@ fn stop_retrying_keeps_the_tab_and_ends_the_countdown() {
     }
 }
 
+/// While the window is minimized or covered, eframe calls only `App::logic`. A dropped
+/// connection must still come back then, not wait for the window to be shown again.
+#[test]
+fn a_dropped_connection_reconnects_while_the_window_is_hidden() {
+    use std::io::Write;
+    use std::time::{Duration, Instant};
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let port = listener.local_addr().unwrap().port();
+    let (tx, rx) = std::sync::mpsc::channel();
+    std::thread::spawn(move || {
+        let (mut first, _) = listener.accept().unwrap();
+        first.write_all(b"first\r\n").unwrap();
+        std::thread::sleep(Duration::from_millis(200));
+        drop(first);
+        while let Ok((stream, _)) = listener.accept() {
+            let _ = tx.send(());
+            std::mem::forget(stream);
+        }
+    });
+    let mut h = harness(App::new(location()));
+    h.run_steps(3);
+    h.state_mut().quick_open(&format!("raw://127.0.0.1:{port}"));
+    h.state_mut().set_focused_auto_reconnect_for_test();
+    h.run_steps(2);
+    // From here on the window is covered: no more ui passes, only logic.
+    let ctx = h.ctx.clone();
+    let mut input = egui::RawInput::default();
+    let root = input.viewports.entry(egui::ViewportId::ROOT).or_default();
+    root.minimized = Some(false);
+    root.occluded = Some(true);
+    let mut frame = eframe::Frame::_new_kittest();
+    let deadline = Instant::now() + Duration::from_secs(20);
+    while rx.try_recv().is_err() {
+        assert!(Instant::now() < deadline, "never reconnected while hidden");
+        let _ = ctx.run_logic(&input, |ctx| {
+            eframe::App::logic(h.state_mut(), ctx, &mut frame);
+        });
+        std::thread::sleep(Duration::from_millis(20));
+    }
+}
+
 /// A console server dropping the connection comes back by itself.
 #[test]
 fn a_dropped_connection_reconnects_when_asked_to() {
