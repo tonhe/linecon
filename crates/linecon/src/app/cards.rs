@@ -286,8 +286,10 @@ pub(super) fn failure_card(
     ui.add_space(6.0);
     let empty = linecon_engine::negotiation::ServerOffer::default();
     let offer = failure.offer.as_ref().unwrap_or(&empty);
+    // Leaves room under the list for the buttons, so a short pane scrolls the list instead.
+    let list_height = (ui.available_height() - 90.0).clamp(60.0, 320.0);
     egui::ScrollArea::vertical()
-        .max_height(320.0)
+        .max_height(list_height)
         .show(ui, |ui| {
             let rows = [
                 ("Key exchange", &offer.kex, &failure.allowed_kex),
@@ -327,7 +329,8 @@ pub(super) fn failure_card(
             }
         });
     ui.add_space(6.0);
-    ui.horizontal(|ui| {
+    // Wraps, so in a narrow pane Close goes under the retry button rather than off the edge.
+    ui.horizontal_wrapped(|ui| {
         if ui.button("Allow legacy algorithms and retry").clicked() {
             action = CardAction::EnableLegacy;
         }

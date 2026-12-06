@@ -34,6 +34,9 @@ pub struct ImportResult {
     pub source: String,
     pub sessions: Vec<Imported>,
     pub skipped: usize,
+    /// SSH config `Host` entries whose names are all patterns, such as `Host *`. They set
+    /// defaults and name no host, so they make no session.
+    pub wildcard_hosts: usize,
 }
 
 /// A path on a network share. On Windows, opening one signs in to its server as the user, so
@@ -391,6 +394,10 @@ pub fn parse_ssh_config(text: &str) -> ImportResult {
     };
     let mut result = ImportResult {
         source: "SSH config".to_string(),
+        wildcard_hosts: blocks
+            .iter()
+            .filter(|b| !b.names.is_empty() && b.names.iter().all(|n| is_pattern(n)))
+            .count(),
         ..Default::default()
     };
     let mut seen = std::collections::HashSet::new();
@@ -479,8 +486,7 @@ pub fn read_limited(path: &std::path::Path) -> std::io::Result<Vec<u8>> {
     file.take(MAX_IMPORT_FILE + 1).read_to_end(&mut data)?;
     if data.len() as u64 > MAX_IMPORT_FILE {
         return Err(std::io::Error::other(format!(
-            "{} is larger than {} MB, too large to be a settings file",
-            path.display(),
+            "it is larger than {} MB, too large to be a settings file",
             MAX_IMPORT_FILE / (1024 * 1024)
         )));
     }
@@ -1053,6 +1059,7 @@ pub fn import_path(path: &Path) -> Result<Option<ImportResult>, String> {
             source: "SecureCRT".to_string(),
             sessions: session.into_iter().collect(),
             skipped,
+            wildcard_hosts: 0,
         }));
     }
     if is_putty_file(&text) {
@@ -1062,6 +1069,7 @@ pub fn import_path(path: &Path) -> Result<Option<ImportResult>, String> {
             source: "PuTTY".to_string(),
             sessions: session.into_iter().collect(),
             skipped,
+            wildcard_hosts: 0,
         }));
     }
     let looks_like_ssh = text.lines().any(|l| {
@@ -1602,6 +1610,14 @@ mod tests {
     use super::*;
 
     #[test]
+    fn an_ssh_config_counts_its_wildcard_only_hosts() {
+        let result =
+            parse_ssh_config("Host *\n  User admin\nHost *.lab !x\nHost r1\n  HostName 10.0.0.1\n");
+        assert_eq!(result.wildcard_hosts, 2);
+        assert_eq!(result.sessions.len(), 1);
+    }
+
+    #[test]
     fn ssh_config_patterns_match_like_ssh() {
         let cases = [
             ("*", "anything", true),
@@ -1884,6 +1900,7 @@ Match host never\n    User matched\n";
             source: "PuTTY".into(),
             sessions: vec![s],
             skipped: 0,
+            wildcard_hosts: 0,
         };
         apply(&mut config, &result).unwrap();
         fn find(nodes: &[Node]) -> Option<&crate::SessionEntry> {
@@ -2128,6 +2145,7 @@ host = "other.example"
                 ..Default::default()
             }],
             skipped: 0,
+            wildcard_hosts: 0,
         };
         apply(&mut config, &result).unwrap();
         let resolved = config.resolve(imported_session(&config, "h")).unwrap();
@@ -2160,6 +2178,7 @@ host = "other.example"
                 session("f", "02:bb", "shared"),
             ],
             skipped: 0,
+            wildcard_hosts: 0,
         };
         let mut config = Config::default();
         let (_, passwords) = apply_with_passwords(&mut config, &result).unwrap();
@@ -2371,6 +2390,7 @@ host = "other.example"
                 session("B", "s4", ""),
             ],
             skipped: 0,
+            wildcard_hosts: 0,
         };
         let root = apply(&mut config, &result).unwrap();
         assert_eq!(config.find(root).unwrap().name(), "Imported from Test");
@@ -2447,6 +2467,7 @@ host = "other.example"
                 })
                 .collect(),
             skipped: 0,
+            wildcard_hosts: 0,
         }
     }
 

@@ -78,6 +78,26 @@ fn visible_rows(nodes: &[Node], parent: Option<Id>, out: &mut Vec<(Id, Option<Id
     }
 }
 
+/// A row's name on one line, ended with "…" when it is wider than `room`.
+fn row_name_job(
+    name: &str,
+    font: FontId,
+    color: egui::Color32,
+    room: f32,
+) -> egui::text::LayoutJob {
+    let mut job = egui::text::LayoutJob::simple_singleline(name.to_string(), font, color);
+    job.wrap.max_width = room.max(12.0);
+    job.wrap.max_rows = 1;
+    job.wrap.break_anywhere = true;
+    job.wrap.overflow_character = Some('…');
+    job
+}
+
+/// Whether laying the name out dropped some of it (the layout ends it with "…").
+fn name_is_cut(galley: &egui::Galley) -> bool {
+    galley.elided
+}
+
 /// A row menu opened from the keyboard: the row, where the menu sits, and its first item
 /// once that has taken the keyboard.
 #[derive(Clone, Copy)]
@@ -226,9 +246,6 @@ pub(super) fn tree_rows(
             }
             Node::Folder(_) => None,
         };
-        if let Some(text) = &address {
-            response = response.on_hover_text(text);
-        }
         // A session with a file transfer going says so, whichever tab it is in.
         let transfer = match node {
             Node::Session(_) => ui
@@ -298,6 +315,9 @@ pub(super) fn tree_rows(
                 pos2(text_x, rect.top() + 2.0),
                 pos2(rect.right() - 4.0, rect.bottom() - 2.0),
             );
+            if let Some(text) = &address {
+                response = response.on_hover_text(text);
+            }
             let mut child = ui.new_child(UiBuilder::new().max_rect(edit_rect));
             let name = &mut renaming.as_mut().unwrap().1;
             let response = child.add(TextEdit::singleline(name).desired_width(edit_rect.width()));
@@ -320,36 +340,53 @@ pub(super) fn tree_rows(
             } else {
                 chrome.text
             };
-            ui.painter().text(
-                pos2(text_x, y),
-                Align2::LEFT_CENTER,
-                node.name(),
-                FontId::proportional(13.5),
-                color,
-            );
-            if let Node::Session(session) = node {
-                let tag = match session.target.protocol {
+            let tag = match node {
+                Node::Session(session) => match session.target.protocol {
                     Protocol::Ssh => "",
                     Protocol::Telnet => "telnet",
                     Protocol::Serial => "serial",
                     Protocol::Raw => "raw",
-                };
-                let tag_galley = ui.painter().layout_no_wrap(
-                    tag.to_string(),
-                    FontId::proportional(11.0),
-                    chrome.muted,
-                );
-                let tag_right = tag_anchor(rect).x;
+                },
+                Node::Folder(_) => "",
+            };
+            let tag_galley = ui.painter().layout_no_wrap(
+                tag.to_string(),
+                FontId::proportional(11.0),
+                chrome.muted,
+            );
+            let tag_right = tag_anchor(rect).x;
+            // The name stops before the protocol tag and the settings button.
+            let name_limit = if tag.is_empty() {
+                tag_right - 4.0
+            } else {
+                tag_right - tag_galley.size().x - 8.0
+            };
+            let name_galley = ui.painter().layout_job(row_name_job(
+                node.name(),
+                FontId::proportional(13.5),
+                color,
+                name_limit - text_x,
+            ));
+            let cut = name_is_cut(&name_galley);
+            let name_width = name_galley.size().x;
+            ui.painter().galley(
+                pos2(text_x, y - name_galley.size().y / 2.0),
+                name_galley,
+                color,
+            );
+            // The whole name when it is cut, and where a session connects.
+            let tip = match (&address, cut) {
+                (Some(address), true) => Some(format!("{}\n{address}", node.name())),
+                (Some(address), false) => Some(address.clone()),
+                (None, true) => Some(node.name().to_string()),
+                (None, false) => None,
+            };
+            if let Some(tip) = tip {
+                response = response.on_hover_text(tip);
+            }
+            if let Node::Session(_) = node {
                 if let (true, Some(address)) = (info.wide, &address) {
-                    let name_end = text_x
-                        + ui.painter()
-                            .layout_no_wrap(
-                                node.name().to_string(),
-                                FontId::proportional(13.5),
-                                color,
-                            )
-                            .size()
-                            .x;
+                    let name_end = text_x + name_width;
                     // Clear of the name and the tag; the tag already stays clear of the button.
                     let from = name_end + 16.0;
                     let to = tag_right - tag_galley.size().x - 8.0;
@@ -828,7 +865,7 @@ impl App {
                 self.inspector = Some(InspectTarget::Root);
             }
             if ui.button("‹").on_hover_text("Hide the sidebar").clicked() {
-                self.sidebar_open = false;
+                self.hide_sidebar();
             }
         });
         ui.add_space(4.0);
@@ -882,10 +919,32 @@ impl App {
     }
 
     /// Errors and what just happened.
-    pub(super) fn status_messages(&self, ui: &mut Ui, chrome: &Chrome) {
-        for message in self.error.iter() {
+    pub(super) fn status_messages(&mut self, ui: &mut Ui, chrome: &Chrome) {
+        if let Some(message) = &self.error {
+            let detail = self
+                .error_detail
+                .as_ref()
+                .filter(|(for_message, _)| for_message == message)
+                .map(|(_, detail)| detail.clone());
+            let mut dismiss = false;
             ui.add_space(4.0);
-            ui.label(RichText::new(message).color(chrome.danger).small());
+            ui.horizontal_top(|ui| {
+                let button = ui.small_button("x").on_hover_text("Dismiss");
+                button
+                    .widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, "Dismiss"));
+                dismiss = button.clicked();
+                let label = ui.add(
+                    egui::Label::new(RichText::new(message).color(chrome.danger).small()).wrap(),
+                );
+                if let Some(detail) = detail {
+                    label.on_hover_text(detail);
+                }
+            });
+            if dismiss {
+                self.error = None;
+                self.error_detail = None;
+                self.error_expires = None;
+            }
         }
         if let Some(message) = &self.info {
             ui.add_space(4.0);
@@ -1805,6 +1864,40 @@ fn tally(
 
 #[cfg(test)]
 mod tests {
+    /// The name is laid out to stop inside its room, with an ellipsis when cut (#180).
+    #[test]
+    fn a_long_row_name_is_cut_with_an_ellipsis_inside_its_room() {
+        let ctx = egui::Context::default();
+        let mut out = ctx.run_ui(Default::default(), |ui| {
+            let ctx = ui.ctx().clone();
+            let font = egui::FontId::proportional(13.5);
+            let long = "dist-sw-north-bldg14-fl3-rack2-uplink";
+            let cut = ctx.fonts_mut(|f| {
+                f.layout_job(super::row_name_job(
+                    long,
+                    font.clone(),
+                    egui::Color32::WHITE,
+                    90.0,
+                ))
+            });
+            assert!(cut.elided, "the long name was not cut");
+            assert!(cut.rows[0].glyphs.last().is_some_and(|g| g.chr == '…'));
+            assert!(cut.size().x <= 90.5, "{}", cut.size().x);
+            let whole = ctx.fonts_mut(|f| {
+                f.layout_job(super::row_name_job(
+                    "sw1",
+                    font.clone(),
+                    egui::Color32::WHITE,
+                    90.0,
+                ))
+            });
+            assert_eq!(whole.text(), "sw1");
+            assert!(super::name_is_cut(&cut));
+            assert!(!super::name_is_cut(&whole));
+        });
+        out.textures_delta.clear();
+    }
+
     use super::*;
 
     #[test]
