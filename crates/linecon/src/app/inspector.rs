@@ -186,12 +186,13 @@ pub(super) fn target_editor(
             .changed();
         let port_label = label(ui, "Port");
         let mut port = target.port.map(|p| p.to_string()).unwrap_or_default();
-        let default_port = target.protocol.default_port().to_string();
+        // Empty means the protocol's default; the hint says so, so it doesn't look unset.
+        let default_port = format!("{} (default)", target.protocol.default_port());
         if ui
             .add(
                 TextEdit::singleline(&mut port)
                     .hint_text(default_port)
-                    .desired_width(90.0),
+                    .desired_width(110.0),
             )
             .labelled_by(port_label)
             .changed()
