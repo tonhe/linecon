@@ -219,11 +219,12 @@ impl App {
                             self.focus_first_manager_row(&ctx);
                         }
                     }
+                    ui.label("Search");
                     let search = ui.add(
                         TextEdit::singleline(&mut self.manager_search)
                             .id(search_id())
                             .hint_text("Search sessions")
-                            .desired_width(ui.available_width() * 0.55),
+                            .desired_width(f32::INFINITY),
                     );
                     ui.ctx().accesskit_node_builder(search.id, |node| {
                         node.set_label("Search sessions")
@@ -243,16 +244,35 @@ impl App {
                         self.manager_wants_focus =
                             ui.input(|i| i.viewport().focused) == Some(false);
                     }
+                });
+                ui.add_space(4.0);
+                ui.horizontal(|ui| {
+                    ui.label("Connect to");
+                    // The button sits after the box, so the box is sized to leave room for it.
+                    let button_w = ui.fonts_mut(|f| {
+                        f.layout_no_wrap(
+                            "Connect".into(),
+                            egui::TextStyle::Button.resolve(ui.style()),
+                            Color32::WHITE,
+                        )
+                        .size()
+                        .x
+                    }) + ui.spacing().button_padding.x * 2.0;
                     let connect = ui.add(
                         TextEdit::singleline(&mut self.quick_connect)
                             .id(egui::Id::unique("linecon-manager-connect"))
                             .hint_text("user@host:port")
-                            .desired_width(f32::INFINITY),
+                            .desired_width(
+                                (ui.available_width() - button_w - ui.spacing().item_spacing.x)
+                                    .max(40.0),
+                            ),
                     );
+                    let go = ui.button("Connect");
                     // The placeholder is not read out, so the box needs a name of its own.
                     ui.ctx()
                         .accesskit_node_builder(connect.id, |node| node.set_label("Quick connect"));
-                    if connect.lost_focus() && ui.input(|i| i.key_pressed(Key::Enter)) {
+                    let enter = connect.lost_focus() && ui.input(|i| i.key_pressed(Key::Enter));
+                    if go.clicked() || enter {
                         let text = self.quick_connect.clone();
                         if self.quick_connect_to(&text) {
                             self.quick_connect.clear();
