@@ -20759,6 +20759,70 @@ fn renaming_a_scheme_to_a_taken_name_is_refused() {
     let _ = std::fs::remove_dir_all(&dir);
 }
 
+/// The close buttons in the tab bar, by where they are.
+fn tab_close_buttons(h: &Harness<'static, App>) -> Vec<egui::Rect> {
+    use egui_kittest::kittest::NodeT;
+    h.query_all_by_label("×")
+        .filter(|n| n.accesskit_node().description() == Some("Close this tab".into()))
+        .map(|n| n.rect())
+        .collect()
+}
+
+/// The open tab stands out and has its "×" right after the title; the others show theirs
+/// only under the pointer (#128).
+#[test]
+fn a_tabs_close_button_sits_by_its_title() {
+    let mut s = sample();
+    s.app.add_demo_tab("first", None, b"");
+    s.app.add_demo_tab("second", None, b"");
+    s.app.add_demo_tab("third", None, b"");
+    let mut h = harness(s.app);
+    h.run_steps(3);
+    let title = h.get_by_label("third").rect();
+    let closes = tab_close_buttons(&h);
+    assert_eq!(
+        closes.len(),
+        1,
+        "only the open tab shows its close button: {closes:?}"
+    );
+    let gap = closes[0].center().x - title.right();
+    assert!(
+        gap > 0.0 && gap < 24.0,
+        "the close button is {gap} from the title {title:?}: {closes:?}"
+    );
+
+    // Under the pointer, another tab shows its own, as close to its title.
+    h.get_by_label("first").hover();
+    h.run_steps(3);
+    let first = h.get_by_label("first").rect();
+    let closes = tab_close_buttons(&h);
+    assert_eq!(closes.len(), 2, "{closes:?}");
+    let near = closes
+        .iter()
+        .find(|c| c.center().x > first.right() && c.center().x - first.right() < 24.0);
+    assert!(near.is_some(), "no close button by {first:?}: {closes:?}");
+
+    // A middle click closes a tab, as the button does.
+    let at = h.get_by_label("second").rect().center();
+    h.event(egui::Event::PointerMoved(at));
+    for pressed in [true, false] {
+        h.event(egui::Event::PointerButton {
+            pos: at,
+            button: egui::PointerButton::Middle,
+            pressed,
+            modifiers: egui::Modifiers::NONE,
+        });
+        h.run_steps(1);
+    }
+    h.run_steps(3);
+    // The same question as the close button asks, for a connected session.
+    h.get_by_label_contains("Close second? The session is connected.");
+    h.get_by_label("Close").click();
+    h.run_steps(3);
+    assert_eq!(h.state().tab_count(), 2);
+    assert!(h.query_by_label("second").is_none());
+}
+
 /// Every label and value in the tree: plain text in the settings sheet is a node whose value
 /// is the text.
 fn texts_on_screen(h: &Harness<'_, App>) -> Vec<String> {
