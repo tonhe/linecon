@@ -1,6 +1,7 @@
 # Status
 
 ## Done
+- The terminal text stops before the scrollbar strip, so the last column can be clicked and selected once a pane has scrollback.
 - A pane with scrollback has a scrollbar at its right edge: drag the thumb, click the track to move a page, and a "Jump to bottom" button appears while scrolled back.
 - Windows ships two programs: `linecon.exe` is a window program, so Explorer and the Start menu open it with no console window on any Windows version, and `linecon-cli.exe` is the console program for shells. An update replaces both when both are installed (#462).
 - "Lock saved passwords" in the command palette forgets the opened passwords again, for the encrypted file; connected sessions stay connected.

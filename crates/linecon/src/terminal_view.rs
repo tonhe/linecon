@@ -179,7 +179,9 @@ pub fn cell_size(ui: &Ui, font: &FontId) -> egui::Vec2 {
 }
 
 pub fn size_for(rect: Rect, cell: egui::Vec2) -> TermSize {
-    let cols = ((rect.width() - 2.0 * PADDING) / cell.x).floor().max(2.0) as usize;
+    // The scrollbar strip sits over the right edge, so the text stops before it.
+    let right = PADDING.max(SCROLLBAR_WIDTH);
+    let cols = ((rect.width() - PADDING - right) / cell.x).floor().max(2.0) as usize;
     let rows = ((rect.height() - 2.0 * PADDING) / cell.y).floor().max(1.0) as usize;
     TermSize { cols, rows }
 }
@@ -492,7 +494,11 @@ pub fn show(
             pos2(rect.right() - SCROLLBAR_WIDTH + 3.0, rect.top() + top),
             vec2(SCROLLBAR_WIDTH - 6.0, height),
         );
-        let faint = if display_offset > 0 || hovered { 255 } else { 110 };
+        let faint = if display_offset > 0 || hovered {
+            255
+        } else {
+            110
+        };
         painter.rect_filled(
             bar,
             CornerRadius::same(3),
@@ -509,7 +515,10 @@ pub fn show(
 }
 
 fn scrollbar_rect(rect: Rect) -> Rect {
-    Rect::from_min_max(pos2(rect.right() - SCROLLBAR_WIDTH, rect.top()), rect.right_bottom())
+    Rect::from_min_max(
+        pos2(rect.right() - SCROLLBAR_WIDTH, rect.top()),
+        rect.right_bottom(),
+    )
 }
 
 /// Where the scrollbar thumb sits: its distance from the top of the pane, and its height.
@@ -545,7 +554,9 @@ fn scrollbar_input(ui: &mut Ui, rect: Rect, id: egui::Id, pane: &Pane) {
     let thumb_top = rect.top() + top;
     let grab_id = id.with("scrollbar-grab");
     if bar.drag_started() {
-        let press = ui.input(|i| i.pointer.press_origin()).unwrap_or(rect.center());
+        let press = ui
+            .input(|i| i.pointer.press_origin())
+            .unwrap_or(rect.center());
         let grab = if press.y >= thumb_top && press.y <= thumb_top + height {
             press.y - thumb_top
         } else {
@@ -584,9 +595,8 @@ fn scrollbar_input(ui: &mut Ui, rect: Rect, id: egui::Id, pane: &Pane) {
             size,
         );
         let response = ui.interact(button, id.with("jump-to-bottom"), Sense::click());
-        response.widget_info(|| {
-            egui::WidgetInfo::labeled(egui::Role::Button, true, "Jump to bottom")
-        });
+        response
+            .widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, "Jump to bottom"));
         let visuals = ui.style().interact(&response);
         let painter = ui.painter_at(rect);
         painter.rect_filled(button, CornerRadius::same(4), visuals.bg_fill);

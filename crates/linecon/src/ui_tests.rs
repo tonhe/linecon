@@ -16951,7 +16951,15 @@ fn the_scrollbar_can_be_dragged_and_clicked_and_jumps_to_the_bottom() {
     h.run_steps(3);
     let r = rect.get();
     let x = r.right() - SCROLLBAR_WIDTH / 2.0;
-    let offset = || pane.shared.core.lock().unwrap().term.grid().display_offset();
+    let offset = || {
+        pane.shared
+            .core
+            .lock()
+            .unwrap()
+            .term
+            .grid()
+            .display_offset()
+    };
     let history = pane.shared.core.lock().unwrap().term.grid().history_size();
     assert!(history > 100 && offset() == 0);
     let press = |h: &mut Harness<'_>, pos: egui::Pos2, pressed: bool| {
@@ -16989,9 +16997,29 @@ fn the_scrollbar_can_be_dragged_and_clicked_and_jumps_to_the_bottom() {
     press(&mut h, below, false);
     h.run_steps(2);
     let page = pane.shared.core.lock().unwrap().term.grid().screen_lines();
-    assert_eq!(offset(), history - page, "a click in the track moves a page");
+    assert_eq!(
+        offset(),
+        history - page,
+        "a click in the track moves a page"
+    );
     // The Jump to bottom button returns to the newest output.
     h.get_by_label("Jump to bottom").click();
     h.run_steps(3);
     assert_eq!(offset(), 0, "Jump to bottom");
+}
+
+#[test]
+fn the_text_columns_end_before_the_scrollbar_strip() {
+    use crate::terminal_view::{size_for, PADDING, SCROLLBAR_WIDTH};
+    for width in [400.0_f32, 503.0, 640.5, 801.0, 1000.0] {
+        let rect = egui::Rect::from_min_size(egui::pos2(10.0, 20.0), egui::vec2(width, 300.0));
+        let cell = egui::vec2(8.4, 17.0);
+        let size = size_for(rect, cell);
+        let text_right = rect.left() + PADDING + size.cols as f32 * cell.x;
+        assert!(
+            text_right <= rect.right() - SCROLLBAR_WIDTH + 0.01,
+            "width {width}: text ends at {text_right}, the strip starts at {}",
+            rect.right() - SCROLLBAR_WIDTH
+        );
+    }
 }
