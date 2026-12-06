@@ -653,6 +653,9 @@ fn disconnect_keeps_the_tab_and_its_text_until_reconnect() {
         a.focused_screen_contains("still here")
     });
     rx.recv_timeout(Duration::from_secs(5)).unwrap();
+    assert!(h
+        .state()
+        .menu_enabled_for_test(&crate::app::Command::Disconnect));
     if cfg!(target_os = "macos") {
         // The menu bar is the system's there, so the command runs without it.
         let ctx = h.ctx.clone();
@@ -675,12 +678,25 @@ fn disconnect_keeps_the_tab_and_its_text_until_reconnect() {
         std::thread::sleep(Duration::from_millis(50));
     }
     assert!(rx.try_recv().is_err(), "it reconnected by itself");
-    h.get_by_label("Session").click();
-    h.run_steps(3);
-    assert!(h.get_by_label("Disconnect").accesskit_node().is_disabled());
-    h.key_press(egui::Key::Escape);
-    h.run_steps(3);
-    h.get_by_label("Reconnect").click();
+    // Disconnect is greyed out now, and Reconnect is not.
+    assert!(!h
+        .state()
+        .menu_enabled_for_test(&crate::app::Command::Disconnect));
+    assert!(h
+        .state()
+        .menu_enabled_for_test(&crate::app::Command::Reconnect));
+    if cfg!(target_os = "macos") {
+        let ctx = h.ctx.clone();
+        h.state_mut()
+            .run_command_for_test(&ctx, crate::app::Command::Reconnect);
+    } else {
+        h.get_by_label("Session").click();
+        h.run_steps(3);
+        assert!(h.get_by_label("Disconnect").accesskit_node().is_disabled());
+        h.key_press(egui::Key::Escape);
+        h.run_steps(3);
+        h.get_by_label("Reconnect").click();
+    }
     let deadline = Instant::now() + Duration::from_secs(10);
     while rx.try_recv().is_err() {
         assert!(Instant::now() < deadline, "Reconnect did not connect");
