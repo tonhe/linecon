@@ -161,6 +161,21 @@ impl App {
         self.finish_update_step(UpdateEvent::Checked { manual, result });
     }
 
+    /// Delivers a check that found `version`, as the check thread would.
+    pub fn finish_update_found_for_test(&mut self, manual: bool, version: &str) {
+        self.offer_update(version, true);
+        let UpdateState::Offered(offer) =
+            std::mem::replace(&mut self.update_state, UpdateState::Idle)
+        else {
+            unreachable!()
+        };
+        self.finish_update_check_for_test(manual, Ok(Some(offer)));
+    }
+
+    pub fn skipped_update_for_test(&self) -> Option<String> {
+        self.config.skipped_update.clone()
+    }
+
     /// Stops frames reading what the update thread sends, until
     /// `hold_update_thread_result_for_test`. Call it before the thread starts: a thread that
     /// fails at once can report before the next frame, which would read it first.
@@ -195,6 +210,21 @@ impl App {
         };
         self.update_state = UpdateState::Installing(offer);
         self.finish_update_step(UpdateEvent::Installed(result));
+    }
+
+    /// The update notice's buttons in reading order, each with how it is drawn.
+    pub fn update_buttons_for_test(&self) -> Vec<(&'static str, &'static str)> {
+        self.update_choices()
+            .into_iter()
+            .map(|(label, _, weight)| {
+                let weight = match weight {
+                    super::updates::Weight::Main => "main",
+                    super::updates::Weight::Plain => "plain",
+                    super::updates::Weight::Quiet => "quiet",
+                };
+                (label, weight)
+            })
+            .collect()
     }
 
     pub fn update_installed(&mut self, version: &str) {

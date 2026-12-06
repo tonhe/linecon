@@ -2580,7 +2580,10 @@ fn with_no_update_key_there_is_no_sign_of_updating() {
     let mut h = harness(App::new(location()));
     h.run_steps(3);
     assert!(h
-        .query_by_label("Check for updates automatically?")
+        .query_by_role_and_label(
+            egui::accesskit::Role::Label,
+            "Check for updates automatically?"
+        )
         .is_none());
     h.state_mut().open_palette("updates");
     h.run_steps(3);
@@ -2592,12 +2595,18 @@ fn with_no_update_key_there_is_no_sign_of_updating() {
 fn the_first_launch_asks_about_update_checks_and_remembers() {
     let mut h = harness(app_with_updates(None));
     h.run_steps(3);
-    h.get_by_label("Check for updates automatically?");
+    h.get_by_role_and_label(
+        egui::accesskit::Role::Label,
+        "Check for updates automatically?",
+    );
     h.get_by_label("Don't check").click();
     h.run_steps(3);
     assert_eq!(h.state().update_checks(), Some(false));
     assert!(h
-        .query_by_label("Check for updates automatically?")
+        .query_by_role_and_label(
+            egui::accesskit::Role::Label,
+            "Check for updates automatically?"
+        )
         .is_none());
 }
 
@@ -2616,11 +2625,196 @@ fn an_update_can_be_refused_and_nothing_happens() {
     let mut h = harness(app_with_updates(Some(false)));
     h.state_mut().offer_update("0.0.9", true);
     h.run_steps(3);
-    h.get_by_label("linecon0 0.0.9 is available");
+    h.get_by_role_and_label(egui::accesskit::Role::Label, "linecon0 0.0.9 is available");
     h.get_by_label("Update");
     h.get_by_label("Later").click();
     h.run_steps(3);
-    assert!(h.query_by_label("linecon0 0.0.9 is available").is_none());
+    assert!(h
+        .query_by_role_and_label(egui::accesskit::Role::Label, "linecon0 0.0.9 is available")
+        .is_none());
+}
+
+/// The update notice sits beside the terminal, never over its output.
+#[test]
+fn the_update_notice_leaves_the_terminal_uncovered() {
+    for checks in [None, Some(false)] {
+        let mut app = app_with_updates(checks);
+        app.add_demo_tab("alpha", None, b"first line\r\nsecond line\r\n");
+        app.offer_update("0.0.9", true);
+        let mut h = harness(app);
+        h.run_steps(3);
+        let pane = h.state().window_pane_rects_for_test(0)[0].1;
+        let title = if checks.is_none() {
+            "Check for updates automatically?"
+        } else {
+            "linecon0 0.0.9 is available"
+        };
+        let notice = h
+            .get_by_role_and_label(egui::accesskit::Role::Label, title)
+            .rect();
+        assert!(
+            !notice.intersects(pane),
+            "{title} at {notice:?} covers the terminal at {pane:?}"
+        );
+        assert!(h.state().focused_screen_contains("second line"));
+        screenshot(&mut h, &format!("update-notice-{}", checks.is_none()));
+    }
+}
+
+/// Each notice has one main button, the usual choice. The download page is the quiet
+/// fallback when the update can also be installed in place.
+#[test]
+fn each_update_notice_has_one_main_button() {
+    let mut app = app_with_updates(None);
+    assert_eq!(
+        app.update_buttons_for_test(),
+        [("Check automatically", "main"), ("Don't check", "plain")]
+    );
+    app.set_update_checks(Some(false));
+    app.offer_update("0.0.9", true);
+    assert_eq!(
+        app.update_buttons_for_test(),
+        [
+            ("Update", "main"),
+            ("Open download page", "quiet"),
+            ("Skip this version", "plain"),
+            ("Later", "plain")
+        ]
+    );
+    app.offer_update("0.0.9", false);
+    assert_eq!(
+        app.update_buttons_for_test(),
+        [
+            ("Open download page", "main"),
+            ("Skip this version", "plain"),
+            ("Later", "plain")
+        ]
+    );
+    app.update_installed("0.0.9");
+    assert_eq!(
+        app.update_buttons_for_test(),
+        [("Restart now", "main"), ("Later", "plain")]
+    );
+}
+
+/// "Later" on a ready update leaves a marker, and the marker or Check for Updates brings
+/// the ready card back rather than checking again.
+#[test]
+fn a_ready_update_put_off_stays_in_reach() {
+    let mut h = harness(app_with_updates(Some(true)));
+    h.state_mut().update_installed("0.0.2");
+    h.run_steps(3);
+    h.get_by_label("Later").click();
+    h.run_steps(3);
+    assert!(h.query_by_label("Restart now").is_none());
+    // On macOS the marker heads the app menu, and runs the same command.
+    assert!(crate::native_menu::shown_restart());
+    assert!(
+        crate::native_menu::command_for(crate::native_menu::RESTART_ID, &[])
+            == Some(crate::app::Command::CheckForUpdates)
+    );
+    // macOS draws no menu row in the window, so there the native item's command stands in
+    // for the click.
+    if cfg!(target_os = "macos") {
+        let ctx = h.ctx.clone();
+        h.state_mut()
+            .run_command_for_test(&ctx, crate::app::Command::CheckForUpdates);
+    } else {
+        h.get_by_label("Restart to Update").click();
+    }
+    h.run_steps(3);
+    h.get_by_role_and_label(egui::accesskit::Role::Label, "linecon0 0.0.2 is ready");
+    h.get_by_label("Restart now");
+    assert!(h.query_by_label("Restart to Update").is_none());
+    assert!(!crate::native_menu::shown_restart());
+
+    h.get_by_label("Later").click();
+    h.run_steps(3);
+    let ctx = h.ctx.clone();
+    h.state_mut()
+        .run_command_for_test(&ctx, crate::app::Command::CheckForUpdates);
+    h.run_steps(3);
+    h.get_by_label("Restart now");
+}
+
+/// The update notices never take the keyboard, so the palette lists their choices at the
+/// top while one shows, and the notice is named for screen readers (#161).
+#[test]
+fn the_palette_answers_the_update_notice() {
+    let top = |app: &App, n: usize| app.palette_labels_for_test()[..n].to_vec();
+    let mut app = app_with_updates(None);
+    assert_eq!(
+        top(&app, 2),
+        ["Updates: check automatically", "Updates: don't check"]
+    );
+    app.set_update_checks(Some(false));
+    app.offer_update("0.0.2", true);
+    assert_eq!(
+        top(&app, 4),
+        [
+            "Update to linecon0 0.0.2",
+            "Open the download page",
+            "Updates: skip linecon0 0.0.2",
+            "Updates: later"
+        ]
+    );
+    app.update_installed("0.0.2");
+    assert_eq!(
+        top(&app, 2),
+        ["Restart to finish updating", "Updates: later"]
+    );
+
+    let mut h = harness(app_with_updates(None));
+    h.run_steps(3);
+    h.get_by_role_and_label(
+        egui::accesskit::Role::Region,
+        "Check for updates automatically?",
+    );
+    h.state_mut().open_palette("don't check");
+    h.run_steps(3);
+    h.key_press(egui::Key::Enter);
+    h.run_steps(3);
+    assert_eq!(h.state().update_checks(), Some(false));
+    assert!(h
+        .query_by_role_and_label(
+            egui::accesskit::Role::Label,
+            "Check for updates automatically?"
+        )
+        .is_none());
+}
+
+/// A skipped version is not offered again at startup, but a newer one is, and so is the
+/// skipped one when the user asks.
+#[test]
+fn a_skipped_version_stays_quiet_at_startup_only() {
+    let mut h = harness(app_with_updates(Some(true)));
+    h.state_mut().offer_update("0.0.2", true);
+    h.run_steps(3);
+    h.get_by_label("Skip this version").click();
+    h.run_steps(3);
+    assert!(h
+        .query_by_role_and_label(egui::accesskit::Role::Label, "linecon0 0.0.2 is available")
+        .is_none());
+    assert_eq!(
+        h.state().skipped_update_for_test().as_deref(),
+        Some("0.0.2")
+    );
+
+    h.state_mut().finish_update_found_for_test(false, "0.0.2");
+    h.run_steps(3);
+    assert!(h
+        .query_by_role_and_label(egui::accesskit::Role::Label, "linecon0 0.0.2 is available")
+        .is_none());
+
+    h.state_mut().finish_update_found_for_test(false, "0.0.3");
+    h.run_steps(3);
+    h.get_by_role_and_label(egui::accesskit::Role::Label, "linecon0 0.0.3 is available");
+    h.get_by_label("Later").click();
+    h.run_steps(3);
+
+    h.state_mut().finish_update_found_for_test(true, "0.0.2");
+    h.run_steps(3);
+    h.get_by_role_and_label(egui::accesskit::Role::Label, "linecon0 0.0.2 is available");
 }
 
 /// Un-notarized Mac releases, for one, can only be installed by hand.

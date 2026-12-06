@@ -6,6 +6,8 @@ use super::*;
 pub(super) const RELEASES: &str = "https://github.com/tonhe/linecon/releases";
 pub(super) const ISSUES: &str = "https://github.com/tonhe/linecon/issues";
 pub(super) const HELP: &str = "https://github.com/tonhe/linecon#readme";
+/// The marker an installed update leaves once its card is put away. It brings the card back.
+pub(crate) const RESTART_TO_UPDATE: &str = "Restart to Update";
 
 #[derive(Clone)]
 pub(super) struct MenuEntry {
@@ -494,6 +496,13 @@ impl App {
                 titles.push(shown.response.id);
                 popups.push(popup);
             }
+            if self.update_waiting() {
+                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                    if ui.link(RESTART_TO_UPDATE).clicked() {
+                        chosen = Some(Command::CheckForUpdates);
+                    }
+                });
+            }
         });
         self.menu_keys.enter = enter;
         self.menu_keys.titles = titles;
@@ -597,6 +606,7 @@ impl App {
         crate::native_menu::refresh(
             |command| self.native_item_state(command),
             &self.menu_move_targets(self.front()),
+            self.update_waiting(),
         );
     }
 
