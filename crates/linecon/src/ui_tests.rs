@@ -6637,8 +6637,20 @@ fn every_sidebar_action_is_reachable_with_keys_alone() {
         .any(|n| n.name().ends_with("Lab"));
     assert!(lab, "the new folder was not named");
 
-    // A session row takes the keyboard, then rename and connect work from it.
-    tab_to(&mut h, "core-sw1");
+    // The list is one Tab stop and the arrows move inside it. A session row takes the
+    // keyboard, then rename and connect work from it.
+    tab_to(&mut h, "Lab");
+    press(&mut h, egui::Key::Home);
+    for _ in 0..10 {
+        if has_keyboard(&h, "core-sw1") {
+            break;
+        }
+        press(&mut h, egui::Key::ArrowDown);
+    }
+    assert!(
+        has_keyboard(&h, "core-sw1"),
+        "the keys never reached core-sw1"
+    );
     assert_eq!(
         h.state().selected_for_test().or(Some(core_sw)),
         Some(core_sw)
@@ -6657,12 +6669,19 @@ fn every_sidebar_action_is_reachable_with_keys_alone() {
     press(&mut h, egui::Key::Enter);
     assert_eq!(h.state().tab_count_for_test(), 1, "Enter did not connect");
 
-    // The terminal has the keyboard now and keeps Tab for the device. One chord hands it back.
+    // The terminal has the keyboard now and keeps Tab for the device. One chord hands it
+    // back, to the open session's row, and the quick connect box is just before the list.
     h.key_press_modifiers(app_shortcut(), egui::Key::L);
     h.run_steps(3);
     assert!(
+        has_keyboard(&h, "core-sw1-renamed"),
+        "Focus Sidebar did not reach the open session's row"
+    );
+    h.key_press_modifiers(egui::Modifiers::SHIFT, egui::Key::Tab);
+    h.run_steps(3);
+    assert!(
         has_keyboard(&h, "Quick connect"),
-        "Focus Sidebar did not reach the box"
+        "Shift+Tab from the list did not reach the box"
     );
     type_text(&mut h, "admin@192.0.2.9");
     press(&mut h, egui::Key::Enter);
@@ -17968,6 +17987,142 @@ fn a_tab_has_its_own_close_and_split_menu() {
     h.get_by_label("Duplicate").click();
     h.run_steps(3);
     assert_eq!(h.state().tab_names_for_test().len(), 4);
+}
+
+/// Labels of the sidebar rows the sample shows at the start.
+const SAMPLE_TOP_ROWS: [&str; 3] = ["Datacenter", "Branch office", "Bench console"];
+
+/// Which of the sample's visible rows has the keyboard, if any.
+fn focused_row(h: &Harness<'static, App>) -> Option<&'static str> {
+    SAMPLE_TOP_ROWS
+        .into_iter()
+        .chain(["Core switches", "Edge", "core-sw1", "core-sw2", "edge-rtr1"])
+        .chain(["br-sw1", "console-server"])
+        .find(|l| h.query_by_label(l).is_some() && has_keyboard(h, l))
+}
+
+/// The session list is one Tab stop: Tab goes in, the arrows move inside, and the next
+/// Tab leaves it, however many rows there are.
+#[test]
+fn the_session_list_is_one_tab_stop() {
+    let mut h = harness(sample().app);
+    h.run_steps(3);
+    h.get_by_label("Quick connect").focus();
+    h.run_steps(3);
+    h.key_press(egui::Key::Tab);
+    h.run_steps(3);
+    assert!(focused_row(&h).is_some(), "Tab did not reach the list");
+    h.key_press(egui::Key::Tab);
+    h.run_steps(3);
+    assert_eq!(focused_row(&h), None, "Tab stayed in the list");
+    assert!(
+        h.query_by_label("···")
+            .is_none_or(|_| !has_keyboard(&h, "···")),
+        "Tab stopped on a row's settings button"
+    );
+}
+
+/// Shift+Tab into the list lands on the selected row, not the last one.
+#[test]
+fn shift_tab_into_the_list_lands_on_the_selected_row() {
+    let mut h = harness(sample().app);
+    h.run_steps(3);
+    h.get_by_label("Quick connect").focus();
+    h.run_steps(3);
+    h.key_press(egui::Key::Tab);
+    h.run_steps(3);
+    h.key_press(egui::Key::ArrowDown);
+    h.run_steps(3);
+    let row = focused_row(&h).expect("a row has the keyboard");
+    assert_eq!(row, "Core switches");
+    h.key_press(egui::Key::Tab);
+    h.run_steps(3);
+    h.key_press_modifiers(egui::Modifiers::SHIFT, egui::Key::Tab);
+    h.run_steps(3);
+    assert_eq!(focused_row(&h), Some(row));
+}
+
+/// The header buttons take Tab in the order they read, left to right.
+#[test]
+fn tab_meets_the_sidebar_buttons_in_reading_order() {
+    let mut h = harness(sample().app);
+    h.run_steps(3);
+    let plus = h.get_by_label("+").rect().min.x;
+    let hide = h.get_by_label("‹").rect().min.x;
+    assert!(plus < hide, "+ should stay left of ‹");
+    h.get_by_label("+").focus();
+    h.run_steps(3);
+    h.key_press(egui::Key::Tab);
+    h.run_steps(3);
+    assert!(has_keyboard(&h, "‹"), "Tab from + skipped ‹");
+}
+
+/// Focus Sidebar puts the keyboard on the list, so the arrows work at once.
+#[test]
+fn focus_sidebar_lands_on_the_session_list() {
+    let mut h = harness(sample().app);
+    h.run_steps(3);
+    let ctx = h.ctx.clone();
+    h.state_mut()
+        .run_command_for_test(&ctx, crate::app::Command::FocusSidebar);
+    h.run_steps(3);
+    assert_eq!(focused_row(&h), Some("Datacenter"));
+    h.key_press(egui::Key::ArrowDown);
+    h.run_steps(3);
+    assert_eq!(focused_row(&h), Some("Core switches"));
+}
+
+/// With no sessions saved, Focus Sidebar still goes to the quick connect box.
+#[test]
+fn focus_sidebar_with_no_sessions_goes_to_quick_connect() {
+    let mut h = harness(App::new(location()));
+    h.run_steps(3);
+    let ctx = h.ctx.clone();
+    h.state_mut()
+        .run_command_for_test(&ctx, crate::app::Command::FocusSidebar);
+    h.run_steps(3);
+    assert!(has_keyboard(&h, "Quick connect"));
+}
+
+fn row_menu_from_keys(open: impl Fn(&mut Harness<'static, App>)) {
+    let mut h = harness(sample().app);
+    h.run_steps(3);
+    h.get_by_label("Bench console").focus();
+    h.run_steps(3);
+    assert!(h.query_by_label("Connect").is_none());
+    open(&mut h);
+    h.run_steps(3);
+    assert!(
+        h.query_by_label("Connect").is_some(),
+        "the row's menu did not open"
+    );
+    assert!(
+        has_keyboard(&h, "Connect"),
+        "the menu did not take the keyboard"
+    );
+    h.key_press(egui::Key::Escape);
+    h.run_steps(3);
+    assert!(
+        h.query_by_label("Connect").is_none(),
+        "Escape left the menu open"
+    );
+    assert_eq!(
+        focused_row(&h),
+        Some("Bench console"),
+        "the row lost the keyboard"
+    );
+}
+
+/// The menu key opens a focused row's menu with the keyboard on its first item.
+#[test]
+fn the_menu_key_opens_a_sidebar_rows_menu() {
+    row_menu_from_keys(|h| h.key_press(egui::Key::Menu));
+}
+
+/// Shift+F10 does the same, for keyboards with no menu key.
+#[test]
+fn shift_f10_opens_a_sidebar_rows_menu() {
+    row_menu_from_keys(|h| h.key_press_modifiers(egui::Modifiers::SHIFT, egui::Key::F10));
 }
 
 /// Disconnect ends the connection and keeps the tab and its text, without the automatic
