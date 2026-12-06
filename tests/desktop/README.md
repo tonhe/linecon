@@ -66,7 +66,7 @@ and Command+O brings the Session Manager window to the front with the keyboard i
 That last check reads the Session Manager's own accessibility tree, which eframe only builds for
 the main window without the patch in `vendor/eframe`. The items every Mac program has are
 checked too: Settings… (Command+,) in the app menu, Minimize (Command+M), Zoom and Bring All to
-Front in Window, and Enter Full Screen (Control+Command+F) in View. With the Session Manager in
+Front in Window, and Enter Full Screen (Control+Command+F, or Fn+F where macOS uses the Globe key) in View. With the Session Manager in
 front, Window lists it, Command+M minimizes it, and choosing it from Window brings it back.
 
 A second start opens two raw sessions against `fake_device.py`. Session > Reconnect is enabled

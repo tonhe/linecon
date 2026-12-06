@@ -48,7 +48,7 @@
   The macOS menu bar's Window menu has Move Tab to Window too, with one item for each other
   window, kept current as windows open and close. CI checks it in the real macOS menu bar.
   It also has Minimize (Cmd+M), Zoom, Bring All to Front and the list of open windows, View ends
-  with Enter Full Screen (Ctrl+Cmd+F), and the app menu's Cmd+, item is called Settings…, as on
+  with Enter Full Screen (Ctrl+Cmd+F, or Fn+F on newer macOS), and the app menu's Cmd+, item is called Settings…, as on
   current Macs (#162, #164). The palette finds Global settings as "settings" or "preferences".
   Panes not on screen in the window in front (windows behind it, tabs behind others) redraw
   their output about 20 times a second at most, so busy windows in the back do not slow typing.
