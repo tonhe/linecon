@@ -2,6 +2,20 @@
 
 use super::*;
 
+/// What the palette says beside a theme: whether it is light or dark.
+fn theme_kind(theme: &crate::themes::Theme) -> String {
+    if theme.light { "Light" } else { "Dark" }.to_string()
+}
+
+/// Another name a command goes by, which the palette also searches: Global settings was
+/// Preferences in the menus.
+fn also_known_as(command: &Command) -> &'static str {
+    match command {
+        Command::GlobalSettings => "preferences",
+        _ => "",
+    }
+}
+
 pub(super) struct PaletteItem {
     pub(super) label: String,
     pub(super) hint: String,
@@ -366,6 +380,10 @@ impl App {
                 command,
             });
         };
+        // An update notice takes no keys, so the palette is how the keyboard answers it.
+        for (index, name) in self.update_palette_names().into_iter().enumerate() {
+            add(&name, "", Command::AnswerUpdate(index));
+        }
         add("Find or connect", &shortcut("K"), Command::FindConnection);
         add("New tab", &shortcut("T"), Command::NewTab);
         if self.reopen_offer_available() {
@@ -477,7 +495,23 @@ impl App {
             "",
             Command::ClearScreenAndScrollback,
         );
+        add(
+            "Bigger text",
+            &menus::Chord::Command("Plus").text(),
+            Command::BiggerText,
+        );
+        add(
+            "Smaller text",
+            &menus::Chord::Command("Minus").text(),
+            Command::SmallerText,
+        );
+        add(
+            "Reset text size",
+            &menus::Chord::Command("0").text(),
+            Command::ResetTextSize,
+        );
         add("Reconnect", &shortcut("R"), Command::Reconnect);
+        add("Disconnect", "", Command::Disconnect);
         let break_keys = shortcut("J");
         add("Send break", &break_keys, Command::SendBreak);
         add("File browser (SFTP)", &shortcut("S"), Command::ToggleFiles);
@@ -582,6 +616,11 @@ impl App {
             Command::SetAppearance(Appearance::Dark),
         );
         add(
+            "Import from a file\u{2026}",
+            "sessions, snippets or a colour scheme",
+            Command::ImportFiles,
+        );
+        add(
             "Import ~/.ssh/config",
             "or drop session files here",
             Command::ImportSshConfig,
@@ -656,7 +695,7 @@ impl App {
                         theme.name,
                         mark(&theme.name, &session_theme)
                     ),
-                    hint: String::new(),
+                    hint: theme_kind(theme),
                     path: String::new(),
                     place: String::new(),
                     command: Command::SetSessionTheme(id, theme.name.clone()),
@@ -671,7 +710,7 @@ impl App {
                     theme.name,
                     mark(&theme.name, &global_theme)
                 ),
-                hint: String::new(),
+                hint: theme_kind(theme),
                 path: String::new(),
                 place: String::new(),
                 command: Command::SetTheme(theme.name.clone()),
@@ -762,7 +801,9 @@ impl App {
             .iter()
             .filter(|i| {
                 lowered.split_whitespace().all(|w| {
-                    i.label.to_lowercase().contains(w) || i.hint.to_lowercase().contains(w)
+                    i.label.to_lowercase().contains(w)
+                        || i.hint.to_lowercase().contains(w)
+                        || also_known_as(&i.command).contains(w)
                 })
             })
             .collect();
@@ -797,15 +838,21 @@ impl App {
         };
         let mut typed_into = false;
         let mut held_enter_now = false;
+        // In a small window the palette narrows, moves up (staying below the menu bar)
+        // and keeps its list short enough to end inside the window.
+        let menu_bar = if cfg!(target_os = "macos") { 0.0 } else { 26.0 };
+        let width = 500.0_f32.min(screen.width() - 40.0).max(200.0);
+        let top = screen.top() + (screen.height() * 0.18).clamp(menu_bar + 8.0, 70.0);
+        let list_height = (screen.bottom() - top - 80.0).clamp(60.0, 340.0);
         egui::Area::new(egui::Id::unique("linecon-palette"))
             .order(egui::Order::Foreground)
-            .fixed_pos(pos2(screen.center().x - 260.0, screen.top() + 70.0))
+            .fixed_pos(pos2(screen.center().x - width / 2.0 - 10.0, top))
             .show(ctx, |ui| {
                 Frame::popup(ui.style())
                     .fill(chrome.raised)
                     .inner_margin(Margin::same(10))
                     .show(ui, |ui| {
-                        ui.set_width(500.0);
+                        ui.set_width(width);
                         let edit = TextEdit::singleline(&mut query)
                             .id(egui::Id::unique("linecon-palette-input"))
                             .hint_text(if connections_only {
@@ -845,9 +892,9 @@ impl App {
                                 .any(|e| matches!(e, egui::Event::PointerMoved(_)))
                         });
                         egui::ScrollArea::vertical()
-                            .max_height(340.0)
+                            .max_height(list_height)
                             // Otherwise it starts at the size the last, shorter list left it.
-                            .min_scrolled_height((matches.len() as f32 * 34.0).min(340.0))
+                            .min_scrolled_height((matches.len() as f32 * 34.0).min(list_height))
                             .show(ui, |ui| {
                                 for (index, item) in matches.iter().enumerate() {
                                     let (rect, row) = ui.allocate_exact_size(
@@ -1292,7 +1339,7 @@ impl App {
 
     /// Asks what to do with sessions an earlier import of the same file already added.
     pub(super) fn import_again_overlay(&mut self, ctx: &egui::Context, chrome: &Chrome) {
-        let Some((result, existing)) = &self.pending_import else {
+        let Some((result, existing)) = self.pending_import.front() else {
             return;
         };
         let names: Vec<&str> = existing
@@ -1332,14 +1379,14 @@ impl App {
                 }
                 if ui.button("Cancel").clicked() || cancel_key {
                     decision = None;
-                    self.pending_import = None;
+                    self.pending_import.pop_front();
                 }
             });
         });
         let Some(skip_existing) = decision else {
             return;
         };
-        let Some((mut result, existing)) = self.pending_import.take() else {
+        let Some((mut result, existing)) = self.pending_import.pop_front() else {
             return;
         };
         if skip_existing {

@@ -2579,7 +2579,10 @@ fn with_no_update_key_there_is_no_sign_of_updating() {
     let mut h = harness(App::new(location()));
     h.run_steps(3);
     assert!(h
-        .query_by_label("Check for updates automatically?")
+        .query_by_role_and_label(
+            egui::accesskit::Role::Label,
+            "Check for updates automatically?"
+        )
         .is_none());
     h.state_mut().open_palette("updates");
     h.run_steps(3);
@@ -2591,12 +2594,18 @@ fn with_no_update_key_there_is_no_sign_of_updating() {
 fn the_first_launch_asks_about_update_checks_and_remembers() {
     let mut h = harness(app_with_updates(None));
     h.run_steps(3);
-    h.get_by_label("Check for updates automatically?");
+    h.get_by_role_and_label(
+        egui::accesskit::Role::Label,
+        "Check for updates automatically?",
+    );
     h.get_by_label("Don't check").click();
     h.run_steps(3);
     assert_eq!(h.state().update_checks(), Some(false));
     assert!(h
-        .query_by_label("Check for updates automatically?")
+        .query_by_role_and_label(
+            egui::accesskit::Role::Label,
+            "Check for updates automatically?"
+        )
         .is_none());
 }
 
@@ -2615,11 +2624,196 @@ fn an_update_can_be_refused_and_nothing_happens() {
     let mut h = harness(app_with_updates(Some(false)));
     h.state_mut().offer_update("0.0.9", true);
     h.run_steps(3);
-    h.get_by_label("linecon0 0.0.9 is available");
+    h.get_by_role_and_label(egui::accesskit::Role::Label, "linecon0 0.0.9 is available");
     h.get_by_label("Update");
     h.get_by_label("Later").click();
     h.run_steps(3);
-    assert!(h.query_by_label("linecon0 0.0.9 is available").is_none());
+    assert!(h
+        .query_by_role_and_label(egui::accesskit::Role::Label, "linecon0 0.0.9 is available")
+        .is_none());
+}
+
+/// The update notice sits beside the terminal, never over its output.
+#[test]
+fn the_update_notice_leaves_the_terminal_uncovered() {
+    for checks in [None, Some(false)] {
+        let mut app = app_with_updates(checks);
+        app.add_demo_tab("alpha", None, b"first line\r\nsecond line\r\n");
+        app.offer_update("0.0.9", true);
+        let mut h = harness(app);
+        h.run_steps(3);
+        let pane = h.state().window_pane_rects_for_test(0)[0].1;
+        let title = if checks.is_none() {
+            "Check for updates automatically?"
+        } else {
+            "linecon0 0.0.9 is available"
+        };
+        let notice = h
+            .get_by_role_and_label(egui::accesskit::Role::Label, title)
+            .rect();
+        assert!(
+            !notice.intersects(pane),
+            "{title} at {notice:?} covers the terminal at {pane:?}"
+        );
+        assert!(h.state().focused_screen_contains("second line"));
+        screenshot(&mut h, &format!("update-notice-{}", checks.is_none()));
+    }
+}
+
+/// Each notice has one main button, the usual choice. The download page is the quiet
+/// fallback when the update can also be installed in place.
+#[test]
+fn each_update_notice_has_one_main_button() {
+    let mut app = app_with_updates(None);
+    assert_eq!(
+        app.update_buttons_for_test(),
+        [("Check automatically", "main"), ("Don't check", "plain")]
+    );
+    app.set_update_checks(Some(false));
+    app.offer_update("0.0.9", true);
+    assert_eq!(
+        app.update_buttons_for_test(),
+        [
+            ("Update", "main"),
+            ("Open download page", "quiet"),
+            ("Skip this version", "plain"),
+            ("Later", "plain")
+        ]
+    );
+    app.offer_update("0.0.9", false);
+    assert_eq!(
+        app.update_buttons_for_test(),
+        [
+            ("Open download page", "main"),
+            ("Skip this version", "plain"),
+            ("Later", "plain")
+        ]
+    );
+    app.update_installed("0.0.9");
+    assert_eq!(
+        app.update_buttons_for_test(),
+        [("Restart now", "main"), ("Later", "plain")]
+    );
+}
+
+/// "Later" on a ready update leaves a marker, and the marker or Check for Updates brings
+/// the ready card back rather than checking again.
+#[test]
+fn a_ready_update_put_off_stays_in_reach() {
+    let mut h = harness(app_with_updates(Some(true)));
+    h.state_mut().update_installed("0.0.2");
+    h.run_steps(3);
+    h.get_by_label("Later").click();
+    h.run_steps(3);
+    assert!(h.query_by_label("Restart now").is_none());
+    // On macOS the marker heads the app menu, and runs the same command.
+    assert!(crate::native_menu::shown_restart());
+    assert!(
+        crate::native_menu::command_for(crate::native_menu::RESTART_ID, &[])
+            == Some(crate::app::Command::CheckForUpdates)
+    );
+    // macOS draws no menu row in the window, so there the native item's command stands in
+    // for the click.
+    if cfg!(target_os = "macos") {
+        let ctx = h.ctx.clone();
+        h.state_mut()
+            .run_command_for_test(&ctx, crate::app::Command::CheckForUpdates);
+    } else {
+        h.get_by_label("Restart to Update").click();
+    }
+    h.run_steps(3);
+    h.get_by_role_and_label(egui::accesskit::Role::Label, "linecon0 0.0.2 is ready");
+    h.get_by_label("Restart now");
+    assert!(h.query_by_label("Restart to Update").is_none());
+    assert!(!crate::native_menu::shown_restart());
+
+    h.get_by_label("Later").click();
+    h.run_steps(3);
+    let ctx = h.ctx.clone();
+    h.state_mut()
+        .run_command_for_test(&ctx, crate::app::Command::CheckForUpdates);
+    h.run_steps(3);
+    h.get_by_label("Restart now");
+}
+
+/// The update notices never take the keyboard, so the palette lists their choices at the
+/// top while one shows, and the notice is named for screen readers (#161).
+#[test]
+fn the_palette_answers_the_update_notice() {
+    let top = |app: &App, n: usize| app.palette_labels_for_test()[..n].to_vec();
+    let mut app = app_with_updates(None);
+    assert_eq!(
+        top(&app, 2),
+        ["Updates: check automatically", "Updates: don't check"]
+    );
+    app.set_update_checks(Some(false));
+    app.offer_update("0.0.2", true);
+    assert_eq!(
+        top(&app, 4),
+        [
+            "Update to linecon0 0.0.2",
+            "Open the download page",
+            "Updates: skip linecon0 0.0.2",
+            "Updates: later"
+        ]
+    );
+    app.update_installed("0.0.2");
+    assert_eq!(
+        top(&app, 2),
+        ["Restart to finish updating", "Updates: later"]
+    );
+
+    let mut h = harness(app_with_updates(None));
+    h.run_steps(3);
+    h.get_by_role_and_label(
+        egui::accesskit::Role::Region,
+        "Check for updates automatically?",
+    );
+    h.state_mut().open_palette("don't check");
+    h.run_steps(3);
+    h.key_press(egui::Key::Enter);
+    h.run_steps(3);
+    assert_eq!(h.state().update_checks(), Some(false));
+    assert!(h
+        .query_by_role_and_label(
+            egui::accesskit::Role::Label,
+            "Check for updates automatically?"
+        )
+        .is_none());
+}
+
+/// A skipped version is not offered again at startup, but a newer one is, and so is the
+/// skipped one when the user asks.
+#[test]
+fn a_skipped_version_stays_quiet_at_startup_only() {
+    let mut h = harness(app_with_updates(Some(true)));
+    h.state_mut().offer_update("0.0.2", true);
+    h.run_steps(3);
+    h.get_by_label("Skip this version").click();
+    h.run_steps(3);
+    assert!(h
+        .query_by_role_and_label(egui::accesskit::Role::Label, "linecon0 0.0.2 is available")
+        .is_none());
+    assert_eq!(
+        h.state().skipped_update_for_test().as_deref(),
+        Some("0.0.2")
+    );
+
+    h.state_mut().finish_update_found_for_test(false, "0.0.2");
+    h.run_steps(3);
+    assert!(h
+        .query_by_role_and_label(egui::accesskit::Role::Label, "linecon0 0.0.2 is available")
+        .is_none());
+
+    h.state_mut().finish_update_found_for_test(false, "0.0.3");
+    h.run_steps(3);
+    h.get_by_role_and_label(egui::accesskit::Role::Label, "linecon0 0.0.3 is available");
+    h.get_by_label("Later").click();
+    h.run_steps(3);
+
+    h.state_mut().finish_update_found_for_test(true, "0.0.2");
+    h.run_steps(3);
+    h.get_by_role_and_label(egui::accesskit::Role::Label, "linecon0 0.0.2 is available");
 }
 
 /// Un-notarized Mac releases, for one, can only be installed by hand.
@@ -3692,6 +3886,195 @@ fn the_menus_run_the_same_commands_as_the_shortcuts() {
     );
 }
 
+/// A demo session that holds the keyboard, for the menu bar keyboard tests.
+fn terminal_with_keyboard() -> Harness<'static, App> {
+    let mut s = sample();
+    s.app.add_demo_tab("core-sw1", Some(s.core_sw), b"");
+    s.app.set_focused_live_for_test(true);
+    let mut h = harness(s.app);
+    h.run_steps(3);
+    assert!(h.state().keyboard_on_terminal_for_test(&h.ctx));
+    h
+}
+
+/// True when the menu item whose label starts with `start` has the keyboard.
+fn menu_item_has_keyboard(h: &Harness<'_, App>, start: &str) -> bool {
+    use egui_kittest::kittest::{NodeT, Queryable};
+    h.query_all_by_label_contains(start).any(|n| {
+        let node = n.accesskit_node();
+        node.label().is_some_and(|l| l.starts_with(start)) && node.is_focused()
+    })
+}
+
+/// F10 takes the keyboard from the terminal to the menu bar, sends the device nothing, and
+/// Esc gives it back (#147).
+#[test]
+fn f10_moves_the_keyboard_to_the_menu_bar_and_esc_gives_it_back() {
+    if cfg!(target_os = "macos") {
+        return; // the native menu bar has its own keyboard access
+    }
+    let mut h = terminal_with_keyboard();
+    h.key_press(egui::Key::F10);
+    h.run_steps(3);
+    assert!(has_keyboard(&h, "File"), "F10 did not reach the menu bar");
+    assert!(h.state().focused_sent_for_test().is_empty());
+    h.key_press(egui::Key::Escape);
+    h.run_steps(3);
+    assert!(h.state().keyboard_on_terminal_for_test(&h.ctx));
+    assert!(h.state().focused_sent_for_test().is_empty());
+}
+
+/// With no session open, F10 still reaches the menu bar.
+#[test]
+fn f10_reaches_the_menu_bar_with_no_session_open() {
+    if cfg!(target_os = "macos") {
+        return;
+    }
+    let mut h = harness(App::new(location()));
+    h.run_steps(3);
+    h.key_press(egui::Key::F10);
+    h.run_steps(3);
+    assert!(has_keyboard(&h, "File"));
+}
+
+/// Pressing and releasing Alt with nothing between does what F10 does.
+#[test]
+fn tapping_alt_alone_moves_the_keyboard_to_the_menu_bar() {
+    if cfg!(target_os = "macos") {
+        return;
+    }
+    let mut h = terminal_with_keyboard();
+    h.event(egui::Event::ModifiersChanged(egui::Modifiers::ALT));
+    h.run_steps(2);
+    h.event(egui::Event::ModifiersChanged(egui::Modifiers::NONE));
+    h.run_steps(3);
+    assert!(
+        has_keyboard(&h, "File"),
+        "an Alt tap did not reach the menu bar"
+    );
+    h.key_press(egui::Key::Escape);
+    h.run_steps(3);
+    assert!(h.state().keyboard_on_terminal_for_test(&h.ctx));
+}
+
+/// The system may report the same modifiers twice while Alt is down; that is still a tap.
+#[test]
+fn a_repeated_alt_report_is_still_a_tap() {
+    if cfg!(target_os = "macos") {
+        return;
+    }
+    let mut h = terminal_with_keyboard();
+    h.event(egui::Event::ModifiersChanged(egui::Modifiers::ALT));
+    h.event(egui::Event::ModifiersChanged(egui::Modifiers::ALT));
+    h.run_steps(2);
+    h.event(egui::Event::ModifiersChanged(egui::Modifiers::NONE));
+    h.run_steps(3);
+    assert!(has_keyboard(&h, "File"));
+}
+
+/// Alt with a key is Meta for the device, not a trip to the menus.
+#[test]
+fn alt_with_a_key_stays_with_the_terminal() {
+    if cfg!(target_os = "macos") {
+        return;
+    }
+    let mut h = terminal_with_keyboard();
+    h.key_press_modifiers(egui::Modifiers::ALT, egui::Key::B);
+    h.run_steps(3);
+    assert!(h.state().keyboard_on_terminal_for_test(&h.ctx));
+    assert!(!h.state().focused_sent_for_test().is_empty());
+}
+
+/// Shift+F10 and Alt+F10 are keys for the device, not the menu bar.
+#[test]
+fn f10_with_a_modifier_stays_with_the_terminal() {
+    if cfg!(target_os = "macos") {
+        return;
+    }
+    for modifiers in [egui::Modifiers::SHIFT, egui::Modifiers::ALT] {
+        let mut h = terminal_with_keyboard();
+        h.key_press_modifiers(modifiers, egui::Key::F10);
+        h.run_steps(3);
+        assert!(
+            h.state().keyboard_on_terminal_for_test(&h.ctx),
+            "{modifiers:?}"
+        );
+        assert!(
+            !h.state().focused_sent_for_test().is_empty(),
+            "{modifiers:?}"
+        );
+    }
+}
+
+/// Left and Right walk the titles and wrap, Down opens a menu on its first item, and Enter
+/// runs it.
+#[test]
+fn the_arrows_walk_the_menu_bar_and_enter_runs_an_item() {
+    if cfg!(target_os = "macos") {
+        return;
+    }
+    let mut h = terminal_with_keyboard();
+    h.key_press(egui::Key::F10);
+    h.run_steps(3);
+    h.key_press(egui::Key::ArrowRight);
+    h.run_steps(3);
+    assert!(has_keyboard(&h, "Edit"));
+    h.key_press(egui::Key::ArrowLeft);
+    h.run_steps(3);
+    assert!(has_keyboard(&h, "File"));
+    h.key_press(egui::Key::ArrowLeft);
+    h.run_steps(3);
+    assert!(
+        has_keyboard(&h, "Help"),
+        "Left from the first menu wraps to the last"
+    );
+    h.key_press(egui::Key::ArrowRight);
+    h.run_steps(3);
+    h.key_press(egui::Key::ArrowDown);
+    h.run_steps(4);
+    assert!(
+        menu_item_has_keyboard(&h, "About linecon0"),
+        "Down did not open File on its first item"
+    );
+    h.key_press(egui::Key::Enter);
+    h.run_steps(4);
+    assert!(h.state().about_open_for_test());
+    assert!(h.state().focused_sent_for_test().is_empty());
+}
+
+/// Enter on a menu title opens the menu on its first item, as Down does.
+#[test]
+fn enter_on_a_menu_title_opens_it_on_its_first_item() {
+    if cfg!(target_os = "macos") {
+        return;
+    }
+    let mut h = terminal_with_keyboard();
+    h.key_press(egui::Key::F10);
+    h.run_steps(3);
+    h.key_press(egui::Key::Enter);
+    h.run_steps(4);
+    assert!(menu_item_has_keyboard(&h, "About linecon0"));
+    assert!(h.state().focused_sent_for_test().is_empty());
+}
+
+/// Esc from an open menu closes it and puts the keyboard back in the terminal.
+#[test]
+fn esc_from_an_open_menu_gives_the_keyboard_back() {
+    if cfg!(target_os = "macos") {
+        return;
+    }
+    let mut h = terminal_with_keyboard();
+    h.key_press(egui::Key::F10);
+    h.run_steps(3);
+    h.key_press(egui::Key::ArrowDown);
+    h.run_steps(4);
+    assert!(h.query_by_label_contains("New Tab").is_some());
+    h.key_press(egui::Key::Escape);
+    h.run_steps(4);
+    assert!(h.query_by_label_contains("New Tab").is_none());
+    assert!(h.state().keyboard_on_terminal_for_test(&h.ctx));
+}
+
 #[test]
 fn check_for_updates_is_only_on_builds_that_can() {
     if cfg!(target_os = "macos") {
@@ -4078,6 +4461,141 @@ fn the_session_manager_opens_with_the_keyboard_in_its_search() {
     h.run_steps(2);
     h.key_press_modifiers(app_shortcut(), egui::Key::O);
     h.run_steps(3);
+    assert_eq!(
+        h.ctx.memory(|m| m.focused()),
+        Some(egui::Id::unique("linecon-manager-search"))
+    );
+}
+
+/// The manager open over a demo session whose terminal had the keyboard.
+fn manager_over_a_session() -> Harness<'static, App> {
+    let s = sample();
+    let core_sw = s.core_sw;
+    let mut app = s.app;
+    app.add_demo_tab("core-sw1", Some(core_sw), b"core-sw1#");
+    let mut h = harness(app);
+    h.run_steps(3);
+    h.key_press_modifiers(app_shortcut(), egui::Key::O);
+    h.run_steps(3);
+    assert!(h.state().manager_open_for_test());
+    assert_eq!(
+        h.ctx.memory(|m| m.focused()),
+        Some(egui::Id::unique("linecon-manager-search"))
+    );
+    h
+}
+
+#[test]
+fn esc_closes_the_session_manager_and_gives_the_terminal_the_keyboard() {
+    let mut h = manager_over_a_session();
+    h.key_press(egui::Key::Escape);
+    h.run_steps(4);
+    assert!(!h.state().manager_open_for_test(), "still open");
+    assert!(h.state().keyboard_on_terminal_for_test(&h.ctx));
+}
+
+#[test]
+fn the_first_esc_clears_the_manager_search_and_the_second_closes() {
+    let mut h = manager_over_a_session();
+    h.event(egui::Event::Text("core".into()));
+    h.run_steps(3);
+    assert_eq!(h.state().manager_search_for_test(), "core");
+    h.key_press(egui::Key::Escape);
+    h.run_steps(3);
+    assert!(
+        h.state().manager_open_for_test(),
+        "closed with text in the search"
+    );
+    assert_eq!(h.state().manager_search_for_test(), "");
+    assert_eq!(
+        h.ctx.memory(|m| m.focused()),
+        Some(egui::Id::unique("linecon-manager-search"))
+    );
+    h.key_press(egui::Key::Escape);
+    h.run_steps(4);
+    assert!(!h.state().manager_open_for_test(), "still open");
+}
+
+#[test]
+fn the_close_window_key_closes_the_session_manager_and_no_pane() {
+    let mut h = manager_over_a_session();
+    let close_window = if cfg!(target_os = "macos") {
+        egui::Modifiers::MAC_CMD
+    } else {
+        egui::Modifiers::CTRL
+    };
+    h.key_press_modifiers(close_window, egui::Key::W);
+    h.run_steps(4);
+    assert!(!h.state().manager_open_for_test(), "still open");
+    assert_eq!(h.state().tab_count_for_test(), 1);
+    assert!(h.state().keyboard_on_terminal_for_test(&h.ctx));
+    // The app's own close chord means the window in front too, not the pane behind it.
+    h.key_press_modifiers(app_shortcut(), egui::Key::O);
+    h.run_steps(3);
+    assert!(h.state().manager_open_for_test());
+    h.key_press_modifiers(app_shortcut(), egui::Key::W);
+    h.run_steps(4);
+    assert!(!h.state().manager_open_for_test(), "still open");
+    assert_eq!(h.state().tab_count_for_test(), 1);
+}
+
+#[test]
+fn the_manager_shortcut_closes_the_manager_too() {
+    let mut h = manager_over_a_session();
+    h.key_press_modifiers(app_shortcut(), egui::Key::O);
+    h.run_steps(4);
+    assert!(!h.state().manager_open_for_test(), "still open");
+    assert!(h.state().keyboard_on_terminal_for_test(&h.ctx));
+}
+
+#[test]
+fn esc_leaves_the_manager_open_while_a_row_is_renamed() {
+    let mut h = manager_over_a_session();
+    h.key_press(egui::Key::ArrowDown);
+    h.run_steps(3);
+    h.key_press(egui::Key::F2);
+    h.run_steps(3);
+    h.key_press(egui::Key::Escape);
+    h.run_steps(3);
+    assert!(
+        h.state().manager_open_for_test(),
+        "the rename's Esc closed the window"
+    );
+}
+
+#[test]
+fn down_from_the_empty_manager_search_moves_into_the_tree_and_up_comes_back() {
+    let mut h = manager_over_a_session();
+    h.key_press(egui::Key::ArrowDown);
+    h.run_steps(3);
+    // The sidebar has its own row; the manager's is the later one.
+    {
+        use egui_kittest::kittest::NodeT;
+        let row = h.get_all_by_label("Datacenter").last().unwrap();
+        assert!(
+            row.accesskit_node().is_focused(),
+            "Down did not reach the tree"
+        );
+    }
+    h.key_press(egui::Key::ArrowDown);
+    h.run_steps(3);
+    h.key_press(egui::Key::ArrowUp);
+    h.run_steps(3);
+    h.key_press(egui::Key::ArrowUp);
+    h.run_steps(3);
+    assert_eq!(
+        h.ctx.memory(|m| m.focused()),
+        Some(egui::Id::unique("linecon-manager-search"))
+    );
+}
+
+#[test]
+fn enter_in_the_empty_manager_search_keeps_the_keyboard_there() {
+    let mut h = manager_over_a_session();
+    h.key_press(egui::Key::Enter);
+    h.run_steps(3);
+    assert!(h.state().manager_open_for_test());
+    assert_eq!(h.state().tab_count_for_test(), 1);
     assert_eq!(
         h.ctx.memory(|m| m.focused()),
         Some(egui::Id::unique("linecon-manager-search"))
@@ -6636,8 +7154,20 @@ fn every_sidebar_action_is_reachable_with_keys_alone() {
         .any(|n| n.name().ends_with("Lab"));
     assert!(lab, "the new folder was not named");
 
-    // A session row takes the keyboard, then rename and connect work from it.
-    tab_to(&mut h, "core-sw1");
+    // The list is one Tab stop and the arrows move inside it. A session row takes the
+    // keyboard, then rename and connect work from it.
+    tab_to(&mut h, "Lab");
+    press(&mut h, egui::Key::Home);
+    for _ in 0..10 {
+        if has_keyboard(&h, "core-sw1") {
+            break;
+        }
+        press(&mut h, egui::Key::ArrowDown);
+    }
+    assert!(
+        has_keyboard(&h, "core-sw1"),
+        "the keys never reached core-sw1"
+    );
     assert_eq!(
         h.state().selected_for_test().or(Some(core_sw)),
         Some(core_sw)
@@ -6656,12 +7186,19 @@ fn every_sidebar_action_is_reachable_with_keys_alone() {
     press(&mut h, egui::Key::Enter);
     assert_eq!(h.state().tab_count_for_test(), 1, "Enter did not connect");
 
-    // The terminal has the keyboard now and keeps Tab for the device. One chord hands it back.
+    // The terminal has the keyboard now and keeps Tab for the device. One chord hands it
+    // back, to the open session's row, and the quick connect box is just before the list.
     h.key_press_modifiers(app_shortcut(), egui::Key::L);
     h.run_steps(3);
     assert!(
+        has_keyboard(&h, "core-sw1-renamed"),
+        "Focus Sidebar did not reach the open session's row"
+    );
+    h.key_press_modifiers(egui::Modifiers::SHIFT, egui::Key::Tab);
+    h.run_steps(3);
+    assert!(
         has_keyboard(&h, "Quick connect"),
-        "Focus Sidebar did not reach the box"
+        "Shift+Tab from the list did not reach the box"
     );
     type_text(&mut h, "admin@192.0.2.9");
     press(&mut h, egui::Key::Enter);
@@ -6837,6 +7374,261 @@ fn a_dropped_file_over_the_import_limit_is_refused_unread() {
     let refused = h.query_by_label_contains("larger than 32 MB").is_some();
     let _ = std::fs::remove_dir_all(&dir);
     assert!(refused, "the oversized file was read instead of refused");
+}
+
+/// A folder of its own for one drop test, emptied first.
+fn drop_dir(tag: &str) -> PathBuf {
+    let dir = std::env::temp_dir().join(format!("linecon-dropmsg-{tag}-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    dir
+}
+
+/// Drops `paths` together on a fresh window and gives back the error and notice it shows.
+fn drop_together(paths: &[PathBuf]) -> (Harness<'static, App>, Option<String>, Option<String>) {
+    let mut h = harness(App::new(location()));
+    h.run();
+    for path in paths {
+        h.input_mut()
+            .dropped_files
+            .push(std::sync::Arc::new(Dropped(path.clone())));
+    }
+    h.run();
+    let error = h.state().error_for_test();
+    let info = h.state().info_for_test().map(str::to_owned);
+    (h, error, info)
+}
+
+/// An import error gives the reason and the file's name, not its whole path, which wraps over
+/// several lines of the narrow sidebar. The path is kept for the tooltip (#190).
+#[test]
+fn an_import_error_names_the_file_not_its_path() {
+    let dir = drop_dir("path");
+    let nested = dir
+        .join("network")
+        .join("exports")
+        .join("2026")
+        .join("site-b");
+    std::fs::create_dir_all(&nested).unwrap();
+    let path = nested.join("notes-from-the-migration.txt");
+    std::fs::write(&path, "just some notes\n").unwrap();
+    let (h, error, _) = drop_together(std::slice::from_ref(&path));
+    let detail = h.state().error_detail_for_test();
+    let _ = std::fs::remove_dir_all(&dir);
+    let error = error.expect("no error shown");
+    assert!(
+        error.starts_with("Can't import notes-from-the-migration.txt"),
+        "{error}"
+    );
+    assert!(
+        !error.contains("site-b"),
+        "the folder path is in the message: {error}"
+    );
+    assert!(
+        detail.is_some_and(|d| d.contains(&path.display().to_string())),
+        "the full path is not kept for the tooltip"
+    );
+}
+
+/// A very long file name is cut short, so the message stays at a line or two (#190).
+#[test]
+fn a_long_file_name_is_cut_short_in_an_import_error() {
+    let dir = drop_dir("longname");
+    let name = format!("{}.txt", "a-very-long-file-name-".repeat(6));
+    let path = dir.join(&name);
+    std::fs::write(&path, "nothing to see\n").unwrap();
+    let (_, error, _) = drop_together(&[path]);
+    let _ = std::fs::remove_dir_all(&dir);
+    let error = error.expect("no error shown");
+    assert!(
+        !error.contains(&name),
+        "the whole name is in the message: {error}"
+    );
+    assert!(error.contains("..."), "the name was not cut: {error}");
+    assert!(error.contains(".txt"), "the extension was cut off: {error}");
+}
+
+/// A file nothing can import says what linecon0 does import (#191).
+#[test]
+fn an_unrecognised_file_says_what_can_be_imported() {
+    let dir = drop_dir("unknown");
+    let path = dir.join("notes.txt");
+    std::fs::write(&path, "just some notes\n").unwrap();
+    let (_, error, _) = drop_together(&[path]);
+    let _ = std::fs::remove_dir_all(&dir);
+    let error = error.expect("no error shown");
+    assert!(error.starts_with("Can't import notes.txt."), "{error}");
+    for kind in [
+        "SSH config",
+        "PuTTY",
+        "SecureCRT",
+        "snippet",
+        ".itermcolors",
+    ] {
+        assert!(error.contains(kind), "{kind} is not named: {error}");
+    }
+}
+
+/// A folder with nothing importable in it says so, and does not call it "not a file" (#191).
+#[test]
+fn a_folder_with_nothing_to_import_says_so() {
+    let dir = drop_dir("emptyfolder");
+    let folder = dir.join("old-configs");
+    std::fs::create_dir_all(&folder).unwrap();
+    std::fs::write(folder.join("readme.txt"), "hello\n").unwrap();
+    let (_, error, _) = drop_together(&[folder]);
+    let _ = std::fs::remove_dir_all(&dir);
+    assert_eq!(
+        error.as_deref(),
+        Some("Nothing to import in \"old-configs\"")
+    );
+}
+
+/// A .json file that is not a colour scheme says it was read as one, and which colour was
+/// missing, not the parser's bare "missing or bad color" (#192).
+#[test]
+fn a_json_file_that_is_not_a_scheme_says_what_was_tried() {
+    let dir = drop_dir("json");
+    let path = dir.join("package.json");
+    std::fs::write(&path, r#"{"name":"demo","version":"1.0.0"}"#).unwrap();
+    let broken = dir.join("broken.json");
+    std::fs::write(&broken, "{ not json").unwrap();
+    let (_, error, _) = drop_together(&[path]);
+    let (_, broken_error, _) = drop_together(&[broken]);
+    let _ = std::fs::remove_dir_all(&dir);
+    assert_eq!(
+        error.as_deref(),
+        Some("package.json is not a colour scheme linecon0 can read (no \"black\" colour).")
+    );
+    assert_eq!(
+        broken_error.as_deref(),
+        Some("broken.json is not a colour scheme linecon0 can read (it is not valid JSON).")
+    );
+}
+
+/// Several files dropped together get one report that accounts for every file, whichever
+/// order the system hands them over in (#193).
+#[test]
+fn a_drop_of_several_files_reports_every_file() {
+    let dir = drop_dir("several");
+    let config = dir.join("ssh_config");
+    std::fs::write(
+        &config,
+        "Host a1\n  HostName 10.0.0.1\nHost a2\n  HostName 10.0.0.2\n",
+    )
+    .unwrap();
+    let notes = dir.join("notes.txt");
+    std::fs::write(&notes, "just some notes\n").unwrap();
+    let logo = dir.join("logo.png");
+    std::fs::write(&logo, [0x89u8, b'P', b'N', b'G']).unwrap();
+
+    let (_, bad_first, bad_first_info) = drop_together(&[notes.clone(), config.clone()]);
+    let (_, good_first, good_first_info) = drop_together(&[config.clone(), notes.clone()]);
+    let (_, two_bad, _) = drop_together(&[notes.clone(), logo.clone()]);
+    let _ = std::fs::remove_dir_all(&dir);
+
+    for (error, info) in [(bad_first, bad_first_info), (good_first, good_first_info)] {
+        assert!(
+            error.as_deref().is_some_and(|e| e.contains("notes.txt")),
+            "the bad file was not named: {error:?}"
+        );
+        assert_eq!(info.as_deref(), Some("Imported 2 sessions from SSH config"));
+    }
+    let two_bad = two_bad.expect("no error shown");
+    assert!(
+        two_bad.contains("notes.txt") && two_bad.contains("logo.png"),
+        "both bad files are not named: {two_bad}"
+    );
+}
+
+/// An import error can be dismissed, and goes by itself once it is stale (#194).
+#[test]
+fn an_import_error_can_be_dismissed_and_goes_by_itself() {
+    let dir = drop_dir("dismiss");
+    let path = dir.join("notes.txt");
+    std::fs::write(&path, "just some notes\n").unwrap();
+    let (mut h, error, _) = drop_together(std::slice::from_ref(&path));
+    assert!(error.is_some());
+    h.get_by_label("Dismiss").click();
+    h.run();
+    assert_eq!(h.state().error_for_test(), None, "Dismiss left the error");
+
+    h.input_mut()
+        .dropped_files
+        .push(std::sync::Arc::new(Dropped(path)));
+    h.run();
+    let _ = std::fs::remove_dir_all(&dir);
+    assert!(h.state().error_for_test().is_some());
+    h.state_mut()
+        .age_error_for_test(std::time::Duration::from_secs(10));
+    h.run();
+    assert!(
+        h.state().error_for_test().is_some(),
+        "the error went before it could be read"
+    );
+    h.state_mut()
+        .age_error_for_test(std::time::Duration::from_secs(60));
+    h.run();
+    assert_eq!(h.state().error_for_test(), None, "the stale error stayed");
+}
+
+/// An SSH config with only wildcard entries names the file and says why nothing came of it
+/// (#196).
+#[test]
+fn an_ssh_config_with_only_wildcards_says_why_nothing_was_imported() {
+    let dir = drop_dir("wildcards");
+    let path = dir.join("config");
+    std::fs::write(&path, "Host *\n  ServerAliveInterval 30\n").unwrap();
+    let (_, error, _) = drop_together(&[path]);
+    let _ = std::fs::remove_dir_all(&dir);
+    assert_eq!(
+        error.as_deref(),
+        Some("No hosts to import in config: it has only wildcard entries (Host *).")
+    );
+}
+
+/// A file picked in the Import chooser comes in as the same file dropped would, with the same
+/// notice, and several can be picked at once (#232).
+#[test]
+fn a_file_picked_to_import_comes_in_as_a_dropped_one_would() {
+    let dir = drop_dir("picked");
+    let config = dir.join("ssh_config");
+    std::fs::write(
+        &config,
+        "Host a1\n  HostName 10.0.0.1\nHost a2\n  HostName 10.0.0.2\n",
+    )
+    .unwrap();
+    let notes = dir.join("notes.txt");
+    std::fs::write(&notes, "just some notes\n").unwrap();
+    let paths = [config, notes];
+    let (_, dropped_error, dropped_info) = drop_together(&paths);
+
+    let mut h = harness(App::new(location()));
+    h.run();
+    h.state_mut().choose_import_paths_for_test(&paths);
+    let ctx = h.ctx.clone();
+    h.state_mut()
+        .run_command_for_test(&ctx, crate::app::Command::ImportFiles);
+    h.run();
+    let _ = std::fs::remove_dir_all(&dir);
+    assert_eq!(
+        h.state().info_for_test(),
+        Some("Imported 2 sessions from SSH config")
+    );
+    assert_eq!(h.state().info_for_test().map(str::to_owned), dropped_info);
+    assert_eq!(h.state().error_for_test(), dropped_error);
+}
+
+/// Find or Connect offers the chooser too, for those who look there (#232).
+#[test]
+fn find_or_connect_offers_import_from_a_file() {
+    let app = App::new(location());
+    assert!(
+        app.palette_labels_for_test()
+            .iter()
+            .any(|l| l == "Import from a file\u{2026}"),
+        "Find or Connect has no import from a file"
+    );
 }
 
 #[derive(Debug)]
@@ -7752,8 +8544,9 @@ fn failed_at_once_leaves_the_keyboard_in_the_sidebar(
         });
     }
     h.state_mut().open_saved_for_test(id);
-    // Let the refusal land before the first frame that draws the new pane.
-    crate::pane::wait_for(patience, &|| "never closed".to_string(), &|| {
+    // Let the refusal land before the first frame that draws the new pane. The engine runs
+    // every session in the process on one thread, so this waits out a busy one.
+    crate::test_wait::wait_for(patience, &|| "never closed".to_string(), &|| {
         h.state().focused_pane_closed_for_test()
     });
     h.run_steps(4);
@@ -11544,10 +12337,10 @@ fn session_menu_items_are_greyed_without_a_session() {
     h.run_steps(3);
     for label in [
         "Reconnect",
+        "Disconnect",
         "Send Break",
         "Log Session",
         "Split Right",
-        "Next Pane",
     ] {
         assert!(
             disabled(&h, label),
@@ -11566,9 +12359,16 @@ fn session_menu_items_are_greyed_without_a_session() {
     h.run_steps(3);
     h.get_by_label("Session").click();
     h.run_steps(3);
-    for label in ["Reconnect", "Send Break", "Log Session", "Split Right"] {
+    for label in [
+        "Reconnect",
+        "Disconnect",
+        "Send Break",
+        "Log Session",
+        "Split Right",
+    ] {
         assert!(!disabled(&h, label), "{label} should work with a session");
     }
+
     h.key_press(egui::Key::Escape);
     h.run_steps(3);
     h.get_by_label("View").click();
@@ -11715,6 +12515,37 @@ fn native_items() -> Vec<crate::app::NativeItem> {
         .flat_map(|(_, items)| items)
         .flatten()
         .collect()
+}
+
+/// Current Macs call the ⌘, item "Settings…". Elsewhere it keeps the name the File menu uses.
+#[test]
+fn the_global_settings_item_is_named_settings_on_macos() {
+    let labels: Vec<String> = native_items().into_iter().map(|item| item.label).collect();
+    let (wanted, old) = if cfg!(target_os = "macos") {
+        ("Settings…", "Preferences…")
+    } else {
+        ("Preferences…", "Settings…")
+    };
+    assert!(
+        labels.iter().any(|l| l == wanted),
+        "no {wanted:?} in {labels:?}"
+    );
+    assert!(!labels.iter().any(|l| l == old), "{old:?} is still there");
+}
+
+/// Global settings has had two names, so the palette finds it by either.
+#[test]
+fn the_palette_finds_global_settings_as_settings_or_preferences() {
+    for query in ["settings", "preferences", "prefer"] {
+        let mut h = harness(App::new(location()));
+        h.run_steps(3);
+        h.state_mut().open_palette(query);
+        h.run_steps(3);
+        assert!(
+            h.query_by_label("Global settings").is_some(),
+            "{query:?} does not find Global settings"
+        );
+    }
 }
 
 /// The macOS menu makes check items of exactly those the window's menus can mark, so a mark
@@ -16004,8 +16835,10 @@ fn clear_commands_are_greyed_with_no_session() {
 
 #[test]
 fn the_reconnect_card_buttons_stay_inside_a_narrow_window() {
-    // The sidebar takes its share, so the pane is narrow here.
-    let h = dropped_with_countdown(egui::vec2(420.0, 380.0));
+    // The sidebar, shown on request, takes its share, so the pane is narrow here.
+    let mut h = dropped_with_countdown(egui::vec2(420.0, 380.0));
+    h.get_by_label("›").click();
+    h.run_steps(3);
     let pane = h.get_by_label("Quick connect").rect().right();
     for name in ["Reconnect", "Stop retrying", "Close"] {
         let r = h.get_by_label(name).rect();
@@ -16537,9 +17370,15 @@ fn a_dropped_folder_on_the_file_browser_says_it_cannot_be_uploaded() {
             .is_some(),
         "the panel gave no notice"
     );
-    assert!(
-        h.query_by_label_contains("not a file linecon0 recognises")
-            .is_none(),
+    for importer_message in ["Nothing to import", "Can't import"] {
+        assert!(
+            h.query_by_label_contains(importer_message).is_none(),
+            "the folder went to the session importer"
+        );
+    }
+    assert_eq!(
+        h.state().error_for_test(),
+        None,
         "the folder went to the session importer"
     );
 }
@@ -17423,6 +18262,89 @@ fn a_busy_file_browser_says_so_and_disables_its_buttons() {
     assert!(!is_disabled(&h, "Refresh"));
 }
 
+/// Bigger Text, Smaller Text and Reset Text Size change the size for the window for this
+/// run. The saved size does not change and nothing is queued to be saved.
+#[test]
+fn text_size_keys_change_the_window_and_not_the_saved_setting() {
+    let mut s = sample();
+    s.app.add_demo_tab("core-sw1", Some(s.core_sw), b"BEFORE");
+    let mut h = harness(s.app);
+    h.run_steps(3);
+    let saved = h.state().config_for_test().resolve_root().font_size.value;
+    let (cols, _) = h.state().focused_size_for_test();
+
+    h.key_press_modifiers(app_shortcut(), egui::Key::Plus);
+    h.run_steps(3);
+    let (bigger, _) = h.state().focused_size_for_test();
+    assert!(
+        bigger < cols,
+        "bigger text fits fewer columns: {bigger} vs {cols}"
+    );
+
+    h.key_press_modifiers(app_shortcut(), egui::Key::Minus);
+    h.key_press_modifiers(app_shortcut(), egui::Key::Minus);
+    h.run_steps(3);
+    let (smaller, _) = h.state().focused_size_for_test();
+    assert!(
+        smaller > cols,
+        "smaller text fits more columns: {smaller} vs {cols}"
+    );
+
+    h.key_press_modifiers(app_shortcut(), egui::Key::Num0);
+    h.run_steps(3);
+    assert_eq!(h.state().focused_size_for_test().0, cols, "reset");
+
+    assert_eq!(
+        h.state().config_for_test().resolve_root().font_size.value,
+        saved
+    );
+    assert!(!h.state().is_dirty_for_test(), "nothing to save");
+}
+
+#[test]
+fn the_command_wheel_over_a_pane_changes_the_text_size() {
+    let mut s = sample();
+    s.app.add_demo_tab("core-sw1", Some(s.core_sw), b"BEFORE");
+    let mut h = harness(s.app);
+    h.run_steps(3);
+    let (cols, _) = h.state().focused_size_for_test();
+    h.hover_at(egui::pos2(400.0, 300.0));
+    let wheel = |h: &mut Harness<'static, App>, y: f32| {
+        h.event(egui::Event::MouseWheel {
+            unit: egui::MouseWheelUnit::Point,
+            delta: egui::vec2(0.0, y),
+            phase: egui::TouchPhase::Move,
+            source: egui::MouseWheelSource::Unknown,
+            modifiers: egui::Modifiers::COMMAND,
+        });
+        h.run_steps(3);
+    };
+    wheel(&mut h, 10.0);
+    assert!(
+        h.state().focused_size_for_test().0 < cols,
+        "wheel up is bigger"
+    );
+    wheel(&mut h, -10.0);
+    wheel(&mut h, -10.0);
+    assert!(
+        h.state().focused_size_for_test().0 > cols,
+        "wheel down is smaller"
+    );
+}
+
+#[test]
+fn the_text_size_commands_are_in_the_view_menu_and_the_palette() {
+    let mut s = sample();
+    s.app.add_demo_tab("core-sw1", Some(s.core_sw), b"BEFORE");
+    let mut h = harness(s.app);
+    h.run_steps(2);
+    h.key_press_modifiers(app_shortcut(), egui::Key::P);
+    h.run_steps(2);
+    h.get_by_label_contains("Bigger text");
+    h.get_by_label_contains("Smaller text");
+    h.get_by_label_contains("Reset text size");
+}
+
 /// Ctrl (Command on macOS) and click opens an http or https address from the output; a plain
 /// click, and a click on other text, open nothing (#208).
 #[test]
@@ -17734,6 +18656,27 @@ fn connect_once_is_taken_on_the_cards_first_frames() {
     }
 }
 
+#[test]
+fn the_disconnected_notice_leaves_the_output_uncovered() {
+    let mut app = App::new(location());
+    app.add_demo_tab("alpha", None, b"first line\r\nsecond line\r\n");
+    app.demo_close_focused_connection();
+    let mut h = harness(app);
+    h.run_steps(3);
+    let pane = h.state().window_pane_rects_for_test(0)[0].1;
+    let notice = h.get_by_label_contains("Disconnected").rect();
+    // One row along the bottom, so nothing above it is hidden.
+    assert!(
+        notice.top() > pane.center().y,
+        "the notice starts at {} in a pane spanning {:?}",
+        notice.top(),
+        pane
+    );
+    assert!(h.state().focused_screen_contains("first line"));
+    h.get_by_label("Reconnect");
+    h.get_by_label("Close");
+}
+
 /// A pane with history has a scrollbar that can be dragged, clicked in its track, and a button
 /// that returns to the newest output (#203).
 #[test]
@@ -17968,4 +18911,562 @@ fn a_tab_has_its_own_close_and_split_menu() {
     h.get_by_label("Duplicate").click();
     h.run_steps(3);
     assert_eq!(h.state().tab_names_for_test().len(), 4);
+}
+
+/// The window size the small-window issues were seen at, above the minimum of 420 x 260.
+const SMALL_WINDOW: egui::Vec2 = egui::vec2(560.0, 380.0);
+
+fn small_harness(app: App) -> Harness<'static, App> {
+    Harness::builder()
+        .with_size(SMALL_WINDOW)
+        .with_pixels_per_point(2.0)
+        .with_max_steps(8)
+        .build_ui_state(|ui, app: &mut App| app.show(ui), app)
+}
+
+fn assert_inside_small_window(name: &str, rect: egui::Rect) {
+    let screen = egui::Rect::from_min_size(egui::Pos2::ZERO, SMALL_WINDOW).expand(0.5);
+    assert!(
+        screen.contains_rect(rect),
+        "{name} is outside the window: {rect:?}"
+    );
+}
+
+/// In a small window the settings sheet fits inside it, nothing on either side is cut,
+/// and the terminal behind keeps its size (#197).
+#[test]
+fn the_settings_sheet_fits_a_small_window() {
+    let mut s = sample();
+    s.app
+        .add_demo_tab("core-sw1", Some(s.core_sw), SHOW_VERSION);
+    let mut h = small_harness(s.app);
+    h.run_steps(3);
+    let before = h.state().window_pane_rects_for_test(0);
+    h.state_mut().inspect_root_for_test();
+    h.run_steps(4);
+    let ctx = h.ctx.clone();
+    let sheet = h
+        .state()
+        .settings_sheet_rect_for_test(&ctx)
+        .expect("no sheet");
+    assert_inside_small_window("the sheet", sheet);
+    for name in ["Global settings", "Done"] {
+        use egui_kittest::kittest::NodeT;
+        // The dialog itself is named after what it edits, and has no rect of its own.
+        let drawn = h
+            .query_all_by_label(name)
+            .filter(|n| n.accesskit_node().bounding_box().is_some());
+        for node in drawn {
+            let rect = node.rect();
+            assert_inside_small_window(name, rect);
+            assert!(
+                sheet.expand(0.5).contains_rect(rect),
+                "{name} is cut by the sheet: {rect:?} in {sheet:?}"
+            );
+        }
+    }
+    let after = h.state().window_pane_rects_for_test(0);
+    assert_eq!(before, after, "the terminal changed size under the sheet");
+    // The section list stops above the footer: its last rows scroll into view rather than
+    // run into "Changes are saved" and Done.
+    let footer = h.get_by_label("Done").rect().top() - 8.0;
+    let top = h.get_by_label("Connection").rect().top();
+    screenshot(&mut h, "settings-sheet-small");
+    // Scrolling the list brings its last section into view.
+    h.hover_at(h.get_by_label("Connection").rect().center());
+    h.event(egui::Event::MouseWheel {
+        unit: egui::MouseWheelUnit::Point,
+        delta: egui::vec2(0.0, -400.0),
+        modifiers: egui::Modifiers::NONE,
+        source: egui::MouseWheelSource::Unknown,
+        phase: egui::TouchPhase::Move,
+    });
+    h.run_steps(4);
+    let logins = h.get_by_label("Logins").rect();
+    assert!(
+        logins.bottom() <= footer && logins.top() >= top - 0.5,
+        "Logins can't be scrolled into view: {logins:?}, list from {top} to {footer}"
+    );
+}
+
+/// A window too narrow for the sidebar and a usable terminal hides the sidebar, and
+/// widening it brings the sidebar back. A sidebar hidden by hand stays hidden (#189).
+#[test]
+fn the_sidebar_gives_way_in_a_narrow_window() {
+    let mut s = sample();
+    s.app
+        .add_demo_tab("core-sw1", Some(s.core_sw), SHOW_VERSION);
+    let mut h = small_harness(s.app);
+    h.run_steps(3);
+    assert!(
+        h.query_by_label("core-sw2").is_none(),
+        "the sidebar still shows in a 560 pt window"
+    );
+    assert!(h.query_by_label("›").is_some(), "no button to show it");
+    let terminal = h.state().window_pane_rects_for_test(0)[0].1;
+    assert!(
+        terminal.width() >= 480.0,
+        "the terminal is only {} wide",
+        terminal.width()
+    );
+    h.set_size(egui::vec2(1180.0, 720.0));
+    h.run_steps(4);
+    assert!(
+        h.query_by_label("core-sw2").is_some(),
+        "the sidebar did not come back in a wide window"
+    );
+    // Hidden by hand: narrowing and widening again leaves it hidden.
+    h.state_mut().hide_sidebar_for_test();
+    h.run_steps(2);
+    h.set_size(SMALL_WINDOW);
+    h.run_steps(3);
+    h.set_size(egui::vec2(1180.0, 720.0));
+    h.run_steps(4);
+    assert!(
+        h.query_by_label("core-sw2").is_none(),
+        "a sidebar hidden by hand came back"
+    );
+    assert!(!h.state().sidebar_open_for_test());
+}
+
+/// The command palette fits inside a small window, below the menu bar, and its list
+/// scrolls in the height that is left (#181).
+#[test]
+fn the_palette_fits_a_small_window() {
+    let mut s = sample();
+    s.app
+        .add_demo_tab("core-sw1", Some(s.core_sw), SHOW_VERSION);
+    s.app.open_palette("");
+    let mut h = small_harness(s.app);
+    h.run_steps(4);
+    let ctx = h.ctx.clone();
+    let palette = ctx
+        .memory(|m| m.area_rect(egui::Id::unique("linecon-palette")))
+        .expect("no palette");
+    assert_inside_small_window("the palette", palette);
+    if !cfg!(target_os = "macos") {
+        assert!(
+            palette.top() >= 26.0,
+            "the palette covers the menu bar: {palette:?}"
+        );
+    }
+}
+
+/// The algorithm failure card fits a small window with the sidebar showing: its text
+/// stays inside and its buttons are whole (#182).
+#[test]
+fn the_failure_card_fits_a_small_window() {
+    let mut s = sample();
+    s.app.add_demo_tab("core-sw1", Some(s.core_sw), b"");
+    s.app.demo_failure(failure());
+    let mut h = small_harness(s.app);
+    h.run_steps(3);
+    let pane = h.state().window_pane_rects_for_test(0)[0].1;
+    for name in [
+        "Could not agree on algorithms",
+        "Allow legacy algorithms and retry",
+        "Close",
+    ] {
+        let rect = h.get_by_label(name).rect();
+        assert_inside_small_window(name, rect);
+        assert!(
+            rect.right() <= pane.right() + 0.5,
+            "{name} runs past the pane: {rect:?} in {pane:?}"
+        );
+    }
+}
+
+/// The sidebar can still be asked for in a narrow window, and gives way again once the
+/// window has been widened and narrowed (#189).
+#[test]
+fn the_sidebar_shows_when_asked_for_in_a_narrow_window() {
+    let mut s = sample();
+    s.app
+        .add_demo_tab("core-sw1", Some(s.core_sw), SHOW_VERSION);
+    let mut h = small_harness(s.app);
+    h.run_steps(3);
+    h.get_by_label("›").click();
+    h.run_steps(3);
+    assert!(
+        h.query_by_label("core-sw2").is_some(),
+        "the sidebar did not show when asked for"
+    );
+    h.set_size(egui::vec2(1180.0, 720.0));
+    h.run_steps(3);
+    h.set_size(SMALL_WINDOW);
+    h.run_steps(3);
+    assert!(
+        h.query_by_label("core-sw2").is_none(),
+        "the sidebar did not give way the next time the window narrowed"
+    );
+    assert!(
+        h.state().sidebar_open_for_test(),
+        "the saved choice changed"
+    );
+}
+/// Labels of the sidebar rows the sample shows at the start.
+const SAMPLE_TOP_ROWS: [&str; 3] = ["Datacenter", "Branch office", "Bench console"];
+
+/// Which of the sample's visible rows has the keyboard, if any.
+fn focused_row(h: &Harness<'static, App>) -> Option<&'static str> {
+    SAMPLE_TOP_ROWS
+        .into_iter()
+        .chain(["Core switches", "Edge", "core-sw1", "core-sw2", "edge-rtr1"])
+        .chain(["br-sw1", "console-server"])
+        .find(|l| h.query_by_label(l).is_some() && has_keyboard(h, l))
+}
+
+/// The session list is one Tab stop: Tab goes in, the arrows move inside, and the next
+/// Tab leaves it, however many rows there are.
+#[test]
+fn the_session_list_is_one_tab_stop() {
+    let mut h = harness(sample().app);
+    h.run_steps(3);
+    h.get_by_label("Quick connect").focus();
+    h.run_steps(3);
+    h.key_press(egui::Key::Tab);
+    h.run_steps(3);
+    assert!(focused_row(&h).is_some(), "Tab did not reach the list");
+    h.key_press(egui::Key::Tab);
+    h.run_steps(3);
+    assert_eq!(focused_row(&h), None, "Tab stayed in the list");
+    assert!(
+        h.query_by_label("···")
+            .is_none_or(|_| !has_keyboard(&h, "···")),
+        "Tab stopped on a row's settings button"
+    );
+}
+
+/// Shift+Tab into the list lands on the selected row, not the last one.
+#[test]
+fn shift_tab_into_the_list_lands_on_the_selected_row() {
+    let mut h = harness(sample().app);
+    h.run_steps(3);
+    h.get_by_label("Quick connect").focus();
+    h.run_steps(3);
+    h.key_press(egui::Key::Tab);
+    h.run_steps(3);
+    h.key_press(egui::Key::ArrowDown);
+    h.run_steps(3);
+    let row = focused_row(&h).expect("a row has the keyboard");
+    assert_eq!(row, "Core switches");
+    h.key_press(egui::Key::Tab);
+    h.run_steps(3);
+    h.key_press_modifiers(egui::Modifiers::SHIFT, egui::Key::Tab);
+    h.run_steps(3);
+    assert_eq!(focused_row(&h), Some(row));
+}
+
+/// The header buttons take Tab in the order they read, left to right.
+#[test]
+fn tab_meets_the_sidebar_buttons_in_reading_order() {
+    let mut h = harness(sample().app);
+    h.run_steps(3);
+    let plus = h.get_by_label("+").rect().min.x;
+    let hide = h.get_by_label("‹").rect().min.x;
+    assert!(plus < hide, "+ should stay left of ‹");
+    h.get_by_label("+").focus();
+    h.run_steps(3);
+    h.key_press(egui::Key::Tab);
+    h.run_steps(3);
+    assert!(has_keyboard(&h, "‹"), "Tab from + skipped ‹");
+}
+
+/// Focus Sidebar puts the keyboard on the list, so the arrows work at once.
+#[test]
+fn focus_sidebar_lands_on_the_session_list() {
+    let mut h = harness(sample().app);
+    h.run_steps(3);
+    let ctx = h.ctx.clone();
+    h.state_mut()
+        .run_command_for_test(&ctx, crate::app::Command::FocusSidebar);
+    h.run_steps(3);
+    assert_eq!(focused_row(&h), Some("Datacenter"));
+    h.key_press(egui::Key::ArrowDown);
+    h.run_steps(3);
+    assert_eq!(focused_row(&h), Some("Core switches"));
+}
+
+/// With no sessions saved, Focus Sidebar still goes to the quick connect box.
+#[test]
+fn focus_sidebar_with_no_sessions_goes_to_quick_connect() {
+    let mut h = harness(App::new(location()));
+    h.run_steps(3);
+    let ctx = h.ctx.clone();
+    h.state_mut()
+        .run_command_for_test(&ctx, crate::app::Command::FocusSidebar);
+    h.run_steps(3);
+    assert!(has_keyboard(&h, "Quick connect"));
+}
+
+fn row_menu_from_keys(open: impl Fn(&mut Harness<'static, App>)) {
+    let mut h = harness(sample().app);
+    h.run_steps(3);
+    h.get_by_label("Bench console").focus();
+    h.run_steps(3);
+    assert!(h.query_by_label("Connect").is_none());
+    open(&mut h);
+    h.run_steps(3);
+    assert!(
+        h.query_by_label("Connect").is_some(),
+        "the row's menu did not open"
+    );
+    assert!(
+        has_keyboard(&h, "Connect"),
+        "the menu did not take the keyboard"
+    );
+    h.key_press(egui::Key::Escape);
+    h.run_steps(3);
+    assert!(
+        h.query_by_label("Connect").is_none(),
+        "Escape left the menu open"
+    );
+    assert_eq!(
+        focused_row(&h),
+        Some("Bench console"),
+        "the row lost the keyboard"
+    );
+}
+
+/// The menu key opens a focused row's menu with the keyboard on its first item.
+#[test]
+fn the_menu_key_opens_a_sidebar_rows_menu() {
+    row_menu_from_keys(|h| h.key_press(egui::Key::Menu));
+}
+
+/// Shift+F10 does the same, for keyboards with no menu key.
+#[test]
+fn shift_f10_opens_a_sidebar_rows_menu() {
+    row_menu_from_keys(|h| h.key_press_modifiers(egui::Modifiers::SHIFT, egui::Key::F10));
+}
+
+/// Disconnect ends the connection and keeps the tab and its text, without the automatic
+/// reconnect, and Reconnect brings it back (#247).
+#[test]
+fn disconnect_keeps_the_tab_and_its_text_until_reconnect() {
+    use egui_kittest::kittest::NodeT;
+    use std::io::Write;
+    use std::time::{Duration, Instant};
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let port = listener.local_addr().unwrap().port();
+    let (tx, rx) = std::sync::mpsc::channel();
+    std::thread::spawn(move || {
+        while let Ok((mut stream, _)) = listener.accept() {
+            let _ = stream.write_all(b"still here\r\n");
+            let _ = tx.send(());
+            std::mem::forget(stream);
+        }
+    });
+    let mut h = harness(App::new(location()));
+    h.run_steps(3);
+    h.state_mut().quick_open(&format!("raw://127.0.0.1:{port}"));
+    h.state_mut().set_focused_auto_reconnect_for_test();
+    let wait = |h: &mut Harness<'_, App>, what: &str, done: &dyn Fn(&App) -> bool| {
+        let deadline = Instant::now() + Duration::from_secs(10);
+        while !done(h.state()) {
+            assert!(Instant::now() < deadline, "{what}");
+            h.step();
+            std::thread::sleep(Duration::from_millis(20));
+        }
+    };
+    wait(&mut h, "never connected", &|a| {
+        a.focused_screen_contains("still here")
+    });
+    rx.recv_timeout(Duration::from_secs(5)).unwrap();
+    assert!(h
+        .state()
+        .menu_enabled_for_test(&crate::app::Command::Disconnect));
+    if cfg!(target_os = "macos") {
+        // The menu bar is the system's there, so the command runs without it.
+        let ctx = h.ctx.clone();
+        h.state_mut()
+            .run_command_for_test(&ctx, crate::app::Command::Disconnect);
+    } else {
+        h.get_by_label("Session").click();
+        h.run_steps(3);
+        h.get_by_label_contains("Disconnect").click();
+    }
+    h.run_steps(3);
+    assert!(h.state().focused_pane_closed_for_test());
+    assert_eq!(h.state().tab_count_for_test(), 1);
+    assert!(h.state().focused_screen_contains("still here"));
+    assert!(!h.state().focused_retry_pending_for_test());
+    // No automatic reconnect follows.
+    let until = Instant::now() + Duration::from_millis(2500);
+    while Instant::now() < until {
+        h.step();
+        std::thread::sleep(Duration::from_millis(50));
+    }
+    assert!(rx.try_recv().is_err(), "it reconnected by itself");
+    // Disconnect is greyed out now, and Reconnect is not.
+    assert!(!h
+        .state()
+        .menu_enabled_for_test(&crate::app::Command::Disconnect));
+    assert!(h
+        .state()
+        .menu_enabled_for_test(&crate::app::Command::Reconnect));
+    if cfg!(target_os = "macos") {
+        let ctx = h.ctx.clone();
+        h.state_mut()
+            .run_command_for_test(&ctx, crate::app::Command::Reconnect);
+    } else {
+        h.get_by_label("Session").click();
+        h.run_steps(3);
+        assert!(h.get_by_label("Disconnect").accesskit_node().is_disabled());
+        h.key_press(egui::Key::Escape);
+        h.run_steps(3);
+        h.get_by_label("Reconnect").click();
+    }
+    let deadline = Instant::now() + Duration::from_secs(10);
+    while rx.try_recv().is_err() {
+        assert!(Instant::now() < deadline, "Reconnect did not connect");
+        h.step();
+        std::thread::sleep(Duration::from_millis(20));
+    }
+}
+
+const LONG_NAME: &str = "dist-sw-north-bldg14-fl3-rack2-uplink";
+
+/// A sample with a long session name three folders deep, shown in the sidebar.
+fn long_name_harness() -> Harness<'static, App> {
+    let mut app = App::new(location());
+    let c = &mut app.config;
+    let campus = c.add_folder(None, "Campus north").unwrap();
+    let building = c.add_folder(Some(campus), "Building 14").unwrap();
+    c.add_session(Some(building), LONG_NAME, target("10.9.9.9"))
+        .unwrap();
+    c.add_session(Some(building), "sw1", target("10.9.9.8"))
+        .unwrap();
+    let mut h = harness(app);
+    h.run_steps(3);
+    h
+}
+
+/// A name that does not fit the sidebar shows its whole self when the row is hovered (#180).
+#[test]
+fn hovering_a_cut_name_in_the_sidebar_shows_the_whole_name() {
+    let mut h = long_name_harness();
+    let before = h.query_all_by_label_contains(LONG_NAME).count();
+    h.get_by_label(LONG_NAME).hover();
+    h.run_steps(8);
+    assert!(
+        h.query_all_by_label_contains(LONG_NAME).count() > before,
+        "no tooltip with the full name"
+    );
+}
+
+/// A name that fits needs no tooltip of its own: the address is all a session row says.
+#[test]
+fn a_name_that_fits_gets_no_name_tooltip() {
+    let mut h = long_name_harness();
+    h.get_by_label("sw1").hover();
+    h.run_steps(8);
+    assert_eq!(h.query_all_by_label("sw1").count(), 1);
+    h.get_by_label("10.9.9.8");
+}
+
+/// The Theme list marks each row Light or Dark (#286).
+#[test]
+fn the_theme_list_marks_light_and_dark_themes() {
+    let mut app = App::new(location());
+    app.inspect_root_for_test();
+    let mut h = harness(app);
+    h.run_steps(3);
+    h.get_by_label("Terminal").click();
+    h.run_steps(3);
+    // Labels the settings page has anyway, with the list shut.
+    let (light_before, dark_before) = (
+        h.query_all_by_label("Light").count(),
+        h.query_all_by_label("Dark").count(),
+    );
+    h.get_by_label("Theme").click();
+    h.run_steps(4);
+    let all = crate::themes::builtin();
+    let light = all.iter().filter(|t| t.light).count();
+    let dark = all.len() - light;
+    assert!(light > 0 && dark > 0);
+    let count = |label: &str| h.query_all_by_label(label).count();
+    assert_eq!(count("Light") - light_before, light);
+    assert_eq!(count("Dark") - dark_before, dark);
+}
+
+/// A palette theme entry says whether the theme is light or dark, so searching "dark" finds them.
+#[test]
+fn palette_theme_entries_say_light_or_dark() {
+    let h = harness(App::new(location()));
+    let hints = h.state().palette_hints_for_test();
+    let hint_of = |label: &str| {
+        hints
+            .iter()
+            .find(|(l, _)| l.starts_with(label))
+            .map(|(_, hint)| hint.clone())
+    };
+    assert_eq!(
+        hint_of("Global theme: Catppuccin Latte").as_deref(),
+        Some("Light")
+    );
+    assert_eq!(hint_of("Global theme: Dracula").as_deref(), Some("Dark"));
+}
+
+/// An imported scheme is renamed in the global settings, and what used it follows the new name (#287).
+#[test]
+fn an_imported_scheme_can_be_renamed_and_what_used_it_follows() {
+    let (mut h, id, dir) = settings_with_imported_scheme("rename");
+    h.state_mut().config.overrides_mut(id).unwrap().theme = Some("Campbell".into());
+    h.get_by_label("Rename").scroll_to_me();
+    h.run_steps(3);
+    h.get_by_label("Rename").click();
+    h.run_steps(3);
+    let field = h.get_by_label("New name for Campbell");
+    field.focus();
+    h.run_steps(2);
+    h.get_by_label("New name for Campbell").type_text("Console");
+    h.run_steps(2);
+    h.get_by_label("Save name").click();
+    h.run_steps(3);
+    assert_eq!(h.state().config.settings.theme.as_deref(), Some("Console"));
+    assert_eq!(
+        h.state_mut()
+            .config
+            .overrides_mut(id)
+            .unwrap()
+            .theme
+            .as_deref(),
+        Some("Console")
+    );
+    let labels = h.state().palette_labels_for_test();
+    assert!(labels
+        .iter()
+        .any(|l| l.starts_with("Global theme: Console")));
+    assert!(!labels
+        .iter()
+        .any(|l| l.starts_with("Global theme: Campbell (") || l == "Global theme: Campbell"));
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// A name that another theme already has is refused, and nothing changes.
+#[test]
+fn renaming_a_scheme_to_a_taken_name_is_refused() {
+    let (mut h, _, dir) = settings_with_imported_scheme("rename-taken");
+    h.get_by_label("Rename").scroll_to_me();
+    h.run_steps(3);
+    h.get_by_label("Rename").click();
+    h.run_steps(3);
+    h.get_by_label("New name for Campbell").focus();
+    h.run_steps(2);
+    h.key_press_modifiers(egui::Modifiers::COMMAND, egui::Key::A);
+    h.get_by_label("New name for Campbell").type_text("Nord");
+    h.run_steps(2);
+    h.get_by_label("Save name").click();
+    h.run_steps(3);
+    assert!(h
+        .state()
+        .error_for_test()
+        .is_some_and(|e| e.contains("already")));
+    assert!(h
+        .state()
+        .palette_labels_for_test()
+        .iter()
+        .any(|l| l.starts_with("Global theme: Campbell")));
+    let _ = std::fs::remove_dir_all(&dir);
 }

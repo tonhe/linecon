@@ -23,6 +23,73 @@ pub(super) fn counted(n: usize, noun: &str) -> String {
     }
 }
 
+/// What a dropped file can be, for a file nothing could import.
+const IMPORTABLE: &str = "linecon0 imports SSH config files, PuTTY and KiTTY sessions, SecureCRT \
+     sessions, linecon0 session exports, snippet files and colour schemes (.itermcolors, .json).";
+
+/// A file's name, cut in the middle when long, so a message about it stays short.
+fn short_name(path: &std::path::Path) -> String {
+    let name = path.file_name().map_or_else(
+        || path.display().to_string(),
+        |n| n.to_string_lossy().into_owned(),
+    );
+    inspector::fit_middle(&name, 40.0, |s| s.chars().count() as f32)
+}
+
+/// Why an import found no sessions, naming `file` when there is one.
+fn nothing_found(result: &linecon_config::import::ImportResult, file: Option<&str>) -> String {
+    let place = file.map_or_else(|| format!("from {}", result.source), |f| format!("in {f}"));
+    if result.wildcard_hosts > 0 {
+        return format!("No hosts to import {place}: it has only wildcard entries (Host *).");
+    }
+    match result.skipped {
+        0 => format!("Nothing to import {place}."),
+        1 => format!("Nothing to import {place}: 1 entry could not be used."),
+        n => format!("Nothing to import {place}: {n} entries could not be used."),
+    }
+}
+
+/// One report for a drop: what worked, and every file that did not.
+/// `failures` holds each file's path, its message, and whether nothing knew what it was.
+fn drop_report(
+    successes: &[String],
+    failures: &[(std::path::PathBuf, String, bool)],
+) -> (Option<String>, Option<(String, String)>) {
+    let info = match successes {
+        [] => None,
+        [one] => Some(one.clone()),
+        many => Some(
+            many.iter()
+                .map(|s| s.trim_end_matches('.'))
+                .collect::<Vec<_>>()
+                .join(". ")
+                + ".",
+        ),
+    };
+    let error = match failures {
+        [] => None,
+        [(path, message, _)] => Some((message.clone(), path.display().to_string())),
+        many => {
+            let names: Vec<String> = many.iter().map(|(path, _, _)| short_name(path)).collect();
+            let mut message = format!(
+                "Couldn't import {} files: {}.",
+                many.len(),
+                names.join(", ")
+            );
+            if many.iter().all(|(_, _, unknown)| *unknown) {
+                message = format!("{message} {IMPORTABLE}");
+            }
+            let detail = many
+                .iter()
+                .map(|(path, message, _)| format!("{}: {message}", path.display()))
+                .collect::<Vec<_>>()
+                .join("\n");
+            Some((message, detail))
+        }
+    };
+    (info, error)
+}
+
 /// What dropping the held files would do, told from their names.
 /// `upload_to` is the remote folder when a file browser has focus.
 fn drop_hint(hovered: &[Option<std::path::PathBuf>], upload_to: Option<&str>) -> Option<String> {
@@ -150,31 +217,28 @@ impl App {
         }
     }
 
-    pub(super) fn import_bundle(&mut self, text: &str) {
-        match linecon_config::import::import_bundle(&mut self.config, text) {
-            Ok(result) => {
+    /// Adds the sessions in an export and says what came in.
+    pub(super) fn add_bundle(&mut self, text: &str) -> Result<String, String> {
+        linecon_config::import::import_bundle(&mut self.config, text)
+            .map(|result| {
                 self.selected_node = Some(result.folder);
                 self.dirty = true;
-                self.error = None;
-                self.info = Some(
-                    format!(
-                        "Imported {} and {}. Passwords do not travel.{}",
-                        counted(result.sessions, "session"),
-                        counted(result.new_logins, "login"),
-                        match result.removed_forwards {
-                            0 => String::new(),
-                            1 => " 1 port forward was left out: add it if you want it.".to_string(),
-                            n => format!(" {n} port forwards were left out: add any you want."),
-                        },
-                    ) + &match result.removed_share_paths {
+                format!(
+                    "Imported {} and {}. Passwords do not travel.{}",
+                    counted(result.sessions, "session"),
+                    counted(result.new_logins, "login"),
+                    match result.removed_forwards {
                         0 => String::new(),
-                        1 => " 1 path on a network share was left out.".to_string(),
-                        n => format!(" {n} paths on a network share were left out."),
+                        1 => " 1 port forward was left out: add it if you want it.".to_string(),
+                        n => format!(" {n} port forwards were left out: add any you want."),
                     },
-                );
-            }
-            Err(e) => self.error = Some(format!("Could not import: {e}")),
-        }
+                ) + &match result.removed_share_paths {
+                    0 => String::new(),
+                    1 => " 1 path on a network share was left out.".to_string(),
+                    n => format!(" {n} paths on a network share were left out."),
+                }
+            })
+            .map_err(|e| e.to_string())
     }
 
     pub(super) fn snippet_scope(&self) -> Option<Id> {
@@ -246,8 +310,17 @@ impl App {
     }
 
     pub(super) fn finish_import(&mut self, result: linecon_config::import::ImportResult) {
+        self.finish_import_from(result, None);
+    }
+
+    /// As `finish_import`, for the file named `file`, which a message about it names.
+    fn finish_import_from(
+        &mut self,
+        result: linecon_config::import::ImportResult,
+        file: Option<&str>,
+    ) {
         if result.sessions.is_empty() {
-            self.error = Some(format!("Nothing to import from {}", result.source));
+            self.error = Some(nothing_found(&result, file));
             return;
         }
         // Sessions an earlier import of this file already added are asked about first.
@@ -255,7 +328,8 @@ impl App {
         if existing.is_empty() {
             self.complete_import(result, 0);
         } else {
-            self.pending_import = Some((result, existing));
+            // A queue: files dropped together are asked about one after another.
+            self.pending_import.push_back((result, existing));
         }
     }
 
@@ -344,6 +418,7 @@ impl App {
     /// folder of them imports the sessions.
     pub(super) fn import_dropped_themes(&mut self, ctx: &egui::Context) {
         let dropped = ctx.input(|i| i.raw.dropped_files.clone());
+        let mut to_import = Vec::new();
         for path in dropped.into_iter().map(|f| f.path().to_path_buf()) {
             // With a file browser open, a dropped file is an upload.
             if let Some(sftp) = self
@@ -370,57 +445,156 @@ impl App {
                     continue;
                 }
             }
+            to_import.push(path);
+        }
+        self.import_paths(to_import);
+    }
+
+    /// Imports files and folders, dropped or picked, and gives one report for them all.
+    pub(super) fn import_paths(&mut self, paths: Vec<std::path::PathBuf>) {
+        if paths.is_empty() {
+            return;
+        }
+        let (mut successes, mut failures) = (Vec::new(), Vec::new());
+        for path in paths {
+            self.error = None;
+            self.info = None;
+            let name = short_name(&path);
             let extension = path
                 .extension()
                 .and_then(|e| e.to_str())
                 .map(str::to_ascii_lowercase);
+            let mut unknown = false;
             if matches!(extension.as_deref(), Some("itermcolors" | "json")) {
                 match self.import_theme(&path) {
-                    Ok((name, replaced)) => {
+                    Ok((theme, replaced)) => {
                         let verb = if replaced { "Updated" } else { "Added" };
-                        self.config.settings.theme = Some(name.clone());
+                        self.config.settings.theme = Some(theme.clone());
                         self.dirty = true;
                         self.info = Some(format!(
-                            "{verb} the theme \"{name}\" and made it the global theme."
+                            "{verb} the theme \"{theme}\" and made it the global theme."
                         ));
-                        self.error = None;
                     }
-                    Err(e) => self.error = Some(format!("{}: {e}", path.display())),
-                }
-                continue;
-            }
-            // A folder goes to import_path. A file is read within the import limit first.
-            if path.is_file() {
-                let data = match linecon_config::import::read_limited(&path) {
-                    Ok(data) => data,
                     Err(e) => {
-                        self.error = Some(e.to_string());
-                        continue;
+                        self.error = Some(format!(
+                            "{name} is not a colour scheme linecon0 can read ({e})."
+                        ));
                     }
-                };
-                let text = linecon_config::import::decode_text(&data);
-                if linecon_config::import::is_bundle(&text) {
-                    self.import_bundle(&text);
-                    continue;
                 }
-                if let Some(snippets) = linecon_config::import::parse_snippets(&text) {
-                    self.import_snippets(snippets);
-                    continue;
-                }
+            } else {
+                unknown = self.import_dropped_file(&path, &name);
             }
-            match linecon_config::import::import_path(&path) {
-                Ok(Some(result)) => {
-                    self.imported_passwords.file =
-                        path.file_name().map(|n| n.to_string_lossy().into_owned());
-                    self.finish_import(result);
+            if let Some(info) = self.info.take() {
+                successes.push(info);
+            }
+            if let Some(error) = self.error.take() {
+                failures.push((path, error, unknown));
+            }
+        }
+        let (info, error) = drop_report(&successes, &failures);
+        self.info = info;
+        self.error = None;
+        self.error_detail = None;
+        self.error_expires = None;
+        if let Some((message, detail)) = error {
+            self.error = Some(message.clone());
+            self.error_detail = Some((message.clone(), detail));
+            self.error_expires = Some((message, Instant::now()));
+        }
+    }
+
+    /// Imports one dropped file or folder that is not a colour scheme, leaving its notice or
+    /// error in place. Gives true when nothing knew what the file was.
+    fn import_dropped_file(&mut self, path: &std::path::Path, name: &str) -> bool {
+        // A folder goes to import_path. A file is read within the import limit first.
+        if path.is_file() {
+            let data = match linecon_config::import::read_limited(path) {
+                Ok(data) => data,
+                Err(e) => {
+                    self.error = Some(format!("Can't import {name}: {e}"));
+                    return false;
                 }
-                Ok(None) => {
-                    self.error = Some(format!(
-                        "{}: not a file linecon0 recognises",
-                        path.display()
-                    ))
+            };
+            let text = linecon_config::import::decode_text(&data);
+            if linecon_config::import::is_bundle(&text) {
+                match self.add_bundle(&text) {
+                    Ok(notice) => self.info = Some(notice),
+                    Err(e) => self.error = Some(format!("Can't import {name}: {e}")),
                 }
-                Err(e) => self.error = Some(format!("{}: {e}", path.display())),
+                return false;
+            }
+            if let Some(snippets) = linecon_config::import::parse_snippets(&text) {
+                self.import_snippets(snippets);
+                return false;
+            }
+        }
+        match linecon_config::import::import_path(path) {
+            Ok(Some(result)) => {
+                self.imported_passwords.file =
+                    path.file_name().map(|n| n.to_string_lossy().into_owned());
+                self.finish_import_from(result, Some(name));
+                false
+            }
+            Ok(None) if path.is_dir() => {
+                self.error = Some(format!("Nothing to import in \"{name}\""));
+                false
+            }
+            Ok(None) => {
+                self.error = Some(format!("Can't import {name}. {IMPORTABLE}"));
+                true
+            }
+            Err(e) => {
+                self.error = Some(format!("Can't import {name}: {e}"));
+                false
+            }
+        }
+    }
+
+    /// Opens the Import chooser, which can pick several files. `take_picked_import_paths`
+    /// collects the answer.
+    pub(super) fn ask_import_paths(&mut self) {
+        if self.import_pick.is_some() {
+            return;
+        }
+        #[cfg(test)]
+        if let Some(paths) = self.chosen_import_paths_for_test.take() {
+            self.import_paths(paths);
+        }
+        #[cfg(not(test))]
+        {
+            let (tx, rx) = std::sync::mpsc::channel();
+            let ctx = self.frame_ctx.clone();
+            std::thread::spawn(move || {
+                // No filter: a SecureCRT export or an SSH config often has no extension.
+                let mut dialog = rfd::FileDialog::new().set_title("Import");
+                let start = downloads_dir();
+                if start.is_dir() {
+                    dialog = dialog.set_directory(&start);
+                }
+                if let Some(paths) = dialog.pick_files() {
+                    let _ = tx.send(paths);
+                }
+                if let Some(ctx) = ctx {
+                    ctx.request_repaint();
+                }
+            });
+            self.import_pick = Some(rx);
+        }
+    }
+
+    /// Imports what the Import chooser picked, once it has answered. A cancel says nothing.
+    pub(super) fn take_picked_import_paths(&mut self, ctx: &egui::Context) {
+        let Some(rx) = &self.import_pick else {
+            return;
+        };
+        match rx.try_recv() {
+            Ok(paths) => {
+                self.import_pick = None;
+                self.import_paths(paths);
+            }
+            Err(std::sync::mpsc::TryRecvError::Disconnected) => self.import_pick = None,
+            Err(std::sync::mpsc::TryRecvError::Empty) => {
+                ctx.request_repaint_after(std::time::Duration::from_millis(200));
             }
         }
     }
@@ -450,6 +624,33 @@ impl App {
         count_theme_users(&self.config.nodes, name, &mut sessions, &mut folders);
         let global = self.config.settings.theme.as_deref() == Some(name);
         (sessions, folders, global)
+    }
+
+    /// Gives an imported scheme a new name. Whatever used it follows the new name.
+    pub(super) fn rename_imported_theme(&mut self, old: &str, new: &str) {
+        self.renaming_theme = None;
+        let new = new.trim();
+        if new == old {
+            return;
+        }
+        if self.themes.iter().any(|t| t.name == new) {
+            self.error = Some(format!("A theme named \"{new}\" already exists."));
+            return;
+        }
+        if let Err(e) = themes::rename_in_dir(&self.location.themes_dir(), old, new) {
+            self.error = Some(format!("Could not rename the theme \"{old}\": {e}"));
+            return;
+        }
+        for t in self.themes.iter_mut().filter(|t| t.name == old) {
+            t.name = new.to_string();
+        }
+        rename_theme_users(&mut self.config.nodes, old, new);
+        if self.config.settings.theme.as_deref() == Some(old) {
+            self.config.settings.theme = Some(new.to_string());
+        }
+        self.dirty = true;
+        self.info = Some(format!("Renamed the theme \"{old}\" to \"{new}\"."));
+        self.error = None;
     }
 
     /// Deletes an imported scheme. What used it goes back to its inherited theme, and the
@@ -494,6 +695,24 @@ fn count_theme_users(nodes: &[Node], name: &str, sessions: &mut usize, folders: 
             Node::Folder(f) => {
                 *folders += usize::from(f.settings.theme.as_deref() == Some(name));
                 count_theme_users(&f.children, name, sessions, folders);
+            }
+        }
+    }
+}
+
+fn rename_theme_users(nodes: &mut [Node], old: &str, new: &str) {
+    for node in nodes {
+        match node {
+            Node::Session(s) => {
+                if s.settings.theme.as_deref() == Some(old) {
+                    s.settings.theme = Some(new.to_string());
+                }
+            }
+            Node::Folder(f) => {
+                if f.settings.theme.as_deref() == Some(old) {
+                    f.settings.theme = Some(new.to_string());
+                }
+                rename_theme_users(&mut f.children, old, new);
             }
         }
     }

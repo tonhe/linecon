@@ -37,6 +37,8 @@ pub(super) struct TabWindow {
     pub(super) row: Vec<Rect>,
     /// Each pane of the tab in front and its place when last drawn, in its own points.
     pub(super) panes: Vec<(PaneId, Rect)>,
+    /// Points added to the terminal text size in this window for this run. Never saved.
+    pub(super) text_delta: i16,
 }
 
 impl TabWindow {
@@ -54,6 +56,7 @@ impl TabWindow {
             screen: None,
             row: Vec::new(),
             panes: Vec::new(),
+            text_delta: 0,
         }
     }
 
@@ -691,6 +694,7 @@ impl App {
                 )
                 .show(ui, |ui| self.tab_bar(ui, chrome));
         }
+        self.update_bar(ui, chrome);
 
         self.window_mut().panes.clear();
         let central = ui.available_rect_before_wrap();

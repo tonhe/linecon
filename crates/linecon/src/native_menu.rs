@@ -19,6 +19,11 @@ pub(crate) fn move_id(key: u64) -> String {
     format!("{MOVE_PREFIX}{key}")
 }
 
+/// The id of the item that heads the app menu while an installed update waits. It shows
+/// the ready card again, as Check for Updates does then.
+#[cfg_attr(not(any(target_os = "macos", test)), allow(dead_code))]
+pub(crate) const RESTART_ID: &str = "restart-to-update";
+
 #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
 const MOVE_PREFIX: &str = "move-tab-to-";
 
@@ -26,6 +31,9 @@ const MOVE_PREFIX: &str = "move-tab-to-";
 /// `move-tab-to-` id moves the active tab to that window.
 #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
 pub(crate) fn command_for(id: &str, commands: &[Command]) -> Option<Command> {
+    if id == RESTART_ID {
+        return Some(Command::CheckForUpdates);
+    }
     if let Some(key) = id.strip_prefix(MOVE_PREFIX) {
         return key.parse().ok().map(Command::MoveTabToWindow);
     }
@@ -40,6 +48,14 @@ thread_local! {
     // main thread, which draws every frame.
     static MOVES: std::cell::RefCell<Vec<(u64, String)>> =
         const { std::cell::RefCell::new(Vec::new()) };
+    // Whether the app menu starts with "Restart to Update".
+    static RESTART: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
+/// Whether the app menu starts with "Restart to Update" now.
+#[cfg_attr(not(test), allow(dead_code))]
+pub(crate) fn shown_restart() -> bool {
+    RESTART.with(|shown| shown.get())
 }
 
 /// What the `Move Tab to Window` submenu lists now.
@@ -48,10 +64,14 @@ pub(crate) fn shown_moves() -> Vec<(u64, String)> {
     MOVES.with(|moves| moves.borrow().clone())
 }
 
-/// Brings the menu bar up to date: each item's state, and the windows the active tab can
-/// move to, which are rebuilt only when that list changes.
-pub fn refresh(state: impl Fn(&Command) -> ItemState, moves: &[(u64, String)]) {
+/// Brings the menu bar up to date: each item's state, the windows the active tab can move
+/// to, and whether an installed update waits for a restart. The last two change the menu
+/// only when they change.
+pub fn refresh(state: impl Fn(&Command) -> ItemState, moves: &[(u64, String)], restart: bool) {
     platform::refresh_items(state);
+    if RESTART.with(|shown| shown.replace(restart)) != restart {
+        platform::show_restart(restart);
+    }
     let changed = MOVES.with(|shown| {
         let mut shown = shown.borrow_mut();
         let changed = shown.as_slice() != moves;
@@ -89,6 +109,8 @@ mod platform {
         static ITEMS: RefCell<Vec<(Item, bool)>> = const { RefCell::new(Vec::new()) };
         // The Window menu's `Move Tab to Window` submenu, refilled as windows come and go.
         static MOVE_MENU: RefCell<Option<Submenu>> = const { RefCell::new(None) };
+        // The app menu, which "Restart to Update" heads while an update waits.
+        static APP_MENU: RefCell<Option<Submenu>> = const { RefCell::new(None) };
     }
 
     /// Installs the menu bar. It has to be called on the main thread, once the app exists.
@@ -106,8 +128,16 @@ mod platform {
         let menu = Menu::new();
         let mut items = Vec::new();
         let mut quit = None;
+        let mut window_menu = None;
         for (index, (title, entries)) in columns.into_iter().enumerate() {
             let submenu = Submenu::new(title, true);
+            if title == "Window" {
+                // macOS's own window items, as in other Mac programs. Cmd+M is no shortcut of
+                // the app's, so the menu taking it costs the session nothing.
+                let _ = submenu.append(&PredefinedMenuItem::minimize(None));
+                let _ = submenu.append(&PredefinedMenuItem::maximize(None));
+                let _ = submenu.append(&PredefinedMenuItem::separator());
+            }
             for entry in entries {
                 let _ = match entry {
                     None => submenu.append(&PredefinedMenuItem::separator()),
@@ -136,8 +166,17 @@ mod platform {
                 let moves = Submenu::new("Move Tab to Window", false);
                 let _ = submenu.append(&moves);
                 MOVE_MENU.with(|cell| *cell.borrow_mut() = Some(moves));
+                let _ = submenu.append(&PredefinedMenuItem::separator());
+                let _ = submenu.append(&PredefinedMenuItem::bring_all_to_front(None));
+                window_menu = Some(submenu.clone());
+            }
+            if title == "View" {
+                // AppKit names it Enter or Exit Full Screen as the window is.
+                let _ = submenu.append(&PredefinedMenuItem::separator());
+                let _ = submenu.append(&PredefinedMenuItem::fullscreen(Some("Enter Full Screen")));
             }
             if index == 0 {
+                APP_MENU.with(|cell| *cell.borrow_mut() = Some(submenu.clone()));
                 let _ = submenu.append(&PredefinedMenuItem::separator());
                 let _ = submenu.append(&PredefinedMenuItem::hide(None));
                 let _ = submenu.append(&PredefinedMenuItem::hide_others(None));
@@ -163,6 +202,10 @@ mod platform {
             items.push((Item::Plain(item), true));
         }
         menu.init_for_nsapp();
+        // macOS lists the open windows under it, and only once the bar is installed.
+        if let Some(window_menu) = window_menu {
+            window_menu.set_as_windows_menu_for_nsapp();
+        }
         ITEMS.with(|cell| *cell.borrow_mut() = items);
         // The bar lasts as long as the program.
         std::mem::forget(menu);
@@ -206,6 +249,24 @@ mod platform {
         });
     }
 
+    /// Puts "Restart to Update" and a separator at the head of the app menu, or takes
+    /// them away.
+    pub fn show_restart(shown: bool) {
+        APP_MENU.with(|cell| {
+            let Some(menu) = cell.borrow().clone() else {
+                return;
+            };
+            if shown {
+                let item = MenuItem::with_id(RESTART_ID, crate::app::RESTART_TO_UPDATE, true, None);
+                let _ = menu.insert(&item, 0);
+                let _ = menu.insert(&PredefinedMenuItem::separator(), 1);
+            } else {
+                menu.remove_at(0);
+                menu.remove_at(0);
+            }
+        });
+    }
+
     pub fn take_chosen() -> Vec<Command> {
         let commands = COMMANDS.lock().unwrap();
         let mut chosen = Vec::new();
@@ -229,6 +290,8 @@ mod platform {
     pub fn refresh_items(_state: impl Fn(&Command) -> ItemState) {}
 
     pub fn show_moves(_moves: &[(u64, String)]) {}
+
+    pub fn show_restart(_shown: bool) {}
 
     pub fn take_chosen() -> Vec<Command> {
         Vec::new()

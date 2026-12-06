@@ -70,6 +70,11 @@ enum TabAction {
 }
 
 impl App {
+    pub(super) fn terminal_has_keyboard(&self, ctx: &egui::Context) -> bool {
+        let focused = ctx.memory(|m| m.focused());
+        focused.is_some_and(|id| self.panes.keys().any(|p| terminal_id(*p) == id))
+    }
+
     pub(super) fn other_widget_has_focus(&self, ctx: &egui::Context) -> bool {
         let focused = ctx.memory(|m| m.focused());
         focused.is_some_and(|id| !self.panes.keys().any(|p| terminal_id(*p) == id))
@@ -185,7 +190,9 @@ impl App {
             .session_id
             .and_then(|s| self.config.resolve(s))
             .unwrap_or_else(|| self.config.resolve_root());
-        let font_size = resolved.font_size.value as f32;
+        let delta = self.windows.get(self.current).map_or(0, |w| w.text_delta);
+        let font_size =
+            (resolved.font_size.value as f32 + f32::from(delta)).clamp(MIN_TEXT, MAX_TEXT);
         let highlight = resolved
             .highlight_keywords
             .value
@@ -207,7 +214,7 @@ impl App {
             || self.new_session.is_some()
             || self.pending_delete.is_some()
             || self.pending_connect_all.is_some()
-            || self.pending_import.is_some()
+            || !self.pending_import.is_empty()
             || self.close_ask.is_some()
             || prompt_wanted(&self.imported_passwords);
         let has_pending = entry.pane.shared.pending.lock().unwrap().is_some();

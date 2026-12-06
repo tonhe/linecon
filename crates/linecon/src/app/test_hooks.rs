@@ -161,6 +161,21 @@ impl App {
         self.finish_update_step(UpdateEvent::Checked { manual, result });
     }
 
+    /// Delivers a check that found `version`, as the check thread would.
+    pub fn finish_update_found_for_test(&mut self, manual: bool, version: &str) {
+        self.offer_update(version, true);
+        let UpdateState::Offered(offer) =
+            std::mem::replace(&mut self.update_state, UpdateState::Idle)
+        else {
+            unreachable!()
+        };
+        self.finish_update_check_for_test(manual, Ok(Some(offer)));
+    }
+
+    pub fn skipped_update_for_test(&self) -> Option<String> {
+        self.config.skipped_update.clone()
+    }
+
     /// Stops frames reading what the update thread sends, until
     /// `hold_update_thread_result_for_test`. Call it before the thread starts: a thread that
     /// fails at once can report before the next frame, which would read it first.
@@ -197,6 +212,21 @@ impl App {
         self.finish_update_step(UpdateEvent::Installed(result));
     }
 
+    /// The update notice's buttons in reading order, each with how it is drawn.
+    pub fn update_buttons_for_test(&self) -> Vec<(&'static str, &'static str)> {
+        self.update_choices()
+            .into_iter()
+            .map(|(label, _, weight)| {
+                let weight = match weight {
+                    super::updates::Weight::Main => "main",
+                    super::updates::Weight::Plain => "plain",
+                    super::updates::Weight::Quiet => "quiet",
+                };
+                (label, weight)
+            })
+            .collect()
+    }
+
     pub fn update_installed(&mut self, version: &str) {
         self.offer_update(version, true);
         let UpdateState::Offered(offer) =
@@ -224,6 +254,11 @@ impl App {
     /// The path the next export save dialog answers with. Without one it is cancelled.
     pub fn choose_export_path_for_test(&mut self, path: &std::path::Path) {
         self.chosen_export_path_for_test = Some(path.to_path_buf());
+    }
+
+    /// The files the next Import chooser answers with. Without them it is cancelled.
+    pub fn choose_import_paths_for_test(&mut self, paths: &[std::path::PathBuf]) {
+        self.chosen_import_paths_for_test = Some(paths.to_vec());
     }
 
     pub fn export_sessions_for_test(&mut self, with_logins: bool) {
@@ -269,6 +304,10 @@ impl App {
         self.manager_open
     }
 
+    pub fn manager_search_for_test(&self) -> &str {
+        &self.manager_search
+    }
+
     pub fn menu_enabled_for_test(&self, command: &Command) -> bool {
         self.menu_enabled(command)
     }
@@ -296,6 +335,10 @@ impl App {
 
     pub fn open_about_for_test(&mut self) {
         self.about_open = true;
+    }
+
+    pub fn about_open_for_test(&self) -> bool {
+        self.about_open
     }
 
     pub fn focused_is_quick_for_test(&self) -> bool {
@@ -764,7 +807,7 @@ impl App {
     }
 
     pub fn hide_sidebar_for_test(&mut self) {
-        self.sidebar_open = false;
+        self.hide_sidebar();
     }
 
     pub fn open_unlock_for_test(&mut self) {
@@ -830,6 +873,21 @@ impl App {
         self.error.clone()
     }
 
+    /// The tooltip of the error shown now.
+    pub fn error_detail_for_test(&self) -> Option<String> {
+        self.error_detail
+            .as_ref()
+            .filter(|(message, _)| self.error.as_ref() == Some(message))
+            .map(|(_, detail)| detail.clone())
+    }
+
+    /// Makes the error shown now look `age` older.
+    pub fn age_error_for_test(&mut self, age: std::time::Duration) {
+        if let Some((_, since)) = &mut self.error_expires {
+            *since -= age;
+        }
+    }
+
     pub fn ask_paste_for_test(&mut self, text: &str) {
         if let Some(id) = self.focused_pane() {
             self.paste_confirm = Some((id, text.to_string()));
@@ -859,6 +917,10 @@ impl App {
 
     pub fn mark_dirty_for_test(&mut self) {
         self.dirty = true;
+    }
+
+    pub fn is_dirty_for_test(&self) -> bool {
+        self.dirty
     }
 
     /// The ordinary save, through the saver's thread, then waits for it.
@@ -1143,7 +1205,13 @@ impl App {
     }
 
     pub fn import_bundle_for_test(&mut self, text: &str) {
-        self.import_bundle(text);
+        match self.add_bundle(text) {
+            Ok(notice) => {
+                self.error = None;
+                self.info = Some(notice);
+            }
+            Err(e) => self.error = Some(format!("Could not import: {e}")),
+        }
     }
 
     pub fn demo_session_login_password(&self, id: Id) -> Option<String> {

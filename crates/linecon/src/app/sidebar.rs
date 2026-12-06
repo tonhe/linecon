@@ -78,6 +78,35 @@ fn visible_rows(nodes: &[Node], parent: Option<Id>, out: &mut Vec<(Id, Option<Id
     }
 }
 
+/// A row's name on one line, ended with "…" when it is wider than `room`.
+fn row_name_job(
+    name: &str,
+    font: FontId,
+    color: egui::Color32,
+    room: f32,
+) -> egui::text::LayoutJob {
+    let mut job = egui::text::LayoutJob::simple_singleline(name.to_string(), font, color);
+    job.wrap.max_width = room.max(12.0);
+    job.wrap.max_rows = 1;
+    job.wrap.break_anywhere = true;
+    job.wrap.overflow_character = Some('…');
+    job
+}
+
+/// Whether laying the name out dropped some of it (the layout ends it with "…").
+fn name_is_cut(galley: &egui::Galley) -> bool {
+    galley.elided
+}
+
+/// A row menu opened from the keyboard: the row, where the menu sits, and its first item
+/// once that has taken the keyboard.
+#[derive(Clone, Copy)]
+struct KeyMenu {
+    row: Id,
+    at: egui::Pos2,
+    first: Option<egui::Id>,
+}
+
 /// Where the "···" settings button sits in a row.
 fn settings_button_rect(row: Rect) -> Rect {
     Rect::from_center_size(row.right_center() - vec2(16.0, 0.0), vec2(34.0, 24.0))
@@ -102,6 +131,9 @@ pub(super) struct RowInfo<'a> {
     pub parent: Option<Id>,
     /// True beneath a row being dragged, which cannot take a drop.
     pub in_dragged: bool,
+    /// The one row Tab stops on, worked out only on a frame where Tab is pressed. The tree
+    /// is a single stop: the arrows move inside it, and the next Tab leaves it.
+    pub tab_stop: Option<Id>,
 }
 
 /// Where a dragged row would land on the row it is over.
@@ -196,8 +228,15 @@ pub(super) fn tree_rows(
     for (index, node) in nodes.iter().enumerate() {
         let id = node.id();
         let (rect, _) = ui.allocate_exact_size(vec2(ui.available_width(), 26.0), Sense::hover());
-        // A known id, so the keyboard can move focus to the next row.
-        let mut response = ui.interact(rect, row_id(base, id), Sense::click_and_drag());
+        // A known id, so the keyboard can move focus to the next row. While Tab is moving
+        // the keyboard, only one row is a stop; the rest still click, drag and take focus
+        // from the arrows and screen readers.
+        let sense = if info.tab_stop.is_some() && info.tab_stop != Some(id) {
+            Sense::CLICK | Sense::DRAG
+        } else {
+            Sense::click_and_drag()
+        };
+        let mut response = ui.interact(rect, row_id(base, id), sense);
         let address = match node {
             Node::Session(session) => {
                 let identity = session.settings.identity.or(info.identity);
@@ -207,9 +246,6 @@ pub(super) fn tree_rows(
             }
             Node::Folder(_) => None,
         };
-        if let Some(text) = &address {
-            response = response.on_hover_text(text);
-        }
         // A session with a file transfer going says so, whichever tab it is in.
         let transfer = match node {
             Node::Session(_) => ui
@@ -279,6 +315,9 @@ pub(super) fn tree_rows(
                 pos2(text_x, rect.top() + 2.0),
                 pos2(rect.right() - 4.0, rect.bottom() - 2.0),
             );
+            if let Some(text) = &address {
+                response = response.on_hover_text(text);
+            }
             let mut child = ui.new_child(UiBuilder::new().max_rect(edit_rect));
             let name = &mut renaming.as_mut().unwrap().1;
             let response = child.add(TextEdit::singleline(name).desired_width(edit_rect.width()));
@@ -301,36 +340,53 @@ pub(super) fn tree_rows(
             } else {
                 chrome.text
             };
-            ui.painter().text(
-                pos2(text_x, y),
-                Align2::LEFT_CENTER,
-                node.name(),
-                FontId::proportional(13.5),
-                color,
-            );
-            if let Node::Session(session) = node {
-                let tag = match session.target.protocol {
+            let tag = match node {
+                Node::Session(session) => match session.target.protocol {
                     Protocol::Ssh => "",
                     Protocol::Telnet => "telnet",
                     Protocol::Serial => "serial",
                     Protocol::Raw => "raw",
-                };
-                let tag_galley = ui.painter().layout_no_wrap(
-                    tag.to_string(),
-                    FontId::proportional(11.0),
-                    chrome.muted,
-                );
-                let tag_right = tag_anchor(rect).x;
+                },
+                Node::Folder(_) => "",
+            };
+            let tag_galley = ui.painter().layout_no_wrap(
+                tag.to_string(),
+                FontId::proportional(11.0),
+                chrome.muted,
+            );
+            let tag_right = tag_anchor(rect).x;
+            // The name stops before the protocol tag and the settings button.
+            let name_limit = if tag.is_empty() {
+                tag_right - 4.0
+            } else {
+                tag_right - tag_galley.size().x - 8.0
+            };
+            let name_galley = ui.painter().layout_job(row_name_job(
+                node.name(),
+                FontId::proportional(13.5),
+                color,
+                name_limit - text_x,
+            ));
+            let cut = name_is_cut(&name_galley);
+            let name_width = name_galley.size().x;
+            ui.painter().galley(
+                pos2(text_x, y - name_galley.size().y / 2.0),
+                name_galley,
+                color,
+            );
+            // The whole name when it is cut, and where a session connects.
+            let tip = match (&address, cut) {
+                (Some(address), true) => Some(format!("{}\n{address}", node.name())),
+                (Some(address), false) => Some(address.clone()),
+                (None, true) => Some(node.name().to_string()),
+                (None, false) => None,
+            };
+            if let Some(tip) = tip {
+                response = response.on_hover_text(tip);
+            }
+            if let Node::Session(_) = node {
                 if let (true, Some(address)) = (info.wide, &address) {
-                    let name_end = text_x
-                        + ui.painter()
-                            .layout_no_wrap(
-                                node.name().to_string(),
-                                FontId::proportional(13.5),
-                                color,
-                            )
-                            .size()
-                            .x;
+                    let name_end = text_x + name_width;
                     // Clear of the name and the tag; the tag already stays clear of the button.
                     let from = name_end + 16.0;
                     let to = tag_right - tag_galley.size().x - 8.0;
@@ -410,11 +466,14 @@ pub(super) fn tree_rows(
             actions.push(TreeAction::Select(id));
         }
 
-        // Settings should not be something you have to know to right-click for.
-        if response.hovered() || selected == Some(id) {
+        // Settings should not be something you have to know to right-click for. The keyboard
+        // has the menu key and Shift+F10 on the row, so the button is not a Tab stop.
+        if response.hovered() || response.has_focus() || selected == Some(id) {
             let button = settings_button_rect(rect);
             let mut child = ui.new_child(UiBuilder::new().max_rect(button));
-            let dots = egui::Button::new("···").wrap_mode(egui::TextWrapMode::Extend);
+            let dots = egui::Button::new("···")
+                .wrap_mode(egui::TextWrapMode::Extend)
+                .sense(Sense::CLICK);
             if child.add(dots).on_hover_text("Settings").clicked() {
                 actions.push(TreeAction::Inspect(id));
             }
@@ -502,7 +561,53 @@ pub(super) fn tree_rows(
             actions.push(TreeAction::Select(id));
         }
         let group = if in_group { multi } else { None };
-        response.context_menu(|ui| {
+        // The menu key or Shift+F10 opens the menu beside the row, with the keyboard on its
+        // first item. Closed without a pick, the keyboard goes back to the row.
+        let key_menu = base.with("key-menu");
+        let asked = response.has_focus()
+            && !is_renaming
+            && ui.input_mut(|i| {
+                i.key_pressed(Key::Menu) || i.consume_key(egui::Modifiers::SHIFT, Key::F10)
+            });
+        if response.secondary_clicked() {
+            ui.data_mut(|d| d.remove::<KeyMenu>(key_menu));
+        }
+        let mut popup = egui::Popup::context_menu(&response);
+        if asked {
+            let at = rect.left_center() + vec2(24.0, 0.0);
+            let menu = KeyMenu {
+                row: id,
+                at,
+                first: None,
+            };
+            ui.data_mut(|d| d.insert_temp(key_menu, menu));
+            popup = popup.open_memory(egui::SetOpenCommand::Bool(true));
+        }
+        let mut keyed = ui
+            .data(|d| d.get_temp::<KeyMenu>(key_menu))
+            .filter(|m| m.row == id);
+        if let Some(menu) = keyed {
+            if asked || popup.is_open() {
+                popup = popup.at_position(menu.at);
+            } else {
+                keyed = None;
+                ui.data_mut(|d| d.remove::<KeyMenu>(key_menu));
+                if renaming.is_none() {
+                    response.request_focus();
+                }
+            }
+        }
+        let before = actions.len();
+        let mut first_item = None;
+        popup.show(|ui| {
+            // The keyboard goes to the first item, the next widget made in here. A new menu
+            // is not drawn on its first frame and cannot keep focus then, so ask until it
+            // has it.
+            if keyed.is_some_and(|m| m.first.is_none()) {
+                let first = ui.next_auto_id();
+                ui.memory_mut(|m| m.request_focus(first));
+                first_item = Some(first);
+            }
             if let Some((rows, sessions)) = group {
                 if sessions > 0 && ui.button(format!("Connect {sessions} sessions")).clicked() {
                     actions.push(TreeAction::Open(id));
@@ -611,6 +716,18 @@ pub(super) fn tree_rows(
                 ui.close();
             }
         });
+        if let Some(mut menu) = keyed {
+            if actions.len() > before {
+                // A pick hands the keyboard to whatever it opened.
+                ui.data_mut(|d| d.remove::<KeyMenu>(key_menu));
+            } else if let Some(first) = first_item {
+                // Asked for once it is drawn; after that the arrows and Tab move freely.
+                if ui.ctx().memory(|m| m.has_focus(first)) {
+                    menu.first = Some(first);
+                }
+                ui.data_mut(|d| d.insert_temp(key_menu, menu));
+            }
+        }
 
         if let Node::Folder(folder) = node {
             if !folder.collapsed {
@@ -676,10 +793,19 @@ impl App {
     pub(super) fn sidebar(&mut self, ui: &mut Ui, chrome: &Chrome) {
         ui.horizontal(|ui| {
             ui.label(RichText::new("linecon0").size(14.0).color(chrome.text));
-            ui.with_layout(UiLayout::right_to_left(Align::Center), |ui| {
-                if ui.button("‹").on_hover_text("Hide the sidebar").clicked() {
-                    self.sidebar_open = false;
-                }
+            // Pushed right, but added left to right, so Tab meets them in the order they read.
+            let font = egui::TextStyle::Button.resolve(ui.style());
+            let pad = ui.spacing().button_padding.x * 2.0;
+            let width = |t: &str| {
+                ui.painter()
+                    .layout_no_wrap(t.to_string(), font.clone(), Color32::WHITE)
+                    .size()
+                    .x
+                    + pad
+            };
+            let buttons = width("+") + width("‹") + ui.spacing().item_spacing.x;
+            ui.add_space((ui.available_width() - buttons).max(0.0));
+            {
                 let add = ui.button("+").on_hover_text("New session or folder");
                 egui::Popup::menu(&add).show(|ui| {
                     if ui.button("New session").clicked() {
@@ -693,7 +819,10 @@ impl App {
                         self.inspector = Some(InspectTarget::Root);
                     }
                 });
-            });
+            }
+            if ui.button("‹").on_hover_text("Hide the sidebar").clicked() {
+                self.hide_sidebar();
+            }
         });
         ui.add_space(4.0);
         let response = ui.add(
@@ -706,7 +835,9 @@ impl App {
         if response.changed() {
             self.quick_connect_error = None;
         }
-        if std::mem::take(&mut self.focus_sidebar) {
+        // Focus Sidebar lands on the list when there is one; the tree takes the flag below.
+        if self.focus_sidebar && self.config.nodes.is_empty() {
+            self.focus_sidebar = false;
             response.request_focus();
         }
         // The placeholder is not read out, so the box needs a name of its own.
@@ -744,10 +875,32 @@ impl App {
     }
 
     /// Errors and what just happened.
-    pub(super) fn status_messages(&self, ui: &mut Ui, chrome: &Chrome) {
-        for message in self.error.iter() {
+    pub(super) fn status_messages(&mut self, ui: &mut Ui, chrome: &Chrome) {
+        if let Some(message) = &self.error {
+            let detail = self
+                .error_detail
+                .as_ref()
+                .filter(|(for_message, _)| for_message == message)
+                .map(|(_, detail)| detail.clone());
+            let mut dismiss = false;
             ui.add_space(4.0);
-            ui.label(RichText::new(message).color(chrome.danger).small());
+            ui.horizontal_top(|ui| {
+                let button = ui.small_button("x").on_hover_text("Dismiss");
+                button
+                    .widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, "Dismiss"));
+                dismiss = button.clicked();
+                let label = ui.add(
+                    egui::Label::new(RichText::new(message).color(chrome.danger).small()).wrap(),
+                );
+                if let Some(detail) = detail {
+                    label.on_hover_text(detail);
+                }
+            });
+            if dismiss {
+                self.error = None;
+                self.error_detail = None;
+                self.error_expires = None;
+            }
         }
         if let Some(message) = &self.info {
             ui.add_space(4.0);
@@ -1047,7 +1200,38 @@ impl App {
                         .count();
                     (self.group_for(self.marked[0]).len(), sessions)
                 });
+                if wide {
+                    self.manager_tree_base = Some(ui.scope_id());
+                }
                 let nodes = std::mem::take(&mut self.config.nodes);
+                let base = ui.scope_id();
+                // The tree is one Tab stop. Tab lands on the focused row if there is one,
+                // else the selected row, else the first.
+                let tabbing = ui.input(|i| i.key_pressed(Key::Tab));
+                let focus_list = !wide && std::mem::take(&mut self.focus_sidebar);
+                let mut tab_stop = None;
+                if tabbing || focus_list {
+                    let mut rows = Vec::new();
+                    visible_rows(&nodes, None, &mut rows);
+                    let focused = ui.memory(|m| m.focused());
+                    let visible = |id: Id| rows.iter().any(|(r, _, _)| *r == id);
+                    tab_stop = rows
+                        .iter()
+                        .map(|(r, _, _)| *r)
+                        .find(|r| focused == Some(row_id(base, *r)))
+                        .or(self.selected_node.filter(|s| visible(*s)))
+                        .or(rows.first().map(|(r, _, _)| *r));
+                    if focus_list {
+                        if let Some(stop) = tab_stop {
+                            ui.memory_mut(|m| m.request_focus(row_id(base, stop)));
+                            self.selected_node = Some(stop);
+                            self.scroll_to_node = Some(stop);
+                        }
+                    }
+                    if !tabbing {
+                        tab_stop = None;
+                    }
+                }
                 tree_rows(
                     ui,
                     &nodes,
@@ -1061,7 +1245,7 @@ impl App {
                     self.scroll_to_node.take(),
                     &mut self.renaming,
                     &mut actions,
-                    ui.scope_id(),
+                    base,
                     RowInfo {
                         identity: self.config.settings.identity,
                         baud: self.config.settings.serial_baud,
@@ -1069,6 +1253,7 @@ impl App {
                         wide,
                         parent: None,
                         in_dragged: false,
+                        tab_stop,
                     },
                 );
                 self.config.nodes = nodes;
@@ -1079,8 +1264,9 @@ impl App {
                 // Clicking the empty space below clears the selection, back to the top level.
                 // Short of the bottom by the row spacing, or it would always need a scrollbar.
                 let height = ui.available_height() - ui.spacing().item_spacing.y;
-                let below = ui
-                    .allocate_response(vec2(ui.available_width(), height.max(0.0)), Sense::click());
+                // Not a Tab stop: the keyboard has the rows and the + menu.
+                let below =
+                    ui.allocate_response(vec2(ui.available_width(), height.max(0.0)), Sense::CLICK);
                 if below.clicked() {
                     self.selected_node = None;
                 }
@@ -1522,6 +1708,17 @@ impl App {
             .collect()
     }
 
+    /// Puts the keyboard on the top row of the manager's tree.
+    pub(super) fn focus_first_manager_row(&mut self, ctx: &egui::Context) {
+        let mut rows = Vec::new();
+        visible_rows(&self.config.nodes, None, &mut rows);
+        if let (Some(base), Some(first)) = (self.manager_tree_base, rows.first()) {
+            self.selected_node = Some(first.0);
+            self.scroll_to_node = Some(first.0);
+            ctx.memory_mut(|m| m.request_focus(row_id(base, first.0)));
+        }
+    }
+
     /// Moves through the tree from the keyboard, the way a file browser's tree does.
     fn tree_key(&mut self, ctx: &egui::Context, id: Id, key: Key, base: egui::Id) {
         let mut rows = Vec::new();
@@ -1530,6 +1727,11 @@ impl App {
             return;
         };
         let (_, parent, folder_open) = rows[at];
+        // Up from the manager's first row goes back to its search.
+        if key == Key::ArrowUp && at == 0 && self.manager_tree_base == Some(base) {
+            ctx.memory_mut(|m| m.request_focus(super::manager::search_id()));
+            return;
+        }
         let target = match key {
             Key::ArrowUp => at.checked_sub(1).map(|i| rows[i].0),
             Key::ArrowDown => rows.get(at + 1).map(|r| r.0),
@@ -1618,6 +1820,40 @@ fn tally(
 
 #[cfg(test)]
 mod tests {
+    /// The name is laid out to stop inside its room, with an ellipsis when cut (#180).
+    #[test]
+    fn a_long_row_name_is_cut_with_an_ellipsis_inside_its_room() {
+        let ctx = egui::Context::default();
+        let mut out = ctx.run_ui(Default::default(), |ui| {
+            let ctx = ui.ctx().clone();
+            let font = egui::FontId::proportional(13.5);
+            let long = "dist-sw-north-bldg14-fl3-rack2-uplink";
+            let cut = ctx.fonts_mut(|f| {
+                f.layout_job(super::row_name_job(
+                    long,
+                    font.clone(),
+                    egui::Color32::WHITE,
+                    90.0,
+                ))
+            });
+            assert!(cut.elided, "the long name was not cut");
+            assert!(cut.rows[0].glyphs.last().is_some_and(|g| g.chr == '…'));
+            assert!(cut.size().x <= 90.5, "{}", cut.size().x);
+            let whole = ctx.fonts_mut(|f| {
+                f.layout_job(super::row_name_job(
+                    "sw1",
+                    font.clone(),
+                    egui::Color32::WHITE,
+                    90.0,
+                ))
+            });
+            assert_eq!(whole.text(), "sw1");
+            assert!(super::name_is_cut(&cut));
+            assert!(!super::name_is_cut(&whole));
+        });
+        out.textures_delta.clear();
+    }
+
     use super::*;
 
     #[test]
