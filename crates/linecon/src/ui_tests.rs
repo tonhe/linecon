@@ -16886,3 +16886,24 @@ fn a_busy_file_browser_says_so_and_disables_its_buttons() {
     assert!(h.query_by_label("Loading...").is_none());
     assert!(!is_disabled(&h, "Refresh"));
 }
+
+/// A click on the host key card counts from the first frame the card is drawn, as the
+/// desktop checks click as soon as the button is in the accessibility tree (#547).
+#[test]
+fn connect_once_is_taken_on_the_cards_first_frames() {
+    for frames in [1, 2, 3] {
+        let mut s = sample();
+        s.app.add_demo_tab("core-sw1", Some(s.core_sw), b"");
+        let mut h = harness(s.app);
+        h.run_steps(3);
+        h.state_mut()
+            .demo_pending(Pending::HostKey(host_key_prompt(Vec::new(), false)));
+        h.run_steps(frames);
+        h.get_by_label("Connect once").click();
+        h.run_steps(3);
+        assert!(
+            h.query_by_label("Connect once").is_none(),
+            "a click {frames} frame(s) after the card appeared was lost"
+        );
+    }
+}
