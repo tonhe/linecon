@@ -107,6 +107,8 @@
   Explorer does and watching every window shown (`tests/desktop/windows_launch.py`). CI also reads every menu item
   and its shortcut, checks which items grey out, moves tabs between windows from the Window menu, and answers the
   close and quit questions (`tests/desktop/mac_menus.py`, `tests/desktop/windows_menus.py`).
+- On macOS, Quit linecon0 in the app menu and Cmd+Q ask first while a session is connected, as File > Quit does elsewhere.
+  The stock item used to quit at once.
 
 - Optional highlighting of link states and addresses in device output, per session.
 - "Customize…" under that setting lists the words it colours, grouped as good, warning and bad, with a box for each, separate boxes for IP and MAC addresses, a field to add your own word or phrase in a group, a sample line that shows the result, and "Reset to defaults". The choices are saved only when changed, so older versions are unaffected until then (#277).
