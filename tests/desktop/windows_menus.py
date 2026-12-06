@@ -39,7 +39,8 @@ NEEDS_SESSION = {"Reconnect", "SendBreak", "ToggleLogging", "OpenCurrentLog", "S
                  # These need more than one session, but none still means greyed out: moving a
                  # pane needs two in the tab, and this check's fresh home has no layout to reopen
                  # and no closed tab.
-                 "MovePaneToNewTab", "ReopenLastSessions", "ReopenClosedTab", "NextTab", "Disconnect"}
+                 "MovePaneToNewTab", "ReopenLastSessions", "ReopenClosedTab", "NextTab", "PreviousTab",
+                 "Disconnect"}
 
 # Commands whose state hangs on more than a session: the sidebar and the window count.
 OTHER_STATE = {"ToggleSidebar", "FocusSidebar", "MoveTabToNewWindow"}
@@ -88,6 +89,8 @@ def windows_text(kind, key):
         return f"Ctrl+Shift+{key}"
     if kind == "Ctrl":
         return f"Ctrl+{key}"
+    if kind == "CtrlShift":
+        return f"Ctrl+Shift+{key}"
     if kind == "Alt":
         return f"Alt+{key.removeprefix('Arrow')}"
     if kind == "AltShift":
