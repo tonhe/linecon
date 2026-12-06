@@ -16886,3 +16886,105 @@ fn a_busy_file_browser_says_so_and_disables_its_buttons() {
     assert!(h.query_by_label("Loading...").is_none());
     assert!(!is_disabled(&h, "Refresh"));
 }
+
+/// Ctrl (Command on macOS) and click opens an http or https address from the output; a plain
+/// click, and a click on other text, open nothing (#208).
+#[test]
+fn command_click_opens_a_web_address_from_the_output() {
+    use crate::pane::{Pane, PaneSpec};
+    use crate::terminal_view::{cell_size, PADDING};
+    use alacritty_terminal::index::Point;
+    use std::sync::Arc;
+    let spec = PaneSpec {
+        key_passphrase: None,
+        name: "s".into(),
+        session_id: None,
+        settings: linecon_engine::settings::Settings::raw("demo", 1),
+        policy: AlgorithmPolicy::modern(),
+        log: None,
+        log_at_start: false,
+        scrollback: 100,
+        copy_on_select: false,
+        auto_reconnect: false,
+        accept_weak: false,
+        trust_new_host_keys: false,
+        password: None,
+    };
+    let pane = Arc::new(Pane::offline(spec, Arc::new(|| {})));
+    pane.shared
+        .core
+        .lock()
+        .unwrap()
+        .feed(b"see https://example.net/a?b=1. then ftp://example.net/f\r\n");
+    let theme = crate::themes::builtin().remove(0);
+    let cell = std::cell::Cell::new(egui::Vec2::ZERO);
+    let rect = std::cell::Cell::new(egui::Rect::NOTHING);
+    let mut anchor: Option<Point> = None;
+    let shown = pane.clone();
+    let pane_id = egui::Id::unique("pane");
+    let fonts = std::cell::Cell::new(false);
+    let mut h = Harness::new_ui(|ui| {
+        if !fonts.replace(true) {
+            crate::style::install_fonts(ui.ctx(), None);
+            return;
+        }
+        let area = ui.max_rect();
+        let font = egui::FontId::monospace(14.0);
+        cell.set(cell_size(ui, &font));
+        rect.set(area);
+        crate::terminal_view::show(
+            ui,
+            area,
+            pane_id,
+            &shown,
+            &theme,
+            14.0,
+            None,
+            Default::default(),
+            true,
+            &Default::default(),
+            &mut anchor,
+        );
+    });
+    h.run_steps(3);
+    let (c, r) = (cell.get(), rect.get());
+    let y = r.top() + PADDING + c.y / 2.0;
+    let opened = |h: &mut Harness<'_>, col: f32, modifiers: egui::Modifiers| {
+        let pos = egui::pos2(r.left() + PADDING + c.x * col, y);
+        h.hover_at(pos);
+        h.run_steps(2);
+        h.input_mut()
+            .events
+            .push(egui::Event::ModifiersChanged(modifiers));
+        h.step();
+        let mut urls = Vec::new();
+        for pressed in [true, false] {
+            h.input_mut().events.push(egui::Event::PointerButton {
+                pos,
+                button: egui::PointerButton::Primary,
+                pressed,
+                modifiers,
+            });
+            h.step();
+            for command in &h.output().platform_output.commands {
+                if let egui::OutputCommand::OpenUrl(open) = command {
+                    urls.push(open.url.clone());
+                }
+            }
+        }
+        h.input_mut()
+            .events
+            .push(egui::Event::ModifiersChanged(egui::Modifiers::NONE));
+        h.run_steps(2);
+        urls
+    };
+    // The address starts in column 4; the full stop after it is not part of it.
+    let plain = opened(&mut h, 12.5, egui::Modifiers::NONE);
+    assert!(plain.is_empty(), "a plain click opened {plain:?}");
+    let word = opened(&mut h, 1.5, egui::Modifiers::COMMAND);
+    assert!(word.is_empty(), "a click on other text opened {word:?}");
+    let ftp = opened(&mut h, 40.5, egui::Modifiers::COMMAND);
+    assert!(ftp.is_empty(), "an ftp address opened {ftp:?}");
+    let url = opened(&mut h, 12.5, egui::Modifiers::COMMAND);
+    assert_eq!(url, vec!["https://example.net/a?b=1".to_string()]);
+}

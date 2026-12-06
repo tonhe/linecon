@@ -278,17 +278,28 @@ pub fn show(
         });
         handle_keyboard(ui, pane, prefs, &mut output);
     }
-    handle_mouse(
-        ui,
-        &response,
-        pane,
-        prefs,
-        rect,
-        origin,
-        cell,
-        selection_anchor,
-        &mut output,
-    );
+    let link = hovered_link(ui, rect, origin, cell, pane);
+    let mut opened = false;
+    if let Some((_, _, _, url)) = &link {
+        ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
+        if response.clicked_by(PointerButton::Primary) {
+            ui.ctx().open_url(egui::OpenUrl::new_tab(url.clone()));
+            opened = true;
+        }
+    }
+    if !opened {
+        handle_mouse(
+            ui,
+            &response,
+            pane,
+            prefs,
+            rect,
+            origin,
+            cell,
+            selection_anchor,
+            &mut output,
+        );
+    }
 
     let core = pane.shared.core.lock().unwrap();
     let term = &core.term;
@@ -480,6 +491,17 @@ pub fn show(
         &painter, &mut run, run_start, run_y, origin, cell, &run_font, run_color,
     );
 
+    if let Some((row, from, to, _)) = &link {
+        let y = origin.y + (*row as f32 + 1.0) * cell.y - 1.0;
+        painter.line_segment(
+            [
+                pos2(origin.x + *from as f32 * cell.x, y),
+                pos2(origin.x + *to as f32 * cell.x, y),
+            ],
+            Stroke::new(1.0, to_color32(theme.foreground)),
+        );
+    }
+
     // Thin scroll position indicator, only while scrolled back.
     let history = term.history_size();
     if display_offset > 0 && history > 0 {
@@ -500,6 +522,86 @@ pub fn show(
     }
 
     output
+}
+
+/// The web address under the pointer while the app modifier (Ctrl, Command on macOS) is held:
+/// its row, first and one past its last column, and the text.
+fn hovered_link(
+    ui: &Ui,
+    rect: Rect,
+    origin: egui::Pos2,
+    cell: egui::Vec2,
+    pane: &Pane,
+) -> Option<(usize, usize, usize, String)> {
+    use alacritty_terminal::grid::Dimensions;
+    if !ui.input(|i| i.modifiers.command) {
+        return None;
+    }
+    let pos = ui.input(|i| i.pointer.latest_pos())?;
+    if !rect.contains(pos) || pos.x < origin.x || pos.y < origin.y {
+        return None;
+    }
+    let col = ((pos.x - origin.x) / cell.x).floor() as usize;
+    let row = ((pos.y - origin.y) / cell.y).floor() as usize;
+    let core = pane.shared.core.lock().unwrap();
+    let grid = core.term.grid();
+    if row >= grid.screen_lines() || col >= grid.columns() {
+        return None;
+    }
+    let offset = grid.display_offset() as i32;
+    let rows = visible_rows(&core.term, offset);
+    let chars = rows.get(row)?;
+    let (from, to) = url_at(chars, col)?;
+    Some((row, from, to, chars[from..to].iter().collect()))
+}
+
+/// The columns of an `http://` or `https://` address that holds column `col` of a row.
+fn url_at(chars: &[char], col: usize) -> Option<(usize, usize)> {
+    let breaks = |c: char| c.is_whitespace() || matches!(c, '<' | '>' | '"' | '\'' | '`' | '\0');
+    if col >= chars.len() || breaks(chars[col]) {
+        return None;
+    }
+    let mut start = col;
+    while start > 0 && !breaks(chars[start - 1]) {
+        start -= 1;
+    }
+    let mut end = col + 1;
+    while end < chars.len() && !breaks(chars[end]) {
+        end += 1;
+    }
+    let token: String = chars[start..end].iter().collect();
+    let lower = token.to_ascii_lowercase();
+    // The address starts at the last scheme at or before the pointer.
+    let scheme = ["https://", "http://"]
+        .iter()
+        .filter_map(|s| {
+            lower
+                .match_indices(s)
+                .map(|(i, _)| i)
+                .filter(|i| start + token[..*i].chars().count() <= col)
+                .max()
+        })
+        .max()?;
+    let from = start + token[..scheme].chars().count();
+    let mut to = end;
+    while to > from {
+        let last = chars[to - 1];
+        let open = chars[from..to].iter().filter(|c| **c == '(').count();
+        let close = chars[from..to].iter().filter(|c| **c == ')').count();
+        if matches!(last, '.' | ',' | ';' | ':' | '!' | '?' | ']' | '}' | '\\')
+            || (last == ')' && close > open)
+        {
+            to -= 1;
+        } else {
+            break;
+        }
+    }
+    let scheme_len = if lower[scheme..].starts_with("https://") {
+        8
+    } else {
+        7
+    };
+    (col < to && to > from + scheme_len).then_some((from, to))
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
