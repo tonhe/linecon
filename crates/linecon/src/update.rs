@@ -1344,10 +1344,28 @@ pub(crate) mod tests {
             assert_eq!(program_path().unwrap(), first);
         }
 
+        /// Runs `exe --version`. A script the test just wrote can fail to start with "text
+        /// file busy" while another test thread forks, so it starts the way the updater
+        /// does, trying again on that one error only.
         fn run_version(exe: &Path) -> String {
-            String::from_utf8_lossy(&Command::new(exe).arg("--version").output().unwrap().stdout)
+            let child = spawn_version_query(exe).unwrap();
+            String::from_utf8_lossy(&child.wait_with_output().unwrap().stdout)
                 .trim()
                 .to_string()
+        }
+
+        /// A script still open for writing somewhere (a forked child holding the handle
+        /// until it execs) is waited out rather than failing the check.
+        #[test]
+        fn run_version_waits_out_a_file_still_open_for_writing() {
+            let exe = installed("busy", "0.0.1");
+            let held = fs::OpenOptions::new().append(true).open(&exe).unwrap();
+            let release = std::thread::spawn(move || {
+                std::thread::sleep(Duration::from_millis(200));
+                drop(held);
+            });
+            assert_eq!(run_version(&exe), "linecon 0.0.1");
+            release.join().unwrap();
         }
 
         /// A file that was just written and made executable can briefly fail to start
