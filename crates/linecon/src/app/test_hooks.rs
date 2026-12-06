@@ -944,6 +944,15 @@ impl App {
         out
     }
 
+    /// The top-level menu titles, in order.
+    #[cfg(not(target_os = "macos"))]
+    pub fn menu_titles_for_test(&self) -> Vec<String> {
+        menus::menu_columns(false, false)
+            .into_iter()
+            .map(|(title, _)| title.to_string())
+            .collect()
+    }
+
     /// Every menu entry's label with the key it shows, or nothing.
     pub fn session_menu_hints_for_test(&self) -> Vec<(String, String)> {
         menus::menu_columns(false, false)
