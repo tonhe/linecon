@@ -806,8 +806,7 @@ void lc_key_convert_prepare(unsigned char salt[LC_KEY_SALT_LEN])
      * implementation, on first use, writing to statics with no lock.
      * Each curve also finishes setting up its square roots the first time
      * it reads a point from its compressed form. Do all of that now, by
-     * reading each curve's base point, so a conversion on another thread
-     * only reads them.
+     * reading each curve's base point, before the first conversion.
      */
     static const unsigned char ed25519_base[] = {
         0x58, 0x66, 0x66, 0x66, 0x66, 0x66, 0x66, 0x66, 0x66, 0x66, 0x66,
