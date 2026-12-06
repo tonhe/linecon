@@ -1240,6 +1240,7 @@ mod tests {
     fn an_answered_question_goes_at_once_and_is_answered_only_once() {
         let host_key = || {
             Question::HostKey(HostKeyPrompt {
+                host: "10.20.0.2".into(),
                 key_type: "ssh-ed25519".into(),
                 key: "abc".into(),
                 port: 22,

@@ -212,7 +212,7 @@ def connect_once(window, device, sshd, url, n):
     keyboard.send_keys("^+w", pause=0.05)
     wait_gone(window, "password")
     connect(window, url)
-    hit = wait_text(window, "Unknown host key")
+    hit = wait_text(window, "New host key")
     device.record("connect once stores no key" + tag, bool(hit), f": {hit[:1]}")
     return bool(hit)
 
@@ -223,7 +223,7 @@ def ssh_checks(window, device, sshd, user):
 
     # Cancel on the card stops the connection: the server never sees a login.
     connect(window, url)
-    hit = wait_text(window, "Unknown host key")
+    hit = wait_text(window, "New host key")
     device.record("an unknown host key shows its card", bool(hit), f": {hit[:1]}")
     if not hit:
         print("INFO  window texts:", texts(window)[:60], flush=True)
@@ -245,7 +245,7 @@ def ssh_checks(window, device, sshd, user):
     # Connect once: the next connection asks again, so nothing was stored, and it goes on
     # to the password prompt, which proves the choice was taken.
     connect(window, url)
-    hit = wait_text(window, "Unknown host key")
+    hit = wait_text(window, "New host key")
     device.record("the card shows again before connect once", bool(hit))
     if not hit:
         print("INFO  texts at failure:", texts(window)[:80], flush=True)
@@ -290,7 +290,7 @@ def ssh_checks(window, device, sshd, user):
     connect(window, url)
     prompt = wait_text(window, "password")
     device.record("a remembered host key goes straight to the password prompt", bool(prompt), f": {prompt[:1]}")
-    again = [t for t in texts(window) if "unknown host key" in t.lower()]
+    again = [t for t in texts(window) if "new host key" in t.lower()]
     device.record("a remembered host key shows no card", not again)
 
 

@@ -66,6 +66,9 @@ pub struct Prompt {
 
 #[derive(Debug, Clone)]
 pub struct HostKeyPrompt {
+    /// The host the key belongs to, as the engine looked it up: the jump host's name when it
+    /// is the jump host being asked about.
+    pub host: String,
     pub key_type: String,
     pub key: String,
     pub port: i32,
@@ -232,6 +235,7 @@ unsafe extern "C" fn on_event(ev: *const sys::lc_event) -> usize {
             );
             let forgotten = store.forgotten(&host, ev.arg);
             Event::HostKey(HostKeyPrompt {
+                host,
                 key_type,
                 key,
                 port: ev.arg,
