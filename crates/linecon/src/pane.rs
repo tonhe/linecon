@@ -679,6 +679,14 @@ impl Pane {
         self.shared.status.lock().unwrap().clone()
     }
 
+    /// Why the session ended, when it has and said so.
+    pub fn status_reason(&self) -> Option<String> {
+        match self.status() {
+            Status::Closed { reason } => reason,
+            _ => None,
+        }
+    }
+
     /// The saved key passphrase was sent and the key asked again.
     pub fn saved_key_failed(&self) -> bool {
         self.shared.saved_key_failed.load(Ordering::SeqCst)
