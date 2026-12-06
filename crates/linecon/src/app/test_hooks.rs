@@ -96,6 +96,11 @@ impl App {
         (size.cols, size.rows)
     }
 
+    /// The part of the window below the menu bar, where window dialogs are centred.
+    pub fn below_menus_for_test(ctx: &egui::Context) -> egui::Rect {
+        overlays::below_menus(ctx)
+    }
+
     /// Where the settings sheet was drawn last frame.
     pub fn settings_sheet_rect_for_test(&self, ctx: &egui::Context) -> Option<egui::Rect> {
         self.inspector?;
@@ -167,6 +172,17 @@ impl App {
 
     pub fn set_update_checks(&mut self, on: Option<bool>) {
         self.config.update_checks = on;
+    }
+
+    /// Counts the startup update check as done, so a test that turns checks on sends
+    /// nothing to GitHub.
+    pub fn skip_startup_update_check_for_test(&mut self) {
+        self.update_started = true;
+    }
+
+    /// Whether an update thread is running, or has sent something not yet read.
+    pub fn update_thread_running_for_test(&self) -> bool {
+        self.update_rx.is_some()
     }
 
     pub fn update_checks(&self) -> Option<bool> {
@@ -437,6 +453,8 @@ impl App {
     /// Closes the focused pane with the engine's reason for failing to open.
     pub fn demo_closed_reason(&mut self, reason: &str) {
         let id = self.focused_pane().unwrap();
+        // The real connection must not close afterwards and replace the reason shown.
+        self.panes.get_mut(&id).unwrap().pane.disconnect();
         *self.panes[&id].pane.shared.status.lock().unwrap() = Status::Closed {
             reason: Some(reason.into()),
         };
@@ -445,6 +463,7 @@ impl App {
     /// Ends the focused pane with no reason, as cancelling a card or prompt does.
     pub fn demo_closed_without_reason(&mut self) {
         let id = self.focused_pane().unwrap();
+        self.panes.get_mut(&id).unwrap().pane.disconnect();
         *self.panes[&id].pane.shared.status.lock().unwrap() = Status::Closed { reason: None };
     }
 
@@ -503,6 +522,15 @@ impl App {
             .pane
             .reconnect_at
             .is_some()
+    }
+
+    /// Pushes the focused pane's scheduled retry an hour out, so a test can look at the
+    /// countdown card however slowly the machine runs its frames.
+    pub fn hold_focused_retry_for_test(&mut self) {
+        let id = self.focused_pane().unwrap();
+        let pane = &mut self.panes.get_mut(&id).unwrap().pane;
+        assert!(pane.reconnect_at.is_some(), "no retry is scheduled");
+        pane.reconnect_at = Some(std::time::Instant::now() + std::time::Duration::from_secs(3600));
     }
 
     /// Drops the question the focused pane is showing, as answering it would.
@@ -975,6 +1003,17 @@ impl App {
 
     pub fn start_new_session_in_selection_for_test(&mut self) {
         self.start_new_session(self.selected_folder(), false);
+    }
+
+    /// A second handle on this window's lock file, as a child process forked from another
+    /// thread would hold.
+    pub fn instance_lock_copy_for_test(&self) -> std::fs::File {
+        self._instance_lock
+            .as_ref()
+            .expect("this window owns the settings")
+            .file()
+            .try_clone()
+            .expect("lock file copied")
     }
 
     pub fn new_session_form_open_for_test(&self) -> bool {

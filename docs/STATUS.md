@@ -1,6 +1,12 @@
 # Status
 
 ## Done
+- Two windows on the same encrypted passwords file no longer drop each other's saved passwords: each save, and a change of passphrase, re-reads the file under a lock and applies only its own change. If the file was given a new passphrase meanwhile, the save is refused and says so (#660).
+- The Edit menu now reads Copy, Paste, Select All, Find… (the old View > Search Scrollback, same shortcut), then the clear items. Select All is also a menu item and not only in the right-click menu (#136).
+
+- Global settings has a gear button beside "+" in the sidebar (tooltip with the shortcut), and is no longer in the "+" menu, which now opens beside the button so it does not cover the quick connect field. The File menu item is named Global settings… like the button, palette and panel; macOS keeps Settings… (#139).
+
+- Keyword highlighting reaches 4.5 to 1 against the terminal background on every bundled theme: a colour that is too faint is darkened (light themes) or lightened (dark themes), keeping its hue. The device's own colours are untouched (#142).
 - The Snippets tab says what a snippet is and how to run one when it is empty, and how commands are sent once there are some. Entries are separated, Delete is a quiet × on the name row with an Undo for a few seconds, and New puts the keyboard in the new snippet's name with its text selected (#143, #144).
 
 - The sidebar right-click menu shows F2 on Rename and Del on Delete, says "Copy session" / "Copy folder" and "Paste session" / "Paste here", puts an ellipsis on the two export items, and reads "Session Settings" or "Folder Settings" like the View menu (#137).
@@ -22,6 +28,8 @@
 - Windows ships two programs: `linecon.exe` is a window program, so Explorer and the Start menu open it with no console window on any Windows version, and `linecon-cli.exe` is the console program for shells. An update replaces both when both are installed (#462).
 - "Lock saved passwords" in the command palette forgets the opened passwords again, for the encrypted file; connected sessions stay connected.
 - The unlock-saved-passwords prompt says why it appeared and what Skip does, labels its field, keeps Unlock greyed while the field is empty, and reports a wrong passphrase in plain words. Serial sessions, and Telnet or Raw sessions with no jump host, no longer ask for it.
+- Choosing the passphrase for the first saved password asks for it twice, with "Set passphrase" greyed until the two match, and says what Skip does (#115).
+- An empty Port field reads "22 (default)", or the port of the chosen protocol, so it is clear the default is in use (#116).
 - Opening a session from the sidebar, a menu or the editor puts the keyboard in its terminal; a prompt that comes first keeps it until it closes.
 - In the session list the telnet, serial or raw tag keeps clear of the "···" settings button, so it can be read on the hovered and selected row.
 - PuTTY shim and engine: SSH, Telnet, serial and raw through one event API.
@@ -67,7 +75,7 @@
 - Saved identities: username, key file, agent and password, inherited through folders. Passwords
   use the OS store, or a passphrase-encrypted file in portable mode, and are answered once. A forgotten passphrase can be given up: "Forgot the passphrase?" in the
   unlock prompt, after a confirmation, moves the file aside (kept) and clears the saved-password marks.
-  Change passphrase… (palette, and the menu by Preferences, or Settings on macOS) gives that file a new passphrase,
+  Change passphrase… (palette, and the menu by Global settings, or Settings on macOS) gives that file a new passphrase,
   in the same format, so older versions still open it.
 - A login's key passphrase can be saved the same way: tick "Remember this passphrase" in the key prompt, and it is
   saved once the session connects. It is not offered through a jump host or for a quick connect. If a saved one stops
@@ -170,6 +178,7 @@
 - The settings sheet takes the keyboard when it opens. The section list is one Tab stop and Up and Down change section, Tab stays inside the sheet, and a screen reader hears it as a dialog named after what it edits, with a list of sections.
 - Screen readers can read the Session Manager window. Before, only the main window had an accessibility tree, so the Session Manager was an empty window to them (#532).
 - The Session Manager closes from the keyboard: Esc (the first Esc empties Search if it has text), Ctrl+W (Cmd+W on macOS), or Ctrl+Shift+O again, and the keyboard goes back to the terminal. The app's other shortcuts work while it is in front. Down from an empty Search moves into the session tree, Up from the top row goes back, and the arrow keys now work in the tree (#150, #151).
+- The Session Manager labels its two boxes: "Search" and "Connect to", the latter with a Connect button (#124).
 - A password or host key question that arrives while the settings sheet is open now shows over the sheet and can be answered there, and the sheet stays open. So does the question before deleting a login. Session settings does nothing while the sheet or the New session dialog is already open.
 - Splitting a pane the same way again shares the row or column equally: three splits right give four panes of 25%.
 - Pane dividers move from the keyboard (Alt+Shift+Left/Right/Up/Down, or the Session menu), a double-click on a divider evens out its row or column, and Session, Make Panes Equal evens every split in the tab.
@@ -183,14 +192,17 @@
 - The menu bar on Windows and Linux works from the keyboard: F10, or Alt pressed and released on its own, moves the keyboard to File. Left and Right move between menus, Down or Enter opens one on its first item, and Esc or picking an item gives the keyboard back to where it was. Alt with another key still goes to the device, and so do Shift+F10 and Alt+F10 (#147).
 - Settings has "Send F10 to the device instead of opening the menu bar" (Windows and Linux, off by default) for device programs that use F10, such as htop and mc. With it on, F10 in the terminal goes to the device and an Alt tap still opens the menu bar (#617).
 - Password and passphrase fields have a Show button, so a typo can be checked before Enter. The key passphrase prompt names the key file and the session in plain words, and a wrong passphrase shows as an error under the field (#311, #312, #314).
-- Global settings, SSH, lists the remembered host keys with each one's host, port, type and SHA256 fingerprint, with a search box, where the file is and Show in folder (#248). Forget removes one after a confirmation, and a session's SSH settings can forget the key for its own host. A forgotten host always asks on the next connection, even with "Always trust and remember new host keys" on, and Enter does not trust it.
+- Global settings, SSH, lists the remembered host keys with each one's host, port, type and SHA256 fingerprint, with a search box, where the file is and Show in folder (#248). Forget removes one after a confirmation, and a session's SSH settings can forget the key for its own host. A forgotten host always asks on the next connection, even with "Always trust and remember new host keys" on, and Enter does not trust it. When the known hosts file is there but cannot be read, that setting is ignored for the run and every host key is asked about, since a changed key would look new.
 - The host key question fits a small window: the fingerprint comes first, the text scrolls, and the three buttons wrap instead of running off the card.
 - The host key question names the session and host ("New host key for core-sw1 (10.20.0.2)"), shows the key type and fingerprint on their own lines with a Copy fingerprint button, and keeps the engine's full text under Details for a new host. A changed key still shows its warning in full (#117).
 - When a device only offers older algorithms, the card says so in plain words and lists the ones it wants, with the full lists behind Details. The button reads "Allow for this session and retry" and says underneath whether that turns on Legacy algorithms in the saved session or applies to this connection only (#118).
 - The login prompt card stays inside the window: a long banner scrolls, many fields scroll, and Continue and Cancel stay in view.
 - A port forward that fails to start (a port already in use, or a remote forward the server refuses) shows a notice in the terminal. Other engine log lines stay out.
 - Opening an SSH session or converting a key no longer stalls the other open sessions for seconds on a machine with a large temp folder. The random pool PuTTY builds for SSH is now built once per run, on the first SSH connect or key conversion, not again each time the last SSH session closes (#536).
-- Converting an OpenSSH key that is slow to decrypt (one saved with a high round count, such as `ssh-keygen -a 500`) no longer freezes the other open sessions while it runs. The conversion now runs off the thread every session shares. Loading a slow .ppk key at login still runs on that thread (#620).
+- On Linux and macOS the first SSH connect or key conversion in a run no longer pauses every open session for seconds when /tmp holds many files. The random pool now takes its seed from the operating system's random source and no longer lists /tmp and the process table for extra entropy (#668).
+- Converting an OpenSSH key runs on the thread every session shares, so a key that is slow to decrypt (one saved with a high round count, such as `ssh-keygen -a 500`) pauses the other open sessions until it is done. Loading a slow .ppk key at login does the same (#620).
+- Opening several tabs at once on OpenSSH keys that need converting no longer makes some of the conversions fail with "unable to create key data structure". Conversions now take turns (#654).
+- A converted OpenSSH key is written under a temporary name and moved into place once whole. One left half written by an older version (a full disk, the app closed during the conversion) is converted again instead of failing every login until the key changes (#661).
 - The Terminal page of global settings no longer jumps when the installed fonts finish loading: the "Looking for installed fonts" note sits beside the font list, so a click aimed a moment earlier still lands (#538).
 - A failed update install keeps the update card open with what went wrong, that nothing was changed, and Try again, Open download page and Close (#345).
 - The update question, offer and restart notice are a strip across the top of the window in front, above the terminal, which moves down while it shows. It no longer covers the first lines of output (#153).
@@ -222,6 +234,7 @@
 - Dragging a selection above or below the pane scrolls the view and extends the selection, faster the further out the pointer is (#205).
 - OpenSSH private keys are converted once for PuTTY, kept beside the settings. Keys PuTTY cannot import, such as hardware-backed
   ones, still need an agent.
+- A .ppk key saved with heavy Argon2 settings pauses the other open sessions while it is decrypted at login, because PuTTY loads it on the thread every session shares. OpenSSH keys are converted off that thread and do not pause anything (#620).
 - A key passphrase that opened a key is kept in memory until linecon0 quits, so later tabs and splits on the same key
   don't ask again. It is never written to disk, and it is dropped when the key file changes. The file browser uses it
   too, or the saved one, and sends it once before asking. It also converts OpenSSH keys, and a passphrase typed there
@@ -269,6 +282,8 @@
 - The command line help lists `linecon --open <session name or link>`, which starts the window with that session open.
 - Global settings, Terminal has a Window appearance row (Follow theme, Light, Dark), and the palette marks the one in use (#284).
 - The close question and the other yes/no dialogs (delete a session, open every session in a folder) put their buttons at the right, Cancel then the action, with the action first on Windows. "Don't ask again" now says it covers quitting and closing tabs and panes, and where to turn it back on (#293, #294).
+- Every dialog has one main button, filled with the accent colour and named as the default to a screen reader. Enter takes it and Esc cancels. It is the safe choice: Keep before a delete, Cancel for a host key that changed, Trust and remember for a new one, Continue for a password, Unlock for the passphrase and Connect in session settings. Enter in New session now saves and connects (#107).
+- Password and host key cards stay over their pane and are at most 560 wide. Dialogs for the whole window (About, the passphrase dialogs, New session, the delete question, the session manager when drawn inside the main window) open centred below the menu bar over a dimmed window, never over the menus (#108).
 - A login made with "New login" in the settings is dropped when the settings close, or when another is made, if nothing was entered into it, and the keyboard goes to its Username field (#280).
 - The login form says what each field is for: "Name in linecon" (hint: shown in the login list) comes first, then "Username" (hint: sent to the device). The button that makes a login reads "Add login", so it is not mistaken for the selected "New login". The key file has a Browse… button that opens the system chooser in `~/.ssh` (#133 #134 #135).
 - "All logins" rows read like `ops · netops · password saved · used by 14 sessions`, so two logins can be told apart and an unused one found without opening each (#281).
@@ -289,3 +304,4 @@
 - Connection state is shown by shape as well as colour: a filled dot is connected, a ring is connecting, a crossed red ring is disconnected. The tab dot and the sidebar row have hover text, and a tab's accessible name includes its state (#186).
 - With no saved sessions the sidebar shows New session and Import… buttons under the text, and the first screen says to choose + then New session (#126).
 - On Windows and Linux, About is the last item of Help, Import SSH Config ends in an ellipsis like the other chooser items, Quit shows Ctrl+Shift+Q and works, and the menus are wide enough to keep shortcuts clear of their labels (#110)
+- The search bar shows which match you are on and how many there are ("2 of 17") or "No matches", and its buttons have tooltips and names: Previous match (Shift+Enter), Next match (Enter), Close search (Esc) (#125).
