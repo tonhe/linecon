@@ -357,7 +357,7 @@ def answer(window, steps, what, button, question=ASKS):
     found = [b for b in window.descendants(control_type="Button", title=button)
              if b.rectangle().top >= top]
     steps.check(f"the question has a {button} button", bool(found), f"a {button!r} button",
-                f"buttons {sorted(buttons(window))}")
+                f"buttons {sorted({n for n, _ in placed_buttons(window)})}")
     if not found:
         return False
     press(found[0])
