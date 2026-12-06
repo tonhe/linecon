@@ -512,13 +512,6 @@ impl App {
                     }
                 });
             }
-            if self.update_waiting() {
-                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                    if ui.link(RESTART_TO_UPDATE).clicked() {
-                        chosen = Some(Command::CheckForUpdates);
-                    }
-                });
-            }
         });
         self.menu_keys.enter = enter;
         self.menu_keys.titles = titles;
