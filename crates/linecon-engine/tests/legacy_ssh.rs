@@ -237,6 +237,14 @@ fn unknown_host_key_is_never_silently_accepted() {
         match session.recv_timeout(Duration::from_millis(200)) {
             Ok(Event::HostKey(prompt)) => {
                 assert!(!prompt.description.is_empty());
+                // The fingerprint the settings list for a remembered key is the one asked about.
+                let listed = linecon_engine::hostkeys::fingerprint(&prompt.key_type, &prompt.key)
+                    .expect("a fingerprint for the offered key");
+                assert!(
+                    prompt.fingerprint().contains(&listed),
+                    "{listed} not in {:?}",
+                    prompt.fingerprint()
+                );
                 asked = true;
                 session.answer_hostkey(HostKeyVerdict::Reject);
             }

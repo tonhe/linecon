@@ -53,6 +53,7 @@ struct Runner {
     shown: Vec<u32>,
     shown_size: (usize, usize),
     next_frame: Option<Instant>,
+    clicks: crate::click_times::ClickTimes,
     smoke: Option<Smoke>,
     frames: u32,
     error: Option<String>,
@@ -161,6 +162,7 @@ impl Runner {
         };
         egui_winit::update_viewport_info(&mut open.info, &self.ctx, &open.window, false);
         let mut input = open.state.take_egui_input(&open.window);
+        self.clicks.stamp(&mut input, Instant::now());
         input.viewports.insert(ViewportId::ROOT, open.info.clone());
         let app = &mut self.app;
         let mut output = self.ctx.run_ui(input, |ui| app.show(ui));
@@ -332,6 +334,9 @@ impl ApplicationHandler<Wake> for Runner {
                 let _ = open.state.on_window_event(&open.window, &event);
             }
             other => {
+                if let WindowEvent::MouseInput { .. } = other {
+                    self.clicks.button(Instant::now());
+                }
                 if open.state.on_window_event(&open.window, &other).repaint {
                     open.window.request_redraw();
                 }
@@ -382,6 +387,7 @@ pub fn run(
         shown: Vec::new(),
         shown_size: (0, 0),
         next_frame: None,
+        clicks: Default::default(),
         smoke,
         frames: 0,
         error: None,

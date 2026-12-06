@@ -206,7 +206,8 @@ impl App {
                 }
             }
             CloseAsk::Pane(id) => self.close_pane(id),
-            CloseAsk::Tab(_) => {
+            CloseAsk::Tab(first) => {
+                self.remember_tab_holding(first, false);
                 for id in self.panes_for(ask) {
                     self.close_pane(id);
                 }
@@ -325,6 +326,13 @@ impl App {
         add("New tab", &shortcut("T"), Command::NewTab);
         if self.reopen_offer_available() {
             add("Reopen last sessions", "", Command::ReopenLastSessions);
+        }
+        if !self.closed_tabs.is_empty() {
+            add(
+                "Reopen closed tab",
+                &menus::Chord::CommandShift("T").text(),
+                Command::ReopenClosedTab,
+            );
         }
         add("Split right", &shortcut("D"), Command::SplitRight);
         add("Split down", &shortcut("E"), Command::SplitDown);

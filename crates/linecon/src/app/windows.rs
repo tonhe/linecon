@@ -772,11 +772,7 @@ impl App {
         self.window_body(ui, chrome, background, true);
         // Drawn inside the main window, the close request would be the main window's own.
         if !embedded && ui.input(|i| i.viewport().close_requested()) {
-            let mut panes = Vec::new();
-            for tab in &self.windows[index].tabs {
-                tab.layout.panes(&mut panes);
-            }
-            self.closing.extend(panes);
+            self.close_window(index);
         }
     }
 
