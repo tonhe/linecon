@@ -618,22 +618,13 @@ impl App {
         })
     }
 
-    /// A file transfer running in a pane of this tab, as the words its tab shows: the percent
-    /// when the size is known, else just `transfer`.
+    /// A file transfer running (or just ended) in a pane of this tab, as the words its tab
+    /// shows: see `transfer_words`.
     pub(super) fn tab_transfer(&self, tab: &Tab) -> Option<String> {
         let mut ids = Vec::new();
         tab.layout.panes(&mut ids);
-        ids.iter().find_map(|id| {
-            let sftp = self.panes.get(id)?.sftp.as_ref()?;
-            let state = sftp.state.lock().unwrap();
-            let progress = state.progress.as_ref()?;
-            Some(match progress.total {
-                Some(total) if total > 0 => {
-                    format!("transfer {}%", (progress.done.min(total) * 100 / total))
-                }
-                _ => "transfer".to_owned(),
-            })
-        })
+        ids.iter()
+            .find_map(|id| transfer_words(self.panes.get(id)?.sftp.as_ref()?))
     }
 
     /// A tab's name: what the device calls itself, else the session's name.
@@ -813,6 +804,28 @@ impl DropTarget {
     pub(super) fn caption(&self) -> Option<&'static str> {
         matches!(self, DropTarget::PaneEdge { .. }).then_some("Split")
     }
+}
+
+/// What a file browser's transfer is doing, in the few words a tab or sidebar row can carry:
+/// `transfer 25%` (just `transfer` when the size is not known), then `transfer done` or
+/// `transfer failed` until the browser is next looked at.
+pub(super) fn transfer_words(sftp: &crate::sftp_pane::SftpPane) -> Option<String> {
+    let state = sftp.state.lock().unwrap();
+    let Some(progress) = state.progress.as_ref() else {
+        return state.transfer_result.map(|ok| {
+            if ok {
+                "transfer done".to_owned()
+            } else {
+                "transfer failed".to_owned()
+            }
+        });
+    };
+    Some(match progress.total {
+        Some(total) if total > 0 => {
+            format!("transfer {}%", progress.done.min(total) * 100 / total)
+        }
+        _ => "transfer".to_owned(),
+    })
 }
 
 #[cfg(test)]

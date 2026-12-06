@@ -85,7 +85,9 @@ pub(super) fn files_body(ui: &mut Ui, pane: super::PaneId, sftp: &mut SftpPane, 
     let new_folder_key = egui::Id::unique(("files-new-folder-focused", pane));
     let rename_key = egui::Id::unique(("files-rename-focused", pane));
     let (path, entries, busy, error, info, saved_dir, progress, question, connected) = {
-        let s = sftp.state.lock().unwrap();
+        let mut s = sftp.state.lock().unwrap();
+        // Looked at now, so the tab's "transfer done" mark has done its job.
+        s.transfer_result = None;
         (
             s.path.clone(),
             s.entries.clone(),
