@@ -19766,3 +19766,40 @@ fn renaming_a_scheme_to_a_taken_name_is_refused() {
         .any(|l| l.starts_with("Global theme: Campbell")));
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+/// An empty Port field says the protocol's default is in use, not just a grey number.
+#[test]
+fn an_empty_port_says_the_default_is_used() {
+    use egui::accesskit::Role;
+    use egui_kittest::kittest::NodeT;
+    fn port_hint(h: &Harness<'static, App>) -> Option<String> {
+        row_control(h, Role::TextInput, "Port")
+            .accesskit_node()
+            .placeholder()
+            .map(str::to_string)
+    }
+    let mut h = harness(sample().app);
+    h.run_steps(3);
+    open_new_session(&mut h);
+    assert_eq!(port_hint(&h).as_deref(), Some("22 (default)"));
+
+    // A saved Telnet session with no port, in its own settings.
+    let mut app = sample().app;
+    let telnet = app
+        .config
+        .add_session(
+            None,
+            "old-router",
+            Target {
+                protocol: Protocol::Telnet,
+                host: "192.0.2.7".into(),
+                port: None,
+                line: String::new(),
+            },
+        )
+        .unwrap();
+    app.inspect(telnet);
+    let mut h = harness(app);
+    h.run_steps(3);
+    assert_eq!(port_hint(&h).as_deref(), Some("23 (default)"));
+}
