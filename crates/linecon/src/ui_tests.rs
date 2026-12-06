@@ -3390,6 +3390,32 @@ fn the_finder_connects_to_something_new() {
     assert!(h.state().focused_is_quick_for_test());
 }
 
+/// On a slow frame the last typed characters and Enter arrive together. Enter must still
+/// connect, to what was typed, and not be dropped.
+#[test]
+fn enter_typed_with_the_text_in_one_frame_still_connects() {
+    let app = App::new(location());
+    let mut h = harness(app);
+    h.state_mut().open_connection_finder_with("");
+    h.run_steps(2);
+    // Straight into one frame's input: queued events would each get a frame of their own.
+    let enter = |pressed| egui::Event::Key {
+        key: egui::Key::Enter,
+        physical_key: None,
+        pressed,
+        repeat: false,
+        modifiers: egui::Modifiers::NONE,
+    };
+    h.input_mut().events.extend([
+        egui::Event::Text("admin@127.0.0.1:1".into()),
+        enter(true),
+        enter(false),
+    ]);
+    h.run_steps(3);
+    assert_eq!(h.state().tab_count(), 1, "the Enter was dropped");
+    assert!(h.state().focused_is_quick_for_test());
+}
+
 #[test]
 fn the_finder_shortcut_goes_to_the_app_and_not_the_device() {
     let mut h = harness(App::new(location()));
