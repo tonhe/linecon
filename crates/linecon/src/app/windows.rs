@@ -7,6 +7,8 @@ use egui::{Pos2, Vec2};
 const BELL_FLASH: Duration = Duration::from_millis(150);
 /// A stream of bells flashes once in this long.
 const BELL_GAP: Duration = Duration::from_secs(1);
+/// The least width the terminal keeps when the file browser is open.
+const MIN_TERMINAL_WIDTH: f32 = 200.0;
 
 /// One window's tabs. Window 0 is the main window and always exists.
 pub(super) struct TabWindow {
@@ -643,10 +645,13 @@ impl App {
             .and_then(|id| self.panes.get(&id))
             .is_some_and(|e| e.sftp.is_some())
         {
+            // The terminal keeps a usable width: the panel narrows first, even below its
+            // usual minimum, when the window is small.
+            let most = (ui.available_width() - MIN_TERMINAL_WIDTH).clamp(120.0, 600.0);
             Panel::right("files")
                 .resizable(true)
-                .default_size(320.0)
-                .size_range(240.0..=600.0)
+                .default_size(320.0_f32.min(most))
+                .size_range(240.0_f32.min(most)..=most)
                 .frame(
                     Frame::new()
                         .fill(chrome.sidebar)
@@ -772,11 +777,7 @@ impl App {
         self.window_body(ui, chrome, background, true);
         // Drawn inside the main window, the close request would be the main window's own.
         if !embedded && ui.input(|i| i.viewport().close_requested()) {
-            let mut panes = Vec::new();
-            for tab in &self.windows[index].tabs {
-                tab.layout.panes(&mut panes);
-            }
-            self.closing.extend(panes);
+            self.close_window(index);
         }
     }
 

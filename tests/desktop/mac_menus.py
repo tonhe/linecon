@@ -34,13 +34,15 @@ NAMED = {"Tab": ("\t", 48), "ArrowRight": ("", 124), "ArrowLeft": ("", 123
          "PageUp": ("\uf72c", 116), "PageDown": ("\uf72d", 121)}
 
 # AXMenuItemCmdModifiers: 0 is Command alone; 1 Shift, 2 Option, 4 Control, 8 no Command.
-MODIFIERS = {"Command": 0, "Ctrl": 4 | 8, "Alt": 2 | 8, "AltShift": 1 | 2 | 8, "CommandAlt": 2}
+MODIFIERS = {"Command": 0, "Ctrl": 4 | 8, "Alt": 2 | 8, "AltShift": 1 | 2 | 8, "CommandAlt": 2,
+             "CommandShift": 1}
 
 # The commands whose keys the window keeps (window_handles_keys in menus.rs): their menu items
 # name the shortcut in the label and claim no key.
 HANDLED = re.compile(r"fn window_handles_keys\(.*?matches!\(command,([^)]*)\)", re.S)
 
-SYMBOLS = {"Command": "⌘", "Ctrl": "⌃", "Alt": "⌥", "AltShift": "⌥⇧", "CommandAlt": "⌘⌥"}
+SYMBOLS = {"Command": "⌘", "Ctrl": "⌃", "Alt": "⌥", "AltShift": "⌥⇧", "CommandAlt": "⌘⌥",
+           "CommandShift": "⌘⇧"}
 
 MENU_ITEMS = """
 set US to ASCII character 31
@@ -92,7 +94,8 @@ tell application "System Events"
     set r to role of f
   end try
   try
-    set d to description of f
+    set t to value of attribute "AXTitle" of f
+    if t is not missing value then set d to t as text
   end try
   try
     set v to value of f as text
@@ -159,7 +162,11 @@ def click_menu(pid, menu, item):
 
 
 def focused(pid):
-    """The element holding the keyboard: (role, description, value)."""
+    """The element holding the keyboard: (role, name, value).
+
+    The name is AXTitle, where accesskit puts a node's label. System Events' "description"
+    is AXDescription, which falls back to the role's own words ("text field") when unset.
+    """
     fields = osascript(FOCUSED % pid).split("\x1f")
     return tuple(fields) if len(fields) == 3 else ("", "", "")
 
@@ -280,10 +287,9 @@ def run_once(binary, steps):
         code(ESCAPE)
         time.sleep(1)
 
-        # The Session Manager opens as the window in front. It is a window of its own, and
-        # eframe gives only the main window an accessibility tree, so from here the window is
-        # all there is to see. That its search has the keyboard is checked in ui_tests.rs
-        # (the_session_manager_opens_with_the_keyboard_in_its_search).
+        # The Session Manager opens as a window of its own, in front, with the keyboard in its
+        # search. The search is only there to find if that window has an accessibility tree
+        # of its own (the eframe patch in vendor/eframe).
         chord("o", "command down")
         end = time.time() + 10
         title = osascript(FOCUSED_WINDOW % app.pid)
@@ -292,6 +298,13 @@ def run_once(binary, steps):
             title = osascript(FOCUSED_WINDOW % app.pid)
         steps.check("Command+O opens the Session Manager in front", title == "linecon0 sessions",
                     "the window 'linecon0 sessions' in front", repr(title))
+        end = time.time() + 10
+        role, name, _ = focused(app.pid)
+        while (role, name) != ("AXTextField", "Search sessions") and time.time() < end:
+            time.sleep(0.5)
+            role, name, _ = focused(app.pid)
+        steps.check("the Session Manager's search has the keyboard", (role, name) == ("AXTextField", "Search sessions"),
+                    "the text field 'Search sessions'", f"{role or 'nothing'} {name!r}")
         if len(sys.argv) > 2:
             steps_module.screenshot(os.path.abspath(sys.argv[2]))
     finally:

@@ -60,6 +60,8 @@ def windows_text(kind, key):
         return f"Alt+Shift+{key.removeprefix('Arrow')}"
     if kind == "CommandAlt":
         return f"Ctrl+Shift+Alt+{key.removeprefix('Arrow')}"
+    if kind == "CommandShift":
+        return f"Ctrl+Shift+Alt+{key}"
     raise RuntimeError(f"menus.rs has a chord kind this check does not know: {kind}")
 
 
@@ -222,6 +224,22 @@ def run_once(binary, steps):
         after = texts(window).count("Close settings")
         steps.check("Ctrl+Shift+I opens Session Settings once", before == 0 and after == 1,
                     "one 'Close settings' button", f"{before} before, {after} after")
+        keyboard.send_keys("{ESC}")
+        time.sleep(1)
+
+        # The Session Manager opens with the keyboard in its search. With a GPU it is a window of
+        # its own, and the search is only there to find if that window has an accessibility tree
+        # (the eframe patch in vendor/eframe). The window drawn by the processor, which CI runners
+        # get, shows it inside the main window instead, so there this checks only the embedded one.
+        keyboard.send_keys("^+o")
+        end = time.time() + 10
+        kind, name = focused()
+        while (kind, name) != ("Edit", "Search sessions") and time.time() < end:
+            time.sleep(0.5)
+            kind, name = focused()
+        steps.check("Ctrl+Shift+O opens the Session Manager with the keyboard in its search",
+                    (kind, name) == ("Edit", "Search sessions"),
+                    "the Edit field 'Search sessions'", f"{kind or 'nothing'} {name!r}")
         if len(sys.argv) > 2:
             steps_module.screenshot(os.path.abspath(sys.argv[2]))
     finally:

@@ -358,6 +358,8 @@ impl App {
         self.prune_blank_logins(None);
         self.inspector = None;
         self.delete_login_ask = None;
+        self.forget_key_ask = None;
+        self.host_key_search.clear();
         self.sheet_open = false;
         if let Some(pane) = self.focused_pane() {
             self.sheet_return_focus = None;

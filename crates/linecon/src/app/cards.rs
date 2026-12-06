@@ -11,6 +11,8 @@ pub(super) fn host_key_heading(
         ("Host key has CHANGED", chrome.danger)
     } else if !key.known_types.is_empty() {
         ("This host is known with a different key", chrome.danger)
+    } else if key.forgotten {
+        ("This host's key was forgotten", chrome.warning)
     } else {
         ("Unknown host key", chrome.warning)
     }
@@ -540,6 +542,15 @@ impl App {
                                             key.known_types.join(", "),
                                             key.key_type
                                         ))
+                                        .color(chrome.muted),
+                                    );
+                                } else if key.forgotten && !key.changed {
+                                    ui.add_space(6.0);
+                                    ui.label(
+                                        RichText::new(
+                                            "Its remembered key was removed in settings. Check \
+                                             this fingerprint with the device before trusting it.",
+                                        )
                                         .color(chrome.muted),
                                     );
                                 }

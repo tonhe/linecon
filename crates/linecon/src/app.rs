@@ -36,6 +36,7 @@ use crate::update;
 
 mod agent;
 mod cards;
+mod closed_tabs;
 pub(crate) mod files;
 mod imported_passwords;
 mod inspector;
@@ -495,6 +496,8 @@ pub(crate) enum Command {
     FindConnection,
     NewTab,
     ReopenLastSessions,
+    /// Brings back the tab closed last.
+    ReopenClosedTab,
     OpenPalette,
     OpenUrl(&'static str),
     About,
@@ -613,6 +616,15 @@ pub struct App {
     change_passphrase: Option<overlays::ChangePassphrase>,
     /// The login a Delete is waiting on an answer for.
     delete_login_ask: Option<Id>,
+    /// The host keys the engine checks against, for the list in the SSH settings. `None`
+    /// when the file could not be read.
+    known_hosts: Option<Arc<linecon_engine::hostkeys::KnownHostsFile>>,
+    /// The remembered keys as last read, and when, so the list does not read the file on
+    /// every frame.
+    host_key_list: Option<(Instant, Vec<linecon_engine::hostkeys::RememberedKey>)>,
+    host_key_search: String,
+    /// The remembered key a Forget is waiting on an answer for.
+    forget_key_ask: Option<linecon_engine::hostkeys::RememberedKey>,
     /// Logins made from the settings sheet this visit. A blank one is dropped when the sheet
     /// closes or another is made, so stray "New login" entries do not pile up.
     fresh_logins: Vec<Id>,
@@ -683,6 +695,12 @@ pub struct App {
     restore_active: usize,
     /// The vault question for the whole layout was asked already.
     restore_unlock_asked: bool,
+    /// Tabs closed in this run, the last one closed at the end. Never written anywhere.
+    closed_tabs: Vec<closed_tabs::ClosedTab>,
+    /// A closed tab being brought back, and whether its vault question was asked.
+    reopening_closed: Option<(closed_tabs::ClosedTab, bool)>,
+    /// Panes whose tab was recorded as closed already, so closing them records nothing more.
+    recorded: HashSet<PaneId>,
     quick_connect: String,
     /// Why the last Enter in the quick connect box did nothing. Cleared on the next edit.
     quick_connect_error: Option<&'static str>,
@@ -1010,13 +1028,16 @@ impl App {
         crate::openssh_keys::set_cache_dir(location.config_file().with_file_name("converted-keys"));
         let held_elsewhere = instance_lock.is_none();
         // Without this file a changed host key looks like a new one, so that gets said.
+        let mut known_hosts = None;
         let known_hosts_error =
             match linecon_engine::hostkeys::KnownHostsFile::open(&location.known_hosts_file()) {
                 Ok(store) => {
+                    let store = Arc::new(store);
                     // It is one store per process, and tests run many windows side by side.
                     if !cfg!(test) {
-                        linecon_engine::set_hostkey_store(Arc::new(store));
+                        linecon_engine::set_hostkey_store(store.clone());
                     };
+                    known_hosts = Some(store);
                     None
                 }
                 Err(e) => Some(format!(
@@ -1078,6 +1099,9 @@ impl App {
             restoring: Vec::new(),
             restore_active: 0,
             restore_unlock_asked: false,
+            closed_tabs: Vec::new(),
+            reopening_closed: None,
+            recorded: HashSet::new(),
             quick_connect: String::new(),
             quick_connect_error: None,
             palette: None,
@@ -1151,6 +1175,10 @@ impl App {
             unlock: None,
             change_passphrase: None,
             delete_login_ask: None,
+            known_hosts,
+            host_key_list: None,
+            host_key_search: String::new(),
+            forget_key_ask: None,
             fresh_logins: Vec::new(),
             key_checks: std::collections::HashMap::new(),
             focus_new_login: None,
@@ -1626,7 +1654,26 @@ impl App {
             .and_then(|id| self.config.resolve(id))
             .unwrap_or_else(|| self.config.resolve_root());
         let settings = resolved.engine_settings_for(&self.config, target, user);
-        let mut spec = self.spec_from(name, id, &resolved, settings);
+        self.spec_resolved(name, id, &resolved, settings, user)
+    }
+
+    /// A quick connection opened again with the engine settings it had, which already say
+    /// where it goes and as whom.
+    fn spec_with_settings(&self, name: &str, settings: Settings) -> PaneSpec {
+        let resolved = self.config.resolve_root();
+        let user = settings.get("UserName").unwrap_or_default().to_string();
+        self.spec_resolved(name, None, &resolved, settings, &user)
+    }
+
+    fn spec_resolved(
+        &self,
+        name: &str,
+        id: Option<Id>,
+        resolved: &Resolved,
+        settings: Settings,
+        user: &str,
+    ) -> PaneSpec {
+        let mut spec = self.spec_from(name, id, resolved, settings);
         // A saved password belongs to its username, not whoever was typed.
         let other_user = resolved
             .identity(&self.config)
@@ -1835,6 +1882,8 @@ impl App {
     }
 
     fn close_pane(&mut self, id: PaneId) {
+        self.remember_closed_tab_of(id);
+        self.recorded.remove(&id);
         self.panes.remove(&id);
         if self.claim_keyboard == Some(id) {
             self.claim_keyboard = None;
@@ -2048,6 +2097,7 @@ impl App {
                 }
             }
             Command::ReopenLastSessions => self.reopen_last_sessions(),
+            Command::ReopenClosedTab => self.reopen_closed_tab(),
             Command::OpenPalette => {
                 self.palette = if self.palette.is_some() && !self.palette_connections_only {
                     None
@@ -2246,8 +2296,20 @@ impl App {
             return;
         }
         let pressed = |key: Key, mods: Modifiers| ctx.input_mut(|i| i.consume_key(mods, key));
-        let entries = self.menu_columns();
-        for entry in entries.into_iter().flat_map(|(_, e)| e).flatten() {
+        let mut entries: Vec<_> = self
+            .menu_columns()
+            .into_iter()
+            .flat_map(|(_, e)| e)
+            .flatten()
+            .filter(|entry| entry.shortcut.is_some())
+            .collect();
+        // egui lets a chord match a press with more Shift or Alt held than it names, so
+        // the chord naming more goes first: Ctrl+Shift+Alt+T is not taken as Ctrl+Shift+T.
+        entries.sort_by_key(|entry| {
+            let mods = entry.shortcut.map(|c| c.modifiers()).unwrap_or_default();
+            std::cmp::Reverse(u8::from(mods.shift) + u8::from(mods.alt))
+        });
+        for entry in entries {
             let Some(chord) = entry.shortcut else {
                 continue;
             };
@@ -2617,6 +2679,7 @@ impl App {
         self.imported_passphrase_overlay(ctx, chrome);
         self.agent_proposal_overlay(ctx, chrome);
         self.delete_login_overlay(ctx, chrome);
+        self.forget_key_overlay(ctx, chrome);
         self.close_ask_overlay(ctx, chrome);
         self.unsaved_overlay(ctx, chrome);
         self.about_overlay(ctx, chrome);

@@ -268,6 +268,7 @@ fn prompts_and_host_keys_appear_as_cards() {
             .into(),
         known_types: Vec::new(),
         changed: false,
+        forgotten: false,
     }));
     let mut h = harness(s.app);
     h.run_steps(3);
@@ -303,6 +304,7 @@ fn two_panes_asking_for_a_host_key_at_once_do_not_clash() {
                 .into(),
             known_types: Vec::new(),
             changed: false,
+            forgotten: false,
         })
     });
     let mut h = harness(s.app);
@@ -2755,6 +2757,7 @@ fn a_host_known_with_a_different_key_says_so() {
         description: "The host key is not cached for this server".into(),
         known_types: vec!["ssh-ed25519".into()],
         changed: false,
+        forgotten: false,
     }));
     let mut h = harness(s.app);
     h.run_steps(3);
@@ -3679,6 +3682,7 @@ fn host_key_prompt(known_types: Vec<String>, changed: bool) -> HostKeyPrompt {
         description: "The fingerprint is:\n  ssh-ed25519 255 SHA256:abcdef".into(),
         known_types,
         changed,
+        forgotten: false,
     }
 }
 
@@ -3712,6 +3716,138 @@ fn enter_never_trusts_a_changed_key() {
     }
 }
 
+/// A key made with ssh-keygen, as PuTTY stores it, and the fingerprint ssh-keygen gives it.
+const ED25519_KEY: &str = "0x2ed6c25c3d564cbff378acc2643f961ada289a2477c656ad17bfa9b4614f6a5a,0x20a7667929119282d116f059fa3097e5f44f6bcbfd81fdb8d9fb9d219dc746d1";
+const ED25519_FINGERPRINT: &str = "SHA256:9LDzacnRwJvKZWDJqqrYNKYmVtzR7XQp0mJs+E702vc";
+
+fn remember_keys(app: &App, lines: &str) -> std::path::PathBuf {
+    let path = app.known_hosts_file_for_test();
+    std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+    std::fs::write(&path, lines).unwrap();
+    path
+}
+
+fn reopened(path: &std::path::Path) -> linecon_engine::hostkeys::KnownHostsFile {
+    linecon_engine::hostkeys::KnownHostsFile::open(path).unwrap()
+}
+
+/// The global SSH settings list every remembered key with its fingerprint, find one by
+/// host, and forget it only once the question is answered.
+#[test]
+fn remembered_host_keys_are_listed_searched_and_forgotten() {
+    use linecon_engine::hostkeys::HostKeyStore;
+    let mut app = App::new(location());
+    let path = remember_keys(
+        &app,
+        &format!("10.20.0.2 22 ssh-ed25519 {ED25519_KEY}\nedge-rtr1 2222 ssh-ed25519 0x1,0x2\n"),
+    );
+    app.inspect_root_for_test();
+    let mut h = harness(app);
+    h.run_steps(3);
+    h.get_by_label("SSH").click();
+    h.run_steps(3);
+    h.get_by_label("Remembered host keys");
+    h.get_by_label("10.20.0.2:22");
+    h.get_by_label("edge-rtr1:2222");
+    h.get_by_label_contains(ED25519_FINGERPRINT);
+    // Where the file is, and a way to it.
+    h.get_by_label_contains(&path.display().to_string());
+    h.get_by_label("Show in folder").click();
+    h.run_steps(2);
+    assert_eq!(
+        h.state().revealed_for_test().as_deref(),
+        Some(path.as_path())
+    );
+
+    h.get_by_label("Search host keys").focus();
+    h.run_steps(1);
+    h.get_by_label("Search host keys").type_text("10.20");
+    h.run_steps(3);
+    assert!(h.query_by_label("edge-rtr1:2222").is_none());
+    assert_eq!(h.get_all_by_label("Forget").count(), 1);
+
+    // Cancel keeps it.
+    h.get_by_label("Forget").scroll_to_me();
+    h.run();
+    h.get_by_label("Forget").click();
+    h.run_steps(3);
+    h.get_by_label_contains("Forget the host key for 10.20.0.2:22?");
+    h.get_by_label("Cancel").click();
+    h.run_steps(3);
+    assert!(h.query_by_label_contains("Forget the host key").is_none());
+    assert_eq!(
+        reopened(&path).check("10.20.0.2", 22, "ssh-ed25519", ED25519_KEY),
+        linecon_engine::hostkeys::HostKeyLookup::Match
+    );
+
+    h.get_by_label("Forget").scroll_to_me();
+    h.run();
+    h.get_by_label("Forget").click();
+    h.run_steps(3);
+    h.get_by_label("Forget key").click();
+    h.run_steps(3);
+    let store = reopened(&path);
+    assert_eq!(
+        store.check("10.20.0.2", 22, "ssh-ed25519", ED25519_KEY),
+        linecon_engine::hostkeys::HostKeyLookup::Unknown
+    );
+    assert!(store.forgotten("10.20.0.2", 22));
+    assert_eq!(
+        store.check("edge-rtr1", 2222, "ssh-ed25519", "0x1,0x2"),
+        linecon_engine::hostkeys::HostKeyLookup::Match
+    );
+    assert!(h.query_by_label("10.20.0.2:22").is_none());
+}
+
+/// A session's SSH settings show the key remembered for its own host, with a way to forget it.
+#[test]
+fn a_session_can_forget_its_own_host_key() {
+    use linecon_engine::hostkeys::HostKeyStore;
+    let mut s = sample();
+    let path = remember_keys(
+        &s.app,
+        &format!("10.20.0.2 22 ssh-ed25519 {ED25519_KEY}\n10.20.0.3 22 ssh-ed25519 0x1,0x2\n"),
+    );
+    s.app.inspect(s.core_sw);
+    let mut h = harness(s.app);
+    h.run_steps(3);
+    // The first is the section; the protocol picker has one too.
+    h.get_all_by_label("SSH").next().unwrap().click();
+    h.run_steps(3);
+    h.get_by_label_contains(ED25519_FINGERPRINT);
+    // Only this session's host.
+    assert!(h.query_by_label("10.20.0.3:22").is_none());
+    h.get_by_label("Forget host key").scroll_to_me();
+    h.run();
+    h.get_by_label("Forget host key").click();
+    h.run_steps(3);
+    h.get_by_label("Forget key").click();
+    h.run_steps(3);
+    h.get_by_label_contains("No host key is remembered for 10.20.0.2:22");
+    let store = reopened(&path);
+    assert!(store.forgotten("10.20.0.2", 22));
+    assert_eq!(
+        store.check("10.20.0.3", 22, "ssh-ed25519", "0x1,0x2"),
+        linecon_engine::hostkeys::HostKeyLookup::Match
+    );
+}
+
+/// After a forget, the question says why it is asked, and Enter does not trust the key.
+#[test]
+fn a_forgotten_host_is_asked_about_with_cancel_first() {
+    let mut s = sample();
+    s.app.add_demo_tab("core-sw1", Some(s.core_sw), b"");
+    s.app.demo_pending(Pending::HostKey(HostKeyPrompt {
+        forgotten: true,
+        ..host_key_prompt(Vec::new(), false)
+    }));
+    let mut h = harness(s.app);
+    h.run_steps(3);
+    h.get_by_label("This host's key was forgotten");
+    assert!(has_keyboard(&h, "Cancel"));
+    assert!(!has_keyboard(&h, "Trust and remember"));
+}
+
 /// Typing in a field stays in that field when a question arrives.
 #[test]
 fn a_host_key_question_does_not_take_a_field_from_the_user() {
@@ -3732,6 +3868,11 @@ fn only_a_host_with_nothing_remembered_counts_as_new() {
     assert!(host_key_prompt(Vec::new(), false).is_new_host());
     assert!(!host_key_prompt(Vec::new(), true).is_new_host());
     assert!(!host_key_prompt(vec!["ssh-rsa".into()], false).is_new_host());
+    let forgotten = HostKeyPrompt {
+        forgotten: true,
+        ..host_key_prompt(Vec::new(), false)
+    };
+    assert!(!forgotten.is_new_host(), "a forgotten host asks again");
     assert_eq!(
         host_key_prompt(Vec::new(), false).fingerprint(),
         "ssh-ed25519 255 SHA256:abcdef"
@@ -8217,6 +8358,27 @@ fn connect_all_on_a_big_folder_asks_first() {
     assert_eq!(h.state().tab_count_for_test(), 11);
 }
 
+/// The delete question says what is going, from which device, and that it stays gone.
+#[test]
+fn deleting_in_the_file_browser_names_the_item_and_the_device() {
+    let mut h = files_harness();
+    h.get_by_label("vlan.dat").click_secondary();
+    h.run_steps(3);
+    h.get_by_label("Delete").click();
+    h.run_steps(3);
+    h.get_by_label("Delete the file \"vlan.dat\" from core-sw1? This can't be undone.");
+    h.get_by_label("Keep").click();
+    h.run_steps(3);
+
+    h.get_by_label("backups").click_secondary();
+    h.run_steps(3);
+    h.get_by_label("Delete").click();
+    h.run_steps(3);
+    h.get_by_label(
+        "Delete the folder \"backups\" from core-sw1? Only an empty folder can be deleted. This can't be undone.",
+    );
+}
+
 /// A screen reader hears the baud rate box as "Baud rate", the list of usual rates as
 /// "Common baud rates", and no list is left without a name.
 #[test]
@@ -8413,6 +8575,54 @@ fn paste_confirmation_names_its_target_and_the_broadcast_panes() {
     h.get_by_label_contains(&format!("Paste 3 lines into {name} and 1 other pane?"));
 }
 
+/// One line ending in Enter is counted as one line, and the question says why it asks.
+#[test]
+fn paste_confirmation_of_one_line_says_it_runs_at_once() {
+    let mut app = App::new(location());
+    app.quick_open("raw://127.0.0.1:1");
+    let name = app.tab_title_for_test().unwrap();
+    app.ask_paste_for_test("show version\n");
+    let mut h = harness(app);
+    h.step();
+    h.get_by_label_contains(&format!("Paste 1 line into {name}?"));
+    h.get_by_label_contains("It ends with Enter, so it runs as soon as it is pasted.");
+}
+
+/// Ctrl+Z is the reason to ask, so the question names it and the preview shows it as ^Z.
+#[test]
+fn paste_confirmation_names_ctrl_z_and_shows_it() {
+    let mut app = App::new(location());
+    app.quick_open("raw://127.0.0.1:1");
+    app.ask_paste_for_test("no ip route 0.0.0.0 0.0.0.0\x1a");
+    let mut h = harness(app);
+    h.step();
+    h.get_by_label_contains("This text contains Ctrl+Z, which ends config mode on some devices.");
+    h.get_by_label_contains("no ip route 0.0.0.0 0.0.0.0^Z");
+}
+
+/// A long line in the paste preview stays on one row, so it can't pass for several commands.
+#[test]
+fn paste_preview_keeps_a_long_line_on_one_row() {
+    let mut app = App::new(location());
+    app.quick_open("raw://127.0.0.1:1");
+    let long = format!(
+        "access-list 101 permit tcp {}",
+        "10.1.1.0 0.0.0.255 ".repeat(9)
+    );
+    assert!(long.len() > 180);
+    app.ask_paste_for_test(&format!("conf t\n{long}\nend\n"));
+    let mut h = harness(app);
+    h.step();
+    let one_row = h
+        .ctx
+        .fonts_mut(|f| f.row_height(&egui::FontId::monospace(12.0)));
+    let row = h.get_by_label_contains("access-list 101").rect().height();
+    assert!(
+        row < one_row * 1.5,
+        "the long line takes {row} points, one row is {one_row}"
+    );
+}
+
 #[test]
 fn the_host_key_card_fits_a_small_window() {
     let mut s = sample();
@@ -8427,6 +8637,7 @@ fn the_host_key_card_fits_a_small_window() {
             .into(),
         known_types: vec!["ssh-rsa".into()],
         changed: true,
+        forgotten: false,
     }));
     let size = egui::vec2(560.0, 380.0);
     let mut h = Harness::builder()
@@ -10013,6 +10224,35 @@ fn the_file_browser_login_prompt_shows_title_host_and_server_text() {
     h.get_by_label_contains("10.20.0.2");
 }
 
+/// In a small window the file browser gives way, so the terminal stays usable.
+#[test]
+fn the_file_browser_leaves_the_terminal_room_in_a_small_window() {
+    use crate::sftp_pane::SftpPane;
+    let mut s = sample();
+    s.app
+        .add_demo_tab("core-sw1", Some(s.core_sw), SHOW_VERSION);
+    let mut h = Harness::builder()
+        .with_size(egui::vec2(560.0, 380.0))
+        .with_max_steps(8)
+        .build_ui_state(|ui, app: &mut App| app.show(ui), s.app);
+    h.run_steps(2);
+    h.state_mut()
+        .demo_files(SftpPane::demo("/home/netops", Vec::new()));
+    h.run_steps(4);
+    let widest = h
+        .state()
+        .window_pane_rects_for_test(0)
+        .iter()
+        .map(|(_, r)| r.width())
+        .fold(0.0, f32::max);
+    let panes = h.state().window_pane_rects_for_test(0);
+    assert!(!panes.is_empty(), "no terminal was drawn at all");
+    assert!(
+        widest >= 200.0,
+        "the terminal is only {widest} wide: {panes:?}"
+    );
+}
+
 /// A folder's menu offers Open and Download; a file's offers Download.
 #[test]
 fn a_folder_menu_has_open_and_download() {
@@ -10209,7 +10449,7 @@ fn the_file_row_a_menu_or_form_is_about_stays_marked() {
     assert!(!marked(&h, "running-config.txt"));
     h.get_by_label("Delete").click();
     h.run_steps(3);
-    h.get_by_label("Delete startup-config.txt?");
+    h.get_by_label("Delete the file \"startup-config.txt\" from core-sw1? This can't be undone.");
     assert!(marked(&h, "startup-config.txt"), "question open");
     h.get_by_label("Keep").click();
     h.run_steps(3);
@@ -10232,7 +10472,7 @@ fn opening_a_file_form_does_not_move_the_list() {
     h.run_steps(2);
     h.get_by_label("Delete").click();
     h.run_steps(3);
-    h.get_by_label("Delete startup-config.txt?");
+    h.get_by_label("Delete the file \"startup-config.txt\" from core-sw1? This can't be undone.");
     assert_eq!(top(&h), before, "the list moved for the question");
     h.get_by_label("Keep").click();
     h.run_steps(3);
@@ -15005,6 +15245,33 @@ fn layout_restore_does_not_remember_a_quick_serial_pane() {
 }
 
 #[test]
+fn layout_restore_counts_a_quick_serial_pane_it_did_not_keep() {
+    let (place, _) = left_a_layout();
+    {
+        let mut app = App::new(place.clone());
+        app.quick_open("admin@192.0.2.20");
+        // A tab split in two serial panes, and a third serial pane on its own tab.
+        app.quick_open("/dev/ttyUSB7");
+        app.split_focused_for_test();
+        app.quick_open("/dev/ttyUSB8");
+        app.save_before_exit();
+    }
+    let mut h = harness(App::new(place.clone()));
+    h.run();
+    assert_eq!(
+        h.state().reopen_not_kept_for_test().as_deref(),
+        Some("3 serial quick connections were not kept")
+    );
+    // Untaken, the offer and its count last to the next start.
+    h.state_mut().save_before_exit();
+    let h = harness(App::new(place));
+    assert_eq!(
+        h.state().reopen_not_kept_for_test().as_deref(),
+        Some("3 serial quick connections were not kept")
+    );
+}
+
+#[test]
 fn layout_restore_says_what_was_not_kept() {
     let (place, [_, b, c]) = left_a_layout();
     {
@@ -15614,6 +15881,67 @@ fn the_file_list_keys_rename_and_give_the_keyboard_back() {
     assert!(h.state().files_pane_renaming(), "F2 did not start a rename");
 }
 
+/// A folder dropped on the file browser is not an upload, and is never taken for sessions.
+#[test]
+fn a_dropped_folder_on_the_file_browser_says_it_cannot_be_uploaded() {
+    let dir = std::env::temp_dir().join(format!("linecon-drop-folder-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let mut h = files_harness();
+    h.run_steps(2);
+    h.input_mut()
+        .dropped_files
+        .push(std::sync::Arc::new(Dropped(dir.clone())));
+    h.run_steps(3);
+    let _ = std::fs::remove_dir_all(&dir);
+    assert!(
+        h.query_by_label_contains("Folders can't be uploaded yet")
+            .is_some(),
+        "the panel gave no notice"
+    );
+    assert!(
+        h.query_by_label_contains("not a file linecon0 recognises")
+            .is_none(),
+        "the folder went to the session importer"
+    );
+}
+
+/// The menu key opens the menu of the selected file, so it can be used without a mouse.
+#[test]
+fn the_menu_key_opens_the_selected_files_menu() {
+    let mut h = files_harness();
+    let ctx = h.ctx.clone();
+    h.state_mut()
+        .run_command_for_test(&ctx, crate::app::Command::FocusFiles);
+    h.run_steps(3);
+    h.key_press(egui::Key::ArrowDown);
+    h.run_steps(2);
+    assert!(h.query_by_label("Download to...").is_none());
+    h.key_press(egui::Key::Menu);
+    h.run_steps(3);
+    assert!(
+        h.query_by_label("Download to...").is_some(),
+        "the menu key did not open the row's menu"
+    );
+}
+
+/// Shift+F10 does the same for keyboards with no menu key.
+#[test]
+fn shift_f10_opens_the_selected_files_menu() {
+    let mut h = files_harness();
+    let ctx = h.ctx.clone();
+    h.state_mut()
+        .run_command_for_test(&ctx, crate::app::Command::FocusFiles);
+    h.run_steps(3);
+    h.key_press(egui::Key::ArrowDown);
+    h.run_steps(2);
+    h.key_press_modifiers(egui::Modifiers::SHIFT, egui::Key::F10);
+    h.run_steps(3);
+    assert!(
+        h.query_by_label("Download to...").is_some(),
+        "Shift+F10 did not open the row's menu"
+    );
+}
+
 #[test]
 fn escape_in_the_file_list_goes_back_to_the_terminal() {
     let mut h = files_harness();
@@ -16039,6 +16367,300 @@ fn escape_in_the_passphrase_field_skips_the_prompt() {
     assert!(h
         .query_by_label_contains("imported passwords are protected")
         .is_none());
+}
+
+fn reopen_closed(h: &mut Harness<'static, App>) {
+    let ctx = h.ctx.clone();
+    h.state_mut()
+        .run_command_for_test(&ctx, crate::app::Command::ReopenClosedTab);
+    h.run_steps(4);
+}
+
+#[test]
+fn reopen_closed_tab_brings_back_a_quick_connection() {
+    let mut app = App::new(location());
+    app.quick_open("admin@192.0.2.20:2222");
+    let mut h = harness(app);
+    h.run_steps(3);
+    h.state_mut().close_tab_for_test(0);
+    h.run_steps(3);
+    assert!(h.state().tab_shapes_for_test().is_empty());
+    reopen_closed(&mut h);
+    assert_eq!(
+        h.state().tab_shapes_for_test(),
+        vec!["quick:192.0.2.20".to_string()]
+    );
+    assert_eq!(
+        h.state().focused_quick_target_for_test().as_deref(),
+        Some("admin@192.0.2.20:2222")
+    );
+    assert_eq!(h.state().closed_tab_count_for_test(), 0);
+}
+
+#[test]
+fn reopen_closed_tab_is_greyed_out_with_nothing_closed() {
+    let mut app = App::new(location());
+    app.quick_open("192.0.2.21");
+    let mut h = harness(app);
+    h.run_steps(3);
+    let command = crate::app::Command::ReopenClosedTab;
+    assert!(!h.state().menu_enabled_for_test(&command));
+    let labels = h.state().palette_labels_for_test();
+    assert!(
+        !labels.iter().any(|l| l == "Reopen closed tab"),
+        "{labels:?}"
+    );
+    h.state_mut().close_tab_for_test(0);
+    h.run_steps(3);
+    assert!(h.state().menu_enabled_for_test(&command));
+    let labels = h.state().palette_labels_for_test();
+    assert!(
+        labels.iter().any(|l| l == "Reopen closed tab"),
+        "{labels:?}"
+    );
+    reopen_closed(&mut h);
+    assert!(!h.state().menu_enabled_for_test(&command));
+}
+
+#[test]
+fn reopen_closed_tab_keeps_splits_ratios_and_focus() {
+    let mut app = App::new(location());
+    let a = app
+        .config
+        .add_session(None, "lab-a", target("127.0.0.1"))
+        .unwrap();
+    app.mark_dirty_for_test();
+    app.quick_open("192.0.2.30");
+    app.open_saved_for_test(a);
+    app.split_focused_for_test();
+    app.set_outer_ratio_for_test(0.7);
+    let mut h = harness(app);
+    h.run_steps(3);
+    h.state_mut().set_active_tab_for_test(1);
+    let focused = h.state().focused_index_in_tab_for_test();
+    assert_eq!(focused, Some(1));
+    let ctx = h.ctx.clone();
+    h.state_mut()
+        .run_command_for_test(&ctx, crate::app::Command::ZoomPane);
+    h.run_steps(2);
+    assert!(h.state().zoomed_for_test());
+    h.state_mut().close_tab_for_test(1);
+    h.run_steps(3);
+    assert_eq!(
+        h.state().tab_shapes_for_test(),
+        vec!["quick:192.0.2.30".to_string()]
+    );
+    reopen_closed(&mut h);
+    assert_eq!(
+        h.state().tab_shapes_for_test(),
+        vec![
+            "quick:192.0.2.30".to_string(),
+            "h0.70(lab-a lab-a)".to_string()
+        ]
+    );
+    assert_eq!(h.state().active_tab_for_test(), 1);
+    assert_eq!(h.state().focused_index_in_tab_for_test(), focused);
+    assert!(!h.state().zoomed_for_test());
+}
+
+#[test]
+fn reopen_closed_tab_keeps_a_quick_serial_line_settings() {
+    let mut app = App::new(location());
+    app.quick_open("/dev/ttyUSB7");
+    app.set_focused_setting_for_test("SerialSpeed", "9600");
+    app.set_focused_setting_for_test("SerialParity", "2");
+    let mut h = harness(app);
+    h.run_steps(3);
+    h.state_mut().close_tab_for_test(0);
+    h.run_steps(3);
+    reopen_closed(&mut h);
+    assert_eq!(h.state().tab_shapes_for_test().len(), 1);
+    assert_eq!(
+        h.state().focused_serial_line_for_test().as_deref(),
+        Some("/dev/ttyUSB7")
+    );
+    assert_eq!(
+        h.state().focused_setting_for_test("SerialSpeed").as_deref(),
+        Some("9600")
+    );
+    assert_eq!(
+        h.state()
+            .focused_setting_for_test("SerialParity")
+            .as_deref(),
+        Some("2")
+    );
+}
+
+#[test]
+fn reopen_closed_tab_steps_back_through_ten() {
+    let mut app = App::new(location());
+    for n in 1..=12 {
+        app.quick_open(&format!("192.0.2.{n}"));
+    }
+    let mut h = harness(app);
+    h.run_steps(3);
+    for _ in 1..=12 {
+        h.state_mut().close_tab_for_test(0);
+        h.run_steps(2);
+    }
+    assert_eq!(h.state().closed_tab_count_for_test(), 10);
+    let mut back = Vec::new();
+    for _ in 0..11 {
+        reopen_closed(&mut h);
+        back = h.state().tab_shapes_for_test();
+    }
+    let want: Vec<String> = (3..=12)
+        .rev()
+        .map(|n| format!("quick:192.0.2.{n}"))
+        .collect();
+    assert_eq!(back, want);
+    assert!(!h
+        .state()
+        .menu_enabled_for_test(&crate::app::Command::ReopenClosedTab));
+}
+
+#[test]
+fn reopen_closed_tab_after_closing_a_window() {
+    let mut app = App::new(location());
+    app.quick_open("192.0.2.40");
+    app.quick_open("192.0.2.41");
+    app.quick_open("192.0.2.42");
+    let mut h = harness(app);
+    h.run_steps(3);
+    let ctx = h.ctx.clone();
+    // Moving tabs between windows closes nothing.
+    h.state_mut()
+        .run_command_for_test(&ctx, crate::app::Command::MoveTabToNewWindow);
+    h.run_steps(3);
+    let key = h.state().window_key_for_test(1);
+    h.state_mut().set_current_window_for_test(0);
+    h.state_mut().set_active_tab_for_test(1);
+    h.state_mut()
+        .run_command_for_test(&ctx, crate::app::Command::MoveTabToWindow(key));
+    h.run_steps(3);
+    assert_eq!(h.state().window_tabs_for_test()[1].len(), 2);
+    assert_eq!(h.state().closed_tab_count_for_test(), 0);
+    h.state_mut().close_window_for_test(1);
+    h.run_steps(4);
+    assert_eq!(
+        h.state().tab_shapes_for_test(),
+        vec!["quick:192.0.2.40".to_string()]
+    );
+    assert_eq!(h.state().closed_tab_count_for_test(), 2);
+    reopen_closed(&mut h);
+    reopen_closed(&mut h);
+    let mut shapes = h.state().tab_shapes_for_test();
+    shapes.sort();
+    assert_eq!(
+        shapes,
+        vec![
+            "quick:192.0.2.40".to_string(),
+            "quick:192.0.2.41".to_string(),
+            "quick:192.0.2.42".to_string()
+        ]
+    );
+    assert_eq!(h.state().closed_tab_count_for_test(), 0);
+}
+
+#[test]
+fn reopen_closed_tab_leaves_out_a_deleted_session() {
+    let mut app = App::new(location());
+    let a = app
+        .config
+        .add_session(None, "lab-a", target("127.0.0.1"))
+        .unwrap();
+    app.mark_dirty_for_test();
+    app.quick_open("192.0.2.50");
+    app.open_saved_for_test(a);
+    app.split_focused_for_test();
+    let mut h = harness(app);
+    h.run_steps(3);
+    h.state_mut().close_tab_for_test(0);
+    h.run_steps(2);
+    h.state_mut().close_tab_for_test(0);
+    h.run_steps(2);
+    h.state_mut().config.remove(a);
+    reopen_closed(&mut h);
+    assert_eq!(
+        h.state().info_for_test(),
+        Some("2 panes were not brought back: their saved sessions were deleted.")
+    );
+    assert_eq!(
+        h.state().tab_shapes_for_test(),
+        vec!["quick:192.0.2.50".to_string()]
+    );
+}
+
+#[test]
+fn reopen_closed_tab_asks_to_unlock_once_for_the_whole_tab() {
+    let (mut app, ssh, ..) = locked_app_with_sessions();
+    app.unlock_vault_for_test("right");
+    app.open_saved_for_test(ssh);
+    app.split_focused_for_test();
+    let mut h = harness(app);
+    h.run_steps(3);
+    h.state_mut().close_tab_for_test(0);
+    h.run_steps(2);
+    let ctx = h.ctx.clone();
+    h.state_mut()
+        .run_command_for_test(&ctx, crate::app::Command::LockPasswords);
+    assert!(h.state().vault_locked_for_test());
+    reopen_closed(&mut h);
+    assert!(h.state().unlock_open_for_test(), "did not ask to unlock");
+    assert!(h.state().tab_shapes_for_test().is_empty());
+    h.get_by_label("Skip").click();
+    h.run_steps(4);
+    assert!(!h.state().unlock_open_for_test(), "asked a second time");
+    let shapes = h.state().tab_shapes_for_test();
+    assert_eq!(shapes.len(), 1, "{shapes:?}");
+    assert!(shapes[0].contains("(sw1 sw1)"), "{shapes:?}");
+}
+
+#[test]
+fn reopen_closed_tab_keeps_no_secret() {
+    let mut app = App::new(location());
+    app.quick_open("netops@192.0.2.60");
+    app.demo_remember(Some("netops"), Some("typed-at-the-prompt"));
+    let mut h = harness(app);
+    h.run_steps(3);
+    h.state_mut().close_tab_for_test(0);
+    h.run_steps(2);
+    let kept = h.state().closed_tabs_for_test();
+    assert!(kept.contains("192.0.2.60"), "{kept}");
+    assert!(!kept.contains("typed-at-the-prompt"), "{kept}");
+}
+
+#[test]
+fn reopen_closed_tab_shortcut_text() {
+    let mut app = App::new(location());
+    app.quick_open("192.0.2.70");
+    let mut h = harness(app);
+    h.run_steps(3);
+    h.state_mut().close_tab_for_test(0);
+    h.run_steps(2);
+    let hints = h.state().palette_hints_for_test();
+    let want = if cfg!(target_os = "macos") {
+        "⌘⇧T"
+    } else {
+        "Ctrl+Shift+Alt+T"
+    };
+    assert!(
+        hints
+            .iter()
+            .any(|(l, k)| l == "Reopen closed tab" && k == want),
+        "{hints:?}"
+    );
+    let mods = if cfg!(target_os = "macos") {
+        egui::Modifiers::MAC_CMD | egui::Modifiers::SHIFT
+    } else {
+        egui::Modifiers::CTRL | egui::Modifiers::SHIFT | egui::Modifiers::ALT
+    };
+    h.key_press_modifiers(mods, egui::Key::T);
+    h.run_steps(4);
+    assert_eq!(
+        h.state().tab_shapes_for_test(),
+        vec!["quick:192.0.2.70".to_string()]
+    );
 }
 
 /// A quick double-click selects the word even when the frame after the first click is slow to
