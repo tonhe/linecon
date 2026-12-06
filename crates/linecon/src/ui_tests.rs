@@ -14166,6 +14166,25 @@ fn enter_in_the_new_session_folder_list_picks_a_folder_and_does_not_save() {
     );
 }
 
+/// A transfer running in a tab you are not looking at still shows on its tab (#226).
+#[test]
+fn a_transfer_in_a_background_tab_shows_its_percent_on_the_tab() {
+    let mut h = files_harness();
+    h.state_mut().files_pane_set_progress(25, Some(100));
+    h.state_mut().add_demo_tab("in front", None, b"");
+    h.run_steps(3);
+    assert!(
+        h.query_by_label("transfer 25%").is_some(),
+        "the background tab shows no sign of the transfer"
+    );
+    h.state_mut().set_active_tab_for_test(0);
+    h.run_steps(3);
+    assert!(
+        h.query_by_label("transfer 25%").is_none(),
+        "marked though the tab is in front"
+    );
+}
+
 /// Opens a tab on an offline pane standing in for a device, and returns the pane. The bell
 /// tests hand it output themselves, so they never wait on a connection.
 fn open_bell_device(h: &mut Harness<'static, App>) -> crate::app::PaneId {
