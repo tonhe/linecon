@@ -2870,14 +2870,15 @@ impl App {
         }
 
         if !cfg!(target_os = "macos") {
+            let rows = self.menu_bar_rows(&ctx, ctx.content_rect().width() - 12.0);
             let menus = Panel::top("menus")
-                .exact_size(26.0)
+                .exact_size(26.0 + 28.0 * (rows.len() - 1) as f32)
                 .frame(
                     Frame::new()
                         .fill(chrome.sidebar)
                         .inner_margin(Margin::symmetric(6, 1)),
                 )
-                .show(ui, |ui| self.menu_bar(ui));
+                .show(ui, |ui| self.menu_bar(ui, &rows));
             overlays::set_menus_bottom(&ctx, menus.response.rect.bottom());
             self.current = 0;
         }
