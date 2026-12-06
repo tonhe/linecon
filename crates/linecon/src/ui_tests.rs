@@ -15584,6 +15584,30 @@ fn the_file_list_keys_rename_and_give_the_keyboard_back() {
     assert!(h.state().files_pane_renaming(), "F2 did not start a rename");
 }
 
+/// A folder dropped on the file browser is not an upload, and is never taken for sessions.
+#[test]
+fn a_dropped_folder_on_the_file_browser_says_it_cannot_be_uploaded() {
+    let dir = std::env::temp_dir().join(format!("linecon-drop-folder-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let mut h = files_harness();
+    h.run_steps(2);
+    h.input_mut()
+        .dropped_files
+        .push(std::sync::Arc::new(Dropped(dir.clone())));
+    h.run_steps(3);
+    let _ = std::fs::remove_dir_all(&dir);
+    assert!(
+        h.query_by_label_contains("Folders can't be uploaded yet")
+            .is_some(),
+        "the panel gave no notice"
+    );
+    assert!(
+        h.query_by_label_contains("not a file linecon0 recognises")
+            .is_none(),
+        "the folder went to the session importer"
+    );
+}
+
 #[test]
 fn escape_in_the_file_list_goes_back_to_the_terminal() {
     let mut h = files_harness();
