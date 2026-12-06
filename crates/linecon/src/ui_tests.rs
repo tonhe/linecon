@@ -13085,14 +13085,14 @@ fn closing_the_file_browser_during_a_transfer_asks_first() {
 #[test]
 fn the_file_browser_progress_line_says_direction_total_and_percent() {
     let mut h = files_harness();
-    h.state_mut().files_pane_set_download(1024, Some(4096));
+    h.state_mut().files_pane_set_progress(1024, Some(4096));
     h.run_steps(3);
     assert!(
         h.query_by_label("Downloading 1.0 KB of 4.0 KB (25%)")
             .is_some(),
         "no progress line"
     );
-    h.state_mut().files_pane_set_download(2048, None);
+    h.state_mut().files_pane_set_progress(2048, None);
     h.run_steps(3);
     assert!(h.query_by_label("Downloading 2.0 KB").is_some());
 }
@@ -14181,6 +14181,25 @@ fn enter_in_the_new_session_folder_list_picks_a_folder_and_does_not_save() {
     assert!(
         session_named(h.state(), "inside").is_none(),
         "nothing saved"
+    );
+}
+
+/// A transfer running in a tab you are not looking at still shows on its tab (#226).
+#[test]
+fn a_transfer_in_a_background_tab_shows_its_percent_on_the_tab() {
+    let mut h = files_harness();
+    h.state_mut().files_pane_set_progress(25, Some(100));
+    h.state_mut().add_demo_tab("in front", None, b"");
+    h.run_steps(3);
+    assert!(
+        h.query_by_label("transfer 25%").is_some(),
+        "the background tab shows no sign of the transfer"
+    );
+    h.state_mut().set_active_tab_for_test(0);
+    h.run_steps(3);
+    assert!(
+        h.query_by_label("transfer 25%").is_none(),
+        "marked though the tab is in front"
     );
 }
 

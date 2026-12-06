@@ -600,6 +600,16 @@ impl App {
                     .any(|p| self.panes.get(p).is_some_and(|e| e.broadcast))
             })
             .collect();
+        // A file transfer running in each tab that is out of sight.
+        let tab_transfers: Vec<Option<String>> = (0..self.tabs().len())
+            .map(|index| {
+                if index == self.active_tab() {
+                    None
+                } else {
+                    self.tab_transfer(&self.tabs()[index])
+                }
+            })
+            .collect();
         let tab_agents: Vec<Access> = (0..self.tabs().len())
             .map(|index| self.tab_agent_level(index))
             .collect();
@@ -712,6 +722,10 @@ impl App {
                                         } else {
                                             text
                                         };
+                                        let text = match &tab_transfers[index] {
+                                            Some(t) => format!("{text} ({t})"),
+                                            None => text,
+                                        };
                                         let text = if tab_bells[index] {
                                             format!("{text} (bell)")
                                         } else {
@@ -817,6 +831,16 @@ impl App {
                                                         .on_hover_text(format!(
                                                             "An agent {level} here"
                                                         ));
+                                                }
+                                                if let Some(text) = &tab_transfers[index] {
+                                                    ui.label(
+                                                        RichText::new(text.as_str())
+                                                            .small()
+                                                            .color(chrome.accent),
+                                                    )
+                                                    .on_hover_text(
+                                                        "A file transfer is running here",
+                                                    );
                                                 }
                                                 if tab_bells[index] {
                                                     ui.label(

@@ -616,6 +616,24 @@ impl App {
         })
     }
 
+    /// A file transfer running in a pane of this tab, as the words its tab shows: the percent
+    /// when the size is known, else just `transfer`.
+    pub(super) fn tab_transfer(&self, tab: &Tab) -> Option<String> {
+        let mut ids = Vec::new();
+        tab.layout.panes(&mut ids);
+        ids.iter().find_map(|id| {
+            let sftp = self.panes.get(id)?.sftp.as_ref()?;
+            let state = sftp.state.lock().unwrap();
+            let progress = state.progress.as_ref()?;
+            Some(match progress.total {
+                Some(total) if total > 0 => {
+                    format!("transfer {}%", (progress.done.min(total) * 100 / total))
+                }
+                _ => "transfer".to_owned(),
+            })
+        })
+    }
+
     /// A tab's name: what the device calls itself, else the session's name.
     pub(super) fn tab_title(&self, tab: &Tab) -> String {
         let Some(entry) = self.panes.get(&tab.focused) else {

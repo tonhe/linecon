@@ -476,8 +476,8 @@ impl App {
         sftp.state.lock().unwrap().busy = busy;
     }
 
-    /// Makes the focused pane's file browser look as if a download is part way through.
-    pub fn files_pane_set_download(&mut self, done: u64, total: Option<u64>) {
+    /// Makes the focused pane's file browser look as if a transfer is part way through.
+    pub fn files_pane_set_progress(&mut self, done: u64, total: Option<u64>) {
         let id = self.focused_pane().unwrap();
         let sftp = self.panes[&id].sftp.as_ref().unwrap();
         sftp.state.lock().unwrap().progress = Some(crate::sftp_pane::Progress {
