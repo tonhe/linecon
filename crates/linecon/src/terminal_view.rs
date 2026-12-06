@@ -179,7 +179,9 @@ pub fn cell_size(ui: &Ui, font: &FontId) -> egui::Vec2 {
 }
 
 pub fn size_for(rect: Rect, cell: egui::Vec2) -> TermSize {
-    let cols = ((rect.width() - 2.0 * PADDING) / cell.x).floor().max(2.0) as usize;
+    // The scrollbar strip sits over the right edge, so the text stops before it.
+    let right = PADDING.max(SCROLLBAR_WIDTH);
+    let cols = ((rect.width() - PADDING - right) / cell.x).floor().max(2.0) as usize;
     let rows = ((rect.height() - 2.0 * PADDING) / cell.y).floor().max(1.0) as usize;
     TermSize { cols, rows }
 }

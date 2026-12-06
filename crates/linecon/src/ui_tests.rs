@@ -17661,6 +17661,22 @@ fn the_scrollbar_can_be_dragged_and_clicked_and_jumps_to_the_bottom() {
     assert_eq!(offset(), 0, "Jump to bottom");
 }
 
+#[test]
+fn the_text_columns_end_before_the_scrollbar_strip() {
+    use crate::terminal_view::{size_for, PADDING, SCROLLBAR_WIDTH};
+    for width in [400.0_f32, 503.0, 640.5, 801.0, 1000.0] {
+        let rect = egui::Rect::from_min_size(egui::pos2(10.0, 20.0), egui::vec2(width, 300.0));
+        let cell = egui::vec2(8.4, 17.0);
+        let size = size_for(rect, cell);
+        let text_right = rect.left() + PADDING + size.cols as f32 * cell.x;
+        assert!(
+            text_right <= rect.right() - SCROLLBAR_WIDTH + 0.01,
+            "width {width}: text ends at {text_right}, the strip starts at {}",
+            rect.right() - SCROLLBAR_WIDTH
+        );
+    }
+}
+
 /// #564: the smoke test counts frames drawn, but while the window is covered or
 /// minimized eframe stops drawing and calls only `logic`. A smoke run whose window
 /// was covered then never reached its frame count and timed out. So `logic` asks
