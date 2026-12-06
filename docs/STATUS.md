@@ -2,6 +2,7 @@
 
 ## Done
 - Enter in the palette or connection finder is no longer lost when it comes in the same moment as the last typed characters, as with fast typing or a paste followed by Enter. It acts on the list for the full text.
+- A question or failure card in a narrow split pane is centred on the window, in front of every pane, instead of hanging over the sidebar and being clipped by the pane beside it (#212).
 - Windows ships two programs: `linecon.exe` is a window program, so Explorer and the Start menu open it with no console window on any Windows version, and `linecon-cli.exe` is the console program for shells. An update replaces both when both are installed (#462).
 - "Lock saved passwords" in the command palette forgets the opened passwords again, for the encrypted file; connected sessions stay connected.
 - The unlock-saved-passwords prompt says why it appeared and what Skip does, labels its field, keeps Unlock greyed while the field is empty, and reports a wrong passphrase in plain words. Serial sessions, and Telnet or Raw sessions with no jump host, no longer ask for it.
