@@ -8358,6 +8358,27 @@ fn connect_all_on_a_big_folder_asks_first() {
     assert_eq!(h.state().tab_count_for_test(), 11);
 }
 
+/// The delete question says what is going, from which device, and that it stays gone.
+#[test]
+fn deleting_in_the_file_browser_names_the_item_and_the_device() {
+    let mut h = files_harness();
+    h.get_by_label("vlan.dat").click_secondary();
+    h.run_steps(3);
+    h.get_by_label("Delete").click();
+    h.run_steps(3);
+    h.get_by_label("Delete the file \"vlan.dat\" from core-sw1? This can't be undone.");
+    h.get_by_label("Keep").click();
+    h.run_steps(3);
+
+    h.get_by_label("backups").click_secondary();
+    h.run_steps(3);
+    h.get_by_label("Delete").click();
+    h.run_steps(3);
+    h.get_by_label(
+        "Delete the folder \"backups\" from core-sw1? Only an empty folder can be deleted. This can't be undone.",
+    );
+}
+
 /// A screen reader hears the baud rate box as "Baud rate", the list of usual rates as
 /// "Common baud rates", and no list is left without a name.
 #[test]
@@ -10369,7 +10390,7 @@ fn the_file_row_a_menu_or_form_is_about_stays_marked() {
     assert!(!marked(&h, "running-config.txt"));
     h.get_by_label("Delete").click();
     h.run_steps(3);
-    h.get_by_label("Delete startup-config.txt?");
+    h.get_by_label("Delete the file \"startup-config.txt\" from core-sw1? This can't be undone.");
     assert!(marked(&h, "startup-config.txt"), "question open");
     h.get_by_label("Keep").click();
     h.run_steps(3);
@@ -10392,7 +10413,7 @@ fn opening_a_file_form_does_not_move_the_list() {
     h.run_steps(2);
     h.get_by_label("Delete").click();
     h.run_steps(3);
-    h.get_by_label("Delete startup-config.txt?");
+    h.get_by_label("Delete the file \"startup-config.txt\" from core-sw1? This can't be undone.");
     assert_eq!(top(&h), before, "the list moved for the question");
     h.get_by_label("Keep").click();
     h.run_steps(3);

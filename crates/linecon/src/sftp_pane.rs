@@ -121,6 +121,8 @@ pub struct SftpPane {
     pub new_folder: Option<String>,
     pub renaming: Option<(String, String)>,
     pub confirm_delete: Option<(String, bool)>,
+    /// The session's name, for questions that say which device they are about.
+    pub device: String,
     pub confirm_overwrite: Option<PathBuf>,
     /// Closing was asked for while a transfer runs; waiting for the answer.
     pub confirm_close: bool,
@@ -336,6 +338,7 @@ impl SftpPane {
             new_folder: None,
             renaming: None,
             confirm_delete: None,
+            device: String::new(),
             confirm_overwrite: None,
             confirm_close: false,
             path_text: String::new(),
@@ -370,6 +373,7 @@ impl SftpPane {
             new_folder: None,
             renaming: None,
             confirm_delete: None,
+            device: String::new(),
             confirm_overwrite: None,
             confirm_close: false,
             path_text: String::new(),
