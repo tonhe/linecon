@@ -249,9 +249,96 @@ fn negotiation_failure_card_shows_both_sides() {
     h.run_steps(3);
     assert!(h.query_by_label("Could not agree on algorithms").is_some());
     assert!(h
-        .query_by_label("Allow legacy algorithms and retry")
+        .query_by_label("Allow for this session and retry")
         .is_some());
     screenshot(&mut h, "failure");
+}
+
+/// The failure card leads with the one thing the user needs: what the device wants that
+/// is not used by default. PuTTY's own wording and the full lists sit behind Details.
+#[test]
+fn a_failed_negotiation_says_what_the_device_wants_in_plain_words() {
+    let mut s = sample();
+    s.app.add_demo_tab("core-sw1", Some(s.core_sw), b"");
+    s.app.demo_failure(failure());
+    let mut h = harness(s.app);
+    h.run_steps(3);
+    h.get_by_label("core-sw1 only offers older encryption that linecon0 does not use by default.");
+    h.get_by_label("Key exchange: diffie-hellman-group1-sha1");
+    assert!(h.query_by_label_contains("threshold").is_none());
+    h.get_by_label("Allow for this session and retry");
+    h.get_by_label_contains("turns on Legacy algorithms in this session's saved settings");
+    // The lists are still there for whoever wants them.
+    h.get_by_label("Details").click();
+    h.run_steps(3);
+    h.get_by_label_contains("threshold");
+}
+
+/// A connection that is not a saved session has no setting to change.
+#[test]
+fn allowing_legacy_algorithms_on_an_unsaved_connection_says_it_is_this_time_only() {
+    let mut s = sample();
+    s.app.add_demo_tab("10.20.0.2", None, b"");
+    s.app.demo_failure(failure());
+    let mut h = harness(s.app);
+    h.run_steps(3);
+    h.get_by_label("Allow for this session and retry");
+    h.get_by_label_contains("this connection only");
+    assert!(h.query_by_label_contains("saved settings").is_none());
+}
+
+/// With several tabs connecting at once, the question says which one is asking, and the
+/// fingerprint stands on its own line where it can be read and copied.
+#[test]
+fn a_host_key_question_names_the_session_and_shows_the_fingerprint() {
+    let mut s = sample();
+    s.app.add_demo_tab("core-sw1", Some(s.core_sw), b"");
+    s.app.demo_pending(Pending::HostKey(HostKeyPrompt {
+        host: "10.20.0.2".into(),
+        key_type: "ssh-rsa".into(),
+        key: "0x10001,0xabc".into(),
+        port: 22,
+        description: "The host key is not cached for this server:\n  10.20.0.2 (port 22)\n\
+             You have no guarantee that the server is the computer you think it is.\n\
+             The server's rsa2 key fingerprint is:\n  ssh-rsa 1024 SHA256:Qm1t9V0mB2Xk7eQe1n3Y"
+            .into(),
+        known_types: Vec::new(),
+        changed: false,
+        forgotten: false,
+    }));
+    let mut h = harness(s.app);
+    h.run_steps(3);
+    h.get_by_label("New host key for core-sw1 (10.20.0.2)");
+    h.get_by_label_contains("first connection to this host");
+    h.get_by_label("ssh-rsa");
+    h.get_by_label("SHA256:Qm1t9V0mB2Xk7eQe1n3Y");
+    // The engine's own text is kept, folded away.
+    assert!(h.query_by_label_contains("no guarantee").is_none());
+    h.get_by_label("Copy fingerprint").click();
+    h.step();
+    let copied = h.output().platform_output.commands.iter().any(
+        |c| matches!(c, egui::OutputCommand::CopyText(t) if t == "SHA256:Qm1t9V0mB2Xk7eQe1n3Y"),
+    );
+    assert!(copied, "the fingerprint alone goes on the clipboard");
+    h.run_steps(2);
+    // Copying answers nothing.
+    h.get_by_label("Trust and remember");
+}
+
+/// A changed key names the session too, and keeps the engine's warning in view.
+#[test]
+fn a_changed_host_key_names_the_session_and_keeps_its_warning() {
+    let mut s = sample();
+    s.app.add_demo_tab("core-sw1", Some(s.core_sw), b"");
+    s.app.demo_pending(Pending::HostKey(HostKeyPrompt {
+        description: "WARNING - POTENTIAL SECURITY BREACH!\n  ssh-ed25519 255 SHA256:abcdef".into(),
+        ..host_key_prompt(Vec::new(), true)
+    }));
+    let mut h = harness(s.app);
+    h.run_steps(3);
+    h.get_by_label("Host key has CHANGED for core-sw1 (10.20.0.2)");
+    h.get_by_label_contains("POTENTIAL SECURITY BREACH");
+    assert!(has_keyboard(&h, "Cancel"));
 }
 
 #[test]
@@ -259,6 +346,7 @@ fn prompts_and_host_keys_appear_as_cards() {
     let mut s = sample();
     s.app.add_demo_tab("core-sw1", Some(s.core_sw), b"");
     s.app.demo_pending(Pending::HostKey(HostKeyPrompt {
+        host: "10.20.0.2".into(),
         key_type: "ssh-rsa".into(),
         key: "0x10001,0xabc".into(),
         port: 22,
@@ -297,6 +385,7 @@ fn two_panes_asking_for_a_host_key_at_once_do_not_clash() {
     s.app.split_demo(b"");
     s.app.demo_pending_everywhere(|| {
         Pending::HostKey(HostKeyPrompt {
+            host: "10.20.0.2".into(),
             key_type: "ssh-rsa".into(),
             key: "0x10001,0xabc".into(),
             port: 22,
@@ -3332,6 +3421,7 @@ fn a_host_known_with_a_different_key_says_so() {
     let mut s = sample();
     s.app.add_demo_tab("core-sw1", Some(s.core_sw), b"");
     s.app.demo_pending(Pending::HostKey(HostKeyPrompt {
+        host: "10.20.0.2".into(),
         key_type: "ecdsa-sha2-nistp256".into(),
         key: "abc".into(),
         port: 22,
@@ -3342,8 +3432,8 @@ fn a_host_known_with_a_different_key_says_so() {
     }));
     let mut h = harness(s.app);
     h.run_steps(3);
-    h.get_by_label("This host is known with a different key");
-    assert!(h.query_by_label("Unknown host key").is_none());
+    h.get_by_label_contains("This host is known with a different key");
+    assert!(h.query_by_label("New host key").is_none());
 }
 
 fn agent_call(
@@ -4472,6 +4562,7 @@ fn has_keyboard(h: &Harness<'static, App>, label: &str) -> bool {
 
 fn host_key_prompt(known_types: Vec<String>, changed: bool) -> HostKeyPrompt {
     HostKeyPrompt {
+        host: "10.20.0.2".into(),
         key_type: "ssh-ed25519".into(),
         key: "abc".into(),
         port: 22,
@@ -4639,7 +4730,7 @@ fn a_forgotten_host_is_asked_about_with_cancel_first() {
     }));
     let mut h = harness(s.app);
     h.run_steps(3);
-    h.get_by_label("This host's key was forgotten");
+    h.get_by_label("Forgotten host key for core-sw1 (10.20.0.2)");
     assert!(has_keyboard(&h, "Cancel"));
     assert!(!has_keyboard(&h, "Trust and remember"));
 }
@@ -9899,6 +9990,7 @@ fn the_host_key_card_fits_a_small_window() {
     let mut s = sample();
     s.app.add_demo_tab("core-sw1", Some(s.core_sw), b"");
     s.app.demo_pending(Pending::HostKey(HostKeyPrompt {
+        host: "10.20.0.2".into(),
         key_type: "ssh-ed25519".into(),
         key: "0x10001,0xabc".into(),
         port: 22,
@@ -9925,9 +10017,8 @@ fn the_host_key_card_fits_a_small_window() {
             "{name} is outside the window: {rect:?}"
         );
     }
-    let fingerprint = h
-        .get_by_label_contains("SHA256:Qm1t9V0mB2Xk7eQe1n3Y")
-        .rect();
+    // The fingerprint's own line, not the engine's text that also quotes it.
+    let fingerprint = h.get_by_label("SHA256:Qm1t9V0mB2Xk7eQe1n3Y").rect();
     assert!(
         screen.contains_rect(fingerprint),
         "the fingerprint is outside the window: {fingerprint:?}"
@@ -11516,6 +11607,7 @@ fn the_file_browser_host_key_question_fits_a_small_window() {
         .add_demo_tab("core-sw1", Some(s.core_sw), SHOW_VERSION);
     let pane = SftpPane::demo("/home/netops", Vec::new());
     pane.state.lock().unwrap().question = Some(Question::HostKey(HostKeyPrompt {
+        host: "10.20.0.2".into(),
         key_type: "ssh-rsa".into(),
         key: "0x10001,0xabc".into(),
         port: 22,
@@ -19563,7 +19655,7 @@ fn the_failure_card_fits_a_small_window() {
     let pane = h.state().window_pane_rects_for_test(0)[0].1;
     for name in [
         "Could not agree on algorithms",
-        "Allow legacy algorithms and retry",
+        "Allow for this session and retry",
         "Close",
     ] {
         let rect = h.get_by_label(name).rect();
