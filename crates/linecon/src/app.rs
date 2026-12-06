@@ -979,6 +979,8 @@ impl FrameStats {
         }
     }
 }
+/// Height of the strip that names each pane of a split.
+const PANE_STRIP: f32 = 20.0;
 /// The text sizes the shortcuts keep to.
 const MIN_TEXT: f32 = 6.0;
 const MAX_TEXT: f32 = 72.0;
