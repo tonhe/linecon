@@ -262,6 +262,19 @@ mod tests {
 
     const NONE: Modifiers = Modifiers::NONE;
 
+    /// Ctrl+Shift+Minus is Smaller Text off macOS, so Ctrl+/ and Ctrl+Minus are how the
+    /// device gets 0x1F (undo in emacs), as xterm does.
+    #[test]
+    fn ctrl_slash_and_ctrl_minus_send_0x1f() {
+        for key in [Key::Slash, Key::Minus] {
+            assert_eq!(
+                encode_key(key, ctrl(), TermMode::NONE).unwrap(),
+                vec![0x1f],
+                "{key:?}"
+            );
+        }
+    }
+
     fn ctrl() -> Modifiers {
         Modifiers {
             ctrl: true,
