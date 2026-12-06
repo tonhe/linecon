@@ -792,6 +792,11 @@ pub struct App {
         bool,
         std::sync::mpsc::Receiver<std::path::PathBuf>,
     )>,
+    /// An Upload file chooser that is open: the pane it is for, and its channel.
+    upload_pick: Option<(PaneId, std::sync::mpsc::Receiver<std::path::PathBuf>)>,
+    /// What the upload chooser answers in tests.
+    #[cfg(test)]
+    chosen_upload_file_for_test: Option<std::path::PathBuf>,
     /// What the folder chooser answers in tests, which cannot show one.
     #[cfg(test)]
     chosen_download_folder_for_test: Option<std::path::PathBuf>,
@@ -1156,6 +1161,9 @@ impl App {
             revealed: None,
             last_download_dir: None,
             download_pick: None,
+            upload_pick: None,
+            #[cfg(test)]
+            chosen_upload_file_for_test: None,
             #[cfg(test)]
             chosen_download_folder_for_test: None,
             folder_pick: None,
@@ -2697,6 +2705,7 @@ impl App {
 impl eframe::App for App {
     fn ui(&mut self, ui: &mut Ui, _frame: &mut eframe::Frame) {
         self.take_picked_download_folder(ui.ctx());
+        self.take_picked_upload_file(ui.ctx());
         self.show(ui);
     }
 

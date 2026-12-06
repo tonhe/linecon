@@ -130,6 +130,45 @@ pub fn paste_needs_confirmation(text: &str) -> bool {
     text.contains(['\r', '\n', '\x1a', '\x0f'])
 }
 
+/// The lines of a paste as its preview shows them. Splits at CR, LF or CRLF, drops the empty
+/// piece after a final line ending, and draws other control characters as `^Z`.
+pub fn paste_preview_lines(text: &str) -> Vec<String> {
+    if text.is_empty() {
+        return Vec::new();
+    }
+    let mut lines: Vec<String> = text
+        .split("\r\n")
+        .flat_map(|part| part.split(['\r', '\n']))
+        .map(|line| {
+            line.chars()
+                .map(|c| match c {
+                    '\t' => "\t".to_string(),
+                    c if (c as u32) < 0x20 => format!("^{}", char::from(c as u8 + 0x40)),
+                    '\x7f' => "^?".to_string(),
+                    c => c.to_string(),
+                })
+                .collect()
+        })
+        .collect();
+    if text.ends_with(['\r', '\n']) {
+        lines.pop();
+    }
+    lines
+}
+
+/// Why a paste asks first, in words, when the number of lines doesn't say it.
+pub fn paste_reason(text: &str) -> Option<&'static str> {
+    if text.contains('\x1a') {
+        Some("This text contains Ctrl+Z, which ends config mode on some devices.")
+    } else if text.contains('\x0f') {
+        Some("This text contains Ctrl+O, which runs the line in some shells.")
+    } else if paste_preview_lines(text).len() == 1 && text.ends_with(['\r', '\n']) {
+        Some("It ends with Enter, so it runs as soon as it is pasted.")
+    } else {
+        None
+    }
+}
+
 /// Typed bytes as a broadcast peer should get them. Each peer has its own terminal modes, and
 /// bracketed paste markers would land as garbage on a device that has not asked for them.
 pub fn for_broadcast_peer(typed: &[u8], peer_mode: TermMode) -> Vec<u8> {
@@ -351,6 +390,28 @@ mod tests {
                 "{text:?} was sent without asking"
             );
         }
+    }
+
+    #[test]
+    fn paste_preview_splits_on_any_line_ending_and_marks_control_characters() {
+        assert_eq!(paste_preview_lines("show version\n"), ["show version"]);
+        assert_eq!(paste_preview_lines("a\r\nb\rc\nd"), ["a", "b", "c", "d"]);
+        assert_eq!(paste_preview_lines("a\n\nb\n"), ["a", "", "b"]);
+        assert_eq!(paste_preview_lines("end\x1a"), ["end^Z"]);
+        assert_eq!(paste_preview_lines("x\x0f\x7f\ty"), ["x^O^?\ty"]);
+        assert!(paste_preview_lines("").is_empty());
+    }
+
+    #[test]
+    fn paste_reason_names_what_runs_the_text() {
+        assert_eq!(
+            paste_reason("show version\r\n"),
+            Some("It ends with Enter, so it runs as soon as it is pasted.")
+        );
+        assert!(paste_reason("end\x1a").unwrap().contains("Ctrl+Z"));
+        assert!(paste_reason("ls\x0f").unwrap().contains("Ctrl+O"));
+        // Several lines: the count says it.
+        assert_eq!(paste_reason("conf t\nend\n"), None);
     }
 
     #[test]
