@@ -1141,6 +1141,9 @@ impl App {
                         .count();
                     (self.group_for(self.marked[0]).len(), sessions)
                 });
+                if wide {
+                    self.manager_tree_base = Some(ui.scope_id());
+                }
                 let nodes = std::mem::take(&mut self.config.nodes);
                 let base = ui.scope_id();
                 // The tree is one Tab stop. Tab lands on the focused row if there is one,
@@ -1646,6 +1649,17 @@ impl App {
             .collect()
     }
 
+    /// Puts the keyboard on the top row of the manager's tree.
+    pub(super) fn focus_first_manager_row(&mut self, ctx: &egui::Context) {
+        let mut rows = Vec::new();
+        visible_rows(&self.config.nodes, None, &mut rows);
+        if let (Some(base), Some(first)) = (self.manager_tree_base, rows.first()) {
+            self.selected_node = Some(first.0);
+            self.scroll_to_node = Some(first.0);
+            ctx.memory_mut(|m| m.request_focus(row_id(base, first.0)));
+        }
+    }
+
     /// Moves through the tree from the keyboard, the way a file browser's tree does.
     fn tree_key(&mut self, ctx: &egui::Context, id: Id, key: Key, base: egui::Id) {
         let mut rows = Vec::new();
@@ -1654,6 +1668,11 @@ impl App {
             return;
         };
         let (_, parent, folder_open) = rows[at];
+        // Up from the manager's first row goes back to its search.
+        if key == Key::ArrowUp && at == 0 && self.manager_tree_base == Some(base) {
+            ctx.memory_mut(|m| m.request_focus(super::manager::search_id()));
+            return;
+        }
         let target = match key {
             Key::ArrowUp => at.checked_sub(1).map(|i| rows[i].0),
             Key::ArrowDown => rows.get(at + 1).map(|r| r.0),
