@@ -19766,3 +19766,32 @@ fn renaming_a_scheme_to_a_taken_name_is_refused() {
         .any(|l| l.starts_with("Global theme: Campbell")));
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+#[test]
+fn the_log_file_name_shows_an_example_of_what_it_makes() {
+    let mut s = sample();
+    let id = s.core_sw;
+    s.app.inspect(id);
+    let mut h = Harness::builder()
+        .with_size(egui::vec2(1180.0, 1400.0))
+        .with_max_steps(8)
+        .build_ui_state(|ui, app: &mut App| app.show(ui), s.app);
+    h.run_steps(3);
+    h.get_by_label("Logging").click();
+    h.run_steps(3);
+    use egui_kittest::kittest::NodeT;
+    // Plain text is a node whose value is the text.
+    let example = h
+        .root()
+        .children_recursive()
+        .filter_map(|n| {
+            n.accesskit_node()
+                .value()
+                .or_else(|| n.accesskit_node().label())
+        })
+        .find(|l| l.starts_with("Example:") && l.ends_with(".log"));
+    assert!(example.is_some(), "no Example line under the file name");
+    // The tokens are a list, one row each, not one paragraph.
+    h.get_by_label("%Y");
+    h.get_by_label("year");
+}
