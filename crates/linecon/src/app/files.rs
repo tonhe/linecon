@@ -2,7 +2,7 @@
 
 use super::*;
 
-pub(super) use crate::sftp_pane::human_size;
+pub(super) use crate::sftp_pane::{human_size, progress_text};
 
 /// Give a form's text field the keyboard the first frame it shows, selecting the
 /// first `select_to` characters when asked.
@@ -264,7 +264,20 @@ pub(super) fn files_body(ui: &mut Ui, pane: super::PaneId, sftp: &mut SftpPane, 
             .filter(|t| *t > 0)
             .map(|t| progress.done as f32 / t as f32);
         ui.label(RichText::new(&progress.name).size(12.0));
-        ui.add(egui::ProgressBar::new(fraction.unwrap_or(0.0)).text(human_size(progress.done)));
+        let elapsed = progress.started.map(|t| t.elapsed()).unwrap_or_default();
+        ui.add(
+            egui::ProgressBar::new(fraction.unwrap_or(0.0))
+                .animate(true)
+                .text(progress_text(
+                    progress.upload,
+                    progress.done,
+                    progress.total,
+                    elapsed,
+                )),
+        );
+        // The speed and time left change with the clock, not only with the data.
+        ui.ctx()
+            .request_repaint_after(std::time::Duration::from_millis(500));
         if ui.button("Cancel transfer").clicked() {
             sftp.cancel_transfer();
         }

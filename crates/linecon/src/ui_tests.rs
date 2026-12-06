@@ -10074,6 +10074,7 @@ fn tab_window_move_keeps_file_browser_and_transfer() {
         name: "image.bin".into(),
         done: 1024,
         total: Some(4096),
+        ..Default::default()
     });
     let mut h = harness(app);
     h.run_steps(3);
@@ -13340,6 +13341,7 @@ fn closing_the_file_browser_during_a_transfer_asks_first() {
         name: "big.bin".into(),
         done: 10,
         total: Some(100),
+        ..Default::default()
     });
     h.state_mut().demo_files(pane);
     h.run_steps(3);
@@ -13359,6 +13361,22 @@ fn closing_the_file_browser_during_a_transfer_asks_first() {
     h.get_by_label("Stop and close").click();
     h.run_steps(3);
     assert!(!h.state().files_open());
+}
+
+/// The bar says which way the transfer goes, how far, and of how much (#214).
+#[test]
+fn the_file_browser_progress_line_says_direction_total_and_percent() {
+    let mut h = files_harness();
+    h.state_mut().files_pane_set_progress(1024, Some(4096));
+    h.run_steps(3);
+    assert!(
+        h.query_by_label("Downloading 1.0 KB of 4.0 KB (25%)")
+            .is_some(),
+        "no progress line"
+    );
+    h.state_mut().files_pane_set_progress(2048, None);
+    h.run_steps(3);
+    assert!(h.query_by_label("Downloading 2.0 KB").is_some());
 }
 
 fn open_theme_list(size: egui::Vec2) -> (Harness<'static, App>, egui::Rect) {

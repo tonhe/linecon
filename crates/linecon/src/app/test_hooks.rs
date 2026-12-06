@@ -485,6 +485,7 @@ impl App {
             name: "running-config.txt".into(),
             done,
             total,
+            ..Default::default()
         });
     }
 
