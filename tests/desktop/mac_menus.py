@@ -35,7 +35,7 @@ NEEDS_SESSION = [
     ("Session", "Open Current Log"), ("Session", "Split Right"), ("Session", "Split Down"),
     ("Session", "Next Pane"), ("Session", "Previous Pane"),
     ("View", "Bigger Text"), ("View", "Smaller Text"), ("View", "Reset Text Size"),
-    ("Edit", "Copy"), ("Edit", "Select All"), ("Session", "Next Tab"),
+    ("Edit", "Copy"), ("Edit", "Select All"), ("Session", "Next Tab"), ("Session", "Previous Tab"),
 ]
 
 # What works with no session at all, so a menu greyed out whole fails too.
@@ -65,15 +65,15 @@ NAMED = {"Tab": ("\t", 48), "ArrowRight": ("", 124), "ArrowLeft": ("", 123
          "Plus": ("=", 24), "Minus": ("-", 27)}
 
 # AXMenuItemCmdModifiers: 0 is Command alone; 1 Shift, 2 Option, 4 Control, 8 no Command.
-MODIFIERS = {"Command": 0, "Ctrl": 4 | 8, "Alt": 2 | 8, "AltShift": 1 | 2 | 8, "CommandAlt": 2,
-             "CommandShift": 1}
+MODIFIERS = {"Command": 0, "Ctrl": 4 | 8, "CtrlShift": 1 | 4 | 8, "Alt": 2 | 8,
+             "AltShift": 1 | 2 | 8, "CommandAlt": 2, "CommandShift": 1}
 
 # The commands whose keys the window keeps (window_handles_keys in menus.rs): their menu items
 # name the shortcut in the label and claim no key.
 HANDLED = re.compile(r"fn window_handles_keys\(.*?matches!\(command,([^)]*)\)", re.S)
 
-SYMBOLS = {"Command": "⌘", "Ctrl": "⌃", "Alt": "⌥", "AltShift": "⌥⇧", "CommandAlt": "⌘⌥",
-           "CommandShift": "⌘⇧"}
+SYMBOLS = {"Command": "⌘", "Ctrl": "⌃", "CtrlShift": "⌃⇧", "Alt": "⌥", "AltShift": "⌥⇧",
+           "CommandAlt": "⌘⌥", "CommandShift": "⌘⇧"}
 
 MENU_ITEMS = """
 set US to ASCII character 31

@@ -32,6 +32,23 @@ impl App {
         tab.layout.split(focused, new, false);
     }
 
+    /// Splits the focused pane with a new offline pane for a session called `name`.
+    pub fn split_demo_named(&mut self, name: &str, output: &[u8]) {
+        let focused = self.focused_pane().unwrap();
+        let mut spec = self.panes[&focused].pane.spec.clone();
+        spec.name = name.to_string();
+        let pane = Pane::offline(spec, Arc::new(|| {}));
+        pane.shared.core.lock().unwrap().feed(output);
+        let new = self.add_pane(pane);
+        let tab = self.current_tab_mut().expect("a tab in front");
+        tab.layout.split(focused, new, false);
+    }
+
+    /// Where pane `pane` drew its terminal last frame.
+    pub fn terminal_rect_for_test(&self, ctx: &egui::Context, pane: PaneId) -> Option<egui::Rect> {
+        ctx.read_response(super::terminal_id(pane)).map(|r| r.rect)
+    }
+
     /// Stands in for the fonts installed on this computer.
     pub fn set_system_fonts_for_test(&mut self, fonts: crate::fonts::SystemFonts) {
         let cell = std::sync::OnceLock::new();
@@ -304,6 +321,10 @@ impl App {
         self.export_sessions(None, with_logins);
     }
 
+    pub fn choose_key_file_for_test(&mut self, path: &std::path::Path) {
+        self.chosen_key_file_for_test = Some(path.to_path_buf());
+    }
+
     pub fn export_snippets_for_test(&mut self) {
         self.export_snippets();
     }
@@ -423,6 +444,12 @@ impl App {
         *self.panes[&id].pane.shared.status.lock().unwrap() = Status::Closed {
             reason: Some(reason.into()),
         };
+    }
+
+    /// Ends the focused pane with no reason, as cancelling a card or prompt does.
+    pub fn demo_closed_without_reason(&mut self) {
+        let id = self.focused_pane().unwrap();
+        *self.panes[&id].pane.shared.status.lock().unwrap() = Status::Closed { reason: None };
     }
 
     /// The device the focused pane will open.
@@ -954,6 +981,10 @@ impl App {
         self.start_new_session(self.selected_folder(), false);
     }
 
+    pub fn new_session_form_open_for_test(&self) -> bool {
+        self.new_session.is_some()
+    }
+
     pub fn mark_dirty_for_test(&mut self) {
         self.dirty = true;
     }
@@ -1172,7 +1203,24 @@ impl App {
     pub fn quick_open_like_the_sidebar(&mut self, text: &str) {
         self.quick_open(text);
         let id = self.focused_pane().unwrap();
-        self.panes.get_mut(&id).unwrap().quick = true;
+        let entry = self.panes.get_mut(&id).unwrap();
+        entry.quick = true;
+        entry.typed = Some(text.to_string());
+    }
+
+    /// The focused pane had a working connection before it closed.
+    pub fn mark_focused_ever_live_for_test(&self) {
+        let id = self.focused_pane().unwrap();
+        self.panes[&id]
+            .pane
+            .shared
+            .ever_live
+            .store(true, std::sync::atomic::Ordering::SeqCst);
+    }
+
+    /// The text in the quick connect box.
+    pub fn quick_connect_text_for_test(&self) -> &str {
+        &self.quick_connect
     }
 
     /// Makes the focused pane a quick connection: typed in, with no saved session.

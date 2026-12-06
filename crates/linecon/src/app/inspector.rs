@@ -1833,6 +1833,23 @@ impl App {
                     )
                     .color(chrome.muted),
                 );
+                // The macOS menu bar is the system's, and F10 never opens it.
+                if !cfg!(target_os = "macos") {
+                    ui.separator();
+                    changed |= ui
+                        .checkbox(
+                            &mut self.config.f10_to_device,
+                            "Send F10 to the device instead of opening the menu bar",
+                        )
+                        .changed();
+                    ui.label(
+                        RichText::new(
+                            "For programs on the device that use F10, such as htop and mc. \
+                             Alt pressed on its own still opens the menu bar.",
+                        )
+                        .color(chrome.muted),
+                    );
+                }
                 ui.separator();
                 ui.horizontal(|ui| {
                     ui.label("Terminal bell");
@@ -2264,37 +2281,99 @@ impl App {
         };
         let Some(list) = list else { return false };
         let mut changed = false;
+        let palette = if cfg!(target_os = "macos") {
+            "⌘P"
+        } else {
+            "Ctrl+Shift+P"
+        };
+        let mut added = None;
         ui.add_space(6.0);
-        ui.separator();
         ui.horizontal(|ui| {
-            ui.label(RichText::new("Snippets").size(13.0));
-            ui.with_layout(UiLayout::right_to_left(Align::Center), |ui| {
-                if ui.button("New").clicked() {
-                    list.push(Snippet {
-                        name: "New snippet".to_string(),
-                        text: String::new(),
-                    });
-                    changed = true;
-                }
-            });
+            if ui.button("New").clicked() {
+                added = Some(list.len());
+                list.push(Snippet {
+                    name: "New snippet".to_string(),
+                    text: String::new(),
+                });
+                changed = true;
+            }
+            let help = if list.is_empty() {
+                format!(
+                    "A snippet is a command you run often, such as `show version`. Run \
+                     one from the command palette ({palette}) by typing `run`."
+                )
+            } else {
+                "Each line is sent as a command, with Enter after each.".to_string()
+            };
+            ui.add(egui::Label::new(RichText::new(help).size(12.0).color(chrome.muted)).wrap());
         });
-        if list.is_empty() {
-            ui.label(
-                RichText::new("Run these from the command palette.")
-                    .size(12.0)
-                    .color(chrome.muted),
-            );
+        // A snippet just deleted can be brought back for a few seconds.
+        let waiting = Duration::from_secs(8);
+        if let Some(gone) = &self.removed_snippet {
+            let left = waiting.saturating_sub(gone.at.elapsed());
+            if left.is_zero() || gone.target != target {
+                self.removed_snippet = None;
+            } else {
+                ui.ctx().request_repaint_after(left);
+                let mut undo = false;
+                ui.horizontal(|ui| {
+                    ui.label(
+                        RichText::new(format!("Deleted \"{}\".", gone.snippet.name))
+                            .size(12.0)
+                            .color(chrome.muted),
+                    );
+                    undo = ui.button("Undo").clicked();
+                });
+                if undo {
+                    if let Some(gone) = self.removed_snippet.take() {
+                        list.insert(gone.index.min(list.len()), gone.snippet);
+                        changed = true;
+                    }
+                }
+            }
         }
         let mut remove = None;
         for (index, snippet) in list.iter_mut().enumerate() {
             ui.push_id(("snippet", index), |ui| {
+                if index > 0 {
+                    ui.add_space(4.0);
+                    ui.separator();
+                }
                 let label = ui
                     .label(RichText::new("Name").size(12.0).color(chrome.muted))
                     .id;
-                changed |= ui
-                    .add(TextEdit::singleline(&mut snippet.name).desired_width(f32::INFINITY))
-                    .labelled_by(label)
-                    .changed();
+                ui.horizontal(|ui| {
+                    let delete = ui
+                        .add(egui::Button::new(RichText::new("×").color(chrome.muted)).frame(false))
+                        .on_hover_text("Delete snippet");
+                    if delete.hovered() {
+                        ui.painter().rect_filled(
+                            delete.rect,
+                            3.0,
+                            chrome.danger.gamma_multiply(0.25),
+                        );
+                    }
+                    if delete.clicked() {
+                        remove = Some(index);
+                    }
+                    let response = ui
+                        .add(TextEdit::singleline(&mut snippet.name).desired_width(f32::INFINITY))
+                        .labelled_by(label);
+                    changed |= response.changed();
+                    if added == Some(index) {
+                        // A new snippet is where the typing goes: scrolled to, name selected.
+                        let len = snippet.name.chars().count();
+                        let mut state = egui::text_edit::TextEditState::load(ui.ctx(), response.id)
+                            .unwrap_or_default();
+                        state.cursor.set_char_range(Some(CCursorRange::two(
+                            CCursor::new(0),
+                            CCursor::new(len),
+                        )));
+                        state.store(ui.ctx(), response.id);
+                        response.request_focus();
+                        response.scroll_to_me(None);
+                    }
+                });
                 let label = ui
                     .label(RichText::new("Command").size(12.0).color(chrome.muted))
                     .id;
@@ -2308,16 +2387,16 @@ impl App {
                     )
                     .labelled_by(label)
                     .changed();
-                if ui
-                    .small_button(RichText::new("Delete snippet").color(chrome.danger))
-                    .clicked()
-                {
-                    remove = Some(index);
-                }
             });
         }
         if let Some(index) = remove {
-            list.remove(index);
+            let snippet = list.remove(index);
+            self.removed_snippet = Some(RemovedSnippet {
+                target,
+                index,
+                snippet,
+                at: Instant::now(),
+            });
             changed = true;
         }
         changed
@@ -2388,7 +2467,7 @@ impl App {
                 new_choice = Some(Some(ids[index]));
             }
             combo.labelled_by(header.label);
-            if ui.button("New login").clicked() {
+            if ui.button("Add login").clicked() {
                 let id = self.make_login();
                 new_choice = Some(Some(id));
             }
@@ -2483,7 +2562,7 @@ impl App {
                 draft.login = logins[index];
             }
             combo.labelled_by(label);
-            if ui.button("New login").clicked() {
+            if ui.button("Add login").clicked() {
                 let id = self.config.add_identity("New login", "");
                 draft.made_logins.push(id);
                 draft.login = Some(id);
@@ -2511,6 +2590,63 @@ impl App {
         self.key_checks
             .insert(path.to_string(), (std::time::Instant::now(), found));
         found
+    }
+
+    /// Opens the system file chooser for a login's key file, starting in `~/.ssh`.
+    fn ask_key_file(&mut self, id: Id, current: &str) {
+        if self.key_pick.is_some() {
+            return;
+        }
+        let _ = current;
+        #[cfg(test)]
+        if let Some(path) = self.chosen_key_file_for_test.take() {
+            self.key_picked = Some((id, path.to_string_lossy().into_owned()));
+        }
+        #[cfg(not(test))]
+        {
+            let (tx, rx) = std::sync::mpsc::channel();
+            let ctx = self.frame_ctx.clone();
+            let start = std::path::Path::new(current)
+                .parent()
+                .filter(|p| !current.is_empty() && p.is_dir())
+                .map(|p| p.to_path_buf())
+                .or_else(|| {
+                    directories::BaseDirs::new()
+                        .map(|d| d.home_dir().join(".ssh"))
+                        .filter(|p| p.is_dir())
+                });
+            std::thread::spawn(move || {
+                let mut dialog = rfd::FileDialog::new().set_title("Key file");
+                if let Some(start) = start {
+                    dialog = dialog.set_directory(&start);
+                }
+                if let Some(path) = dialog.pick_file() {
+                    let _ = tx.send(path);
+                }
+                if let Some(ctx) = ctx {
+                    ctx.request_repaint();
+                }
+            });
+            self.key_pick = Some((id, rx));
+        }
+    }
+
+    /// Puts the picked key file into its login once the chooser has answered.
+    pub(super) fn take_picked_key_file(&mut self, ctx: &egui::Context) {
+        let Some((id, rx)) = &self.key_pick else {
+            return;
+        };
+        let id = *id;
+        match rx.try_recv() {
+            Ok(path) => {
+                self.key_pick = None;
+                self.key_picked = Some((id, path.to_string_lossy().into_owned()));
+            }
+            Err(std::sync::mpsc::TryRecvError::Disconnected) => self.key_pick = None,
+            Err(std::sync::mpsc::TryRecvError::Empty) => {
+                ctx.request_repaint_after(std::time::Duration::from_millis(200));
+            }
+        }
     }
 
     /// Makes a login from the settings sheet, dropping any blank one made before it.
@@ -2576,7 +2712,13 @@ impl App {
                 )
                 .labelled_by(label)
             };
-            let username = field(ui, "Username", &mut edited.username, "");
+            let name = field(
+                ui,
+                "Name in linecon",
+                &mut edited.name,
+                "Shown in the login list",
+            );
+            let username = field(ui, "Username", &mut edited.username, "Sent to the device");
             if self.focus_new_login == Some(id) {
                 self.focus_new_login = None;
                 username.request_focus();
@@ -2586,14 +2728,32 @@ impl App {
             if changed && (identity.name == "New login" || identity.name == identity.username) {
                 edited.name = edited.username.clone();
             }
-            changed |= field(ui, "Login name", &mut edited.name, "").changed();
-            changed |= field(
-                ui,
-                "Key file (.ppk or OpenSSH)",
-                &mut edited.key_file,
-                "None",
-            )
-            .changed();
+            changed |= name.changed();
+            if let Some((_, path)) = self.key_picked.take_if(|(pid, _)| *pid == id) {
+                edited.key_file = path;
+                changed = true;
+            }
+            let key_label = ui
+                .label(
+                    RichText::new("Key file (.ppk or OpenSSH)")
+                        .size(12.0)
+                        .color(chrome.muted),
+                )
+                .id;
+            ui.horizontal(|ui| {
+                let browse = ui.button("Browse…");
+                changed |= ui
+                    .add(
+                        TextEdit::singleline(&mut edited.key_file)
+                            .hint_text("None")
+                            .desired_width(f32::INFINITY),
+                    )
+                    .labelled_by(key_label)
+                    .changed();
+                if browse.clicked() {
+                    self.ask_key_file(id, &edited.key_file);
+                }
+            });
             if let Some(problem) = self.key_file_check(&edited.key_file) {
                 ui.label(RichText::new(problem).color(chrome.warning));
             }
