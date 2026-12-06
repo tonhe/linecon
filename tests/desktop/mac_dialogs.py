@@ -337,7 +337,7 @@ def ssh_checks(c, sshd, user):
 
     # Cancel on the card stops the connection: the server never sees a login.
     connect(url)
-    c.shows("an unknown host key shows its card", "Unknown host key")
+    c.shows("an unknown host key shows its card", "New host key")
     c.press("Cancel")
     c.shows("cancelling the host key card ends the session", "Session ended")
     c.check("cancelling the host key card logs nothing in", accepted(sshd) == 0, "no login", f"{accepted(sshd)} logins")
@@ -346,13 +346,13 @@ def ssh_checks(c, sshd, user):
 
     # Connect once: the next connection asks again, so nothing was stored.
     connect(url)
-    c.shows("the card shows again before connect once", "Unknown host key")
+    c.shows("the card shows again before connect once", "New host key")
     c.press("Connect once")
     c.shows("connect once goes on to the password prompt", "password")
     close_tab()
     c.gone("closing the prompt's tab", "password")
     connect(url)
-    c.shows("connect once stores no key", "Unknown host key")
+    c.shows("connect once stores no key", "New host key")
 
     # Trust and remember, then the password prompt: cancel it, then type the throwaway password.
     c.press("Trust and remember")
@@ -380,7 +380,7 @@ def ssh_checks(c, sshd, user):
     # The key was remembered: no card, and the connection goes on to the password prompt.
     connect(url)
     c.shows("a remembered host key goes straight to the password prompt", "password")
-    again = [t for t in c.window.texts() if "unknown host key" in t.lower()]
+    again = [t for t in c.window.texts() if "new host key" in t.lower()]
     c.check("a remembered host key shows no card", not again, "no card", f"{again[:1]}")
 
 
