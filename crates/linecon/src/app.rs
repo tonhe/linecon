@@ -805,6 +805,8 @@ pub struct App {
     pending_delete: Option<Id>,
     /// An imported colour scheme the owner asked to remove while sessions or folders use it.
     pending_theme_removal: Option<String>,
+    /// The imported scheme being renamed, and the name typed so far.
+    renaming_theme: Option<(String, String)>,
     /// Questions to draw over the settings sheet this frame, and where.
     sheet_prompts: Vec<(PaneId, Rect)>,
     /// A folder whose sessions are about to open all at once, waiting on the answer.
@@ -1209,6 +1211,7 @@ impl App {
             last_focused_session: None,
             pending_delete: None,
             pending_theme_removal: None,
+            renaming_theme: None,
             sheet_prompts: Vec::new(),
             pending_connect_all: None,
             marked: Vec::new(),

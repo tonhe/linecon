@@ -2,6 +2,11 @@
 
 use super::*;
 
+/// What the palette says beside a theme: whether it is light or dark.
+fn theme_kind(theme: &crate::themes::Theme) -> String {
+    if theme.light { "Light" } else { "Dark" }.to_string()
+}
+
 /// Another name a command goes by, which the palette also searches: Global settings was
 /// Preferences in the menus.
 fn also_known_as(command: &Command) -> &'static str {
@@ -685,7 +690,7 @@ impl App {
                         theme.name,
                         mark(&theme.name, &session_theme)
                     ),
-                    hint: String::new(),
+                    hint: theme_kind(theme),
                     path: String::new(),
                     place: String::new(),
                     command: Command::SetSessionTheme(id, theme.name.clone()),
@@ -700,7 +705,7 @@ impl App {
                     theme.name,
                     mark(&theme.name, &global_theme)
                 ),
-                hint: String::new(),
+                hint: theme_kind(theme),
                 path: String::new(),
                 place: String::new(),
                 command: Command::SetTheme(theme.name.clone()),
