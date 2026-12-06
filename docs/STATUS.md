@@ -2,6 +2,7 @@
 
 ## Done
 - Two windows on the same encrypted passwords file no longer drop each other's saved passwords: each save, and a change of passphrase, re-reads the file under a lock and applies only its own change. If the file was given a new passphrase meanwhile, the save is refused and says so (#660).
+- The Edit menu now reads Copy, Paste, Select All, Find… (the old View > Search Scrollback, same shortcut), then the clear items. Select All is also a menu item and not only in the right-click menu (#136).
 - The Snippets tab says what a snippet is and how to run one when it is empty, and how commands are sent once there are some. Entries are separated, Delete is a quiet × on the name row with an Undo for a few seconds, and New puts the keyboard in the new snippet's name with its text selected (#143, #144).
 
 - The sidebar right-click menu shows F2 on Rename and Del on Delete, says "Copy session" / "Copy folder" and "Paste session" / "Paste here", puts an ellipsis on the two export items, and reads "Session Settings" or "Folder Settings" like the View menu (#137).

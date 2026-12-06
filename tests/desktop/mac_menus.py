@@ -30,12 +30,12 @@ ESCAPE = 53
 # What needs an open session, by menu and label: greyed out with none (menu_enabled in
 # menus.rs). Written out here, not read from the app, so a change to it fails this check.
 NEEDS_SESSION = [
-    ("File", "Close Pane"), ("View", "Search Scrollback"), ("View", "File Browser"),
+    ("File", "Close Pane"), ("Edit", "Find…"), ("View", "File Browser"),
     ("Session", "Reconnect"), ("Session", "Disconnect"), ("Session", "Send Break"), ("Session", "Log Session"),
     ("Session", "Open Current Log"), ("Session", "Split Right"), ("Session", "Split Down"),
     ("Session", "Next Pane"), ("Session", "Previous Pane"),
     ("View", "Bigger Text"), ("View", "Smaller Text"), ("View", "Reset Text Size"),
-    ("Edit", "Copy"), ("Session", "Next Tab"), ("Session", "Previous Tab"),
+    ("Edit", "Copy"), ("Edit", "Select All"), ("Session", "Next Tab"), ("Session", "Previous Tab"),
 ]
 
 # What works with no session at all, so a menu greyed out whole fails too.

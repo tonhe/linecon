@@ -12983,9 +12983,14 @@ fn session_menu_items_are_greyed_without_a_session() {
     }
     h.key_press(egui::Key::Escape);
     h.run_steps(3);
+    h.get_by_label("Edit").click();
+    h.run_steps(3);
+    assert!(disabled(&h, "Find"));
+    assert!(disabled(&h, "Select All"));
+    h.key_press(egui::Key::Escape);
+    h.run_steps(3);
     h.get_by_label("View").click();
     h.run_steps(3);
-    assert!(disabled(&h, "Search Scrollback"));
     assert!(disabled(&h, "File Browser"));
     assert!(!disabled(&h, "Session Settings"));
     h.key_press(egui::Key::Escape);
@@ -13005,9 +13010,14 @@ fn session_menu_items_are_greyed_without_a_session() {
 
     h.key_press(egui::Key::Escape);
     h.run_steps(3);
+    h.get_by_label("Edit").click();
+    h.run_steps(3);
+    assert!(!disabled(&h, "Find"));
+    assert!(!disabled(&h, "Select All"));
+    h.key_press(egui::Key::Escape);
+    h.run_steps(3);
     h.get_by_label("View").click();
     h.run_steps(3);
-    assert!(!disabled(&h, "Search Scrollback"));
     assert!(disabled(&h, "File Browser"), "the demo session is not SSH");
 }
 
@@ -17965,6 +17975,36 @@ fn right_click_menu_select_all_selects_the_screen() {
     h.run_steps(3);
     let text = h.state().focused_selection_for_test().unwrap_or_default();
     assert!(text.contains("hello"), "{text:?}");
+}
+
+/// Edit holds Copy, Paste, Select All, Find and the clear items; Find is no longer under View (#136).
+#[test]
+fn the_edit_menu_has_select_all_and_find_and_view_does_not() {
+    if cfg!(target_os = "macos") {
+        return; // native there
+    }
+    let mut h = menu_app();
+    h.get_by_label("Edit").click();
+    h.run_steps(3);
+    for label in ["Copy", "Paste", "Select All", "Find", "Clear Scrollback"] {
+        assert!(
+            h.query_by_label_contains(label).is_some(),
+            "Edit lacks {label}"
+        );
+    }
+    h.get_by_label_contains("Select All").click();
+    h.run_steps(3);
+    let text = h.state().focused_selection_for_test().unwrap_or_default();
+    assert!(text.contains("hello"), "{text:?}");
+    h.get_by_label("Edit").click();
+    h.run_steps(3);
+    h.get_by_label_contains("Find").click();
+    h.run_steps(3);
+    assert!(h.state().search_open_for_test());
+    h.get_by_label("View").click();
+    h.run_steps(3);
+    assert!(h.query_by_label("Search Scrollback").is_none());
+    assert!(h.query_by_label_contains("Find").is_none());
 }
 
 #[test]
