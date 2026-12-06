@@ -15,6 +15,10 @@ case "$(uname -s)" in
     ;;
 esac
 export LINECON_SMOKE_FRAMES=300
+# A test build would write this and exit before its window; a release build ignores it.
+start_report="$PWD/smoke-start-report.txt"
+rm -f "$start_report"
+export LINECON_TEST_START_REPORT="$start_report"
 if [ "$(uname -s)" = Linux ]; then
   Xvfb :99 -screen 0 1280x800x24 >/dev/null 2>&1 &
   export DISPLAY=:99 LIBGL_ALWAYS_SOFTWARE=1
@@ -60,4 +64,8 @@ kill "$app" 2>/dev/null
 wait "$app" 2>/dev/null
 echo "--- smoke result"
 cat smoke.txt 2>/dev/null || echo "no result: the window never finished opening (last progress: $(cat smoke.txt.progress 2>/dev/null || echo none))"
+if [ -e "$start_report" ]; then
+  echo "this build wrote a test start report: it is a test build and must not ship"
+  exit 1
+fi
 grep -q "^window opened" smoke.txt 2>/dev/null
