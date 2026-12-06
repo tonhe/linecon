@@ -7,6 +7,15 @@ fn theme_kind(theme: &crate::themes::Theme) -> String {
     if theme.light { "Light" } else { "Dark" }.to_string()
 }
 
+/// Another name a command goes by, which the palette also searches: Global settings was
+/// Preferences in the menus.
+fn also_known_as(command: &Command) -> &'static str {
+    match command {
+        Command::GlobalSettings => "preferences",
+        _ => "",
+    }
+}
+
 pub(super) struct PaletteItem {
     pub(super) label: String,
     pub(super) hint: String,
@@ -371,6 +380,10 @@ impl App {
                 command,
             });
         };
+        // An update notice takes no keys, so the palette is how the keyboard answers it.
+        for (index, name) in self.update_palette_names().into_iter().enumerate() {
+            add(&name, "", Command::AnswerUpdate(index));
+        }
         add("Find or connect", &shortcut("K"), Command::FindConnection);
         add("New tab", &shortcut("T"), Command::NewTab);
         if self.reopen_offer_available() {
@@ -483,6 +496,7 @@ impl App {
             Command::ClearScreenAndScrollback,
         );
         add("Reconnect", &shortcut("R"), Command::Reconnect);
+        add("Disconnect", "", Command::Disconnect);
         let break_keys = shortcut("J");
         add("Send break", &break_keys, Command::SendBreak);
         add("File browser (SFTP)", &shortcut("S"), Command::ToggleFiles);
@@ -767,7 +781,9 @@ impl App {
             .iter()
             .filter(|i| {
                 lowered.split_whitespace().all(|w| {
-                    i.label.to_lowercase().contains(w) || i.hint.to_lowercase().contains(w)
+                    i.label.to_lowercase().contains(w)
+                        || i.hint.to_lowercase().contains(w)
+                        || also_known_as(&i.command).contains(w)
                 })
             })
             .collect();
