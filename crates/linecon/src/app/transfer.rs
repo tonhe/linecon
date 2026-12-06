@@ -263,7 +263,11 @@ impl App {
                 .and_then(|e| e.sftp.as_mut())
             {
                 if path.is_file() {
-                    if sftp.would_overwrite(&path) {
+                    if sftp.question_pending() {
+                        // Say so, or the user would think it is uploading.
+                        sftp.state.lock().unwrap().error =
+                            Some("Answer the question above first, then drop it again.".into());
+                    } else if sftp.would_overwrite(&path) {
                         sftp.ask_overwrite(path);
                     } else {
                         sftp.upload(&path);
