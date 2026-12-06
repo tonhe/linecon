@@ -501,9 +501,15 @@ pub(super) fn pick_list_rows<S: AsRef<str>>(
     }
     let highlight = keys.highlight;
     let scroll = std::mem::take(&mut keys.moved);
+    // The pointer moving onto an entry puts the highlight there, as the arrow keys do.
+    let pointer_moved = ctx.input(|i| i.pointer.delta() != egui::Vec2::ZERO);
+    let mut pointed = None;
     let combo = style(combo_box(ui, salt)).show_ui(ui, |ui| {
         for (index, entry) in entries.iter().enumerate() {
             let response = row(ui, index, index == highlight, entry.as_ref());
+            if pointer_moved && response.hovered() {
+                pointed = Some(index);
+            }
             if index == highlight && scroll {
                 response.scroll_to_me(None);
             }
@@ -512,6 +518,9 @@ pub(super) fn pick_list_rows<S: AsRef<str>>(
             }
         }
     });
+    if let Some(index) = pointed {
+        keys.highlight = index;
+    }
     if egui::Popup::is_id_open(&ctx, popup_id) {
         ctx.data_mut(|d| d.insert_temp(keys_id, keys));
     } else {
