@@ -793,8 +793,45 @@ int lc_key_openssh_status(const char *path)
     return status;
 }
 
+void lc_key_convert_prepare(unsigned char salt[LC_KEY_SALT_LEN])
+{
+    /* The random pool is engine-thread state, so the salt is drawn here. */
+    random_ref();
+    hold_random_pool();
+    random_read(salt, LC_KEY_SALT_LEN);
+    random_unref();
+
+    /*
+     * PuTTY builds each elliptic curve, and picks each AES and SHA
+     * implementation, on first use, writing to statics with no lock.
+     * Do all of that now, so a conversion on another thread only reads them.
+     */
+    static const ssh_keyalg *const curves[] = {
+        &ssh_ecdsa_nistp256, &ssh_ecdsa_nistp384, &ssh_ecdsa_nistp521,
+        &ssh_ecdsa_ed25519, &ssh_ecdsa_ed448,
+    };
+    for (size_t i = 0; i < lenof(curves); i++) {
+        /* An empty blob is refused, but only after the curve is built. */
+        ssh_key *key = ssh_key_new_pub(curves[i], PTRLEN_LITERAL(""));
+        if (key)
+            ssh_key_free(key);
+    }
+    static const ssh_cipheralg *const ciphers[] = {
+        &ssh_aes128_sdctr, &ssh_aes192_sdctr, &ssh_aes256_sdctr,
+        &ssh_aes128_cbc, &ssh_aes192_cbc, &ssh_aes256_cbc,
+        &ssh_aes128_gcm, &ssh_aes192_gcm, &ssh_aes256_gcm,
+    };
+    for (size_t i = 0; i < lenof(ciphers); i++)
+        ssh_cipher_free(ssh_cipher_new(ciphers[i]));
+    static const ssh_hashalg *const hashes[] = {
+        &ssh_sha1, &ssh_sha256, &ssh_sha384, &ssh_sha512,
+    };
+    for (size_t i = 0; i < lenof(hashes); i++)
+        ssh_hash_free(ssh_hash_new(hashes[i]));
+}
+
 int lc_key_convert(const char *path, const char *passphrase, const char *out,
-                   char **error_out)
+                   const unsigned char salt[LC_KEY_SALT_LEN], char **error_out)
 {
     Filename *in_file = filename_from_str(path);
     Filename *out_file = filename_from_str(out);
@@ -807,16 +844,15 @@ int lc_key_convert(const char *path, const char *passphrase, const char *out,
         (!key && error && !strcmp(error, "decryption check failed"))) {
         result = 1;
     } else if (key) {
-        /* Saving with a passphrase draws random salt. */
-        random_ref();
-        hold_random_pool();
+        ppk_save_parameters params = ppk_save_default_parameters;
+        params.salt = salt;
+        params.saltlen = LC_KEY_SALT_LEN;
         if (ppk_save_f(out_file, key, passphrase && *passphrase ? passphrase : NULL,
-                       &ppk_save_default_parameters)) {
+                       &params)) {
             result = 0;
         } else {
             error = "could not write the converted key";
         }
-        random_unref();
         ssh_key_free(key->key);
         sfree(key->comment);
         sfree(key);
