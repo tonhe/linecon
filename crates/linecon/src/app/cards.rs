@@ -388,11 +388,13 @@ pub(super) fn failure_card(
     ui.add_space(4.0);
     let empty = linecon_engine::negotiation::ServerOffer::default();
     let offer = failure.offer.as_ref().unwrap_or(&empty);
+    // Leaves room under the list for the buttons, so a short pane scrolls the list instead.
+    let list_height = (ui.available_height() - 90.0).clamp(60.0, 260.0);
     egui::CollapsingHeader::new("Details")
         .id_salt(salt.with("failure-details"))
         .show(ui, |ui| {
             egui::ScrollArea::vertical()
-                .max_height(260.0)
+                .max_height(list_height)
                 .show(ui, |ui| {
                     ui.label(RichText::new(&failure.reason).color(chrome.muted));
                     match &failure.offer {
@@ -443,6 +445,7 @@ pub(super) fn failure_card(
                 });
         });
     ui.add_space(6.0);
+    // Wraps, so in a narrow pane Close goes under the retry button rather than off the edge.
     ui.horizontal_wrapped(|ui| {
         if ui.button("Allow for this session and retry").clicked() {
             action = CardAction::EnableLegacy;
