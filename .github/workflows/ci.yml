@@ -61,6 +61,8 @@ jobs:
     runs-on: ${{ matrix.os }}
     env:
       LINECON_REQUIRE_DOCKER: ${{ matrix.require_docker }}
+      # Draft only (spec 017 T024, T025): each steps.py script runs twice in a row.
+      LINECON_DESKTOP_REPEAT: "2"
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - uses: dtolnay/rust-toolchain@ff7f6a3374ce205788da40198ec918bd5d67aea7 # 1.99.0
@@ -132,6 +134,42 @@ jobs:
       - name: Menu bar and shortcuts in the real window (macOS)
         if: runner.os == 'macOS'
         run: '"$RUNNER_TEMP/dialogs-venv/bin/python" tests/desktop/mac_menus.py target/release/linecon menus-screen.png'
+      - name: Forced failure of windows_menus.py (draft only)
+        if: runner.os == 'Windows'
+        shell: bash
+        run: |
+          set +e
+          LINECON_DESKTOP_REPEAT=1 LINECON_DESKTOP_BREAK="Ctrl+Shift+B hides the sidebar and clears the Sidebar mark" python tests/desktop/windows_menus.py target/release/linecon.exe broken-windows_menus.py.png > broken.log 2>&1
+          code=$?
+          cat broken.log
+          test "$code" = 1 || { echo "expected exit 1, got $code"; exit 1; }
+          grep -F "Ctrl+Shift+B hides the sidebar and clears the Sidebar mark" broken.log || { echo "step not named"; exit 1; }
+          test -s broken-windows_menus.py.png || { echo "no screenshot"; exit 1; }
+          echo "forced failure ok: exit 1, step named, screenshot $(wc -c < broken-windows_menus.py.png) bytes"
+      - name: Forced failure of windows_launch.py (draft only)
+        if: runner.os == 'Windows'
+        shell: bash
+        run: |
+          set +e
+          LINECON_DESKTOP_REPEAT=1 LINECON_DESKTOP_BREAK="the main window opens" python tests/desktop/windows_launch.py target/release/linecon.exe broken-windows_launch.py.png > broken.log 2>&1
+          code=$?
+          cat broken.log
+          test "$code" = 1 || { echo "expected exit 1, got $code"; exit 1; }
+          grep -F "the main window opens" broken.log || { echo "step not named"; exit 1; }
+          test -s broken-windows_launch.py.png || { echo "no screenshot"; exit 1; }
+          echo "forced failure ok: exit 1, step named, screenshot $(wc -c < broken-windows_launch.py.png) bytes"
+      - name: Forced failure of mac_menus.py (draft only)
+        if: runner.os == 'macOS'
+        shell: bash
+        run: |
+          set +e
+          LINECON_DESKTOP_REPEAT=1 LINECON_DESKTOP_BREAK="Command+T opens the new tab picker once" "$RUNNER_TEMP/dialogs-venv/bin/python" tests/desktop/mac_menus.py target/release/linecon broken-mac_menus.py.png > broken.log 2>&1
+          code=$?
+          cat broken.log
+          test "$code" = 1 || { echo "expected exit 1, got $code"; exit 1; }
+          grep -F "Command+T opens the new tab picker once" broken.log || { echo "step not named"; exit 1; }
+          test -s broken-mac_menus.py.png || { echo "no screenshot"; exit 1; }
+          echo "forced failure ok: exit 1, step named, screenshot $(wc -c < broken-mac_menus.py.png) bytes"
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         if: always()
         with:
@@ -143,6 +181,7 @@ jobs:
             menus-screen.png
             launch-screen.png
             press-*.png
+            broken-*.png
           if-no-files-found: ignore
       - name: Package
         shell: bash
