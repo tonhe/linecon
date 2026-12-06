@@ -261,8 +261,23 @@ impl App {
             && !(keyboard_was_elsewhere && leaving_key)
             && !self.other_widget_has_focus(&ctx);
 
-        // A log that cannot be written is said on the pane it is about, above the terminal.
+        // In a split each pane names its session along its top, above the terminal.
+        let multiple = prefs.in_split;
+        let pane_rect = rect;
         let mut rect = rect;
+        if multiple {
+            let strip = Rect::from_min_size(rect.min, vec2(rect.width(), PANE_STRIP));
+            rect.min.y += PANE_STRIP;
+            let name = entry.pane.spec.name.clone();
+            if self.pane_strip(ui, id, strip, &name, is_focused_pane, chrome) {
+                if let Some(tab) = self.current_tab_mut() {
+                    tab.focused = id;
+                }
+                ctx.memory_mut(|m| m.request_focus(terminal_id(id)));
+            }
+        }
+
+        // A log that cannot be written is said on the pane it is about, above the terminal.
         if let Some(problem) = self.panes.get(&id).and_then(|e| e.pane.log_problem()) {
             let bar = Rect::from_min_size(rect.min, vec2(rect.width(), 30.0));
             rect.min.y += 30.0;
@@ -315,10 +330,7 @@ impl App {
             }
         }
 
-        // Focus and broadcast are shown on the pane's edge, nothing more.
-        let multiple = self
-            .current_tab()
-            .is_some_and(|t| matches!(t.layout, Layout::Split { .. }));
+        // Focus and broadcast are shown on the pane's edge and its strip.
         if let Some((_, access)) = self.agent_mark(id) {
             let color = if access == Access::Control {
                 chrome.warning
@@ -367,15 +379,15 @@ impl App {
             }
         } else if multiple && is_focused_pane {
             ui.painter().rect_stroke(
-                rect,
+                pane_rect,
                 CornerRadius::ZERO,
-                Stroke::new(1.0, chrome.accent),
+                Stroke::new(2.0, chrome.accent),
                 StrokeKind::Inside,
             );
         }
 
         if multiple {
-            self.pane_handle(ui, id, rect, chrome);
+            self.pane_handle(ui, id, pane_rect, chrome);
         }
         self.search_bar(ui, id, rect, font_size, chrome);
         self.connection_card(ui, id, rect, multiple, chrome);
@@ -385,6 +397,54 @@ impl App {
         if let Some(command) = output.menu_command {
             self.pane_menu_picks.push((self.current, id, command));
         }
+    }
+
+    /// The strip along the top of a pane in a split: the session's name, in the accent colour
+    /// on the pane with the keyboard. Says whether it was clicked.
+    fn pane_strip(
+        &mut self,
+        ui: &mut Ui,
+        id: PaneId,
+        strip: Rect,
+        name: &str,
+        focused: bool,
+        chrome: &Chrome,
+    ) -> bool {
+        let response = ui
+            .interact(
+                strip,
+                egui::Id::unique(("linecon-pane-strip", id)),
+                Sense::click(),
+            )
+            .on_hover_cursor(egui::CursorIcon::Default);
+        // Named apart from the tab, which shows the same name.
+        response.widget_info(|| {
+            egui::WidgetInfo::labeled(egui::Role::Button, true, format!("{name} pane"))
+        });
+        let painter = ui.painter_at(strip);
+        painter.rect_filled(strip, CornerRadius::ZERO, chrome.sidebar);
+        let (color, line) = if focused {
+            (chrome.accent, Stroke::new(2.0, chrome.accent))
+        } else {
+            (chrome.muted, Stroke::new(1.0, chrome.border))
+        };
+        painter.hline(strip.x_range(), strip.bottom() - line.width / 2.0, line);
+        // The name stops short of the drag handle in the middle.
+        let room = (strip.center().x - 30.0 - strip.left() - 8.0).max(0.0);
+        let mut job = egui::text::LayoutJob::simple_singleline(
+            name.to_owned(),
+            FontId::proportional(12.0),
+            color,
+        );
+        job.wrap = egui::text::TextWrapping::truncate_at_width(room);
+        let galley = ui.fonts_mut(|f| f.layout_job(job));
+        let cut = galley.elided;
+        let at = egui::pos2(strip.left() + 8.0, strip.center().y - galley.size().y / 2.0);
+        painter.galley(at, galley, color);
+        if cut {
+            response.clone().on_hover_text(name);
+        }
+        response.clicked()
     }
 
     /// The handle on the top edge of a pane in a split. Dragged, it takes only that pane:
@@ -637,11 +697,6 @@ impl App {
                     .any(|p| self.panes.get(p).is_some_and(|e| e.bell_unseen))
             })
             .collect();
-        let dot_for = |status: &Status| match status {
-            Status::Live => chrome.success,
-            Status::Connecting => chrome.warning,
-            Status::Closed { .. } => chrome.danger,
-        };
         // Tabs give up characters before the row has to scroll.
         let per_tab = (ui.available_width() - 90.0) / tabs.len().max(1) as f32;
         let max_chars = (((per_tab - 70.0) / 7.0) as usize).clamp(14, 24);
@@ -720,10 +775,12 @@ impl App {
                                     ui.horizontal(|ui| {
                                         let (dot_rect, _) =
                                             ui.allocate_exact_size(vec2(8.0, 8.0), Sense::hover());
-                                        ui.painter().circle_filled(
+                                        paint_state_dot(
+                                            ui.painter(),
                                             dot_rect.center(),
-                                            3.5,
-                                            dot_for(status),
+                                            4.0,
+                                            status,
+                                            chrome,
                                         );
                                         // Connected is the usual case, so only the others are named.
                                         let text = match status {
@@ -789,7 +846,6 @@ impl App {
                                     } else {
                                         short
                                     };
-                                    let dot = dot_for(status);
                                     let fill = if selected {
                                         chrome.raised
                                     } else {
@@ -801,11 +857,18 @@ impl App {
                                         .inner_margin(Margin::symmetric(10, 3))
                                         .show(ui, |ui| {
                                             ui.horizontal(|ui| {
-                                                let (rect, _) = ui.allocate_exact_size(
+                                                let (rect, dot_response) = ui.allocate_exact_size(
                                                     vec2(8.0, 8.0),
                                                     Sense::hover(),
                                                 );
-                                                ui.painter().circle_filled(rect.center(), 3.5, dot);
+                                                paint_state_dot(
+                                                    ui.painter(),
+                                                    rect.center(),
+                                                    4.0,
+                                                    status,
+                                                    chrome,
+                                                );
+                                                dot_response.on_hover_text(state_words(status));
                                                 let color = if selected {
                                                     chrome.text
                                                 } else {
@@ -875,6 +938,15 @@ impl App {
                                         })
                                         .response
                                         .interact(Sense::click_and_drag());
+                                    // The state is part of the tab's name, not only its colour.
+                                    let tab_name = format!("{title}, {}", state_words(status));
+                                    response.widget_info(|| {
+                                        egui::WidgetInfo::labeled(
+                                            egui::Role::Tab,
+                                            true,
+                                            tab_name.clone(),
+                                        )
+                                    });
                                     // The whole title, for one cut short. Not while a tab is
                                     // dragged, when it would only follow the pointer around.
                                     let response = if cut && self.tab_drag.is_none() {
@@ -1320,7 +1392,7 @@ impl App {
             if self.config.use_session_manager {
                 format!("{shortcut}O  session manager")
             } else {
-                "Type user@host in the sidebar, or press + to save a session".to_string()
+                "Type user@host in the sidebar, or choose + then New session".to_string()
             },
             format!("{shortcut}K  find or connect"),
             format!("{shortcut}P  command palette"),
@@ -1401,6 +1473,43 @@ fn drop_slot(places: &[Rect], x: f32) -> Option<usize> {
             .take_while(|place| place.center().x < x)
             .count(),
     )
+}
+
+/// A connection's state as a small mark, by shape as well as colour: a filled dot when
+/// connected, a ring while connecting, a ring with a stroke through it when disconnected.
+pub(super) fn paint_state_dot(
+    painter: &egui::Painter,
+    center: egui::Pos2,
+    radius: f32,
+    status: &Status,
+    chrome: &Chrome,
+) {
+    match status {
+        Status::Live => {
+            painter.circle_filled(center, radius, chrome.success);
+        }
+        Status::Connecting => {
+            painter.circle_stroke(center, radius - 0.5, Stroke::new(1.4, chrome.warning));
+        }
+        Status::Closed { .. } => {
+            painter.circle_stroke(center, radius - 0.5, Stroke::new(1.4, chrome.danger));
+            let d = radius * 0.75;
+            painter.line_segment(
+                [center + vec2(-d, d), center + vec2(d, -d)],
+                Stroke::new(1.4, chrome.danger),
+            );
+        }
+    }
+}
+
+/// The state in words, for a hover and for the tab's accessible name.
+pub(super) fn state_words(status: &Status) -> String {
+    match status {
+        Status::Live => "Connected".to_string(),
+        Status::Connecting => "Connecting\u{2026}".to_string(),
+        Status::Closed { reason: Some(r) } if !r.is_empty() => format!("Disconnected: {r}"),
+        Status::Closed { .. } => "Disconnected".to_string(),
+    }
 }
 
 #[cfg(test)]
