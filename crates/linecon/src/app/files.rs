@@ -71,12 +71,23 @@ pub(super) fn files_body(ui: &mut Ui, pane: super::PaneId, sftp: &mut SftpPane, 
         Some(Question::HostKey(key)) => {
             let (heading, color) = host_key_heading(key, chrome);
             ui.label(RichText::new(heading).color(color));
-            ui.label(
-                RichText::new(&key.description)
-                    .monospace()
-                    .size(11.0)
-                    .color(chrome.muted),
-            );
+            // The long text scrolls, so the buttons below stay in view; they may wrap to two rows.
+            let room = (ui.available_height() - 64.0).max(48.0);
+            egui::ScrollArea::vertical()
+                .id_salt("linecon-files-host-key")
+                .max_height(room)
+                .auto_shrink([false, true])
+                .show(ui, |ui| {
+                    ui.add(
+                        egui::Label::new(
+                            RichText::new(&key.description)
+                                .monospace()
+                                .size(11.0)
+                                .color(chrome.muted),
+                        )
+                        .wrap(),
+                    );
+                });
             if let Some(verdict) = host_key_buttons(ui, key, None) {
                 sftp.answer_host_key(verdict);
             }
