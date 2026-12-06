@@ -239,6 +239,9 @@ pub(super) fn menu_columns(updates: bool, passphrase: bool) -> Vec<MenuColumn> {
         vec![
             item("Copy", Some(Chord::Command("C")), Command::Copy),
             item("Paste", Some(Chord::Command("V")), Command::Paste),
+            item("Select All", None, Command::SelectAll),
+            None,
+            item("Find…", Some(Chord::Command("F")), Command::Search),
             None,
             item("Clear Scrollback", None, Command::ClearScrollback),
             item(
@@ -292,11 +295,6 @@ pub(super) fn menu_columns(updates: bool, passphrase: bool) -> Vec<MenuColumn> {
                 Command::OpenPalette,
             ),
             None,
-            item(
-                "Search Scrollback",
-                Some(Chord::Command("F")),
-                Command::Search,
-            ),
             item(
                 "File Browser",
                 Some(Chord::Command("S")),
@@ -453,6 +451,7 @@ impl App {
             | Command::SplitDown
             | Command::Search
             | Command::Copy
+            | Command::SelectAll
             | Command::ClosePane => pane.is_some(),
             Command::NextTab | Command::PreviousTab => self.tabs().len() > 1,
             Command::NextPane | Command::PreviousPane => self.current_tab().is_some_and(|tab| {
