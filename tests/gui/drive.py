@@ -548,10 +548,12 @@ def files_refused():
     key("ctrl+shift+s")
     time.sleep(0.5)
     key("ctrl+shift+w")
-    # Closing a connected tab asks first. The last "Close" on screen is the button; the
-    # first is in the question.
+    # Closing a connected tab asks first. Cancel is the main button and has the keyboard;
+    # the red Close answer is the widget before it, and the text reader cannot see red on
+    # dark. Shift+Tab moves to it, Space presses it.
     wait("is connected")
-    click("Close")
+    key("shift+Tab")
+    key("space")
     gone("is connected")
     time.sleep(0.5)
 
