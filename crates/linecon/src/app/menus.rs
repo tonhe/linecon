@@ -510,7 +510,8 @@ impl App {
         let mut enter = self.menu_keys.enter;
         let mut titles = Vec::new();
         let mut popups = Vec::new();
-        ui.horizontal_centered(|ui| {
+        // egui's menu bar draws plain titles: no border or fill until hovered or open.
+        egui::MenuBar::new().ui(ui, |ui| {
             for (index, (title, entries)) in columns.iter().enumerate() {
                 let shown = ui.menu_button(*title, |ui| {
                     let mut first = None;
