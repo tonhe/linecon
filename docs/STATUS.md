@@ -206,6 +206,7 @@
 - Saved passwords are not used through a jump host, because the prompt may be the jump host's. The prompt card says so (#338).
 - Notices that carry a count read as one for one: "Imported 1 session and 1 login", "Added 1 snippet".
 - Snippet export and program import notices name what was counted and where it went, a failed export names the file and the reason, and the export item is hidden when there are no snippets.
+- Exporting sessions or snippets opens the system save dialog, starting in Downloads with the usual file name. Cancelling writes nothing and shows no message.
 - The Jump host field shows `user@host:port` as its hint, says user and port are optional, and explains a mistake in a sentence.
 - Tabs shortened to fit keep what tells them apart: a host name shows its first label whole (`core-switch-01` for `core-switch-01.example.net`), and other long names lose their middle, so the end still shows (#291).
 - Holding a file over the window outlines it and says what a drop will do: upload, import sessions, add snippets or use as a colour scheme.
