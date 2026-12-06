@@ -1396,6 +1396,8 @@ fn the_agent_notice_never_covers_terminal_text() {
     let mut s = sample();
     s.app
         .add_demo_tab("core-sw1", Some(s.core_sw), SHOW_VERSION);
+    s.app
+        .add_demo_tab("edge-rtr1", Some(s.core_sw), SHOW_VERSION);
     s.app.config.mcp_enabled = true;
     let mut h = harness(s.app);
     h.state_mut().set_focused_agent_access(Access::Read);
