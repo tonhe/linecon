@@ -132,6 +132,8 @@ pub struct SftpPane {
     pub focus_list: bool,
     /// A row to download to a folder the person picks: its name, and whether it is a folder.
     pub pick_folder: Option<(String, bool)>,
+    /// The Upload button was pressed; the app opens the file chooser.
+    pub pick_upload: bool,
     /// "Try again" was pressed on a connection that failed.
     pub retry: bool,
     /// A folder the panel asked the window to show in the file manager.
@@ -338,6 +340,7 @@ impl SftpPane {
             selected: None,
             focus_list: false,
             pick_folder: None,
+            pick_upload: false,
             retry: false,
             reveal: None,
         }
@@ -370,6 +373,7 @@ impl SftpPane {
             selected: None,
             focus_list: false,
             pick_folder: None,
+            pick_upload: false,
             retry: false,
             reveal: None,
         }
@@ -825,6 +829,30 @@ fn upload(
     })
 }
 
+/// A modification time (seconds since 1970, UTC) as `YYYY-MM-DD`.
+pub fn shown_date(secs: u32) -> String {
+    // Days since 1970 to a calendar date (the civil-from-days method).
+    let z = i64::from(secs / 86_400) + 719_468;
+    let era = z.div_euclid(146_097);
+    let doe = z.rem_euclid(146_097);
+    let yoe = (doe - doe / 1_460 + doe / 36_524 - doe / 146_096) / 365;
+    let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
+    let mp = (5 * doy + 2) / 153;
+    let day = doy - (153 * mp + 2) / 5 + 1;
+    let month = if mp < 10 { mp + 3 } else { mp - 9 };
+    let year = yoe + era * 400 + i64::from(month <= 2);
+    format!("{year:04}-{month:02}-{day:02}")
+}
+
+/// The name as a row shows it: folders end in a slash, so colour is not the only mark.
+pub fn shown_name(entry: &DirEntry) -> String {
+    if entry.attrs.is_dir() {
+        format!("{}/", entry.name)
+    } else {
+        entry.name.clone()
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1028,6 +1056,13 @@ mod tests {
             Some("console.log")
         );
         assert_eq!(safe_local_name(".bashrc").as_deref(), Some(".bashrc"));
+    }
+
+    #[test]
+    fn modification_times_show_as_dates() {
+        assert_eq!(shown_date(0), "1970-01-01");
+        assert_eq!(shown_date(951_782_400), "2000-02-29");
+        assert_eq!(shown_date(1_796_428_800), "2026-12-05");
     }
 
     #[test]

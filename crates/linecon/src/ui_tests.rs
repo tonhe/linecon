@@ -10125,6 +10125,55 @@ fn files_harness() -> Harness<'static, App> {
     h
 }
 
+/// The file browser shows its actions and columns without a right-click, and marks folders
+/// by more than colour.
+#[test]
+fn the_file_browser_shows_actions_columns_and_folder_marks() {
+    use egui_kittest::kittest::NodeT;
+    use linecon_engine::sftp::{Attrs, DirEntry};
+    let mut h = files_harness();
+    h.run_steps(2);
+    h.get_by_label("Upload");
+    h.get_by_label("Name");
+    h.get_by_label("Size");
+    assert!(
+        h.get_by_label("Download").accesskit_node().is_disabled(),
+        "Download is on with nothing selected"
+    );
+    h.get_by_label("vlan.dat").click();
+    h.run_steps(3);
+    assert!(
+        !h.get_by_label("Download").accesskit_node().is_disabled(),
+        "Download is off with a file selected"
+    );
+    h.get_by_label("Download").click();
+    h.run_steps(3);
+    assert!(h.state().files_pane_busy(), "Download did not start");
+    let dir = DirEntry {
+        name: "backups".into(),
+        attrs: Attrs {
+            size: None,
+            permissions: Some(0o040755),
+            modified: None,
+        },
+    };
+    assert_eq!(crate::sftp_pane::shown_name(&dir), "backups/");
+}
+
+/// The Upload button uploads the file the chooser answers with.
+#[test]
+fn the_upload_button_uploads_the_chosen_file() {
+    let mut h = files_harness();
+    let file = std::env::temp_dir().join(format!("linecon-upload-{}.txt", std::process::id()));
+    std::fs::write(&file, "hello").unwrap();
+    h.state_mut().choose_upload_file(&file);
+    h.get_by_label("Upload").click();
+    h.run_steps(4);
+    let busy = h.state().files_pane_busy();
+    std::fs::remove_file(&file).unwrap();
+    assert!(busy, "Upload did not start an upload");
+}
+
 /// A folder's menu offers Open and Download; a file's offers Download.
 #[test]
 fn a_folder_menu_has_open_and_download() {
@@ -10132,7 +10181,8 @@ fn a_folder_menu_has_open_and_download() {
     h.get_by_label("backups").click_secondary();
     h.run_steps(3);
     h.get_by_label("Open");
-    h.get_by_label("Download");
+    // The toolbar has one Download and the open menu a second.
+    assert_eq!(h.get_all_by_label("Download").count(), 2);
     h.get_by_label("Open").click();
     h.run_steps(3);
     assert!(h.state().files_pane_busy(), "Open did not list the folder");
@@ -15777,7 +15827,8 @@ fn a_files_menu_can_download_to_a_chosen_folder() {
     h.state_mut().choose_download_folder_for_test(&dir);
     h.get_by_label("vlan.dat").click_secondary();
     h.run_steps(3);
-    h.get_by_label("Download");
+    // The toolbar has one Download and the open menu a second.
+    assert_eq!(h.get_all_by_label("Download").count(), 2);
     h.get_by_label("Download to...").click();
     h.run_steps(3);
     assert!(h.state().files_pane_busy(), "the download did not start");
