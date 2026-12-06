@@ -3390,6 +3390,32 @@ fn the_finder_connects_to_something_new() {
     assert!(h.state().focused_is_quick_for_test());
 }
 
+/// On a slow frame the last typed characters and Enter arrive together. Enter must still
+/// connect, to what was typed, and not be dropped.
+#[test]
+fn enter_typed_with_the_text_in_one_frame_still_connects() {
+    let app = App::new(location());
+    let mut h = harness(app);
+    h.state_mut().open_connection_finder_with("");
+    h.run_steps(2);
+    // Straight into one frame's input: queued events would each get a frame of their own.
+    let enter = |pressed| egui::Event::Key {
+        key: egui::Key::Enter,
+        physical_key: None,
+        pressed,
+        repeat: false,
+        modifiers: egui::Modifiers::NONE,
+    };
+    h.input_mut().events.extend([
+        egui::Event::Text("admin@127.0.0.1:1".into()),
+        enter(true),
+        enter(false),
+    ]);
+    h.run_steps(3);
+    assert_eq!(h.state().tab_count(), 1, "the Enter was dropped");
+    assert!(h.state().focused_is_quick_for_test());
+}
+
 #[test]
 fn the_finder_shortcut_goes_to_the_app_and_not_the_device() {
     let mut h = harness(App::new(location()));
@@ -8358,6 +8384,27 @@ fn connect_all_on_a_big_folder_asks_first() {
     assert_eq!(h.state().tab_count_for_test(), 11);
 }
 
+/// The delete question says what is going, from which device, and that it stays gone.
+#[test]
+fn deleting_in_the_file_browser_names_the_item_and_the_device() {
+    let mut h = files_harness();
+    h.get_by_label("vlan.dat").click_secondary();
+    h.run_steps(3);
+    h.get_by_label("Delete").click();
+    h.run_steps(3);
+    h.get_by_label("Delete the file \"vlan.dat\" from core-sw1? This can't be undone.");
+    h.get_by_label("Keep").click();
+    h.run_steps(3);
+
+    h.get_by_label("backups").click_secondary();
+    h.run_steps(3);
+    h.get_by_label("Delete").click();
+    h.run_steps(3);
+    h.get_by_label(
+        "Delete the folder \"backups\" from core-sw1? Only an empty folder can be deleted. This can't be undone.",
+    );
+}
+
 /// A screen reader hears the baud rate box as "Baud rate", the list of usual rates as
 /// "Common baud rates", and no list is left without a name.
 #[test]
@@ -8552,6 +8599,54 @@ fn paste_confirmation_names_its_target_and_the_broadcast_panes() {
         .run_command_for_test(&ctx, crate::app::Command::BroadcastAll);
     h.step();
     h.get_by_label_contains(&format!("Paste 3 lines into {name} and 1 other pane?"));
+}
+
+/// One line ending in Enter is counted as one line, and the question says why it asks.
+#[test]
+fn paste_confirmation_of_one_line_says_it_runs_at_once() {
+    let mut app = App::new(location());
+    app.quick_open("raw://127.0.0.1:1");
+    let name = app.tab_title_for_test().unwrap();
+    app.ask_paste_for_test("show version\n");
+    let mut h = harness(app);
+    h.step();
+    h.get_by_label_contains(&format!("Paste 1 line into {name}?"));
+    h.get_by_label_contains("It ends with Enter, so it runs as soon as it is pasted.");
+}
+
+/// Ctrl+Z is the reason to ask, so the question names it and the preview shows it as ^Z.
+#[test]
+fn paste_confirmation_names_ctrl_z_and_shows_it() {
+    let mut app = App::new(location());
+    app.quick_open("raw://127.0.0.1:1");
+    app.ask_paste_for_test("no ip route 0.0.0.0 0.0.0.0\x1a");
+    let mut h = harness(app);
+    h.step();
+    h.get_by_label_contains("This text contains Ctrl+Z, which ends config mode on some devices.");
+    h.get_by_label_contains("no ip route 0.0.0.0 0.0.0.0^Z");
+}
+
+/// A long line in the paste preview stays on one row, so it can't pass for several commands.
+#[test]
+fn paste_preview_keeps_a_long_line_on_one_row() {
+    let mut app = App::new(location());
+    app.quick_open("raw://127.0.0.1:1");
+    let long = format!(
+        "access-list 101 permit tcp {}",
+        "10.1.1.0 0.0.0.255 ".repeat(9)
+    );
+    assert!(long.len() > 180);
+    app.ask_paste_for_test(&format!("conf t\n{long}\nend\n"));
+    let mut h = harness(app);
+    h.step();
+    let one_row = h
+        .ctx
+        .fonts_mut(|f| f.row_height(&egui::FontId::monospace(12.0)));
+    let row = h.get_by_label_contains("access-list 101").rect().height();
+    assert!(
+        row < one_row * 1.5,
+        "the long line takes {row} points, one row is {one_row}"
+    );
 }
 
 #[test]
@@ -10005,6 +10100,7 @@ fn tab_window_move_keeps_file_browser_and_transfer() {
         name: "image.bin".into(),
         done: 1024,
         total: Some(4096),
+        ..Default::default()
     });
     let mut h = harness(app);
     h.run_steps(3);
@@ -10125,6 +10221,246 @@ fn files_harness() -> Harness<'static, App> {
     h
 }
 
+/// The host key question in the file panel fits a small window: every button can be clicked.
+#[test]
+fn the_file_browser_host_key_question_fits_a_small_window() {
+    use crate::sftp_pane::{Question, SftpPane};
+    let mut s = sample();
+    s.app
+        .add_demo_tab("core-sw1", Some(s.core_sw), SHOW_VERSION);
+    let pane = SftpPane::demo("/home/netops", Vec::new());
+    pane.state.lock().unwrap().question = Some(Question::HostKey(HostKeyPrompt {
+        key_type: "ssh-rsa".into(),
+        key: "0x10001,0xabc".into(),
+        port: 22,
+        description: "The host key is not cached for this server:\n  10.20.0.2 (port 22)\n\
+             You have no guarantee that the server is the computer you think it is.\n\
+             The server's rsa2 key fingerprint is:\n  ssh-rsa 1024 SHA256:Qm1t9V0mB2Xk7eQe1n3Yp8Zr4Lw6Hc2Ud5Fa0Sg9Jk3\n\
+             If you trust this host, press \"Trust and remember\" to add the key to the cache and carry on connecting.\n\
+             If you want to carry on connecting just once, without adding the key to the cache, press \"Connect once\".\n\
+             If you do not trust this host, press \"Cancel\" to abandon the connection."
+            .into(),
+        known_types: Vec::new(),
+        changed: false,
+        forgotten: false,
+    }));
+    let mut h = Harness::builder()
+        .with_size(egui::vec2(560.0, 380.0))
+        .with_max_steps(8)
+        .build_ui_state(|ui, app: &mut App| app.show(ui), s.app);
+    h.run_steps(2);
+    h.state_mut().demo_files(pane);
+    h.run_steps(4);
+    let screen = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(560.0, 380.0));
+    for name in ["Trust and remember", "Connect once", "Cancel"] {
+        let rect = h.get_all_by_label(name).last().unwrap().rect();
+        assert!(
+            screen.contains_rect(rect),
+            "{name} is off the window: {rect:?}"
+        );
+    }
+}
+
+/// The file browser's login question carries the same words as the terminal's login card.
+#[test]
+fn the_file_browser_login_prompt_shows_title_host_and_server_text() {
+    use crate::sftp_pane::{Question, SftpPane};
+    let mut pane = SftpPane::demo("/home/netops", Vec::new());
+    pane.host = "10.20.0.2".into();
+    pane.state.lock().unwrap().question = Some(Question::Prompt(linecon_engine::Prompt {
+        name: Some("Token login".into()),
+        instruction: Some("Use the blue token, not the red one.".into()),
+        from_server: true,
+        error: None,
+        fields: vec![linecon_engine::PromptField {
+            text: "Verification code: ".into(),
+            echo: false,
+            hover: None,
+        }],
+    }));
+    let mut s = sample();
+    s.app
+        .add_demo_tab("core-sw1", Some(s.core_sw), SHOW_VERSION);
+    let mut h = harness(s.app);
+    h.run_steps(2);
+    h.state_mut().demo_files(pane);
+    h.run_steps(3);
+    h.get_by_label("Token login");
+    h.get_by_label_contains("Use the blue token");
+    h.get_by_label_contains("This text came from the server");
+    h.get_by_label_contains("10.20.0.2");
+}
+
+/// The file browser shows its actions and columns without a right-click, and marks folders
+/// by more than colour.
+#[test]
+fn the_file_browser_shows_actions_columns_and_folder_marks() {
+    use egui_kittest::kittest::NodeT;
+    use linecon_engine::sftp::{Attrs, DirEntry};
+    let mut h = files_harness();
+    h.run_steps(2);
+    h.get_by_label("Upload");
+    h.get_by_label("Name");
+    h.get_by_label("Size");
+    assert!(
+        h.get_by_label("Download").accesskit_node().is_disabled(),
+        "Download is on with nothing selected"
+    );
+    h.get_by_label("vlan.dat").click();
+    h.run_steps(3);
+    assert!(
+        !h.get_by_label("Download").accesskit_node().is_disabled(),
+        "Download is off with a file selected"
+    );
+    h.get_by_label("Download").click();
+    h.run_steps(3);
+    assert!(h.state().files_pane_busy(), "Download did not start");
+    let dir = DirEntry {
+        name: "backups".into(),
+        attrs: Attrs {
+            size: None,
+            permissions: Some(0o040755),
+            modified: None,
+        },
+    };
+    assert_eq!(crate::sftp_pane::shown_name(&dir), "backups/");
+}
+
+/// The Upload button uploads the file the chooser answers with.
+#[test]
+fn the_upload_button_uploads_the_chosen_file() {
+    let mut h = files_harness();
+    let file = std::env::temp_dir().join(format!("linecon-upload-{}.txt", std::process::id()));
+    std::fs::write(&file, "hello").unwrap();
+    h.state_mut().choose_upload_file(&file);
+    h.get_by_label("Upload").click();
+    h.run_steps(4);
+    let busy = h.state().files_pane_busy();
+    std::fs::remove_file(&file).unwrap();
+    assert!(busy, "Upload did not start an upload");
+}
+
+/// One form at a time: the next one replaces a light form, and a delete question stays.
+#[test]
+fn the_file_browser_shows_one_form_at_a_time() {
+    let mut h = files_harness();
+    h.get_by_label("New folder").click();
+    h.run_steps(3);
+    assert_eq!(h.state().files_forms_open(), (true, false));
+    h.get_by_label("vlan.dat").click_secondary();
+    h.run_steps(3);
+    h.get_by_label("Rename").click();
+    h.run_steps(3);
+    assert_eq!(
+        h.state().files_forms_open(),
+        (false, true),
+        "Rename did not close New folder"
+    );
+
+    h.get_by_label("backups").click_secondary();
+    h.run_steps(3);
+    h.get_by_label("Delete").click();
+    h.run_steps(3);
+    assert_eq!(
+        h.state().files_forms_open(),
+        (false, false),
+        "Delete did not close Rename"
+    );
+    h.get_by_label("Keep");
+
+    // The question blocks the others until it is answered.
+    h.get_by_label("New folder").click();
+    h.run_steps(3);
+    assert_eq!(h.state().files_forms_open(), (false, false));
+    h.get_by_label("Keep");
+    h.get_by_label("Keep").click();
+    h.run_steps(3);
+    h.get_by_label("New folder").click();
+    h.run_steps(3);
+    assert_eq!(h.state().files_forms_open(), (true, false));
+}
+
+/// A file dropped while a delete question is open is not uploaded, and the panel says so.
+#[test]
+fn a_file_dropped_during_a_delete_question_gets_a_notice() {
+    let dir = std::env::temp_dir().join(format!("linecon-drop-q-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let file = dir.join("new-config.txt");
+    std::fs::write(&file, "x").unwrap();
+    let mut h = files_harness();
+    h.get_by_label("vlan.dat").click_secondary();
+    h.run_steps(3);
+    h.get_by_label("Delete").click();
+    h.run_steps(3);
+    h.input_mut()
+        .dropped_files
+        .push(std::sync::Arc::new(Dropped(file)));
+    h.run_steps(3);
+    let _ = std::fs::remove_dir_all(&dir);
+    assert!(
+        h.query_by_label_contains("Answer the question above first, then drop it again.")
+            .is_some(),
+        "the panel gave no notice"
+    );
+}
+
+/// Upload during a delete question neither replaces the question nor uploads, and says so.
+#[test]
+fn an_upload_chosen_during_a_delete_question_gets_a_notice() {
+    let dir = std::env::temp_dir().join(format!("linecon-upload-q-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let file = dir.join("vlan.dat");
+    std::fs::write(&file, "x").unwrap();
+    let mut h = files_harness();
+    h.get_by_label("backups").click_secondary();
+    h.run_steps(3);
+    h.get_by_label("Delete").click();
+    h.run_steps(3);
+    h.state_mut().choose_upload_file(&file);
+    h.get_by_label("Upload").click();
+    h.run_steps(4);
+    let _ = std::fs::remove_dir_all(&dir);
+    assert!(
+        h.query_by_label_contains("Replace vlan.dat on the device?")
+            .is_none(),
+        "the delete question was replaced by the overwrite question"
+    );
+    assert!(
+        h.query_by_label_contains("Answer the question above first, then upload it again.")
+            .is_some(),
+        "the panel gave no notice"
+    );
+}
+
+/// In a small window the file browser gives way, so the terminal stays usable.
+#[test]
+fn the_file_browser_leaves_the_terminal_room_in_a_small_window() {
+    use crate::sftp_pane::SftpPane;
+    let mut s = sample();
+    s.app
+        .add_demo_tab("core-sw1", Some(s.core_sw), SHOW_VERSION);
+    let mut h = Harness::builder()
+        .with_size(egui::vec2(560.0, 380.0))
+        .with_max_steps(8)
+        .build_ui_state(|ui, app: &mut App| app.show(ui), s.app);
+    h.run_steps(2);
+    h.state_mut()
+        .demo_files(SftpPane::demo("/home/netops", Vec::new()));
+    h.run_steps(4);
+    let widest = h
+        .state()
+        .window_pane_rects_for_test(0)
+        .iter()
+        .map(|(_, r)| r.width())
+        .fold(0.0, f32::max);
+    let panes = h.state().window_pane_rects_for_test(0);
+    assert!(!panes.is_empty(), "no terminal was drawn at all");
+    assert!(
+        widest >= 200.0,
+        "the terminal is only {widest} wide: {panes:?}"
+    );
+}
+
 /// A folder's menu offers Open and Download; a file's offers Download.
 #[test]
 fn a_folder_menu_has_open_and_download() {
@@ -10132,7 +10468,8 @@ fn a_folder_menu_has_open_and_download() {
     h.get_by_label("backups").click_secondary();
     h.run_steps(3);
     h.get_by_label("Open");
-    h.get_by_label("Download");
+    // The toolbar has one Download and the open menu a second.
+    assert_eq!(h.get_all_by_label("Download").count(), 2);
     h.get_by_label("Open").click();
     h.run_steps(3);
     assert!(h.state().files_pane_busy(), "Open did not list the folder");
@@ -10321,7 +10658,7 @@ fn the_file_row_a_menu_or_form_is_about_stays_marked() {
     assert!(!marked(&h, "running-config.txt"));
     h.get_by_label("Delete").click();
     h.run_steps(3);
-    h.get_by_label("Delete startup-config.txt?");
+    h.get_by_label("Delete the file \"startup-config.txt\" from core-sw1? This can't be undone.");
     assert!(marked(&h, "startup-config.txt"), "question open");
     h.get_by_label("Keep").click();
     h.run_steps(3);
@@ -10344,7 +10681,7 @@ fn opening_a_file_form_does_not_move_the_list() {
     h.run_steps(2);
     h.get_by_label("Delete").click();
     h.run_steps(3);
-    h.get_by_label("Delete startup-config.txt?");
+    h.get_by_label("Delete the file \"startup-config.txt\" from core-sw1? This can't be undone.");
     assert_eq!(top(&h), before, "the list moved for the question");
     h.get_by_label("Keep").click();
     h.run_steps(3);
@@ -13058,6 +13395,7 @@ fn closing_the_file_browser_during_a_transfer_asks_first() {
         name: "big.bin".into(),
         done: 10,
         total: Some(100),
+        ..Default::default()
     });
     h.state_mut().demo_files(pane);
     h.run_steps(3);
@@ -13077,6 +13415,22 @@ fn closing_the_file_browser_during_a_transfer_asks_first() {
     h.get_by_label("Stop and close").click();
     h.run_steps(3);
     assert!(!h.state().files_open());
+}
+
+/// The bar says which way the transfer goes, how far, and of how much (#214).
+#[test]
+fn the_file_browser_progress_line_says_direction_total_and_percent() {
+    let mut h = files_harness();
+    h.state_mut().files_pane_set_progress(1024, Some(4096));
+    h.run_steps(3);
+    assert!(
+        h.query_by_label("Downloading 1.0 KB of 4.0 KB (25%)")
+            .is_some(),
+        "no progress line"
+    );
+    h.state_mut().files_pane_set_progress(2048, None);
+    h.run_steps(3);
+    assert!(h.query_by_label("Downloading 2.0 KB").is_some());
 }
 
 fn open_theme_list(size: egui::Vec2) -> (Harness<'static, App>, egui::Rect) {
@@ -14163,6 +14517,57 @@ fn enter_in_the_new_session_folder_list_picks_a_folder_and_does_not_save() {
     assert!(
         session_named(h.state(), "inside").is_none(),
         "nothing saved"
+    );
+}
+
+/// A transfer running in a tab you are not looking at still shows on its tab (#226).
+#[test]
+fn a_transfer_in_a_background_tab_shows_its_percent_on_the_tab() {
+    let mut h = files_harness();
+    h.state_mut().files_pane_set_progress(25, Some(100));
+    h.state_mut().add_demo_tab("in front", None, b"");
+    h.run_steps(3);
+    assert!(
+        h.query_by_label("transfer 25%").is_some(),
+        "the background tab shows no sign of the transfer"
+    );
+    h.state_mut().set_active_tab_for_test(0);
+    h.run_steps(3);
+    assert!(
+        h.query_by_label("transfer 25%").is_none(),
+        "marked though the tab is in front"
+    );
+}
+
+/// The session's row in the sidebar carries the running transfer too (#226).
+#[test]
+fn a_running_transfer_shows_on_the_sessions_sidebar_row() {
+    let mut h = files_harness();
+    h.state_mut().files_pane_set_progress(25, Some(100));
+    h.run_steps(3);
+    assert!(
+        h.query_by_label("core-sw1 (transfer 25%)").is_some(),
+        "the sidebar row shows no transfer"
+    );
+}
+
+/// A transfer that ends while its tab is behind says so on the tab, until the tab is seen (#226).
+#[test]
+fn a_transfer_that_ends_in_a_background_tab_says_so_until_seen() {
+    let mut h = files_harness();
+    h.state_mut().files_pane_set_progress(25, Some(100));
+    h.state_mut().add_demo_tab("in front", None, b"");
+    h.run_steps(3);
+    h.state_mut().files_pane_set_result_in_tab(0, false);
+    h.run_steps(3);
+    assert!(h.query_by_label("transfer failed").is_some());
+    h.state_mut().set_active_tab_for_test(0);
+    h.run_steps(3);
+    h.state_mut().set_active_tab_for_test(1);
+    h.run_steps(3);
+    assert!(
+        h.query_by_label("transfer failed").is_none(),
+        "still marked after the tab was seen"
     );
 }
 
@@ -15753,6 +16158,67 @@ fn the_file_list_keys_rename_and_give_the_keyboard_back() {
     assert!(h.state().files_pane_renaming(), "F2 did not start a rename");
 }
 
+/// A folder dropped on the file browser is not an upload, and is never taken for sessions.
+#[test]
+fn a_dropped_folder_on_the_file_browser_says_it_cannot_be_uploaded() {
+    let dir = std::env::temp_dir().join(format!("linecon-drop-folder-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let mut h = files_harness();
+    h.run_steps(2);
+    h.input_mut()
+        .dropped_files
+        .push(std::sync::Arc::new(Dropped(dir.clone())));
+    h.run_steps(3);
+    let _ = std::fs::remove_dir_all(&dir);
+    assert!(
+        h.query_by_label_contains("Folders can't be uploaded yet")
+            .is_some(),
+        "the panel gave no notice"
+    );
+    assert!(
+        h.query_by_label_contains("not a file linecon0 recognises")
+            .is_none(),
+        "the folder went to the session importer"
+    );
+}
+
+/// The menu key opens the menu of the selected file, so it can be used without a mouse.
+#[test]
+fn the_menu_key_opens_the_selected_files_menu() {
+    let mut h = files_harness();
+    let ctx = h.ctx.clone();
+    h.state_mut()
+        .run_command_for_test(&ctx, crate::app::Command::FocusFiles);
+    h.run_steps(3);
+    h.key_press(egui::Key::ArrowDown);
+    h.run_steps(2);
+    assert!(h.query_by_label("Download to...").is_none());
+    h.key_press(egui::Key::Menu);
+    h.run_steps(3);
+    assert!(
+        h.query_by_label("Download to...").is_some(),
+        "the menu key did not open the row's menu"
+    );
+}
+
+/// Shift+F10 does the same for keyboards with no menu key.
+#[test]
+fn shift_f10_opens_the_selected_files_menu() {
+    let mut h = files_harness();
+    let ctx = h.ctx.clone();
+    h.state_mut()
+        .run_command_for_test(&ctx, crate::app::Command::FocusFiles);
+    h.run_steps(3);
+    h.key_press(egui::Key::ArrowDown);
+    h.run_steps(2);
+    h.key_press_modifiers(egui::Modifiers::SHIFT, egui::Key::F10);
+    h.run_steps(3);
+    assert!(
+        h.query_by_label("Download to...").is_some(),
+        "Shift+F10 did not open the row's menu"
+    );
+}
+
 #[test]
 fn escape_in_the_file_list_goes_back_to_the_terminal() {
     let mut h = files_harness();
@@ -15777,7 +16243,8 @@ fn a_files_menu_can_download_to_a_chosen_folder() {
     h.state_mut().choose_download_folder_for_test(&dir);
     h.get_by_label("vlan.dat").click_secondary();
     h.run_steps(3);
-    h.get_by_label("Download");
+    // The toolbar has one Download and the open menu a second.
+    assert_eq!(h.get_all_by_label("Download").count(), 2);
     h.get_by_label("Download to...").click();
     h.run_steps(3);
     assert!(h.state().files_pane_busy(), "the download did not start");
@@ -16592,4 +17059,25 @@ fn a_busy_file_browser_says_so_and_disables_its_buttons() {
     h.run_steps(3);
     assert!(h.query_by_label("Loading...").is_none());
     assert!(!is_disabled(&h, "Refresh"));
+}
+
+/// A click on the host key card counts from the first frame the card is drawn, as the
+/// desktop checks click as soon as the button is in the accessibility tree (#547).
+#[test]
+fn connect_once_is_taken_on_the_cards_first_frames() {
+    for frames in [1, 2, 3] {
+        let mut s = sample();
+        s.app.add_demo_tab("core-sw1", Some(s.core_sw), b"");
+        let mut h = harness(s.app);
+        h.run_steps(3);
+        h.state_mut()
+            .demo_pending(Pending::HostKey(host_key_prompt(Vec::new(), false)));
+        h.run_steps(frames);
+        h.get_by_label("Connect once").click();
+        h.run_steps(3);
+        assert!(
+            h.query_by_label("Connect once").is_none(),
+            "a click {frames} frame(s) after the card appeared was lost"
+        );
+    }
 }

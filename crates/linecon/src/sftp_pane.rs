@@ -83,6 +83,10 @@ pub struct Progress {
     pub name: String,
     pub done: u64,
     pub total: Option<u64>,
+    /// True for an upload, false for a download.
+    pub upload: bool,
+    /// When the transfer began, for its speed.
+    pub started: Option<std::time::Instant>,
 }
 
 #[derive(Default)]
@@ -96,6 +100,8 @@ pub struct State {
     /// The folder a finished download landed in, for "Show in folder".
     pub saved_dir: Option<PathBuf>,
     pub progress: Option<Progress>,
+    /// How the last transfer ended, `true` for done, until its tab is looked at.
+    pub transfer_result: Option<bool>,
     pub question: Option<Question>,
 }
 
@@ -121,6 +127,10 @@ pub struct SftpPane {
     pub new_folder: Option<String>,
     pub renaming: Option<(String, String)>,
     pub confirm_delete: Option<(String, bool)>,
+    /// The host being browsed, shown when the panel has to ask for a login.
+    pub host: String,
+    /// The session's name, for questions that say which device they are about.
+    pub device: String,
     pub confirm_overwrite: Option<PathBuf>,
     /// Closing was asked for while a transfer runs; waiting for the answer.
     pub confirm_close: bool,
@@ -130,8 +140,14 @@ pub struct SftpPane {
     pub selected: Option<String>,
     /// The file list was asked to take the keyboard (Focus Files).
     pub focus_list: bool,
+    /// The menu key was pressed: open the selected row's menu.
+    pub menu_request: bool,
+    /// Where a menu opened from the keyboard sits, and for which row.
+    pub menu_at: Option<(String, egui::Pos2)>,
     /// A row to download to a folder the person picks: its name, and whether it is a folder.
     pub pick_folder: Option<(String, bool)>,
+    /// The Upload button was pressed; the app opens the file chooser.
+    pub pick_upload: bool,
     /// "Try again" was pressed on a connection that failed.
     pub retry: bool,
     /// A folder the panel asked the window to show in the file manager.
@@ -292,12 +308,13 @@ impl SftpPane {
         let (commands, command_rx) = mpsc::channel();
         let (answers, answer_rx) = mpsc::channel();
         let cancel = Arc::new(AtomicBool::new(false));
+        let host = settings.get("HostName").unwrap_or_default().to_string();
+        let shown_host = host.clone();
         {
             let state = state.clone();
             let cancel = cancel.clone();
             let through_proxy = settings.get("ProxyHost").is_some();
             let username = settings.get("UserName").map(str::to_string);
-            let host = settings.get("HostName").unwrap_or_default().to_string();
             let key_path = settings
                 .get("PublicKeyFile")
                 .unwrap_or_default()
@@ -332,12 +349,17 @@ impl SftpPane {
             new_folder: None,
             renaming: None,
             confirm_delete: None,
+            host: shown_host,
+            device: String::new(),
             confirm_overwrite: None,
             confirm_close: false,
             path_text: String::new(),
             selected: None,
             focus_list: false,
+            menu_request: false,
+            menu_at: None,
             pick_folder: None,
+            pick_upload: false,
             retry: false,
             reveal: None,
         }
@@ -364,12 +386,17 @@ impl SftpPane {
             new_folder: None,
             renaming: None,
             confirm_delete: None,
+            host: String::new(),
+            device: String::new(),
             confirm_overwrite: None,
             confirm_close: false,
             path_text: String::new(),
             selected: None,
             focus_list: false,
+            menu_request: false,
+            menu_at: None,
             pick_folder: None,
+            pick_upload: false,
             retry: false,
             reveal: None,
         }
@@ -463,6 +490,47 @@ impl SftpPane {
             path: sftp::join(&self.current_path(), name),
             is_dir,
         });
+    }
+
+    /// A question that cannot be undone is open. Nothing else opens a form until it is answered.
+    pub fn question_pending(&self) -> bool {
+        self.confirm_delete.is_some() || self.confirm_overwrite.is_some()
+    }
+
+    /// Closes the forms that can be abandoned without losing anything.
+    fn clear_light_forms(&mut self) {
+        self.new_folder = None;
+        self.renaming = None;
+    }
+
+    /// One form at a time: opening one closes the others, except that a delete or replace
+    /// question stays until answered and blocks the rest.
+    pub fn open_new_folder(&mut self) {
+        if !self.question_pending() {
+            self.clear_light_forms();
+            self.new_folder = Some(String::new());
+        }
+    }
+
+    pub fn open_rename(&mut self, name: &str) {
+        if !self.question_pending() {
+            self.clear_light_forms();
+            self.renaming = Some((name.to_string(), name.to_string()));
+        }
+    }
+
+    pub fn ask_delete(&mut self, name: &str, is_dir: bool) {
+        if !self.question_pending() {
+            self.clear_light_forms();
+            self.confirm_delete = Some((name.to_string(), is_dir));
+        }
+    }
+
+    pub fn ask_overwrite(&mut self, path: PathBuf) {
+        if !self.question_pending() {
+            self.clear_light_forms();
+            self.confirm_overwrite = Some(path);
+        }
     }
 
     pub fn cancel_transfer(&self) {
@@ -565,16 +633,68 @@ fn worker(
         };
         {
             let mut s = state.lock().unwrap();
-            s.progress = None;
+            let was_transfer = s.progress.take().is_some();
             match result {
-                Ok(info) => s.info = info,
+                Ok(info) => {
+                    s.info = info;
+                    if was_transfer {
+                        s.transfer_result = Some(true);
+                    }
+                }
                 Err(e) if e.kind() == io::ErrorKind::Interrupted => {
                     s.info = Some("Cancelled".to_string())
                 }
-                Err(e) => s.error = Some(e.to_string()),
+                Err(e) => {
+                    s.error = Some(e.to_string());
+                    if was_transfer {
+                        s.transfer_result = Some(false);
+                    }
+                }
             }
         }
         finish(&state, &repaint);
+    }
+}
+
+/// The line under a running transfer's name, like `Downloading 393.2 MB of 1.9 GB (20%),
+/// 4.1 MB/s, about 6 min left`. The speed waits for a second of data, and with no known total
+/// there is no percent or time left.
+pub fn progress_text(
+    upload: bool,
+    done: u64,
+    total: Option<u64>,
+    elapsed: std::time::Duration,
+) -> String {
+    let verb = if upload { "Uploading" } else { "Downloading" };
+    let total = total.filter(|t| *t > 0);
+    let mut text = match total {
+        Some(t) => format!(
+            "{verb} {} of {} ({}%)",
+            human_size(done),
+            human_size(t),
+            (done.min(t) * 100 / t)
+        ),
+        None => format!("{verb} {}", human_size(done)),
+    };
+    let secs = elapsed.as_secs_f64();
+    if secs >= 1.0 && done > 0 {
+        let rate = done as f64 / secs;
+        text.push_str(&format!(", {}/s", human_size(rate as u64)));
+        if let Some(t) = total.filter(|t| *t > done) {
+            let left = ((t - done) as f64 / rate).ceil() as u64;
+            text.push_str(&format!(", about {} left", time_left(left)));
+        }
+    }
+    text
+}
+
+fn time_left(secs: u64) -> String {
+    if secs < 60 {
+        format!("{secs} s")
+    } else if secs < 3600 {
+        format!("{} min", secs.div_ceil(60))
+    } else {
+        format!("{} h {} min", secs / 3600, (secs % 3600).div_ceil(60) % 60)
     }
 }
 
@@ -646,6 +766,8 @@ fn download(
         name,
         done: 0,
         total,
+        upload: false,
+        started: Some(std::time::Instant::now()),
     });
     // A partial file must never look like a finished one.
     let part = local.with_file_name(format!(
@@ -809,6 +931,8 @@ fn upload(
         name,
         done: 0,
         total,
+        upload: true,
+        started: Some(std::time::Instant::now()),
     });
     let mut done = 0u64;
     sftp.upload(remote, &mut |buf: &mut [u8]| {
@@ -825,9 +949,58 @@ fn upload(
     })
 }
 
+/// A modification time (seconds since 1970, UTC) as `YYYY-MM-DD`.
+pub fn shown_date(secs: u32) -> String {
+    // Days since 1970 to a calendar date (the civil-from-days method).
+    let z = i64::from(secs / 86_400) + 719_468;
+    let era = z.div_euclid(146_097);
+    let doe = z.rem_euclid(146_097);
+    let yoe = (doe - doe / 1_460 + doe / 36_524 - doe / 146_096) / 365;
+    let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
+    let mp = (5 * doy + 2) / 153;
+    let day = doy - (153 * mp + 2) / 5 + 1;
+    let month = if mp < 10 { mp + 3 } else { mp - 9 };
+    let year = yoe + era * 400 + i64::from(month <= 2);
+    format!("{year:04}-{month:02}-{day:02}")
+}
+
+/// The name as a row shows it: folders end in a slash, so colour is not the only mark.
+pub fn shown_name(entry: &DirEntry) -> String {
+    if entry.attrs.is_dir() {
+        format!("{}/", entry.name)
+    } else {
+        entry.name.clone()
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn progress_text_gives_total_percent_speed_and_time_left() {
+        use std::time::Duration;
+        let mb = 1024 * 1024;
+        let text = progress_text(false, 100 * mb, Some(400 * mb), Duration::from_secs(10));
+        assert_eq!(
+            text,
+            "Downloading 100.0 MB of 400.0 MB (25%), 10.0 MB/s, about 30 s left"
+        );
+        let up = progress_text(true, 100 * mb, Some(400 * mb), Duration::from_secs(100));
+        assert!(up.starts_with("Uploading "), "{up}");
+        assert!(up.ends_with("about 5 min left"), "{up}");
+    }
+
+    #[test]
+    fn progress_text_without_a_total_has_no_percent_or_time_left() {
+        use std::time::Duration;
+        let text = progress_text(false, 5 * 1024 * 1024, None, Duration::from_secs(5));
+        assert_eq!(text, "Downloading 5.0 MB, 1.0 MB/s");
+        assert_eq!(
+            progress_text(false, 10, None, Duration::from_millis(200)),
+            "Downloading 10 B"
+        );
+    }
 
     #[test]
     fn the_saved_notice_reads_the_size_and_names_the_places() {
@@ -1028,6 +1201,13 @@ mod tests {
             Some("console.log")
         );
         assert_eq!(safe_local_name(".bashrc").as_deref(), Some(".bashrc"));
+    }
+
+    #[test]
+    fn modification_times_show_as_dates() {
+        assert_eq!(shown_date(0), "1970-01-01");
+        assert_eq!(shown_date(951_782_400), "2000-02-29");
+        assert_eq!(shown_date(1_796_428_800), "2026-12-05");
     }
 
     #[test]
