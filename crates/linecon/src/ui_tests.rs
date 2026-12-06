@@ -674,10 +674,7 @@ fn disconnect_keeps_the_tab_and_its_text_until_reconnect() {
     assert!(rx.try_recv().is_err(), "it reconnected by itself");
     h.get_by_label("Session").click();
     h.run_steps(3);
-    assert!(h
-        .get_by_label("Disconnect")
-        .accesskit_node()
-        .is_disabled());
+    assert!(h.get_by_label("Disconnect").accesskit_node().is_disabled());
     h.key_press(egui::Key::Escape);
     h.run_steps(3);
     h.get_by_label("Reconnect").click();
