@@ -343,6 +343,89 @@ def with_sessions(app, window, keyboard, devices, steps):
                 "both connections open", "one closed")
 
 
+ASKS = "Close .*The session is connected.*"
+
+
+def answer(window, steps, what, button, question=ASKS):
+    """Waits for a close question, then presses one of its buttons. Only buttons at or below
+    the question count, so the title bar's own Close is never pressed."""
+    shown = window.child_window(title_re=question)
+    asked = shown.exists(timeout=10)
+    steps.check(f"{what} asks first", asked, f"a question matching {question!r}",
+                f"window texts {texts(window)[:40]}")
+    if not asked:
+        return False
+    top = shown.rectangle().top
+    found = [b for b in window.descendants(control_type="Button", title=button)
+             if b.rectangle().top >= top]
+    steps.check(f"the question has a {button} button", bool(found), f"a {button!r} button",
+                f"buttons {sorted({n for n, _ in placed_buttons(window)})}")
+    if not found:
+        return False
+    press(found[0])
+    gone = wait_for(lambda: shown.exists(timeout=0), False, timeout=10) is False
+    steps.check(f"{button} puts the question away", gone, "the question gone", "still on screen")
+    return gone
+
+
+def confirmations(app, window, keyboard, device, steps):
+    """Scenarios 5.1 and 5.2 with one connected raw session. The key script already checks
+    that confirming Ctrl+Shift+W closes a tab; this adds Cancel, a split pane and Quit."""
+    ok = quick_connect(window, keyboard, device)
+    steps.check("a raw session connects", ok, f"a connection to port {device.port}", "none")
+    if not ok:
+        return
+    time.sleep(2)
+    in_front(window, app.process)
+
+    keyboard.send_keys("^+w")
+    if not answer(window, steps, "Ctrl+Shift+W on a connected session", "Cancel"):
+        return
+    time.sleep(1)
+    steps.check("Cancel keeps the session connected", not device.closed.is_set(),
+                "the connection open", "closed")
+
+    # A split pane opens a second connection to the same device. Closing it asks the same way.
+    keyboard.send_keys("^+d")
+    seen = wait_for(lambda: len(device.others), 1, timeout=20)
+    steps.check("Ctrl+Shift+D splits the pane and connects it", seen == 1, "a second connection",
+                f"{seen}")
+    if seen != 1:
+        return
+    pane = device.others[0]
+    time.sleep(1.5)
+    keyboard.send_keys("^+w")
+    if not answer(window, steps, "Ctrl+Shift+W on a connected split pane", "Cancel"):
+        return
+    time.sleep(1)
+    steps.check("Cancel keeps the split pane connected",
+                not pane.is_set() and not device.closed.is_set(), "both panes' connections open",
+                f"pane closed {pane.is_set()}, other closed {device.closed.is_set()}")
+    keyboard.send_keys("^+w")
+    if not answer(window, steps, "Ctrl+Shift+W on the split pane again", "Close"):
+        return
+    steps.check("Close ends the split pane's connection", pane.wait(10), "that connection closed",
+                "still open")
+    time.sleep(1)
+    steps.check("the other pane stays connected", not device.closed.is_set(), "its connection open",
+                "closed")
+
+    # Quit from the menu row.
+    in_front(window, app.process)
+    clicked = click_item(window, keyboard, "File", "Quit")
+    steps.check("File > Quit can be clicked", clicked, "the item", "not found")
+    if not clicked:
+        return
+    if not answer(window, steps, "File > Quit with a connected session", "Cancel",
+                  question="Quit linecon0\\?.*"):
+        return
+    time.sleep(2)
+    steps.check("Cancel leaves the app running", app.is_process_running(), "the program running",
+                "it exited")
+    steps.check("and the session connected", not device.closed.is_set(), "its connection open",
+                "closed")
+
+
 def start(exe):
     from pywinauto import Application
     app = Application(backend="uia").start(exe, timeout=30, wait_for_idle=False)
@@ -474,6 +557,14 @@ def run_once(binary, steps):
         with_sessions(app, window, keyboard, devices, steps)
         if len(sys.argv) > 2:
             steps_module.screenshot(os.path.abspath(sys.argv[2]))
+    finally:
+        app.kill()
+
+    # A third start for the close and quit questions, on one window with one session.
+    app, window = start(exe)
+    try:
+        in_front(window, app.process)
+        confirmations(app, window, keyboard, FakeDevice(), steps)
     finally:
         app.kill()
         for _ in range(20):

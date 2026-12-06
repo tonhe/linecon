@@ -37,8 +37,7 @@
   Dropped near the edge of a pane, in its own window or another, a tab's panes split that pane
   on that side instead, and the tab closes. The half it will take is shaded while hovering.
   The macOS menu bar's Window menu has Move Tab to Window too, with one item for each other
-  window, kept current as windows open and close. Tested headlessly only; the macOS menu itself
-  is checked only by the macOS build so far.
+  window, kept current as windows open and close. CI checks it in the real macOS menu bar.
   Panes not on screen in the window in front (windows behind it, tabs behind others) redraw
   their output about 20 times a second at most, so busy windows in the back do not slow typing.
 
@@ -112,7 +111,11 @@
 - The real window is driven with real input against real devices by `tests/gui`. 21 flows pass on Linux, on both
   drawing paths. On Windows and macOS, CI presses real keys in the real window and checks the bytes a device gets
   (`tests/desktop`). Started from Explorer, no console window shows; CI checks it by starting the program the way
-  Explorer does and watching every window shown (`tests/desktop/windows_launch.py`).
+  Explorer does and watching every window shown (`tests/desktop/windows_launch.py`). CI also reads every menu item
+  and its shortcut, checks which items grey out, moves tabs between windows from the Window menu, and answers the
+  close and quit questions (`tests/desktop/mac_menus.py`, `tests/desktop/windows_menus.py`).
+- On macOS, Quit linecon0 in the app menu and Cmd+Q ask first while a session is connected, as File > Quit does elsewhere.
+  The stock item used to quit at once.
 
 - Optional highlighting of link states and addresses in device output, per session.
 - "Customize…" under that setting lists the words it colours, grouped as good, warning and bad, with a box for each, separate boxes for IP and MAC addresses, a field to add your own word or phrase in a group, a sample line that shows the result, and "Reset to defaults". The choices are saved only when changed, so older versions are unaffected until then (#277).

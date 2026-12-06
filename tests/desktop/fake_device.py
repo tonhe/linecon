@@ -14,6 +14,9 @@ class FakeDevice:
         self.connected = threading.Event()
         self.closed = threading.Event()
         self.results = []
+        # Later connections to the same port, such as a split pane's: one Event each, set
+        # when that connection closes. Only the first connection's bytes are recorded.
+        self.others = []
         listener = socket.socket()
         listener.bind(("127.0.0.1", 0))
         listener.listen(1)
@@ -24,6 +27,7 @@ class FakeDevice:
         conn, _ = listener.accept()
         self.connected.set()
         self.conn = conn
+        threading.Thread(target=self._more, args=(listener,), daemon=True).start()
         if self.banner:
             conn.sendall(self.banner)
         while True:
@@ -37,6 +41,25 @@ class FakeDevice:
                 return
             with self.lock:
                 self.received.extend(data)
+
+    def _more(self, listener):
+        while True:
+            conn, _ = listener.accept()
+            closed = threading.Event()
+            self.others.append(closed)
+            threading.Thread(target=self._drain, args=(conn, closed), daemon=True).start()
+
+    def _drain(self, conn, closed):
+        if self.banner:
+            conn.sendall(self.banner)
+        while True:
+            try:
+                data = conn.recv(4096)
+            except ConnectionResetError:
+                data = b""
+            if not data:
+                closed.set()
+                return
 
     def send(self, data):
         """Sends bytes to the app, as if the device printed them."""

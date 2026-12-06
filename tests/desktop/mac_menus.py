@@ -1,6 +1,6 @@
 """Checks the native menu bar on macOS in the real window: every shortcut it shows, that the
-main shortcuts run once, which items are greyed out and marked, and that a tab moves between
-windows from the Window menu.
+main shortcuts run once, which items are greyed out and marked, that a tab moves between
+windows from the Window menu, and that closing a connected tab or pane, or quitting, asks first.
 
 The shortcuts come from crates/linecon/src/app/menus.rs, the one list the app itself reads, so a
 menu that drifts from it fails here with both texts. Menus are read and driven through System
@@ -379,6 +379,7 @@ def run_once(binary, steps):
     app = start(exe, steps)
     try:
         with_sessions(app.pid, devices, steps)
+        confirmations(app, devices, steps)
         if len(sys.argv) > 2:
             steps_module.screenshot(os.path.abspath(sys.argv[2]))
     finally:
@@ -508,6 +509,75 @@ def with_sessions(pid, devices, steps):
                 "1 window", f"{seen}")
     steps.check("the moved session stays connected", not any(d.closed.is_set() for d in devices),
                 "both connections open", "one closed")
+
+
+ASKS = "The session is connected"
+
+
+def answer(window, steps, what, button):
+    """Waits for the close question, then presses one of its buttons."""
+    steps.check(f"{what} asks first", bool(window.wait_text(ASKS)), f"{ASKS!r} on screen",
+                f"window texts {window.texts()[:40]}")
+    missing = window.press(button)
+    steps.check(f"the question's {button} button can be pressed", missing is None,
+                f"a {button!r} button", f"window texts {missing}")
+    steps.check(f"{button} puts the question away", window.wait_gone(ASKS), "the question gone",
+                "still on screen")
+
+
+def confirmations(app, devices, steps):
+    """Scenarios 5.1 and 5.2, on the two connected raw sessions with_sessions leaves open."""
+    window = Window(app.pid)
+    still_open = lambda: [d for d in devices if not d.closed.is_set()]
+
+    chord("w", "command down")
+    answer(window, steps, "Command+W on a connected session", "Cancel")
+    time.sleep(1)
+    steps.check("Cancel keeps the session connected", len(still_open()) == 2,
+                "both connections open", f"{len(still_open())} open")
+    chord("w", "command down")
+    answer(window, steps, "Command+W again", "Close")
+    wait_for(lambda: len(still_open()), 1)
+    steps.check("Close ends that session's connection, and only that one", len(still_open()) == 1,
+                "one connection left open", f"{len(still_open())} open")
+    if len(still_open()) != 1:
+        return
+    live = still_open()[0]
+
+    # A split pane opens a second connection to the same device. Closing it asks the same way.
+    chord("d", "command down")
+    seen = wait_for(lambda: len(live.others), 1, timeout=20)
+    steps.check("Command+D splits the pane and connects it", seen == 1, "a second connection",
+                f"{seen}")
+    if seen != 1:
+        return
+    pane = live.others[0]
+    time.sleep(1.5)
+    chord("w", "command down")
+    answer(window, steps, "Command+W on a connected split pane", "Cancel")
+    time.sleep(1)
+    steps.check("Cancel keeps the split pane connected", not pane.is_set() and not live.closed.is_set(),
+                "both panes' connections open", f"pane closed {pane.is_set()}, other closed {live.closed.is_set()}")
+    chord("w", "command down")
+    answer(window, steps, "Command+W on the split pane again", "Close")
+    steps.check("Close ends the split pane's connection", pane.wait(10), "that connection closed",
+                "still open")
+    time.sleep(1)
+    steps.check("the other pane stays connected", not live.closed.is_set(), "its connection open",
+                "closed")
+
+    # Quit from the menu, through its shortcut.
+    chord("q", "command down")
+    hit = window.wait_text("Quit linecon0?")
+    steps.check("Command+Q with a connected session asks first", bool(hit), "'Quit linecon0?' on screen",
+                f"window texts {window.texts()[:40]}")
+    missing = window.press("Cancel")
+    steps.check("the quit question's Cancel button can be pressed", missing is None,
+                "a 'Cancel' button", f"window texts {missing}")
+    time.sleep(2)
+    steps.check("Cancel leaves the app running", app.poll() is None, "the program running",
+                f"it exited with {app.returncode}")
+    steps.check("and the session connected", not live.closed.is_set(), "its connection open", "closed")
 
 
 def leftovers():

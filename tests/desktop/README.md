@@ -61,6 +61,13 @@ and Command+O brings the Session Manager window to the front with the keyboard i
 That last check reads the Session Manager's own accessibility tree, which eframe only builds for
 the main window without the patch in `vendor/eframe`.
 
+A second start opens two raw sessions against `fake_device.py`. Session > Reconnect is enabled
+and Log Session's check mark follows each click. Window > Move Tab to New Window opens a second
+window, and Move Tab to Window then lists the main window and moves the tab back. The close
+and quit questions come last: Command+W on a connected session asks, Cancel keeps it connected
+and Close ends it. A split pane (Command+D) asks the same way, and Command+Q asks before quitting,
+with Cancel leaving the app running.
+
     python3 tests/desktop/mac_menus.py target/release/linecon menus-screen.png   # uses mac_dialogs.py's helpers; needs Accessibility
 
 ## Menu checks (Windows)
@@ -70,6 +77,24 @@ Automation, and checks that each shortcut in `menus.rs` shows on its item as Win
 (Ctrl+Shift+T, Ctrl+Tab, Alt+Right). Each item's screen reader name is its label followed by
 its shortcut. Then it presses Ctrl+Shift+T, Ctrl+Shift+K, Ctrl+Shift+I and Ctrl+Shift+O once each, judged as
 on macOS. A window from another program in front of the app exits 2.
+
+With no session, the items that need one are disabled and the rest are enabled. A second start
+draws on the GPU path, opens two raw sessions, moves one tab to a window of its own, and moves
+the other after it from Window > Move Tab to Window. A third start checks the close and quit
+questions: Cancel on Ctrl+Shift+W keeps the session, a split pane (Ctrl+Shift+D) asks and
+Close ends only its connection, and File > Quit asks, with Cancel leaving the app running.
+`windows_keys.py` checks that confirming Ctrl+Shift+W closes the tab.
+
+| Check | Windows | macOS |
+|---|---|---|
+| Every shortcut shows on its menu item | automated | automated |
+| Main shortcuts run once | automated | automated |
+| Items that need a session are greyed out without one | automated | automated |
+| Sidebar check marks follow the sidebar | not checked yet (#499) | automated |
+| Log Session check mark follows logging | not checked yet (#499) | automated |
+| Move Tab to New Window, Move Tab to Window | automated | automated |
+| Close a connected tab or pane: asks, Cancel keeps it, Close ends it | automated | automated |
+| Quit with a connected session asks, Cancel keeps the app running | automated | automated |
 
     python tests/desktop/windows_menus.py target/release/linecon.exe menus-screen.png   # pip install pywinauto
 
