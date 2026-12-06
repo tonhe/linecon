@@ -201,6 +201,18 @@ def top_windows(pid):
     return titles
 
 
+def other_title(pid, main):
+    """The title of the app's visible window that is not the main one."""
+    from pywinauto import Desktop
+    for w in Desktop(backend="uia").windows(process=pid):
+        try:
+            if w.is_visible() and w.handle != main:
+                return w.window_text()
+        except Exception:
+            continue
+    return ""
+
+
 def wait_for(read, wanted, timeout=10):
     """Reads until the value is the wanted one or the time is up. Returns the last value."""
     end = time.time() + timeout
@@ -258,7 +270,7 @@ def with_sessions(app, window, keyboard, devices, steps):
     steps.check("Move Tab to New Window makes a second window", seen == 2, "2 windows", f"{titles}")
     if seen != 2:
         return
-    other = next((t for t in titles if t != "linecon0"), "")
+    other = other_title(pid, window.handle)
     name = other.removesuffix(" - linecon0")
 
     # The new window comes to the front; the menu row is in the main one.
@@ -391,9 +403,10 @@ def start(exe):
     from pywinauto import Application
     app = Application(backend="uia").start(exe, timeout=30, wait_for_idle=False)
     run["pid"] = app.process
-    window = app.window(title="linecon0")
-    window.wait("visible ready", timeout=60)
-    return app, window
+    # The title follows the active session ("name - linecon0"), so hold the window by handle.
+    found = app.window(title_re="(.* - )?linecon0$")
+    found.wait("visible ready", timeout=60)
+    return app, app.window(handle=found.handle)
 
 
 def run_once(binary, steps):
