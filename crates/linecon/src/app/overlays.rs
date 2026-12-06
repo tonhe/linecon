@@ -181,7 +181,37 @@ impl App {
                 }
                 panes
             }
+            CloseAsk::TabsAround { of, right_only } => self
+                .tabs_around(of, right_only)
+                .into_iter()
+                .flatten()
+                .collect(),
         }
+    }
+
+    /// The panes of each tab that `TabsAround` closes, tab by tab.
+    fn tabs_around(&self, of: PaneId, right_only: bool) -> Vec<Vec<PaneId>> {
+        let mut out = Vec::new();
+        for window in &self.windows {
+            let all: Vec<Vec<PaneId>> = window
+                .tabs
+                .iter()
+                .map(|tab| {
+                    let mut found = Vec::new();
+                    tab.layout.panes(&mut found);
+                    found
+                })
+                .collect();
+            let Some(at) = all.iter().position(|panes| panes.contains(&of)) else {
+                continue;
+            };
+            for (index, panes) in all.into_iter().enumerate() {
+                if index != at && (!right_only || index > at) {
+                    out.push(panes);
+                }
+            }
+        }
+        out
     }
 
     /// Closes at once when nothing connected would be lost, and asks first otherwise.
@@ -206,6 +236,16 @@ impl App {
                 }
             }
             CloseAsk::Pane(id) => self.close_pane(id),
+            CloseAsk::TabsAround { of, right_only } => {
+                for tab in self.tabs_around(of, right_only) {
+                    if let Some(first) = tab.first() {
+                        self.remember_tab_holding(*first, false);
+                    }
+                    for id in tab {
+                        self.close_pane(id);
+                    }
+                }
+            }
             CloseAsk::Tab(first) => {
                 self.remember_tab_holding(first, false);
                 for id in self.panes_for(ask) {
@@ -248,6 +288,10 @@ impl App {
         };
         let (question, answer) = match ask {
             CloseAsk::Quit => (format!("Quit linecon0? {}", sessions(connected)), "Quit"),
+            CloseAsk::TabsAround { .. } => (
+                format!("Close these tabs? {}", sessions(connected)),
+                "Close",
+            ),
             CloseAsk::Tab(_) if connected > 1 => {
                 (format!("Close this tab? {}", sessions(connected)), "Close")
             }
@@ -434,6 +478,7 @@ impl App {
             Command::ClearScreenAndScrollback,
         );
         add("Reconnect", &shortcut("R"), Command::Reconnect);
+        add("Disconnect", "", Command::Disconnect);
         let break_keys = shortcut("J");
         add("Send break", &break_keys, Command::SendBreak);
         add("File browser (SFTP)", &shortcut("S"), Command::ToggleFiles);

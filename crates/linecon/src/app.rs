@@ -64,6 +64,7 @@ pub use test_hooks::{cached_log_folder_problem_for_test, log_folder_problem_for_
 
 use agent::*;
 use cards::*;
+#[cfg(not(test))]
 use files::*;
 use imported_passwords::*;
 use logins::*;
@@ -424,6 +425,11 @@ enum CloseAsk {
     Pane(PaneId),
     /// A tab, by its first pane, since tab numbers shift.
     Tab(PaneId),
+    /// The other tabs of a window, or only those to the right of the one holding this pane.
+    TabsAround {
+        of: PaneId,
+        right_only: bool,
+    },
 }
 
 #[derive(Clone, PartialEq)]
@@ -458,6 +464,8 @@ pub(crate) enum Command {
     /// Drops the screen and the lines above it.
     ClearScreenAndScrollback,
     Reconnect,
+    /// Ends the connection and keeps the tab and its text, as if the far end had closed.
+    Disconnect,
     Search,
     GlobalSettings,
     /// Changes the passphrase of the encrypted file that holds saved passwords.
@@ -616,6 +624,9 @@ pub struct App {
     change_passphrase: Option<overlays::ChangePassphrase>,
     /// The login a Delete is waiting on an answer for.
     delete_login_ask: Option<Id>,
+    /// A typed password that closing the settings sheet would drop: the login it is for, and
+    /// the session to open once the sheet has closed.
+    unsaved_password_ask: Option<(Id, Option<Id>)>,
     /// The host keys the engine checks against, for the list in the SSH settings. `None`
     /// when the file could not be read.
     known_hosts: Option<Arc<linecon_engine::hostkeys::KnownHostsFile>>,
@@ -788,6 +799,8 @@ pub struct App {
     revealed: Option<std::path::PathBuf>,
     /// The folder last picked in "Download to...", kept for the rest of the run.
     last_download_dir: Option<std::path::PathBuf>,
+    /// How many bells asked for a sound, counted for tests.
+    bell_sounds: u32,
     /// A "Download to..." chooser that is open: the pane, row and kind it is for, and its channel.
     download_pick: Option<(
         PaneId,
@@ -795,6 +808,16 @@ pub struct App {
         bool,
         std::sync::mpsc::Receiver<std::path::PathBuf>,
     )>,
+    /// The egui context of the last frame, so a dialog thread can wake the window.
+    frame_ctx: Option<egui::Context>,
+    /// A save dialog for an export that is open: what is being exported, and its channel.
+    export_pick: Option<(
+        transfer::ExportKind,
+        std::sync::mpsc::Receiver<std::path::PathBuf>,
+    )>,
+    /// What the export save dialog answers in tests, which cannot show one. None is a cancel.
+    #[cfg(test)]
+    chosen_export_path_for_test: Option<std::path::PathBuf>,
     /// An Upload file chooser that is open: the pane it is for, and its channel.
     upload_pick: Option<(PaneId, std::sync::mpsc::Receiver<std::path::PathBuf>)>,
     /// What the upload chooser answers in tests.
@@ -1164,7 +1187,12 @@ impl App {
             #[cfg(test)]
             revealed: None,
             last_download_dir: None,
+            bell_sounds: 0,
             download_pick: None,
+            export_pick: None,
+            frame_ctx: None,
+            #[cfg(test)]
+            chosen_export_path_for_test: None,
             upload_pick: None,
             #[cfg(test)]
             chosen_upload_file_for_test: None,
@@ -1187,6 +1215,7 @@ impl App {
             unlock: None,
             change_passphrase: None,
             delete_login_ask: None,
+            unsaved_password_ask: None,
             known_hosts,
             host_key_list: None,
             host_key_search: String::new(),
@@ -1876,21 +1905,36 @@ impl App {
     }
 
     fn split_focused(&mut self, vertical: bool) {
-        let Some(focused) = self.focused_pane() else {
-            return;
-        };
-        let Some(spec) = self.panes.get(&focused).map(|e| e.pane.spec.clone()) else {
-            return;
-        };
+        if let Some(new) = self.split_tab(self.active_tab(), vertical) {
+            // Like a new tab, the new pane gets the keyboard from whatever had it.
+            self.claim_keyboard = Some(new);
+            self.claim_fresh = true;
+        }
+    }
+
+    /// Splits the focused pane of tab `index`, which need not be the one in front.
+    fn split_tab(&mut self, index: usize, vertical: bool) -> Option<PaneId> {
+        let focused = self.tabs().get(index).map(|t| t.focused)?;
+        let spec = self.panes.get(&focused).map(|e| e.pane.spec.clone())?;
         let repaint = self.repaint.clone().unwrap_or_else(|| Arc::new(|| {}));
         let new = self.add_pane(Pane::new(spec, repaint));
-        let tab = self.current_tab_mut().expect("a tab in front");
+        let tab = &mut self.tabs_mut()[index];
         tab.layout.split(focused, new, vertical);
         tab.focused = new;
         tab.zoomed = None;
-        // Like a new tab, the new pane gets the keyboard from whatever had it.
-        self.claim_keyboard = Some(new);
-        self.claim_fresh = true;
+        Some(new)
+    }
+
+    /// Opens the session of tab `index` again in a new tab.
+    fn duplicate_tab(&mut self, index: usize) {
+        let spec = self
+            .tabs()
+            .get(index)
+            .and_then(|t| self.panes.get(&t.focused))
+            .map(|e| e.pane.spec.clone());
+        if let Some(spec) = spec {
+            self.open_in_new_tab(spec);
+        }
     }
 
     fn close_pane(&mut self, id: PaneId) {
@@ -2058,6 +2102,11 @@ impl App {
             Command::Reconnect => {
                 if let Some(entry) = focused.and_then(|id| self.panes.get_mut(&id)) {
                     entry.pane.connect();
+                }
+            }
+            Command::Disconnect => {
+                if let Some(entry) = focused.and_then(|id| self.panes.get_mut(&id)) {
+                    entry.pane.disconnect();
                 }
             }
             Command::Search => {
@@ -2474,6 +2523,39 @@ impl App {
         }
     }
 
+    /// The work `show_frame` does that is not drawing, for when there is no ui pass because
+    /// the window is hidden. Sessions reconnect, agent input reaches its pane, changes are
+    /// saved and update checks finish. Each of these is safe to run twice in one frame, which
+    /// happens when another window keeps the ui pass running.
+    pub(crate) fn tick_while_hidden(&mut self, ctx: &egui::Context) {
+        if self.repaint.is_none() {
+            let repaint_ctx = ctx.clone();
+            self.repaint = Some(Arc::new(move || repaint_ctx.request_repaint()));
+        }
+        if let Some(what) = self.start_open.take() {
+            self.open_on_start(&what);
+        }
+        self.check_saved();
+        self.continue_reopening();
+        for entry in self.panes.values_mut() {
+            entry.pane.tick_reconnect();
+            if entry.pane.reconnect_at.is_some() {
+                ctx.request_repaint_after(Duration::from_millis(500));
+            }
+        }
+        if self.held_elsewhere && !self.reload_waiting {
+            if self.last_lock_try.elapsed() >= LOCK_RECHECK {
+                self.retake_lock(false);
+            }
+            ctx.request_repaint_after(LOCK_RECHECK);
+        }
+        self.commit_logins();
+        self.sync_agent_server(ctx);
+        self.poll_imported_passwords();
+        self.poll_updates();
+        self.save_after_pause(ctx);
+    }
+
     fn show_frame(&mut self, ui: &mut Ui) {
         let ctx = ui.ctx().clone();
         self.frame_stats.count(&ctx);
@@ -2691,6 +2773,7 @@ impl App {
         self.imported_passphrase_overlay(ctx, chrome);
         self.agent_proposal_overlay(ctx, chrome);
         self.delete_login_overlay(ctx, chrome);
+        self.unsaved_password_overlay(ctx, chrome);
         self.forget_key_overlay(ctx, chrome);
         self.close_ask_overlay(ctx, chrome);
         self.unsaved_overlay(ctx, chrome);
@@ -2707,8 +2790,17 @@ impl App {
 }
 
 impl eframe::App for App {
+    // eframe calls this before every `ui`, and alone while the window is minimized or covered.
+    fn logic(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
+        if ctx.input(|i| i.viewport().visible()) == Some(false) {
+            self.tick_while_hidden(ctx);
+        }
+    }
+
     fn ui(&mut self, ui: &mut Ui, _frame: &mut eframe::Frame) {
         self.take_picked_download_folder(ui.ctx());
+        self.frame_ctx = Some(ui.ctx().clone());
+        self.take_picked_export_path(ui.ctx());
         self.take_picked_upload_file(ui.ctx());
         self.show(ui);
     }

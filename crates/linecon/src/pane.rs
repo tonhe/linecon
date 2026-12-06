@@ -679,6 +679,14 @@ impl Pane {
         self.shared.status.lock().unwrap().clone()
     }
 
+    /// Why the session ended, when it has and said so.
+    pub fn status_reason(&self) -> Option<String> {
+        match self.status() {
+            Status::Closed { reason } => reason,
+            _ => None,
+        }
+    }
+
     /// The saved key passphrase was sent and the key asked again.
     pub fn saved_key_failed(&self) -> bool {
         self.shared.saved_key_failed.load(Ordering::SeqCst)
@@ -755,6 +763,21 @@ impl Pane {
         if let Some(session) = &self.session {
             session.answer_hostkey(verdict);
         }
+    }
+
+    /// Ends the connection and keeps the tab and its text, like a session the far end closed.
+    /// It does not start the automatic reconnect; Reconnect brings the session back.
+    pub fn disconnect(&mut self) {
+        self.stop_pump();
+        self.lookup_generation += 1;
+        self.waiting_on_lookup = None;
+        self.reconnect_at = None;
+        self.retry_stopped = true;
+        *self.shared.pending.lock().unwrap() = None;
+        *self.shared.refusal.lock().unwrap() = Refusal::None;
+        *self.shared.status.lock().unwrap() = Status::Closed {
+            reason: Some("You disconnected this session.".to_string()),
+        };
     }
 
     /// Stop the countdown for this tab. The tab and its scrollback stay; the saved
