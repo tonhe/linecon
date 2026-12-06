@@ -2196,6 +2196,77 @@ fn a_prompt_in_a_narrow_split_pane_fits_the_window() {
     }
 }
 
+/// Two narrow split panes asking at once draw their cards on the same spot of the window.
+/// Both questions can still be answered, one after the other (#212).
+#[test]
+fn two_narrow_panes_asking_at_once_can_both_be_answered() {
+    let mut s = sample();
+    s.app.add_demo_tab("core-sw1", Some(s.core_sw), b"");
+    s.app.split_demo(b"");
+    let mut h = Harness::builder()
+        .with_size(egui::vec2(560.0, 380.0))
+        .with_pixels_per_point(2.0)
+        .with_max_steps(8)
+        .build_ui_state(|ui, app: &mut App| app.show(ui), s.app);
+    h.run_steps(3);
+    let mut panes = h.state().window_pane_rects_for_test(0);
+    panes.sort_by(|a, b| a.1.min.x.total_cmp(&b.1.min.x));
+    let ids = [panes[0].0, panes[1].0];
+    for id in ids {
+        h.state_mut().demo_pending_on(
+            id,
+            Pending::Prompt(Prompt {
+                name: None,
+                instruction: None,
+                from_server: false,
+                error: None,
+                fields: vec![PromptField {
+                    text: "admin@sw1's password: ".into(),
+                    echo: false,
+                    hover: None,
+                }],
+            }),
+        );
+    }
+    h.run_steps(3);
+    for round in 0..2 {
+        let open = ids
+            .iter()
+            .filter(|id| !h.state().pane_pending_is_none_for_test(**id))
+            .count();
+        assert_eq!(open, 2 - round, "round {round}");
+        let buttons = h.query_all_by_label("Continue").count();
+        assert!(buttons >= 1, "no Continue button in round {round}");
+        let button = h
+            .query_all_by_label("Continue")
+            .last()
+            .expect("a button")
+            .rect();
+        // The card drawn last is the one in front, so it is the one a click reaches.
+        h.hover_at(button.center());
+        h.run_steps(1);
+        h.input_mut().events.push(egui::Event::PointerButton {
+            pos: button.center(),
+            button: egui::PointerButton::Primary,
+            pressed: true,
+            modifiers: egui::Modifiers::NONE,
+        });
+        h.step();
+        h.input_mut().events.push(egui::Event::PointerButton {
+            pos: button.center(),
+            button: egui::PointerButton::Primary,
+            pressed: false,
+            modifiers: egui::Modifiers::NONE,
+        });
+        h.run_steps(3);
+        let left = ids
+            .iter()
+            .filter(|id| !h.state().pane_pending_is_none_for_test(**id))
+            .count();
+        assert_eq!(left, 1 - round, "a click answered one question (round {round})");
+    }
+}
+
 fn listening_peer() -> u16 {
     use std::io::Read;
     let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
