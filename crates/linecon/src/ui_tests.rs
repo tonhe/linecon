@@ -528,6 +528,48 @@ fn every_builtin_theme_renders() {
     }
 }
 
+/// Steps `h` until the focused terminal shows `text`. Every session in the process shares
+/// one engine thread, and time it spends on other tests' work does not count against
+/// `patience`.
+fn wait_for_screen(h: &mut Harness<'_, App>, text: &str, patience: std::time::Duration) {
+    let mut patience = crate::test_wait::Patience::new(patience);
+    while !h.state().focused_screen_contains(text) {
+        assert!(patience.left(), "never showed {text}");
+        h.step();
+        std::thread::sleep(std::time::Duration::from_millis(20));
+    }
+}
+
+/// Output still reaches the screen in time while another test holds the engine thread.
+#[test]
+fn waiting_for_output_outlasts_a_held_engine() {
+    use std::io::Write;
+    use std::time::Duration;
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let port = listener.local_addr().unwrap().port();
+    let (accepted, go) = (std::sync::mpsc::channel(), std::sync::mpsc::channel::<()>());
+    std::thread::spawn(move || {
+        let (mut stream, _) = listener.accept().unwrap();
+        accepted.0.send(()).unwrap();
+        go.1.recv().unwrap();
+        stream.write_all(b"ready\r\n").unwrap();
+        std::thread::sleep(Duration::from_secs(30));
+    });
+    let mut app = App::new(location());
+    app.quick_open(&format!("raw://127.0.0.1:{port}"));
+    let mut h = harness(app);
+    let mut patience = crate::test_wait::Patience::new(Duration::from_secs(20));
+    while accepted.1.try_recv().is_err() {
+        assert!(patience.left(), "never connected");
+        h.step();
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    // The output arrives while the engine is busy elsewhere, so it waits for the hold.
+    hold_the_engine(Duration::from_secs(6));
+    go.0.send(()).unwrap();
+    wait_for_screen(&mut h, "ready", Duration::from_secs(5));
+}
+
 /// Keys pressed in the window reach a real connection, and its output reaches
 /// the grid. This goes through the whole stack, PuTTY included.
 #[test]
@@ -551,15 +593,7 @@ fn typing_reaches_the_peer_and_output_reaches_the_screen() {
     let mut app = App::new(location());
     app.quick_open(&format!("raw://127.0.0.1:{port}"));
     let mut h = harness(app);
-    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(20);
-    while !h.state().focused_screen_contains("ready") {
-        assert!(
-            std::time::Instant::now() < deadline,
-            "output never reached the grid"
-        );
-        h.step();
-        std::thread::sleep(std::time::Duration::from_millis(20));
-    }
+    wait_for_screen(&mut h, "ready", std::time::Duration::from_secs(20));
     h.step();
     h.key_press_modifiers(egui::Modifiers::CTRL, egui::Key::Z);
     h.key_press(egui::Key::ArrowUp);
@@ -582,7 +616,7 @@ fn saved_password_logs_in_without_asking() {
     use linecon_engine::HostKeyVerdict;
     use std::process::Command;
     use std::sync::Arc;
-    use std::time::{Duration, Instant};
+    use std::time::Duration;
     use zeroize::Zeroizing;
 
     let docker = |args: &[&str]| -> Option<String> {
@@ -668,9 +702,9 @@ fn saved_password_logs_in_without_asking() {
 
     // Right password: only the host key is asked.
     let pane = run("lab-password");
-    let deadline = Instant::now() + Duration::from_secs(30);
+    let mut patience = crate::test_wait::Patience::new(Duration::from_secs(30));
     loop {
-        assert!(Instant::now() < deadline, "never went live");
+        assert!(patience.left(), "never went live");
         let pending = pane.shared.pending.lock().unwrap().clone();
         match pending {
             Some(Pending::HostKey(_)) => pane.answer_hostkey(HostKeyVerdict::AcceptOnce),
@@ -686,9 +720,9 @@ fn saved_password_logs_in_without_asking() {
 
     // Wrong password: tried once, then the user is asked.
     let pane = run("wrong-password");
-    let deadline = Instant::now() + Duration::from_secs(30);
+    let mut patience = crate::test_wait::Patience::new(Duration::from_secs(30));
     loop {
-        assert!(Instant::now() < deadline, "the user was never asked");
+        assert!(patience.left(), "the user was never asked");
         let pending = pane.shared.pending.lock().unwrap().clone();
         match pending {
             Some(Pending::HostKey(_)) => pane.answer_hostkey(HostKeyVerdict::AcceptOnce),
@@ -784,9 +818,9 @@ fn stop_retrying_keeps_the_tab_and_ends_the_countdown() {
     h.run_steps(3);
     h.state_mut().quick_open(&format!("raw://127.0.0.1:{port}"));
     h.state_mut().set_focused_auto_reconnect_for_test();
-    let deadline = Instant::now() + Duration::from_secs(20);
+    let mut patience = crate::test_wait::Patience::new(Duration::from_secs(20));
     while !h.state().focused_retry_pending_for_test() {
-        assert!(Instant::now() < deadline, "no retry was ever scheduled");
+        assert!(patience.left(), "no retry was ever scheduled");
         h.step();
         std::thread::sleep(Duration::from_millis(20));
     }
@@ -813,9 +847,9 @@ fn stop_retrying_keeps_the_tab_and_ends_the_countdown() {
     assert!(h.state().focused_screen_contains("last words"));
     // Reconnecting by hand turns retrying back on.
     h.get_by_label("Reconnect").click();
-    let deadline = Instant::now() + Duration::from_secs(10);
+    let mut patience = crate::test_wait::Patience::new(Duration::from_secs(10));
     while rx.try_recv().is_err() {
-        assert!(Instant::now() < deadline, "Reconnect did not connect");
+        assert!(patience.left(), "Reconnect did not connect");
         h.step();
         std::thread::sleep(Duration::from_millis(20));
     }
@@ -992,7 +1026,7 @@ fn legacy_toggle_reaches_an_ssh1_only_device() {
     use linecon_engine::HostKeyVerdict;
     use std::process::Command;
     use std::sync::Arc;
-    use std::time::{Duration, Instant};
+    use std::time::Duration;
     use zeroize::Zeroizing;
 
     let docker = |args: &[&str]| -> Option<String> {
@@ -1070,13 +1104,9 @@ fn legacy_toggle_reaches_an_ssh1_only_device() {
         })),
     };
     let mut pane = Pane::new(spec, Arc::new(|| {}));
-    let deadline = Instant::now() + Duration::from_secs(30);
+    let mut patience = crate::test_wait::Patience::new(Duration::from_secs(30));
     while pane.status() != Status::Live {
-        assert!(
-            Instant::now() < deadline,
-            "never connected: {:?}",
-            pane.status()
-        );
+        assert!(patience.left(), "never connected: {:?}", pane.status());
         let pending = pane.shared.pending.lock().unwrap().clone();
         if let Some(Pending::HostKey(_)) = pending {
             pane.answer_hostkey(HostKeyVerdict::AcceptOnce);
@@ -1405,7 +1435,7 @@ fn file_browser_moves_files_against_the_legacy_server() {
     use linecon_engine::HostKeyVerdict;
     use std::process::Command;
     use std::sync::Arc;
-    use std::time::{Duration, Instant};
+    use std::time::Duration;
     use zeroize::Zeroizing;
 
     let docker = |args: &[&str]| -> Option<String> {
@@ -1470,9 +1500,9 @@ fn file_browser_moves_files_against_the_legacy_server() {
         Arc::new(|| {}),
     );
     let wait_idle = |pane: &mut SftpPane| {
-        let deadline = Instant::now() + Duration::from_secs(30);
+        let mut patience = crate::test_wait::Patience::new(Duration::from_secs(30));
         loop {
-            assert!(Instant::now() < deadline, "the browser never settled");
+            assert!(patience.left(), "the browser never settled");
             let question = pane.state.lock().unwrap().question.clone();
             match question {
                 Some(Question::HostKey(_)) => pane.answer_host_key(HostKeyVerdict::AcceptOnce),
@@ -2773,7 +2803,7 @@ fn real_devices_through_the_window_path() {
     use crate::pane::{Pane, PaneSpec, Status};
     use linecon_engine::HostKeyVerdict;
     use std::sync::Arc;
-    use std::time::{Duration, Instant};
+    use std::time::Duration;
     use zeroize::Zeroizing;
 
     let lab = std::env::var("LINECON_LAB").expect("LINECON_LAB=name,host,user,password;...");
@@ -2806,9 +2836,9 @@ fn real_devices_through_the_window_path() {
         };
         assert!(!spec.accept_weak, "this must test default settings");
         let pane = Pane::new(spec, Arc::new(|| {}));
-        let deadline = Instant::now() + Duration::from_secs(40);
+        let mut patience = crate::test_wait::Patience::new(Duration::from_secs(40));
         while pane.status() != Status::Live {
-            assert!(Instant::now() < deadline, "{name}: {:?}", pane.status());
+            assert!(patience.left(), "{name}: {:?}", pane.status());
             let pending = pane.shared.pending.lock().unwrap().clone();
             match pending {
                 Some(Pending::HostKey(_)) => pane.answer_hostkey(HostKeyVerdict::AcceptOnce),
@@ -2823,13 +2853,13 @@ fn real_devices_through_the_window_path() {
             std::thread::sleep(Duration::from_millis(20));
         }
         pane.send(b"show version\r");
-        let deadline = Instant::now() + Duration::from_secs(20);
+        let mut patience = crate::test_wait::Patience::new(Duration::from_secs(20));
         let shown = loop {
             let text = pane.shared.core.lock().unwrap().text_with_scrollback(500);
             if text.to_lowercase().contains("version") && text.lines().count() > 3 {
                 break text;
             }
-            assert!(Instant::now() < deadline, "{name} showed: {text}");
+            assert!(patience.left(), "{name} showed: {text}");
             std::thread::sleep(Duration::from_millis(50));
         };
         println!(
@@ -4228,8 +4258,8 @@ fn a_failed_lookup_closes_only_that_session() {
         "connect waited for the lookup"
     );
     assert_eq!(pane.status(), Status::Connecting);
-    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(20);
-    while pane.status() == Status::Connecting && std::time::Instant::now() < deadline {
+    let mut patience = crate::test_wait::Patience::new(std::time::Duration::from_secs(20));
+    while pane.status() == Status::Connecting && patience.left() {
         pane.tick_reconnect();
         std::thread::sleep(std::time::Duration::from_millis(20));
     }
@@ -4297,8 +4327,8 @@ fn a_jump_host_is_looked_up_before_the_shared_thread_sees_it() {
     let mut pane = Pane::new(spec, std::sync::Arc::new(|| {}));
     pane.look_up = no_such_host;
     pane.connect();
-    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(20);
-    while pane.status() == Status::Connecting && std::time::Instant::now() < deadline {
+    let mut patience = crate::test_wait::Patience::new(std::time::Duration::from_secs(20));
+    while pane.status() == Status::Connecting && patience.left() {
         pane.tick_reconnect();
         std::thread::sleep(std::time::Duration::from_millis(20));
     }
@@ -5397,7 +5427,7 @@ fn the_trust_setting_only_covers_new_hosts() {
     use linecon_engine::HostKeyVerdict;
     use std::process::Command;
     use std::sync::Arc;
-    use std::time::{Duration, Instant};
+    use std::time::Duration;
     use zeroize::Zeroizing;
 
     /// Remembers keys, and claims anything at this address has changed.
@@ -5493,9 +5523,9 @@ fn the_trust_setting_only_covers_new_hosts() {
     };
 
     let pane = run("127.0.0.1");
-    let deadline = Instant::now() + Duration::from_secs(30);
+    let mut patience = crate::test_wait::Patience::new(Duration::from_secs(30));
     while pane.status() != Status::Live {
-        assert!(Instant::now() < deadline, "{:?}", pane.status());
+        assert!(patience.left(), "{:?}", pane.status());
         assert!(
             pane.shared.pending.lock().unwrap().is_none(),
             "a new host was asked about"
@@ -5509,10 +5539,10 @@ fn the_trust_setting_only_covers_new_hosts() {
     drop(pane);
 
     let pane = run("127.0.0.2");
-    let deadline = Instant::now() + Duration::from_secs(30);
+    let mut patience = crate::test_wait::Patience::new(Duration::from_secs(30));
     loop {
         assert!(
-            Instant::now() < deadline,
+            patience.left(),
             "never asked about a changed key: {:?}",
             pane.status()
         );
@@ -5973,9 +6003,9 @@ fn the_first_key_after_a_field_closes_reaches_the_device() {
     h.run_steps(3);
     h.state_mut().quick_open(&format!("raw://127.0.0.1:{port}"));
     // A busy machine can take a while to connect, and typing before then proves nothing.
-    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(20);
+    let mut patience = crate::test_wait::Patience::new(std::time::Duration::from_secs(20));
     while rx.try_recv().is_err() {
-        assert!(std::time::Instant::now() < deadline, "never connected");
+        assert!(patience.left(), "never connected");
         h.step();
         std::thread::sleep(std::time::Duration::from_millis(20));
     }
@@ -6621,12 +6651,7 @@ fn alt_and_a_letter_reaches_the_peer_once() {
     let mut app = App::new(location());
     app.quick_open(&format!("raw://127.0.0.1:{port}"));
     let mut h = harness(app);
-    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(20);
-    while !h.state().focused_screen_contains("ready") {
-        assert!(std::time::Instant::now() < deadline, "never connected");
-        h.step();
-        std::thread::sleep(std::time::Duration::from_millis(20));
-    }
+    wait_for_screen(&mut h, "ready", std::time::Duration::from_secs(20));
     h.step();
     // What egui-winit hands over for Alt+B: the key, then the letter as text.
     h.event(egui::Event::Key {
@@ -7503,12 +7528,7 @@ fn quick_ctrl_insert_copies_and_ctrl_v_with_a_picture_still_reaches_the_peer() {
     let mut app = App::new(location());
     app.quick_open(&format!("raw://127.0.0.1:{port}"));
     let mut h = harness(app);
-    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(20);
-    while !h.state().focused_screen_contains("ready") {
-        assert!(std::time::Instant::now() < deadline, "never connected");
-        h.step();
-        std::thread::sleep(std::time::Duration::from_millis(20));
-    }
+    wait_for_screen(&mut h, "ready", std::time::Duration::from_secs(20));
     h.step();
     // Ctrl as egui-winit reports it off macOS: also the command key.
     let ctrl = egui::Modifiers::CTRL | egui::Modifiers::COMMAND;
@@ -7574,12 +7594,7 @@ fn ctrl_shift_v_pastes_when_the_text_arrives_a_frame_late() {
     let mut app = App::new(location());
     app.quick_open(&format!("raw://127.0.0.1:{port}"));
     let mut h = harness(app);
-    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(20);
-    while !h.state().focused_screen_contains("ready") {
-        assert!(std::time::Instant::now() < deadline, "never connected");
-        h.step();
-        std::thread::sleep(std::time::Duration::from_millis(20));
-    }
+    wait_for_screen(&mut h, "ready", std::time::Duration::from_secs(20));
     h.step();
     let ctrl = egui::Modifiers::CTRL | egui::Modifiers::COMMAND;
     let ctrl_shift = ctrl | egui::Modifiers::SHIFT;
@@ -7650,12 +7665,7 @@ fn logging_starts_and_stops_on_an_open_tab() {
     h.state_mut()
         .quick_open_unlogged(&format!("raw://127.0.0.1:{port}"));
     let wait = |h: &mut Harness<'_, App>, text: &str| {
-        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(20);
-        while !h.state().focused_screen_contains(text) {
-            assert!(std::time::Instant::now() < deadline, "never showed {text}");
-            h.step();
-            std::thread::sleep(std::time::Duration::from_millis(20));
-        }
+        wait_for_screen(h, text, std::time::Duration::from_secs(20));
     };
     tx.send(b"before\r\n".to_vec()).unwrap();
     wait(&mut h, "before");
@@ -7725,12 +7735,7 @@ fn connect_logged(h: &mut Harness<'static, App>, banner: &'static str) {
     });
     h.state_mut()
         .quick_open_logged(&format!("raw://127.0.0.1:{port}"));
-    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(20);
-    while !h.state().focused_screen_contains(banner) {
-        assert!(std::time::Instant::now() < deadline, "never connected");
-        h.step();
-        std::thread::sleep(std::time::Duration::from_millis(20));
-    }
+    wait_for_screen(h, banner, std::time::Duration::from_secs(20));
     h.run_steps(3);
 }
 
@@ -8442,7 +8447,7 @@ fn a_key_passphrase_is_never_sent_as_a_password() {
     use linecon_engine::HostKeyVerdict;
     use std::process::Command;
     use std::sync::Arc;
-    use std::time::{Duration, Instant};
+    use std::time::Duration;
 
     let dir = std::env::temp_dir().join(format!("linecon-key-pass-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&dir);
@@ -8556,10 +8561,10 @@ fn a_key_passphrase_is_never_sent_as_a_password() {
     let mut pane = Pane::new(spec, Arc::new(|| {}));
 
     let mut converted = false;
-    let deadline = Instant::now() + Duration::from_secs(30);
+    let mut patience = crate::test_wait::Patience::new(Duration::from_secs(30));
     loop {
         assert!(
-            Instant::now() < deadline,
+            patience.left(),
             "never asked for the password: {:?}",
             pane.status()
         );
@@ -8607,7 +8612,7 @@ fn a_second_tab_on_the_same_key_does_not_ask_again() {
     use linecon_engine::HostKeyVerdict;
     use std::process::Command;
     use std::sync::Arc;
-    use std::time::{Duration, Instant};
+    use std::time::Duration;
 
     let dir = std::env::temp_dir().join(format!("linecon-key-again-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&dir);
@@ -8710,10 +8715,10 @@ fn a_second_tab_on_the_same_key_does_not_ask_again() {
         };
         let mut pane = Pane::new(spec, Arc::new(|| {}));
         let mut asked = 0;
-        let deadline = Instant::now() + Duration::from_secs(30);
+        let mut patience = crate::test_wait::Patience::new(Duration::from_secs(30));
         while pane.status() != Status::Live {
             assert!(
-                Instant::now() < deadline,
+                patience.left(),
                 "{} never went live: {:?}",
                 key.display(),
                 pane.status()
@@ -8746,10 +8751,10 @@ fn a_second_tab_on_the_same_key_does_not_ask_again() {
     let browse = |key: &std::path::Path| -> usize {
         let mut pane = SftpPane::open(settings_for(key), None, None, true, false, Arc::new(|| {}));
         let mut asked = 0;
-        let deadline = Instant::now() + Duration::from_secs(30);
+        let mut patience = crate::test_wait::Patience::new(Duration::from_secs(30));
         loop {
             assert!(
-                Instant::now() < deadline,
+                patience.left(),
                 "{}: the file browser never connected",
                 key.display()
             );
@@ -8815,7 +8820,7 @@ fn a_saved_key_passphrase_connects_without_asking() {
     use linecon_engine::HostKeyVerdict;
     use std::process::Command;
     use std::sync::Arc;
-    use std::time::{Duration, Instant};
+    use std::time::Duration;
     use zeroize::Zeroizing;
 
     let dir = std::env::temp_dir().join(format!("linecon-key-saved-{}", std::process::id()));
@@ -8925,10 +8930,10 @@ fn a_saved_key_passphrase_connects_without_asking() {
         let mut pane = Pane::new(spec, Arc::new(|| {}));
         let mut asked = 0;
         let mut failed_note = false;
-        let deadline = Instant::now() + Duration::from_secs(30);
+        let mut patience = crate::test_wait::Patience::new(Duration::from_secs(30));
         while pane.status() != Status::Live {
             assert!(
-                Instant::now() < deadline,
+                patience.left(),
                 "{} never went live: {:?}",
                 key.display(),
                 pane.status()
@@ -13318,12 +13323,7 @@ fn on_off_menu_items_show_their_state() {
     h.state_mut()
         .quick_open_unlogged(&format!("raw://127.0.0.1:{port}"));
     tx.send(b"hello\r\n".to_vec()).unwrap();
-    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(20);
-    while !h.state().focused_screen_contains("hello") {
-        assert!(std::time::Instant::now() < deadline, "never showed hello");
-        h.step();
-        std::thread::sleep(std::time::Duration::from_millis(20));
-    }
+    wait_for_screen(&mut h, "hello", std::time::Duration::from_secs(20));
     let on = |h: &Harness<'_, App>, label: &str| menu_item_state(h, label).0;
     h.get_by_label("View").click();
     h.run_steps(3);
@@ -13830,9 +13830,9 @@ fn open_recorded_session() -> (
     let mut h = harness(app);
     h.run_steps(3);
     h.state_mut().open_saved_for_test(id);
-    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(20);
+    let mut patience = crate::test_wait::Patience::new(std::time::Duration::from_secs(20));
     while rx.try_recv().is_err() {
-        assert!(std::time::Instant::now() < deadline, "never connected");
+        assert!(patience.left(), "never connected");
         h.step();
         std::thread::sleep(std::time::Duration::from_millis(20));
     }
@@ -13865,8 +13865,8 @@ fn received_until(
     want: usize,
 ) -> Vec<u8> {
     let mut got = Vec::new();
-    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
-    while got.len() < want && std::time::Instant::now() < deadline {
+    let mut patience = crate::test_wait::Patience::new(std::time::Duration::from_secs(10));
+    while got.len() < want && patience.left() {
         h.step();
         while let Ok(bytes) = rx.try_recv() {
             got.extend(bytes);
@@ -17522,7 +17522,7 @@ fn busy_demo() -> Harness<'static, App> {
 /// A raw session that answers once and drops, with auto reconnect on, until its countdown runs.
 fn dropped_with_countdown(size: egui::Vec2) -> Harness<'static, App> {
     use std::io::Write;
-    use std::time::{Duration, Instant};
+    use std::time::Duration;
     let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
     let port = listener.local_addr().unwrap().port();
     std::thread::spawn(move || {
@@ -17542,9 +17542,9 @@ fn dropped_with_countdown(size: egui::Vec2) -> Harness<'static, App> {
     h.run_steps(3);
     h.state_mut().quick_open(&format!("raw://127.0.0.1:{port}"));
     h.state_mut().set_focused_auto_reconnect_for_test();
-    let deadline = Instant::now() + Duration::from_secs(20);
+    let mut patience = crate::test_wait::Patience::new(Duration::from_secs(20));
     while !h.state().focused_retry_pending_for_test() {
-        assert!(Instant::now() < deadline, "no retry was ever scheduled");
+        assert!(patience.left(), "no retry was ever scheduled");
         h.step();
         std::thread::sleep(Duration::from_millis(20));
     }
@@ -20538,9 +20538,9 @@ fn disconnect_keeps_the_tab_and_its_text_until_reconnect() {
     h.state_mut().quick_open(&format!("raw://127.0.0.1:{port}"));
     h.state_mut().set_focused_auto_reconnect_for_test();
     let wait = |h: &mut Harness<'_, App>, what: &str, done: &dyn Fn(&App) -> bool| {
-        let deadline = Instant::now() + Duration::from_secs(10);
+        let mut patience = crate::test_wait::Patience::new(Duration::from_secs(10));
         while !done(h.state()) {
-            assert!(Instant::now() < deadline, "{what}");
+            assert!(patience.left(), "{what}");
             h.step();
             std::thread::sleep(Duration::from_millis(20));
         }
@@ -20593,9 +20593,9 @@ fn disconnect_keeps_the_tab_and_its_text_until_reconnect() {
         h.run_steps(3);
         h.get_by_label("Reconnect").click();
     }
-    let deadline = Instant::now() + Duration::from_secs(10);
+    let mut patience = crate::test_wait::Patience::new(Duration::from_secs(10));
     while rx.try_recv().is_err() {
-        assert!(Instant::now() < deadline, "Reconnect did not connect");
+        assert!(patience.left(), "Reconnect did not connect");
         h.step();
         std::thread::sleep(Duration::from_millis(20));
     }
