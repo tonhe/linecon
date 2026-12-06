@@ -104,11 +104,11 @@ fn write_report(
     }
 }
 
-/// With `LINECON_TEST_START_REPORT` set and no arguments: tidies up after an update exactly as
-/// a normal start does, then records which program started, and the caller exits before any
-/// window opens.
+/// With `LINECON_TEST_START_REPORT` set and no arguments: tidies up after an update as a normal
+/// start does, waits for that to finish, then records which program started, and the caller
+/// exits before any window opens.
 pub fn start_report(report: &Path) -> i32 {
-    update::clean_up_after_update();
+    let _ = update::clean_up_after_update().join();
     let exe = update::program_path().unwrap_or_default();
     // Only a Windows pair has a companion beside it.
     let companion = update::companion_path(&exe).filter(|other| other.exists());

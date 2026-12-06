@@ -18,7 +18,7 @@ use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::sync::atomic::{AtomicBool, Ordering as AtomicOrdering};
 use std::sync::OnceLock;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use ed25519_dalek::{Signature, Verifier, VerifyingKey};
 use sha2::{Digest, Sha256};
@@ -568,13 +568,43 @@ pub fn program_path() -> io::Result<PathBuf> {
 }
 
 /// Removes what the last update left behind. A running Windows program cannot delete
-/// itself, so this happens at the next start.
-pub fn clean_up_after_update() {
+/// itself, so this happens at the next start. Right after an update that start is the old
+/// program's restart, and the old program is often still closing, so its file cannot be
+/// deleted yet either. The removal keeps trying in the background for a while; join the
+/// handle to wait for it.
+pub fn clean_up_after_update() -> std::thread::JoinHandle<()> {
+    let mut leftovers = Vec::new();
     if let Ok(exe) = program_path() {
-        let _ = fs::remove_file(old_path(&exe));
+        leftovers.push(old_path(&exe));
         if let Some(other) = companion_path(&exe) {
-            let _ = fs::remove_file(old_path(&other));
+            leftovers.push(old_path(&other));
         }
+    }
+    std::thread::spawn(move || {
+        remove_when_free(leftovers, CLEAN_UP_LIMIT, |path| fs::remove_file(path));
+    })
+}
+
+/// How long an old program gets to finish closing before its file is left for the next start.
+const CLEAN_UP_LIMIT: Duration = Duration::from_secs(30);
+
+/// Removes each path, trying again while one exists and cannot be removed yet, until `limit`
+/// has passed. Returns the paths still there.
+fn remove_when_free(
+    mut paths: Vec<PathBuf>,
+    limit: Duration,
+    remove: impl Fn(&Path) -> io::Result<()>,
+) -> Vec<PathBuf> {
+    let started = Instant::now();
+    loop {
+        paths.retain(|path| match remove(path) {
+            Ok(()) => false,
+            Err(e) => e.kind() != io::ErrorKind::NotFound,
+        });
+        if paths.is_empty() || started.elapsed() >= limit {
+            return paths;
+        }
+        std::thread::sleep(Duration::from_millis(100));
     }
 }
 
@@ -1660,6 +1690,48 @@ pub(crate) mod tests {
             encode_hex(&Sha256::digest(b"payload"))
         );
         let _ = fs::remove_dir_all(&dir);
+    }
+
+    /// A file still in use, like an old program that is closing, is removed once it is free.
+    #[test]
+    fn leftovers_in_use_are_removed_once_free() {
+        let tries = std::cell::Cell::new(0);
+        let left = remove_when_free(
+            vec![
+                PathBuf::from("linecon.exe.old"),
+                PathBuf::from("linecon-cli.exe.old"),
+            ],
+            Duration::from_secs(10),
+            |path| {
+                if path == Path::new("linecon.exe.old") {
+                    tries.set(tries.get() + 1);
+                    if tries.get() < 4 {
+                        return Err(io::ErrorKind::PermissionDenied.into());
+                    }
+                }
+                Ok(())
+            },
+        );
+        assert!(left.is_empty(), "{left:?}");
+        assert_eq!(tries.get(), 4);
+    }
+
+    #[test]
+    fn leftovers_never_freed_are_left_after_the_limit() {
+        let started = Instant::now();
+        let left = remove_when_free(
+            vec![PathBuf::from("linecon.exe.old"), PathBuf::from("gone.old")],
+            Duration::from_millis(300),
+            |path| {
+                if path == Path::new("gone.old") {
+                    Err(io::ErrorKind::NotFound.into())
+                } else {
+                    Err(io::ErrorKind::PermissionDenied.into())
+                }
+            },
+        );
+        assert_eq!(left, vec![PathBuf::from("linecon.exe.old")]);
+        assert!(started.elapsed() >= Duration::from_millis(300));
     }
 
     #[test]
