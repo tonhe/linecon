@@ -2721,7 +2721,10 @@ impl App {
     fn fit_sidebar(&mut self, ui: &Ui) {
         let font_size = self.config.resolve_root().font_size.value as f32;
         let terminal = terminal_view::width_for_columns(ui, font_size, SIDEBAR_MIN_COLUMNS);
-        let squeezed = ui.max_rect().width() - self.sidebar_width < terminal;
+        // With no tab open there is no terminal to make room for, and the welcome text
+        // points at the sidebar.
+        let squeezed =
+            !self.tabs().is_empty() && ui.max_rect().width() - self.sidebar_width < terminal;
         if !squeezed {
             self.sidebar_forced = false;
         }

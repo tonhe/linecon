@@ -15744,8 +15744,10 @@ fn clear_commands_are_greyed_with_no_session() {
 
 #[test]
 fn the_reconnect_card_buttons_stay_inside_a_narrow_window() {
-    // The sidebar takes its share, so the pane is narrow here.
-    let h = dropped_with_countdown(egui::vec2(420.0, 380.0));
+    // The sidebar, shown on request, takes its share, so the pane is narrow here.
+    let mut h = dropped_with_countdown(egui::vec2(420.0, 380.0));
+    h.get_by_label("›").click();
+    h.run_steps(3);
     let pane = h.get_by_label("Quick connect").rect().right();
     for name in ["Reconnect", "Stop retrying", "Close"] {
         let r = h.get_by_label(name).rect();
