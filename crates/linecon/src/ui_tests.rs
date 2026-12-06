@@ -8889,9 +8889,43 @@ fn the_menu_for_one_row_has_no_counts() {
     h.get_by_label("core-sw1").click_secondary();
     h.run_steps(3);
     h.get_by_label("Connect");
-    h.get_by_label("Settings");
-    h.get_by_label("Copy");
-    h.get_by_label("Delete");
+    h.get_by_label("Session Settings");
+    h.get_by_label("Copy session");
+    h.get_by_label("Delete Del");
+}
+
+/// The right-click menu names what each item does, and shows the keys that do it.
+#[test]
+fn the_sidebar_menu_names_its_items_and_shows_their_keys() {
+    let s = sample();
+    let mut h = harness(s.app);
+    h.run_steps(3);
+    h.get_by_label("core-sw1").click_secondary();
+    h.run_steps(3);
+    for label in [
+        "Session Settings",
+        "Copy session",
+        "Paste session",
+        "Rename F2",
+        "Delete Del",
+    ] {
+        h.get_by_label_contains(label);
+    }
+    assert!(h.query_by_label("Settings").is_none());
+    assert!(h.query_by_label("Copy").is_none());
+    h.key_press(egui::Key::Escape);
+    h.run_steps(3);
+    h.get_by_label("Datacenter").click_secondary();
+    h.run_steps(3);
+    for label in [
+        "Folder Settings",
+        "Copy folder",
+        "Paste here",
+        "Export this folder…",
+        "Export this folder with logins…",
+    ] {
+        h.get_by_label_contains(label);
+    }
 }
 
 /// Empty sidebar space has a menu for the top level.
@@ -8918,7 +8952,7 @@ fn right_click_on_empty_sidebar_space_has_a_top_level_menu() {
     // Paste puts a copy at the top level, even with a folder row selected.
     h.get_by_label("core-sw1").click_secondary();
     h.run_steps(2);
-    h.get_by_label("Copy").click();
+    h.get_by_label("Copy session").click();
     h.run_steps(2);
     let before = top(&h);
     right_click_empty_sidebar(&mut h);
@@ -8969,7 +9003,7 @@ fn deleting_a_folder_says_how_many_sessions_go() {
     h.run_steps(3);
     h.get_by_label("Datacenter").click_secondary();
     h.run_steps(2);
-    h.get_by_label("Delete").click();
+    h.get_by_label("Delete Del").click();
     h.run_steps(3);
     h.get_by_label("Delete Datacenter and the 3 sessions in 2 folders?");
     h.get_by_label("Keep").click();
@@ -8977,7 +9011,7 @@ fn deleting_a_folder_says_how_many_sessions_go() {
 
     h.get_by_label("Edge").click_secondary();
     h.run_steps(2);
-    h.get_by_label("Delete").click();
+    h.get_by_label("Delete Del").click();
     h.run_steps(3);
     h.get_by_label("Delete Edge and the 1 session in it?");
     h.get_by_label("Keep").click();
@@ -9003,7 +9037,7 @@ fn deleting_an_empty_folder_has_no_count() {
     h.run_steps(3);
     h.get_by_label("Empty").click_secondary();
     h.run_steps(2);
-    h.get_by_label("Delete").click();
+    h.get_by_label("Delete Del").click();
     h.run_steps(3);
     h.get_by_label("Delete Empty?");
 }
@@ -9017,7 +9051,7 @@ fn deleting_a_folder_says_when_its_sessions_are_open() {
     h.run_steps(3);
     h.get_by_label("Datacenter").click_secondary();
     h.run_steps(2);
-    h.get_by_label("Delete").click();
+    h.get_by_label("Delete Del").click();
     h.run_steps(3);
     h.get_by_label("1 of them is open. Their tabs stay open.");
     h.get_by_label("Delete").click();
@@ -12949,7 +12983,7 @@ fn sheet_gives_focus_back_to_the_sidebar_row() {
     assert!(has_keyboard(&h, "core-sw1"));
     h.get_by_label("core-sw1").click_secondary();
     h.run_steps(3);
-    h.get_by_label("Settings").click();
+    h.get_by_label("Session Settings").click();
     h.run_steps(4);
     assert!(h.state().settings_open_for_test().is_some(), "never opened");
     h.key_press(egui::Key::Escape);

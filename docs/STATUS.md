@@ -1,6 +1,8 @@
 # Status
 
 ## Done
+
+- The sidebar right-click menu shows F2 on Rename and Del on Delete, says "Copy session" / "Copy folder" and "Paste session" / "Paste here", puts an ellipsis on the two export items, and reads "Session Settings" or "Folder Settings" like the View menu (#137).
 - The terminal text stops before the scrollbar strip, so the last column can be clicked and selected once a pane has scrollback.
 - A pane with scrollback has a scrollbar at its right edge: drag the thumb, click the track to move a page, and a "Jump to bottom" button appears while scrolled back.
 - Two split panes that ask at once (a password each) keep separate password fields, so both can be answered.
