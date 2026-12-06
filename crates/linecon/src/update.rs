@@ -448,7 +448,8 @@ fn download(
 
 /// Downloads and verifies an update, then installs it over `exe`. On Windows the other
 /// program of the pair is updated too when it sits next to `exe`, so the two never
-/// differ in version. One that is not there is not added.
+/// differ in version. One that is not there is not added. The app uses [`install_watched`].
+#[cfg(test)]
 pub fn install(offer: &Offer, exe: &Path) -> Result<(), String> {
     let cancel = AtomicBool::new(false);
     install_watched(
