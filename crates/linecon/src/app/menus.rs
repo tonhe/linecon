@@ -169,7 +169,7 @@ pub(super) fn menu_columns(updates: bool, passphrase: bool) -> Vec<MenuColumn> {
         app.push(item("Check for Updates…", None, Command::CheckForUpdates));
     }
     app.push(None);
-    // Current Macs call this item Settings; the File menu elsewhere keeps Preferences.
+    // Current Macs call this item Settings; elsewhere it is named like the sidebar button and the palette entry.
     app.push(if cfg!(target_os = "macos") {
         item(
             "Settings…",
@@ -178,7 +178,7 @@ pub(super) fn menu_columns(updates: bool, passphrase: bool) -> Vec<MenuColumn> {
         )
     } else {
         item(
-            "Preferences…",
+            "Global settings…",
             Some(Chord::Command(",")),
             Command::GlobalSettings,
         )
@@ -239,6 +239,9 @@ pub(super) fn menu_columns(updates: bool, passphrase: bool) -> Vec<MenuColumn> {
         vec![
             item("Copy", Some(Chord::Command("C")), Command::Copy),
             item("Paste", Some(Chord::Command("V")), Command::Paste),
+            item("Select All", None, Command::SelectAll),
+            None,
+            item("Find…", Some(Chord::Command("F")), Command::Search),
             None,
             item("Clear Scrollback", None, Command::ClearScrollback),
             item(
@@ -292,11 +295,6 @@ pub(super) fn menu_columns(updates: bool, passphrase: bool) -> Vec<MenuColumn> {
                 Command::OpenPalette,
             ),
             None,
-            item(
-                "Search Scrollback",
-                Some(Chord::Command("F")),
-                Command::Search,
-            ),
             item(
                 "File Browser",
                 Some(Chord::Command("S")),
@@ -453,6 +451,7 @@ impl App {
             | Command::SplitDown
             | Command::Search
             | Command::Copy
+            | Command::SelectAll
             | Command::ClosePane => pane.is_some(),
             Command::NextTab | Command::PreviousTab => self.tabs().len() > 1,
             Command::NextPane | Command::PreviousPane => self.current_tab().is_some_and(|tab| {
@@ -491,11 +490,16 @@ impl App {
     }
 
     /// The menu row, where menus live inside the window. F10, or Alt pressed and released on
-    /// its own, moves the keyboard to the first title; leaving the menus gives it back.
+    /// its own, moves the keyboard to the first title; leaving the menus gives it back. With
+    /// `f10_to_device` on, F10 in the terminal is left for the device.
     pub(super) fn menu_bar(&mut self, ui: &mut Ui) {
         let ctx = ui.ctx().clone();
         let tapped = ctx.input(|i| self.menu_keys.alt_tapped(&i.raw.events));
-        let summoned = take_plain_key(&ctx, Key::F10) || tapped;
+        let f10_for_device = self.config.f10_to_device
+            && self
+                .focused_pane()
+                .is_some_and(|id| ctx.memory(|m| m.has_focus(terminal_id(id))));
+        let summoned = (!f10_for_device && take_plain_key(&ctx, Key::F10)) || tapped;
         self.menu_keys_before_drawing(&ctx, summoned);
 
         let mut chosen = None;
@@ -698,14 +702,21 @@ impl App {
     }
 
     pub(super) fn about_overlay(&mut self, ctx: &egui::Context, chrome: &Chrome) {
+        let id = egui::Id::unique("linecon-about");
+        let seen = id.with("seen");
         if !self.about_open {
+            ctx.data_mut(|d| d.remove_temp::<u64>(seen));
             return;
         }
-        let mut close = ctx.input(|i| i.key_pressed(Key::Escape));
-        let screen = ctx.content_rect();
-        egui::Area::new(egui::Id::unique("linecon-about"))
-            .order(egui::Order::Foreground)
-            .fixed_pos(pos2(screen.center().x - 190.0, screen.top() + 110.0))
+        // Close is the only answer, so Enter means it as much as Escape does. The key that
+        // opened the dialog, Enter on its menu item, is not an answer to it.
+        let frame = ctx.cumulative_frame_nr();
+        let opened_at = ctx.data_mut(|d| *d.get_temp_mut_or_insert_with(seen, || frame));
+        let opened_now = opened_at == frame;
+        let mut close =
+            !opened_now && ctx.input(|i| i.key_pressed(Key::Escape) || i.key_pressed(Key::Enter));
+        super::overlays::window_dialog(ctx, id)
+            .frame(Frame::NONE)
             .show(ctx, |ui| {
                 Frame::popup(ui.style())
                     .fill(chrome.raised)
@@ -746,7 +757,7 @@ impl App {
                             .color(chrome.muted),
                         );
                         ui.add_space(10.0);
-                        if ui.button("Close").clicked() {
+                        if chrome.add_main_button(ui, "Close").clicked() {
                             close = true;
                         }
                     });

@@ -3,6 +3,7 @@
 //! original gets a new conversion, as its size and time are part of the name.
 
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicU32, Ordering};
 use std::sync::OnceLock;
 use std::time::UNIX_EPOCH;
 
@@ -14,6 +15,12 @@ static CACHE: OnceLock<PathBuf> = OnceLock::new();
 /// Where converted keys go. Set once, by the window.
 pub fn set_cache_dir(dir: PathBuf) {
     let _ = CACHE.set(dir);
+}
+
+/// Where converted keys go, once set.
+#[cfg(test)]
+pub fn cache_dir() -> Option<PathBuf> {
+    CACHE.get().cloned()
 }
 
 #[derive(Debug, PartialEq, Eq)]
@@ -57,8 +64,8 @@ fn prepare_in(dir: &Path, path: &str, passphrase: Option<&str>) -> Prepared {
     let Some(name) = converted_name(path) else {
         return Prepared::AsIs;
     };
-    let out = dir.join(name);
-    if out.exists() {
+    let out = dir.join(&name);
+    if is_whole(&out) {
         return Prepared::Converted(out);
     }
     let passphrase = match (encrypted, passphrase) {
@@ -69,13 +76,39 @@ fn prepare_in(dir: &Path, path: &str, passphrase: Option<&str>) -> Prepared {
     if let Err(e) = linecon_engine::private_files::create_dir(dir) {
         return Prepared::Failed(format!("could not convert this key: {e}"));
     }
-    match convert_key(path, passphrase, &out.display().to_string()) {
-        Ok(()) => Prepared::Converted(out),
+    // Written beside it under a name of its own, then moved into place whole, so a write cut
+    // short or a second tab converting the same key never leaves a partial file at `out`.
+    static NEXT: AtomicU32 = AtomicU32::new(0);
+    let tmp = dir.join(format!(
+        "{name}.{}-{}.tmp",
+        std::process::id(),
+        NEXT.fetch_add(1, Ordering::Relaxed)
+    ));
+    let result = match convert_key(path, passphrase, &tmp.display().to_string()) {
+        Ok(()) => match std::fs::rename(&tmp, &out) {
+            Ok(()) => Prepared::Converted(out),
+            Err(e) => Prepared::Failed(format!("could not convert this key: {e}")),
+        },
         Err(KeyConvertError::WrongPassphrase) => Prepared::WrongPassphrase,
         Err(KeyConvertError::Failed(reason)) => {
             Prepared::Failed(format!("could not convert this key: {reason}"))
         }
-    }
+    };
+    let _ = std::fs::remove_file(&tmp);
+    result
+}
+
+/// A converted key PuTTY finished writing: its last line is the MAC over the rest.
+fn is_whole(out: &Path) -> bool {
+    std::fs::read_to_string(out).is_ok_and(|text| {
+        text.starts_with("PuTTY-User-Key-File-")
+            && text.ends_with('\n')
+            && text
+                .trim_end()
+                .rsplit('\n')
+                .next()
+                .is_some_and(|last| last.starts_with("Private-MAC: "))
+    })
 }
 
 #[cfg(test)]
@@ -143,6 +176,37 @@ mod tests {
         assert!(!text.contains("Encryption: none"), "lost its passphrase");
         // Next time it is ready, with nothing to ask.
         assert_eq!(prepare_in(&cache, &key, None), Prepared::Converted(out));
+    }
+
+    /// A conversion cut short (a full disk, the app closed partway) must not leave a file that
+    /// is then used as the key until the original changes.
+    #[test]
+    fn a_half_written_conversion_is_converted_again() {
+        let dir = temp("half");
+        let Some(key) = keygen(&dir, "ed25519", "") else {
+            return;
+        };
+        let cache = dir.join("cache");
+        let out = match prepare_in(&cache, &key, None) {
+            Prepared::Converted(out) => out,
+            other => panic!("did not convert: {other:?}"),
+        };
+        let whole = std::fs::read(&out).unwrap();
+        std::fs::write(&out, &whole[..whole.len() / 2]).unwrap();
+        assert_eq!(
+            prepare_in(&cache, &key, None),
+            Prepared::Converted(out.clone())
+        );
+        assert!(
+            std::fs::read(&out).unwrap() == whole,
+            "the half-written file was used"
+        );
+        // Nothing but the converted key is left in the folder.
+        let names: Vec<_> = std::fs::read_dir(&cache)
+            .unwrap()
+            .map(|e| e.unwrap().file_name())
+            .collect();
+        assert_eq!(names, vec![out.file_name().unwrap().to_owned()]);
     }
 
     #[test]

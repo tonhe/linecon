@@ -41,6 +41,8 @@ pub(super) enum TreeAction {
     PasteTopLevel,
     /// The File menu's import of an SSH config.
     ImportSshConfig,
+    /// Any other command, from a button in the sidebar.
+    Run(Command),
     /// A navigation key on a focused row, and the id the rows are made under.
     Key(Id, Key, egui::Id),
 }
@@ -680,21 +682,44 @@ pub(super) fn tree_rows(
                     ui.close();
                 }
             }
-            if ui.button("Settings").clicked() {
+            let is_folder = matches!(node, Node::Folder(_));
+            let settings = if is_folder {
+                "Folder Settings"
+            } else {
+                "Session Settings"
+            };
+            if ui.button(settings).clicked() {
                 actions.push(TreeAction::Inspect(id));
                 ui.close();
             }
-            if ui.button("Rename").clicked() {
+            if ui
+                .add(egui::Button::new("Rename").shortcut_text("F2"))
+                .clicked()
+            {
                 actions.push(TreeAction::StartRename(id, node.name().to_string()));
                 ui.close();
             }
             ui.separator();
-            if ui.button("Copy").clicked() {
+            if ui
+                .button(if is_folder {
+                    "Copy folder"
+                } else {
+                    "Copy session"
+                })
+                .clicked()
+            {
                 actions.push(TreeAction::Copy(id));
                 ui.close();
             }
             if ui
-                .add_enabled(can_paste, egui::Button::new("Paste"))
+                .add_enabled(
+                    can_paste,
+                    egui::Button::new(if is_folder {
+                        "Paste here"
+                    } else {
+                        "Paste session"
+                    }),
+                )
                 .clicked()
             {
                 actions.push(TreeAction::Paste(id, None));
@@ -722,18 +747,21 @@ pub(super) fn tree_rows(
                     actions.push(TreeAction::NewFolder(Some(id)));
                     ui.close();
                 }
-                if ui.button("Export this folder").clicked() {
+                if ui.button("Export this folder…").clicked() {
                     actions.push(TreeAction::Export(id, false));
                     ui.close();
                 }
-                if ui.button("Export this folder with logins").clicked() {
+                if ui.button("Export this folder with logins…").clicked() {
                     actions.push(TreeAction::Export(id, true));
                     ui.close();
                 }
             }
             ui.separator();
             if ui
-                .button(RichText::new("Delete").color(chrome.danger))
+                .add(
+                    egui::Button::new(RichText::new("Delete").color(chrome.danger))
+                        .shortcut_text("Del"),
+                )
                 .clicked()
             {
                 actions.push(TreeAction::AskDelete(id));
@@ -793,6 +821,43 @@ fn quick_connect_help() -> String {
     )
 }
 
+/// A button drawn as a gear, since no font in the app has the glyph. It is as wide as the "+"
+/// button beside it.
+fn gear_button(ui: &mut Ui) -> egui::Response {
+    let size = egui::vec2(
+        ui.spacing().interact_size.y.max(26.0),
+        ui.spacing().interact_size.y,
+    );
+    let (rect, response) = ui.allocate_exact_size(size, egui::Sense::click());
+    response.widget_info(|| {
+        egui::WidgetInfo::labeled(egui::Role::Button, ui.is_enabled(), "Open global settings")
+    });
+    if ui.is_rect_visible(rect) {
+        let visuals = ui.style().interact(&response);
+        ui.painter().rect(
+            rect,
+            visuals.corner_radius,
+            visuals.weak_bg_fill,
+            visuals.bg_stroke,
+            egui::StrokeKind::Inside,
+        );
+        let stroke = egui::Stroke::new(1.6, visuals.fg_stroke.color);
+        let c = rect.center();
+        let (inner, outer) = (3.0, 7.0);
+        for i in 0..8 {
+            let a = i as f32 * std::f32::consts::FRAC_PI_4;
+            let d = egui::vec2(a.cos(), a.sin());
+            ui.painter().line_segment(
+                [c + d * 5.0, c + d * outer],
+                egui::Stroke::new(2.4, stroke.color),
+            );
+        }
+        ui.painter().circle_stroke(c, 5.0, stroke);
+        ui.painter().circle_stroke(c, inner - 1.0, stroke);
+    }
+    response.on_hover_cursor(egui::CursorIcon::PointingHand)
+}
+
 impl App {
     /// Opens a tab on what was typed, like `admin@10.0.0.1:2222`. False if it makes no sense
     /// as a place to connect to.
@@ -827,22 +892,29 @@ impl App {
                     .x
                     + pad
             };
-            let buttons = width("+") + width("‹") + ui.spacing().item_spacing.x;
+            let buttons = width("+")
+                + ui.spacing().interact_size.y.max(26.0)
+                + width("‹")
+                + ui.spacing().item_spacing.x * 2.0;
             ui.add_space((ui.available_width() - buttons).max(0.0));
             {
                 let add = ui.button("+").on_hover_text("New session or folder");
-                egui::Popup::menu(&add).show(|ui| {
-                    if ui.button("New session").clicked() {
-                        self.start_new_session(self.selected_folder(), false);
-                    }
-                    if ui.button("New folder").clicked() {
-                        self.add_folder_in_selection();
-                    }
-                    ui.separator();
-                    if ui.button("Global settings").clicked() {
-                        self.inspector = Some(InspectTarget::Root);
-                    }
-                });
+                // Beside the button, so the list does not cover the quick connect field.
+                egui::Popup::menu(&add)
+                    .align(egui::RectAlign::RIGHT_START)
+                    .show(|ui| {
+                        if ui.button("New session").clicked() {
+                            self.start_new_session(self.selected_folder(), false);
+                        }
+                        if ui.button("New folder").clicked() {
+                            self.add_folder_in_selection();
+                        }
+                    });
+            }
+            let gear = gear_button(ui)
+                .on_hover_text(format!("Global settings ({})", super::shortcut(",")));
+            if gear.clicked() {
+                self.inspector = Some(InspectTarget::Root);
             }
             if ui.button("‹").on_hover_text("Hide the sidebar").clicked() {
                 self.hide_sidebar();
@@ -1155,53 +1227,60 @@ impl App {
             });
             // Read first: the modal takes Escape for itself.
             let keep_key = ui.input(|i| i.key_pressed(Key::Escape));
-            egui::Modal::new(egui::Id::unique("linecon-confirm-delete")).show(ui.ctx(), |ui| {
-                ui.set_width(340.0);
-                ui.label(RichText::new(question).size(15.0));
-                ui.add_space(4.0);
-                if let Some(line) = &open_line {
-                    ui.label(RichText::new(line).color(chrome.muted));
+            super::overlays::window_dialog(ui.ctx(), egui::Id::unique("linecon-confirm-delete"))
+                .show(ui.ctx(), |ui| {
+                    ui.set_width(340.0);
+                    ui.label(RichText::new(question).size(15.0));
                     ui.add_space(4.0);
-                }
-                ui.label(RichText::new("This cannot be undone.").color(chrome.muted));
-                ui.add_space(12.0);
-                let delete = egui::Button::new(RichText::new("Delete").color(chrome.danger));
-                let (delete, keep) = super::overlays::confirm_buttons(ui, delete, "Keep");
-                if delete.clicked() {
-                    actions.push(TreeAction::Delete(id));
-                }
-                // Enter takes the harmless answer.
-                if ui.memory(|m| m.focused().is_none()) {
-                    keep.request_focus();
-                }
-                if keep.clicked() || keep_key {
-                    self.pending_delete = None;
-                }
-            });
+                    if let Some(line) = &open_line {
+                        ui.label(RichText::new(line).color(chrome.muted));
+                        ui.add_space(4.0);
+                    }
+                    ui.label(RichText::new("This cannot be undone.").color(chrome.muted));
+                    ui.add_space(12.0);
+                    let delete = egui::Button::new(RichText::new("Delete").color(chrome.danger));
+                    let (delete, keep) =
+                        super::overlays::confirm_buttons(ui, delete, "Keep", chrome);
+                    if delete.clicked() {
+                        actions.push(TreeAction::Delete(id));
+                    }
+                    // Enter takes the harmless answer.
+                    if ui.memory(|m| m.focused().is_none()) {
+                        keep.request_focus();
+                    }
+                    if keep.clicked() || keep_key {
+                        self.pending_delete = None;
+                    }
+                });
         }
         if let Some(id) = self.pending_connect_all {
             let ids = self.direct_sessions(id);
             let keep_key = ui.input(|i| i.key_pressed(Key::Escape));
-            egui::Modal::new(egui::Id::unique("linecon-confirm-connect-all")).show(
+            super::overlays::window_dialog(
                 ui.ctx(),
-                |ui| {
-                    ui.set_width(340.0);
-                    ui.label(RichText::new(format!("Open {} sessions?", ids.len())).size(15.0));
-                    ui.add_space(12.0);
-                    let (open, cancel) =
-                        super::overlays::confirm_buttons(ui, egui::Button::new("Open"), "Cancel");
-                    if open.clicked() {
-                        actions.push(TreeAction::ConnectAllNow(id));
-                    }
-                    // Enter takes the harmless answer.
-                    if ui.memory(|m| m.focused().is_none()) {
-                        cancel.request_focus();
-                    }
-                    if cancel.clicked() || keep_key {
-                        self.pending_connect_all = None;
-                    }
-                },
-            );
+                egui::Id::unique("linecon-confirm-connect-all"),
+            )
+            .show(ui.ctx(), |ui| {
+                ui.set_width(340.0);
+                ui.label(RichText::new(format!("Open {} sessions?", ids.len())).size(15.0));
+                ui.add_space(12.0);
+                let (open, cancel) = super::overlays::confirm_buttons(
+                    ui,
+                    egui::Button::new("Open"),
+                    "Cancel",
+                    chrome,
+                );
+                if open.clicked() {
+                    actions.push(TreeAction::ConnectAllNow(id));
+                }
+                // Enter takes the harmless answer.
+                if ui.memory(|m| m.focused().is_none()) {
+                    cancel.request_focus();
+                }
+                if cancel.clicked() || keep_key {
+                    self.pending_connect_all = None;
+                }
+            });
         }
         let ctx = ui.ctx().clone();
         let dragging = egui::DragAndDrop::has_payload_of_type::<Id>(&ctx);
@@ -1304,6 +1383,34 @@ impl App {
                 if self.config.nodes.is_empty() && self.config_error.is_none() {
                     ui.add_space(12.0);
                     ui.label(RichText::new("No saved sessions yet.").color(chrome.muted));
+                    ui.add_space(4.0);
+                    if ui.button("New session").clicked() {
+                        actions.push(TreeAction::NewSession(None));
+                    }
+                    ui.menu_button("Import\u{2026}", |ui| {
+                        #[allow(unused_mut)]
+                        let mut choices = vec![
+                            ("Import from a file\u{2026}", Command::ImportFiles),
+                            ("Import SSH config", Command::ImportSshConfig),
+                        ];
+                        #[cfg(windows)]
+                        {
+                            choices.push((
+                                "Import PuTTY sessions",
+                                Command::ImportRegistry { kitty: false },
+                            ));
+                            choices.push((
+                                "Import KiTTY sessions",
+                                Command::ImportRegistry { kitty: true },
+                            ));
+                        }
+                        for (label, command) in choices {
+                            if ui.button(label).clicked() {
+                                actions.push(TreeAction::Run(command));
+                                ui.close();
+                            }
+                        }
+                    });
                 }
                 // Clicking the empty space below clears the selection, back to the top level.
                 // Short of the bottom by the row spacing, or it would always need a scrollbar.
@@ -1693,6 +1800,7 @@ impl App {
                 }
             }
             TreeAction::ImportSshConfig => self.run_command(ctx, Command::ImportSshConfig),
+            TreeAction::Run(command) => self.run_command(ctx, command),
             TreeAction::Duplicate(id) => {
                 let rows = self.group_for(id);
                 for row in rows {

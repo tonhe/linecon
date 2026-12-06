@@ -159,7 +159,8 @@ impl App {
         // Read first: the modal takes Escape for itself. A list that is open gets it instead.
         let list_open = egui::Popup::is_any_open(ctx);
         let escape = !list_open && ctx.input(|i| i.key_pressed(Key::Escape));
-        let screen = ctx.content_rect();
+        // The sheet keeps its margin inside the part of the window below the menus.
+        let screen = super::overlays::below_menus(ctx);
         let size = vec2(
             760.0_f32.min(screen.width() - 48.0).max(200.0),
             560.0_f32.min(screen.height() - 48.0).max(160.0),
@@ -171,7 +172,7 @@ impl App {
             .fill(chrome.sidebar)
             .inner_margin(Margin::same(16));
         let margin = frame.total_margin().sum();
-        let modal = egui::Modal::new(egui::Id::unique(SHEET_ID))
+        let modal = super::overlays::window_dialog(ctx, egui::Id::unique(SHEET_ID))
             .frame(frame)
             .show(ctx, |ui| {
                 // A screen reader hears a dialog named after what it edits (FR-018).
@@ -300,7 +301,7 @@ impl App {
                 ui.separator();
                 ui.horizontal(|ui| {
                     if let InspectTarget::Node(id) = target {
-                        if is_session && ui.button("Connect").clicked() {
+                        if is_session && chrome.add_main_button(ui, "Connect").clicked() {
                             close = Some(Close::Connect(id));
                         }
                     }
@@ -328,10 +329,14 @@ impl App {
                         }
                     }
                     ui.with_layout(UiLayout::right_to_left(Align::Center), |ui| {
-                        if ui
-                            .add(egui::Button::new("Done").fill(chrome.selected))
-                            .clicked()
-                        {
+                        // A session's main button is Connect; anything else has only Done.
+                        let has_connect = is_session && matches!(target, InspectTarget::Node(_));
+                        let done = if has_connect {
+                            ui.button("Done")
+                        } else {
+                            chrome.add_main_button(ui, "Done")
+                        };
+                        if done.clicked() {
                             close = Some(Close::Dismiss);
                         }
                     });

@@ -102,6 +102,27 @@ pub fn built_in(group: linecon_config::KeywordGroup) -> impl Iterator<Item = &'s
         .map(|(w, _)| *w)
 }
 
+/// The color a tone is drawn in: the theme's own ANSI color, moved toward black on a light
+/// theme or white on a dark one only as far as it takes to reach 4.5 to 1 against the
+/// background. The hue stays, and a color that already reads is left alone. This is only for
+/// the colors linecon adds; a device's own colors are never touched.
+pub fn color(theme: &crate::themes::Theme, tone: Tone) -> crate::themes::Rgb8 {
+    let own = theme.ansi[match tone {
+        Tone::Good => 2,
+        Tone::Bad => 1,
+        Tone::Warn => 3,
+        Tone::Address => 6,
+        Tone::Hardware => 5,
+    }];
+    let background = crate::style::color(theme.background);
+    let own32 = crate::style::color(own);
+    if crate::style::contrast(own32, background) >= 4.5 {
+        return own;
+    }
+    let c = crate::style::readable(own32, &[background], 4.5, theme.light);
+    crate::themes::Rgb8(c.r(), c.g(), c.b())
+}
+
 /// The tone of each column of a row of the screen, one entry per column.
 pub fn row_tones(row: &[char], matcher: &Matcher) -> Vec<Option<Tone>> {
     let mut tones = vec![None; row.len()];
@@ -202,6 +223,47 @@ fn is_mac(token: &str) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Highlighted words are the ones meant to stand out, so each tone reaches 4.5 to 1
+    /// against the background on every bundled theme.
+    #[test]
+    fn every_tone_is_readable_on_every_bundled_theme() {
+        let tones = [
+            Tone::Good,
+            Tone::Bad,
+            Tone::Warn,
+            Tone::Address,
+            Tone::Hardware,
+        ];
+        for theme in crate::themes::builtin() {
+            let bg = crate::style::color(theme.background);
+            for tone in tones {
+                let fg = crate::style::color(color(&theme, tone));
+                let ratio = crate::style::contrast(fg, bg);
+                assert!(
+                    ratio >= 4.5,
+                    "{} {tone:?}: {ratio:.2} to 1 against the background",
+                    theme.name
+                );
+            }
+        }
+    }
+
+    /// The theme's own colour is kept when it already reads, so the hue stays.
+    #[test]
+    fn a_tone_that_already_reads_keeps_the_themes_color() {
+        let dark = crate::themes::builtin()
+            .into_iter()
+            .find(|t| !t.light)
+            .unwrap();
+        let bg = crate::style::color(dark.background);
+        for (tone, index) in [(Tone::Good, 2), (Tone::Bad, 1)] {
+            let own = crate::style::color(dark.ansi[index]);
+            if crate::style::contrast(own, bg) >= 4.5 {
+                assert_eq!(color(&dark, tone), dark.ansi[index]);
+            }
+        }
+    }
 
     /// The highlighted pieces of a line, as text and tone.
     fn picked(line: &str) -> Vec<(String, Tone)> {

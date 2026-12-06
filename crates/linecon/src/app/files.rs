@@ -103,7 +103,8 @@ pub(super) fn files_body(ui: &mut Ui, pane: super::PaneId, sftp: &mut SftpPane, 
 
     match &question {
         Some(Question::HostKey(key)) => {
-            let (heading, color) = host_key_heading(key, chrome);
+            let who = host_key_who(&sftp.host, key);
+            let (heading, color) = host_key_heading(key, &who, chrome);
             ui.label(RichText::new(heading).color(color));
             // The long text scrolls, so the buttons below stay in view. They wrap, so the room
             // kept for them is worked out from how many rows they take at this width.
@@ -113,17 +114,9 @@ pub(super) fn files_body(ui: &mut Ui, pane: super::PaneId, sftp: &mut SftpPane, 
                 .max_height(room)
                 .auto_shrink([false, true])
                 .show(ui, |ui| {
-                    ui.add(
-                        egui::Label::new(
-                            RichText::new(&key.description)
-                                .monospace()
-                                .size(11.0)
-                                .color(chrome.muted),
-                        )
-                        .wrap(),
-                    );
+                    host_key_details(ui, key, egui::Id::unique("linecon-files-host-key"), chrome);
                 });
-            if let Some(verdict) = host_key_buttons(ui, key, None) {
+            if let Some(verdict) = host_key_buttons(ui, key, None, chrome) {
                 sftp.answer_host_key(verdict);
             }
             return;
@@ -157,7 +150,7 @@ pub(super) fn files_body(ui: &mut Ui, pane: super::PaneId, sftp: &mut SftpPane, 
             }
             let mut decided = None;
             ui.horizontal(|ui| {
-                if ui.button("Continue").clicked() || submit {
+                if chrome.add_main_button(ui, "Continue").clicked() || submit {
                     decided = Some(Some(sftp.answer_text.clone()));
                 }
                 if ui.button("Cancel").clicked() {

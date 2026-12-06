@@ -261,8 +261,23 @@ impl App {
             && !(keyboard_was_elsewhere && leaving_key)
             && !self.other_widget_has_focus(&ctx);
 
-        // A log that cannot be written is said on the pane it is about, above the terminal.
+        // In a split each pane names its session along its top, above the terminal.
+        let multiple = prefs.in_split;
+        let pane_rect = rect;
         let mut rect = rect;
+        if multiple {
+            let strip = Rect::from_min_size(rect.min, vec2(rect.width(), PANE_STRIP));
+            rect.min.y += PANE_STRIP;
+            let name = entry.pane.spec.name.clone();
+            if self.pane_strip(ui, id, strip, &name, is_focused_pane, chrome) {
+                if let Some(tab) = self.current_tab_mut() {
+                    tab.focused = id;
+                }
+                ctx.memory_mut(|m| m.request_focus(terminal_id(id)));
+            }
+        }
+
+        // A log that cannot be written is said on the pane it is about, above the terminal.
         if let Some(problem) = self.panes.get(&id).and_then(|e| e.pane.log_problem()) {
             let bar = Rect::from_min_size(rect.min, vec2(rect.width(), 30.0));
             rect.min.y += 30.0;
@@ -315,10 +330,7 @@ impl App {
             }
         }
 
-        // Focus and broadcast are shown on the pane's edge, nothing more.
-        let multiple = self
-            .current_tab()
-            .is_some_and(|t| matches!(t.layout, Layout::Split { .. }));
+        // Focus and broadcast are shown on the pane's edge and its strip.
         if let Some((text, access)) = self.agent_mark(id) {
             let color = if access == Access::Control {
                 chrome.warning
@@ -373,15 +385,15 @@ impl App {
             }
         } else if multiple && is_focused_pane {
             ui.painter().rect_stroke(
-                rect,
+                pane_rect,
                 CornerRadius::ZERO,
-                Stroke::new(1.0, chrome.accent),
+                Stroke::new(2.0, chrome.accent),
                 StrokeKind::Inside,
             );
         }
 
         if multiple {
-            self.pane_handle(ui, id, rect, chrome);
+            self.pane_handle(ui, id, pane_rect, chrome);
         }
         self.search_bar(ui, id, rect, font_size, chrome);
         self.connection_card(ui, id, rect, multiple, chrome);
@@ -391,6 +403,54 @@ impl App {
         if let Some(command) = output.menu_command {
             self.pane_menu_picks.push((self.current, id, command));
         }
+    }
+
+    /// The strip along the top of a pane in a split: the session's name, in the accent colour
+    /// on the pane with the keyboard. Says whether it was clicked.
+    fn pane_strip(
+        &mut self,
+        ui: &mut Ui,
+        id: PaneId,
+        strip: Rect,
+        name: &str,
+        focused: bool,
+        chrome: &Chrome,
+    ) -> bool {
+        let response = ui
+            .interact(
+                strip,
+                egui::Id::unique(("linecon-pane-strip", id)),
+                Sense::click(),
+            )
+            .on_hover_cursor(egui::CursorIcon::Default);
+        // Named apart from the tab, which shows the same name.
+        response.widget_info(|| {
+            egui::WidgetInfo::labeled(egui::Role::Button, true, format!("{name} pane"))
+        });
+        let painter = ui.painter_at(strip);
+        painter.rect_filled(strip, CornerRadius::ZERO, chrome.sidebar);
+        let (color, line) = if focused {
+            (chrome.accent, Stroke::new(2.0, chrome.accent))
+        } else {
+            (chrome.muted, Stroke::new(1.0, chrome.border))
+        };
+        painter.hline(strip.x_range(), strip.bottom() - line.width / 2.0, line);
+        // The name stops short of the drag handle in the middle.
+        let room = (strip.center().x - 30.0 - strip.left() - 8.0).max(0.0);
+        let mut job = egui::text::LayoutJob::simple_singleline(
+            name.to_owned(),
+            FontId::proportional(12.0),
+            color,
+        );
+        job.wrap = egui::text::TextWrapping::truncate_at_width(room);
+        let galley = ui.fonts_mut(|f| f.layout_job(job));
+        let cut = galley.elided;
+        let at = egui::pos2(strip.left() + 8.0, strip.center().y - galley.size().y / 2.0);
+        painter.galley(at, galley, color);
+        if cut {
+            response.clone().on_hover_text(name);
+        }
+        response.clicked()
     }
 
     /// The handle on the top edge of a pane in a split. Dragged, it takes only that pane:
@@ -513,9 +573,15 @@ impl App {
                 ui.with_layout(egui::Layout::right_to_left(Align::Center), |ui| {
                     // A text field gives up focus on Escape before this runs.
                     let escape = ui.input(|i| i.key_pressed(Key::Escape));
-                    let close = ui.button("×").clicked();
-                    let down = ui.button("↓").clicked();
-                    let up = ui.button("↑").clicked();
+                    let named = |ui: &mut Ui, text: &str, name: &str| {
+                        let response = ui.button(text).on_hover_text(name);
+                        ui.ctx()
+                            .accesskit_node_builder(response.id, |node| node.set_label(name));
+                        response.clicked()
+                    };
+                    let close = named(ui, "×", "Close search (Esc)");
+                    let down = named(ui, "↓", "Next match (Enter)");
+                    let up = named(ui, "↑", "Previous match (Shift+Enter)");
                     let mut toggled = false;
                     for (flag, text, hint) in [
                         (&mut entry.search.regex, ".*", "Read as a pattern"),
@@ -533,7 +599,9 @@ impl App {
                     if entry.search.bad_pattern {
                         ui.label(RichText::new("bad pattern").color(chrome.danger).small());
                     } else if entry.search.no_match {
-                        ui.label(RichText::new("none").color(chrome.danger).small());
+                        ui.label(RichText::new("No matches").color(chrome.danger).small());
+                    } else if let Some((index, total)) = entry.search.position {
+                        ui.label(RichText::new(format!("{index} of {total}")).small());
                     }
                     let edit = TextEdit::singleline(&mut entry.search.query)
                         .id(search_field_id(id))
@@ -1338,7 +1406,7 @@ impl App {
             if self.config.use_session_manager {
                 format!("{shortcut}O  session manager")
             } else {
-                "Type user@host in the sidebar, or press + to save a session".to_string()
+                "Type user@host in the sidebar, or choose + then New session".to_string()
             },
             format!("{shortcut}K  find or connect"),
             format!("{shortcut}P  command palette"),
