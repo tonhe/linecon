@@ -14829,6 +14829,57 @@ fn sheet_is_a_named_dialog() {
     }
 }
 
+/// An on/off setting is one row, and clicking its words toggles it (#105).
+#[test]
+fn clicking_an_on_off_settings_words_toggles_it() {
+    use egui::accesskit::Role;
+    use egui_kittest::kittest::{By, NodeT};
+    let mut h = open_sheet_on(None);
+    choose_section(&mut h, "Terminal");
+    let on = |h: &Harness<'static, App>| {
+        h.get(By::new().role(Role::CheckBox).label("Copy on select"))
+            .accesskit_node()
+            .toggled()
+            == Some(egui::accesskit::Toggled::True)
+    };
+    let before = on(&h);
+    // Where the words are drawn: a label of their own, or the checkbox's own text.
+    let words = {
+        let label = h
+            .query_all(By::new().role(Role::Label).value("Copy on select"))
+            .next();
+        let n =
+            label.unwrap_or_else(|| h.get(By::new().role(Role::CheckBox).label("Copy on select")));
+        rect_of(&h, &n)
+    };
+    let boxed = rect_of(
+        &h,
+        &h.get(By::new().role(Role::CheckBox).label("Copy on select")),
+    );
+    assert!(
+        (boxed.center().y - words.center().y).abs() < 4.0,
+        "the checkbox at {boxed:?} is not on the row of its words at {words:?}"
+    );
+    let at = egui::pos2(words.max.x - 3.0, words.center().y);
+    h.hover_at(at);
+    h.run_steps(1);
+    for pressed in [true, false] {
+        h.input_mut().events.push(egui::Event::PointerButton {
+            pos: at,
+            button: egui::PointerButton::Primary,
+            pressed,
+            modifiers: egui::Modifiers::NONE,
+        });
+        h.step();
+    }
+    h.run_steps(3);
+    assert_ne!(
+        on(&h),
+        before,
+        "clicking the words did not change the setting"
+    );
+}
+
 /// Removing what the sheet edits closes it, with no error.
 #[test]
 fn sheet_closes_when_its_target_is_removed() {
