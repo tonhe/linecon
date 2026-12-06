@@ -34,12 +34,12 @@ ITEM = re.compile(r'item\(\s*"([^"]+)",\s*(?:None|Some\(Chord::(\w+)\("([^"]+)"\
 
 # The commands menu_enabled in menus.rs greys out when no session is open.
 NEEDS_SESSION = {"Reconnect", "SendBreak", "ToggleLogging", "OpenCurrentLog", "SplitRight",
-                 "SplitDown", "NextPane", "PreviousPane", "Search", "ClosePane", "ToggleFiles",
+                 "SplitDown", "NextPane", "PreviousPane", "Search", "ClosePane", "ToggleFiles", "Copy",
                  "FocusFiles", "ClearScrollback", "ClearScreenAndScrollback",
                  # These need more than one session, but none still means greyed out: moving a
                  # pane needs two in the tab, and this check's fresh home has no layout to reopen
                  # and no closed tab.
-                 "MovePaneToNewTab", "ReopenLastSessions", "ReopenClosedTab"}
+                 "MovePaneToNewTab", "ReopenLastSessions", "ReopenClosedTab", "NextTab"}
 
 # Commands whose state hangs on more than a session: the sidebar and the window count.
 OTHER_STATE = {"ToggleSidebar", "FocusSidebar", "MoveTabToNewWindow"}
