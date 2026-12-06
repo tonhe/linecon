@@ -2596,7 +2596,15 @@ fn a_ready_update_put_off_stays_in_reach() {
         crate::native_menu::command_for(crate::native_menu::RESTART_ID, &[])
             == Some(crate::app::Command::CheckForUpdates)
     );
-    h.get_by_label("Restart to Update").click();
+    // macOS draws no menu row in the window, so there the native item's command stands in
+    // for the click.
+    if cfg!(target_os = "macos") {
+        let ctx = h.ctx.clone();
+        h.state_mut()
+            .run_command_for_test(&ctx, crate::app::Command::CheckForUpdates);
+    } else {
+        h.get_by_label("Restart to Update").click();
+    }
     h.run_steps(3);
     h.get_by_role_and_label(egui::accesskit::Role::Label, "linecon0 0.0.2 is ready");
     h.get_by_label("Restart now");
