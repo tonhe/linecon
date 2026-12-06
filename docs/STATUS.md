@@ -1,6 +1,7 @@
 # Status
 
 ## Done
+- A pane with scrollback has a scrollbar at its right edge: drag the thumb, click the track to move a page, and a "Jump to bottom" button appears while scrolled back.
 - Enter in the palette or connection finder is no longer lost when it comes in the same moment as the last typed characters, as with fast typing or a paste followed by Enter. It acts on the list for the full text.
 - A question or failure card in a narrow split pane is centred on the window, in front of every pane, instead of hanging over the sidebar and being clipped by the pane beside it (#212).
 - Shift+click in a terminal extends the selection from the last click, or from where a drag started, to the clicked cell; a second Shift+click moves the end.
