@@ -50,6 +50,11 @@ impl App {
         self.location.known_hosts_file()
     }
 
+    /// The theme the open Theme list is previewing, if any.
+    pub fn theme_preview_for_test(&self) -> Option<&str> {
+        self.theme_preview.as_deref()
+    }
+
     pub fn inspect_root_for_test(&mut self) {
         self.inspector = Some(InspectTarget::Root);
     }
@@ -127,6 +132,18 @@ impl App {
         self.imported_passwords.running
     }
 
+    /// Pretends to be this version, as release builds are and test builds are not.
+    pub fn set_running_version_for_test(&mut self, version: &str) {
+        self.running_version = version.to_string();
+    }
+
+    /// Moves the "Updated to" notice's first showing back by `by`.
+    pub fn age_update_notice_for_test(&mut self, by: std::time::Duration) {
+        if let Some(shown) = self.updated_shown.as_mut() {
+            *shown -= by;
+        }
+    }
+
     pub fn set_update_key(&mut self, key: [u8; 32]) {
         self.update_key = Some(key);
     }
@@ -191,11 +208,33 @@ impl App {
             "pause the update results before the thread starts"
         );
         let rx = self.update_rx.take().expect("no update thread is running");
-        let event = rx.recv().expect("the update thread sent nothing");
+        let event = rx
+            .iter()
+            .find(|event| !matches!(event, UpdateEvent::Progress(_)))
+            .expect("the update thread sent nothing");
         let (tx, rx) = std::sync::mpsc::channel();
         tx.send(event).expect("the channel is open");
         self.update_rx = Some(rx);
         self.update_results_paused = false;
+    }
+
+    /// Starts a pretend install of 0.0.2 if none is running, and reports how far it got.
+    pub fn report_install_progress_for_test(&mut self, progress: crate::update::Progress) {
+        if !matches!(self.update_state, UpdateState::Installing(_)) {
+            self.offer_update("0.0.2", true);
+            let UpdateState::Offered(offer) =
+                std::mem::replace(&mut self.update_state, UpdateState::Idle)
+            else {
+                unreachable!()
+            };
+            self.update_state = UpdateState::Installing(offer);
+        }
+        self.finish_update_step(UpdateEvent::Progress(progress));
+    }
+
+    /// Whether the running install has been asked to stop.
+    pub fn update_cancelled_for_test(&self) -> bool {
+        self.update_cancel.load(std::sync::atomic::Ordering::SeqCst)
     }
 
     /// Delivers the outcome of an install, as the install thread would. Like a real
@@ -254,6 +293,11 @@ impl App {
     /// The path the next export save dialog answers with. Without one it is cancelled.
     pub fn choose_export_path_for_test(&mut self, path: &std::path::Path) {
         self.chosen_export_path_for_test = Some(path.to_path_buf());
+    }
+
+    /// The files the next Import chooser answers with. Without them it is cancelled.
+    pub fn choose_import_paths_for_test(&mut self, paths: &[std::path::PathBuf]) {
+        self.chosen_import_paths_for_test = Some(paths.to_vec());
     }
 
     pub fn export_sessions_for_test(&mut self, with_logins: bool) {
@@ -802,7 +846,7 @@ impl App {
     }
 
     pub fn hide_sidebar_for_test(&mut self) {
-        self.sidebar_open = false;
+        self.hide_sidebar();
     }
 
     pub fn open_unlock_for_test(&mut self) {
@@ -868,6 +912,21 @@ impl App {
         self.error.clone()
     }
 
+    /// The tooltip of the error shown now.
+    pub fn error_detail_for_test(&self) -> Option<String> {
+        self.error_detail
+            .as_ref()
+            .filter(|(message, _)| self.error.as_ref() == Some(message))
+            .map(|(_, detail)| detail.clone())
+    }
+
+    /// Makes the error shown now look `age` older.
+    pub fn age_error_for_test(&mut self, age: std::time::Duration) {
+        if let Some((_, since)) = &mut self.error_expires {
+            *since -= age;
+        }
+    }
+
     pub fn ask_paste_for_test(&mut self, text: &str) {
         if let Some(id) = self.focused_pane() {
             self.paste_confirm = Some((id, text.to_string()));
@@ -897,6 +956,10 @@ impl App {
 
     pub fn mark_dirty_for_test(&mut self) {
         self.dirty = true;
+    }
+
+    pub fn is_dirty_for_test(&self) -> bool {
+        self.dirty
     }
 
     /// The ordinary save, through the saver's thread, then waits for it.
@@ -1181,7 +1244,13 @@ impl App {
     }
 
     pub fn import_bundle_for_test(&mut self, text: &str) {
-        self.import_bundle(text);
+        match self.add_bundle(text) {
+            Ok(notice) => {
+                self.error = None;
+                self.info = Some(notice);
+            }
+            Err(e) => self.error = Some(format!("Could not import: {e}")),
+        }
     }
 
     pub fn demo_session_login_password(&self, id: Id) -> Option<String> {

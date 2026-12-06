@@ -155,7 +155,7 @@ pub struct ViewOutput {
 /// Only keys that do something here. Others go to the device: Ctrl+Shift+6 is how Cisco
 /// gear is escaped from.
 fn is_app_shortcut(key: egui::Key, m: Modifiers) -> bool {
-    use egui::Key::{Pause, B, C, D, E, F, I, J, K, O, P, R, S, T, V, W};
+    use egui::Key::{Minus, Num0, Pause, Plus, B, C, D, E, F, I, J, K, O, P, R, S, T, V, W};
     if cfg!(target_os = "macos") {
         m.mac_cmd
     } else {
@@ -165,7 +165,24 @@ fn is_app_shortcut(key: egui::Key, m: Modifiers) -> bool {
                 && m.shift
                 && matches!(
                     key,
-                    B | C | D | E | F | I | J | K | O | P | R | S | T | V | W
+                    B | C
+                        | D
+                        | E
+                        | F
+                        | I
+                        | J
+                        | K
+                        | O
+                        | P
+                        | R
+                        | S
+                        | T
+                        | V
+                        | W
+                        | Plus
+                        | Minus
+                        | Num0
+                        | egui::Key::Equals
                 ))
     }
 }
@@ -176,6 +193,12 @@ pub fn cell_size(ui: &Ui, font: &FontId) -> egui::Vec2 {
     let width = ctx.fonts_mut(|f| f.glyph_width(font, 'M'));
     let height = ctx.fonts_mut(|f| f.row_height(font));
     vec2(width.max(1.0), height.max(1.0))
+}
+
+/// The width a terminal needs to show `cols` columns at a font size.
+pub fn width_for_columns(ui: &Ui, font_size: f32, cols: usize) -> f32 {
+    let cell = cell_size(ui, &mono_font(font_size, false, false));
+    cols as f32 * cell.x + 2.0 * PADDING
 }
 
 pub fn size_for(rect: Rect, cell: egui::Vec2) -> TermSize {
@@ -1388,10 +1411,18 @@ mod tests {
     fn only_bound_keys_are_kept_from_the_device() {
         let ctrl_shift = Modifiers::CTRL | Modifiers::SHIFT;
         if !cfg!(target_os = "macos") {
-            for key in [egui::Key::Num6, egui::Key::Num2, egui::Key::Minus] {
+            for key in [egui::Key::Num6, egui::Key::Num2] {
                 assert!(!is_app_shortcut(key, ctrl_shift), "{key:?}");
             }
-            for key in [egui::Key::C, egui::Key::V, egui::Key::P, egui::Key::D] {
+            for key in [
+                egui::Key::C,
+                egui::Key::V,
+                egui::Key::P,
+                egui::Key::D,
+                egui::Key::Plus,
+                egui::Key::Minus,
+                egui::Key::Num0,
+            ] {
                 assert!(is_app_shortcut(key, ctrl_shift), "{key:?}");
             }
         }
