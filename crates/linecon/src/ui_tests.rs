@@ -144,23 +144,16 @@ fn off_tab_row<'h>(
     h: &'h Harness<'static, App>,
     by: egui_kittest::kittest::By<'h>,
 ) -> egui_kittest::Node<'h> {
-    let mut found = all_off_tab_row(h, by);
-    assert_eq!(found.len(), 1, "matches off the tab row");
-    found.pop().unwrap()
-}
-
-/// Every node matching `by` that is not on the main window's tab row.
-fn all_off_tab_row<'h>(
-    h: &'h Harness<'static, App>,
-    by: egui_kittest::kittest::By<'h>,
-) -> Vec<egui_kittest::Node<'h>> {
     let row = h
         .query_all_by_label("All tabs")
         .map(|n| n.rect().center().y)
         .reduce(f32::min);
-    h.query_all(by)
+    let mut found: Vec<_> = h
+        .query_all(by)
         .filter(|n| row.is_none_or(|y| (n.rect().center().y - y).abs() > 17.0))
-        .collect()
+        .collect();
+    assert_eq!(found.len(), 1, "matches off the tab row");
+    found.pop().unwrap()
 }
 
 fn screenshot(harness: &mut Harness<'_, App>, name: &str) {
@@ -359,22 +352,35 @@ fn a_failed_negotiation_says_what_the_device_wants_in_plain_words() {
     h.run_steps(3);
     h.get_by_label("core-sw1 only offers older encryption that linecon0 does not use by default.");
     h.get_by_label("Key exchange: diffie-hellman-group1-sha1");
-    // The card keeps PuTTY's wording behind Details. The tab's name carries the closed
-    // reason, so the tab row is left out.
-    assert!(all_off_tab_row(
-        &h,
-        egui_kittest::kittest::By::new().label_contains("threshold")
-    )
-    .is_empty());
+    assert!(h.query_by_label_contains("threshold").is_none());
     h.get_by_label("Allow for this session and retry");
     h.get_by_label_contains("turns on Legacy algorithms in this session's saved settings");
     // The lists are still there for whoever wants them.
     h.get_by_label("Details").click();
     h.run_steps(3);
-    off_tab_row(
-        &h,
-        egui_kittest::kittest::By::new().label_contains("threshold"),
+    h.get_by_label_contains("threshold");
+}
+
+/// The tab and the sidebar say why a session ended in the card's plain words, not PuTTY's
+/// (#106: the tab row now shows for one tab, so its name is always on screen).
+#[test]
+fn a_failed_tab_names_its_state_in_plain_words() {
+    let mut s = sample();
+    s.app.add_demo_tab("core-sw1", Some(s.core_sw), b"");
+    s.app.demo_failure(failure());
+    let mut h = harness(s.app);
+    h.run_steps(3);
+    h.get_by_label("core-sw1, Couldn't connect: the device only offers older encryption");
+    drop(h);
+    crate::serial_ports::set_ports_for_test(Some(Vec::new()));
+    let mut s = sample();
+    s.app.add_demo_tab("console", None, b"");
+    s.app.demo_closed_reason(
+        "unable to open connection: Opening serial port '/dev/ttyUSB0': Permission denied",
     );
+    let mut h = harness(s.app);
+    h.run_steps(3);
+    h.get_by_label("console, Couldn't connect: no access to /dev/ttyUSB0");
 }
 
 /// A connection that is not a saved session has no setting to change.
