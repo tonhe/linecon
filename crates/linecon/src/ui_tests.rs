@@ -224,7 +224,7 @@ fn split_panes_name_their_sessions_above_the_terminal() {
     h.run_steps(3);
     let alone = h.state().window_pane_rects_for_test(0)[0].1;
     assert!(
-        !h.query_all_by_label("alpha")
+        !h.query_all_by_label("alpha pane")
             .any(|n| alone.contains_rect(n.rect())),
         "a pane alone in its tab has no strip"
     );
@@ -234,7 +234,7 @@ fn split_panes_name_their_sessions_above_the_terminal() {
     let rects = h.state().window_pane_rects_for_test(0);
     assert_eq!(rects.len(), 2);
     let mut owners = Vec::new();
-    for name in ["alpha", "beta"] {
+    for name in ["alpha pane", "beta pane"] {
         let (label, pane, rect) = h
             .query_all_by_label(name)
             .find_map(|n| {
@@ -261,9 +261,9 @@ fn split_panes_name_their_sessions_above_the_terminal() {
     let focused = h.state().focused_pane_for_test();
     let (other, strip) = *owners.iter().find(|(p, _)| Some(*p) != focused).unwrap();
     h.get_all_by_label(if owners[0].0 == other {
-        "alpha"
+        "alpha pane"
     } else {
-        "beta"
+        "beta pane"
     })
     .find(|n| n.rect() == strip)
     .unwrap()

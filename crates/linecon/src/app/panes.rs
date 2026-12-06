@@ -423,7 +423,10 @@ impl App {
                 Sense::click(),
             )
             .on_hover_cursor(egui::CursorIcon::Default);
-        response.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, name));
+        // Named apart from the tab, which shows the same name.
+        response.widget_info(|| {
+            egui::WidgetInfo::labeled(egui::Role::Button, true, format!("{name} pane"))
+        });
         let painter = ui.painter_at(strip);
         painter.rect_filled(strip, CornerRadius::ZERO, chrome.sidebar);
         let (color, line) = if focused {
