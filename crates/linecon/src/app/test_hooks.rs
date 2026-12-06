@@ -342,6 +342,21 @@ impl App {
         *self.panes[&id].pane.shared.pending.lock().unwrap() = Some(pending);
     }
 
+    /// Puts a pending question on pane `id`.
+    pub fn demo_pending_on(&mut self, id: PaneId, pending: Pending) {
+        *self.panes[&id].pane.shared.pending.lock().unwrap() = Some(pending);
+    }
+
+    pub fn pane_pending_is_none_for_test(&self, id: PaneId) -> bool {
+        self.panes[&id]
+            .pane
+            .shared
+            .pending
+            .lock()
+            .unwrap()
+            .is_none()
+    }
+
     /// Puts the same pending question on every open pane, as when a restored layout opens
     /// several panes to one host and each asks for its key.
     pub fn demo_pending_everywhere(&mut self, make: impl Fn() -> Pending) {

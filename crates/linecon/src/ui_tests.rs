@@ -2145,6 +2145,57 @@ fn enter_answers_the_password_prompt() {
     );
 }
 
+/// A prompt in a narrow split pane fits the pane or the window, and can be answered (#212).
+#[test]
+fn a_prompt_in_a_narrow_split_pane_fits_the_window() {
+    for left in [true, false] {
+        let mut s = sample();
+        s.app.add_demo_tab("core-sw1", Some(s.core_sw), b"");
+        s.app.split_demo(b"");
+        let mut h = Harness::builder()
+            .with_size(egui::vec2(560.0, 380.0))
+            .with_pixels_per_point(2.0)
+            .with_max_steps(8)
+            .build_ui_state(|ui, app: &mut App| app.show(ui), s.app);
+        h.run_steps(3);
+        let mut panes = h.state().window_pane_rects_for_test(0);
+        panes.sort_by(|a, b| a.1.min.x.total_cmp(&b.1.min.x));
+        let (id, pane) = if left { panes[0] } else { panes[1] };
+        h.state_mut().demo_pending_on(
+            id,
+            Pending::Prompt(Prompt {
+                name: None,
+                instruction: None,
+                from_server: false,
+                error: None,
+                fields: vec![PromptField {
+                    text: "admin@sw1's password: ".into(),
+                    echo: false,
+                    hover: None,
+                }],
+            }),
+        );
+        h.run_steps(3);
+        let screen = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(560.0, 380.0));
+        let field = h.get_by_role(egui::accesskit::Role::PasswordInput).rect();
+        let button = h.get_by_label("Continue").rect();
+        let card = field.union(button);
+        assert!(
+            pane.contains_rect(card) || screen.shrink(10.0).contains_rect(card),
+            "card {card:?} is neither inside its pane {pane:?} nor inside the window with a margin"
+        );
+        h.get_by_role(egui::accesskit::Role::PasswordInput)
+            .type_text("secret");
+        h.run_steps(1);
+        h.get_by_label("Continue").click();
+        h.run_steps(3);
+        assert!(
+            h.state().pane_pending_is_none_for_test(id),
+            "Continue could not be clicked (left pane: {left})"
+        );
+    }
+}
+
 fn listening_peer() -> u16 {
     use std::io::Read;
     let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
