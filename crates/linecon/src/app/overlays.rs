@@ -435,6 +435,11 @@ impl App {
             Command::MoveDivider(Direction::Up),
         );
         add("Next tab", "Ctrl+Tab", Command::NextTab);
+        add(
+            "Previous tab",
+            &menus::Chord::CtrlShift("Tab").text(),
+            Command::PreviousTab,
+        );
         add("Move tab left", &shortcut("PageUp"), Command::MoveTabLeft);
         add(
             "Move tab right",
