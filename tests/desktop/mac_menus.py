@@ -21,9 +21,9 @@ import time
 
 import steps as steps_module
 from fake_device import FakeDevice
-from mac_dialogs import (USER_SETTINGS, Window, chord, code, connect, events, get_clipboard,
+from mac_dialogs import (USER_SETTINGS, Missing, Window, chord, code, connect, events, get_clipboard,
                          set_clipboard)
-from steps import Unusable
+from steps import Failed, Unusable
 
 ESCAPE = 53
 
@@ -153,7 +153,9 @@ run = {}
 def osascript(source):
     done = subprocess.run(["osascript", "-e", source], capture_output=True, text=True)
     if done.returncode != 0:
-        if "assistive" in done.stderr or "-1719" in done.stderr or "-25211" in done.stderr:
+        if "-1719" in done.stderr:
+            raise Missing(done.stderr.strip()[:300])
+        if "assistive" in done.stderr or "-25211" in done.stderr:
             raise Unusable("this shell has no Accessibility access, so it cannot read the menus")
         raise RuntimeError(f"System Events refused a script: {done.stderr.strip()[:300]}")
     return done.stdout.rstrip("\n")
@@ -253,16 +255,29 @@ def wait_for(read, wanted, timeout=10):
     """Reads until it gives `wanted` or the time is up, and returns the last reading."""
     end = time.time() + timeout
     while True:
-        seen = read()
+        try:
+            seen = read()
+        except Missing:
+            # The menu or window is not there yet (error -1719): keep looking until time is up.
+            seen = None
         if seen == wanted or time.time() > end:
             return seen
         time.sleep(0.3)
 
 
-def click_menu(pid, menu, item):
-    """Clicks a menu item the way a person would, through the menu bar."""
-    events(f'click menu item "{item}" of menu 1 of menu bar item "{menu}" of menu bar 1 '
-           f"of (first process whose unix id is {pid})")
+def click_menu(pid, menu, item, timeout=10):
+    """Clicks a menu item the way a person would, through the menu bar. The menu is rebuilt
+    after a window changes, so a missing item is waited for; if it never shows, the check fails."""
+    end = time.time() + timeout
+    while True:
+        try:
+            events(f'click menu item "{item}" of menu 1 of menu bar item "{menu}" of menu bar 1 '
+                   f"of (first process whose unix id is {pid})")
+            return
+        except Missing as gone:
+            if time.time() > end:
+                raise Failed(f'FAIL the "{item}" item is not in the {menu} menu: {gone}')
+            time.sleep(0.3)
 
 
 def focused(pid):
