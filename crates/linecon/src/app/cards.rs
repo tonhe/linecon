@@ -102,6 +102,8 @@ pub(super) enum CardAction {
     HostKey(HostKeyVerdict),
     Reconnect,
     StopRetrying,
+    /// Put what was typed in the quick connect box back, for editing.
+    EditTyped,
     /// Open on this serial device for this connection only.
     UseSerialPort(String),
     Close,
@@ -460,10 +462,32 @@ impl App {
             return;
         };
         let reason = entry.pane.status_reason();
-        let mut text = format!(
-            "Disconnected: {}",
-            reason.as_deref().unwrap_or("session ended")
-        );
+        // Nothing was ever connected: say so, and say where it tried.
+        let never_live = !entry
+            .pane
+            .shared
+            .ever_live
+            .load(std::sync::atomic::Ordering::SeqCst);
+        let can_edit = never_live && entry.typed.is_some();
+        let mut text = if never_live && reason.is_none() {
+            // No reason means the user stopped it (a cancelled card or prompt), not that the
+            // device failed to answer.
+            format!(
+                "Session ended before it connected to {}",
+                tried_target(&entry.pane.spec.settings)
+            )
+        } else if never_live {
+            format!(
+                "Couldn't connect to {}: {}",
+                tried_target(&entry.pane.spec.settings),
+                reason.as_deref().unwrap_or_default()
+            )
+        } else {
+            format!(
+                "Disconnected: {}",
+                reason.as_deref().unwrap_or("session ended")
+            )
+        };
         if let Some(at) = entry.pane.reconnect_at {
             let left = at.saturating_duration_since(std::time::Instant::now());
             text.push_str(&format!(". Reconnecting in {}s", left.as_secs() + 1));
@@ -487,8 +511,12 @@ impl App {
                 ui.set_width(rect.width() - 18.0);
                 ui.horizontal_wrapped(|ui| {
                     ui.label(RichText::new(text).color(chrome.text));
-                    if ui.button("Reconnect").clicked() {
+                    let again = if never_live { "Try again" } else { "Reconnect" };
+                    if ui.button(again).clicked() {
                         action = CardAction::Reconnect;
+                    }
+                    if can_edit && ui.button("Edit…").clicked() {
+                        action = CardAction::EditTyped;
                     }
                     if retrying && ui.button("Stop retrying").clicked() {
                         action = CardAction::StopRetrying;
@@ -507,6 +535,16 @@ impl App {
             CardAction::StopRetrying => {
                 if let Some(entry) = self.panes.get_mut(&id) {
                     entry.pane.stop_retrying();
+                }
+            }
+            CardAction::EditTyped => {
+                // The attempt is replaced by the corrected one, so the dead tab goes.
+                if let Some(typed) = self.panes.get_mut(&id).and_then(|e| e.typed.take()) {
+                    self.quick_connect = typed;
+                    self.quick_connect_error = None;
+                    self.sidebar_open = true;
+                    self.focus_sidebar = true;
+                    self.closing.push(id);
                 }
             }
             CardAction::Close => self.closing.push(id),
@@ -769,6 +807,8 @@ impl App {
             CardAction::HostKey(verdict) => entry.pane.answer_hostkey(verdict),
             CardAction::Reconnect => entry.pane.connect(),
             CardAction::StopRetrying => entry.pane.stop_retrying(),
+            // Only the bar offers it.
+            CardAction::EditTyped => {}
             CardAction::UseSerialPort(port) => {
                 // This connection only: the saved session keeps its device.
                 entry.pane.spec.settings.set("SerialLine", port);
@@ -796,4 +836,26 @@ impl App {
             }
         }
     }
+}
+
+/// Where a connection that never came up was trying to go, such as `admin@10.20.0.9 port 22`
+/// or `/dev/ttyUSB0`.
+fn tried_target(settings: &linecon_engine::settings::Settings) -> String {
+    let protocol = settings.get("Protocol").unwrap_or("ssh");
+    if protocol == "serial" {
+        return settings.get("SerialLine").unwrap_or_default().to_string();
+    }
+    let host = settings.get("HostName").unwrap_or_default();
+    let mut text = String::new();
+    if protocol == "ssh" {
+        if let Some(user) = settings.get("UserName").filter(|u| !u.is_empty()) {
+            text.push_str(user);
+            text.push('@');
+        }
+    }
+    text.push_str(host);
+    if let Some(port) = settings.get("PortNumber").filter(|p| !p.is_empty()) {
+        text.push_str(&format!(" port {port}"));
+    }
+    text
 }

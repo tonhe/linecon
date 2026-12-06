@@ -643,11 +643,6 @@ impl App {
                     .any(|p| self.panes.get(p).is_some_and(|e| e.bell_unseen))
             })
             .collect();
-        let dot_for = |status: &Status| match status {
-            Status::Live => chrome.success,
-            Status::Connecting => chrome.warning,
-            Status::Closed { .. } => chrome.danger,
-        };
         // Tabs give up characters before the row has to scroll.
         let per_tab = (ui.available_width() - 90.0) / tabs.len().max(1) as f32;
         let max_chars = (((per_tab - 70.0) / 7.0) as usize).clamp(14, 24);
@@ -726,10 +721,12 @@ impl App {
                                     ui.horizontal(|ui| {
                                         let (dot_rect, _) =
                                             ui.allocate_exact_size(vec2(8.0, 8.0), Sense::hover());
-                                        ui.painter().circle_filled(
+                                        paint_state_dot(
+                                            ui.painter(),
                                             dot_rect.center(),
-                                            3.5,
-                                            dot_for(status),
+                                            4.0,
+                                            status,
+                                            chrome,
                                         );
                                         // Connected is the usual case, so only the others are named.
                                         let text = match status {
@@ -795,7 +792,6 @@ impl App {
                                     } else {
                                         short
                                     };
-                                    let dot = dot_for(status);
                                     let fill = if selected {
                                         chrome.raised
                                     } else {
@@ -807,11 +803,18 @@ impl App {
                                         .inner_margin(Margin::symmetric(10, 3))
                                         .show(ui, |ui| {
                                             ui.horizontal(|ui| {
-                                                let (rect, _) = ui.allocate_exact_size(
+                                                let (rect, dot_response) = ui.allocate_exact_size(
                                                     vec2(8.0, 8.0),
                                                     Sense::hover(),
                                                 );
-                                                ui.painter().circle_filled(rect.center(), 3.5, dot);
+                                                paint_state_dot(
+                                                    ui.painter(),
+                                                    rect.center(),
+                                                    4.0,
+                                                    status,
+                                                    chrome,
+                                                );
+                                                dot_response.on_hover_text(state_words(status));
                                                 let color = if selected {
                                                     chrome.text
                                                 } else {
@@ -881,6 +884,15 @@ impl App {
                                         })
                                         .response
                                         .interact(Sense::click_and_drag());
+                                    // The state is part of the tab's name, not only its colour.
+                                    let tab_name = format!("{title}, {}", state_words(status));
+                                    response.widget_info(|| {
+                                        egui::WidgetInfo::labeled(
+                                            egui::Role::Tab,
+                                            true,
+                                            tab_name.clone(),
+                                        )
+                                    });
                                     // The whole title, for one cut short. Not while a tab is
                                     // dragged, when it would only follow the pointer around.
                                     let response = if cut && self.tab_drag.is_none() {
@@ -1407,6 +1419,43 @@ fn drop_slot(places: &[Rect], x: f32) -> Option<usize> {
             .take_while(|place| place.center().x < x)
             .count(),
     )
+}
+
+/// A connection's state as a small mark, by shape as well as colour: a filled dot when
+/// connected, a ring while connecting, a ring with a stroke through it when disconnected.
+pub(super) fn paint_state_dot(
+    painter: &egui::Painter,
+    center: egui::Pos2,
+    radius: f32,
+    status: &Status,
+    chrome: &Chrome,
+) {
+    match status {
+        Status::Live => {
+            painter.circle_filled(center, radius, chrome.success);
+        }
+        Status::Connecting => {
+            painter.circle_stroke(center, radius - 0.5, Stroke::new(1.4, chrome.warning));
+        }
+        Status::Closed { .. } => {
+            painter.circle_stroke(center, radius - 0.5, Stroke::new(1.4, chrome.danger));
+            let d = radius * 0.75;
+            painter.line_segment(
+                [center + vec2(-d, d), center + vec2(d, -d)],
+                Stroke::new(1.4, chrome.danger),
+            );
+        }
+    }
+}
+
+/// The state in words, for a hover and for the tab's accessible name.
+pub(super) fn state_words(status: &Status) -> String {
+    match status {
+        Status::Live => "Connected".to_string(),
+        Status::Connecting => "Connecting\u{2026}".to_string(),
+        Status::Closed { reason: Some(r) } if !r.is_empty() => format!("Disconnected: {r}"),
+        Status::Closed { .. } => "Disconnected".to_string(),
+    }
 }
 
 #[cfg(test)]

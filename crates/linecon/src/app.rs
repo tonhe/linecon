@@ -385,6 +385,9 @@ struct PaneEntry {
     agent_was_live: bool,
     /// Opened from the quick connect box, and not saved yet.
     quick: bool,
+    /// What was typed into the quick connect box for this pane, so a failed first connection
+    /// can put it back for editing.
+    typed: Option<String>,
     /// "Remember this login" is ticked on the prompt card.
     remember_login: bool,
     /// The refusal the tick box was last set for, so it is set once per refused prompt.
@@ -404,6 +407,14 @@ struct PaneEntry {
     bell_last: Option<Instant>,
     /// The bell rang out of sight and the pane has not been seen since.
     bell_unseen: bool,
+}
+
+/// A snippet taken out of a list, and where it came from.
+struct RemovedSnippet {
+    target: InspectTarget,
+    index: usize,
+    snippet: Snippet,
+    at: Instant,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
@@ -445,6 +456,7 @@ pub(crate) enum Command {
     ClosePane,
     MovePaneToNewTab,
     NextTab,
+    PreviousTab,
     /// Moves the active tab one place along the tab bar.
     MoveTabLeft,
     MoveTabRight,
@@ -828,6 +840,8 @@ pub struct App {
     pending_delete: Option<Id>,
     /// An imported colour scheme the owner asked to remove while sessions or folders use it.
     pending_theme_removal: Option<String>,
+    /// The snippet just deleted from the settings, kept a few seconds for Undo.
+    removed_snippet: Option<RemovedSnippet>,
     /// The imported scheme being renamed, and the name typed so far.
     renaming_theme: Option<(String, String)>,
     /// Questions to draw over the settings sheet this frame, and where.
@@ -1249,6 +1263,7 @@ impl App {
             last_focused_session: None,
             pending_delete: None,
             pending_theme_removal: None,
+            removed_snippet: None,
             renaming_theme: None,
             sheet_prompts: Vec::new(),
             pending_connect_all: None,
@@ -1890,6 +1905,7 @@ impl App {
             agent: Access::None,
             agent_was_live: false,
             quick: false,
+            typed: None,
             remember_login: false,
             ticked_for: Refusal::None,
             pending_login: None,
@@ -2110,6 +2126,12 @@ impl App {
             Command::NextTab => {
                 if !self.tabs().is_empty() {
                     self.set_active_tab((self.active_tab() + 1) % self.tabs().len());
+                }
+            }
+            Command::PreviousTab => {
+                let count = self.tabs().len();
+                if count > 0 {
+                    self.set_active_tab((self.active_tab() + count - 1) % count);
                 }
             }
             Command::MoveTabLeft => {
