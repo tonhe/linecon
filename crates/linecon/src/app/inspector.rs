@@ -1694,6 +1694,12 @@ impl App {
                         .radio_value(&mut self.config.bell, Bell::Off, "Off")
                         .changed();
                 });
+                changed |= ui
+                    .checkbox(
+                        &mut self.config.bell_sound,
+                        "Also play the system alert sound",
+                    )
+                    .changed();
                 ui.label(
                     RichText::new(
                         "With Flash, the pane flashes when the device rings the bell. A \
