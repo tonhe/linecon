@@ -11081,7 +11081,7 @@ fn a_snippet_export_says_what_was_counted_and_where_it_went() {
     std::fs::create_dir_all(&dir).unwrap();
     let mut app = App::new(location());
     app.import_snippets_for_test(vec![snippet("a"), snippet("b"), snippet("c")]);
-    app.export_snippets_into_for_test(&dir);
+    app.export_snippets_to_for_test(&dir.join("linecon-snippets.toml"));
     let dir_name = dir.file_name().unwrap().to_str().unwrap().to_string();
     assert_eq!(
         app.info_for_test(),
@@ -11091,11 +11091,40 @@ fn a_snippet_export_says_what_was_counted_and_where_it_went() {
 }
 
 #[test]
+fn exporting_sessions_writes_to_the_path_the_save_dialog_answers() {
+    let dir = std::env::temp_dir().join(format!("linecon-sessx-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let path = dir.join("mine.toml");
+    let mut app = App::new(location());
+    app.choose_export_path_for_test(&path);
+    app.export_sessions_for_test(false);
+    assert!(path.is_file(), "the chosen file is written");
+    assert_eq!(
+        app.info_for_test(),
+        Some(format!("Exported to {}", path.display()).as_str())
+    );
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+#[test]
+fn cancelling_the_export_dialog_writes_nothing_and_says_nothing() {
+    let mut app = App::new(location());
+    app.export_sessions_for_test(false);
+    assert_eq!(app.info_for_test(), None);
+    assert_eq!(app.error_for_test(), None);
+    app.import_snippets_for_test(vec![snippet("a")]);
+    let before = app.info_for_test().map(str::to_string);
+    app.export_snippets_for_test();
+    assert_eq!(app.info_for_test().map(str::to_string), before);
+    assert_eq!(app.error_for_test(), None);
+}
+
+#[test]
 fn a_failed_snippet_export_says_what_failed_and_where() {
     let dir = std::env::temp_dir().join(format!("linecon-snipx-missing-{}", std::process::id()));
     let mut app = App::new(location());
     app.import_snippets_for_test(vec![snippet("a")]);
-    app.export_snippets_into_for_test(&dir);
+    app.export_snippets_to_for_test(&dir.join("linecon-snippets.toml"));
     let error = app.error_for_test().unwrap().to_string();
     assert!(
         error.starts_with("Could not export snippets to "),
@@ -11112,7 +11141,7 @@ fn exporting_no_snippets_is_a_notice_and_the_menu_item_is_hidden() {
     assert!(!app
         .palette_labels_for_test()
         .contains(&"Export snippets to a file".to_string()));
-    app.export_snippets_into_for_test(&dir);
+    app.export_snippets_to_for_test(&dir.join("linecon-snippets.toml"));
     assert_eq!(app.error_for_test(), None, "nothing went wrong");
     assert_eq!(app.info_for_test(), Some("No snippets here to export."));
     app.import_snippets_for_test(vec![snippet("a")]);
@@ -14704,6 +14733,43 @@ fn with_the_bell_off_a_background_tab_is_not_marked() {
 }
 
 #[test]
+fn the_bell_sound_is_off_until_chosen() {
+    let mut h = harness(App::new(location()));
+    h.run_steps(3);
+    let pane = open_bell_device(&mut h);
+    ring(&mut h, pane);
+    assert_eq!(h.state().bell_sounds_for_test(), 0, "sounded unasked");
+}
+
+#[test]
+fn a_stream_of_bells_sounds_once() {
+    let mut h = harness(App::new(location()));
+    h.run_steps(3);
+    h.state_mut().config.bell_sound = true;
+    let pane = open_bell_device(&mut h);
+    ring(&mut h, pane);
+    ring(&mut h, pane);
+    assert_eq!(h.state().bell_sounds_for_test(), 1, "a stream sounds once");
+}
+
+#[test]
+fn the_bell_sound_works_with_the_flash_off() {
+    let mut h = harness(App::new(location()));
+    h.run_steps(3);
+    h.state_mut().config.bell = linecon_config::Bell::Off;
+    h.state_mut().config.bell_sound = true;
+    let pane = open_bell_device(&mut h);
+    h.state_mut().add_demo_tab("in front", None, b"");
+    h.run_steps(3);
+    ring(&mut h, pane);
+    assert_eq!(h.state().bell_sounds_for_test(), 1);
+    assert!(
+        h.query_by_label("bell").is_none(),
+        "marked with the flash off"
+    );
+}
+
+#[test]
 fn a_bell_in_the_tab_in_front_flashes_without_a_mark() {
     let mut h = harness(App::new(location()));
     h.run_steps(3);
@@ -15849,6 +15915,57 @@ fn a_typed_password_says_it_is_not_saved_until_save_password_is_pressed() {
     h.get_by_label("Save password").click();
     h.run_steps(3);
     assert!(h.query_by_label("Not saved yet").is_none());
+}
+
+fn typed_password_form() -> Harness<'static, App> {
+    let mut app = App::new(location());
+    app.use_vault(Box::<MemoryStore>::default());
+    app.config.add_identity("ops", "netops");
+    app.inspect_root_for_test();
+    let mut h = harness(app);
+    h.run_steps(3);
+    choose_section(&mut h, "Logins");
+    h.get_by_label_contains("ops \u{b7} ").click();
+    h.run_steps(3);
+    h.get_by_role(egui::accesskit::Role::PasswordInput)
+        .scroll_to_me();
+    h.run_steps(3);
+    h.get_by_role(egui::accesskit::Role::PasswordInput).click();
+    h.get_by_role(egui::accesskit::Role::PasswordInput)
+        .type_text("hunter2");
+    h.run_steps(3);
+    h
+}
+
+#[test]
+fn closing_settings_with_a_typed_password_asks_before_dropping_it() {
+    let mut h = typed_password_form();
+    h.get_by_label("Done").click();
+    h.run_steps(3);
+    h.get_by_label_contains("Save the password for");
+    assert!(h.state().sheet_open_for_test(), "the sheet stays open");
+    h.get_by_label("Don't save").click();
+    h.run_steps(3);
+    assert!(!h.state().sheet_open_for_test());
+    assert!(h.query_by_label_contains("Save the password for").is_none());
+    assert!(!h.state().login_has_password_for_test("ops"));
+}
+
+#[test]
+fn the_unsaved_password_question_can_save_or_cancel() {
+    let mut h = typed_password_form();
+    h.get_by_label("Done").click();
+    h.run_steps(3);
+    h.get_by_label("Cancel").click();
+    h.run_steps(3);
+    assert!(h.state().sheet_open_for_test(), "Cancel keeps the sheet");
+    h.get_by_label("Not saved yet");
+    h.get_by_label("Done").click();
+    h.run_steps(3);
+    h.get_by_label("Save").click();
+    h.run_steps(3);
+    assert!(!h.state().sheet_open_for_test());
+    assert!(h.state().login_has_password_for_test("ops"));
 }
 
 fn two_tab_app() -> Harness<'static, App> {
@@ -17452,4 +17569,103 @@ fn connect_once_is_taken_on_the_cards_first_frames() {
             "a click {frames} frame(s) after the card appeared was lost"
         );
     }
+}
+
+/// #564: the smoke test counts frames drawn, but while the window is covered or
+/// minimized eframe stops drawing and calls only `logic`. A smoke run whose window
+/// was covered then never reached its frame count and timed out. So `logic` asks
+/// eframe to keep drawing while hidden, and notes in the progress file why.
+#[test]
+fn smoke_test_keeps_drawing_while_its_window_is_hidden() {
+    let place = location();
+    std::fs::create_dir_all(&place.dir).unwrap();
+    let file = place.dir.join("smoke.txt");
+    let mut smoke = crate::SmokeTest {
+        app: App::new(location()),
+        file: file.clone(),
+        renderer: eframe::Renderer::Glow,
+        frames: 0,
+    };
+    let ctx = egui::Context::default();
+    let mut frame = eframe::Frame::_new_kittest();
+    let mut hidden = egui::RawInput::default();
+    hidden.viewports.insert(
+        egui::ViewportId::ROOT,
+        egui::ViewportInfo {
+            occluded: Some(true),
+            ..Default::default()
+        },
+    );
+    let out = ctx.run_logic(&hidden, |ctx| {
+        eframe::App::logic(&mut smoke, ctx, &mut frame);
+    });
+    let asked: Vec<_> = out
+        .viewport_commands
+        .values()
+        .flat_map(|cmds| cmds.iter().cloned())
+        .collect();
+    assert!(
+        asked.contains(&egui::ViewportCommand::RequestPaintWhileHidden),
+        "a hidden smoke window must ask to keep drawing, got {asked:?}"
+    );
+    let progress = std::fs::read_to_string(file.with_extension("txt.progress")).unwrap_or_default();
+    assert!(
+        progress.contains("hidden"),
+        "the progress file should say the window was hidden, got {progress:?}"
+    );
+}
+
+#[test]
+fn a_tab_has_its_own_close_and_split_menu() {
+    // Close Other Tabs, from a tab that is not in front, leaves that tab alone.
+    let mut h = harness(three_tabs());
+    h.run_steps(3);
+    h.get_by_label("bravo").click_secondary();
+    h.run_steps(2);
+    h.get_by_label("Close Other Tabs").click();
+    h.run_steps(3);
+    // Connected sessions would be lost, so it asks once for all of them.
+    assert_eq!(h.state().tab_names_for_test().len(), 3);
+    assert!(h.query_by_label_contains("Close these tabs?").is_some());
+    h.get_by_label("Close").click();
+    h.run_steps(3);
+    assert_eq!(h.state().tab_names_for_test(), ["bravo"]);
+
+    // Close Tabs to the Right keeps the clicked tab and what is left of it.
+    let mut app = three_tabs();
+    app.config.skip_close_confirm = true;
+    let mut h = harness(app);
+    h.run_steps(3);
+    h.get_by_label("bravo").click_secondary();
+    h.run_steps(2);
+    h.get_by_label("Close Tabs to the Right").click();
+    h.run_steps(3);
+    assert_eq!(h.state().tab_names_for_test(), ["alpha", "bravo"]);
+
+    // The last tab has nothing to its right.
+    h.get_by_label("bravo").click_secondary();
+    h.run_steps(2);
+    assert!(is_disabled(&h, "Close Tabs to the Right"));
+    h.key_press(egui::Key::Escape);
+    h.run_steps(2);
+
+    // Split acts on the tab that was clicked and leaves the front tab in front.
+    let mut h = harness(three_tabs());
+    h.run_steps(3);
+    let front = h.state().active_tab_for_test();
+    let panes = h.state().pane_count();
+    h.get_by_label("alpha").click_secondary();
+    h.run_steps(2);
+    h.get_by_label("Split Right").click();
+    h.run_steps(3);
+    assert_eq!(h.state().pane_count(), panes + 1);
+    assert_eq!(h.state().active_tab_for_test(), front);
+    assert_eq!(h.state().window_panes_for_test(0)[0].0.len(), 2);
+
+    // Duplicate opens the same session again in a new tab.
+    h.get_by_label("charlie").click_secondary();
+    h.run_steps(2);
+    h.get_by_label("Duplicate").click();
+    h.run_steps(3);
+    assert_eq!(h.state().tab_names_for_test().len(), 4);
 }

@@ -217,8 +217,21 @@ impl App {
             .and_then(|c| c.error.clone())
     }
 
-    pub fn export_snippets_into_for_test(&mut self, dir: &std::path::Path) {
-        self.export_snippets_into(dir);
+    pub fn export_snippets_to_for_test(&mut self, path: &std::path::Path) {
+        self.export_snippets_to(path);
+    }
+
+    /// The path the next export save dialog answers with. Without one it is cancelled.
+    pub fn choose_export_path_for_test(&mut self, path: &std::path::Path) {
+        self.chosen_export_path_for_test = Some(path.to_path_buf());
+    }
+
+    pub fn export_sessions_for_test(&mut self, with_logins: bool) {
+        self.export_sessions(None, with_logins);
+    }
+
+    pub fn export_snippets_for_test(&mut self) {
+        self.export_snippets();
     }
 
     pub fn palette_labels_for_test(&self) -> Vec<String> {
@@ -903,6 +916,11 @@ impl App {
         self.panes.get_mut(&id).unwrap().search.open = true;
     }
 
+    /// How many bells asked for a sound.
+    pub fn bell_sounds_for_test(&self) -> u32 {
+        self.bell_sounds
+    }
+
     /// Whether the bell has flashed any pane.
     pub fn bell_flashed_for_test(&self) -> bool {
         self.panes.values().any(|e| e.bell_last.is_some())
@@ -1142,6 +1160,17 @@ impl App {
         self.spec_for("somewhere", None, &target, user)
             .password
             .is_some()
+    }
+
+    pub fn sheet_open_for_test(&self) -> bool {
+        self.sheet_open
+    }
+
+    pub fn login_has_password_for_test(&self, name: &str) -> bool {
+        self.config
+            .identities
+            .iter()
+            .any(|i| i.name == name && i.has_password)
     }
 
     pub fn close_tab_for_test(&mut self, index: usize) {
