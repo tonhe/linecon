@@ -103,6 +103,22 @@ impl Chrome {
     }
 }
 
+impl Chrome {
+    /// The text colour for a label drawn on the accent colour.
+    pub fn on_accent(&self) -> Color32 {
+        if contrast(Color32::BLACK, self.accent) >= contrast(Color32::WHITE, self.accent) {
+            Color32::BLACK
+        } else {
+            Color32::WHITE
+        }
+    }
+
+    /// The button for the usual choice in a dialog or notice: filled with the accent colour.
+    pub fn main_button<'a>(&self, text: &str) -> egui::Button<'a> {
+        egui::Button::new(egui::RichText::new(text).color(self.on_accent())).fill(self.accent)
+    }
+}
+
 /// With no GPU these are paid for pixel by pixel, on every frame or forcing extra ones.
 pub fn for_software_rendering(ctx: &egui::Context) {
     ctx.global_style_mut(|style| {
@@ -237,4 +253,18 @@ pub fn install_fonts(ctx: &egui::Context, term: Option<&crate::fonts::TermFaces>
         families.insert(FontFamily::Name(family.into()), list);
     }
     ctx.set_fonts(fonts);
+}
+
+#[cfg(test)]
+mod main_button_tests {
+    use super::*;
+
+    #[test]
+    fn the_main_button_label_reads_on_every_built_in_theme() {
+        for theme in crate::themes::builtin() {
+            let chrome = Chrome::from_theme(&theme);
+            let ratio = contrast(chrome.on_accent(), chrome.accent);
+            assert!(ratio >= 4.5, "{}: {ratio:.2}", theme.name);
+        }
+    }
 }

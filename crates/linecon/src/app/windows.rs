@@ -691,6 +691,7 @@ impl App {
                 )
                 .show(ui, |ui| self.tab_bar(ui, chrome));
         }
+        self.update_bar(ui, chrome);
 
         self.window_mut().panes.clear();
         let central = ui.available_rect_before_wrap();

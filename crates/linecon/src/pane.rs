@@ -765,6 +765,21 @@ impl Pane {
         }
     }
 
+    /// Ends the connection and keeps the tab and its text, like a session the far end closed.
+    /// It does not start the automatic reconnect; Reconnect brings the session back.
+    pub fn disconnect(&mut self) {
+        self.stop_pump();
+        self.lookup_generation += 1;
+        self.waiting_on_lookup = None;
+        self.reconnect_at = None;
+        self.retry_stopped = true;
+        *self.shared.pending.lock().unwrap() = None;
+        *self.shared.refusal.lock().unwrap() = Refusal::None;
+        *self.shared.status.lock().unwrap() = Status::Closed {
+            reason: Some("You disconnected this session.".to_string()),
+        };
+    }
+
     /// Stop the countdown for this tab. The tab and its scrollback stay; the saved
     /// auto reconnect setting is untouched, and connecting again turns retrying back on.
     pub fn stop_retrying(&mut self) {
@@ -1229,6 +1244,17 @@ mod tests {
     /// second rather than one for each read, and its last output is still drawn.
     #[test]
     fn busy_pane_out_of_view_asks_for_few_frames() {
+        busy_pane_out_of_view(Duration::from_secs(20), Duration::ZERO);
+    }
+
+    /// The same, with the engine thread held for a while first, as it is when other sessions
+    /// in the process are loading keys. The pane is late, not wrong.
+    #[test]
+    fn busy_pane_out_of_view_is_patient_with_a_busy_engine() {
+        busy_pane_out_of_view(Duration::from_secs(1), Duration::from_secs(3));
+    }
+
+    fn busy_pane_out_of_view(patience: Duration, engine_held: Duration) {
         use linecon_engine::settings::Settings;
         use std::io::Write;
         use std::sync::atomic::AtomicUsize;
@@ -1293,28 +1319,33 @@ mod tests {
             let core = pane.shared.core.lock().unwrap();
             core.visible_lines().iter().any(|l| l.contains(text))
         };
-        let deadline = Instant::now() + Duration::from_secs(20);
-        while !sees("ready") {
-            assert!(Instant::now() < deadline, "the device never connected");
-            std::thread::sleep(Duration::from_millis(10));
-        }
+        crate::test_wait::wait_for(
+            Duration::from_secs(20),
+            &|| "the device never connected".to_string(),
+            &|| sees("ready"),
+        );
         pane.shared.out_of_view.store(true, Ordering::Relaxed);
         std::thread::sleep(Duration::from_millis(150));
         frames.store(0, Ordering::SeqCst);
+        if !engine_held.is_zero() {
+            std::thread::spawn(move || linecon_engine::stall_for_test(engine_held));
+            std::thread::sleep(Duration::from_millis(100));
+        }
         let start = Instant::now();
         go_tx.send(()).unwrap();
         let lines = sent_rx.recv_timeout(Duration::from_secs(20)).unwrap();
         // A frame is asked for once the last line is on the grid, however slow the machine.
-        let deadline = Instant::now() + Duration::from_secs(20);
-        while !last_drawn.load(Ordering::SeqCst) {
-            assert!(
-                Instant::now() < deadline,
-                "no frame was asked for the last output (on the grid: {}, frames asked: {})",
-                sees("last line"),
-                frames.load(Ordering::SeqCst)
-            );
-            std::thread::sleep(Duration::from_millis(5));
-        }
+        crate::test_wait::wait_for(
+            patience,
+            &|| {
+                format!(
+                    "no frame was asked for the last output (on the grid: {}, frames asked: {})",
+                    sees("last line"),
+                    frames.load(Ordering::SeqCst)
+                )
+            },
+            &|| last_drawn.load(Ordering::SeqCst),
+        );
         let asked = frames.load(Ordering::SeqCst);
         // One frame for each 50 ms at most, so about 12 for the 600 ms of output, plus the
         // first and the last. No lower bound: on a loaded machine the pump can be late and
