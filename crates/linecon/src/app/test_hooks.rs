@@ -1156,15 +1156,17 @@ impl App {
             .collect()
     }
 
-    /// Each window's tab names, main window first.
+    /// Makes window `index` the one commands act on.
     pub fn set_current_window_for_test(&mut self, index: usize) {
         self.current = index;
     }
 
+    /// The key of window `index`, as Move Tab to Window takes it.
     pub fn window_key_for_test(&self, index: usize) -> u64 {
         self.windows[index].key
     }
 
+    /// Each window's tab names, main window first.
     pub fn window_tabs_for_test(&self) -> Vec<Vec<String>> {
         self.windows
             .iter()

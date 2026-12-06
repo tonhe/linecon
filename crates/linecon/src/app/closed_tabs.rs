@@ -236,7 +236,7 @@ impl App {
     }
 
     /// Rebuilds the tab being brought back, after one vault question for all of it.
-    /// Returns false when there is none, or it waits for the vault.
+    /// Returns false when there is none, true when it rebuilt it or now waits for the vault.
     pub(super) fn continue_reopening_closed(&mut self) -> bool {
         let Some((tab, asked)) = self.reopening_closed.as_mut() else {
             return false;
