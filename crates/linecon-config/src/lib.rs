@@ -12,5 +12,8 @@ pub mod system_tool;
 
 pub use model::*;
 pub use paths::{ConfigLocation, Mode, PORTABLE_MARKER};
-pub use resolve::{Inherited, Resolved, Source, DEFAULT_LOG_LINE_PREFIX, DEFAULT_LOG_NAME};
+pub use resolve::{
+    Inherited, Resolved, Source, DEFAULT_LOG_LINE_PREFIX, DEFAULT_LOG_NAME, FONT_SIZE_RANGE,
+    KEEPALIVE_RANGE, SCROLLBACK_RANGE,
+};
 pub use store::{encode, load, save, write, StoreError};
