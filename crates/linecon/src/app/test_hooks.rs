@@ -50,6 +50,11 @@ impl App {
         self.location.known_hosts_file()
     }
 
+    /// The theme the open Theme list is previewing, if any.
+    pub fn theme_preview_for_test(&self) -> Option<&str> {
+        self.theme_preview.as_deref()
+    }
+
     pub fn inspect_root_for_test(&mut self) {
         self.inspector = Some(InspectTarget::Root);
     }
