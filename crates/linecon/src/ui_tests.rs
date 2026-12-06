@@ -15957,7 +15957,14 @@ fn deleting_a_login_with_a_saved_key_passphrase_asks_first() {
 #[test]
 fn unlock_is_disabled_until_something_is_typed() {
     use egui_kittest::kittest::NodeT;
-    let mut app = App::new(location());
+    let place = location();
+    // An existing vault, so the dialog unlocks rather than choosing a new passphrase.
+    std::fs::create_dir_all(&place.dir).unwrap();
+    let mut made =
+        linecon_config::secrets::EncryptedFile::open(&place.secrets_file(), "right").unwrap();
+    linecon_config::secrets::SecretStore::set(&mut made, "probe", "value").unwrap();
+    drop(made);
+    let mut app = App::new(place);
     app.open_unlock_for_test();
     let mut h = harness(app);
     h.run_steps(2);
@@ -20370,6 +20377,71 @@ fn renaming_a_scheme_to_a_taken_name_is_refused() {
     let _ = std::fs::remove_dir_all(&dir);
 }
 
+#[test]
+fn choosing_a_new_passphrase_asks_twice_and_says_set_passphrase() {
+    use egui_kittest::kittest::NodeT;
+    let mut app = App::new(location());
+    app.open_unlock_for_test();
+    let mut h = harness(app);
+    h.run_steps(2);
+    h.get_by_label("Choose a passphrase");
+    assert!(
+        h.query_by_label("Unlock").is_none(),
+        "nothing is being unlocked"
+    );
+    assert!(h
+        .get_by_label("Set passphrase")
+        .accesskit_node()
+        .is_disabled());
+    assert!(h
+        .query_by_label_contains("Skip saves no passwords")
+        .is_some());
+
+    h.get_by_label("Passphrase").type_text("sesame");
+    h.run_steps(1);
+    assert!(
+        h.get_by_label("Set passphrase")
+            .accesskit_node()
+            .is_disabled(),
+        "enabled before the passphrase was typed again"
+    );
+    h.get_by_label("Type it again").click();
+    h.run_steps(1);
+    h.get_by_label("Type it again").type_text("sesam");
+    h.run_steps(1);
+    assert!(
+        h.get_by_label("Set passphrase")
+            .accesskit_node()
+            .is_disabled(),
+        "enabled while the two fields differ"
+    );
+    h.key_press(egui::Key::Enter);
+    h.run_steps(2);
+    assert!(
+        h.state().vault_locked_for_test(),
+        "Enter set a mistyped passphrase"
+    );
+    h.get_by_label("Type it again").click();
+    h.run_steps(1);
+    h.key_press_modifiers(egui::Modifiers::COMMAND, egui::Key::A);
+    h.get_by_label("Type it again").type_text("sesame");
+    h.run_steps(1);
+    assert!(!h
+        .get_by_label("Set passphrase")
+        .accesskit_node()
+        .is_disabled());
+    h.get_by_label("Set passphrase").click();
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(20);
+    while h.state().vault_locked_for_test() {
+        assert!(
+            std::time::Instant::now() < deadline,
+            "the vault was not created"
+        );
+        h.step();
+        std::thread::sleep(std::time::Duration::from_millis(20));
+    }
+}
+
 /// An empty Port field says the protocol's default is in use, not just a grey number.
 #[test]
 fn an_empty_port_says_the_default_is_used() {
@@ -20492,7 +20564,24 @@ fn window_dialogs_have_one_main_button() {
     h.run_steps(3);
     assert_main(&h, "Close");
 
+    // No passwords file yet: the dialog chooses a passphrase.
     let mut app = App::new(location());
+    app.open_unlock_for_test();
+    let mut h = harness(app);
+    h.run_steps(3);
+    assert_main(&h, "Set passphrase");
+
+    // A passwords file saved earlier: the dialog unlocks it.
+    let place = location();
+    std::fs::create_dir_all(&place.dir).unwrap();
+    let mut made = linecon_config::secrets::EncryptedFile::open(&place.secrets_file(), "right")
+        .expect("create");
+    {
+        use linecon_config::secrets::SecretStore;
+        made.set("probe", "value").unwrap();
+    }
+    drop(made);
+    let mut app = App::new(place);
     app.open_unlock_for_test();
     let mut h = harness(app);
     h.run_steps(3);
