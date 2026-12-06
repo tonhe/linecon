@@ -11254,6 +11254,49 @@ fn the_console_preset_box_follows_a_picked_preset_and_reads_custom_otherwise() {
     assert_eq!(preset_box_text(&h), "Custom");
 }
 
+fn stored_serial(h: &Harness<'_, App>, id: Id) -> (Option<u8>, Option<u8>) {
+    let o = &h.state().config_for_test().session(id).unwrap().settings;
+    (o.serial_data_bits, o.serial_stop_half_bits)
+}
+
+/// Data bits is a row of choices like Parity, so nothing but 5 to 8 can be set.
+#[test]
+fn data_bits_are_chosen_from_five_to_eight() {
+    let (mut h, id) = baud_harness();
+    for bits in [5u8, 6, 7, 8] {
+        h.get_by_label(&bits.to_string()).click();
+        h.run_steps(3);
+        assert_eq!(stored_serial(&h, id).0, Some(bits));
+    }
+    assert!(
+        h.query_all_by_role_and_label(egui::accesskit::Role::TextInput, "Data bits")
+            .next()
+            .is_none(),
+        "Data bits is still a text box"
+    );
+}
+
+/// Stop bits is a row of 1, 1.5 and 2, kept as half bits (2, 3, 4) the way the engine takes them.
+#[test]
+fn stop_bits_can_be_one_one_and_a_half_or_two() {
+    let (mut h, id) = baud_harness();
+    h.get_by_label("Stop bits");
+    for (text, half) in [("2", 4u8), ("1.5", 3), ("1", 2)] {
+        h.get_by_label(text).click();
+        h.run_steps(3);
+        assert_eq!(stored_serial(&h, id).1, Some(half), "{text} stop bits");
+    }
+}
+
+/// A console preset says 1 stop bit, so two stop bits no longer match it.
+#[test]
+fn two_stop_bits_make_the_console_preset_read_custom() {
+    let (mut h, _) = baud_harness();
+    h.get_by_label("2").click();
+    h.run_steps(3);
+    assert_eq!(preset_box_text(&h), "Custom");
+}
+
 #[test]
 fn a_baud_rate_can_be_typed() {
     let (mut h, id) = baud_harness();
@@ -13117,6 +13160,7 @@ fn sheet_has_every_setting() {
         "Console preset",
         "Baud rate",
         "Data bits",
+        "Stop bits",
         "Parity",
         "Flow control",
     ];

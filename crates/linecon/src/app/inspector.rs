@@ -1377,15 +1377,55 @@ fn serial_rows(ui: &mut Ui, r: &Resolved, o: &mut Overrides, chrome: &Chrome) ->
             }
         });
         ui.data_mut(|d| d.insert_temp(state_id, (text, problem)));
-        number_row!(
+        let header = row_header(
             ui,
             "Data bits",
-            r.serial_data_bits,
-            o.serial_data_bits,
-            5..=8,
+            &r.serial_data_bits,
+            o.serial_data_bits.is_some(),
             chrome,
-            changed
         );
+        if header.clear {
+            o.serial_data_bits = None;
+            changed = true;
+        }
+        let data_bits = o.serial_data_bits.unwrap_or(r.serial_data_bits.value);
+        ui.horizontal(|ui| {
+            for value in 5u8..=8 {
+                if ui
+                    .selectable_label(data_bits == value, value.to_string())
+                    .clicked()
+                    && o.serial_data_bits != Some(value)
+                {
+                    o.serial_data_bits = Some(value);
+                    changed = true;
+                }
+            }
+        });
+        let header = row_header(
+            ui,
+            "Stop bits",
+            &r.serial_stop_half_bits,
+            o.serial_stop_half_bits.is_some(),
+            chrome,
+        );
+        if header.clear {
+            o.serial_stop_half_bits = None;
+            changed = true;
+        }
+        // Kept as half bits (2, 3, 4), the way the engine takes them.
+        let stop = o
+            .serial_stop_half_bits
+            .unwrap_or(r.serial_stop_half_bits.value);
+        ui.horizontal(|ui| {
+            for (value, text) in [(2u8, "1"), (3, "1.5"), (4, "2")] {
+                if ui.selectable_label(stop == value, text).clicked()
+                    && o.serial_stop_half_bits != Some(value)
+                {
+                    o.serial_stop_half_bits = Some(value);
+                    changed = true;
+                }
+            }
+        });
         let header = row_header(
             ui,
             "Parity",
