@@ -3576,6 +3576,195 @@ fn the_menus_run_the_same_commands_as_the_shortcuts() {
     );
 }
 
+/// A demo session that holds the keyboard, for the menu bar keyboard tests.
+fn terminal_with_keyboard() -> Harness<'static, App> {
+    let mut s = sample();
+    s.app.add_demo_tab("core-sw1", Some(s.core_sw), b"");
+    s.app.set_focused_live_for_test(true);
+    let mut h = harness(s.app);
+    h.run_steps(3);
+    assert!(h.state().keyboard_on_terminal_for_test(&h.ctx));
+    h
+}
+
+/// True when the menu item whose label starts with `start` has the keyboard.
+fn menu_item_has_keyboard(h: &Harness<'_, App>, start: &str) -> bool {
+    use egui_kittest::kittest::{NodeT, Queryable};
+    h.query_all_by_label_contains(start).any(|n| {
+        let node = n.accesskit_node();
+        node.label().is_some_and(|l| l.starts_with(start)) && node.is_focused()
+    })
+}
+
+/// F10 takes the keyboard from the terminal to the menu bar, sends the device nothing, and
+/// Esc gives it back (#147).
+#[test]
+fn f10_moves_the_keyboard_to_the_menu_bar_and_esc_gives_it_back() {
+    if cfg!(target_os = "macos") {
+        return; // the native menu bar has its own keyboard access
+    }
+    let mut h = terminal_with_keyboard();
+    h.key_press(egui::Key::F10);
+    h.run_steps(3);
+    assert!(has_keyboard(&h, "File"), "F10 did not reach the menu bar");
+    assert!(h.state().focused_sent_for_test().is_empty());
+    h.key_press(egui::Key::Escape);
+    h.run_steps(3);
+    assert!(h.state().keyboard_on_terminal_for_test(&h.ctx));
+    assert!(h.state().focused_sent_for_test().is_empty());
+}
+
+/// With no session open, F10 still reaches the menu bar.
+#[test]
+fn f10_reaches_the_menu_bar_with_no_session_open() {
+    if cfg!(target_os = "macos") {
+        return;
+    }
+    let mut h = harness(App::new(location()));
+    h.run_steps(3);
+    h.key_press(egui::Key::F10);
+    h.run_steps(3);
+    assert!(has_keyboard(&h, "File"));
+}
+
+/// Pressing and releasing Alt with nothing between does what F10 does.
+#[test]
+fn tapping_alt_alone_moves_the_keyboard_to_the_menu_bar() {
+    if cfg!(target_os = "macos") {
+        return;
+    }
+    let mut h = terminal_with_keyboard();
+    h.event(egui::Event::ModifiersChanged(egui::Modifiers::ALT));
+    h.run_steps(2);
+    h.event(egui::Event::ModifiersChanged(egui::Modifiers::NONE));
+    h.run_steps(3);
+    assert!(
+        has_keyboard(&h, "File"),
+        "an Alt tap did not reach the menu bar"
+    );
+    h.key_press(egui::Key::Escape);
+    h.run_steps(3);
+    assert!(h.state().keyboard_on_terminal_for_test(&h.ctx));
+}
+
+/// The system may report the same modifiers twice while Alt is down; that is still a tap.
+#[test]
+fn a_repeated_alt_report_is_still_a_tap() {
+    if cfg!(target_os = "macos") {
+        return;
+    }
+    let mut h = terminal_with_keyboard();
+    h.event(egui::Event::ModifiersChanged(egui::Modifiers::ALT));
+    h.event(egui::Event::ModifiersChanged(egui::Modifiers::ALT));
+    h.run_steps(2);
+    h.event(egui::Event::ModifiersChanged(egui::Modifiers::NONE));
+    h.run_steps(3);
+    assert!(has_keyboard(&h, "File"));
+}
+
+/// Alt with a key is Meta for the device, not a trip to the menus.
+#[test]
+fn alt_with_a_key_stays_with_the_terminal() {
+    if cfg!(target_os = "macos") {
+        return;
+    }
+    let mut h = terminal_with_keyboard();
+    h.key_press_modifiers(egui::Modifiers::ALT, egui::Key::B);
+    h.run_steps(3);
+    assert!(h.state().keyboard_on_terminal_for_test(&h.ctx));
+    assert!(!h.state().focused_sent_for_test().is_empty());
+}
+
+/// Shift+F10 and Alt+F10 are keys for the device, not the menu bar.
+#[test]
+fn f10_with_a_modifier_stays_with_the_terminal() {
+    if cfg!(target_os = "macos") {
+        return;
+    }
+    for modifiers in [egui::Modifiers::SHIFT, egui::Modifiers::ALT] {
+        let mut h = terminal_with_keyboard();
+        h.key_press_modifiers(modifiers, egui::Key::F10);
+        h.run_steps(3);
+        assert!(
+            h.state().keyboard_on_terminal_for_test(&h.ctx),
+            "{modifiers:?}"
+        );
+        assert!(
+            !h.state().focused_sent_for_test().is_empty(),
+            "{modifiers:?}"
+        );
+    }
+}
+
+/// Left and Right walk the titles and wrap, Down opens a menu on its first item, and Enter
+/// runs it.
+#[test]
+fn the_arrows_walk_the_menu_bar_and_enter_runs_an_item() {
+    if cfg!(target_os = "macos") {
+        return;
+    }
+    let mut h = terminal_with_keyboard();
+    h.key_press(egui::Key::F10);
+    h.run_steps(3);
+    h.key_press(egui::Key::ArrowRight);
+    h.run_steps(3);
+    assert!(has_keyboard(&h, "Edit"));
+    h.key_press(egui::Key::ArrowLeft);
+    h.run_steps(3);
+    assert!(has_keyboard(&h, "File"));
+    h.key_press(egui::Key::ArrowLeft);
+    h.run_steps(3);
+    assert!(
+        has_keyboard(&h, "Help"),
+        "Left from the first menu wraps to the last"
+    );
+    h.key_press(egui::Key::ArrowRight);
+    h.run_steps(3);
+    h.key_press(egui::Key::ArrowDown);
+    h.run_steps(4);
+    assert!(
+        menu_item_has_keyboard(&h, "About linecon0"),
+        "Down did not open File on its first item"
+    );
+    h.key_press(egui::Key::Enter);
+    h.run_steps(4);
+    assert!(h.state().about_open_for_test());
+    assert!(h.state().focused_sent_for_test().is_empty());
+}
+
+/// Enter on a menu title opens the menu on its first item, as Down does.
+#[test]
+fn enter_on_a_menu_title_opens_it_on_its_first_item() {
+    if cfg!(target_os = "macos") {
+        return;
+    }
+    let mut h = terminal_with_keyboard();
+    h.key_press(egui::Key::F10);
+    h.run_steps(3);
+    h.key_press(egui::Key::Enter);
+    h.run_steps(4);
+    assert!(menu_item_has_keyboard(&h, "About linecon0"));
+    assert!(h.state().focused_sent_for_test().is_empty());
+}
+
+/// Esc from an open menu closes it and puts the keyboard back in the terminal.
+#[test]
+fn esc_from_an_open_menu_gives_the_keyboard_back() {
+    if cfg!(target_os = "macos") {
+        return;
+    }
+    let mut h = terminal_with_keyboard();
+    h.key_press(egui::Key::F10);
+    h.run_steps(3);
+    h.key_press(egui::Key::ArrowDown);
+    h.run_steps(4);
+    assert!(h.query_by_label_contains("New Tab").is_some());
+    h.key_press(egui::Key::Escape);
+    h.run_steps(4);
+    assert!(h.query_by_label_contains("New Tab").is_none());
+    assert!(h.state().keyboard_on_terminal_for_test(&h.ctx));
+}
+
 #[test]
 fn check_for_updates_is_only_on_builds_that_can() {
     if cfg!(target_os = "macos") {

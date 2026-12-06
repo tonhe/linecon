@@ -738,6 +738,8 @@ pub struct App {
     sheet_open: bool,
     /// Where the keyboard goes back to when the sheet closes. None gives it to the terminal.
     sheet_return_focus: Option<egui::Id>,
+    /// Keyboard access to the menu row.
+    menu_keys: menus::MenuKeys,
     renaming: Option<(Id, String)>,
     paste_confirm: Option<(PaneId, String)>,
     /// An import with sessions that are already here, and their positions in it.
@@ -1135,6 +1137,7 @@ impl App {
             inspector: None,
             sheet_open: false,
             sheet_return_focus: None,
+            menu_keys: Default::default(),
             renaming: None,
             paste_confirm: None,
             pending_import: None,
