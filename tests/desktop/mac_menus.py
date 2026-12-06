@@ -34,13 +34,15 @@ NAMED = {"Tab": ("\t", 48), "ArrowRight": ("", 124), "ArrowLeft": ("", 123
          "PageUp": ("\uf72c", 116), "PageDown": ("\uf72d", 121)}
 
 # AXMenuItemCmdModifiers: 0 is Command alone; 1 Shift, 2 Option, 4 Control, 8 no Command.
-MODIFIERS = {"Command": 0, "Ctrl": 4 | 8, "Alt": 2 | 8, "AltShift": 1 | 2 | 8, "CommandAlt": 2}
+MODIFIERS = {"Command": 0, "Ctrl": 4 | 8, "Alt": 2 | 8, "AltShift": 1 | 2 | 8, "CommandAlt": 2,
+             "CommandShift": 1}
 
 # The commands whose keys the window keeps (window_handles_keys in menus.rs): their menu items
 # name the shortcut in the label and claim no key.
 HANDLED = re.compile(r"fn window_handles_keys\(.*?matches!\(command,([^)]*)\)", re.S)
 
-SYMBOLS = {"Command": "⌘", "Ctrl": "⌃", "Alt": "⌥", "AltShift": "⌥⇧", "CommandAlt": "⌘⌥"}
+SYMBOLS = {"Command": "⌘", "Ctrl": "⌃", "Alt": "⌥", "AltShift": "⌥⇧", "CommandAlt": "⌘⌥",
+           "CommandShift": "⌘⇧"}
 
 MENU_ITEMS = """
 set US to ASCII character 31
