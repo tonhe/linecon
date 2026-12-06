@@ -115,6 +115,8 @@ jobs:
         if: runner.os == 'Windows'
         shell: bash
         # Twice in a row: the second run finds nothing left by the first.
+        env:
+          LINECON_DIALOGS_ROUNDS: "40"
         run: |
           python tests/desktop/windows_dialogs.py target/release/linecon.exe dialogs-screen.png
           python tests/desktop/windows_dialogs.py target/release/linecon.exe dialogs-screen.png
