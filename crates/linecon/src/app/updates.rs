@@ -23,6 +23,16 @@ pub(super) enum UpdateChoice {
     Restart,
 }
 
+/// How a button on the update notice is drawn.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub(super) enum Weight {
+    /// The usual choice, in the accent colour. One per notice.
+    Main,
+    Plain,
+    /// A fallback, drawn as a link.
+    Quiet,
+}
+
 pub(super) enum UpdateEvent {
     Checked {
         manual: bool,
@@ -183,38 +193,40 @@ impl App {
         })
     }
 
-    /// The buttons the update notice offers, in reading order.
-    fn update_choices(&self) -> Vec<(&'static str, UpdateChoice)> {
+    /// The buttons the update notice offers, in reading order, with how each is drawn.
+    pub(super) fn update_choices(&self) -> Vec<(&'static str, UpdateChoice, Weight)> {
+        use Weight::{Main, Plain, Quiet};
         if self.config.update_checks.is_none() {
             return vec![
-                ("Check automatically", UpdateChoice::Automatic(true)),
-                ("Don't check", UpdateChoice::Automatic(false)),
+                ("Check automatically", UpdateChoice::Automatic(true), Main),
+                ("Don't check", UpdateChoice::Automatic(false), Plain),
             ];
         }
         match &self.update_state {
             UpdateState::Offered(offer) => {
+                let page = UpdateChoice::OpenPage(offer.page.clone());
                 let mut choices = Vec::new();
                 if offer.can_install {
-                    choices.push(("Update", UpdateChoice::Install(offer.clone())));
+                    choices.push(("Update", UpdateChoice::Install(offer.clone()), Main));
+                    choices.push(("Open download page", page, Quiet));
+                } else {
+                    choices.push(("Open download page", page, Main));
                 }
-                choices.push((
-                    "Open download page",
-                    UpdateChoice::OpenPage(offer.page.clone()),
-                ));
-                choices.push(("Later", UpdateChoice::Dismiss));
+                choices.push(("Later", UpdateChoice::Dismiss, Plain));
                 choices
             }
             UpdateState::Installed(_) => vec![
-                ("Restart now", UpdateChoice::Restart),
-                ("Later", UpdateChoice::Dismiss),
+                ("Restart now", UpdateChoice::Restart, Main),
+                ("Later", UpdateChoice::Dismiss, Plain),
             ],
             UpdateState::Failed(offer, _) => vec![
-                ("Try again", UpdateChoice::Install(offer.clone())),
+                ("Try again", UpdateChoice::Install(offer.clone()), Main),
                 (
                     "Open download page",
                     UpdateChoice::OpenPage(offer.page.clone()),
+                    Plain,
                 ),
-                ("Close", UpdateChoice::Dismiss),
+                ("Close", UpdateChoice::Dismiss, Plain),
             ],
             _ => Vec::new(),
         }
@@ -244,8 +256,13 @@ impl App {
             .show(ui, |ui| {
                 ui.with_layout(egui::Layout::right_to_left(Align::Center), |ui| {
                     // Right to left, so the last button goes in first.
-                    for (label, pick) in choices.iter().rev() {
-                        if ui.button(*label).clicked() {
+                    for (label, pick, weight) in choices.iter().rev() {
+                        let clicked = match weight {
+                            Weight::Main => ui.add(chrome.main_button(label)).clicked(),
+                            Weight::Plain => ui.button(*label).clicked(),
+                            Weight::Quiet => ui.link(*label).clicked(),
+                        };
+                        if clicked {
                             choice = Some(pick.clone());
                         }
                     }

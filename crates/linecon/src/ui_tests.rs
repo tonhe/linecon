@@ -2531,6 +2531,37 @@ fn the_update_notice_leaves_the_terminal_uncovered() {
     }
 }
 
+/// Each notice has one main button, the usual choice. The download page is the quiet
+/// fallback when the update can also be installed in place.
+#[test]
+fn each_update_notice_has_one_main_button() {
+    let mut app = app_with_updates(None);
+    assert_eq!(
+        app.update_buttons_for_test(),
+        [("Check automatically", "main"), ("Don't check", "plain")]
+    );
+    app.set_update_checks(Some(false));
+    app.offer_update("0.0.9", true);
+    assert_eq!(
+        app.update_buttons_for_test(),
+        [
+            ("Update", "main"),
+            ("Open download page", "quiet"),
+            ("Later", "plain")
+        ]
+    );
+    app.offer_update("0.0.9", false);
+    assert_eq!(
+        app.update_buttons_for_test(),
+        [("Open download page", "main"), ("Later", "plain")]
+    );
+    app.update_installed("0.0.9");
+    assert_eq!(
+        app.update_buttons_for_test(),
+        [("Restart now", "main"), ("Later", "plain")]
+    );
+}
+
 /// Un-notarized Mac releases, for one, can only be installed by hand.
 #[test]
 fn an_update_that_cannot_install_offers_only_the_download_page() {

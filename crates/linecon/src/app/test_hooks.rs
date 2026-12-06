@@ -197,6 +197,21 @@ impl App {
         self.finish_update_step(UpdateEvent::Installed(result));
     }
 
+    /// The update notice's buttons in reading order, each with how it is drawn.
+    pub fn update_buttons_for_test(&self) -> Vec<(&'static str, &'static str)> {
+        self.update_choices()
+            .into_iter()
+            .map(|(label, _, weight)| {
+                let weight = match weight {
+                    super::updates::Weight::Main => "main",
+                    super::updates::Weight::Plain => "plain",
+                    super::updates::Weight::Quiet => "quiet",
+                };
+                (label, weight)
+            })
+            .collect()
+    }
+
     pub fn update_installed(&mut self, version: &str) {
         self.offer_update(version, true);
         let UpdateState::Offered(offer) =
