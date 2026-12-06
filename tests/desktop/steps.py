@@ -4,7 +4,8 @@ A script passes its own run_once(binary, steps) to main(). run_once makes its ow
 copy, calls steps.check() for each step, and tidies up after itself.
 
     ok  <step>                              each step that passed
-    FAIL <step>: <expected> / <seen>        the first step that failed, then a screenshot
+    FAIL <step>: <expected> / <seen>        the first step that failed, with a screenshot
+                                            taken then, while the app is still on screen
 
 Exit codes: 0 every step passed, 1 a step failed, 2 the machine can't run the check (no
 Accessibility access, a system dialog over the app, a missing tool), with one line saying why.
@@ -29,9 +30,10 @@ class Unusable(Exception):
 
 
 class Steps:
-    def __init__(self):
+    def __init__(self, shot=None):
         self.broken = os.environ.get("LINECON_DESKTOP_BREAK", "")
         self.seen = set()
+        self.shot = shot
 
     def check(self, name, ok, expected, seen):
         """Prints the step's result. A failure stops the run."""
@@ -42,6 +44,9 @@ class Steps:
         if ok:
             print(f"ok  {name}", flush=True)
             return
+        # Take the screenshot now: by the time the failure reaches main() the app is closed.
+        screenshot(self.shot)
+        self.shot = None
         raise Failed(f"FAIL {name}: {expected} / {seen}")
 
 
@@ -80,7 +85,7 @@ def main(run_once, leftovers=None):
     for index in range(1, repeat + 1):
         if repeat > 1:
             print(f"run {index} of {repeat}", flush=True)
-        steps = Steps()
+        steps = Steps(shot)
         try:
             run_once(binary, steps)
             if leftovers:
@@ -91,7 +96,8 @@ def main(run_once, leftovers=None):
             return 2
         except Failed as failure:
             print(failure, flush=True)
-            screenshot(shot)
+            # A failure raised without check() has no screenshot yet.
+            screenshot(steps.shot)
             return 1
         if steps.broken and steps.broken not in steps.seen:
             print(f"cannot run here: no step is named {steps.broken!r}", flush=True)
