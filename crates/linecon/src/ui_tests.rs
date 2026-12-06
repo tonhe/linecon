@@ -17670,6 +17670,50 @@ fn connect_once_is_taken_on_the_cards_first_frames() {
     }
 }
 
+/// #564: the smoke test counts frames drawn, but while the window is covered or
+/// minimized eframe stops drawing and calls only `logic`. A smoke run whose window
+/// was covered then never reached its frame count and timed out. So `logic` asks
+/// eframe to keep drawing while hidden, and notes in the progress file why.
+#[test]
+fn smoke_test_keeps_drawing_while_its_window_is_hidden() {
+    let place = location();
+    std::fs::create_dir_all(&place.dir).unwrap();
+    let file = place.dir.join("smoke.txt");
+    let mut smoke = crate::SmokeTest {
+        app: App::new(location()),
+        file: file.clone(),
+        renderer: eframe::Renderer::Glow,
+        frames: 0,
+    };
+    let ctx = egui::Context::default();
+    let mut frame = eframe::Frame::_new_kittest();
+    let mut hidden = egui::RawInput::default();
+    hidden.viewports.insert(
+        egui::ViewportId::ROOT,
+        egui::ViewportInfo {
+            occluded: Some(true),
+            ..Default::default()
+        },
+    );
+    let out = ctx.run_logic(&hidden, |ctx| {
+        eframe::App::logic(&mut smoke, ctx, &mut frame);
+    });
+    let asked: Vec<_> = out
+        .viewport_commands
+        .values()
+        .flat_map(|cmds| cmds.iter().cloned())
+        .collect();
+    assert!(
+        asked.contains(&egui::ViewportCommand::RequestPaintWhileHidden),
+        "a hidden smoke window must ask to keep drawing, got {asked:?}"
+    );
+    let progress = std::fs::read_to_string(file.with_extension("txt.progress")).unwrap_or_default();
+    assert!(
+        progress.contains("hidden"),
+        "the progress file should say the window was hidden, got {progress:?}"
+    );
+}
+
 #[test]
 fn a_tab_has_its_own_close_and_split_menu() {
     // Close Other Tabs, from a tab that is not in front, leaves that tab alone.
