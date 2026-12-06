@@ -2904,12 +2904,12 @@ impl App {
                 .show(ui, |ui| self.sidebar(ui, &chrome));
             self.sidebar_width = drawn.response.rect.width();
         }
-        // The tab row only shows with something to choose between.
         self.windows[0].last_rect = Some(ui.max_rect());
         self.windows[0].screen = ui.input(|i| i.viewport().inner_rect);
-        // Also while a tab from another window, or a pane of a split, is dragged, as
-        // somewhere to drop it.
-        let tab_row = self.tabs().len() > 1
+        // The tab row shows once a session is open, so the window names what it is
+        // connected to. Also while a tab from another window, or a pane of a split, is
+        // dragged, as somewhere to drop it.
+        let tab_row = !self.tabs().is_empty()
             || self.picking_new_tab()
             || self
                 .tab_drag

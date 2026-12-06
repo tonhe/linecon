@@ -128,6 +128,24 @@ fn harness(app: App) -> Harness<'static, App> {
         .build_ui_state(|ui, app: &mut App| app.show(ui), app)
 }
 
+/// The one node matching `by` that is not on the main window's tab row. The row shows from
+/// the first tab (#106) and names each tab with its state, and has its own "+" and "×".
+fn off_tab_row<'h>(
+    h: &'h Harness<'static, App>,
+    by: egui_kittest::kittest::By<'h>,
+) -> egui_kittest::Node<'h> {
+    let row = h
+        .query_all_by_label("All tabs")
+        .map(|n| n.rect().center().y)
+        .reduce(f32::min);
+    let mut found: Vec<_> = h
+        .query_all(by)
+        .filter(|n| row.is_none_or(|y| (n.rect().center().y - y).abs() > 17.0))
+        .collect();
+    assert_eq!(found.len(), 1, "matches off the tab row");
+    found.pop().unwrap()
+}
+
 fn screenshot(harness: &mut Harness<'_, App>, name: &str) {
     let Some(dir) = std::env::var_os("LINECON_SCREENSHOT_DIR") else {
         return;
@@ -988,7 +1006,7 @@ fn the_search_bar_keeps_its_buttons_inside_whatever_it_says() {
     h.run_steps(3);
     let (bar, _) = h.state().search_rects_for_test();
     let bar = bar.expect("the bar was drawn");
-    let close = h.get_by_label("×").rect();
+    let close = off_tab_row(&h, egui_kittest::kittest::By::new().label("×")).rect();
     assert!(
         bar.contains_rect(close),
         "the close button {close:?} is outside the bar {bar:?}"
@@ -4022,6 +4040,29 @@ fn app_shortcut() -> egui::Modifiers {
     }
 }
 
+/// One open session already gets the tab row, so the window names what it is connected to
+/// and offers a new tab (#106). With nothing open the first screen keeps no row.
+#[test]
+fn a_single_open_session_shows_the_tab_row() {
+    let mut s = sample();
+    let mut h = harness(App::new(location()));
+    h.run_steps(2);
+    assert!(
+        h.query_by_label("All tabs").is_none(),
+        "no row with no tabs"
+    );
+    drop(h);
+    s.app.add_demo_tab("core-sw1", Some(s.core_sw), b"READY");
+    let mut h = harness(s.app);
+    h.run_steps(2);
+    let list = h.get_by_label("All tabs").rect();
+    assert!(
+        h.query_all_by_label("core-sw1")
+            .any(|n| (n.rect().center().y - list.center().y).abs() < 12.0),
+        "the tab's name sits on the row"
+    );
+}
+
 #[test]
 fn a_new_tab_offers_saved_sessions_and_leaves_nothing_if_closed() {
     let mut s = sample();
@@ -4467,7 +4508,9 @@ fn the_about_box_keeps_keys_from_the_device() {
 
 fn has_keyboard(h: &Harness<'static, App>, label: &str) -> bool {
     use egui_kittest::kittest::NodeT;
-    h.get_by_label(label).accesskit_node().is_focused()
+    off_tab_row(h, egui_kittest::kittest::By::new().label(label))
+        .accesskit_node()
+        .is_focused()
 }
 
 fn host_key_prompt(known_types: Vec<String>, changed: bool) -> HostKeyPrompt {
@@ -5052,7 +5095,11 @@ fn saving_on_exit_waits_for_the_write() {
 }
 
 fn open_new_session(h: &mut Harness<'static, App>) {
-    h.get_by_label("+").click();
+    // The tab row has a "+" too, for a new tab; the sidebar's is the left-most.
+    h.get_all_by_label("+")
+        .min_by(|a, b| a.rect().min.x.total_cmp(&b.rect().min.x))
+        .expect("the sidebar's + button")
+        .click();
     h.run_steps(3);
     h.get_by_label("New session").click();
     h.run_steps(4);
@@ -10907,8 +10954,8 @@ fn tab_window_drop_on_other_row() {
     assert!(!h.state().tab_dragging_for_test());
 }
 
-/// A lone tab dragged back onto the main window's row: the main window shows its row while
-/// the drag is live, even with one tab, and the emptied window closes.
+/// A lone tab dragged back onto the main window's row goes in beside the one there, and the
+/// emptied window closes. The row shows with one tab already (#106).
 #[test]
 fn tab_window_drag_back_to_main() {
     let mut h = harness(two_tabs());
@@ -10916,7 +10963,7 @@ fn tab_window_drag_back_to_main() {
     tear_off_by_menu(&mut h, "bravo");
     h.state_mut().bring_to_front_for_test(0);
     h.run_steps(2);
-    assert_eq!(h.query_all_by_label("alpha").count(), 0);
+    assert_eq!(h.query_all_by_label("alpha").count(), 1);
     h.state_mut().drag_tab_onto_row_for_test(1, 0, 0, 0);
     h.run_steps(2);
     assert_eq!(h.query_all_by_label("alpha").count(), 1);
@@ -14797,6 +14844,14 @@ fn a_serial_session_shows_no_login_and_telnet_says_it_is_for_the_jump_host() {
 
 /// Closing the file browser while a transfer runs asks first, instead of
 /// ending the transfer and leaving a half-written file.
+/// The files panel's close button: the right-most "×", as the panel is at the window's right
+/// edge and the tab row, with each tab's own "×", is left of it.
+fn files_close<'h>(h: &'h Harness<'static, App>) -> egui_kittest::Node<'h> {
+    h.get_all_by_label("×")
+        .max_by(|a, b| a.rect().max.x.total_cmp(&b.rect().max.x))
+        .expect("the files panel's close button")
+}
+
 #[test]
 fn closing_the_file_browser_during_a_transfer_asks_first() {
     use crate::sftp_pane::{Progress, SftpPane};
@@ -14814,7 +14869,7 @@ fn closing_the_file_browser_during_a_transfer_asks_first() {
     });
     h.state_mut().demo_files(pane);
     h.run_steps(3);
-    h.get_by_label("×").click();
+    files_close(&h).click();
     h.run_steps(3);
     assert!(
         h.state().files_open(),
@@ -14825,7 +14880,7 @@ fn closing_the_file_browser_during_a_transfer_asks_first() {
     h.run_steps(3);
     assert!(h.state().files_open());
     assert!(h.query_by_label("Keep going").is_none());
-    h.get_by_label("×").click();
+    files_close(&h).click();
     h.run_steps(3);
     h.get_by_label("Stop and close").click();
     h.run_steps(3);
@@ -19008,7 +19063,11 @@ fn the_disconnected_notice_leaves_the_output_uncovered() {
     let mut h = harness(app);
     h.run_steps(3);
     let pane = h.state().window_pane_rects_for_test(0)[0].1;
-    let notice = h.get_by_label_contains("Disconnected").rect();
+    let notice = off_tab_row(
+        &h,
+        egui_kittest::kittest::By::new().label_contains("Disconnected"),
+    )
+    .rect();
     // One row along the bottom, so nothing above it is hidden.
     assert!(
         notice.top() > pane.center().y,
@@ -19275,10 +19334,19 @@ fn first_connection_failed(text: &str) -> Harness<'static, App> {
 fn a_first_connection_that_fails_says_so_and_offers_try_again() {
     let h = first_connection_failed("admin@127.0.0.1:2222");
     h.get_by_label_contains("Couldn't connect to admin@127.0.0.1 port 2222");
-    h.get_by_label_contains("Connection refused");
+    off_tab_row(
+        &h,
+        egui_kittest::kittest::By::new().label_contains("Connection refused"),
+    );
     h.get_by_label("Try again");
     assert!(h.query_by_label("Reconnect").is_none());
-    assert!(h.query_by_label_contains("Disconnected").is_none());
+    // The card never says Disconnected. The tab's name on the row carries its state words.
+    let row = h.get_by_label("All tabs").rect().center().y;
+    assert!(
+        h.query_all_by_label_contains("Disconnected")
+            .all(|n| (n.rect().center().y - row).abs() <= 17.0),
+        "the card says Disconnected"
+    );
 }
 
 #[test]
@@ -19304,7 +19372,10 @@ fn a_dropped_session_that_was_live_still_says_disconnected() {
     h.state_mut().mark_focused_ever_live_for_test();
     h.state_mut().demo_closed_reason("Connection reset");
     h.run_steps(3);
-    h.get_by_label_contains("Disconnected: Connection reset");
+    off_tab_row(
+        &h,
+        egui_kittest::kittest::By::new().label_contains("Disconnected: Connection reset"),
+    );
     h.get_by_label("Reconnect");
     assert!(h.query_by_label("Try again").is_none());
     assert!(h.query_by_label("Edit…").is_none());
