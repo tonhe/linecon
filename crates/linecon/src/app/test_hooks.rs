@@ -878,6 +878,11 @@ impl App {
         self.panes.get_mut(&id).unwrap().search.open = true;
     }
 
+    /// How many bells asked for a sound.
+    pub fn bell_sounds_for_test(&self) -> u32 {
+        self.bell_sounds
+    }
+
     /// Whether the bell has flashed any pane.
     pub fn bell_flashed_for_test(&self) -> bool {
         self.panes.values().any(|e| e.bell_last.is_some())

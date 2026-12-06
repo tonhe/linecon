@@ -5,6 +5,8 @@
 //! `src/main.rs` and, for Windows shells, `src/bin/linecon-cli.rs`.
 
 mod app;
+#[cfg(not(test))]
+mod bell_sound;
 mod caps_lock;
 mod cli;
 #[cfg(any(not(target_os = "macos"), test))]

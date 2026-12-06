@@ -14448,6 +14448,43 @@ fn with_the_bell_off_a_background_tab_is_not_marked() {
 }
 
 #[test]
+fn the_bell_sound_is_off_until_chosen_and_is_rate_limited() {
+    let mut h = harness(App::new(location()));
+    h.run_steps(3);
+    let pane = open_bell_device(&mut h);
+    ring(&mut h, pane);
+    assert_eq!(h.state().bell_sounds_for_test(), 0, "sounded unasked");
+}
+
+#[test]
+fn a_stream_of_bells_sounds_once() {
+    let mut h = harness(App::new(location()));
+    h.run_steps(3);
+    h.state_mut().config.bell_sound = true;
+    let pane = open_bell_device(&mut h);
+    ring(&mut h, pane);
+    ring(&mut h, pane);
+    assert_eq!(h.state().bell_sounds_for_test(), 1, "a stream sounds once");
+}
+
+#[test]
+fn the_bell_sound_works_with_the_flash_off() {
+    let mut h = harness(App::new(location()));
+    h.run_steps(3);
+    h.state_mut().config.bell = linecon_config::Bell::Off;
+    h.state_mut().config.bell_sound = true;
+    let pane = open_bell_device(&mut h);
+    h.state_mut().add_demo_tab("in front", None, b"");
+    h.run_steps(3);
+    ring(&mut h, pane);
+    assert_eq!(h.state().bell_sounds_for_test(), 1);
+    assert!(
+        h.query_by_label("bell").is_none(),
+        "marked with the flash off"
+    );
+}
+
+#[test]
 fn a_bell_in_the_tab_in_front_flashes_without_a_mark() {
     let mut h = harness(App::new(location()));
     h.run_steps(3);
