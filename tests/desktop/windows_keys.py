@@ -14,7 +14,7 @@ import sys
 import tempfile
 import time
 
-from pywinauto import Application, keyboard
+from pywinauto import Application, keyboard, mouse
 
 from fake_device import FakeDevice
 
@@ -106,7 +106,12 @@ def main():
                        if b.rectangle().top >= asked]
             device.record("the question has a Close button", bool(buttons))
             if buttons:
-                buttons[0].click_input()
+                # Move first and let the app see the pointer there: a jump-and-click can
+                # reach the app before the move and land where the pointer was.
+                centre = buttons[0].rectangle().mid_point()
+                mouse.move(coords=(centre.x, centre.y))
+                time.sleep(0.3)
+                mouse.click(coords=(centre.x, centre.y))
         device.check_closed("Ctrl+Shift+W closes the session")
     finally:
         app.kill()

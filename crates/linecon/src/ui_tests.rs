@@ -3,6 +3,7 @@
 //! Vulkan driver, and is how the README images are produced.
 
 use std::path::PathBuf;
+use std::time::Duration;
 
 use egui_kittest::kittest::Queryable;
 use egui_kittest::Harness;
@@ -2579,7 +2580,10 @@ fn with_no_update_key_there_is_no_sign_of_updating() {
     let mut h = harness(App::new(location()));
     h.run_steps(3);
     assert!(h
-        .query_by_label("Check for updates automatically?")
+        .query_by_role_and_label(
+            egui::accesskit::Role::Label,
+            "Check for updates automatically?"
+        )
         .is_none());
     h.state_mut().open_palette("updates");
     h.run_steps(3);
@@ -2591,12 +2595,18 @@ fn with_no_update_key_there_is_no_sign_of_updating() {
 fn the_first_launch_asks_about_update_checks_and_remembers() {
     let mut h = harness(app_with_updates(None));
     h.run_steps(3);
-    h.get_by_label("Check for updates automatically?");
+    h.get_by_role_and_label(
+        egui::accesskit::Role::Label,
+        "Check for updates automatically?",
+    );
     h.get_by_label("Don't check").click();
     h.run_steps(3);
     assert_eq!(h.state().update_checks(), Some(false));
     assert!(h
-        .query_by_label("Check for updates automatically?")
+        .query_by_role_and_label(
+            egui::accesskit::Role::Label,
+            "Check for updates automatically?"
+        )
         .is_none());
 }
 
@@ -2615,11 +2625,196 @@ fn an_update_can_be_refused_and_nothing_happens() {
     let mut h = harness(app_with_updates(Some(false)));
     h.state_mut().offer_update("0.0.9", true);
     h.run_steps(3);
-    h.get_by_label("linecon0 0.0.9 is available");
+    h.get_by_role_and_label(egui::accesskit::Role::Label, "linecon0 0.0.9 is available");
     h.get_by_label("Update");
     h.get_by_label("Later").click();
     h.run_steps(3);
-    assert!(h.query_by_label("linecon0 0.0.9 is available").is_none());
+    assert!(h
+        .query_by_role_and_label(egui::accesskit::Role::Label, "linecon0 0.0.9 is available")
+        .is_none());
+}
+
+/// The update notice sits beside the terminal, never over its output.
+#[test]
+fn the_update_notice_leaves_the_terminal_uncovered() {
+    for checks in [None, Some(false)] {
+        let mut app = app_with_updates(checks);
+        app.add_demo_tab("alpha", None, b"first line\r\nsecond line\r\n");
+        app.offer_update("0.0.9", true);
+        let mut h = harness(app);
+        h.run_steps(3);
+        let pane = h.state().window_pane_rects_for_test(0)[0].1;
+        let title = if checks.is_none() {
+            "Check for updates automatically?"
+        } else {
+            "linecon0 0.0.9 is available"
+        };
+        let notice = h
+            .get_by_role_and_label(egui::accesskit::Role::Label, title)
+            .rect();
+        assert!(
+            !notice.intersects(pane),
+            "{title} at {notice:?} covers the terminal at {pane:?}"
+        );
+        assert!(h.state().focused_screen_contains("second line"));
+        screenshot(&mut h, &format!("update-notice-{}", checks.is_none()));
+    }
+}
+
+/// Each notice has one main button, the usual choice. The download page is the quiet
+/// fallback when the update can also be installed in place.
+#[test]
+fn each_update_notice_has_one_main_button() {
+    let mut app = app_with_updates(None);
+    assert_eq!(
+        app.update_buttons_for_test(),
+        [("Check automatically", "main"), ("Don't check", "plain")]
+    );
+    app.set_update_checks(Some(false));
+    app.offer_update("0.0.9", true);
+    assert_eq!(
+        app.update_buttons_for_test(),
+        [
+            ("Update", "main"),
+            ("Open download page", "quiet"),
+            ("Skip this version", "plain"),
+            ("Later", "plain")
+        ]
+    );
+    app.offer_update("0.0.9", false);
+    assert_eq!(
+        app.update_buttons_for_test(),
+        [
+            ("Open download page", "main"),
+            ("Skip this version", "plain"),
+            ("Later", "plain")
+        ]
+    );
+    app.update_installed("0.0.9");
+    assert_eq!(
+        app.update_buttons_for_test(),
+        [("Restart now", "main"), ("Later", "plain")]
+    );
+}
+
+/// "Later" on a ready update leaves a marker, and the marker or Check for Updates brings
+/// the ready card back rather than checking again.
+#[test]
+fn a_ready_update_put_off_stays_in_reach() {
+    let mut h = harness(app_with_updates(Some(true)));
+    h.state_mut().update_installed("0.0.2");
+    h.run_steps(3);
+    h.get_by_label("Later").click();
+    h.run_steps(3);
+    assert!(h.query_by_label("Restart now").is_none());
+    // On macOS the marker heads the app menu, and runs the same command.
+    assert!(crate::native_menu::shown_restart());
+    assert!(
+        crate::native_menu::command_for(crate::native_menu::RESTART_ID, &[])
+            == Some(crate::app::Command::CheckForUpdates)
+    );
+    // macOS draws no menu row in the window, so there the native item's command stands in
+    // for the click.
+    if cfg!(target_os = "macos") {
+        let ctx = h.ctx.clone();
+        h.state_mut()
+            .run_command_for_test(&ctx, crate::app::Command::CheckForUpdates);
+    } else {
+        h.get_by_label("Restart to Update").click();
+    }
+    h.run_steps(3);
+    h.get_by_role_and_label(egui::accesskit::Role::Label, "linecon0 0.0.2 is ready");
+    h.get_by_label("Restart now");
+    assert!(h.query_by_label("Restart to Update").is_none());
+    assert!(!crate::native_menu::shown_restart());
+
+    h.get_by_label("Later").click();
+    h.run_steps(3);
+    let ctx = h.ctx.clone();
+    h.state_mut()
+        .run_command_for_test(&ctx, crate::app::Command::CheckForUpdates);
+    h.run_steps(3);
+    h.get_by_label("Restart now");
+}
+
+/// The update notices never take the keyboard, so the palette lists their choices at the
+/// top while one shows, and the notice is named for screen readers (#161).
+#[test]
+fn the_palette_answers_the_update_notice() {
+    let top = |app: &App, n: usize| app.palette_labels_for_test()[..n].to_vec();
+    let mut app = app_with_updates(None);
+    assert_eq!(
+        top(&app, 2),
+        ["Updates: check automatically", "Updates: don't check"]
+    );
+    app.set_update_checks(Some(false));
+    app.offer_update("0.0.2", true);
+    assert_eq!(
+        top(&app, 4),
+        [
+            "Update to linecon0 0.0.2",
+            "Open the download page",
+            "Updates: skip linecon0 0.0.2",
+            "Updates: later"
+        ]
+    );
+    app.update_installed("0.0.2");
+    assert_eq!(
+        top(&app, 2),
+        ["Restart to finish updating", "Updates: later"]
+    );
+
+    let mut h = harness(app_with_updates(None));
+    h.run_steps(3);
+    h.get_by_role_and_label(
+        egui::accesskit::Role::Region,
+        "Check for updates automatically?",
+    );
+    h.state_mut().open_palette("don't check");
+    h.run_steps(3);
+    h.key_press(egui::Key::Enter);
+    h.run_steps(3);
+    assert_eq!(h.state().update_checks(), Some(false));
+    assert!(h
+        .query_by_role_and_label(
+            egui::accesskit::Role::Label,
+            "Check for updates automatically?"
+        )
+        .is_none());
+}
+
+/// A skipped version is not offered again at startup, but a newer one is, and so is the
+/// skipped one when the user asks.
+#[test]
+fn a_skipped_version_stays_quiet_at_startup_only() {
+    let mut h = harness(app_with_updates(Some(true)));
+    h.state_mut().offer_update("0.0.2", true);
+    h.run_steps(3);
+    h.get_by_label("Skip this version").click();
+    h.run_steps(3);
+    assert!(h
+        .query_by_role_and_label(egui::accesskit::Role::Label, "linecon0 0.0.2 is available")
+        .is_none());
+    assert_eq!(
+        h.state().skipped_update_for_test().as_deref(),
+        Some("0.0.2")
+    );
+
+    h.state_mut().finish_update_found_for_test(false, "0.0.2");
+    h.run_steps(3);
+    assert!(h
+        .query_by_role_and_label(egui::accesskit::Role::Label, "linecon0 0.0.2 is available")
+        .is_none());
+
+    h.state_mut().finish_update_found_for_test(false, "0.0.3");
+    h.run_steps(3);
+    h.get_by_role_and_label(egui::accesskit::Role::Label, "linecon0 0.0.3 is available");
+    h.get_by_label("Later").click();
+    h.run_steps(3);
+
+    h.state_mut().finish_update_found_for_test(true, "0.0.2");
+    h.run_steps(3);
+    h.get_by_role_and_label(egui::accesskit::Role::Label, "linecon0 0.0.2 is available");
 }
 
 /// Un-notarized Mac releases, for one, can only be installed by hand.
@@ -3692,6 +3887,195 @@ fn the_menus_run_the_same_commands_as_the_shortcuts() {
     );
 }
 
+/// A demo session that holds the keyboard, for the menu bar keyboard tests.
+fn terminal_with_keyboard() -> Harness<'static, App> {
+    let mut s = sample();
+    s.app.add_demo_tab("core-sw1", Some(s.core_sw), b"");
+    s.app.set_focused_live_for_test(true);
+    let mut h = harness(s.app);
+    h.run_steps(3);
+    assert!(h.state().keyboard_on_terminal_for_test(&h.ctx));
+    h
+}
+
+/// True when the menu item whose label starts with `start` has the keyboard.
+fn menu_item_has_keyboard(h: &Harness<'_, App>, start: &str) -> bool {
+    use egui_kittest::kittest::{NodeT, Queryable};
+    h.query_all_by_label_contains(start).any(|n| {
+        let node = n.accesskit_node();
+        node.label().is_some_and(|l| l.starts_with(start)) && node.is_focused()
+    })
+}
+
+/// F10 takes the keyboard from the terminal to the menu bar, sends the device nothing, and
+/// Esc gives it back (#147).
+#[test]
+fn f10_moves_the_keyboard_to_the_menu_bar_and_esc_gives_it_back() {
+    if cfg!(target_os = "macos") {
+        return; // the native menu bar has its own keyboard access
+    }
+    let mut h = terminal_with_keyboard();
+    h.key_press(egui::Key::F10);
+    h.run_steps(3);
+    assert!(has_keyboard(&h, "File"), "F10 did not reach the menu bar");
+    assert!(h.state().focused_sent_for_test().is_empty());
+    h.key_press(egui::Key::Escape);
+    h.run_steps(3);
+    assert!(h.state().keyboard_on_terminal_for_test(&h.ctx));
+    assert!(h.state().focused_sent_for_test().is_empty());
+}
+
+/// With no session open, F10 still reaches the menu bar.
+#[test]
+fn f10_reaches_the_menu_bar_with_no_session_open() {
+    if cfg!(target_os = "macos") {
+        return;
+    }
+    let mut h = harness(App::new(location()));
+    h.run_steps(3);
+    h.key_press(egui::Key::F10);
+    h.run_steps(3);
+    assert!(has_keyboard(&h, "File"));
+}
+
+/// Pressing and releasing Alt with nothing between does what F10 does.
+#[test]
+fn tapping_alt_alone_moves_the_keyboard_to_the_menu_bar() {
+    if cfg!(target_os = "macos") {
+        return;
+    }
+    let mut h = terminal_with_keyboard();
+    h.event(egui::Event::ModifiersChanged(egui::Modifiers::ALT));
+    h.run_steps(2);
+    h.event(egui::Event::ModifiersChanged(egui::Modifiers::NONE));
+    h.run_steps(3);
+    assert!(
+        has_keyboard(&h, "File"),
+        "an Alt tap did not reach the menu bar"
+    );
+    h.key_press(egui::Key::Escape);
+    h.run_steps(3);
+    assert!(h.state().keyboard_on_terminal_for_test(&h.ctx));
+}
+
+/// The system may report the same modifiers twice while Alt is down; that is still a tap.
+#[test]
+fn a_repeated_alt_report_is_still_a_tap() {
+    if cfg!(target_os = "macos") {
+        return;
+    }
+    let mut h = terminal_with_keyboard();
+    h.event(egui::Event::ModifiersChanged(egui::Modifiers::ALT));
+    h.event(egui::Event::ModifiersChanged(egui::Modifiers::ALT));
+    h.run_steps(2);
+    h.event(egui::Event::ModifiersChanged(egui::Modifiers::NONE));
+    h.run_steps(3);
+    assert!(has_keyboard(&h, "File"));
+}
+
+/// Alt with a key is Meta for the device, not a trip to the menus.
+#[test]
+fn alt_with_a_key_stays_with_the_terminal() {
+    if cfg!(target_os = "macos") {
+        return;
+    }
+    let mut h = terminal_with_keyboard();
+    h.key_press_modifiers(egui::Modifiers::ALT, egui::Key::B);
+    h.run_steps(3);
+    assert!(h.state().keyboard_on_terminal_for_test(&h.ctx));
+    assert!(!h.state().focused_sent_for_test().is_empty());
+}
+
+/// Shift+F10 and Alt+F10 are keys for the device, not the menu bar.
+#[test]
+fn f10_with_a_modifier_stays_with_the_terminal() {
+    if cfg!(target_os = "macos") {
+        return;
+    }
+    for modifiers in [egui::Modifiers::SHIFT, egui::Modifiers::ALT] {
+        let mut h = terminal_with_keyboard();
+        h.key_press_modifiers(modifiers, egui::Key::F10);
+        h.run_steps(3);
+        assert!(
+            h.state().keyboard_on_terminal_for_test(&h.ctx),
+            "{modifiers:?}"
+        );
+        assert!(
+            !h.state().focused_sent_for_test().is_empty(),
+            "{modifiers:?}"
+        );
+    }
+}
+
+/// Left and Right walk the titles and wrap, Down opens a menu on its first item, and Enter
+/// runs it.
+#[test]
+fn the_arrows_walk_the_menu_bar_and_enter_runs_an_item() {
+    if cfg!(target_os = "macos") {
+        return;
+    }
+    let mut h = terminal_with_keyboard();
+    h.key_press(egui::Key::F10);
+    h.run_steps(3);
+    h.key_press(egui::Key::ArrowRight);
+    h.run_steps(3);
+    assert!(has_keyboard(&h, "Edit"));
+    h.key_press(egui::Key::ArrowLeft);
+    h.run_steps(3);
+    assert!(has_keyboard(&h, "File"));
+    h.key_press(egui::Key::ArrowLeft);
+    h.run_steps(3);
+    assert!(
+        has_keyboard(&h, "Help"),
+        "Left from the first menu wraps to the last"
+    );
+    h.key_press(egui::Key::ArrowRight);
+    h.run_steps(3);
+    h.key_press(egui::Key::ArrowDown);
+    h.run_steps(4);
+    assert!(
+        menu_item_has_keyboard(&h, "About linecon0"),
+        "Down did not open File on its first item"
+    );
+    h.key_press(egui::Key::Enter);
+    h.run_steps(4);
+    assert!(h.state().about_open_for_test());
+    assert!(h.state().focused_sent_for_test().is_empty());
+}
+
+/// Enter on a menu title opens the menu on its first item, as Down does.
+#[test]
+fn enter_on_a_menu_title_opens_it_on_its_first_item() {
+    if cfg!(target_os = "macos") {
+        return;
+    }
+    let mut h = terminal_with_keyboard();
+    h.key_press(egui::Key::F10);
+    h.run_steps(3);
+    h.key_press(egui::Key::Enter);
+    h.run_steps(4);
+    assert!(menu_item_has_keyboard(&h, "About linecon0"));
+    assert!(h.state().focused_sent_for_test().is_empty());
+}
+
+/// Esc from an open menu closes it and puts the keyboard back in the terminal.
+#[test]
+fn esc_from_an_open_menu_gives_the_keyboard_back() {
+    if cfg!(target_os = "macos") {
+        return;
+    }
+    let mut h = terminal_with_keyboard();
+    h.key_press(egui::Key::F10);
+    h.run_steps(3);
+    h.key_press(egui::Key::ArrowDown);
+    h.run_steps(4);
+    assert!(h.query_by_label_contains("New Tab").is_some());
+    h.key_press(egui::Key::Escape);
+    h.run_steps(4);
+    assert!(h.query_by_label_contains("New Tab").is_none());
+    assert!(h.state().keyboard_on_terminal_for_test(&h.ctx));
+}
+
 #[test]
 fn check_for_updates_is_only_on_builds_that_can() {
     if cfg!(target_os = "macos") {
@@ -4078,6 +4462,141 @@ fn the_session_manager_opens_with_the_keyboard_in_its_search() {
     h.run_steps(2);
     h.key_press_modifiers(app_shortcut(), egui::Key::O);
     h.run_steps(3);
+    assert_eq!(
+        h.ctx.memory(|m| m.focused()),
+        Some(egui::Id::unique("linecon-manager-search"))
+    );
+}
+
+/// The manager open over a demo session whose terminal had the keyboard.
+fn manager_over_a_session() -> Harness<'static, App> {
+    let s = sample();
+    let core_sw = s.core_sw;
+    let mut app = s.app;
+    app.add_demo_tab("core-sw1", Some(core_sw), b"core-sw1#");
+    let mut h = harness(app);
+    h.run_steps(3);
+    h.key_press_modifiers(app_shortcut(), egui::Key::O);
+    h.run_steps(3);
+    assert!(h.state().manager_open_for_test());
+    assert_eq!(
+        h.ctx.memory(|m| m.focused()),
+        Some(egui::Id::unique("linecon-manager-search"))
+    );
+    h
+}
+
+#[test]
+fn esc_closes_the_session_manager_and_gives_the_terminal_the_keyboard() {
+    let mut h = manager_over_a_session();
+    h.key_press(egui::Key::Escape);
+    h.run_steps(4);
+    assert!(!h.state().manager_open_for_test(), "still open");
+    assert!(h.state().keyboard_on_terminal_for_test(&h.ctx));
+}
+
+#[test]
+fn the_first_esc_clears_the_manager_search_and_the_second_closes() {
+    let mut h = manager_over_a_session();
+    h.event(egui::Event::Text("core".into()));
+    h.run_steps(3);
+    assert_eq!(h.state().manager_search_for_test(), "core");
+    h.key_press(egui::Key::Escape);
+    h.run_steps(3);
+    assert!(
+        h.state().manager_open_for_test(),
+        "closed with text in the search"
+    );
+    assert_eq!(h.state().manager_search_for_test(), "");
+    assert_eq!(
+        h.ctx.memory(|m| m.focused()),
+        Some(egui::Id::unique("linecon-manager-search"))
+    );
+    h.key_press(egui::Key::Escape);
+    h.run_steps(4);
+    assert!(!h.state().manager_open_for_test(), "still open");
+}
+
+#[test]
+fn the_close_window_key_closes_the_session_manager_and_no_pane() {
+    let mut h = manager_over_a_session();
+    let close_window = if cfg!(target_os = "macos") {
+        egui::Modifiers::MAC_CMD
+    } else {
+        egui::Modifiers::CTRL
+    };
+    h.key_press_modifiers(close_window, egui::Key::W);
+    h.run_steps(4);
+    assert!(!h.state().manager_open_for_test(), "still open");
+    assert_eq!(h.state().tab_count_for_test(), 1);
+    assert!(h.state().keyboard_on_terminal_for_test(&h.ctx));
+    // The app's own close chord means the window in front too, not the pane behind it.
+    h.key_press_modifiers(app_shortcut(), egui::Key::O);
+    h.run_steps(3);
+    assert!(h.state().manager_open_for_test());
+    h.key_press_modifiers(app_shortcut(), egui::Key::W);
+    h.run_steps(4);
+    assert!(!h.state().manager_open_for_test(), "still open");
+    assert_eq!(h.state().tab_count_for_test(), 1);
+}
+
+#[test]
+fn the_manager_shortcut_closes_the_manager_too() {
+    let mut h = manager_over_a_session();
+    h.key_press_modifiers(app_shortcut(), egui::Key::O);
+    h.run_steps(4);
+    assert!(!h.state().manager_open_for_test(), "still open");
+    assert!(h.state().keyboard_on_terminal_for_test(&h.ctx));
+}
+
+#[test]
+fn esc_leaves_the_manager_open_while_a_row_is_renamed() {
+    let mut h = manager_over_a_session();
+    h.key_press(egui::Key::ArrowDown);
+    h.run_steps(3);
+    h.key_press(egui::Key::F2);
+    h.run_steps(3);
+    h.key_press(egui::Key::Escape);
+    h.run_steps(3);
+    assert!(
+        h.state().manager_open_for_test(),
+        "the rename's Esc closed the window"
+    );
+}
+
+#[test]
+fn down_from_the_empty_manager_search_moves_into_the_tree_and_up_comes_back() {
+    let mut h = manager_over_a_session();
+    h.key_press(egui::Key::ArrowDown);
+    h.run_steps(3);
+    // The sidebar has its own row; the manager's is the later one.
+    {
+        use egui_kittest::kittest::NodeT;
+        let row = h.get_all_by_label("Datacenter").last().unwrap();
+        assert!(
+            row.accesskit_node().is_focused(),
+            "Down did not reach the tree"
+        );
+    }
+    h.key_press(egui::Key::ArrowDown);
+    h.run_steps(3);
+    h.key_press(egui::Key::ArrowUp);
+    h.run_steps(3);
+    h.key_press(egui::Key::ArrowUp);
+    h.run_steps(3);
+    assert_eq!(
+        h.ctx.memory(|m| m.focused()),
+        Some(egui::Id::unique("linecon-manager-search"))
+    );
+}
+
+#[test]
+fn enter_in_the_empty_manager_search_keeps_the_keyboard_there() {
+    let mut h = manager_over_a_session();
+    h.key_press(egui::Key::Enter);
+    h.run_steps(3);
+    assert!(h.state().manager_open_for_test());
+    assert_eq!(h.state().tab_count_for_test(), 1);
     assert_eq!(
         h.ctx.memory(|m| m.focused()),
         Some(egui::Id::unique("linecon-manager-search"))
@@ -6636,8 +7155,20 @@ fn every_sidebar_action_is_reachable_with_keys_alone() {
         .any(|n| n.name().ends_with("Lab"));
     assert!(lab, "the new folder was not named");
 
-    // A session row takes the keyboard, then rename and connect work from it.
-    tab_to(&mut h, "core-sw1");
+    // The list is one Tab stop and the arrows move inside it. A session row takes the
+    // keyboard, then rename and connect work from it.
+    tab_to(&mut h, "Lab");
+    press(&mut h, egui::Key::Home);
+    for _ in 0..10 {
+        if has_keyboard(&h, "core-sw1") {
+            break;
+        }
+        press(&mut h, egui::Key::ArrowDown);
+    }
+    assert!(
+        has_keyboard(&h, "core-sw1"),
+        "the keys never reached core-sw1"
+    );
     assert_eq!(
         h.state().selected_for_test().or(Some(core_sw)),
         Some(core_sw)
@@ -6656,12 +7187,19 @@ fn every_sidebar_action_is_reachable_with_keys_alone() {
     press(&mut h, egui::Key::Enter);
     assert_eq!(h.state().tab_count_for_test(), 1, "Enter did not connect");
 
-    // The terminal has the keyboard now and keeps Tab for the device. One chord hands it back.
+    // The terminal has the keyboard now and keeps Tab for the device. One chord hands it
+    // back, to the open session's row, and the quick connect box is just before the list.
     h.key_press_modifiers(app_shortcut(), egui::Key::L);
     h.run_steps(3);
     assert!(
+        has_keyboard(&h, "core-sw1-renamed"),
+        "Focus Sidebar did not reach the open session's row"
+    );
+    h.key_press_modifiers(egui::Modifiers::SHIFT, egui::Key::Tab);
+    h.run_steps(3);
+    assert!(
         has_keyboard(&h, "Quick connect"),
-        "Focus Sidebar did not reach the box"
+        "Shift+Tab from the list did not reach the box"
     );
     type_text(&mut h, "admin@192.0.2.9");
     press(&mut h, egui::Key::Enter);
@@ -7931,12 +8469,13 @@ fn a_session_that_failed_at_once_leaves_the_keyboard_in_the_sidebar() {
     h.get_by_label("focus-sw1").click();
     h.run();
     h.state_mut().open_saved_for_test(id);
-    // Let the refusal land before the first frame that draws the new pane.
-    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
-    while !h.state().focused_pane_closed_for_test() {
-        assert!(std::time::Instant::now() < deadline, "never closed");
-        std::thread::sleep(std::time::Duration::from_millis(5));
-    }
+    // Let the refusal land before the first frame that draws the new pane. The engine runs
+    // every session in the process on one thread, so this waits out a busy one.
+    crate::test_wait::wait_for(
+        Duration::from_secs(10),
+        &|| "never closed".to_string(),
+        &|| h.state().focused_pane_closed_for_test(),
+    );
     h.run_steps(4);
     assert!(!h.state().keyboard_on_terminal_for_test(&h.ctx));
 }
@@ -11725,10 +12264,10 @@ fn session_menu_items_are_greyed_without_a_session() {
     h.run_steps(3);
     for label in [
         "Reconnect",
+        "Disconnect",
         "Send Break",
         "Log Session",
         "Split Right",
-        "Next Pane",
     ] {
         assert!(
             disabled(&h, label),
@@ -11747,9 +12286,16 @@ fn session_menu_items_are_greyed_without_a_session() {
     h.run_steps(3);
     h.get_by_label("Session").click();
     h.run_steps(3);
-    for label in ["Reconnect", "Send Break", "Log Session", "Split Right"] {
+    for label in [
+        "Reconnect",
+        "Disconnect",
+        "Send Break",
+        "Log Session",
+        "Split Right",
+    ] {
         assert!(!disabled(&h, label), "{label} should work with a session");
     }
+
     h.key_press(egui::Key::Escape);
     h.run_steps(3);
     h.get_by_label("View").click();
@@ -11896,6 +12442,37 @@ fn native_items() -> Vec<crate::app::NativeItem> {
         .flat_map(|(_, items)| items)
         .flatten()
         .collect()
+}
+
+/// Current Macs call the ⌘, item "Settings…". Elsewhere it keeps the name the File menu uses.
+#[test]
+fn the_global_settings_item_is_named_settings_on_macos() {
+    let labels: Vec<String> = native_items().into_iter().map(|item| item.label).collect();
+    let (wanted, old) = if cfg!(target_os = "macos") {
+        ("Settings…", "Preferences…")
+    } else {
+        ("Preferences…", "Settings…")
+    };
+    assert!(
+        labels.iter().any(|l| l == wanted),
+        "no {wanted:?} in {labels:?}"
+    );
+    assert!(!labels.iter().any(|l| l == old), "{old:?} is still there");
+}
+
+/// Global settings has had two names, so the palette finds it by either.
+#[test]
+fn the_palette_finds_global_settings_as_settings_or_preferences() {
+    for query in ["settings", "preferences", "prefer"] {
+        let mut h = harness(App::new(location()));
+        h.run_steps(3);
+        h.state_mut().open_palette(query);
+        h.run_steps(3);
+        assert!(
+            h.query_by_label("Global settings").is_some(),
+            "{query:?} does not find Global settings"
+        );
+    }
 }
 
 /// The macOS menu makes check items of exactly those the window's menus can mark, so a mark
@@ -17921,6 +18498,27 @@ fn connect_once_is_taken_on_the_cards_first_frames() {
     }
 }
 
+#[test]
+fn the_disconnected_notice_leaves_the_output_uncovered() {
+    let mut app = App::new(location());
+    app.add_demo_tab("alpha", None, b"first line\r\nsecond line\r\n");
+    app.demo_close_focused_connection();
+    let mut h = harness(app);
+    h.run_steps(3);
+    let pane = h.state().window_pane_rects_for_test(0)[0].1;
+    let notice = h.get_by_label_contains("Disconnected").rect();
+    // One row along the bottom, so nothing above it is hidden.
+    assert!(
+        notice.top() > pane.center().y,
+        "the notice starts at {} in a pane spanning {:?}",
+        notice.top(),
+        pane
+    );
+    assert!(h.state().focused_screen_contains("first line"));
+    h.get_by_label("Reconnect");
+    h.get_by_label("Close");
+}
+
 /// A pane with history has a scrollbar that can be dragged, clicked in its track, and a button
 /// that returns to the newest output (#203).
 #[test]
@@ -18155,4 +18753,225 @@ fn a_tab_has_its_own_close_and_split_menu() {
     h.get_by_label("Duplicate").click();
     h.run_steps(3);
     assert_eq!(h.state().tab_names_for_test().len(), 4);
+}
+
+/// Labels of the sidebar rows the sample shows at the start.
+const SAMPLE_TOP_ROWS: [&str; 3] = ["Datacenter", "Branch office", "Bench console"];
+
+/// Which of the sample's visible rows has the keyboard, if any.
+fn focused_row(h: &Harness<'static, App>) -> Option<&'static str> {
+    SAMPLE_TOP_ROWS
+        .into_iter()
+        .chain(["Core switches", "Edge", "core-sw1", "core-sw2", "edge-rtr1"])
+        .chain(["br-sw1", "console-server"])
+        .find(|l| h.query_by_label(l).is_some() && has_keyboard(h, l))
+}
+
+/// The session list is one Tab stop: Tab goes in, the arrows move inside, and the next
+/// Tab leaves it, however many rows there are.
+#[test]
+fn the_session_list_is_one_tab_stop() {
+    let mut h = harness(sample().app);
+    h.run_steps(3);
+    h.get_by_label("Quick connect").focus();
+    h.run_steps(3);
+    h.key_press(egui::Key::Tab);
+    h.run_steps(3);
+    assert!(focused_row(&h).is_some(), "Tab did not reach the list");
+    h.key_press(egui::Key::Tab);
+    h.run_steps(3);
+    assert_eq!(focused_row(&h), None, "Tab stayed in the list");
+    assert!(
+        h.query_by_label("···")
+            .is_none_or(|_| !has_keyboard(&h, "···")),
+        "Tab stopped on a row's settings button"
+    );
+}
+
+/// Shift+Tab into the list lands on the selected row, not the last one.
+#[test]
+fn shift_tab_into_the_list_lands_on_the_selected_row() {
+    let mut h = harness(sample().app);
+    h.run_steps(3);
+    h.get_by_label("Quick connect").focus();
+    h.run_steps(3);
+    h.key_press(egui::Key::Tab);
+    h.run_steps(3);
+    h.key_press(egui::Key::ArrowDown);
+    h.run_steps(3);
+    let row = focused_row(&h).expect("a row has the keyboard");
+    assert_eq!(row, "Core switches");
+    h.key_press(egui::Key::Tab);
+    h.run_steps(3);
+    h.key_press_modifiers(egui::Modifiers::SHIFT, egui::Key::Tab);
+    h.run_steps(3);
+    assert_eq!(focused_row(&h), Some(row));
+}
+
+/// The header buttons take Tab in the order they read, left to right.
+#[test]
+fn tab_meets_the_sidebar_buttons_in_reading_order() {
+    let mut h = harness(sample().app);
+    h.run_steps(3);
+    let plus = h.get_by_label("+").rect().min.x;
+    let hide = h.get_by_label("‹").rect().min.x;
+    assert!(plus < hide, "+ should stay left of ‹");
+    h.get_by_label("+").focus();
+    h.run_steps(3);
+    h.key_press(egui::Key::Tab);
+    h.run_steps(3);
+    assert!(has_keyboard(&h, "‹"), "Tab from + skipped ‹");
+}
+
+/// Focus Sidebar puts the keyboard on the list, so the arrows work at once.
+#[test]
+fn focus_sidebar_lands_on_the_session_list() {
+    let mut h = harness(sample().app);
+    h.run_steps(3);
+    let ctx = h.ctx.clone();
+    h.state_mut()
+        .run_command_for_test(&ctx, crate::app::Command::FocusSidebar);
+    h.run_steps(3);
+    assert_eq!(focused_row(&h), Some("Datacenter"));
+    h.key_press(egui::Key::ArrowDown);
+    h.run_steps(3);
+    assert_eq!(focused_row(&h), Some("Core switches"));
+}
+
+/// With no sessions saved, Focus Sidebar still goes to the quick connect box.
+#[test]
+fn focus_sidebar_with_no_sessions_goes_to_quick_connect() {
+    let mut h = harness(App::new(location()));
+    h.run_steps(3);
+    let ctx = h.ctx.clone();
+    h.state_mut()
+        .run_command_for_test(&ctx, crate::app::Command::FocusSidebar);
+    h.run_steps(3);
+    assert!(has_keyboard(&h, "Quick connect"));
+}
+
+fn row_menu_from_keys(open: impl Fn(&mut Harness<'static, App>)) {
+    let mut h = harness(sample().app);
+    h.run_steps(3);
+    h.get_by_label("Bench console").focus();
+    h.run_steps(3);
+    assert!(h.query_by_label("Connect").is_none());
+    open(&mut h);
+    h.run_steps(3);
+    assert!(
+        h.query_by_label("Connect").is_some(),
+        "the row's menu did not open"
+    );
+    assert!(
+        has_keyboard(&h, "Connect"),
+        "the menu did not take the keyboard"
+    );
+    h.key_press(egui::Key::Escape);
+    h.run_steps(3);
+    assert!(
+        h.query_by_label("Connect").is_none(),
+        "Escape left the menu open"
+    );
+    assert_eq!(
+        focused_row(&h),
+        Some("Bench console"),
+        "the row lost the keyboard"
+    );
+}
+
+/// The menu key opens a focused row's menu with the keyboard on its first item.
+#[test]
+fn the_menu_key_opens_a_sidebar_rows_menu() {
+    row_menu_from_keys(|h| h.key_press(egui::Key::Menu));
+}
+
+/// Shift+F10 does the same, for keyboards with no menu key.
+#[test]
+fn shift_f10_opens_a_sidebar_rows_menu() {
+    row_menu_from_keys(|h| h.key_press_modifiers(egui::Modifiers::SHIFT, egui::Key::F10));
+}
+
+/// Disconnect ends the connection and keeps the tab and its text, without the automatic
+/// reconnect, and Reconnect brings it back (#247).
+#[test]
+fn disconnect_keeps_the_tab_and_its_text_until_reconnect() {
+    use egui_kittest::kittest::NodeT;
+    use std::io::Write;
+    use std::time::{Duration, Instant};
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let port = listener.local_addr().unwrap().port();
+    let (tx, rx) = std::sync::mpsc::channel();
+    std::thread::spawn(move || {
+        while let Ok((mut stream, _)) = listener.accept() {
+            let _ = stream.write_all(b"still here\r\n");
+            let _ = tx.send(());
+            std::mem::forget(stream);
+        }
+    });
+    let mut h = harness(App::new(location()));
+    h.run_steps(3);
+    h.state_mut().quick_open(&format!("raw://127.0.0.1:{port}"));
+    h.state_mut().set_focused_auto_reconnect_for_test();
+    let wait = |h: &mut Harness<'_, App>, what: &str, done: &dyn Fn(&App) -> bool| {
+        let deadline = Instant::now() + Duration::from_secs(10);
+        while !done(h.state()) {
+            assert!(Instant::now() < deadline, "{what}");
+            h.step();
+            std::thread::sleep(Duration::from_millis(20));
+        }
+    };
+    wait(&mut h, "never connected", &|a| {
+        a.focused_screen_contains("still here")
+    });
+    rx.recv_timeout(Duration::from_secs(5)).unwrap();
+    assert!(h
+        .state()
+        .menu_enabled_for_test(&crate::app::Command::Disconnect));
+    if cfg!(target_os = "macos") {
+        // The menu bar is the system's there, so the command runs without it.
+        let ctx = h.ctx.clone();
+        h.state_mut()
+            .run_command_for_test(&ctx, crate::app::Command::Disconnect);
+    } else {
+        h.get_by_label("Session").click();
+        h.run_steps(3);
+        h.get_by_label_contains("Disconnect").click();
+    }
+    h.run_steps(3);
+    assert!(h.state().focused_pane_closed_for_test());
+    assert_eq!(h.state().tab_count_for_test(), 1);
+    assert!(h.state().focused_screen_contains("still here"));
+    assert!(!h.state().focused_retry_pending_for_test());
+    // No automatic reconnect follows.
+    let until = Instant::now() + Duration::from_millis(2500);
+    while Instant::now() < until {
+        h.step();
+        std::thread::sleep(Duration::from_millis(50));
+    }
+    assert!(rx.try_recv().is_err(), "it reconnected by itself");
+    // Disconnect is greyed out now, and Reconnect is not.
+    assert!(!h
+        .state()
+        .menu_enabled_for_test(&crate::app::Command::Disconnect));
+    assert!(h
+        .state()
+        .menu_enabled_for_test(&crate::app::Command::Reconnect));
+    if cfg!(target_os = "macos") {
+        let ctx = h.ctx.clone();
+        h.state_mut()
+            .run_command_for_test(&ctx, crate::app::Command::Reconnect);
+    } else {
+        h.get_by_label("Session").click();
+        h.run_steps(3);
+        assert!(h.get_by_label("Disconnect").accesskit_node().is_disabled());
+        h.key_press(egui::Key::Escape);
+        h.run_steps(3);
+        h.get_by_label("Reconnect").click();
+    }
+    let deadline = Instant::now() + Duration::from_secs(10);
+    while rx.try_recv().is_err() {
+        assert!(Instant::now() < deadline, "Reconnect did not connect");
+        h.step();
+        std::thread::sleep(Duration::from_millis(20));
+    }
 }
