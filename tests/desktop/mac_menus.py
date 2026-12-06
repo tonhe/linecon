@@ -1,5 +1,6 @@
-"""Checks the native menu bar on macOS in the real window: every shortcut it shows, and that the
-main shortcuts run once.
+"""Checks the native menu bar on macOS in the real window: every shortcut it shows, that the
+main shortcuts run once, which items are greyed out and marked, and that a tab moves between
+windows from the Window menu.
 
 The shortcuts come from crates/linecon/src/app/menus.rs, the one list the app itself reads, so a
 menu that drifts from it fails here with both texts. Menus are read and driven through System
@@ -17,10 +18,27 @@ import tempfile
 import time
 
 import steps as steps_module
-from mac_dialogs import USER_SETTINGS, Window, chord, code, events, get_clipboard, set_clipboard
+from fake_device import FakeDevice
+from mac_dialogs import (USER_SETTINGS, Window, chord, code, connect, events, get_clipboard,
+                         set_clipboard)
 from steps import Unusable
 
 ESCAPE = 53
+
+# What needs an open session, by menu and label: greyed out with none (menu_enabled in
+# menus.rs). Written out here, not read from the app, so a change to it fails this check.
+NEEDS_SESSION = [
+    ("File", "Close Pane"), ("View", "Search Scrollback"), ("View", "File Browser"),
+    ("Session", "Reconnect"), ("Session", "Send Break"), ("Session", "Log Session"),
+    ("Session", "Open Current Log"), ("Session", "Split Right"), ("Session", "Split Down"),
+    ("Session", "Next Pane"), ("Session", "Previous Pane"),
+]
+
+# What works with no session at all, so a menu greyed out whole fails too.
+ALWAYS = [("File", "New Tab"), ("File", "Find or Connect…"), ("Session", "Open Log Folder"),
+          ("View", "Session Manager")]
+
+MARK = "✓"
 
 MENUS_RS = os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "..", "crates", "linecon",
                         "src", "app", "menus.rs")
@@ -138,10 +156,21 @@ def read_menus():
     if not found or not handled:
         raise RuntimeError(f"no shortcuts found in {MENUS_RS}; has its layout changed?")
     WINDOW_KEYS.update(re.findall(r"Command::(\w+)", handled.group(1)))
+    for label, kind, key, command in found:
+        if command in WINDOW_KEYS:
+            NATIVE_NAMES[label] = label + wanted(kind, key, command)[0]
     return found
 
 
 WINDOW_KEYS = set()
+
+# The native menu's name for an item whose keys the window keeps: its label with the
+# shortcut written after it, as in "Send Break (⌘J)".
+NATIVE_NAMES = {}
+
+
+def native(label):
+    return NATIVE_NAMES.get(label, label)
 
 
 def menu_items(pid):
@@ -153,6 +182,48 @@ def menu_items(pid):
             menu, name, char, mods, vkey, enabled, mark = fields
             items.setdefault(name, (menu, char, mods, vkey, enabled == "true", mark))
     return items
+
+
+SUBMENU = """
+set US to ASCII character 31
+tell application "System Events"
+  set p to first process whose unix id is %d
+  set m to menu item "%s" of menu 1 of menu bar item "%s" of menu bar 1 of p
+  set out to ((enabled of m) as text)
+  try
+    repeat with e in menu items of menu 1 of m
+      set out to out & US & (name of e)
+    end repeat
+  end try
+  return out
+end tell
+"""
+
+
+def submenu(pid, menu, item):
+    """Whether a submenu item is enabled, and the names it lists."""
+    fields = osascript(SUBMENU % (pid, item, menu)).split("\x1f")
+    return fields[0] == "true", [name for name in fields[1:] if name]
+
+
+def click_submenu(pid, menu, item, entry):
+    events(f'click menu item "{entry}" of menu 1 of menu item "{item}" of menu 1 of menu bar item '
+           f'"{menu}" of menu bar 1 of (first process whose unix id is {pid})')
+
+
+def window_count(pid):
+    return int(osascript(f'tell application "System Events" to return count of windows of '
+                         f'(first process whose unix id is {pid})') or 0)
+
+
+def wait_for(read, wanted, timeout=10):
+    """Reads until it gives `wanted` or the time is up, and returns the last reading."""
+    end = time.time() + timeout
+    while True:
+        seen = read()
+        if seen == wanted or time.time() > end:
+            return seen
+        time.sleep(0.3)
 
 
 def click_menu(pid, menu, item):
@@ -224,17 +295,9 @@ def run_once(binary, steps):
     run.update(home=home, settings_before=os.path.exists(USER_SETTINGS))
     expected = read_menus()
 
-    app = subprocess.Popen([exe])
+    app = start(exe, steps)
     window = Window(app.pid)
     try:
-        time.sleep(8)
-        steps.check("the window opens", app.poll() is None, "the program running", f"it exited with {app.returncode}")
-        events(f"set frontmost of (first process whose unix id is {app.pid}) to true")
-        time.sleep(1)
-        front = osascript(FRONT)
-        if front != "linecon":
-            raise Unusable(f"{front!r} stays in front of the app, so keys would go to it")
-
         items = {}
         end = time.time() + 20
         while time.time() < end and not items:
@@ -244,6 +307,8 @@ def run_once(binary, steps):
         for entry in expected:
             ok, seen = shows(entry, items)
             steps.check(f"the menu shows {entry[0]}'s shortcut", ok, shortcut_text(entry), seen)
+        greying(app.pid, items, steps)
+        sidebar_marks(app.pid, steps)
 
         # New Tab opens the picker. Pressed once it is open; a second run would close it again.
         before = window.count("New tab")
@@ -305,12 +370,144 @@ def run_once(binary, steps):
             role, name, _ = focused(app.pid)
         steps.check("the Session Manager's search has the keyboard", (role, name) == ("AXTextField", "Search sessions"),
                     "the text field 'Search sessions'", f"{role or 'nothing'} {name!r}")
+    finally:
+        app.kill()
+        app.wait(10)
+
+    # A second start, with sessions open, for what needs them.
+    devices = [FakeDevice(), FakeDevice()]
+    app = start(exe, steps)
+    try:
+        with_sessions(app.pid, devices, steps)
         if len(sys.argv) > 2:
             steps_module.screenshot(os.path.abspath(sys.argv[2]))
     finally:
         app.kill()
         app.wait(10)
         shutil.rmtree(home, ignore_errors=True)
+
+
+def start(exe, steps):
+    """Starts the copy and brings it to the front."""
+    app = subprocess.Popen([exe])
+    time.sleep(8)
+    steps.check("the window opens", app.poll() is None, "the program running", f"it exited with {app.returncode}")
+    events(f"set frontmost of (first process whose unix id is {app.pid}) to true")
+    time.sleep(1)
+    front = osascript(FRONT)
+    if front != "linecon":
+        app.kill()
+        raise Unusable(f"{front!r} stays in front of the app, so keys would go to it")
+    return app
+
+
+def state(pid, label):
+    """(enabled, marked) for one menu item, or None when the menus have no such item."""
+    item = menu_items(pid).get(native(label))
+    return None if item is None else (item[4], item[5] == MARK)
+
+
+def greying(pid, items, steps):
+    """Scenario 1.1: with no session, what needs one is greyed out and the rest is not."""
+    for menu, label in NEEDS_SESSION:
+        item = items.get(native(label))
+        seen = "no such item" if item is None else f"enabled in {item[0]}"
+        steps.check(f"with no session, {menu} > {label} is greyed out",
+                    item is not None and item[0] == menu and not item[4], "greyed out", seen)
+    for menu, label in ALWAYS:
+        item = items.get(native(label))
+        seen = "no such item" if item is None else f"greyed out in {item[0]}"
+        steps.check(f"with no session, {menu} > {label} still works",
+                    item is not None and item[0] == menu and item[4], "enabled", seen)
+
+
+def sidebar_marks(pid, steps):
+    """Scenarios 1.1 and 1.6: the Sidebar mark follows the sidebar, and the two Sessions in ...
+    entries carry one mark between them."""
+    steps.check("Sidebar is marked while the sidebar is open", state(pid, "Sidebar") == (True, True),
+                "enabled and marked", f"(enabled, marked) {state(pid, 'Sidebar')}")
+    chord("b", "command down")
+    seen = wait_for(lambda: state(pid, "Sidebar"), (True, False))
+    steps.check("Command+B hides the sidebar and clears the Sidebar mark", seen == (True, False),
+                "enabled, not marked", f"(enabled, marked) {seen}")
+    chord("b", "command down")
+    seen = wait_for(lambda: state(pid, "Sidebar"), (True, True))
+    steps.check("Command+B shows the sidebar and marks Sidebar again", seen == (True, True),
+                "enabled and marked", f"(enabled, marked) {seen}")
+
+    places = ("Sessions in Sidebar", "Sessions in Separate Window")
+
+    def marks():
+        return tuple(state(pid, label)[1] for label in places)
+
+    steps.check("the sessions start in the sidebar, marked there only", marks() == (True, False),
+                "(Sidebar, Separate Window) marked (True, False)", f"{marks()}")
+    click_menu(pid, "View", places[1])
+    seen = wait_for(marks, (False, True))
+    steps.check("View > Sessions in Separate Window moves the mark to it alone", seen == (False, True),
+                "(Sidebar, Separate Window) marked (False, True)", f"{seen}")
+    # With the sessions in their own window there is no sidebar to show or focus.
+    for label in ("Sidebar", "Focus Sidebar"):
+        seen = wait_for(lambda: state(pid, label)[0], False)
+        steps.check(f"with the sessions in their own window, {label} is greyed out", seen is False,
+                    "greyed out", "enabled")
+    events(f"set frontmost of (first process whose unix id is {pid}) to true")
+    time.sleep(1)
+    click_menu(pid, "View", places[0])
+    seen = wait_for(marks, (True, False))
+    steps.check("View > Sessions in Sidebar moves the mark back to it alone", seen == (True, False),
+                "(Sidebar, Separate Window) marked (True, False)", f"{seen}")
+    seen = wait_for(lambda: state(pid, "Focus Sidebar")[0], True)
+    steps.check("with the sessions back in the sidebar, Focus Sidebar works again", seen is True,
+                "enabled", "greyed out")
+
+
+def with_sessions(pid, devices, steps):
+    """Scenarios 1.5 and 1.7, with two raw sessions open in two tabs."""
+    for number, device in enumerate(devices, 1):
+        connect(f"raw://127.0.0.1:{device.port}")
+        steps.check(f"raw session {number} connects", device.connected.wait(20),
+                    "a connection within 20 s", "none")
+        time.sleep(1.5)
+
+    seen = state(pid, "Reconnect")
+    steps.check("with a session, Session > Reconnect works", seen is not None and seen[0],
+                "enabled", f"(enabled, marked) {seen}")
+
+    # Logging is on by default, but the check only needs the mark to follow each change.
+    first = state(pid, "Log Session")
+    steps.check("Session > Log Session can be used", first is not None and first[0],
+                "enabled", f"(enabled, marked) {first}")
+    for turn in (not first[1], first[1]):
+        click_menu(pid, "Session", "Log Session")
+        seen = wait_for(lambda: state(pid, "Log Session"), (True, turn))
+        steps.check(f"Session > Log Session turns logging {'on' if turn else 'off'} and the mark follows",
+                    seen == (True, turn), f"enabled, {'marked' if turn else 'not marked'}",
+                    f"(enabled, marked) {seen}")
+
+    # Two tabs: the active one can go to a window of its own.
+    steps.check("one window to start with", window_count(pid) == 1, "1 window", f"{window_count(pid)}")
+    enabled, listed = submenu(pid, "Window", "Move Tab to Window")
+    steps.check("with one window, Move Tab to Window lists nothing", not enabled and not listed,
+                "greyed out, no entries", f"enabled {enabled}, entries {listed}")
+    seen = wait_for(lambda: state(pid, "Move Tab to New Window"), (True, False))
+    steps.check("with two tabs, Window > Move Tab to New Window works", seen == (True, False),
+                "enabled", f"(enabled, marked) {seen}")
+    click_menu(pid, "Window", "Move Tab to New Window")
+    seen = wait_for(lambda: window_count(pid), 2)
+    steps.check("Window > Move Tab to New Window opens a second window", seen == 2, "2 windows", f"{seen}")
+
+    # The new window is in front, so the menu offers the main window by its name.
+    time.sleep(1)
+    seen = wait_for(lambda: submenu(pid, "Window", "Move Tab to Window"), (True, ["main window"]))
+    steps.check("Window > Move Tab to Window lists the main window", seen == (True, ["main window"]),
+                "enabled, listing 'main window' only", f"enabled {seen[0]}, entries {seen[1]}")
+    click_submenu(pid, "Window", "Move Tab to Window", "main window")
+    seen = wait_for(lambda: window_count(pid), 1)
+    steps.check("choosing the main window moves the tab back and closes the empty window", seen == 1,
+                "1 window", f"{seen}")
+    steps.check("the moved session stays connected", not any(d.closed.is_set() for d in devices),
+                "both connections open", "one closed")
 
 
 def leftovers():
