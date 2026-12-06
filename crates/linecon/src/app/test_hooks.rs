@@ -96,6 +96,11 @@ impl App {
         (size.cols, size.rows)
     }
 
+    /// The part of the window below the menu bar, where window dialogs are centred.
+    pub fn below_menus_for_test(ctx: &egui::Context) -> egui::Rect {
+        overlays::below_menus(ctx)
+    }
+
     /// Where the settings sheet was drawn last frame.
     pub fn settings_sheet_rect_for_test(&self, ctx: &egui::Context) -> Option<egui::Rect> {
         self.inspector?;
@@ -167,6 +172,17 @@ impl App {
 
     pub fn set_update_checks(&mut self, on: Option<bool>) {
         self.config.update_checks = on;
+    }
+
+    /// Counts the startup update check as done, so a test that turns checks on sends
+    /// nothing to GitHub.
+    pub fn skip_startup_update_check_for_test(&mut self) {
+        self.update_started = true;
+    }
+
+    /// Whether an update thread is running, or has sent something not yet read.
+    pub fn update_thread_running_for_test(&self) -> bool {
+        self.update_rx.is_some()
     }
 
     pub fn update_checks(&self) -> Option<bool> {

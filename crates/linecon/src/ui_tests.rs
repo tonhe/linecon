@@ -2731,7 +2731,21 @@ fn app_with_updates(checks: Option<bool>) -> App {
     let mut app = App::new(location());
     app.set_update_key([1; 32]);
     app.set_update_checks(checks);
+    // The harness draws a frame as soon as it is built, which would start a real check.
+    // Its answer could land in the middle of a test and clear the state the test set up.
+    app.skip_startup_update_check_for_test();
     app
+}
+
+/// The update tests set up the update state themselves, so they send nothing to GitHub.
+#[test]
+fn update_tests_start_no_real_check() {
+    let mut app = app_with_updates(Some(true));
+    // Left unread, a check that did start is still seen however fast it failed.
+    app.pause_update_results_for_test();
+    let mut h = harness(app);
+    h.run_steps(3);
+    assert!(!h.state().update_thread_running_for_test());
 }
 
 /// Builds without a key, including development builds, show no trace of updating.
@@ -13585,10 +13599,14 @@ fn sheet_opens_over_the_window() {
         .state()
         .settings_sheet_rect_for_test(&ctx)
         .expect("no sheet");
-    let window = egui::vec2(1180.0, 720.0) / 2.0;
+    // Centred in the window below the menu bar (#108).
+    let below = App::below_menus_for_test(&ctx);
+    assert_eq!(below.width(), 1180.0);
+    // macOS has no menu bar in the window.
+    assert!(cfg!(target_os = "macos") || below.top() > 0.0, "{below:?}");
     assert!(
-        (rect.center().to_vec2() - window).length() <= 1.0,
-        "not centred: {rect:?}"
+        (rect.center() - below.center()).length() <= 1.0,
+        "not centred below the menus {below:?}: {rect:?}"
     );
     assert!(
         rect.width() <= 760.0 + 1.0 && rect.height() <= 560.0 + 1.0,
@@ -14197,9 +14215,12 @@ fn sheet_only_the_settings_scroll() {
     h.run_steps(3);
     choose_section(&mut h, "Logging");
     let sheet = sheet_rect(&h);
+    // The margin is kept inside the window below the menu bar (#108).
+    let below = App::below_menus_for_test(&h.ctx);
+    assert_eq!(below.size().x, window.x);
     assert!(
         sheet.left() >= 24.0 - 0.5
-            && sheet.top() >= 24.0 - 0.5
+            && sheet.top() >= below.top() + 24.0 - 0.5
             && sheet.right() <= window.x - 24.0 + 0.5
             && sheet.bottom() <= window.y - 24.0 + 0.5,
         "{sheet:?}"
@@ -14808,20 +14829,22 @@ fn sheet_follows_a_window_resize() {
         h.run_steps(3);
         h.set_size(egui::vec2(800.0, 500.0));
         h.run_steps(4);
-        let sheet = open.then(|| sheet_rect(&h));
+        let sheet = open.then(|| (sheet_rect(&h), App::below_menus_for_test(&h.ctx)));
         (h.state().focused_size_for_test(), sheet)
     };
     let (open_size, sheet) = terminal_after_resize(true);
     let (closed_size, _) = terminal_after_resize(false);
-    let sheet = sheet.unwrap();
-    let window = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(800.0, 500.0));
+    let (sheet, below) = sheet.unwrap();
+    // Centred in the resized window below the menu bar (#108).
+    assert_eq!(below.size().x, 800.0);
+    assert_eq!(below.bottom(), 500.0);
     assert!(
-        (sheet.center() - window.center()).length() <= 1.0,
-        "{sheet:?} is not centred"
+        (sheet.center() - below.center()).length() <= 1.0,
+        "{sheet:?} is not centred below the menus {below:?}"
     );
     assert!(
         sheet.left() >= 24.0 - 0.5
-            && sheet.top() >= 24.0 - 0.5
+            && sheet.top() >= below.top() + 24.0 - 0.5
             && sheet.right() <= 800.0 - 24.0 + 0.5
             && sheet.bottom() <= 500.0 - 24.0 + 0.5,
         "{sheet:?} is not inside the window"
@@ -20317,4 +20340,201 @@ fn renaming_a_scheme_to_a_taken_name_is_refused() {
         .iter()
         .any(|l| l.starts_with("Global theme: Campbell")));
     let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// The labels of the buttons drawn as a dialog's main one: highlighted, and what Enter does.
+fn main_buttons(h: &Harness<'static, App>) -> Vec<String> {
+    use egui_kittest::kittest::NodeT;
+    h.query_all_by_role(egui::accesskit::Role::DefaultButton)
+        .map(|n| n.accesskit_node().label().unwrap_or_default())
+        .collect()
+}
+
+fn assert_main(h: &Harness<'static, App>, label: &str) {
+    assert_eq!(main_buttons(h), vec![label.to_string()], "main button");
+}
+
+/// Each session prompt has one main button, and it is the safe, expected answer.
+#[test]
+fn session_prompts_have_one_main_button() {
+    let mut s = sample();
+    s.app.add_demo_tab("core-sw1", Some(s.core_sw), b"");
+    s.app.demo_pending(Pending::Prompt(Prompt {
+        name: Some("SSH password".into()),
+        instruction: None,
+        from_server: false,
+        error: None,
+        fields: vec![PromptField {
+            text: "admin@10.20.0.2's password: ".into(),
+            echo: false,
+            hover: None,
+        }],
+    }));
+    let mut h = harness(s.app);
+    h.run_steps(3);
+    assert_main(&h, "Continue");
+
+    for (known, changed, main) in [
+        (Vec::new(), false, "Trust and remember"),
+        (Vec::new(), true, "Cancel"),
+        (vec!["ssh-rsa".to_string()], false, "Cancel"),
+    ] {
+        let mut s = sample();
+        s.app.add_demo_tab("core-sw1", Some(s.core_sw), b"");
+        s.app
+            .demo_pending(Pending::HostKey(host_key_prompt(known, changed)));
+        let mut h = harness(s.app);
+        h.run_steps(3);
+        assert_main(&h, main);
+    }
+
+    let mut s = sample();
+    s.app.add_demo_tab("core-sw1", Some(s.core_sw), b"");
+    s.app.demo_failure(failure());
+    let mut h = harness(s.app);
+    h.run_steps(3);
+    assert_main(&h, "Close");
+}
+
+/// Session prompts stay with their pane and are no wider than a comfortable read.
+#[test]
+fn session_prompt_cards_are_at_most_560_wide() {
+    let mut s = sample();
+    s.app.add_demo_tab("core-sw1", Some(s.core_sw), b"");
+    let mut prompt = host_key_prompt(Vec::new(), false);
+    prompt.description = "A long line about this key that wraps at the card's width. ".repeat(6);
+    s.app.demo_pending(Pending::HostKey(prompt));
+    let mut h = harness(s.app);
+    h.run_steps(3);
+    let text = h.get_by_label_contains("A long line about this key").rect();
+    assert!(text.width() > 300.0, "{text:?} did not fill the card");
+    assert!(
+        text.width() <= 560.0,
+        "{text:?} is wider than the card should be"
+    );
+}
+
+#[test]
+fn window_dialogs_have_one_main_button() {
+    let mut s = sample();
+    s.app.ask_delete_first_folder();
+    let mut h = harness(s.app);
+    h.run_steps(4);
+    assert_main(&h, "Keep");
+
+    let mut h = harness(App::new(location()));
+    h.state_mut().open_about_for_test();
+    h.run_steps(3);
+    assert_main(&h, "Close");
+
+    let mut app = App::new(location());
+    app.open_unlock_for_test();
+    let mut h = harness(app);
+    h.run_steps(3);
+    assert_main(&h, "Unlock");
+
+    let mut s = sample();
+    s.app.add_demo_tab("core-sw1", Some(s.core_sw), b"");
+    let mut h = harness(s.app);
+    h.run_steps(3);
+    h.state_mut().ask_paste_for_test("show run\nshow ver\n");
+    h.run_steps(3);
+    assert_main(&h, "Paste");
+
+    let mut h = harness(sample().app);
+    h.run_steps(3);
+    open_new_session(&mut h);
+    assert_main(&h, "Save and Connect");
+}
+
+/// The settings footer's main button is Connect for a session and Done for anything else.
+#[test]
+fn the_settings_footer_has_one_main_button() {
+    let mut s = sample();
+    s.app.inspect(s.core_sw);
+    let mut h = harness(s.app);
+    h.run_steps(3);
+    assert_main(&h, "Connect");
+
+    let app = sample().app;
+    let datacenter = folder_named(&app, "Datacenter").unwrap();
+    drop(app);
+    let h = open_sheet_on(Some(datacenter));
+    assert_main(&h, "Done");
+}
+
+/// Enter in a new session with a host saves it and connects, the button that is highlighted.
+#[test]
+fn enter_in_a_new_session_saves_and_connects() {
+    let mut h = harness(sample().app);
+    h.run_steps(3);
+    let tabs = h.state().tab_count_for_test();
+    open_new_session(&mut h);
+    h.key_press(egui::Key::Enter);
+    h.run_steps(3);
+    h.event(egui::Event::Text("127.0.0.9".into()));
+    h.run_steps(2);
+    h.key_press(egui::Key::Enter);
+    h.run_steps(3);
+    assert!(h.query_by_label("Save and Connect").is_none(), "still open");
+    assert!(session_named(h.state(), "127.0.0.9").is_some(), "not saved");
+    assert_eq!(h.state().tab_count_for_test(), tabs + 1, "not connected");
+}
+
+/// The rectangle of the dialog in front, from egui's own record of it.
+fn front_dialog_rect(h: &Harness<'static, App>) -> egui::Rect {
+    h.ctx.memory(|m| {
+        let layer = m
+            .areas()
+            .top_layer_id(egui::Order::Foreground)
+            .expect("a dialog");
+        m.area_rect(layer.id).expect("drawn")
+    })
+}
+
+/// Centred in what is below the menu bar, and never over it.
+fn assert_centred_below_menus(h: &Harness<'static, App>, rect: egui::Rect) {
+    let screen = h.ctx.content_rect();
+    // macOS draws its menus outside the window, so there the whole window is below them.
+    let menus = if cfg!(target_os = "macos") {
+        screen.top()
+    } else {
+        h.get_by_label("File").rect().bottom()
+    };
+    assert!(rect.top() >= menus, "{rect:?} covers the menus at {menus}");
+    assert!(
+        (rect.center().x - screen.center().x).abs() <= 4.0,
+        "{rect:?} is not centred across {screen:?}"
+    );
+    let above = rect.top() - menus;
+    let below = screen.bottom() - rect.bottom();
+    assert!(
+        (above - below).abs() <= 8.0 || above <= 8.0,
+        "{rect:?} is not centred below the menus: {above} above, {below} below"
+    );
+}
+
+#[test]
+fn window_dialogs_open_centred_below_the_menus() {
+    let mut h = harness(App::new(location()));
+    h.state_mut().open_about_for_test();
+    h.run_steps(3);
+    let about = front_dialog_rect(&h);
+    assert_centred_below_menus(&h, about);
+
+    let mut app = App::new(location());
+    app.open_unlock_for_test();
+    let mut h = harness(app);
+    h.run_steps(3);
+    let unlock = front_dialog_rect(&h);
+    assert_centred_below_menus(&h, unlock);
+}
+
+#[test]
+fn the_session_manager_opens_centred_below_the_menus() {
+    let mut h = manager_over_a_session();
+    h.run_steps(2);
+    let id = egui::Id::unique(egui::ViewportId::from_hash_of("linecon-session-manager"));
+    let rect = h.ctx.memory(|m| m.area_rect(id)).expect("drawn");
+    assert_centred_below_menus(&h, rect);
 }

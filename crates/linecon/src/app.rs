@@ -2844,7 +2844,7 @@ impl App {
         }
 
         if !cfg!(target_os = "macos") {
-            Panel::top("menus")
+            let menus = Panel::top("menus")
                 .exact_size(26.0)
                 .frame(
                     Frame::new()
@@ -2852,6 +2852,7 @@ impl App {
                         .inner_margin(Margin::symmetric(6, 1)),
                 )
                 .show(ui, |ui| self.menu_bar(ui));
+            overlays::set_menus_bottom(&ctx, menus.response.rect.bottom());
             self.current = 0;
         }
         if self.held_elsewhere && !self.reload_waiting {
@@ -3063,6 +3064,7 @@ impl App {
         {
             self.new_session_dialog(ctx, chrome);
         }
+        overlays::settle_window_dialogs(ctx);
     }
 }
 
