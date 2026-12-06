@@ -17586,3 +17586,58 @@ fn connect_once_is_taken_on_the_cards_first_frames() {
         );
     }
 }
+
+#[test]
+fn a_tab_has_its_own_close_and_split_menu() {
+    // Close Other Tabs, from a tab that is not in front, leaves that tab alone.
+    let mut h = harness(three_tabs());
+    h.run_steps(3);
+    h.get_by_label("bravo").click_secondary();
+    h.run_steps(2);
+    h.get_by_label("Close Other Tabs").click();
+    h.run_steps(3);
+    // Connected sessions would be lost, so it asks once for all of them.
+    assert_eq!(h.state().tab_names_for_test().len(), 3);
+    assert!(h.query_by_label_contains("Close these tabs?").is_some());
+    h.get_by_label("Close").click();
+    h.run_steps(3);
+    assert_eq!(h.state().tab_names_for_test(), ["bravo"]);
+
+    // Close Tabs to the Right keeps the clicked tab and what is left of it.
+    let mut app = three_tabs();
+    app.config.skip_close_confirm = true;
+    let mut h = harness(app);
+    h.run_steps(3);
+    h.get_by_label("bravo").click_secondary();
+    h.run_steps(2);
+    h.get_by_label("Close Tabs to the Right").click();
+    h.run_steps(3);
+    assert_eq!(h.state().tab_names_for_test(), ["alpha", "bravo"]);
+
+    // The last tab has nothing to its right.
+    h.get_by_label("bravo").click_secondary();
+    h.run_steps(2);
+    assert!(is_disabled(&h, "Close Tabs to the Right"));
+    h.key_press(egui::Key::Escape);
+    h.run_steps(2);
+
+    // Split acts on the tab that was clicked and leaves the front tab in front.
+    let mut h = harness(three_tabs());
+    h.run_steps(3);
+    let front = h.state().active_tab_for_test();
+    let panes = h.state().pane_count();
+    h.get_by_label("alpha").click_secondary();
+    h.run_steps(2);
+    h.get_by_label("Split Right").click();
+    h.run_steps(3);
+    assert_eq!(h.state().pane_count(), panes + 1);
+    assert_eq!(h.state().active_tab_for_test(), front);
+    assert_eq!(h.state().window_panes_for_test(0)[0].0.len(), 2);
+
+    // Duplicate opens the same session again in a new tab.
+    h.get_by_label("charlie").click_secondary();
+    h.run_steps(2);
+    h.get_by_label("Duplicate").click();
+    h.run_steps(3);
+    assert_eq!(h.state().tab_names_for_test().len(), 4);
+}
