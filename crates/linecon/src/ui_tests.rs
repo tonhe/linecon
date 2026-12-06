@@ -2493,6 +2493,70 @@ fn the_first_launch_asks_about_update_checks_and_remembers() {
         .is_none());
 }
 
+/// The startup check is a program-wide choice, so Global settings shows and changes it.
+#[test]
+fn global_settings_turns_the_update_check_on_and_off() {
+    let mut app = app_with_updates(Some(true));
+    app.inspect_root_for_test();
+    let mut h = harness(app);
+    h.run_steps(3);
+    let label = "Check for updates when linecon0 starts";
+    h.get_by_label(label).click();
+    h.run_steps(3);
+    assert_eq!(h.state().update_checks(), Some(false));
+    h.get_by_label(label).click();
+    h.run_steps(3);
+    assert_eq!(h.state().update_checks(), Some(true));
+}
+
+/// Ticking the box before the first run question is answered answers it.
+#[test]
+fn the_update_check_box_answers_the_first_run_question() {
+    let mut app = app_with_updates(None);
+    app.inspect_root_for_test();
+    let mut h = harness(app);
+    h.run_steps(3);
+    h.get_by_label("Check for updates when linecon0 starts")
+        .click();
+    h.run_steps(3);
+    assert_eq!(h.state().update_checks(), Some(true));
+    assert!(h
+        .query_by_role_and_label(
+            egui::accesskit::Role::Label,
+            "Check for updates automatically?"
+        )
+        .is_none());
+}
+
+/// The first run question points at the place the choice can be changed.
+#[test]
+fn the_first_run_question_says_where_to_change_it() {
+    let mut h = harness(app_with_updates(None));
+    h.run_steps(3);
+    let place = if cfg!(target_os = "macos") {
+        "Preferences"
+    } else {
+        "Global settings"
+    };
+    let text = format!("You can change this later in {place}.");
+    assert!(
+        h.query_by_label_contains(&text).is_some(),
+        "the question does not say {text:?}"
+    );
+}
+
+/// Without an update key, Global settings has no update check box.
+#[test]
+fn global_settings_has_no_update_box_without_a_key() {
+    let mut app = App::new(location());
+    app.inspect_root_for_test();
+    let mut h = harness(app);
+    h.run_steps(3);
+    assert!(h
+        .query_by_label("Check for updates when linecon0 starts")
+        .is_none());
+}
+
 #[test]
 fn the_update_question_does_not_take_the_keyboard() {
     let mut h = harness(app_with_updates(None));

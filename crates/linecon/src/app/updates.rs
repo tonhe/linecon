@@ -45,6 +45,13 @@ pub(super) enum UpdateEvent {
     Installed(Result<(), String>),
 }
 
+/// What the program-wide settings are called where the user finds them.
+const SETTINGS_PLACE: &str = if cfg!(target_os = "macos") {
+    "Preferences"
+} else {
+    "Global settings"
+};
+
 impl App {
     /// Looks for an update on a thread, unless something is already under way.
     pub(super) fn start_update_check(&mut self, manual: bool) {
@@ -178,10 +185,11 @@ impl App {
         if self.config.update_checks.is_none() {
             return Some((
                 "Check for updates automatically?".to_string(),
-                "linecon0 can ask GitHub for new releases when it starts. GitHub sees your IP \
+                format!(
+                    "linecon0 can ask GitHub for new releases when it starts. GitHub sees your IP \
                  address and this version number, and nothing else is sent. Nothing installs \
-                 without you choosing to. You can change this in the palette."
-                    .to_string(),
+                 without you choosing to. You can change this later in {SETTINGS_PLACE}."
+                ),
             ));
         }
         Some(match &self.update_state {
