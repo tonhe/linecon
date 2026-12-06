@@ -11,7 +11,7 @@ pub fn is_windows_device(name: &str) -> bool {
             let mut chars = n.chars();
             matches!(
                 (chars.next(), chars.next()),
-                (Some('1'..='9' | '¹' | '²' | '³'), None)
+                (Some('0'..='9' | '¹' | '²' | '³'), None)
             )
         })
     };
@@ -48,6 +48,8 @@ mod tests {
             "CONIN$",
             "conout$",
             "CONIN$.log",
+            "COM0",
+            "LPT0",
         ] {
             assert!(is_windows_device(name), "missed {name:?}");
         }
@@ -58,9 +60,7 @@ mod tests {
         for name in [
             "console.log",
             "COM",
-            "COM0",
             "COM10",
-            "LPT0",
             "LPT10",
             "COMX",
             "nulls",
