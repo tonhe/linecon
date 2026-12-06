@@ -606,6 +606,14 @@ impl App {
                 }
             })
             .collect();
+        // The open tab takes its terminal's background, so it reads as the top of what shows below.
+        let open_fill = self
+            .tabs()
+            .get(self.active_tab())
+            .and_then(|tab| self.panes.get(&tab.focused))
+            .map_or(chrome.raised, |entry| {
+                crate::style::color(self.pane_theme(&entry.pane).background)
+            });
         // Tabs behind the front one that have printed since they were last shown.
         let tab_news: Vec<bool> = (0..self.tabs().len())
             .map(|index| index != self.active_tab() && self.tab_has_new_output(&self.tabs()[index]))
@@ -786,7 +794,14 @@ impl App {
                         .scroll_bar_visibility(egui::scroll_area::ScrollBarVisibility::AlwaysHidden)
                         .show(ui, |ui| {
                             ui.horizontal_centered(|ui| {
+                                // A tab's close button sits right after its title, so the gap
+                                // goes between tabs instead.
+                                let gap = ui.spacing().item_spacing.x;
+                                ui.spacing_mut().item_spacing.x = 0.0;
                                 for (index, (title, status)) in tabs.iter().enumerate() {
+                                    if index > 0 {
+                                        ui.add_space(gap);
+                                    }
                                     let selected = index == active_tab && !picking_new_tab;
                                     let short = labels[index].clone();
                                     let cut = short != *title;
@@ -796,16 +811,17 @@ impl App {
                                         short
                                     };
                                     let dot = dot_for(status);
-                                    let fill = if selected {
-                                        chrome.raised
-                                    } else {
-                                        Color32::TRANSPARENT
-                                    };
+                                    // Filled in once it is known whether the pointer is over the tab.
+                                    let background = ui.painter().add(egui::Shape::Noop);
                                     let response = Frame::new()
-                                        .fill(fill)
-                                        .corner_radius(6)
-                                        .inner_margin(Margin::symmetric(10, 3))
+                                        .inner_margin(Margin {
+                                            left: 10,
+                                            right: 2,
+                                            top: 3,
+                                            bottom: 3,
+                                        })
                                         .show(ui, |ui| {
+                                            ui.spacing_mut().item_spacing.x = gap;
                                             ui.horizontal(|ui| {
                                                 let (rect, _) = ui.allocate_exact_size(
                                                     vec2(8.0, 8.0),
@@ -984,20 +1000,44 @@ impl App {
                                     if response.clicked() {
                                         choose = Some(index);
                                     }
-                                    let close_button = ui.add(
-                                        egui::Button::new("×")
-                                            .frame(false)
-                                            .min_size(vec2(24.0, 24.0)),
+                                    // Room for the close button is kept on every tab, so tabs
+                                    // do not move as the pointer passes over them.
+                                    let (slot, _) = ui.allocate_exact_size(
+                                        vec2(24.0, response.rect.height()),
+                                        Sense::hover(),
                                     );
-                                    // The title and its close button come into view together.
-                                    if index == active_tab && active_changed {
-                                        ui.scroll_to_rect(
-                                            response.rect.union(close_button.rect),
-                                            None,
+                                    let whole = response.rect.union(slot);
+                                    let hovered = ui.rect_contains_pointer(whole);
+                                    let fill = if selected {
+                                        open_fill
+                                    } else if hovered {
+                                        chrome.raised
+                                    } else {
+                                        Color32::TRANSPARENT
+                                    };
+                                    ui.painter().set(
+                                        background,
+                                        egui::epaint::RectShape::filled(whole, 6, fill),
+                                    );
+                                    if selected {
+                                        ui.painter().hline(
+                                            whole.x_range().shrink(4.0),
+                                            whole.bottom() - 1.0,
+                                            egui::Stroke::new(2.0, chrome.accent),
                                         );
                                     }
-                                    places.push(response.rect.union(close_button.rect));
-                                    if close_button.on_hover_text("Close this tab").clicked() {
+                                    // The title and its close button come into view together.
+                                    if index == active_tab && active_changed {
+                                        ui.scroll_to_rect(whole, None);
+                                    }
+                                    places.push(whole);
+                                    // Always on the open tab, and on the others under the pointer.
+                                    if (selected || hovered)
+                                        && ui
+                                            .put(slot, egui::Button::new("×").frame(false))
+                                            .on_hover_text("Close this tab")
+                                            .clicked()
+                                    {
                                         close = Some(index);
                                     }
                                     if response.clicked_by(egui::PointerButton::Middle) {
