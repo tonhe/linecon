@@ -2123,76 +2123,78 @@ impl App {
             .is_some_and(|id| TextEdit::load_state(ctx, id).is_some());
         let enter = in_a_field && !list_open && ctx.input(|i| i.key_pressed(Key::Enter));
         let screen_height = ctx.content_rect().height();
-        egui::Modal::new(egui::Id::unique("linecon-new-session")).show(ctx, |ui| {
-            ui.set_width(420.0);
-            ui.label(RichText::new("New session").size(16.0));
-            ui.add_space(6.0);
-            // The form scrolls in a short window; the buttons below stay on screen.
-            let form_height = (screen_height - 220.0).max(80.0);
-            egui::ScrollArea::vertical()
-                .max_height(form_height)
-                .auto_shrink([false, true])
-                .show(ui, |ui| {
-                    target_editor(ui, &mut draft.name, &mut draft.target, name_id, chrome);
-                    let saved_in = draft
-                        .parent
-                        .and_then(|id| folders.iter().find(|(f, _)| *f == id))
-                        .map_or("Top level", |(_, path)| path.as_str())
-                        .to_string();
-                    let folder_label = ui
-                        .label(RichText::new("Folder").size(12.0).color(chrome.muted))
-                        .id;
-                    let parents: Vec<Option<Id>> = std::iter::once(None)
-                        .chain(folders.iter().map(|(id, _)| Some(*id)))
-                        .collect();
-                    let labels: Vec<&str> = std::iter::once("Top level")
-                        .chain(folders.iter().map(|(_, path)| path.as_str()))
-                        .collect();
-                    let at = parents.iter().position(|p| *p == draft.parent);
-                    let width = ui.available_width() - 8.0;
-                    let (combo, picked) = pick_list(
-                        ui,
-                        "new-session-folder",
-                        |c| c.selected_text(saved_in).width(width),
-                        &labels,
-                        at,
-                    );
-                    if let Some(index) = picked {
-                        draft.parent = parents[index];
+        super::overlays::window_dialog(ctx, egui::Id::unique("linecon-new-session")).show(
+            ctx,
+            |ui| {
+                ui.set_width(420.0);
+                ui.label(RichText::new("New session").size(16.0));
+                ui.add_space(6.0);
+                // The form scrolls in a short window; the buttons below stay on screen.
+                let form_height = (screen_height - 220.0).max(80.0);
+                egui::ScrollArea::vertical()
+                    .max_height(form_height)
+                    .auto_shrink([false, true])
+                    .show(ui, |ui| {
+                        target_editor(ui, &mut draft.name, &mut draft.target, name_id, chrome);
+                        let saved_in = draft
+                            .parent
+                            .and_then(|id| folders.iter().find(|(f, _)| *f == id))
+                            .map_or("Top level", |(_, path)| path.as_str())
+                            .to_string();
+                        let folder_label = ui
+                            .label(RichText::new("Folder").size(12.0).color(chrome.muted))
+                            .id;
+                        let parents: Vec<Option<Id>> = std::iter::once(None)
+                            .chain(folders.iter().map(|(id, _)| Some(*id)))
+                            .collect();
+                        let labels: Vec<&str> = std::iter::once("Top level")
+                            .chain(folders.iter().map(|(_, path)| path.as_str()))
+                            .collect();
+                        let at = parents.iter().position(|p| *p == draft.parent);
+                        let width = ui.available_width() - 8.0;
+                        let (combo, picked) = pick_list(
+                            ui,
+                            "new-session-folder",
+                            |c| c.selected_text(saved_in).width(width),
+                            &labels,
+                            at,
+                        );
+                        if let Some(index) = picked {
+                            draft.parent = parents[index];
+                        }
+                        combo.labelled_by(folder_label);
+                        ui.add_space(4.0);
+                        self.new_session_login(ui, draft, chrome);
+                    });
+                ui.add_space(12.0);
+                let ready = match draft.target.protocol {
+                    Protocol::Serial => !draft.target.line.trim().is_empty(),
+                    _ => !draft.target.host.trim().is_empty(),
+                };
+                ui.horizontal(|ui| {
+                    if ui.add_enabled(ready, egui::Button::new("Save")).clicked() {
+                        outcome = Some(NewSessionOutcome::Save);
                     }
-                    combo.labelled_by(folder_label);
-                    ui.add_space(4.0);
-                    self.new_session_login(ui, draft, chrome);
+                    // Enter took the keyboard from the field, and what is missing is the host.
+                    if enter && !ready {
+                        ui.memory_mut(|m| m.request_focus(name_id.with("host")));
+                    }
+                    // The main button, and so what Enter does: a new session is made to be used.
+                    let connect = ui.add_enabled(ready, chrome.main_button("Save and Connect"));
+                    crate::style::mark_main(ui, &connect);
+                    if connect.clicked() || (ready && enter) {
+                        outcome = Some(NewSessionOutcome::SaveAndConnect);
+                    }
+                    if ui.button("Cancel").clicked() || cancel_key {
+                        outcome = Some(NewSessionOutcome::Cancel);
+                    }
                 });
-            ui.add_space(12.0);
-            let ready = match draft.target.protocol {
-                Protocol::Serial => !draft.target.line.trim().is_empty(),
-                _ => !draft.target.host.trim().is_empty(),
-            };
-            ui.horizontal(|ui| {
-                let save = ui.add_enabled(ready, egui::Button::new("Save").fill(chrome.selected));
-                if save.clicked() || (ready && enter) {
-                    outcome = Some(NewSessionOutcome::Save);
+                if draft.wants_focus {
+                    draft.wants_focus = false;
+                    ui.memory_mut(|m| m.request_focus(name_id));
                 }
-                // Enter took the keyboard from the field, and what is missing is the host.
-                if enter && !ready {
-                    ui.memory_mut(|m| m.request_focus(name_id.with("host")));
-                }
-                if ui
-                    .add_enabled(ready, egui::Button::new("Save and Connect"))
-                    .clicked()
-                {
-                    outcome = Some(NewSessionOutcome::SaveAndConnect);
-                }
-                if ui.button("Cancel").clicked() || cancel_key {
-                    outcome = Some(NewSessionOutcome::Cancel);
-                }
-            });
-            if draft.wants_focus {
-                draft.wants_focus = false;
-                ui.memory_mut(|m| m.request_focus(name_id));
-            }
-        });
+            },
+        );
         let draft = std::mem::replace(
             draft,
             NewSessionDraft {
@@ -3102,34 +3104,37 @@ impl App {
         let cancel_key = ctx.input(|i| i.key_pressed(egui::Key::Escape));
         let mut confirmed = false;
         let mut cancelled = cancel_key;
-        egui::Modal::new(egui::Id::unique("linecon-forget-host-key")).show(ctx, |ui| {
-            ui.set_width(380.0);
-            ui.label(
-                RichText::new(format!(
-                    "Forget the host key for {}:{}?",
-                    key.host, key.port
-                ))
-                .size(15.0),
-            );
-            ui.add_space(4.0);
-            ui.label(
-                RichText::new(
-                    "The next connection shows the host's fingerprint and asks before \
+        super::overlays::window_dialog(ctx, egui::Id::unique("linecon-forget-host-key")).show(
+            ctx,
+            |ui| {
+                ui.set_width(380.0);
+                ui.label(
+                    RichText::new(format!(
+                        "Forget the host key for {}:{}?",
+                        key.host, key.port
+                    ))
+                    .size(15.0),
+                );
+                ui.add_space(4.0);
+                ui.label(
+                    RichText::new(
+                        "The next connection shows the host's fingerprint and asks before \
                      trusting it, even when new host keys are trusted without asking.",
-                )
-                .color(chrome.muted),
-            );
-            ui.add_space(10.0);
-            ui.horizontal(|ui| {
-                let go = egui::Button::new(RichText::new("Forget key").color(chrome.danger));
-                confirmed = ui.add(go).clicked();
-                let cancel = ui.button("Cancel");
-                if ui.memory(|m| m.focused().is_none()) {
-                    cancel.request_focus();
-                }
-                cancelled |= cancel.clicked();
-            });
-        });
+                    )
+                    .color(chrome.muted),
+                );
+                ui.add_space(10.0);
+                ui.horizontal(|ui| {
+                    let go = egui::Button::new(RichText::new("Forget key").color(chrome.danger));
+                    confirmed = ui.add(go).clicked();
+                    let cancel = ui.button("Cancel");
+                    if ui.memory(|m| m.focused().is_none()) {
+                        cancel.request_focus();
+                    }
+                    cancelled |= cancel.clicked();
+                });
+            },
+        );
         if confirmed {
             self.forget_key_ask = None;
             self.host_key_list = None;
@@ -3207,22 +3212,27 @@ impl App {
         let cancel_key = ctx.input(|i| i.key_pressed(egui::Key::Escape));
         let mut confirmed = false;
         let mut cancelled = cancel_key;
-        egui::Modal::new(egui::Id::unique("linecon-delete-login")).show(ctx, |ui| {
-            ui.set_width(360.0);
-            ui.label(RichText::new(format!("Delete the login \"{}\"?", identity.name)).size(15.0));
-            ui.add_space(4.0);
-            ui.label(RichText::new(text.trim()).color(chrome.muted));
-            ui.add_space(10.0);
-            ui.horizontal(|ui| {
-                let go = egui::Button::new(RichText::new("Delete").color(chrome.danger));
-                confirmed = ui.add(go).clicked();
-                let cancel = ui.button("Cancel");
-                if ui.memory(|m| m.focused().is_none()) {
-                    cancel.request_focus();
-                }
-                cancelled |= cancel.clicked();
-            });
-        });
+        super::overlays::window_dialog(ctx, egui::Id::unique("linecon-delete-login")).show(
+            ctx,
+            |ui| {
+                ui.set_width(360.0);
+                ui.label(
+                    RichText::new(format!("Delete the login \"{}\"?", identity.name)).size(15.0),
+                );
+                ui.add_space(4.0);
+                ui.label(RichText::new(text.trim()).color(chrome.muted));
+                ui.add_space(10.0);
+                ui.horizontal(|ui| {
+                    let go = egui::Button::new(RichText::new("Delete").color(chrome.danger));
+                    confirmed = ui.add(go).clicked();
+                    let cancel = ui.button("Cancel");
+                    if ui.memory(|m| m.focused().is_none()) {
+                        cancel.request_focus();
+                    }
+                    cancelled |= cancel.clicked();
+                });
+            },
+        );
         if confirmed {
             self.delete_login_ask = None;
             self.delete_login(id);
@@ -3246,27 +3256,32 @@ impl App {
         let mut save = false;
         let mut drop_it = false;
         let mut cancel = ctx.input(|i| i.key_pressed(egui::Key::Escape));
-        egui::Modal::new(egui::Id::unique("linecon-unsaved-password")).show(ctx, |ui| {
-            ui.set_width(360.0);
-            ui.label(
-                RichText::new(format!("Save the password for \"{}\"?", identity.name)).size(15.0),
-            );
-            ui.add_space(4.0);
-            ui.label(
-                RichText::new("You typed it but did not press Save password.").color(chrome.muted),
-            );
-            ui.add_space(10.0);
-            ui.horizontal(|ui| {
-                let go = egui::Button::new("Save").fill(chrome.accent);
-                let go = ui.add(go);
-                if ui.memory(|m| m.focused().is_none()) {
-                    go.request_focus();
-                }
-                save = go.clicked();
-                drop_it = ui.button("Don't save").clicked();
-                cancel |= ui.button("Cancel").clicked();
-            });
-        });
+        super::overlays::window_dialog(ctx, egui::Id::unique("linecon-unsaved-password")).show(
+            ctx,
+            |ui| {
+                ui.set_width(360.0);
+                ui.label(
+                    RichText::new(format!("Save the password for \"{}\"?", identity.name))
+                        .size(15.0),
+                );
+                ui.add_space(4.0);
+                ui.label(
+                    RichText::new("You typed it but did not press Save password.")
+                        .color(chrome.muted),
+                );
+                ui.add_space(10.0);
+                ui.horizontal(|ui| {
+                    let go = egui::Button::new("Save").fill(chrome.accent);
+                    let go = ui.add(go);
+                    if ui.memory(|m| m.focused().is_none()) {
+                        go.request_focus();
+                    }
+                    save = go.clicked();
+                    drop_it = ui.button("Don't save").clicked();
+                    cancel |= ui.button("Cancel").clicked();
+                });
+            },
+        );
         if save || drop_it {
             self.unsaved_password_ask = None;
             if let Some(password) = self.password_drafts.remove(&id) {
