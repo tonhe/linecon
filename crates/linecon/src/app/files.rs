@@ -102,6 +102,7 @@ pub(super) fn files_body(ui: &mut Ui, pane: super::PaneId, sftp: &mut SftpPane, 
     match &question {
         Some(Question::HostKey(key)) => {
             let (heading, color) = host_key_heading(key, chrome);
+            ui.label(RichText::new(heading).color(color));
             // The long text scrolls, so the buttons below stay in view. They wrap, so the room
             // kept for them is worked out from how many rows they take at this width.
             let room = (ui.available_height() - host_key_buttons_height(ui)).max(48.0);
