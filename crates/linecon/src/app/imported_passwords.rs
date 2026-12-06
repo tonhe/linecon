@@ -211,10 +211,8 @@ impl App {
         // field on Esc before the frame is drawn, so this has to be remembered. Esc is for the
         // prompt only then. A menu or the palette closing on that Esc owned it, not the prompt.
         let had_keyboard = state.keyboard;
-        let screen = ctx.content_rect();
-        egui::Area::new(egui::Id::unique("linecon-import-passphrase"))
-            .order(egui::Order::Foreground)
-            .fixed_pos(pos2(screen.center().x - 210.0, screen.top() + 90.0))
+        super::overlays::window_dialog(ctx, egui::Id::unique("linecon-import-passphrase"))
+            .frame(Frame::NONE)
             .show(ctx, |ui| {
                 Frame::popup(ui.style())
                     .fill(chrome.raised)
@@ -260,7 +258,8 @@ impl App {
                                 );
                             }
                             let decrypt =
-                                ui.add_enabled(typed && !checking, egui::Button::new("Decrypt"));
+                                ui.add_enabled(typed && !checking, chrome.main_button("Decrypt"));
+                            crate::style::mark_main(ui, &decrypt);
                             if decrypt.clicked()
                                 || (typed
                                     && !checking
