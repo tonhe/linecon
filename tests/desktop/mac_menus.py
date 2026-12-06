@@ -32,6 +32,7 @@ NEEDS_SESSION = [
     ("Session", "Reconnect"), ("Session", "Send Break"), ("Session", "Log Session"),
     ("Session", "Open Current Log"), ("Session", "Split Right"), ("Session", "Split Down"),
     ("Session", "Next Pane"), ("Session", "Previous Pane"),
+    ("Edit", "Copy"), ("Session", "Next Tab"),
 ]
 
 # What works with no session at all, so a menu greyed out whole fails too.
