@@ -355,6 +355,11 @@ pub fn check(
 }
 
 /// The link comes from an unsigned listing, so it only stands if it is really ours.
+/// The release notes of one version.
+pub fn notes_page(version: &str) -> String {
+    format!("{RELEASES_PAGE}/tag/v{version}")
+}
+
 fn release_page(url: Option<&str>) -> String {
     url.filter(|u| u.starts_with("https://github.com/tonhe/linecon/releases/"))
         .unwrap_or(RELEASES_PAGE)

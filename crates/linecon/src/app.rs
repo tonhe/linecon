@@ -665,6 +665,14 @@ pub struct App {
     claim_fresh: bool,
     imported_passwords: ImportedPasswords,
     update_state: UpdateState,
+    /// The version that ran last on this machine, from the window state file.
+    last_run_version: Option<String>,
+    /// This program's version. Tests stand in a release version.
+    running_version: String,
+    /// When the "Updated to" notice first showed, so it can go away on its own.
+    updated_shown: Option<std::time::Instant>,
+    /// The "Updated to" notice was closed or timed out.
+    updated_closed: bool,
     update_rx: Option<std::sync::mpsc::Receiver<UpdateEvent>>,
     update_started: bool,
     /// Frames leave the update thread's result unread, so a test can hold it.
@@ -1108,6 +1116,10 @@ impl App {
             claim_fresh: false,
             imported_passwords: ImportedPasswords::default(),
             update_state: UpdateState::Idle,
+            last_run_version: None,
+            running_version: linecon_engine::VERSION.to_string(),
+            updated_shown: None,
+            updated_closed: false,
             update_rx: None,
             update_started: false,
             #[cfg(test)]

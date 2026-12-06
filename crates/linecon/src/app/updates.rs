@@ -61,7 +61,21 @@ const SETTINGS_PLACE: &str = if cfg!(target_os = "macos") {
     "Global settings"
 };
 
+/// How long the "Updated to" notice stays when nobody closes it.
+const UPDATED_NOTICE_FOR: std::time::Duration = std::time::Duration::from_secs(20);
+
 impl App {
+    /// The version just updated to, while the notice saying so should show: the first start
+    /// of a version newer than the one that ran here last. Development builds never say it.
+    fn updated_to(&self) -> Option<&str> {
+        if self.updated_closed {
+            return None;
+        }
+        let last = update::Version::parse(self.last_run_version.as_deref()?)?;
+        let now = update::Version::parse(&self.running_version)?;
+        (now > last).then_some(&*self.running_version)
+    }
+
     /// Looks for an update on a thread, unless something is already under way.
     pub(super) fn start_update_check(&mut self, manual: bool) {
         let Some(key) = self.update_key else { return };
@@ -226,7 +240,8 @@ impl App {
                 format!("linecon0 {} was not installed", offer.version),
                 message.clone(),
             ),
-            _ => return None,
+            // Quieter than any of the above, so it waits behind them.
+            _ => (format!("Updated to linecon0 {}", self.updated_to()?), String::new()),
         })
     }
 
@@ -283,7 +298,20 @@ impl App {
                 ),
                 ("Close", UpdateChoice::Dismiss, Plain),
             ],
-            _ => Vec::new(),
+            _ => match self.updated_to() {
+                Some(version) => vec![
+                    (
+                        "What's new",
+                        UpdateChoice::WhatsNew {
+                            version: version.to_string(),
+                            page: update::notes_page(version),
+                        },
+                        Quiet,
+                    ),
+                    ("Close", UpdateChoice::Dismiss, Plain),
+                ],
+                None => Vec::new(),
+            },
         }
     }
 
@@ -321,6 +349,20 @@ impl App {
         let Some((title, body)) = self.update_notice() else {
             return;
         };
+        // The "Updated to" notice needs no answer and goes after a while.
+        let quiet = matches!(
+            self.update_state,
+            UpdateState::Idle | UpdateState::Checking | UpdateState::Waiting(_)
+        ) && self.config.update_checks.is_some();
+        if quiet {
+            let shown = *self.updated_shown.get_or_insert_with(std::time::Instant::now);
+            let left = UPDATED_NOTICE_FOR.saturating_sub(shown.elapsed());
+            if left.is_zero() {
+                self.updated_closed = true;
+                return;
+            }
+            ui.ctx().request_repaint_after(left);
+        }
         let choices = self.update_choices();
         let installing = matches!(self.update_state, UpdateState::Installing(_))
             && self.config.update_checks.is_some();
@@ -354,7 +396,9 @@ impl App {
                     }
                     ui.with_layout(egui::Layout::top_down(Align::Min), |ui| {
                         ui.label(RichText::new(&title).strong());
-                        ui.label(RichText::new(&body).color(chrome.muted));
+                        if !body.is_empty() {
+                            ui.label(RichText::new(&body).color(chrome.muted));
+                        }
                     });
                 });
             });
@@ -385,8 +429,17 @@ impl App {
             }
             UpdateChoice::Dismiss => {
                 let state = std::mem::replace(&mut self.update_state, UpdateState::Idle);
-                if let UpdateState::Installed(offer) = state {
-                    self.update_state = UpdateState::Waiting(offer);
+                match state {
+                    UpdateState::Installed(offer) => {
+                        self.update_state = UpdateState::Waiting(offer);
+                    }
+                    UpdateState::Offered(_) | UpdateState::Failed(..) => {}
+                    // Nothing else has a card, so this closed the "Updated to" notice. A
+                    // check under way carries on.
+                    other => {
+                        self.update_state = other;
+                        self.updated_closed = true;
+                    }
                 }
             }
             UpdateChoice::Restart => {

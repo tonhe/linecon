@@ -127,6 +127,18 @@ impl App {
         self.imported_passwords.running
     }
 
+    /// Pretends to be this version, as release builds are and test builds are not.
+    pub fn set_running_version_for_test(&mut self, version: &str) {
+        self.running_version = version.to_string();
+    }
+
+    /// Moves the "Updated to" notice's first showing back by `by`.
+    pub fn age_update_notice_for_test(&mut self, by: std::time::Duration) {
+        if let Some(shown) = self.updated_shown.as_mut() {
+            *shown -= by;
+        }
+    }
+
     pub fn set_update_key(&mut self, key: [u8; 32]) {
         self.update_key = Some(key);
     }

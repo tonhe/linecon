@@ -2796,6 +2796,77 @@ fn the_download_page_closes_an_offer_that_cannot_install() {
     assert!(h.query_by_label("Skip this version").is_none());
 }
 
+/// An app that last ran `last` (from the window state file, `None` for no file) and is now
+/// `running`, in a build that can update.
+fn app_after_update(place: &ConfigLocation, last: Option<&str>, running: &str) -> App {
+    if let Some(last) = last {
+        std::fs::create_dir_all(&place.dir).unwrap();
+        let body = format!("{{\"last_version\": \"{last}\"}}");
+        std::fs::write(place.dir.join("window-state.json"), body).unwrap();
+    }
+    let mut app = App::new(place.clone());
+    app.set_update_key([1; 32]);
+    app.set_update_checks(Some(false));
+    app.set_running_version_for_test(running);
+    app
+}
+
+/// The first start of a newer version says so once, with a link to what changed (#160).
+#[test]
+fn the_first_start_after_an_update_says_so_once() {
+    let place = location();
+    let mut h = harness(app_after_update(&place, Some("0.0.1"), "0.0.2"));
+    h.run_steps(3);
+    h.get_by_role_and_label(egui::accesskit::Role::Label, "Updated to linecon0 0.0.2");
+    h.get_by_label("What's new");
+    h.state_mut().save_before_exit();
+    drop(h);
+
+    let mut app = App::new(place.clone());
+    app.set_update_key([1; 32]);
+    app.set_update_checks(Some(false));
+    app.set_running_version_for_test("0.0.2");
+    let mut h = harness(app);
+    h.run_steps(3);
+    assert!(h.query_by_label_contains("Updated to").is_none());
+}
+
+/// A first install, a start with no remembered version, a downgrade and a development
+/// build say nothing.
+#[test]
+fn no_update_notice_without_a_newer_version() {
+    for (last, running) in [
+        (None, "0.0.2"),
+        (Some("0.0.2"), "0.0.1"),
+        (Some("0.0.2"), "0.0.2"),
+        (Some("0.0.1"), "0.0.2-dev"),
+    ] {
+        let mut h = harness(app_after_update(&location(), last, running));
+        h.run_steps(3);
+        assert!(
+            h.query_by_label_contains("Updated to").is_none(),
+            "{last:?} to {running}"
+        );
+    }
+}
+
+/// The notice needs no answer: Close puts it away, and so does time.
+#[test]
+fn the_update_notice_closes_and_goes_away_on_its_own() {
+    let mut h = harness(app_after_update(&location(), Some("0.0.1"), "0.0.2"));
+    h.run_steps(3);
+    h.get_by_label("Close").click();
+    h.run_steps(3);
+    assert!(h.query_by_label_contains("Updated to").is_none());
+
+    let mut h = harness(app_after_update(&location(), Some("0.0.1"), "0.0.2"));
+    h.run_steps(3);
+    h.get_by_role_and_label(egui::accesskit::Role::Label, "Updated to linecon0 0.0.2");
+    h.state_mut().age_update_notice_for_test(std::time::Duration::from_secs(60));
+    h.run_steps(3);
+    assert!(h.query_by_label_contains("Updated to").is_none());
+}
+
 /// Un-notarized Mac releases, for one, can only be installed by hand.
 #[test]
 fn an_update_that_cannot_install_offers_only_the_download_page() {
