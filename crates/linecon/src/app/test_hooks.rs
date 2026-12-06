@@ -425,6 +425,12 @@ impl App {
         };
     }
 
+    /// Ends the focused pane with no reason, as cancelling a card or prompt does.
+    pub fn demo_closed_without_reason(&mut self) {
+        let id = self.focused_pane().unwrap();
+        *self.panes[&id].pane.shared.status.lock().unwrap() = Status::Closed { reason: None };
+    }
+
     /// The device the focused pane will open.
     pub fn focused_serial_line_for_test(&self) -> Option<String> {
         let id = self.focused_pane()?;
@@ -1172,7 +1178,24 @@ impl App {
     pub fn quick_open_like_the_sidebar(&mut self, text: &str) {
         self.quick_open(text);
         let id = self.focused_pane().unwrap();
-        self.panes.get_mut(&id).unwrap().quick = true;
+        let entry = self.panes.get_mut(&id).unwrap();
+        entry.quick = true;
+        entry.typed = Some(text.to_string());
+    }
+
+    /// The focused pane had a working connection before it closed.
+    pub fn mark_focused_ever_live_for_test(&self) {
+        let id = self.focused_pane().unwrap();
+        self.panes[&id]
+            .pane
+            .shared
+            .ever_live
+            .store(true, std::sync::atomic::Ordering::SeqCst);
+    }
+
+    /// The text in the quick connect box.
+    pub fn quick_connect_text_for_test(&self) -> &str {
+        &self.quick_connect
     }
 
     /// Makes the focused pane a quick connection: typed in, with no saved session.
