@@ -458,6 +458,10 @@ pub(crate) enum Command {
     ToggleSidebar,
     /// Hands the keyboard to the sidebar, which the terminal otherwise keeps for itself.
     FocusSidebar,
+    /// Changes the terminal text size in this window, for this run only.
+    BiggerText,
+    SmallerText,
+    ResetTextSize,
     ToggleBroadcast,
     BroadcastAll,
     SendBreak,
@@ -915,6 +919,9 @@ impl FrameStats {
         }
     }
 }
+/// The text sizes the shortcuts keep to.
+const MIN_TEXT: f32 = 6.0;
+const MAX_TEXT: f32 = 72.0;
 const SAVE_PAUSE: Duration = Duration::from_millis(600);
 
 /// A shortcut as this platform writes it.
@@ -2076,6 +2083,9 @@ impl App {
                     self.focus_sidebar = true;
                 }
             }
+            Command::BiggerText | Command::SmallerText | Command::ResetTextSize => {
+                self.change_text_size(&command);
+            }
             Command::CheckForUpdates => self.start_update_check(true),
             Command::AnswerUpdate(index) => {
                 if let Some((_, choice, _)) = self.update_choices().into_iter().nth(index) {
@@ -2362,6 +2372,85 @@ impl App {
         }
     }
 
+    /// Bigger, smaller or the saved size, for the window in front, for this run only. The saved
+    /// size is untouched.
+    fn change_text_size(&mut self, command: &Command) {
+        let Some(id) = self.focused_pane() else {
+            return;
+        };
+        let base = self
+            .panes
+            .get(&id)
+            .and_then(|e| e.pane.spec.session_id)
+            .and_then(|s| self.config.resolve(s))
+            .unwrap_or_else(|| self.config.resolve_root())
+            .font_size
+            .value as i16;
+        let Some(window) = self.windows.get_mut(self.current) else {
+            return;
+        };
+        let delta = match command {
+            Command::BiggerText => window.text_delta + 1,
+            Command::SmallerText => window.text_delta - 1,
+            _ => 0,
+        };
+        let size = (base + delta).clamp(MIN_TEXT as i16, MAX_TEXT as i16);
+        window.text_delta = size - base;
+        self.info = Some(format!("{size} pt"));
+    }
+
+    /// Ctrl+wheel (Command+wheel on macOS) over a pane, and the plain = key beside the plus
+    /// sign, which is how the shortcut is typed on most keyboards.
+    fn handle_text_size_input(&mut self, ctx: &egui::Context) {
+        let mods = if cfg!(target_os = "macos") {
+            Modifiers::MAC_CMD
+        } else {
+            Modifiers::CTRL | Modifiers::SHIFT
+        };
+        if ctx.input_mut(|i| i.consume_key(mods, Key::Equals)) {
+            self.run_command(ctx, Command::BiggerText);
+        }
+        let (wheel, pos) = ctx.input(|i| {
+            (
+                i.events
+                    .iter()
+                    .map(|e| match e {
+                        egui::Event::MouseWheel {
+                            delta, modifiers, ..
+                        } if modifiers.command => delta.y,
+                        _ => 0.0,
+                    })
+                    .sum::<f32>(),
+                i.pointer.hover_pos(),
+            )
+        });
+        let over_pane = pos.is_some_and(|p| {
+            self.windows
+                .get(self.current)
+                .is_some_and(|w| w.panes.iter().any(|(_, r)| r.contains(p)))
+        });
+        // A touchpad swipe sends many small events: they add up, and one step is taken
+        // for each 8 points, at most one a frame.
+        if over_pane {
+            let key = egui::Id::NULL.with("text-wheel");
+            let total = ctx.data(|d| d.get_temp::<f32>(key)).unwrap_or(0.0) + wheel;
+            if total.abs() < 8.0 {
+                ctx.data_mut(|d| d.insert_temp(key, total));
+                return;
+            }
+            ctx.data_mut(|d| d.insert_temp(key, 0.0f32));
+            let wheel = total;
+            self.run_command(
+                ctx,
+                if wheel > 0.0 {
+                    Command::BiggerText
+                } else {
+                    Command::SmallerText
+                },
+            );
+        }
+    }
+
     fn handle_shortcuts(&mut self, ctx: &egui::Context) {
         self.take_decision_chords(ctx);
         if self.new_session.is_some()
@@ -2372,6 +2461,7 @@ impl App {
         {
             return;
         }
+        self.handle_text_size_input(ctx);
         let pressed = |key: Key, mods: Modifiers| ctx.input_mut(|i| i.consume_key(mods, key));
         let mut entries: Vec<_> = self
             .menu_columns()

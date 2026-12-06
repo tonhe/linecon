@@ -899,6 +899,10 @@ impl App {
         self.dirty = true;
     }
 
+    pub fn is_dirty_for_test(&self) -> bool {
+        self.dirty
+    }
+
     /// The ordinary save, through the saver's thread, then waits for it.
     pub fn save_for_test(&mut self) {
         self.save_if_needed();
