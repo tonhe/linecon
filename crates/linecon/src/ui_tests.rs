@@ -3968,6 +3968,141 @@ fn the_session_manager_opens_with_the_keyboard_in_its_search() {
     );
 }
 
+/// The manager open over a demo session whose terminal had the keyboard.
+fn manager_over_a_session() -> Harness<'static, App> {
+    let s = sample();
+    let core_sw = s.core_sw;
+    let mut app = s.app;
+    app.add_demo_tab("core-sw1", Some(core_sw), b"core-sw1#");
+    let mut h = harness(app);
+    h.run_steps(3);
+    h.key_press_modifiers(app_shortcut(), egui::Key::O);
+    h.run_steps(3);
+    assert!(h.state().manager_open_for_test());
+    assert_eq!(
+        h.ctx.memory(|m| m.focused()),
+        Some(egui::Id::unique("linecon-manager-search"))
+    );
+    h
+}
+
+#[test]
+fn esc_closes_the_session_manager_and_gives_the_terminal_the_keyboard() {
+    let mut h = manager_over_a_session();
+    h.key_press(egui::Key::Escape);
+    h.run_steps(4);
+    assert!(!h.state().manager_open_for_test(), "still open");
+    assert!(h.state().keyboard_on_terminal_for_test(&h.ctx));
+}
+
+#[test]
+fn the_first_esc_clears_the_manager_search_and_the_second_closes() {
+    let mut h = manager_over_a_session();
+    h.event(egui::Event::Text("core".into()));
+    h.run_steps(3);
+    assert_eq!(h.state().manager_search_for_test(), "core");
+    h.key_press(egui::Key::Escape);
+    h.run_steps(3);
+    assert!(
+        h.state().manager_open_for_test(),
+        "closed with text in the search"
+    );
+    assert_eq!(h.state().manager_search_for_test(), "");
+    assert_eq!(
+        h.ctx.memory(|m| m.focused()),
+        Some(egui::Id::unique("linecon-manager-search"))
+    );
+    h.key_press(egui::Key::Escape);
+    h.run_steps(4);
+    assert!(!h.state().manager_open_for_test(), "still open");
+}
+
+#[test]
+fn the_close_window_key_closes_the_session_manager_and_no_pane() {
+    let mut h = manager_over_a_session();
+    let close_window = if cfg!(target_os = "macos") {
+        egui::Modifiers::MAC_CMD
+    } else {
+        egui::Modifiers::CTRL
+    };
+    h.key_press_modifiers(close_window, egui::Key::W);
+    h.run_steps(4);
+    assert!(!h.state().manager_open_for_test(), "still open");
+    assert_eq!(h.state().tab_count_for_test(), 1);
+    assert!(h.state().keyboard_on_terminal_for_test(&h.ctx));
+    // The app's own close chord means the window in front too, not the pane behind it.
+    h.key_press_modifiers(app_shortcut(), egui::Key::O);
+    h.run_steps(3);
+    assert!(h.state().manager_open_for_test());
+    h.key_press_modifiers(app_shortcut(), egui::Key::W);
+    h.run_steps(4);
+    assert!(!h.state().manager_open_for_test(), "still open");
+    assert_eq!(h.state().tab_count_for_test(), 1);
+}
+
+#[test]
+fn the_manager_shortcut_closes_the_manager_too() {
+    let mut h = manager_over_a_session();
+    h.key_press_modifiers(app_shortcut(), egui::Key::O);
+    h.run_steps(4);
+    assert!(!h.state().manager_open_for_test(), "still open");
+    assert!(h.state().keyboard_on_terminal_for_test(&h.ctx));
+}
+
+#[test]
+fn esc_leaves_the_manager_open_while_a_row_is_renamed() {
+    let mut h = manager_over_a_session();
+    h.key_press(egui::Key::ArrowDown);
+    h.run_steps(3);
+    h.key_press(egui::Key::F2);
+    h.run_steps(3);
+    h.key_press(egui::Key::Escape);
+    h.run_steps(3);
+    assert!(
+        h.state().manager_open_for_test(),
+        "the rename's Esc closed the window"
+    );
+}
+
+#[test]
+fn down_from_the_empty_manager_search_moves_into_the_tree_and_up_comes_back() {
+    let mut h = manager_over_a_session();
+    h.key_press(egui::Key::ArrowDown);
+    h.run_steps(3);
+    // The sidebar has its own row; the manager's is the later one.
+    {
+        use egui_kittest::kittest::NodeT;
+        let row = h.get_all_by_label("Datacenter").last().unwrap();
+        assert!(
+            row.accesskit_node().is_focused(),
+            "Down did not reach the tree"
+        );
+    }
+    h.key_press(egui::Key::ArrowDown);
+    h.run_steps(3);
+    h.key_press(egui::Key::ArrowUp);
+    h.run_steps(3);
+    h.key_press(egui::Key::ArrowUp);
+    h.run_steps(3);
+    assert_eq!(
+        h.ctx.memory(|m| m.focused()),
+        Some(egui::Id::unique("linecon-manager-search"))
+    );
+}
+
+#[test]
+fn enter_in_the_empty_manager_search_keeps_the_keyboard_there() {
+    let mut h = manager_over_a_session();
+    h.key_press(egui::Key::Enter);
+    h.run_steps(3);
+    assert!(h.state().manager_open_for_test());
+    assert_eq!(h.state().tab_count_for_test(), 1);
+    assert_eq!(
+        h.ctx.memory(|m| m.focused()),
+        Some(egui::Id::unique("linecon-manager-search"))
+    );
+}
+
 /// On real SSH: a new host connects without asking and is remembered, and a contradicted key
 /// still stops and asks, with the setting on.
 #[test]

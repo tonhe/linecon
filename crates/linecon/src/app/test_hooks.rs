@@ -256,6 +256,10 @@ impl App {
         self.manager_open
     }
 
+    pub fn manager_search_for_test(&self) -> &str {
+        &self.manager_search
+    }
+
     pub fn menu_enabled_for_test(&self, command: &Command) -> bool {
         self.menu_enabled(command)
     }
