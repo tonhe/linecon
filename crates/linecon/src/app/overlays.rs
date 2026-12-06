@@ -366,6 +366,10 @@ impl App {
                 command,
             });
         };
+        // An update notice takes no keys, so the palette is how the keyboard answers it.
+        for (index, name) in self.update_palette_names().into_iter().enumerate() {
+            add(&name, "", Command::AnswerUpdate(index));
+        }
         add("Find or connect", &shortcut("K"), Command::FindConnection);
         add("New tab", &shortcut("T"), Command::NewTab);
         if self.reopen_offer_available() {

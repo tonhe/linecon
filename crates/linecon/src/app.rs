@@ -44,6 +44,8 @@ mod keyword_list;
 mod logins;
 mod manager;
 mod menus;
+#[cfg_attr(not(target_os = "macos"), allow(unused_imports))]
+pub(crate) use menus::RESTART_TO_UPDATE;
 mod overlays;
 #[cfg(test)]
 pub(crate) use inspector::BUILT_IN_FONT;
@@ -485,6 +487,8 @@ pub(crate) enum Command {
     OpenCurrentLog,
     ToggleAgentServer,
     CheckForUpdates,
+    /// Answers the update notice showing now with its choice at this index.
+    AnswerUpdate(usize),
     ToggleUpdateChecks,
     SessionSettings,
     ExportSessions {
@@ -2073,6 +2077,11 @@ impl App {
                 }
             }
             Command::CheckForUpdates => self.start_update_check(true),
+            Command::AnswerUpdate(index) => {
+                if let Some((_, choice, _)) = self.update_choices().into_iter().nth(index) {
+                    self.run_update_choice(ctx, choice);
+                }
+            }
             Command::ToggleUpdateChecks => {
                 let on = self.config.update_checks != Some(true);
                 self.config.update_checks = Some(on);
@@ -2796,7 +2805,6 @@ impl App {
         {
             self.new_session_dialog(ctx, chrome);
         }
-        self.update_overlay(ctx, chrome);
     }
 }
 
