@@ -2,6 +2,11 @@
 
 use super::*;
 
+/// What the palette says beside a theme: whether it is light or dark.
+fn theme_kind(theme: &crate::themes::Theme) -> String {
+    if theme.light { "Light" } else { "Dark" }.to_string()
+}
+
 pub(super) struct PaletteItem {
     pub(super) label: String,
     pub(super) hint: String,
@@ -656,7 +661,7 @@ impl App {
                         theme.name,
                         mark(&theme.name, &session_theme)
                     ),
-                    hint: String::new(),
+                    hint: theme_kind(theme),
                     path: String::new(),
                     place: String::new(),
                     command: Command::SetSessionTheme(id, theme.name.clone()),
@@ -671,7 +676,7 @@ impl App {
                     theme.name,
                     mark(&theme.name, &global_theme)
                 ),
-                hint: String::new(),
+                hint: theme_kind(theme),
                 path: String::new(),
                 place: String::new(),
                 command: Command::SetTheme(theme.name.clone()),
