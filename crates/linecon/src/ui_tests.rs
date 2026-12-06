@@ -4548,6 +4548,9 @@ fn remembered_host_keys_are_listed_searched_and_forgotten() {
     h.get_by_label_contains(ED25519_FINGERPRINT);
     // Where the file is, and a way to it.
     h.get_by_label_contains(&path.display().to_string());
+    // The help lines above push this below the fold on a short window.
+    h.get_by_label("Show in folder").scroll_to_me();
+    h.run_steps(6);
     h.get_by_label("Show in folder").click();
     h.run_steps(2);
     assert_eq!(
@@ -19765,4 +19768,56 @@ fn renaming_a_scheme_to_a_taken_name_is_refused() {
         .iter()
         .any(|l| l.starts_with("Global theme: Campbell")));
     let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// Every label and value in the tree: plain text in the settings sheet is a node whose value
+/// is the text.
+fn texts_on_screen(h: &Harness<'_, App>) -> Vec<String> {
+    use egui_kittest::kittest::NodeT;
+    h.root()
+        .children_recursive()
+        .filter_map(|n| {
+            let n = n.accesskit_node();
+            n.value().or_else(|| n.label())
+        })
+        .collect()
+}
+
+#[test]
+fn the_port_forwards_box_explains_its_syntax_and_flags_a_bad_line() {
+    let mut s = sample();
+    let id = s.core_sw;
+    s.app.inspect(id);
+    // Tall, so that no row is clipped away: text outside the window is not in the tree.
+    let mut h = Harness::builder()
+        .with_size(egui::vec2(1180.0, 1600.0))
+        .with_max_steps(8)
+        .build_ui_state(|ui, app: &mut App| app.show(ui), s.app);
+    h.run_steps(3);
+    // "SSH" is also the protocol choice on the first section; the section list comes later.
+    h.get_all_by_label("SSH").next().unwrap().click();
+    h.run_steps(3);
+    let texts = texts_on_screen(&h);
+    assert!(
+        texts
+            .iter()
+            .any(|t| t.contains("L = local, R = remote, D = dynamic (SOCKS)")),
+        "no help under the box: {texts:?}"
+    );
+    assert!(
+        texts
+            .iter()
+            .any(|t| t.starts_with("Old devices only offer")),
+        "no line under Legacy algorithms"
+    );
+    h.get_by_label("Port forwards").focus();
+    h.run_steps(1);
+    h.get_by_label("Port forwards").type_text("X99");
+    h.run_steps(3);
+    assert!(
+        texts_on_screen(&h)
+            .iter()
+            .any(|t| t.contains("expected L, R or D") && t.contains("X99")),
+        "a line that cannot be read has no note"
+    );
 }

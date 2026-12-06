@@ -1204,6 +1204,15 @@ fn ssh_rows(
         chrome,
         changed
     );
+    ui.label(
+        RichText::new(
+            "Old devices only offer ciphers and key exchanges that are now weak. This lets \
+             linecon use them. Turn it on for a device that fails to connect with no common \
+             algorithm.",
+        )
+        .size(12.0)
+        .color(chrome.muted),
+    );
     egui::CollapsingHeader::new(RichText::new("Algorithm order").size(13.0)).show(ui, |ui| {
         changed |= order_list(
             ui,
@@ -1315,7 +1324,7 @@ fn ssh_rows(
     if ui
         .add(
             TextEdit::multiline(&mut forwards)
-                .hint_text("L8080 host:80\nR9000 host:22\nD1080")
+                .hint_text("for example: L8080 intranet.example:80")
                 .desired_rows(2)
                 .desired_width(f32::INFINITY),
         )
@@ -1325,6 +1334,14 @@ fn ssh_rows(
         o.port_forwards = Some(forwards.lines().map(str::to_string).collect());
         changed = true;
     }
+    ui.label(
+        RichText::new(
+            "One per line. L = local, R = remote, D = dynamic (SOCKS). \
+             Example: L8080 intranet.example:80",
+        )
+        .size(12.0)
+        .color(chrome.muted),
+    );
     for line in forwards.lines().filter(|l| !l.trim().is_empty()) {
         if let Err(e) = linecon_engine::settings::PortForward::parse(line) {
             ui.label(RichText::new(e).color(chrome.danger).size(12.0));
