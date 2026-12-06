@@ -3813,6 +3813,25 @@ fn the_next_window_owns_the_settings_while_other_threads_fork() {
     );
 }
 
+/// A program started on another thread just as a window closes holds a copy of that
+/// window's lock file until it starts running, which can take a long time on a busy
+/// machine. The closed window's lock must not outlive it through that copy.
+#[test]
+fn a_closed_window_frees_the_settings_while_a_started_program_holds_its_lock_file() {
+    let shared = location();
+    let first = App::new(shared.clone());
+    assert!(first.can_save());
+    // The same open file a forked child would hold.
+    let child_copy = first.instance_lock_copy_for_test();
+    drop(first);
+    let next = App::new(shared.clone());
+    assert!(
+        next.can_save(),
+        "the next window believed the closed one still owned the settings"
+    );
+    drop(child_copy);
+}
+
 /// Converted keys are kept outside every test's own settings folder, as some tests remove
 /// theirs when they end, which took a key another test was connecting with.
 #[test]
