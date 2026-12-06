@@ -9,6 +9,7 @@ use std::time::{Duration, Instant};
 use linecon_engine::{convert_key, random_pool_live};
 
 #[test]
+#[ignore = "conversion runs on the engine thread again until it can safely run elsewhere (#620)"]
 fn a_slow_key_conversion_leaves_the_engine_free_for_other_sessions() {
     let dir = std::env::temp_dir().join(format!("linecon-slow-key-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&dir);
