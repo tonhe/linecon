@@ -257,10 +257,16 @@ def wait_for(read, wanted, timeout=10):
     while True:
         try:
             seen = read()
-        except Missing:
+            gone = None
+        except Missing as error:
             # The menu or window is not there yet (error -1719): keep looking until time is up.
-            seen = None
-        if seen == wanted or time.time() > end:
+            seen, gone = None, error
+        if gone is None and seen == wanted:
+            return seen
+        if time.time() > end:
+            if gone is not None:
+                # Never hand back an empty reading: a check on a falsy `wanted` would pass.
+                raise Failed(f"FAIL still not there after {timeout} s, waiting for {wanted!r}: {gone}")
             return seen
         time.sleep(0.3)
 
