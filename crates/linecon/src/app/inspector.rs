@@ -484,6 +484,22 @@ pub(super) fn pick_list_rows<S: AsRef<str>>(
     (combo.response, picked)
 }
 
+/// Where the Theme list leaves the name it is previewing, for the app to read next frame.
+pub(super) fn theme_preview_id() -> egui::Id {
+    egui::Id::NULL.with("theme-preview")
+}
+
+/// The entry the keyboard is on in the open list `salt`, or `None` when it is closed.
+fn list_highlight(ui: &Ui, salt: &str) -> Option<usize> {
+    let ctx = ui.ctx();
+    let button_id = ui.make_persistent_id(egui::IdSalt::new(salt));
+    if !egui::Popup::is_id_open(ctx, button_id.with("popup")) {
+        return None;
+    }
+    ctx.data(|d| d.get_temp::<ListKeys>(button_id.with("keys")))
+        .map(|k| k.highlight)
+}
+
 /// The entry that `typed` (lowercase) finds, looking on from `highlight`. One letter, or the
 /// same letter again and again, steps to the next entry starting with it; more letters keep
 /// the highlight while it still matches.
@@ -741,6 +757,14 @@ fn terminal_rows(
             o.theme = Some(theme_names[index].to_string());
             changed = true;
         }
+    }
+    // The terminal shows the theme under the highlight while the list is open. It is only
+    // shown: nothing is saved until Enter, and Esc or a click away puts the old one back.
+    if let Some(index) = list_highlight(ui, "theme") {
+        ui.ctx().data_mut(|d| {
+            d.insert_temp(theme_preview_id(), theme_names[index].to_string());
+        });
+        ui.ctx().request_repaint();
     }
     combo.labelled_by(header.label);
     if let Some(font) = font {

@@ -15549,6 +15549,38 @@ fn a_dropdown_list_opens_and_moves_with_the_keyboard() {
 }
 
 #[test]
+fn moving_through_the_theme_list_previews_a_theme_and_esc_puts_the_old_one_back() {
+    let names = theme_list();
+    let mut h = theme_box_focused(&names[1]);
+    let previewed =
+        |h: &Harness<'static, App>| h.state().theme_preview_for_test().map(String::from);
+    assert_eq!(previewed(&h), None);
+
+    press(&mut h, egui::Key::ArrowDown);
+    press(&mut h, egui::Key::ArrowDown);
+    h.run_steps(2);
+    assert_eq!(
+        previewed(&h),
+        Some(names[2].clone()),
+        "Down previews the next theme"
+    );
+    assert_eq!(
+        chosen_theme(&h),
+        Some(names[1].clone()),
+        "nothing is chosen yet"
+    );
+
+    press(&mut h, egui::Key::Escape);
+    h.run_steps(2);
+    assert_eq!(previewed(&h), None, "Esc ends the preview");
+    assert_eq!(
+        chosen_theme(&h),
+        Some(names[1].clone()),
+        "and keeps the old theme"
+    );
+}
+
+#[test]
 fn typing_in_an_open_dropdown_list_jumps_to_an_entry_starting_with_it() {
     let names = theme_list();
     let starts = |prefix: &str| {
