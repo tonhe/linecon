@@ -369,11 +369,11 @@ impl App {
         let pane = self.focused_pane().and_then(|id| self.panes.get(&id));
         match command {
             Command::ToggleSidebar | Command::FocusSidebar => !self.config.use_session_manager,
-            Command::Reconnect => pane.is_some_and(|e| e.pane.status() != Status::Live),
             Command::Disconnect => {
                 pane.is_some_and(|e| !matches!(e.pane.status(), Status::Closed { .. }))
             }
-            Command::SendBreak
+            Command::Reconnect
+            | Command::SendBreak
             | Command::ClearScrollback
             | Command::ClearScreenAndScrollback
             | Command::ToggleLogging

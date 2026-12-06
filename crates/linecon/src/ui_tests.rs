@@ -655,10 +655,6 @@ fn disconnect_keeps_the_tab_and_its_text_until_reconnect() {
     rx.recv_timeout(Duration::from_secs(5)).unwrap();
     h.get_by_label("Session").click();
     h.run_steps(3);
-    assert!(h
-        .get_by_label_contains("Reconnect")
-        .accesskit_node()
-        .is_disabled());
     h.get_by_label_contains("Disconnect").click();
     h.run_steps(3);
     assert!(h.state().focused_pane_closed_for_test());
@@ -11328,6 +11324,7 @@ fn session_menu_items_are_greyed_without_a_session() {
     h.get_by_label("Session").click();
     h.run_steps(3);
     for label in [
+        "Reconnect",
         "Disconnect",
         "Send Break",
         "Log Session",
@@ -11336,10 +11333,7 @@ fn session_menu_items_are_greyed_without_a_session() {
     ] {
         assert!(!disabled(&h, label), "{label} should work with a session");
     }
-    assert!(
-        disabled(&h, "Reconnect"),
-        "Reconnect is greyed while connected"
-    );
+
     h.key_press(egui::Key::Escape);
     h.run_steps(3);
     h.get_by_label("View").click();
