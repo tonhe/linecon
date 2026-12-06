@@ -10905,7 +10905,7 @@ fn a_snippet_export_says_what_was_counted_and_where_it_went() {
     std::fs::create_dir_all(&dir).unwrap();
     let mut app = App::new(location());
     app.import_snippets_for_test(vec![snippet("a"), snippet("b"), snippet("c")]);
-    app.export_snippets_into_for_test(&dir);
+    app.export_snippets_to_for_test(&dir.join("linecon-snippets.toml"));
     let dir_name = dir.file_name().unwrap().to_str().unwrap().to_string();
     assert_eq!(
         app.info_for_test(),
@@ -10915,11 +10915,40 @@ fn a_snippet_export_says_what_was_counted_and_where_it_went() {
 }
 
 #[test]
+fn exporting_sessions_writes_to_the_path_the_save_dialog_answers() {
+    let dir = std::env::temp_dir().join(format!("linecon-sessx-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let path = dir.join("mine.toml");
+    let mut app = App::new(location());
+    app.choose_export_path_for_test(&path);
+    app.export_sessions_for_test(false);
+    assert!(path.is_file(), "the chosen file is written");
+    assert_eq!(
+        app.info_for_test(),
+        Some(format!("Exported to {}", path.display()).as_str())
+    );
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+#[test]
+fn cancelling_the_export_dialog_writes_nothing_and_says_nothing() {
+    let mut app = App::new(location());
+    app.export_sessions_for_test(false);
+    assert_eq!(app.info_for_test(), None);
+    assert_eq!(app.error_for_test(), None);
+    app.import_snippets_for_test(vec![snippet("a")]);
+    let before = app.info_for_test().map(str::to_string);
+    app.export_snippets_for_test();
+    assert_eq!(app.info_for_test().map(str::to_string), before);
+    assert_eq!(app.error_for_test(), None);
+}
+
+#[test]
 fn a_failed_snippet_export_says_what_failed_and_where() {
     let dir = std::env::temp_dir().join(format!("linecon-snipx-missing-{}", std::process::id()));
     let mut app = App::new(location());
     app.import_snippets_for_test(vec![snippet("a")]);
-    app.export_snippets_into_for_test(&dir);
+    app.export_snippets_to_for_test(&dir.join("linecon-snippets.toml"));
     let error = app.error_for_test().unwrap().to_string();
     assert!(
         error.starts_with("Could not export snippets to "),
@@ -10936,7 +10965,7 @@ fn exporting_no_snippets_is_a_notice_and_the_menu_item_is_hidden() {
     assert!(!app
         .palette_labels_for_test()
         .contains(&"Export snippets to a file".to_string()));
-    app.export_snippets_into_for_test(&dir);
+    app.export_snippets_to_for_test(&dir.join("linecon-snippets.toml"));
     assert_eq!(app.error_for_test(), None, "nothing went wrong");
     assert_eq!(app.info_for_test(), Some("No snippets here to export."));
     app.import_snippets_for_test(vec![snippet("a")]);

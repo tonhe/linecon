@@ -217,8 +217,21 @@ impl App {
             .and_then(|c| c.error.clone())
     }
 
-    pub fn export_snippets_into_for_test(&mut self, dir: &std::path::Path) {
-        self.export_snippets_into(dir);
+    pub fn export_snippets_to_for_test(&mut self, path: &std::path::Path) {
+        self.export_snippets_to(path);
+    }
+
+    /// The path the next export save dialog answers with. Without one it is cancelled.
+    pub fn choose_export_path_for_test(&mut self, path: &std::path::Path) {
+        self.chosen_export_path_for_test = Some(path.to_path_buf());
+    }
+
+    pub fn export_sessions_for_test(&mut self, with_logins: bool) {
+        self.export_sessions(None, with_logins);
+    }
+
+    pub fn export_snippets_for_test(&mut self) {
+        self.export_snippets();
     }
 
     pub fn palette_labels_for_test(&self) -> Vec<String> {
