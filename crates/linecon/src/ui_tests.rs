@@ -10329,7 +10329,7 @@ fn an_upload_chosen_during_a_delete_question_gets_a_notice() {
         "the delete question was replaced by the overwrite question"
     );
     assert!(
-        h.query_by_label_contains("Answer the question above first, then drop it again.")
+        h.query_by_label_contains("Answer the question above first, then upload it again.")
             .is_some(),
         "the panel gave no notice"
     );

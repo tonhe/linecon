@@ -825,7 +825,7 @@ impl App {
         if sftp.question_pending() {
             // Say so, or the user would think it is uploading.
             sftp.state.lock().unwrap().error =
-                Some("Answer the question above first, then drop it again.".into());
+                Some("Answer the question above first, then upload it again.".into());
         } else if sftp.would_overwrite(&file) {
             sftp.ask_overwrite(file);
         } else {
