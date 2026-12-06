@@ -383,6 +383,9 @@ struct PaneEntry {
     agent_was_live: bool,
     /// Opened from the quick connect box, and not saved yet.
     quick: bool,
+    /// What was typed into the quick connect box for this pane, so a failed first connection
+    /// can put it back for editing.
+    typed: Option<String>,
     /// "Remember this login" is ticked on the prompt card.
     remember_login: bool,
     /// The refusal the tick box was last set for, so it is set once per refused prompt.
@@ -1811,6 +1814,7 @@ impl App {
             agent: Access::None,
             agent_was_live: false,
             quick: false,
+            typed: None,
             remember_login: false,
             ticked_for: Refusal::None,
             pending_login: None,

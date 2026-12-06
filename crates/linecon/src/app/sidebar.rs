@@ -669,6 +669,7 @@ impl App {
         self.open_in_new_tab(spec);
         if let Some(entry) = self.focused_pane().and_then(|id| self.panes.get_mut(&id)) {
             entry.quick = true;
+            entry.typed = Some(text.to_string());
         }
         true
     }
