@@ -510,6 +510,36 @@ mod tests {
     }
 
     #[test]
+    fn stop_bits_default_to_one_and_reach_the_engine() {
+        // A session saved before the setting was offered has no stop bits key.
+        let o: Overrides = toml::from_str("serial_baud = 9600").unwrap();
+        assert_eq!(o.serial_stop_half_bits, None);
+        let mut t = tree();
+        let target = Target {
+            protocol: Protocol::Serial,
+            line: "COM3".into(),
+            ..Default::default()
+        };
+        let r = t.config.resolve(t.sw).unwrap();
+        assert_eq!(
+            r.engine_settings(&target, "").get("SerialStopHalfbits"),
+            Some("2")
+        );
+        t.config
+            .overrides_mut(t.site)
+            .unwrap()
+            .serial_stop_half_bits = Some(4);
+        let r = t.config.resolve(t.sw).unwrap();
+        assert_eq!(
+            r.engine_settings(&target, "").get("SerialStopHalfbits"),
+            Some("4")
+        );
+        // The key keeps its name, so an older version reads the file too.
+        let text = toml::to_string(t.config.overrides_mut(t.site).unwrap()).unwrap();
+        assert!(text.contains("serial_stop_half_bits = 4"), "{text}");
+    }
+
+    #[test]
     fn jump_host_uses_puttys_ssh_proxy() {
         let mut t = tree();
         t.config.overrides_mut(t.site).unwrap().jump_host = Some("bastion".into());
