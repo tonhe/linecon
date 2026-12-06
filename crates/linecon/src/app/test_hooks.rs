@@ -945,6 +945,7 @@ impl App {
     }
 
     /// The top-level menu titles, in order.
+    #[cfg(not(target_os = "macos"))]
     pub fn menu_titles_for_test(&self) -> Vec<String> {
         menus::menu_columns(false, false)
             .into_iter()
