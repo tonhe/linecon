@@ -33,7 +33,17 @@ const TOP: &[u8] = b"\x1b[7m  PID USER      PR  NI    VIRT    RES  %CPU %MEM COM
   640 root      20   0   88.4m   7.7m   1.1  0.2 \x1b[1mospfd\x1b[0m\r\n\
 \r\n\x1b[38;2;255;150;50mtrue color\x1b[0m \x1b[38;5;45m256 color\x1b[0m \x1b[4munderline\x1b[0m\r\n";
 
+/// One folder for converted keys for the whole test run, which no test removes. The first
+/// window would otherwise put them in its own folder, and some tests remove theirs when they
+/// end, so a key could vanish between its conversion and the connection reading it.
+pub(crate) fn share_key_cache() {
+    crate::openssh_keys::set_cache_dir(
+        std::env::temp_dir().join(format!("linecon-key-cache-{}", std::process::id())),
+    );
+}
+
 pub(crate) fn location() -> ConfigLocation {
+    share_key_cache();
     // One folder per app: tests run in parallel, and a shared config file would
     // let one test load the tree another just saved.
     static NEXT: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
@@ -3578,6 +3588,23 @@ fn the_next_window_owns_the_settings_while_other_threads_fork() {
     );
 }
 
+/// Converted keys are kept outside every test's own settings folder, as some tests remove
+/// theirs when they end, which took a key another test was connecting with.
+#[test]
+fn converted_keys_are_kept_outside_every_tests_own_folder() {
+    let place = location();
+    drop(App::new(place.clone()));
+    let cache = crate::openssh_keys::cache_dir().expect("the window sets the key folder");
+    let own = format!("linecon-ui-{}-", std::process::id());
+    assert!(
+        !cache
+            .components()
+            .any(|c| c.as_os_str().to_string_lossy().starts_with(&own)),
+        "converted keys go in a test's own folder: {}",
+        cache.display()
+    );
+}
+
 /// A settings file that cannot be read is never overwritten, by autosave, by an edit or
 /// by quitting: the sessions in it are still there for the user to repair.
 #[test]
@@ -3766,9 +3793,7 @@ fn an_encrypted_openssh_key_asks_before_connecting() {
         eprintln!("SKIPPED: no ssh-keygen");
         return;
     }
-    crate::openssh_keys::set_cache_dir(
-        std::env::temp_dir().join(format!("linecon-key-cache-{}", std::process::id())),
-    );
+    share_key_cache();
     let app = App::new(location());
     let target = Target {
         host: "127.0.0.1".to_string(),
@@ -7885,9 +7910,7 @@ fn a_key_passphrase_is_never_sent_as_a_password() {
         eprintln!("SKIPPED: no ssh-keygen");
         return;
     }
-    crate::openssh_keys::set_cache_dir(
-        std::env::temp_dir().join(format!("linecon-key-cache-{}", std::process::id())),
-    );
+    share_key_cache();
 
     let docker = |args: &[&str]| -> Option<String> {
         let out = Command::new("docker").args(args).output().ok()?;
@@ -8056,9 +8079,7 @@ fn a_second_tab_on_the_same_key_does_not_ask_again() {
     linecon_engine::convert_key(openssh.to_str().unwrap(), "sesame", ppk.to_str().unwrap())
         .expect("convert to ppk");
     let authorized = std::fs::read_to_string(dir.join("id.pub")).unwrap();
-    crate::openssh_keys::set_cache_dir(
-        std::env::temp_dir().join(format!("linecon-key-again-cache-{}", std::process::id())),
-    );
+    share_key_cache();
 
     let docker = |args: &[&str]| -> Option<String> {
         let out = Command::new("docker").args(args).output().ok()?;
@@ -8273,9 +8294,7 @@ fn a_saved_key_passphrase_connects_without_asking() {
         authorized.push_str(&std::fs::read_to_string(dir.join(format!("{name}.pub"))).unwrap());
         keys.push((openssh, ppk));
     }
-    crate::openssh_keys::set_cache_dir(
-        std::env::temp_dir().join(format!("linecon-key-saved-cache-{}", std::process::id())),
-    );
+    share_key_cache();
 
     let docker = |args: &[&str]| -> Option<String> {
         let out = Command::new("docker").args(args).output().ok()?;
