@@ -750,6 +750,9 @@ fn stop_retrying_keeps_the_tab_and_ends_the_countdown() {
         h.step();
         std::thread::sleep(Duration::from_millis(20));
     }
+    // As in `dropped_with_countdown`: the card must not start retrying before it is clicked.
+    h.state_mut().hold_focused_retry_for_test();
+    std::thread::sleep(Duration::from_millis(1500));
     h.run_steps(2);
     h.get_by_label("Stop retrying").click();
     h.run_steps(3);
@@ -1146,7 +1149,7 @@ fn the_search_bar_keeps_its_buttons_inside_whatever_it_says() {
     h.run_steps(3);
     let (bar, _) = h.state().search_rects_for_test();
     let bar = bar.expect("the bar was drawn");
-    let close = h.get_by_label("×").rect();
+    let close = h.get_by_label("Close search (Esc)").rect();
     assert!(
         bar.contains_rect(close),
         "the close button {close:?} is outside the bar {bar:?}"
@@ -1166,6 +1169,34 @@ fn every_match_on_screen_is_marked_not_only_the_current_one() {
     h.run_steps(3);
     h.state_mut().search_for_test("unset");
     assert_eq!(h.state().marked_matches_for_test(), 3);
+}
+
+/// The search bar says which match it is on and how many there are, says so when there are
+/// none, and its buttons carry names.
+#[test]
+fn the_search_bar_counts_matches_and_names_its_buttons() {
+    let mut h = harness(App::new(location()));
+    h.run_steps(3);
+    h.state_mut()
+        .add_demo_tab("s", None, b"up\r\ndown\r\nup\r\nup\r\n");
+    h.run_steps(3);
+    h.state_mut().search_for_test("up");
+    h.run_steps(3);
+    // Search starts from the newest output, so the last match comes first.
+    h.get_by_label("3 of 3");
+    h.get_by_label("Close search (Esc)");
+    h.get_by_label("Previous match (Shift+Enter)").click();
+    h.run_steps(3);
+    h.get_by_label("2 of 3");
+    h.get_by_label("Next match (Enter)").click();
+    h.run_steps(3);
+    h.get_by_label("3 of 3");
+    h.get_by_label("Next match (Enter)").click();
+    h.run_steps(3);
+    h.get_by_label("1 of 3");
+    h.state_mut().search_for_test("zzz");
+    h.run_steps(3);
+    h.get_by_label("No matches");
 }
 
 #[test]
@@ -2485,15 +2516,46 @@ fn listening_peer() -> u16 {
     port
 }
 
+/// Steps until `done`, for about 3 s of an idle engine. Every session in the test run
+/// shares one engine thread, so while another test holds it the patience starts again.
 fn settle(h: &mut Harness<'_, App>, done: impl Fn(&App) -> bool) -> bool {
-    for _ in 0..300 {
+    let mut steps = 0;
+    let mut probed = std::time::Instant::now();
+    while steps < 300 {
         h.step();
         if done(h.state()) {
             return true;
         }
         std::thread::sleep(std::time::Duration::from_millis(10));
+        steps += 1;
+        if probed.elapsed() >= std::time::Duration::from_millis(100) {
+            if crate::test_wait::engine_was_busy() {
+                steps = 0;
+            }
+            probed = std::time::Instant::now();
+        }
     }
     false
+}
+
+#[test]
+fn settle_waits_while_another_test_holds_the_engine() {
+    // PuTTY seeds its random pool on the shared engine thread at the first SSH connect
+    // in a run, and with a large /tmp that takes seconds, longer than settle's patience.
+    let s = sample();
+    let mut h = harness(s.app);
+    let answered = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let flag = answered.clone();
+    std::thread::spawn(move || {
+        linecon_engine::stall_for_test(std::time::Duration::from_secs(6));
+        flag.store(true, std::sync::atomic::Ordering::SeqCst);
+    });
+    std::thread::sleep(std::time::Duration::from_millis(50));
+    assert!(
+        settle(&mut h, |_| answered
+            .load(std::sync::atomic::Ordering::SeqCst)),
+        "gave up while the engine was busy"
+    );
 }
 
 #[test]
@@ -2728,7 +2790,21 @@ fn app_with_updates(checks: Option<bool>) -> App {
     let mut app = App::new(location());
     app.set_update_key([1; 32]);
     app.set_update_checks(checks);
+    // The harness draws a frame as soon as it is built, which would start a real check.
+    // Its answer could land in the middle of a test and clear the state the test set up.
+    app.skip_startup_update_check_for_test();
     app
+}
+
+/// The update tests set up the update state themselves, so they send nothing to GitHub.
+#[test]
+fn update_tests_start_no_real_check() {
+    let mut app = app_with_updates(Some(true));
+    // Left unread, a check that did start is still seen however fast it failed.
+    app.pause_update_results_for_test();
+    let mut h = harness(app);
+    h.run_steps(3);
+    assert!(!h.state().update_thread_running_for_test());
 }
 
 /// Builds without a key, including development builds, show no trace of updating.
@@ -3737,6 +3813,25 @@ fn the_next_window_owns_the_settings_while_other_threads_fork() {
     );
 }
 
+/// A program started on another thread just as a window closes holds a copy of that
+/// window's lock file until it starts running, which can take a long time on a busy
+/// machine. The closed window's lock must not outlive it through that copy.
+#[test]
+fn a_closed_window_frees_the_settings_while_a_started_program_holds_its_lock_file() {
+    let shared = location();
+    let first = App::new(shared.clone());
+    assert!(first.can_save());
+    // The same open file a forked child would hold.
+    let child_copy = first.instance_lock_copy_for_test();
+    drop(first);
+    let next = App::new(shared.clone());
+    assert!(
+        next.can_save(),
+        "the next window believed the closed one still owned the settings"
+    );
+    drop(child_copy);
+}
+
 /// Converted keys are kept outside every test's own settings folder, as some tests remove
 /// theirs when they end, which took a key another test was connecting with.
 #[test]
@@ -4270,7 +4365,7 @@ fn the_menus_run_the_same_commands_as_the_shortcuts() {
     h.run_steps(3);
     h.get_by_label("File").click();
     h.run_steps(3);
-    h.get_by_label_contains("Preferences").click();
+    h.get_by_label_contains("Global settings").click();
     h.run_steps(3);
     // The sheet opened: its dialog is named after what it edits.
     h.get(
@@ -4786,6 +4881,27 @@ fn remember_keys(app: &App, lines: &str) -> std::path::PathBuf {
 
 fn reopened(path: &std::path::Path) -> linecon_engine::hostkeys::KnownHostsFile {
     linecon_engine::hostkeys::KnownHostsFile::open(path).unwrap()
+}
+
+/// With trust for new host keys on, a known hosts file that cannot be read must not make
+/// every host look new: a changed key would then be trusted without a question.
+#[test]
+fn an_unreadable_known_hosts_file_turns_off_trust_for_new_hosts() {
+    let target = Target {
+        host: "10.20.0.2".to_string(),
+        ..Default::default()
+    };
+
+    let mut app = App::new(location());
+    app.config_mut_for_test().trust_new_host_keys = true;
+    assert!(app.spec_for_test("sw", &target).trust_new_host_keys);
+
+    let location = location();
+    // A folder where the file should be: it is there, and it cannot be read as one.
+    std::fs::create_dir_all(location.known_hosts_file()).unwrap();
+    let mut app = App::new(location);
+    app.config_mut_for_test().trust_new_host_keys = true;
+    assert!(!app.spec_for_test("sw", &target).trust_new_host_keys);
 }
 
 /// The global SSH settings list every remembered key with its fingerprint, find one by
@@ -12944,9 +13060,14 @@ fn session_menu_items_are_greyed_without_a_session() {
     }
     h.key_press(egui::Key::Escape);
     h.run_steps(3);
+    h.get_by_label("Edit").click();
+    h.run_steps(3);
+    assert!(disabled(&h, "Find"));
+    assert!(disabled(&h, "Select All"));
+    h.key_press(egui::Key::Escape);
+    h.run_steps(3);
     h.get_by_label("View").click();
     h.run_steps(3);
-    assert!(disabled(&h, "Search Scrollback"));
     assert!(disabled(&h, "File Browser"));
     assert!(!disabled(&h, "Session Settings"));
     h.key_press(egui::Key::Escape);
@@ -12966,9 +13087,14 @@ fn session_menu_items_are_greyed_without_a_session() {
 
     h.key_press(egui::Key::Escape);
     h.run_steps(3);
+    h.get_by_label("Edit").click();
+    h.run_steps(3);
+    assert!(!disabled(&h, "Find"));
+    assert!(!disabled(&h, "Select All"));
+    h.key_press(egui::Key::Escape);
+    h.run_steps(3);
     h.get_by_label("View").click();
     h.run_steps(3);
-    assert!(!disabled(&h, "Search Scrollback"));
     assert!(disabled(&h, "File Browser"), "the demo session is not SSH");
 }
 
@@ -13112,14 +13238,15 @@ fn native_items() -> Vec<crate::app::NativeItem> {
         .collect()
 }
 
-/// Current Macs call the ⌘, item "Settings…". Elsewhere it keeps the name the File menu uses.
+/// Current Macs call the ⌘, item "Settings…". Elsewhere it is "Global settings…", the name the
+/// sidebar and the palette use (#139).
 #[test]
 fn the_global_settings_item_is_named_settings_on_macos() {
     let labels: Vec<String> = native_items().into_iter().map(|item| item.label).collect();
     let (wanted, old) = if cfg!(target_os = "macos") {
         ("Settings…", "Preferences…")
     } else {
-        ("Preferences…", "Settings…")
+        ("Global settings…", "Settings…")
     };
     assert!(
         labels.iter().any(|l| l == wanted),
@@ -13588,10 +13715,14 @@ fn sheet_opens_over_the_window() {
         .state()
         .settings_sheet_rect_for_test(&ctx)
         .expect("no sheet");
-    let window = egui::vec2(1180.0, 720.0) / 2.0;
+    // Centred in the window below the menu bar (#108).
+    let below = App::below_menus_for_test(&ctx);
+    assert_eq!(below.width(), 1180.0);
+    // macOS has no menu bar in the window.
+    assert!(cfg!(target_os = "macos") || below.top() > 0.0, "{below:?}");
     assert!(
-        (rect.center().to_vec2() - window).length() <= 1.0,
-        "not centred: {rect:?}"
+        (rect.center() - below.center()).length() <= 1.0,
+        "not centred below the menus {below:?}: {rect:?}"
     );
     assert!(
         rect.width() <= 760.0 + 1.0 && rect.height() <= 560.0 + 1.0,
@@ -14200,9 +14331,12 @@ fn sheet_only_the_settings_scroll() {
     h.run_steps(3);
     choose_section(&mut h, "Logging");
     let sheet = sheet_rect(&h);
+    // The margin is kept inside the window below the menu bar (#108).
+    let below = App::below_menus_for_test(&h.ctx);
+    assert_eq!(below.size().x, window.x);
     assert!(
         sheet.left() >= 24.0 - 0.5
-            && sheet.top() >= 24.0 - 0.5
+            && sheet.top() >= below.top() + 24.0 - 0.5
             && sheet.right() <= window.x - 24.0 + 0.5
             && sheet.bottom() <= window.y - 24.0 + 0.5,
         "{sheet:?}"
@@ -14811,20 +14945,22 @@ fn sheet_follows_a_window_resize() {
         h.run_steps(3);
         h.set_size(egui::vec2(800.0, 500.0));
         h.run_steps(4);
-        let sheet = open.then(|| sheet_rect(&h));
+        let sheet = open.then(|| (sheet_rect(&h), App::below_menus_for_test(&h.ctx)));
         (h.state().focused_size_for_test(), sheet)
     };
     let (open_size, sheet) = terminal_after_resize(true);
     let (closed_size, _) = terminal_after_resize(false);
-    let sheet = sheet.unwrap();
-    let window = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(800.0, 500.0));
+    let (sheet, below) = sheet.unwrap();
+    // Centred in the resized window below the menu bar (#108).
+    assert_eq!(below.size().x, 800.0);
+    assert_eq!(below.bottom(), 500.0);
     assert!(
-        (sheet.center() - window.center()).length() <= 1.0,
-        "{sheet:?} is not centred"
+        (sheet.center() - below.center()).length() <= 1.0,
+        "{sheet:?} is not centred below the menus {below:?}"
     );
     assert!(
         sheet.left() >= 24.0 - 0.5
-            && sheet.top() >= 24.0 - 0.5
+            && sheet.top() >= below.top() + 24.0 - 0.5
             && sheet.right() <= 800.0 - 24.0 + 0.5
             && sheet.bottom() <= 500.0 - 24.0 + 0.5,
         "{sheet:?} is not inside the window"
@@ -15909,7 +16045,14 @@ fn deleting_a_login_with_a_saved_key_passphrase_asks_first() {
 #[test]
 fn unlock_is_disabled_until_something_is_typed() {
     use egui_kittest::kittest::NodeT;
-    let mut app = App::new(location());
+    let place = location();
+    // An existing vault, so the dialog unlocks rather than choosing a new passphrase.
+    std::fs::create_dir_all(&place.dir).unwrap();
+    let mut made =
+        linecon_config::secrets::EncryptedFile::open(&place.secrets_file(), "right").unwrap();
+    linecon_config::secrets::SecretStore::set(&mut made, "probe", "value").unwrap();
+    drop(made);
+    let mut app = App::new(place);
     app.open_unlock_for_test();
     let mut h = harness(app);
     h.run_steps(2);
@@ -17152,6 +17295,10 @@ fn dropped_with_countdown(size: egui::Vec2) -> Harness<'static, App> {
         h.step();
         std::thread::sleep(Duration::from_millis(20));
     }
+    // The first retry is due a second from now, and a busy machine can take longer than
+    // that to reach the card. Holding the countdown keeps the card on screen.
+    h.state_mut().hold_focused_retry_for_test();
+    std::thread::sleep(Duration::from_millis(1500));
     h.run_steps(2);
     h
 }
@@ -17913,6 +18060,36 @@ fn right_click_menu_select_all_selects_the_screen() {
     h.run_steps(3);
     let text = h.state().focused_selection_for_test().unwrap_or_default();
     assert!(text.contains("hello"), "{text:?}");
+}
+
+/// Edit holds Copy, Paste, Select All, Find and the clear items; Find is no longer under View (#136).
+#[test]
+fn the_edit_menu_has_select_all_and_find_and_view_does_not() {
+    if cfg!(target_os = "macos") {
+        return; // native there
+    }
+    let mut h = menu_app();
+    h.get_by_label("Edit").click();
+    h.run_steps(3);
+    for label in ["Copy", "Paste", "Select All", "Find", "Clear Scrollback"] {
+        assert!(
+            h.query_by_label_contains(label).is_some(),
+            "Edit lacks {label}"
+        );
+    }
+    h.get_by_label_contains("Select All").click();
+    h.run_steps(3);
+    let text = h.state().focused_selection_for_test().unwrap_or_default();
+    assert!(text.contains("hello"), "{text:?}");
+    h.get_by_label("Edit").click();
+    h.run_steps(3);
+    h.get_by_label_contains("Find").click();
+    h.run_steps(3);
+    assert!(h.state().search_open_for_test());
+    h.get_by_label("View").click();
+    h.run_steps(3);
+    assert!(h.query_by_label("Search Scrollback").is_none());
+    assert!(h.query_by_label_contains("Find").is_none());
 }
 
 #[test]
@@ -19919,13 +20096,44 @@ fn tab_meets_the_sidebar_buttons_in_reading_order() {
     let mut h = harness(sample().app);
     h.run_steps(3);
     let plus = h.get_by_label("+").rect().min.x;
+    let gear = h.get_by_label("Open global settings").rect().min.x;
     let hide = h.get_by_label("‹").rect().min.x;
-    assert!(plus < hide, "+ should stay left of ‹");
+    assert!(plus < gear && gear < hide, "order should be + gear ‹");
     h.get_by_label("+").focus();
     h.run_steps(3);
     h.key_press(egui::Key::Tab);
     h.run_steps(3);
-    assert!(has_keyboard(&h, "‹"), "Tab from + skipped ‹");
+    assert!(
+        has_keyboard(&h, "Open global settings"),
+        "Tab from + skipped the gear"
+    );
+    h.key_press(egui::Key::Tab);
+    h.run_steps(3);
+    assert!(has_keyboard(&h, "‹"), "Tab from the gear skipped ‹");
+}
+
+/// #139: Global settings is not a way to make something new, so it is not in the "+" menu.
+/// A gear button beside "+" opens it.
+#[test]
+fn global_settings_has_its_own_gear_button_not_a_place_in_the_plus_menu() {
+    let mut h = harness(sample().app);
+    h.run_steps(3);
+    h.get_by_label("+").click();
+    h.run_steps(3);
+    assert!(h.query_by_label("New folder").is_some());
+    assert!(
+        h.query_by_label("Global settings").is_none(),
+        "still in the + menu"
+    );
+    h.key_press(egui::Key::Escape);
+    h.run_steps(3);
+    h.get_by_label("Open global settings").click();
+    h.run_steps(3);
+    h.get(
+        egui_kittest::kittest::By::new()
+            .role(egui::accesskit::Role::Dialog)
+            .label("Global settings"),
+    );
 }
 
 /// Focus Sidebar puts the keyboard on the list, so the arrows work at once.
@@ -20316,4 +20524,355 @@ fn renaming_a_scheme_to_a_taken_name_is_refused() {
         .iter()
         .any(|l| l.starts_with("Global theme: Campbell")));
     let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn the_session_manager_labels_its_search_and_quick_connect_boxes() {
+    let s = sample();
+    let mut h = harness(s.app);
+    h.state_mut().open_manager_for_test();
+    h.run_steps(4);
+    // Typed text hides the hints, so each box needs a label that stays.
+    h.get_by_label("Search");
+    h.get_by_label("Connect to");
+    // The button follows the box, not the other way round.
+    use egui_kittest::kittest::By;
+    let button_rect = h
+        .get_by_role_and_label(egui::accesskit::Role::Button, "Connect")
+        .rect();
+    let boxes: Vec<_> = h
+        .get_all(
+            By::new()
+                .role(egui::accesskit::Role::TextInput)
+                .label("Quick connect"),
+        )
+        .map(|n| n.rect())
+        .filter(|r| (r.center().y - button_rect.center().y).abs() < 10.0)
+        .collect();
+    assert!(
+        !boxes.is_empty(),
+        "no quick connect box on the button's row"
+    );
+    for box_rect in boxes {
+        assert!(
+            button_rect.min.x >= box_rect.max.x - 0.5,
+            "button {button_rect:?} should be right of box {box_rect:?}"
+        );
+    }
+}
+
+#[test]
+fn choosing_a_new_passphrase_asks_twice_and_says_set_passphrase() {
+    use egui_kittest::kittest::NodeT;
+    let mut app = App::new(location());
+    app.open_unlock_for_test();
+    let mut h = harness(app);
+    h.run_steps(2);
+    h.get_by_label("Choose a passphrase");
+    assert!(
+        h.query_by_label("Unlock").is_none(),
+        "nothing is being unlocked"
+    );
+    assert!(h
+        .get_by_label("Set passphrase")
+        .accesskit_node()
+        .is_disabled());
+    assert!(h
+        .query_by_label_contains("Skip saves no passwords")
+        .is_some());
+
+    h.get_by_label("Passphrase").type_text("sesame");
+    h.run_steps(1);
+    assert!(
+        h.get_by_label("Set passphrase")
+            .accesskit_node()
+            .is_disabled(),
+        "enabled before the passphrase was typed again"
+    );
+    h.get_by_label("Type it again").click();
+    h.run_steps(1);
+    h.get_by_label("Type it again").type_text("sesam");
+    h.run_steps(1);
+    assert!(
+        h.get_by_label("Set passphrase")
+            .accesskit_node()
+            .is_disabled(),
+        "enabled while the two fields differ"
+    );
+    h.key_press(egui::Key::Enter);
+    h.run_steps(2);
+    assert!(
+        h.state().vault_locked_for_test(),
+        "Enter set a mistyped passphrase"
+    );
+    h.get_by_label("Type it again").click();
+    h.run_steps(1);
+    h.key_press_modifiers(egui::Modifiers::COMMAND, egui::Key::A);
+    h.get_by_label("Type it again").type_text("sesame");
+    h.run_steps(1);
+    assert!(!h
+        .get_by_label("Set passphrase")
+        .accesskit_node()
+        .is_disabled());
+    h.get_by_label("Set passphrase").click();
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(20);
+    while h.state().vault_locked_for_test() {
+        assert!(
+            std::time::Instant::now() < deadline,
+            "the vault was not created"
+        );
+        h.step();
+        std::thread::sleep(std::time::Duration::from_millis(20));
+    }
+}
+
+/// An empty Port field says the protocol's default is in use, not just a grey number.
+#[test]
+fn an_empty_port_says_the_default_is_used() {
+    use egui::accesskit::Role;
+    use egui_kittest::kittest::NodeT;
+    fn port_hint(h: &Harness<'static, App>) -> Option<String> {
+        row_control(h, Role::TextInput, "Port")
+            .accesskit_node()
+            .placeholder()
+            .map(str::to_string)
+    }
+    let mut h = harness(sample().app);
+    h.run_steps(3);
+    open_new_session(&mut h);
+    assert_eq!(port_hint(&h).as_deref(), Some("22 (default)"));
+
+    // A saved Telnet session with no port, in its own settings.
+    let mut app = sample().app;
+    let telnet = app
+        .config
+        .add_session(
+            None,
+            "old-router",
+            Target {
+                protocol: Protocol::Telnet,
+                host: "192.0.2.7".into(),
+                port: None,
+                line: String::new(),
+            },
+        )
+        .unwrap();
+    app.inspect(telnet);
+    let mut h = harness(app);
+    h.run_steps(3);
+    assert_eq!(port_hint(&h).as_deref(), Some("23 (default)"));
+}
+
+/// The labels of the buttons drawn as a dialog's main one: highlighted, and what Enter does.
+fn main_buttons(h: &Harness<'static, App>) -> Vec<String> {
+    use egui_kittest::kittest::NodeT;
+    h.query_all_by_role(egui::accesskit::Role::DefaultButton)
+        .map(|n| n.accesskit_node().label().unwrap_or_default())
+        .collect()
+}
+
+fn assert_main(h: &Harness<'static, App>, label: &str) {
+    assert_eq!(main_buttons(h), vec![label.to_string()], "main button");
+}
+
+/// Each session prompt has one main button, and it is the safe, expected answer.
+#[test]
+fn session_prompts_have_one_main_button() {
+    let mut s = sample();
+    s.app.add_demo_tab("core-sw1", Some(s.core_sw), b"");
+    s.app.demo_pending(Pending::Prompt(Prompt {
+        name: Some("SSH password".into()),
+        instruction: None,
+        from_server: false,
+        error: None,
+        fields: vec![PromptField {
+            text: "admin@10.20.0.2's password: ".into(),
+            echo: false,
+            hover: None,
+        }],
+    }));
+    let mut h = harness(s.app);
+    h.run_steps(3);
+    assert_main(&h, "Continue");
+
+    for (known, changed, main) in [
+        (Vec::new(), false, "Trust and remember"),
+        (Vec::new(), true, "Cancel"),
+        (vec!["ssh-rsa".to_string()], false, "Cancel"),
+    ] {
+        let mut s = sample();
+        s.app.add_demo_tab("core-sw1", Some(s.core_sw), b"");
+        s.app
+            .demo_pending(Pending::HostKey(host_key_prompt(known, changed)));
+        let mut h = harness(s.app);
+        h.run_steps(3);
+        assert_main(&h, main);
+    }
+
+    let mut s = sample();
+    s.app.add_demo_tab("core-sw1", Some(s.core_sw), b"");
+    s.app.demo_failure(failure());
+    let mut h = harness(s.app);
+    h.run_steps(3);
+    assert_main(&h, "Close");
+}
+
+/// Session prompts stay with their pane and are no wider than a comfortable read.
+#[test]
+fn session_prompt_cards_are_at_most_560_wide() {
+    let mut s = sample();
+    s.app.add_demo_tab("core-sw1", Some(s.core_sw), b"");
+    let mut prompt = host_key_prompt(Vec::new(), false);
+    prompt.description = "A long line about this key that wraps at the card's width. ".repeat(6);
+    s.app.demo_pending(Pending::HostKey(prompt));
+    let mut h = harness(s.app);
+    h.run_steps(3);
+    let text = h.get_by_label_contains("A long line about this key").rect();
+    assert!(text.width() > 300.0, "{text:?} did not fill the card");
+    assert!(
+        text.width() <= 560.0,
+        "{text:?} is wider than the card should be"
+    );
+}
+
+#[test]
+fn window_dialogs_have_one_main_button() {
+    let mut s = sample();
+    s.app.ask_delete_first_folder();
+    let mut h = harness(s.app);
+    h.run_steps(4);
+    assert_main(&h, "Keep");
+
+    let mut h = harness(App::new(location()));
+    h.state_mut().open_about_for_test();
+    h.run_steps(3);
+    assert_main(&h, "Close");
+
+    // No passwords file yet: the dialog chooses a passphrase.
+    let mut app = App::new(location());
+    app.open_unlock_for_test();
+    let mut h = harness(app);
+    h.run_steps(3);
+    assert_main(&h, "Set passphrase");
+
+    // A passwords file saved earlier: the dialog unlocks it.
+    let place = location();
+    std::fs::create_dir_all(&place.dir).unwrap();
+    let mut made = linecon_config::secrets::EncryptedFile::open(&place.secrets_file(), "right")
+        .expect("create");
+    {
+        use linecon_config::secrets::SecretStore;
+        made.set("probe", "value").unwrap();
+    }
+    drop(made);
+    let mut app = App::new(place);
+    app.open_unlock_for_test();
+    let mut h = harness(app);
+    h.run_steps(3);
+    assert_main(&h, "Unlock");
+
+    let mut s = sample();
+    s.app.add_demo_tab("core-sw1", Some(s.core_sw), b"");
+    let mut h = harness(s.app);
+    h.run_steps(3);
+    h.state_mut().ask_paste_for_test("show run\nshow ver\n");
+    h.run_steps(3);
+    assert_main(&h, "Paste");
+
+    let mut h = harness(sample().app);
+    h.run_steps(3);
+    open_new_session(&mut h);
+    assert_main(&h, "Save and Connect");
+}
+
+/// The settings footer's main button is Connect for a session and Done for anything else.
+#[test]
+fn the_settings_footer_has_one_main_button() {
+    let mut s = sample();
+    s.app.inspect(s.core_sw);
+    let mut h = harness(s.app);
+    h.run_steps(3);
+    assert_main(&h, "Connect");
+
+    let app = sample().app;
+    let datacenter = folder_named(&app, "Datacenter").unwrap();
+    drop(app);
+    let h = open_sheet_on(Some(datacenter));
+    assert_main(&h, "Done");
+}
+
+/// Enter in a new session with a host saves it and connects, the button that is highlighted.
+#[test]
+fn enter_in_a_new_session_saves_and_connects() {
+    let mut h = harness(sample().app);
+    h.run_steps(3);
+    let tabs = h.state().tab_count_for_test();
+    open_new_session(&mut h);
+    h.key_press(egui::Key::Enter);
+    h.run_steps(3);
+    h.event(egui::Event::Text("127.0.0.9".into()));
+    h.run_steps(2);
+    h.key_press(egui::Key::Enter);
+    h.run_steps(3);
+    assert!(h.query_by_label("Save and Connect").is_none(), "still open");
+    assert!(session_named(h.state(), "127.0.0.9").is_some(), "not saved");
+    assert_eq!(h.state().tab_count_for_test(), tabs + 1, "not connected");
+}
+
+/// The rectangle of the dialog in front, from egui's own record of it.
+fn front_dialog_rect(h: &Harness<'static, App>) -> egui::Rect {
+    h.ctx.memory(|m| {
+        let layer = m
+            .areas()
+            .top_layer_id(egui::Order::Foreground)
+            .expect("a dialog");
+        m.area_rect(layer.id).expect("drawn")
+    })
+}
+
+/// Centred in what is below the menu bar, and never over it.
+fn assert_centred_below_menus(h: &Harness<'static, App>, rect: egui::Rect) {
+    let screen = h.ctx.content_rect();
+    // macOS draws its menus outside the window, so there the whole window is below them.
+    let menus = if cfg!(target_os = "macos") {
+        screen.top()
+    } else {
+        h.get_by_label("File").rect().bottom()
+    };
+    assert!(rect.top() >= menus, "{rect:?} covers the menus at {menus}");
+    assert!(
+        (rect.center().x - screen.center().x).abs() <= 4.0,
+        "{rect:?} is not centred across {screen:?}"
+    );
+    let above = rect.top() - menus;
+    let below = screen.bottom() - rect.bottom();
+    assert!(
+        (above - below).abs() <= 8.0 || above <= 8.0,
+        "{rect:?} is not centred below the menus: {above} above, {below} below"
+    );
+}
+
+#[test]
+fn window_dialogs_open_centred_below_the_menus() {
+    let mut h = harness(App::new(location()));
+    h.state_mut().open_about_for_test();
+    h.run_steps(3);
+    let about = front_dialog_rect(&h);
+    assert_centred_below_menus(&h, about);
+
+    let mut app = App::new(location());
+    app.open_unlock_for_test();
+    let mut h = harness(app);
+    h.run_steps(3);
+    let unlock = front_dialog_rect(&h);
+    assert_centred_below_menus(&h, unlock);
+}
+
+#[test]
+fn the_session_manager_opens_centred_below_the_menus() {
+    let mut h = manager_over_a_session();
+    h.run_steps(2);
+    let id = egui::Id::unique(egui::ViewportId::from_hash_of("linecon-session-manager"));
+    let rect = h.ctx.memory(|m| m.area_rect(id)).expect("drawn");
+    assert_centred_below_menus(&h, rect);
 }

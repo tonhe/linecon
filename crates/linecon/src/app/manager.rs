@@ -74,10 +74,13 @@ impl App {
     /// Shows the window while it is open. Where a platform cannot open a second window, egui
     /// shows it inside the main one instead.
     pub(super) fn session_manager(&mut self, ctx: &egui::Context, chrome: &Chrome) {
+        let viewport = egui::ViewportId::from_hash_of("linecon-session-manager");
+        let embedded_id = egui::Id::unique(viewport);
         if !self.manager_open {
             self.manager_wants_focus = true;
             self.manager_position = None;
             self.manager_tabs_seen = self.tab_total();
+            ctx.data_mut(|d| d.remove::<bool>(embedded_id.with("placed")));
             return;
         }
         // What was just opened is in the window in front, so that is where to go.
@@ -107,35 +110,59 @@ impl App {
         if let Some(position) = self.manager_position {
             builder = builder.with_position(position);
         }
-        ctx.show_viewport_immediate(
-            egui::ViewportId::from_hash_of("linecon-session-manager"),
-            builder,
-            |ui, _| {
-                let ctx = ui.ctx().clone();
-                // In a window of its own the keys pressed here never reach the main window,
-                // so the app's shortcuts are read here too.
-                if !ctx.embed_viewports() {
-                    self.manager_keys(&ctx);
-                    self.current = self.front();
-                    self.handle_shortcuts(&ctx);
-                    if !self.manager_open {
-                        return;
-                    }
+        if ctx.embed_viewports() {
+            self.place_embedded_manager(ctx, embedded_id);
+        }
+        ctx.show_viewport_immediate(viewport, builder, |ui, _| {
+            let ctx = ui.ctx().clone();
+            // In a window of its own the keys pressed here never reach the main window,
+            // so the app's shortcuts are read here too.
+            if !ctx.embed_viewports() {
+                self.manager_keys(&ctx);
+                self.current = self.front();
+                self.handle_shortcuts(&ctx);
+                if !self.manager_open {
+                    return;
                 }
-                self.session_manager_contents(ui, chrome);
-                self.settings_sheet(&ctx, chrome);
-                if self.new_session.as_ref().is_some_and(|d| d.in_manager) {
-                    self.new_session_dialog(&ctx, chrome);
-                }
-                if ui.input(|i| i.viewport().close_requested()) {
-                    self.manager_open = false;
-                }
-            },
-        );
+            }
+            self.session_manager_contents(ui, chrome);
+            self.settings_sheet(&ctx, chrome);
+            if self.new_session.as_ref().is_some_and(|d| d.in_manager) {
+                self.new_session_dialog(&ctx, chrome);
+            }
+            if ui.input(|i| i.viewport().close_requested()) {
+                self.manager_open = false;
+            }
+        });
         // Opened during this frame: the next one closes the window.
         if self.tab_total() > self.manager_tabs_seen {
             ctx.request_repaint();
         }
+    }
+
+    /// Drawn inside the main window, egui would put the window over the menus. It opens
+    /// centred in what is below them instead, and after that stays where it is moved to.
+    fn place_embedded_manager(&self, ctx: &egui::Context, id: egui::Id) {
+        if ctx
+            .data(|d| d.get_temp::<bool>(id.with("placed")))
+            .is_some()
+        {
+            return;
+        }
+        let Some(mut state) = egui::AreaState::load(ctx, id) else {
+            return;
+        };
+        let Some(size) = state.size else {
+            return;
+        };
+        let below = overlays::below_menus(ctx);
+        let corner = below.center() - size / 2.0;
+        state.set_left_top_pos(pos2(corner.x, corner.y.max(below.top())));
+        ctx.memory_mut(|m| {
+            m.areas_mut()
+                .set_state(egui::LayerId::new(egui::Order::Middle, id), state)
+        });
+        ctx.data_mut(|d| d.insert_temp(id.with("placed"), true));
     }
 
     fn session_manager_contents(&mut self, ui: &mut Ui, chrome: &Chrome) {
@@ -192,11 +219,12 @@ impl App {
                             self.focus_first_manager_row(&ctx);
                         }
                     }
+                    ui.label("Search");
                     let search = ui.add(
                         TextEdit::singleline(&mut self.manager_search)
                             .id(search_id())
                             .hint_text("Search sessions")
-                            .desired_width(ui.available_width() * 0.55),
+                            .desired_width(f32::INFINITY),
                     );
                     ui.ctx().accesskit_node_builder(search.id, |node| {
                         node.set_label("Search sessions")
@@ -216,16 +244,35 @@ impl App {
                         self.manager_wants_focus =
                             ui.input(|i| i.viewport().focused) == Some(false);
                     }
+                });
+                ui.add_space(4.0);
+                ui.horizontal(|ui| {
+                    ui.label("Connect to");
+                    // The button sits after the box, so the box is sized to leave room for it.
+                    let button_w = ui.fonts_mut(|f| {
+                        f.layout_no_wrap(
+                            "Connect".into(),
+                            egui::TextStyle::Button.resolve(ui.style()),
+                            Color32::WHITE,
+                        )
+                        .size()
+                        .x
+                    }) + ui.spacing().button_padding.x * 2.0;
                     let connect = ui.add(
                         TextEdit::singleline(&mut self.quick_connect)
                             .id(egui::Id::unique("linecon-manager-connect"))
                             .hint_text("user@host:port")
-                            .desired_width(f32::INFINITY),
+                            .desired_width(
+                                (ui.available_width() - button_w - ui.spacing().item_spacing.x)
+                                    .max(40.0),
+                            ),
                     );
+                    let go = ui.button("Connect");
                     // The placeholder is not read out, so the box needs a name of its own.
                     ui.ctx()
                         .accesskit_node_builder(connect.id, |node| node.set_label("Quick connect"));
-                    if connect.lost_focus() && ui.input(|i| i.key_pressed(Key::Enter)) {
+                    let enter = connect.lost_focus() && ui.input(|i| i.key_pressed(Key::Enter));
+                    if go.clicked() || enter {
                         let text = self.quick_connect.clone();
                         if self.quick_connect_to(&text) {
                             self.quick_connect.clear();

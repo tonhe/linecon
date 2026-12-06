@@ -2,6 +2,14 @@
 
 use std::time::{Duration, Instant};
 
+/// Asks the engine something small. True if it had to wait, because the engine was busy
+/// with someone else's work.
+pub(crate) fn engine_was_busy() -> bool {
+    let asked = Instant::now();
+    linecon_engine::stall_for_test(Duration::ZERO);
+    asked.elapsed() >= Duration::from_millis(150)
+}
+
 /// Waits for `done`. The engine runs every session in the process on one thread, so while
 /// this waits it asks the engine something small now and then. If that has to wait, the
 /// engine is busy with someone else's work, and `patience` starts again from the moment

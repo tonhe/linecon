@@ -29,6 +29,8 @@ pub(super) struct PaletteItem {
 #[derive(Default)]
 pub(super) struct Unlock {
     pub(super) passphrase: Zeroizing<String>,
+    /// The passphrase typed a second time, asked for only when choosing a new one.
+    pub(super) repeat: Zeroizing<String>,
     pub(super) error: Option<String>,
     /// Why the question appeared, and what Skip does. Empty falls back to a general line.
     pub(super) why: String,
@@ -107,22 +109,79 @@ impl Unlock {
     }
 }
 
+fn menus_bottom_id() -> egui::Id {
+    egui::Id::unique("linecon-menus-bottom")
+}
+
+/// Notes where the menu bar ends, for the dialogs that must stay clear of it. Not called on
+/// macOS, where the menus are the system's own.
+pub(super) fn set_menus_bottom(ctx: &egui::Context, bottom: f32) {
+    ctx.data_mut(|d| d.insert_temp(menus_bottom_id(), bottom));
+}
+
+/// What is below the menu bar: the room a dialog for the whole window is centred in.
+pub(super) fn below_menus(ctx: &egui::Context) -> egui::Rect {
+    let screen = ctx.content_rect();
+    let bottom = ctx.data(|d| d.get_temp::<f32>(menus_bottom_id()));
+    screen.with_min_y(
+        bottom
+            .unwrap_or(screen.top())
+            .clamp(screen.top(), screen.bottom()),
+    )
+}
+
+/// A dialog for the whole window: centred in what is below the menu bar, never over it, with
+/// the window dimmed behind it.
+pub(super) fn window_dialog(ctx: &egui::Context, id: egui::Id) -> egui::Modal {
+    // An anchored area is placed within the rectangle it is kept to.
+    let area = egui::Modal::default_area(id)
+        .anchor(egui::Align2::CENTER_CENTER, vec2(0.0, 0.0))
+        .constrain_to(below_menus(ctx));
+    ctx.data_mut(|d| {
+        d.get_temp_mut_or_default::<Vec<egui::Id>>(shown_dialogs_id())
+            .push(id);
+    });
+    egui::Modal::new(id).area(area)
+}
+
+fn shown_dialogs_id() -> egui::Id {
+    menus_bottom_id().with("shown dialogs")
+}
+
+/// A dialog is placed by its size in the pass before, so one that grows or shrinks would
+/// show for a frame off centre and then jump. Such a pass is drawn again instead.
+pub(super) fn settle_window_dialogs(ctx: &egui::Context) {
+    let shown = ctx.data_mut(|d| d.remove_temp::<Vec<egui::Id>>(shown_dialogs_id()));
+    let room = below_menus(ctx);
+    for id in shown.unwrap_or_default() {
+        let Some(rect) = ctx.memory(|m| m.area_rect(id)) else {
+            continue;
+        };
+        let fits = rect.width() <= room.width() && rect.height() <= room.height();
+        if fits && (rect.center() - room.center()).length() > 0.5 {
+            ctx.request_discard("a dialog changed size");
+        }
+    }
+}
+
 /// The answer and Cancel of a yes-or-no question, at the right edge of the dialog in the
 /// order the platform's users expect: the answer on the left and Cancel on the right on
-/// Windows, Cancel on the left and the answer on the right on macOS and Linux.
+/// Windows, Cancel on the left and the answer on the right on macOS and Linux. Cancel is the
+/// main button, as every question asked this way is one where backing out is the safe choice.
 pub(super) fn confirm_buttons(
     ui: &mut Ui,
     answer: egui::Button<'_>,
     cancel: &str,
+    chrome: &Chrome,
 ) -> (egui::Response, egui::Response) {
     ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
         // Added from the right edge inwards.
         if cfg!(windows) {
-            let cancel = ui.button(cancel);
+            let cancel = chrome.add_main_button(ui, cancel);
             (ui.add(answer), cancel)
         } else {
             let answer = ui.add(answer);
-            (answer, ui.button(cancel))
+            (answer, chrome.add_main_button(ui, cancel))
         }
     })
     .inner
@@ -327,7 +386,7 @@ impl App {
         let mut cancelled = cancel_key;
         // The keyboard may still be in a terminal, which lets go of it while this is open.
         let idle = !self.other_widget_has_focus(ctx);
-        egui::Modal::new(egui::Id::unique("linecon-close-ask")).show(ctx, |ui| {
+        window_dialog(ctx, egui::Id::unique("linecon-close-ask")).show(ctx, |ui| {
             ui.set_width(340.0);
             ui.label(RichText::new(question).size(15.0));
             ui.add_space(8.0);
@@ -342,7 +401,7 @@ impl App {
             );
             ui.add_space(8.0);
             let go = egui::Button::new(RichText::new(answer).color(chrome.danger));
-            let (go, cancel) = confirm_buttons(ui, go, "Cancel");
+            let (go, cancel) = confirm_buttons(ui, go, "Cancel", chrome);
             if go.clicked() {
                 confirmed = true;
             }
@@ -493,7 +552,11 @@ impl App {
                 );
             }
         }
-        add("Search scrollback", &shortcut("F"), Command::Search);
+        add(
+            "Find in scrollback (search)",
+            &shortcut("F"),
+            Command::Search,
+        );
         add("Clear scrollback", "", Command::ClearScrollback);
         add(
             "Clear screen and scrollback",
@@ -1036,10 +1099,8 @@ impl App {
         let working = change.working.is_some();
         let mut submit = false;
         let first = egui::Id::unique("linecon-passphrase-current");
-        let screen = ctx.content_rect();
-        egui::Area::new(egui::Id::unique("linecon-change-passphrase"))
-            .order(egui::Order::Foreground)
-            .fixed_pos(pos2(screen.center().x - 200.0, screen.top() + 90.0))
+        window_dialog(ctx, egui::Id::unique("linecon-change-passphrase"))
+            .frame(Frame::NONE)
             .show(ctx, |ui| {
                 Frame::popup(ui.style()).fill(chrome.raised).inner_margin(Margin::same(14)).show(ui, |ui| {
                     ui.set_width(380.0);
@@ -1072,7 +1133,7 @@ impl App {
                             ui.spinner();
                             ui.label(RichText::new("Changing…").color(chrome.muted));
                         } else {
-                            submit = ui.button("Change").clicked()
+                            submit = chrome.add_main_button(ui, "Change").clicked()
                                 || ui.input(|i| i.key_pressed(Key::Enter));
                         }
                         close = close
@@ -1140,6 +1201,7 @@ impl App {
                 Ok(Err(e)) => {
                     unlock.error = Some(unlock_error_text(&e));
                     unlock.passphrase.clear();
+                    unlock.repeat.clear();
                     unlock.opening = None;
                 }
                 Err(std::sync::mpsc::TryRecvError::Empty) => {
@@ -1159,10 +1221,8 @@ impl App {
             .map(|i| usize::from(i.has_password) + usize::from(i.has_key_passphrase))
             .sum::<usize>();
         let mut reset = false;
-        let screen = ctx.content_rect();
-        egui::Area::new(egui::Id::unique("linecon-unlock"))
-            .order(egui::Order::Foreground)
-            .fixed_pos(pos2(screen.center().x - 200.0, screen.top() + 90.0))
+        window_dialog(ctx, egui::Id::unique("linecon-unlock"))
+            .frame(Frame::NONE)
             .show(ctx, |ui| {
                 Frame::popup(ui.style()).fill(chrome.raised).inner_margin(Margin::same(14)).show(ui, |ui| {
                     ui.set_width(380.0);
@@ -1182,7 +1242,7 @@ impl App {
                         ui.add_space(8.0);
                         ui.horizontal(|ui| {
                             reset = ui.button("Remove saved passwords").clicked();
-                            if ui.button("Back").clicked()
+                            if chrome.add_main_button(ui, "Back").clicked()
                                 || ui.input(|i| i.key_pressed(Key::Escape))
                             {
                                 unlock.confirm_reset = false;
@@ -1212,8 +1272,26 @@ impl App {
                         !working,
                     )
                     .labelled_by(label);
-                    if !working {
+                    let repeat = is_new.then(|| {
+                        let label = ui.label("Type it again").id;
+                        secret_edit(
+                            ui,
+                            &mut unlock.repeat,
+                            egui::Id::unique("linecon-unlock-repeat"),
+                            !working,
+                        )
+                        .labelled_by(label)
+                    });
+                    // Keep the keyboard in the dialog, but let the second field have it.
+                    let repeat_focused = repeat.is_some_and(|r| r.has_focus());
+                    if !working && !repeat_focused {
                         response.request_focus();
+                    }
+                    let differ = is_new && *unlock.passphrase != *unlock.repeat;
+                    if differ && !unlock.repeat.is_empty() {
+                        ui.label(
+                            RichText::new("The two passphrases differ.").color(chrome.muted),
+                        );
                     }
                     if let Some(error) = &unlock.error {
                         ui.label(RichText::new(error).color(chrome.danger));
@@ -1232,18 +1310,23 @@ impl App {
                             ui.spinner();
                             ui.label(RichText::new("Unlocking…").color(chrome.muted));
                         } else {
-                            let filled = !unlock.passphrase.is_empty();
-                            submit = ui.add_enabled(filled, egui::Button::new("Unlock")).clicked()
-                                || (filled && ui.input(|i| i.key_pressed(Key::Enter)));
+                            let ready = !unlock.passphrase.is_empty() && !differ;
+                            let name = if is_new { "Set passphrase" } else { "Unlock" };
+                            let unlock_button = ui.add_enabled(ready, chrome.main_button(name));
+                            crate::style::mark_main(ui, &unlock_button);
+                            submit = unlock_button.clicked()
+                                || (ready && ui.input(|i| i.key_pressed(Key::Enter)));
                         }
                         cancel = cancel
                             || ui.button("Skip").clicked()
                             || ui.input(|i| i.key_pressed(Key::Escape));
                     });
-                    let skip_note = if unlock.skip_note.is_empty() {
-                        "Skip leaves saved passwords locked."
-                    } else {
+                    let skip_note = if !unlock.skip_note.is_empty() {
                         unlock.skip_note.as_str()
+                    } else if is_new {
+                        "Skip saves no passwords. You are asked for them when you connect."
+                    } else {
+                        "Skip leaves saved passwords locked."
                     };
                     ui.label(RichText::new(skip_note).color(chrome.muted));
                 });
@@ -1274,7 +1357,8 @@ impl App {
                 }
             }
         }
-        if submit && !working && !unlock.passphrase.is_empty() {
+        let mistyped = is_new && *unlock.passphrase != *unlock.repeat;
+        if submit && !working && !unlock.passphrase.is_empty() && !mistyped {
             // Off this thread, so the window keeps drawing while the key is derived.
             let file = self.vault.lock().unwrap().file().to_path_buf();
             let passphrase = unlock.passphrase.clone();
@@ -1291,7 +1375,10 @@ impl App {
             unlock.error = None;
         }
         if cancel {
-            ctx.memory_mut(|m| m.surrender_focus(egui::Id::unique("linecon-unlock-input")));
+            ctx.memory_mut(|m| {
+                m.surrender_focus(egui::Id::unique("linecon-unlock-input"));
+                m.surrender_focus(egui::Id::unique("linecon-unlock-repeat"));
+            });
             let unlocked = !self.vault.lock().unwrap().is_locked();
             if unlocked {
                 for key in std::mem::take(&mut self.stale_key_passphrases) {
@@ -1362,7 +1449,7 @@ impl App {
         // Read first: the modal takes Escape for itself.
         let cancel_key = ctx.input(|i| i.key_pressed(Key::Escape));
         let mut decision = None;
-        egui::Modal::new(egui::Id::unique("linecon-import-again")).show(ctx, |ui| {
+        window_dialog(ctx, egui::Id::unique("linecon-import-again")).show(ctx, |ui| {
             ui.set_width(380.0);
             ui.label(RichText::new(question).size(15.0));
             ui.add_space(4.0);
@@ -1436,10 +1523,8 @@ impl App {
             1 => format!("Paste {lines} into {target} and 1 other pane?"),
             n => format!("Paste {lines} into {target} and {n} other panes?"),
         };
-        let screen = ctx.content_rect();
-        egui::Area::new(egui::Id::unique("linecon-paste"))
-            .order(egui::Order::Foreground)
-            .fixed_pos(pos2(screen.center().x - 240.0, screen.top() + 90.0))
+        window_dialog(ctx, egui::Id::unique("linecon-paste"))
+            .frame(Frame::NONE)
             .show(ctx, |ui| {
                 Frame::popup(ui.style())
                     .fill(chrome.raised)
@@ -1488,7 +1573,7 @@ impl App {
                             });
                         ui.add_space(8.0);
                         ui.horizontal(|ui| {
-                            if ui.button("Paste").clicked()
+                            if chrome.add_main_button(ui, "Paste").clicked()
                                 || ui.input(|i| i.key_pressed(Key::Enter))
                             {
                                 decision = Some(true);
@@ -1610,7 +1695,7 @@ impl App {
         let mut quit_anyway = false;
         let mut try_again = false;
         let mut save_copy = false;
-        egui::Modal::new(egui::Id::unique("linecon-unsaved")).show(ctx, |ui| {
+        window_dialog(ctx, egui::Id::unique("linecon-unsaved")).show(ctx, |ui| {
             ui.set_width(420.0);
             ui.label(RichText::new("Your latest changes could not be saved").size(15.0));
             ui.add_space(4.0);
