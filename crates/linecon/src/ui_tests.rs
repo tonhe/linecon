@@ -19452,7 +19452,7 @@ fn the_failure_card_fits_a_small_window() {
     let pane = h.state().window_pane_rects_for_test(0)[0].1;
     for name in [
         "Could not agree on algorithms",
-        "Allow legacy algorithms and retry",
+        "Allow for this session and retry",
         "Close",
     ] {
         let rect = h.get_by_label(name).rect();
