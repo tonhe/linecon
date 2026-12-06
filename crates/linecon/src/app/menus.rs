@@ -144,7 +144,7 @@ pub(super) fn menu_columns(updates: bool, passphrase: bool) -> Vec<MenuColumn> {
         app.push(item("Check for Updates…", None, Command::CheckForUpdates));
     }
     app.push(None);
-    // Current Macs call this item Settings; the File menu elsewhere keeps Preferences.
+    // Current Macs call this item Settings; elsewhere it is named like the sidebar button and the palette entry.
     app.push(if cfg!(target_os = "macos") {
         item(
             "Settings…",
@@ -153,7 +153,7 @@ pub(super) fn menu_columns(updates: bool, passphrase: bool) -> Vec<MenuColumn> {
         )
     } else {
         item(
-            "Preferences…",
+            "Global settings…",
             Some(Chord::Command(",")),
             Command::GlobalSettings,
         )

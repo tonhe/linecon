@@ -733,6 +733,47 @@ fn quick_connect_help() -> String {
     )
 }
 
+/// A button drawn as a gear, since no font in the app has the glyph. It is as wide as the "+"
+/// button beside it.
+fn gear_button(ui: &mut Ui) -> egui::Response {
+    let size = egui::vec2(
+        ui.spacing().interact_size.y.max(26.0),
+        ui.spacing().interact_size.y,
+    );
+    let (rect, response) = ui.allocate_exact_size(size, egui::Sense::click());
+    response.widget_info(|| {
+        egui::WidgetInfo::labeled(
+            egui::WidgetType::Button,
+            ui.is_enabled(),
+            "Open global settings",
+        )
+    });
+    if ui.is_rect_visible(rect) {
+        let visuals = ui.style().interact(&response);
+        ui.painter().rect(
+            rect,
+            visuals.corner_radius,
+            visuals.weak_bg_fill,
+            visuals.bg_stroke,
+            egui::StrokeKind::Inside,
+        );
+        let stroke = egui::Stroke::new(1.6, visuals.fg_stroke.color);
+        let c = rect.center();
+        let (inner, outer) = (3.0, 7.0);
+        for i in 0..8 {
+            let a = i as f32 * std::f32::consts::FRAC_PI_4;
+            let d = egui::vec2(a.cos(), a.sin());
+            ui.painter().line_segment(
+                [c + d * 5.0, c + d * outer],
+                egui::Stroke::new(2.4, stroke.color),
+            );
+        }
+        ui.painter().circle_stroke(c, 5.0, stroke);
+        ui.painter().circle_stroke(c, inner - 1.0, stroke);
+    }
+    response.on_hover_cursor(egui::CursorIcon::PointingHand)
+}
+
 impl App {
     /// Opens a tab on what was typed, like `admin@10.0.0.1:2222`. False if it makes no sense
     /// as a place to connect to.
@@ -766,22 +807,29 @@ impl App {
                     .x
                     + pad
             };
-            let buttons = width("+") + width("‹") + ui.spacing().item_spacing.x;
+            let buttons = width("+")
+                + ui.spacing().interact_size.y.max(26.0)
+                + width("‹")
+                + ui.spacing().item_spacing.x * 2.0;
             ui.add_space((ui.available_width() - buttons).max(0.0));
             {
                 let add = ui.button("+").on_hover_text("New session or folder");
-                egui::Popup::menu(&add).show(|ui| {
-                    if ui.button("New session").clicked() {
-                        self.start_new_session(self.selected_folder(), false);
-                    }
-                    if ui.button("New folder").clicked() {
-                        self.add_folder_in_selection();
-                    }
-                    ui.separator();
-                    if ui.button("Global settings").clicked() {
-                        self.inspector = Some(InspectTarget::Root);
-                    }
-                });
+                // Beside the button, so the list does not cover the quick connect field.
+                egui::Popup::menu(&add)
+                    .align(egui::RectAlign::RIGHT_START)
+                    .show(|ui| {
+                        if ui.button("New session").clicked() {
+                            self.start_new_session(self.selected_folder(), false);
+                        }
+                        if ui.button("New folder").clicked() {
+                            self.add_folder_in_selection();
+                        }
+                    });
+            }
+            let gear = gear_button(ui)
+                .on_hover_text(format!("Global settings ({})", super::shortcut(",")));
+            if gear.clicked() {
+                self.inspector = Some(InspectTarget::Root);
             }
             if ui.button("‹").on_hover_text("Hide the sidebar").clicked() {
                 self.sidebar_open = false;

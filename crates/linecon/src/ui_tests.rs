@@ -3877,7 +3877,7 @@ fn the_menus_run_the_same_commands_as_the_shortcuts() {
     h.run_steps(3);
     h.get_by_label("File").click();
     h.run_steps(3);
-    h.get_by_label_contains("Preferences").click();
+    h.get_by_label_contains("Global settings").click();
     h.run_steps(3);
     // The sheet opened: its dialog is named after what it edits.
     h.get(
@@ -12233,14 +12233,15 @@ fn native_items() -> Vec<crate::app::NativeItem> {
         .collect()
 }
 
-/// Current Macs call the ⌘, item "Settings…". Elsewhere it keeps the name the File menu uses.
+/// Current Macs call the ⌘, item "Settings…". Elsewhere it is "Global settings…", the name the
+/// sidebar and the palette use (#139).
 #[test]
 fn the_global_settings_item_is_named_settings_on_macos() {
     let labels: Vec<String> = native_items().into_iter().map(|item| item.label).collect();
     let (wanted, old) = if cfg!(target_os = "macos") {
         ("Settings…", "Preferences…")
     } else {
-        ("Preferences…", "Settings…")
+        ("Global settings…", "Settings…")
     };
     assert!(
         labels.iter().any(|l| l == wanted),
@@ -18597,13 +18598,44 @@ fn tab_meets_the_sidebar_buttons_in_reading_order() {
     let mut h = harness(sample().app);
     h.run_steps(3);
     let plus = h.get_by_label("+").rect().min.x;
+    let gear = h.get_by_label("Open global settings").rect().min.x;
     let hide = h.get_by_label("‹").rect().min.x;
-    assert!(plus < hide, "+ should stay left of ‹");
+    assert!(plus < gear && gear < hide, "order should be + gear ‹");
     h.get_by_label("+").focus();
     h.run_steps(3);
     h.key_press(egui::Key::Tab);
     h.run_steps(3);
-    assert!(has_keyboard(&h, "‹"), "Tab from + skipped ‹");
+    assert!(
+        has_keyboard(&h, "Open global settings"),
+        "Tab from + skipped the gear"
+    );
+    h.key_press(egui::Key::Tab);
+    h.run_steps(3);
+    assert!(has_keyboard(&h, "‹"), "Tab from the gear skipped ‹");
+}
+
+/// #139: Global settings is not a way to make something new, so it is not in the "+" menu.
+/// A gear button beside "+" opens it.
+#[test]
+fn global_settings_has_its_own_gear_button_not_a_place_in_the_plus_menu() {
+    let mut h = harness(sample().app);
+    h.run_steps(3);
+    h.get_by_label("+").click();
+    h.run_steps(3);
+    assert!(h.query_by_label("New folder").is_some());
+    assert!(
+        h.query_by_label("Global settings").is_none(),
+        "still in the + menu"
+    );
+    h.key_press(egui::Key::Escape);
+    h.run_steps(3);
+    h.get_by_label("Open global settings").click();
+    h.run_steps(3);
+    h.get(
+        egui_kittest::kittest::By::new()
+            .role(egui::accesskit::Role::Dialog)
+            .label("Global settings"),
+    );
 }
 
 /// Focus Sidebar puts the keyboard on the list, so the arrows work at once.
