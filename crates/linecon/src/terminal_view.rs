@@ -800,6 +800,8 @@ fn handle_mouse(
         (Point::new(Line(row as i32 - offset), Column(col)), side)
     };
     let (point, side) = cell_at(pos);
+    // Where the selection began, which Shift+click extends from.
+    let origin_key = response.id.with("selection-origin");
 
     // Shift always means local selection, even when an application took the mouse.
     let reporting = mode.intersects(TermMode::MOUSE_MODE) && !mods.shift;
@@ -874,6 +876,7 @@ fn handle_mouse(
         let mut core = pane.shared.core.lock().unwrap();
         core.term.selection = Some(Selection::new(ty, point, side));
         drop(core);
+        ctx.data_mut(|d| d.insert_temp(origin_key, (point, side)));
         if pane.spec.copy_on_select {
             copy_selection(&ctx, pane);
         }
@@ -886,6 +889,7 @@ fn handle_mouse(
             .input(|i| i.pointer.press_origin())
             .map_or((point, side), cell_at);
         *anchor = Some(press_point);
+        ctx.data_mut(|d| d.insert_temp(origin_key, (press_point, press_side)));
         pane.shared.core.lock().unwrap().term.selection = Some(Selection::new(
             SelectionType::Simple,
             press_point,
@@ -924,8 +928,22 @@ fn handle_mouse(
         }
     } else if response.drag_stopped() && anchor.take().is_some() && pane.spec.copy_on_select {
         copy_selection(&ctx, pane);
+    } else if response.clicked_by(PointerButton::Primary) && mods.shift {
+        // Shift+click carries the selection on from where it started (or the last click)
+        // to this cell. The start stays, so the next Shift+click moves only the end.
+        let (start, start_side) = ctx
+            .data(|d| d.get_temp::<(Point, Side)>(origin_key))
+            .unwrap_or((point, side));
+        let mut selection = Selection::new(SelectionType::Simple, start, start_side);
+        selection.update(point, side);
+        pane.shared.core.lock().unwrap().term.selection = Some(selection);
+        ctx.data_mut(|d| d.insert_temp(origin_key, (start, start_side)));
+        if pane.spec.copy_on_select {
+            copy_selection(&ctx, pane);
+        }
     } else if response.clicked_by(PointerButton::Primary) {
         pane.shared.core.lock().unwrap().term.selection = None;
+        ctx.data_mut(|d| d.insert_temp(origin_key, (point, side)));
     } else if response.clicked_by(PointerButton::Secondary)
         && (prefs.right_click == linecon_config::RightClick::Menu || menu_chord)
     {
