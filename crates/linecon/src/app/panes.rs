@@ -331,7 +331,7 @@ impl App {
         }
 
         // Focus and broadcast are shown on the pane's edge and its strip.
-        if let Some((text, access)) = self.agent_mark(id) {
+        if let Some((_, access)) = self.agent_mark(id) {
             let color = if access == Access::Control {
                 chrome.warning
             } else {
@@ -343,13 +343,7 @@ impl App {
                 Stroke::new(2.0, color),
                 StrokeKind::Inside,
             );
-            ui.painter().text(
-                rect.right_bottom() - vec2(10.0, 8.0),
-                Align2::RIGHT_BOTTOM,
-                text,
-                FontId::proportional(12.0),
-                color,
-            );
+            // The words live in the tab, so nothing covers the terminal text.
         }
         // The pane an open approval box is about.
         if self.proposal_target() == Some(id) {
@@ -657,7 +651,7 @@ impl App {
             self.tab_drag = None;
         }
         // What each tab shows, read once so the row and the list agree.
-        let tabs: Vec<(String, Status)> = (0..self.tabs().len())
+        let tabs: Vec<(String, Status, bool)> = (0..self.tabs().len())
             .map(|index| {
                 let focused = self.tabs()[index].focused;
                 match self.panes.get(&focused) {
@@ -668,9 +662,14 @@ impl App {
                         } else {
                             title
                         };
-                        (title, entry.pane.status())
+                        let ever_live = entry
+                            .pane
+                            .shared
+                            .ever_live
+                            .load(std::sync::atomic::Ordering::SeqCst);
+                        (title, super::cards::plain_status(&entry.pane), ever_live)
                     }
-                    None => (String::new(), Status::Connecting),
+                    None => (String::new(), Status::Connecting, false),
                 }
             })
             .collect();
@@ -722,7 +721,7 @@ impl App {
         // Tabs give up characters before the row has to scroll.
         let per_tab = (ui.available_width() - 90.0) / tabs.len().max(1) as f32;
         let max_chars = (((per_tab - 70.0) / 7.0) as usize).clamp(14, 24);
-        let titles: Vec<String> = tabs.iter().map(|(title, _)| title.clone()).collect();
+        let titles: Vec<String> = tabs.iter().map(|(title, ..)| title.clone()).collect();
         let labels = tab_labels(&titles, max_chars);
         let active_tab = self.active_tab();
         let active_changed = {
@@ -793,7 +792,7 @@ impl App {
                         egui::ScrollArea::vertical()
                             .max_height((screen_height - 80.0).max(120.0))
                             .show(ui, |ui| {
-                                for (index, (title, status)) in tabs.iter().enumerate() {
+                                for (index, (title, status, _)) in tabs.iter().enumerate() {
                                     ui.horizontal(|ui| {
                                         let (dot_rect, _) =
                                             ui.allocate_exact_size(vec2(8.0, 8.0), Sense::hover());
@@ -863,7 +862,7 @@ impl App {
                                 // goes between tabs instead.
                                 let gap = ui.spacing().item_spacing.x;
                                 ui.spacing_mut().item_spacing.x = 0.0;
-                                for (index, (title, status)) in tabs.iter().enumerate() {
+                                for (index, (title, status, ever_live)) in tabs.iter().enumerate() {
                                     if index > 0 {
                                         ui.add_space(gap);
                                     }
@@ -898,7 +897,8 @@ impl App {
                                                     status,
                                                     chrome,
                                                 );
-                                                dot_response.on_hover_text(state_words(status));
+                                                dot_response
+                                                    .on_hover_text(state_words(status, *ever_live));
                                                 let color = if selected {
                                                     chrome.text
                                                 } else {
@@ -922,13 +922,13 @@ impl App {
                                                     let (color, level) = match tab_agents[index] {
                                                         Access::Control => (
                                                             chrome.warning,
-                                                            "can type without asking",
+                                                            "can type in this session without asking",
                                                         ),
                                                         Access::Ask => (
                                                             chrome.accent,
-                                                            "can read and ask to type",
+                                                            "can read this session and ask to type",
                                                         ),
-                                                        _ => (chrome.accent, "can read"),
+                                                        _ => (chrome.accent, "can read this session"),
                                                     };
                                                     ui.label(
                                                             RichText::new("agent")
@@ -936,7 +936,7 @@ impl App {
                                                                 .color(color),
                                                         )
                                                         .on_hover_text(format!(
-                                                            "An agent {level} here"
+                                                            "An agent {level}"
                                                         ));
                                                 }
                                                 if let Some(text) = &tab_transfers[index] {
@@ -969,7 +969,8 @@ impl App {
                                         .response
                                         .interact(Sense::click_and_drag());
                                     // The state is part of the tab's name, not only its colour.
-                                    let tab_name = format!("{title}, {}", state_words(status));
+                                    let tab_name =
+                                        format!("{title}, {}", state_words(status, *ever_live));
                                     response.widget_info(|| {
                                         egui::WidgetInfo::labeled(
                                             egui::Role::Tab,
@@ -1556,11 +1557,16 @@ pub(super) fn paint_state_dot(
     }
 }
 
-/// The state in words, for a hover and for the tab's accessible name.
-pub(super) fn state_words(status: &Status) -> String {
+/// The state in words, for a hover and for the tab's accessible name. A session that never
+/// connected was not disconnected, so it says it couldn't connect, as its card does.
+pub(super) fn state_words(status: &Status, ever_live: bool) -> String {
     match status {
         Status::Live => "Connected".to_string(),
         Status::Connecting => "Connecting\u{2026}".to_string(),
+        Status::Closed { reason: Some(r) } if !r.is_empty() && !ever_live => {
+            format!("Couldn't connect: {r}")
+        }
+        Status::Closed { .. } if !ever_live => "Ended before it connected".to_string(),
         Status::Closed { reason: Some(r) } if !r.is_empty() => format!("Disconnected: {r}"),
         Status::Closed { .. } => "Disconnected".to_string(),
     }

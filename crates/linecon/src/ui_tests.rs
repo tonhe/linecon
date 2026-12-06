@@ -138,6 +138,24 @@ fn harness(app: App) -> Harness<'static, App> {
         .build_ui_state(|ui, app: &mut App| app.show(ui), app)
 }
 
+/// The one node matching `by` that is not on the main window's tab row. The row shows from
+/// the first tab (#106) and names each tab with its state, and has its own "+" and "×".
+fn off_tab_row<'h>(
+    h: &'h Harness<'static, App>,
+    by: egui_kittest::kittest::By<'h>,
+) -> egui_kittest::Node<'h> {
+    let row = h
+        .query_all_by_label("All tabs")
+        .map(|n| n.rect().center().y)
+        .reduce(f32::min);
+    let mut found: Vec<_> = h
+        .query_all(by)
+        .filter(|n| row.is_none_or(|y| (n.rect().center().y - y).abs() > 17.0))
+        .collect();
+    assert_eq!(found.len(), 1, "matches off the tab row");
+    found.pop().unwrap()
+}
+
 fn screenshot(harness: &mut Harness<'_, App>, name: &str) {
     let Some(dir) = std::env::var_os("LINECON_SCREENSHOT_DIR") else {
         return;
@@ -341,6 +359,28 @@ fn a_failed_negotiation_says_what_the_device_wants_in_plain_words() {
     h.get_by_label("Details").click();
     h.run_steps(3);
     h.get_by_label_contains("threshold");
+}
+
+/// The tab and the sidebar say why a session ended in the card's plain words, not PuTTY's
+/// (#106: the tab row now shows for one tab, so its name is always on screen).
+#[test]
+fn a_failed_tab_names_its_state_in_plain_words() {
+    let mut s = sample();
+    s.app.add_demo_tab("core-sw1", Some(s.core_sw), b"");
+    s.app.demo_failure(failure());
+    let mut h = harness(s.app);
+    h.run_steps(3);
+    h.get_by_label("core-sw1, Couldn't connect: the device only offers older encryption");
+    drop(h);
+    crate::serial_ports::set_ports_for_test(Some(Vec::new()));
+    let mut s = sample();
+    s.app.add_demo_tab("console", None, b"");
+    s.app.demo_closed_reason(
+        "unable to open connection: Opening serial port '/dev/ttyUSB0': Permission denied",
+    );
+    let mut h = harness(s.app);
+    h.run_steps(3);
+    h.get_by_label("console, Couldn't connect: no access to /dev/ttyUSB0");
 }
 
 /// A connection that is not a saved session has no setting to change.
@@ -1569,6 +1609,38 @@ fn the_agent_access_palette_entry_says_whether_it_is_on() {
     assert_eq!(hint(&s.app), "off");
     s.app.config.mcp_enabled = true;
     assert_eq!(hint(&s.app), "on");
+}
+
+/// The agent notice is a marker on the tab, and nothing is painted over the terminal's text.
+#[test]
+fn the_agent_notice_never_covers_terminal_text() {
+    fn painted(shape: &egui::Shape, out: &mut Vec<String>) {
+        match shape {
+            egui::Shape::Vec(v) => v.iter().for_each(|s| painted(s, out)),
+            egui::Shape::Text(t) => out.push(t.galley.text().to_string()),
+            _ => {}
+        }
+    }
+    use crate::mcp::Access;
+    let mut s = sample();
+    s.app
+        .add_demo_tab("core-sw1", Some(s.core_sw), SHOW_VERSION);
+    s.app
+        .add_demo_tab("edge-rtr1", Some(s.core_sw), SHOW_VERSION);
+    s.app.config.mcp_enabled = true;
+    let mut h = harness(s.app);
+    h.state_mut().set_focused_agent_access(Access::Read);
+    h.run_steps(3);
+    let mut texts = Vec::new();
+    for clipped in &h.output().shapes {
+        painted(&clipped.shape, &mut texts);
+    }
+    assert!(
+        !texts.iter().any(|t| t.starts_with("agent can")),
+        "the notice is painted in the pane: {texts:?}"
+    );
+    // It stays visible, in the tab.
+    h.get_by_label("agent");
 }
 
 /// A tab says an agent can read or type in it, and the palette marks the pane's level
@@ -4291,6 +4363,29 @@ fn app_shortcut() -> egui::Modifiers {
     }
 }
 
+/// One open session already gets the tab row, so the window names what it is connected to
+/// and offers a new tab (#106). With nothing open the first screen keeps no row.
+#[test]
+fn a_single_open_session_shows_the_tab_row() {
+    let mut s = sample();
+    let mut h = harness(App::new(location()));
+    h.run_steps(2);
+    assert!(
+        h.query_by_label("All tabs").is_none(),
+        "no row with no tabs"
+    );
+    drop(h);
+    s.app.add_demo_tab("core-sw1", Some(s.core_sw), b"READY");
+    let mut h = harness(s.app);
+    h.run_steps(2);
+    let list = h.get_by_label("All tabs").rect();
+    assert!(
+        h.query_all_by_label("core-sw1")
+            .any(|n| (n.rect().center().y - list.center().y).abs() < 12.0),
+        "the tab's name sits on the row"
+    );
+}
+
 #[test]
 fn a_new_tab_offers_saved_sessions_and_leaves_nothing_if_closed() {
     let mut s = sample();
@@ -4657,6 +4752,34 @@ fn about_shows_the_version_and_closes() {
     assert_eq!(h.query_all_by_label_contains("Version ").count(), 1);
 }
 
+/// The frame timing is for bug reports, so About keeps it behind a closed "Diagnostics" heading.
+#[test]
+fn about_keeps_frame_timing_behind_a_diagnostics_heading() {
+    use egui_kittest::kittest::NodeT;
+    let drawing = |h: &Harness<'_, App>| {
+        h.root().children_recursive().any(|n| {
+            let n = n.accesskit_node();
+            n.value()
+                .or_else(|| n.label())
+                .is_some_and(|t| t.starts_with("Drawing"))
+        })
+    };
+    let mut h = harness(App::new(location()));
+    h.state_mut().open_about_for_test();
+    h.run_steps(3);
+    h.get_by_label("Diagnostics");
+    assert!(
+        !drawing(&h),
+        "frame timing shown before Diagnostics is opened"
+    );
+    h.get_by_label("Diagnostics").click();
+    h.run_steps(3);
+    assert!(
+        drawing(&h),
+        "frame timing missing after Diagnostics is opened"
+    );
+}
+
 #[test]
 fn the_session_manager_lists_searches_and_edits() {
     let mut s = sample();
@@ -4754,6 +4877,32 @@ fn messages_are_still_seen_with_no_sidebar() {
     h.get_by_label("Saved the thing");
 }
 
+/// A notice has a place of its own: the session list stays where it is, and with the sidebar
+/// hidden the notice is still shown.
+#[test]
+fn a_notice_does_not_move_the_session_list() {
+    let long = "Logging to /home/someone/.config/linecon/logs/core-sw1-2026-03-02-140509.log";
+    let mut s = sample();
+    let mut h = {
+        s.app.config.use_session_manager = false;
+        harness(s.app)
+    };
+    h.run_steps(3);
+    let before = h.get_by_label("core-sw1").rect();
+    h.state_mut().show_info_for_test(long);
+    h.run_steps(3);
+    h.get_by_label(long);
+    let after = h.get_by_label("core-sw1").rect();
+    assert_eq!(before, after, "the notice moved the session list");
+
+    let mut s = sample();
+    s.app.show_info_for_test(long);
+    s.app.hide_sidebar_for_test();
+    let mut h = harness(s.app);
+    h.run_steps(3);
+    h.get_by_label(long);
+}
+
 /// While About is up, keys are for it, including the Esc that closes it.
 #[test]
 fn the_about_box_keeps_keys_from_the_device() {
@@ -4796,7 +4945,9 @@ fn the_about_box_keeps_keys_from_the_device() {
 
 fn has_keyboard(h: &Harness<'static, App>, label: &str) -> bool {
     use egui_kittest::kittest::NodeT;
-    h.get_by_label(label).accesskit_node().is_focused()
+    off_tab_row(h, egui_kittest::kittest::By::new().label(label))
+        .accesskit_node()
+        .is_focused()
 }
 
 fn host_key_prompt(known_types: Vec<String>, changed: bool) -> HostKeyPrompt {
@@ -4899,6 +5050,9 @@ fn remembered_host_keys_are_listed_searched_and_forgotten() {
     h.get_by_label_contains(ED25519_FINGERPRINT);
     // Where the file is, and a way to it.
     h.get_by_label_contains(&path.display().to_string());
+    // The help lines above push this below the fold on a short window.
+    h.get_by_label("Show in folder").scroll_to_me();
+    h.run_steps(6);
     h.get_by_label("Show in folder").click();
     h.run_steps(2);
     assert_eq!(
@@ -5403,7 +5557,11 @@ fn saving_on_exit_waits_for_the_write() {
 }
 
 fn open_new_session(h: &mut Harness<'static, App>) {
-    h.get_by_label("+").click();
+    // The tab row has a "+" too, for a new tab; the sidebar's is the left-most.
+    h.get_all_by_label("+")
+        .min_by(|a, b| a.rect().min.x.total_cmp(&b.rect().min.x))
+        .expect("the sidebar's + button")
+        .click();
     h.run_steps(3);
     h.get_by_label("New session").click();
     h.run_steps(4);
@@ -5511,7 +5669,8 @@ fn a_session_made_in_a_collapsed_folder_is_shown() {
     h.key_press(egui::Key::Enter);
     h.run_steps(4);
     screenshot(&mut h, "new-session-saved");
-    h.get_by_label("inside");
+    // In the sidebar: saving also opens the session in a tab, whose title is on the row.
+    off_tab_row(&h, egui_kittest::kittest::By::new().label("inside"));
     let id = session_named(h.state(), "inside").unwrap();
     let path = h.state().config.ancestors(id).unwrap();
     assert_eq!(path.last().unwrap().id, folder);
@@ -9657,7 +9816,8 @@ fn importing_a_file_again_can_cancel_or_make_copies() {
 
 /// Right-click on empty sidebar space, below the last row.
 fn right_click_empty_sidebar(h: &mut Harness<'static, App>) {
-    let at = egui::pos2(100.0, 690.0);
+    // Well above the strip along the bottom that a notice takes.
+    let at = egui::pos2(100.0, 640.0);
     h.hover_at(at);
     h.run();
     secondary_click_at(h, at, egui::Modifiers::NONE);
@@ -11286,8 +11446,8 @@ fn tab_window_drop_on_other_row() {
     assert!(!h.state().tab_dragging_for_test());
 }
 
-/// A lone tab dragged back onto the main window's row: the main window shows its row while
-/// the drag is live, even with one tab, and the emptied window closes.
+/// A lone tab dragged back onto the main window's row goes in beside the one there, and the
+/// emptied window closes. The row shows with one tab already (#106).
 #[test]
 fn tab_window_drag_back_to_main() {
     let mut h = harness(two_tabs());
@@ -11295,7 +11455,7 @@ fn tab_window_drag_back_to_main() {
     tear_off_by_menu(&mut h, "bravo");
     h.state_mut().bring_to_front_for_test(0);
     h.run_steps(2);
-    assert_eq!(h.query_all_by_label("alpha").count(), 0);
+    assert_eq!(h.query_all_by_label("alpha").count(), 1);
     h.state_mut().drag_tab_onto_row_for_test(1, 0, 0, 0);
     h.run_steps(2);
     assert_eq!(h.query_all_by_label("alpha").count(), 1);
@@ -14829,6 +14989,57 @@ fn sheet_is_a_named_dialog() {
     }
 }
 
+/// An on/off setting is one row, and clicking its words toggles it (#105).
+#[test]
+fn clicking_an_on_off_settings_words_toggles_it() {
+    use egui::accesskit::Role;
+    use egui_kittest::kittest::{By, NodeT};
+    let mut h = open_sheet_on(None);
+    choose_section(&mut h, "Terminal");
+    let on = |h: &Harness<'static, App>| {
+        h.get(By::new().role(Role::CheckBox).label("Copy on select"))
+            .accesskit_node()
+            .toggled()
+            == Some(egui::accesskit::Toggled::True)
+    };
+    let before = on(&h);
+    // Where the words are drawn: a label of their own, or the checkbox's own text.
+    let words = {
+        let label = h
+            .query_all(By::new().role(Role::Label).value("Copy on select"))
+            .next();
+        let n =
+            label.unwrap_or_else(|| h.get(By::new().role(Role::CheckBox).label("Copy on select")));
+        rect_of(&h, &n)
+    };
+    let boxed = rect_of(
+        &h,
+        &h.get(By::new().role(Role::CheckBox).label("Copy on select")),
+    );
+    assert!(
+        (boxed.center().y - words.center().y).abs() < 4.0,
+        "the checkbox at {boxed:?} is not on the row of its words at {words:?}"
+    );
+    let at = egui::pos2(words.max.x - 3.0, words.center().y);
+    h.hover_at(at);
+    h.run_steps(1);
+    for pressed in [true, false] {
+        h.input_mut().events.push(egui::Event::PointerButton {
+            pos: at,
+            button: egui::PointerButton::Primary,
+            pressed,
+            modifiers: egui::Modifiers::NONE,
+        });
+        h.step();
+    }
+    h.run_steps(3);
+    assert_ne!(
+        on(&h),
+        before,
+        "clicking the words did not change the setting"
+    );
+}
+
 /// Removing what the sheet edits closes it, with no error.
 #[test]
 fn sheet_closes_when_its_target_is_removed() {
@@ -15197,6 +15408,14 @@ fn a_serial_session_shows_no_login_and_telnet_says_it_is_for_the_jump_host() {
 
 /// Closing the file browser while a transfer runs asks first, instead of
 /// ending the transfer and leaving a half-written file.
+/// The files panel's close button: the right-most "×", as the panel is at the window's right
+/// edge and the tab row, with each tab's own "×", is left of it.
+fn files_close<'h>(h: &'h Harness<'static, App>) -> egui_kittest::Node<'h> {
+    h.get_all_by_label("×")
+        .max_by(|a, b| a.rect().max.x.total_cmp(&b.rect().max.x))
+        .expect("the files panel's close button")
+}
+
 #[test]
 fn closing_the_file_browser_during_a_transfer_asks_first() {
     use crate::sftp_pane::{Progress, SftpPane};
@@ -15214,7 +15433,7 @@ fn closing_the_file_browser_during_a_transfer_asks_first() {
     });
     h.state_mut().demo_files(pane);
     h.run_steps(3);
-    h.get_by_label("×").click();
+    files_close(&h).click();
     h.run_steps(3);
     assert!(
         h.state().files_open(),
@@ -15225,7 +15444,7 @@ fn closing_the_file_browser_during_a_transfer_asks_first() {
     h.run_steps(3);
     assert!(h.state().files_open());
     assert!(h.query_by_label("Keep going").is_none());
-    h.get_by_label("×").click();
+    files_close(&h).click();
     h.run_steps(3);
     h.get_by_label("Stop and close").click();
     h.run_steps(3);
@@ -19469,7 +19688,11 @@ fn the_disconnected_notice_leaves_the_output_uncovered() {
     let mut h = harness(app);
     h.run_steps(3);
     let pane = h.state().window_pane_rects_for_test(0)[0].1;
-    let notice = h.get_by_label_contains("Disconnected").rect();
+    let notice = off_tab_row(
+        &h,
+        egui_kittest::kittest::By::new().label_contains("Disconnected"),
+    )
+    .rect();
     // One row along the bottom, so nothing above it is hidden.
     assert!(
         notice.top() > pane.center().y,
@@ -19736,9 +19959,42 @@ fn first_connection_failed(text: &str) -> Harness<'static, App> {
 fn a_first_connection_that_fails_says_so_and_offers_try_again() {
     let h = first_connection_failed("admin@127.0.0.1:2222");
     h.get_by_label_contains("Couldn't connect to admin@127.0.0.1 port 2222");
-    h.get_by_label_contains("Connection refused");
+    off_tab_row(
+        &h,
+        egui_kittest::kittest::By::new().label_contains("Connection refused"),
+    );
     h.get_by_label("Try again");
     assert!(h.query_by_label("Reconnect").is_none());
+    // The card never says Disconnected. The tab's name on the row carries its state words.
+    let row = h.get_by_label("All tabs").rect().center().y;
+    assert!(
+        h.query_all_by_label_contains("Disconnected")
+            .all(|n| (n.rect().center().y - row).abs() <= 17.0),
+        "the card says Disconnected"
+    );
+}
+
+#[test]
+fn a_tab_that_never_connected_is_not_named_disconnected() {
+    let mut h = Harness::builder()
+        .with_size(egui::vec2(1180.0, 720.0))
+        .with_pixels_per_point(2.0)
+        .with_max_steps(8)
+        .build_ui_state(|ui, app: &mut App| app.show(ui), App::new(location()));
+    h.run_steps(3);
+    // Two tabs, so the tab row is drawn.
+    h.state_mut().add_demo_tab("lab", None, b"hello");
+    h.state_mut()
+        .quick_open_like_the_sidebar("admin@127.0.0.1:2222");
+    h.state_mut().demo_closed_reason("Connection refused");
+    h.run_steps(3);
+    h.get_by_label("lab, Connected");
+    h.get_by_label_contains(", Couldn't connect: Connection refused");
+    assert!(h.query_by_label_contains("Disconnected").is_none());
+    // Stopped by the user before it connected: no failure to report either.
+    h.state_mut().demo_closed_without_reason();
+    h.run_steps(3);
+    h.get_by_label_contains(", Ended before it connected");
     assert!(h.query_by_label_contains("Disconnected").is_none());
 }
 
@@ -19765,7 +20021,10 @@ fn a_dropped_session_that_was_live_still_says_disconnected() {
     h.state_mut().mark_focused_ever_live_for_test();
     h.state_mut().demo_closed_reason("Connection reset");
     h.run_steps(3);
-    h.get_by_label_contains("Disconnected: Connection reset");
+    off_tab_row(
+        &h,
+        egui_kittest::kittest::By::new().label_contains("Disconnected: Connection reset"),
+    );
     h.get_by_label("Reconnect");
     assert!(h.query_by_label("Try again").is_none());
     assert!(h.query_by_label("Edit…").is_none());
@@ -19811,7 +20070,8 @@ fn a_tab_names_its_connection_state_in_words() {
     h.run_steps(3);
     h.get_by_label("lab, Connected");
     h.get_by_label("other, Connected");
-    // The one in front is the one that drops.
+    // The one in front is the one that drops. It had been connected, so it was disconnected.
+    h.state_mut().mark_focused_ever_live_for_test();
     h.state_mut().demo_closed_reason("Connection reset");
     h.run_steps(3);
     h.get_by_label("lab, Connected");
@@ -20561,6 +20821,87 @@ fn a_tabs_close_button_sits_by_its_title() {
     h.run_steps(3);
     assert_eq!(h.state().tab_count(), 2);
     assert!(h.query_by_label("second").is_none());
+}
+
+/// Every label and value in the tree: plain text in the settings sheet is a node whose value
+/// is the text.
+fn texts_on_screen(h: &Harness<'_, App>) -> Vec<String> {
+    use egui_kittest::kittest::NodeT;
+    h.root()
+        .children_recursive()
+        .filter_map(|n| {
+            let n = n.accesskit_node();
+            n.value().or_else(|| n.label())
+        })
+        .collect()
+}
+
+#[test]
+fn the_port_forwards_box_explains_its_syntax_and_flags_a_bad_line() {
+    let mut s = sample();
+    let id = s.core_sw;
+    s.app.inspect(id);
+    // Tall, so that no row is clipped away: text outside the window is not in the tree.
+    let mut h = Harness::builder()
+        .with_size(egui::vec2(1180.0, 1600.0))
+        .with_max_steps(8)
+        .build_ui_state(|ui, app: &mut App| app.show(ui), s.app);
+    h.run_steps(3);
+    // "SSH" is also the protocol choice on the first section; the section list comes later.
+    h.get_all_by_label("SSH").next().unwrap().click();
+    h.run_steps(3);
+    let texts = texts_on_screen(&h);
+    assert!(
+        texts
+            .iter()
+            .any(|t| t.contains("L = local, R = remote, D = dynamic (SOCKS)")),
+        "no help under the box: {texts:?}"
+    );
+    assert!(
+        texts
+            .iter()
+            .any(|t| t.starts_with("Old devices only offer")),
+        "no line under Legacy algorithms"
+    );
+    h.get_by_label("Port forwards").focus();
+    h.run_steps(1);
+    h.get_by_label("Port forwards").type_text("X99");
+    h.run_steps(3);
+    assert!(
+        texts_on_screen(&h)
+            .iter()
+            .any(|t| t.contains("expected L, R or D") && t.contains("X99")),
+        "a line that cannot be read has no note"
+    );
+}
+
+#[test]
+fn the_log_file_name_shows_an_example_of_what_it_makes() {
+    let mut s = sample();
+    let id = s.core_sw;
+    s.app.inspect(id);
+    let mut h = Harness::builder()
+        .with_size(egui::vec2(1180.0, 1400.0))
+        .with_max_steps(8)
+        .build_ui_state(|ui, app: &mut App| app.show(ui), s.app);
+    h.run_steps(3);
+    h.get_by_label("Logging").click();
+    h.run_steps(3);
+    use egui_kittest::kittest::NodeT;
+    // Plain text is a node whose value is the text.
+    let example = h
+        .root()
+        .children_recursive()
+        .filter_map(|n| {
+            n.accesskit_node()
+                .value()
+                .or_else(|| n.accesskit_node().label())
+        })
+        .find(|l| l.starts_with("Example:") && l.ends_with(".log"));
+    assert!(example.is_some(), "no Example line under the file name");
+    // The tokens are a list, one row each, not one paragraph.
+    h.get_by_label("%Y");
+    h.get_by_label("year");
 }
 
 #[test]

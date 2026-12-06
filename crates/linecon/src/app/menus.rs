@@ -509,7 +509,8 @@ impl App {
         let mut enter = self.menu_keys.enter;
         let mut titles = Vec::new();
         let mut popups = Vec::new();
-        ui.horizontal_centered(|ui| {
+        // egui's menu bar draws plain titles: no border or fill until hovered or open.
+        egui::MenuBar::new().ui(ui, |ui| {
             for (index, (title, entries)) in columns.iter().enumerate() {
                 let shown = ui.menu_button(*title, |ui| {
                     let mut first = None;
@@ -734,20 +735,24 @@ impl App {
                         if !self.renderer_info.is_empty() {
                             ui.label(RichText::new(&self.renderer_info).color(chrome.muted));
                         }
-                        ui.label(
-                            RichText::new(format!(
-                                "Drawing {} frames a second, {:.1} ms each to build",
-                                self.frame_stats.per_second, self.frame_stats.build_ms
-                            ))
-                            .color(chrome.muted),
-                        );
-                        if !self.frame_stats.causes.is_empty() {
-                            ui.label(
-                                RichText::new(&self.frame_stats.causes)
-                                    .size(11.0)
+                        egui::CollapsingHeader::new("Diagnostics")
+                            .default_open(false)
+                            .show(ui, |ui| {
+                                ui.label(
+                                    RichText::new(format!(
+                                        "Drawing {} frames a second, {:.1} ms each to build",
+                                        self.frame_stats.per_second, self.frame_stats.build_ms
+                                    ))
                                     .color(chrome.muted),
-                            );
-                        }
+                                );
+                                if !self.frame_stats.causes.is_empty() {
+                                    ui.label(
+                                        RichText::new(&self.frame_stats.causes)
+                                            .size(11.0)
+                                            .color(chrome.muted),
+                                    );
+                                }
+                            });
                         ui.add_space(6.0);
                         ui.label(
                             RichText::new(

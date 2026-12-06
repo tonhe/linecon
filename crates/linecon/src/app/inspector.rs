@@ -224,12 +224,45 @@ pub(super) fn row_header<T>(
     is_own: bool,
     chrome: &Chrome,
 ) -> RowHeader {
+    row_with(ui, inherited, is_own, chrome, |ui| {
+        ui.label(RichText::new(label).size(13.0))
+    })
+}
+
+/// An on/off row: the checkbox carries its own words, so clicking them toggles it, with
+/// where the value comes from at the right of the same row (#105). Returns whether to
+/// go back to inheriting, and whether the box was clicked.
+pub(super) fn toggle_header<T>(
+    ui: &mut Ui,
+    label: &str,
+    value: &mut bool,
+    inherited: &Inherited<T>,
+    is_own: bool,
+    chrome: &Chrome,
+) -> (bool, bool) {
+    let mut toggled = false;
+    let header = row_with(ui, inherited, is_own, chrome, |ui| {
+        let r = ui.checkbox(value, RichText::new(label).size(13.0));
+        toggled = r.changed();
+        r
+    });
+    (header.clear, toggled)
+}
+
+/// A row whose left side `left` draws, followed by the source tag and clear button.
+fn row_with<T>(
+    ui: &mut Ui,
+    inherited: &Inherited<T>,
+    is_own: bool,
+    chrome: &Chrome,
+    left: impl FnOnce(&mut Ui) -> egui::Response,
+) -> RowHeader {
     let mut clear = false;
     let mut label_id = egui::Id::NULL;
     let untagged = ui.data(|d| d.get_temp::<bool>(rows_untagged_id()).unwrap_or(false));
     ui.add_space(4.0);
     ui.horizontal(|ui| {
-        label_id = ui.label(RichText::new(label).size(13.0)).id;
+        label_id = left(ui).id;
         ui.with_layout(UiLayout::right_to_left(Align::Center), |ui| {
             if untagged {
                 // A changed global value can still go back to linecon's own default.
@@ -267,17 +300,19 @@ pub(super) fn row_header<T>(
 
 macro_rules! toggle_row {
     ($ui:expr, $label:expr, $resolved:expr, $over:expr, $chrome:expr, $changed:ident) => {{
-        let header = row_header($ui, $label, &$resolved, $over.is_some(), $chrome);
-        if header.clear {
+        let mut value = $over.unwrap_or($resolved.value);
+        let (clear, toggled) = toggle_header(
+            $ui,
+            $label,
+            &mut value,
+            &$resolved,
+            $over.is_some(),
+            $chrome,
+        );
+        if clear {
             $over = None;
             $changed = true;
-        }
-        let mut value = $over.unwrap_or($resolved.value);
-        if $ui
-            .checkbox(&mut value, "")
-            .labelled_by(header.label)
-            .changed()
-        {
+        } else if toggled {
             $over = Some(value);
             $changed = true;
         }
@@ -1081,7 +1116,27 @@ fn logging_rows(
         chrome,
     );
     ui.label(
-        RichText::new(crate::session_log::FIELD_HELP)
+        RichText::new(format!(
+            "Example: {}",
+            crate::session_log::example_log_name(&r.log_name.value)
+        ))
+        .size(12.0)
+        .color(chrome.muted),
+    );
+    egui::Grid::new("linecon-log-tokens")
+        .num_columns(4)
+        .spacing([12.0, 2.0])
+        .show(ui, |ui| {
+            for (n, (token, meaning)) in crate::session_log::FIELDS.iter().enumerate() {
+                ui.label(RichText::new(*token).monospace().size(11.0));
+                ui.label(RichText::new(*meaning).size(11.0).color(chrome.muted));
+                if n % 2 == 1 {
+                    ui.end_row();
+                }
+            }
+        });
+    ui.label(
+        RichText::new("%% a percent sign")
             .size(11.0)
             .color(chrome.muted),
     );
@@ -1205,6 +1260,15 @@ fn ssh_rows(
         chrome,
         changed
     );
+    ui.label(
+        RichText::new(
+            "Old devices only offer ciphers and key exchanges that are now weak. This lets \
+             linecon use them. Turn it on for a device that fails to connect with no common \
+             algorithm.",
+        )
+        .size(12.0)
+        .color(chrome.muted),
+    );
     egui::CollapsingHeader::new(RichText::new("Algorithm order").size(13.0)).show(ui, |ui| {
         changed |= order_list(
             ui,
@@ -1316,7 +1380,7 @@ fn ssh_rows(
     if ui
         .add(
             TextEdit::multiline(&mut forwards)
-                .hint_text("L8080 host:80\nR9000 host:22\nD1080")
+                .hint_text("for example: L8080 intranet.example:80")
                 .desired_rows(2)
                 .desired_width(f32::INFINITY),
         )
@@ -1326,6 +1390,14 @@ fn ssh_rows(
         o.port_forwards = Some(forwards.lines().map(str::to_string).collect());
         changed = true;
     }
+    ui.label(
+        RichText::new(
+            "One per line. L = local, R = remote, D = dynamic (SOCKS). \
+             Example: L8080 intranet.example:80",
+        )
+        .size(12.0)
+        .color(chrome.muted),
+    );
     for line in forwards.lines().filter(|l| !l.trim().is_empty()) {
         if let Err(e) = linecon_engine::settings::PortForward::parse(line) {
             ui.label(RichText::new(e).color(chrome.danger).size(12.0));

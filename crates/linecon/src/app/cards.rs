@@ -370,6 +370,29 @@ pub(super) fn prompt_card(
     action
 }
 
+/// The pane's status, with an ended session's reason in the plain words of its card, cut
+/// short for a tab's name and the hovers. PuTTY's own wording stays on the card.
+pub(super) fn plain_status(pane: &crate::pane::Pane) -> Status {
+    let status = pane.status();
+    let Status::Closed { reason } = &status else {
+        return status;
+    };
+    if pane.shared.failure.lock().unwrap().is_some() {
+        return Status::Closed {
+            reason: Some("the device only offers older encryption".to_string()),
+        };
+    }
+    match reason
+        .as_deref()
+        .and_then(crate::serial_ports::OpenFailure::parse)
+    {
+        Some(open) => Status::Closed {
+            reason: Some(open.short()),
+        },
+        None => status,
+    }
+}
+
 /// Why the connection failed, in plain words: what the device offers that is not used by
 /// default, and what the button changes. PuTTY's message and the full lists sit behind
 /// Details, each item marked in words as well as colour.
