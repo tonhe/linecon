@@ -2570,7 +2570,21 @@ fn app_with_updates(checks: Option<bool>) -> App {
     let mut app = App::new(location());
     app.set_update_key([1; 32]);
     app.set_update_checks(checks);
+    // The harness draws a frame as soon as it is built, which would start a real check.
+    // Its answer could land in the middle of a test and clear the state the test set up.
+    app.skip_startup_update_check_for_test();
     app
+}
+
+/// The update tests set up the update state themselves, so they send nothing to GitHub.
+#[test]
+fn update_tests_start_no_real_check() {
+    let mut app = app_with_updates(Some(true));
+    // Left unread, a check that did start is still seen however fast it failed.
+    app.pause_update_results_for_test();
+    let mut h = harness(app);
+    h.run_steps(3);
+    assert!(!h.state().update_thread_running_for_test());
 }
 
 /// Builds without a key, including development builds, show no trace of updating.
@@ -13259,7 +13273,8 @@ fn sheet_opens_over_the_window() {
     // Centred in the window below the menu bar (#108).
     let below = App::below_menus_for_test(&ctx);
     assert_eq!(below.width(), 1180.0);
-    assert!(below.top() > 0.0, "{below:?}");
+    // macOS has no menu bar in the window.
+    assert!(cfg!(target_os = "macos") || below.top() > 0.0, "{below:?}");
     assert!(
         (rect.center() - below.center()).length() <= 1.0,
         "not centred below the menus {below:?}: {rect:?}"
@@ -19927,8 +19942,13 @@ fn front_dialog_rect(h: &Harness<'static, App>) -> egui::Rect {
 
 /// Centred in what is below the menu bar, and never over it.
 fn assert_centred_below_menus(h: &Harness<'static, App>, rect: egui::Rect) {
-    let menus = h.get_by_label("File").rect().bottom();
     let screen = h.ctx.content_rect();
+    // macOS draws its menus outside the window, so there the whole window is below them.
+    let menus = if cfg!(target_os = "macos") {
+        screen.top()
+    } else {
+        h.get_by_label("File").rect().bottom()
+    };
     assert!(rect.top() >= menus, "{rect:?} covers the menus at {menus}");
     assert!(
         (rect.center().x - screen.center().x).abs() <= 4.0,

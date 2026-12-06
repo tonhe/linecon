@@ -157,6 +157,17 @@ impl App {
         self.config.update_checks = on;
     }
 
+    /// Counts the startup update check as done, so a test that turns checks on sends
+    /// nothing to GitHub.
+    pub fn skip_startup_update_check_for_test(&mut self) {
+        self.update_started = true;
+    }
+
+    /// Whether an update thread is running, or has sent something not yet read.
+    pub fn update_thread_running_for_test(&self) -> bool {
+        self.update_rx.is_some()
+    }
+
     pub fn update_checks(&self) -> Option<bool> {
         self.config.update_checks
     }
