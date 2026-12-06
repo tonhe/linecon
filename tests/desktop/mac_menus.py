@@ -283,9 +283,9 @@ def wanted(kind, key, command):
     return "", char, str(MODIFIERS[kind]), vkey
 
 
-# Items macOS shows under another name: the ⌘, item is "Preferences…" in the File menu elsewhere,
+# Items macOS shows under another name: the ⌘, item is "Global settings…" in the File menu elsewhere,
 # and "Settings…" here, as macOS 13 and later call it.
-RENAMED = {"Preferences…": "Settings…"}
+RENAMED = {"Global settings…": "Settings…"}
 
 
 def shows(entry, items):
@@ -478,8 +478,8 @@ def stock_items(items, steps):
             seen = f"in {got_menu}, char {got_char!r}, modifiers {got_mods or 'none'}"
         want = f"in {menu or 'the app menu'}" + (f", char {char!r}, modifiers {' or '.join(sorted(mods))}" if char else "")
         steps.check(f"{menu or 'the app menu'} > {label} is there", ok, want, seen)
-    steps.check("no item is still called Preferences…", "Preferences…" not in items,
-                "Settings… only", "a Preferences… item")
+    steps.check("no item is still called Global settings…", "Global settings…" not in items,
+                "Settings… only", "a Global settings… item")
 
 
 def minimized(pid, title):

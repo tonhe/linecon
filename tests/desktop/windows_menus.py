@@ -50,7 +50,7 @@ COLUMN = re.compile(r'columns\.push\(\(\s*"([^"]+)"')
 # Only the native macOS menu has this column.
 MAC_ONLY = {"linecon0"}
 
-# Labels menus.rs uses on macOS only: the Cmd+, item there is Settings…, here Preferences….
+# Labels menus.rs uses on macOS only: the Cmd+, item there is Settings…, here Global settings….
 MAC_LABELS = {"Settings…"}
 
 run = {"home": None, "pid": None}
