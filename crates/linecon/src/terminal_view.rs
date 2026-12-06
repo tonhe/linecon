@@ -30,6 +30,8 @@ pub struct Search {
     /// Grid range of the current match, for highlighting.
     pub current: Option<(Point, Point)>,
     pub no_match: bool,
+    /// Which match the current one is, and how many there are in the scrollback.
+    pub position: Option<(usize, usize)>,
     /// The text is not a pattern that can be read (only with `regex` on).
     pub bad_pattern: bool,
     /// Read the text as a regular expression instead of exactly as typed.
@@ -395,14 +397,7 @@ pub fn show(
                 .copied()
                 .flatten();
             if let Some(tone) = tone {
-                use crate::highlight::Tone;
-                fg = theme.ansi[match tone {
-                    Tone::Good => 2,
-                    Tone::Bad => 1,
-                    Tone::Warn => 3,
-                    Tone::Address => 6,
-                    Tone::Hardware => 5,
-                }];
+                fg = crate::highlight::color(theme, tone);
             }
         }
         let mut bg = theme.resolve(c.bg, colors);
@@ -1317,7 +1312,7 @@ fn pane_menu(
 }
 
 /// Selects everything the pane holds, scrollback included.
-fn select_all(pane: &Pane) {
+pub fn select_all(pane: &Pane) {
     let mut core = pane.shared.core.lock().unwrap();
     let start = Point::new(core.term.topmost_line(), Column(0));
     let end = Point::new(core.term.bottommost_line(), core.term.last_column());
@@ -1326,9 +1321,13 @@ fn select_all(pane: &Pane) {
     core.term.selection = Some(selection);
 }
 
+/// How many matches the search bar counts before it stops.
+const MAX_COUNTED: usize = 10_000;
+
 /// Finds the next match from the current one, scrolling it into view.
 pub fn search_step(pane: &Pane, search: &mut Search, forward: bool) {
     search.no_match = false;
+    search.position = None;
     search.bad_pattern = false;
     let previous = search.current.take();
     if search.query.is_empty() {
@@ -1363,6 +1362,21 @@ pub fn search_step(pane: &Pane, search: &mut Search, forward: bool) {
             let start = *found.start();
             let end = *found.end();
             search.current = Some((start, end));
+            let mut total = 0;
+            let mut index = 0;
+            let first = Point::new(core.term.grid().topmost_line(), Column(0));
+            let last = Point::new(core.term.grid().bottommost_line(), last_col);
+            for m in RegexIter::new(first, last, Direction::Right, &core.term, &mut regex)
+                .take(MAX_COUNTED)
+            {
+                total += 1;
+                if *m.start() <= start {
+                    index = total;
+                }
+            }
+            if index > 0 {
+                search.position = Some((index, total));
+            }
             let new_offset = (-start.line.0).max(0) as usize;
             let delta = new_offset as i32 - offset;
             if start.line.0 + offset < 0 || start.line.0 + offset >= core.term.screen_lines() as i32
