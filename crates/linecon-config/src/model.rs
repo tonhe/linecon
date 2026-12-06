@@ -386,6 +386,9 @@ pub struct Config {
     /// What a device's bell does.
     #[serde(skip_serializing_if = "Bell::is_default")]
     pub bell: Bell,
+    /// Play the system alert sound on a bell as well. Only written once turned on.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub bell_sound: bool,
     /// The terminal's font family, when it is not the built-in one. Only written once chosen.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub terminal_font: Option<String>,
@@ -411,6 +414,7 @@ impl Default for Config {
             skip_close_confirm: false,
             trust_new_host_keys: false,
             bell: Bell::Visual,
+            bell_sound: false,
             terminal_font: None,
             settings: Overrides::default(),
             next_id: 1,
@@ -856,6 +860,16 @@ mod tests {
         assert_eq!(back.bell, Bell::Off);
         let old: Config = toml::from_str("next_id = 1").unwrap();
         assert_eq!(old.bell, Bell::Visual);
+        assert!(!old.bell_sound);
+        assert!(!default.contains("bell_sound"), "{default}");
+        let loud = Config {
+            bell_sound: true,
+            ..Default::default()
+        };
+        let text = crate::encode(&loud).unwrap();
+        assert!(text.contains("bell_sound = true"), "{text}");
+        let back: Config = toml::from_str(&text).unwrap();
+        assert!(back.bell_sound);
     }
 
     #[test]
