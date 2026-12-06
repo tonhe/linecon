@@ -35,9 +35,10 @@ fn drop_hint(hovered: &[Option<std::path::PathBuf>], upload_to: Option<&str>) ->
         return Some("Drop to import or upload".to_string());
     };
     if let Some(folder) = upload_to {
-        if paths.iter().all(|p| !p.is_dir()) {
+        if paths.iter().any(|p| !p.is_dir()) {
             return Some(format!("Upload to {folder}"));
         }
+        return Some("Folders can't be uploaded yet".to_string());
     }
     let kind = |p: &std::path::Path| {
         if p.is_dir() {
@@ -263,11 +264,21 @@ impl App {
                 .and_then(|e| e.sftp.as_mut())
             {
                 if path.is_file() {
-                    if sftp.would_overwrite(&path) {
-                        sftp.confirm_overwrite = Some(path);
+                    if sftp.question_pending() {
+                        // Say so, or the user would think it is uploading.
+                        sftp.state.lock().unwrap().error =
+                            Some("Answer the question above first, then drop it again.".into());
+                    } else if sftp.would_overwrite(&path) {
+                        sftp.ask_overwrite(path);
                     } else {
                         sftp.upload(&path);
                     }
+                    continue;
+                }
+                if path.is_dir() {
+                    let mut state = sftp.state.lock().unwrap();
+                    state.error =
+                        Some("Folders can't be uploaded yet. Drop the files inside it.".into());
                     continue;
                 }
             }
@@ -443,5 +454,14 @@ mod drop_hint_tests {
             Some("Upload to /var/tmp")
         );
         assert_eq!(drop_hint(&[], Some("/var/tmp")), None);
+    }
+
+    #[test]
+    fn over_a_file_browser_a_folder_says_it_cannot_be_uploaded() {
+        let held = [Some(std::env::temp_dir())];
+        assert_eq!(
+            drop_hint(&held, Some("/var/tmp")).as_deref(),
+            Some("Folders can't be uploaded yet")
+        );
     }
 }

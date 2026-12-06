@@ -464,8 +464,9 @@ impl App {
     }
 
     /// Puts a canned listing in the focused pane's file browser, for screenshots.
-    pub fn demo_files(&mut self, sftp: SftpPane) {
+    pub fn demo_files(&mut self, mut sftp: SftpPane) {
         let id = self.focused_pane().unwrap();
+        sftp.device = self.panes[&id].pane.spec.name.clone();
         self.panes.get_mut(&id).unwrap().sftp = Some(sftp);
     }
 
@@ -474,6 +475,17 @@ impl App {
         let id = self.focused_pane().unwrap();
         let sftp = self.panes[&id].sftp.as_ref().unwrap();
         sftp.state.lock().unwrap().busy = busy;
+    }
+
+    /// Makes the focused pane's file browser look as if a transfer is part way through.
+    pub fn files_pane_set_progress(&mut self, done: u64, total: Option<u64>) {
+        let id = self.focused_pane().unwrap();
+        let sftp = self.panes[&id].sftp.as_ref().unwrap();
+        sftp.state.lock().unwrap().progress = Some(crate::sftp_pane::Progress {
+            name: "running-config.txt".into(),
+            done,
+            total,
+        });
     }
 
     /// True while the focused pane's file browser has a command in flight.
@@ -496,6 +508,11 @@ impl App {
 
     pub fn other_widget_has_focus_for_test(&self, ctx: &egui::Context) -> bool {
         self.other_widget_has_focus(ctx)
+    }
+
+    /// What the Upload chooser answers.
+    pub fn choose_upload_file(&mut self, file: &std::path::Path) {
+        self.chosen_upload_file_for_test = Some(file.to_path_buf());
     }
 
     /// The folder the next "Download to..." answers with.
@@ -535,7 +552,7 @@ impl App {
     pub fn demo_start_rename(&mut self, name: &str) {
         let id = self.focused_pane().unwrap();
         let sftp = self.panes.get_mut(&id).unwrap().sftp.as_mut().unwrap();
-        sftp.renaming = Some((name.into(), name.into()));
+        sftp.open_rename(name);
     }
 
     /// (new folder form open, rename form open) on the focused pane's file browser.

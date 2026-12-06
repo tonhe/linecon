@@ -175,6 +175,9 @@ fn run_window(smoke: Option<std::path::PathBuf>, open: Option<String>) -> i32 {
     let location = linecon_config::ConfigLocation::detect();
     let error_log = location.dir.join("linecon-error.log");
     install_panic_report(error_log.clone(), smoke.clone());
+    if let Some(file) = &smoke {
+        smoke_progress(file, "started, no window yet");
+    }
     let mut failures = Vec::new();
     #[cfg(not(target_os = "macos"))]
     if use_processor() {
@@ -210,6 +213,9 @@ fn run_window(smoke: Option<std::path::PathBuf>, open: Option<String>) -> i32 {
             options,
             Box::new(move |cc| {
                 update::clean_up_after_update();
+                if let Some(file) = &smoke {
+                    smoke_progress(file, "window and graphics created, building the app");
+                }
                 let wake = cc.egui_ctx.clone();
                 let mut app = app::App::new(location);
                 native_menu::install(move || wake.request_repaint(), app.vault_uses_file());
@@ -227,12 +233,15 @@ fn run_window(smoke: Option<std::path::PathBuf>, open: Option<String>) -> i32 {
                     None => "Drawn by OpenGL".to_string(),
                 });
                 Ok(match smoke {
-                    Some(file) => Box::new(SmokeTest {
-                        app,
-                        file,
-                        renderer,
-                        frames: 0,
-                    }),
+                    Some(file) => {
+                        smoke_progress(&file, "app built, 0 frames drawn");
+                        Box::new(SmokeTest {
+                            app,
+                            file,
+                            renderer,
+                            frames: 0,
+                        })
+                    }
                     None => Box::new(app),
                 })
             }),
@@ -261,6 +270,20 @@ fn run_window(smoke: Option<std::path::PathBuf>, open: Option<String>) -> i32 {
     1
 }
 
+/// Where a smoke test had got to, in `<file>.progress`, overwritten as it goes. When the
+/// window never finishes opening, this says whether it stopped before the window, before
+/// the first frame, or part way through drawing.
+fn smoke_progress(file: &std::path::Path, what: &str) {
+    static START: std::sync::OnceLock<std::time::Instant> = std::sync::OnceLock::new();
+    let secs = START
+        .get_or_init(std::time::Instant::now)
+        .elapsed()
+        .as_secs_f32();
+    let mut name = file.as_os_str().to_owned();
+    name.push(".progress");
+    let _ = std::fs::write(name, format!("{what}, {secs:.1}s after start\n"));
+}
+
 /// `--smoke-test <file>`: opens the real window, draws a few frames, says how it
 /// went in the file and exits. CI uses this to prove the window opens at all.
 struct SmokeTest {
@@ -274,6 +297,9 @@ impl eframe::App for SmokeTest {
     fn ui(&mut self, ui: &mut egui::Ui, frame: &mut eframe::Frame) {
         eframe::App::ui(&mut self.app, ui, frame);
         self.frames += 1;
+        if self.frames % 10 == 1 {
+            smoke_progress(&self.file, &format!("{} frames drawn", self.frames));
+        }
         ui.ctx().request_repaint();
         let hold: u32 = std::env::var("LINECON_SMOKE_FRAMES")
             .ok()
