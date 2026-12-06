@@ -365,6 +365,12 @@ pub fn random_pool_live() -> bool {
     on_engine(|| unsafe { sys::lc_random_pool_live() } != 0).unwrap_or(false)
 }
 
+/// Holds the engine thread for `time`, as a slow key job does. For tests.
+#[doc(hidden)]
+pub fn stall_for_test(time: Duration) {
+    let _ = on_engine(move || std::thread::sleep(time));
+}
+
 /// Says whether this key file is one PuTTY has to have converted.
 pub fn key_format(path: &str) -> KeyFormat {
     let Ok(path) = CString::new(path) else {
