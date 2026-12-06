@@ -348,6 +348,26 @@ pub(super) fn pick_list<S: AsRef<str>>(
     entries: &[S],
     current: Option<usize>,
 ) -> (egui::Response, Option<usize>) {
+    pick_list_rows(
+        ui,
+        salt,
+        style,
+        entries,
+        current,
+        |ui, _, selected, text| combo_entry(ui, selected, text),
+    )
+}
+
+/// [`pick_list`] with its own row: `row` draws entry `index` and gives the response that
+/// is clicked to pick it.
+pub(super) fn pick_list_rows<S: AsRef<str>>(
+    ui: &mut Ui,
+    salt: &str,
+    style: impl FnOnce(egui::ComboBox<'static>) -> egui::ComboBox<'static>,
+    entries: &[S],
+    current: Option<usize>,
+    row: impl Fn(&mut Ui, usize, bool, &str) -> egui::Response,
+) -> (egui::Response, Option<usize>) {
     let ctx = ui.ctx().clone();
     // The same id the box gives itself: `ComboBox` wraps its salt in an `IdSalt` first.
     let button_id = ui.make_persistent_id(egui::IdSalt::new(salt));
@@ -447,11 +467,11 @@ pub(super) fn pick_list<S: AsRef<str>>(
     let scroll = std::mem::take(&mut keys.moved);
     let combo = style(combo_box(ui, salt)).show_ui(ui, |ui| {
         for (index, entry) in entries.iter().enumerate() {
-            let row = combo_entry(ui, index == highlight, entry.as_ref());
+            let response = row(ui, index, index == highlight, entry.as_ref());
             if index == highlight && scroll {
-                row.scroll_to_me(None);
+                response.scroll_to_me(None);
             }
-            if row.clicked() {
+            if response.clicked() {
                 picked = Some(index);
             }
         }
@@ -462,6 +482,22 @@ pub(super) fn pick_list<S: AsRef<str>>(
         ctx.data_mut(|d| d.remove::<ListKeys>(keys_id));
     }
     (combo.response, picked)
+}
+
+/// Where the Theme list leaves the name it is previewing, for the app to read next frame.
+pub(super) fn theme_preview_id() -> egui::Id {
+    egui::Id::NULL.with("theme-preview")
+}
+
+/// The entry the keyboard is on in the open list `salt`, or `None` when it is closed.
+fn list_highlight(ui: &Ui, salt: &str) -> Option<usize> {
+    let ctx = ui.ctx();
+    let button_id = ui.make_persistent_id(egui::IdSalt::new(salt));
+    if !egui::Popup::is_id_open(ctx, button_id.with("popup")) {
+        return None;
+    }
+    ctx.data(|d| d.get_temp::<ListKeys>(button_id.with("keys")))
+        .map(|k| k.highlight)
 }
 
 /// The entry that `typed` (lowercase) finds, looking on from `highlight`. One letter, or the
@@ -505,6 +541,49 @@ pub(super) fn combo_entry(ui: &mut Ui, selected: bool, text: &str) -> egui::Resp
     } else {
         response
     }
+}
+
+/// A row of the Theme list: a swatch of the theme's colours, its name, and "Light" or "Dark".
+fn theme_entry(
+    ui: &mut Ui,
+    theme: &crate::themes::Theme,
+    selected: bool,
+    text: &str,
+) -> egui::Response {
+    let swatch = theme.swatch();
+    let cell = egui::vec2(9.0, 14.0);
+    let mut inner = None;
+    let marker = if theme.light { "Light" } else { "Dark" };
+    ui.horizontal(|ui| {
+        let (rect, _) = ui.allocate_exact_size(
+            egui::vec2(cell.x * swatch.len() as f32, cell.y),
+            egui::Sense::hover(),
+        );
+        let mut x = rect.left();
+        for c in swatch {
+            let r = egui::Rect::from_min_size(egui::pos2(x, rect.top()), cell);
+            ui.painter()
+                .rect_filled(r, 0.0, egui::Color32::from_rgb(c.0, c.1, c.2));
+            x += cell.x;
+        }
+        ui.painter().rect_stroke(
+            rect,
+            0.0,
+            egui::Stroke::new(1.0, ui.visuals().widgets.noninteractive.bg_stroke.color),
+            egui::StrokeKind::Outside,
+        );
+        let muted = ui.visuals().weak_text_color();
+        let room = ui.available_width() - 48.0;
+        inner = Some(
+            ui.scope(|ui| {
+                ui.set_max_width(room.max(40.0));
+                combo_entry(ui, selected, text)
+            })
+            .inner,
+        );
+        ui.label(RichText::new(marker).size(11.0).color(muted));
+    });
+    inner.expect("the row is drawn")
 }
 
 /// `text`, or its start and end around "..." when it is wider than `room`.
@@ -556,7 +635,7 @@ pub(super) fn settings_rows(
     ui: &mut Ui,
     r: &Resolved,
     o: &mut Overrides,
-    theme_names: &[String],
+    themes: &[crate::themes::Theme],
     jump_choices: &[(String, String)],
     section: SettingsSection,
     default_log_dir: &str,
@@ -567,7 +646,7 @@ pub(super) fn settings_rows(
 ) -> bool {
     let mut changed = false;
     if section == SettingsSection::Terminal {
-        changed |= terminal_rows(ui, r, o, theme_names, font, palette, chrome);
+        changed |= terminal_rows(ui, r, o, themes, font, palette, chrome);
     }
     if section == SettingsSection::Logging {
         changed |= logging_rows(ui, r, o, default_log_dir, folder_action, chrome);
@@ -651,7 +730,7 @@ fn terminal_rows(
     ui: &mut Ui,
     r: &Resolved,
     o: &mut Overrides,
-    theme_names: &[String],
+    themes: &[crate::themes::Theme],
     font: Option<FontRow>,
     palette: &super::keyword_list::Palette,
     chrome: &Chrome,
@@ -663,19 +742,29 @@ fn terminal_rows(
         changed = true;
     }
     let current = o.theme.clone().unwrap_or_else(|| r.theme.value.clone());
+    let theme_names: Vec<&str> = themes.iter().map(|t| t.name.as_str()).collect();
     let at = theme_names.iter().position(|name| *name == current);
-    let (combo, picked) = pick_list(
+    let (combo, picked) = pick_list_rows(
         ui,
         "theme",
         |c| c.selected_text(&current).width(220.0),
-        theme_names,
+        &theme_names,
         at,
+        |ui, index, selected, text| theme_entry(ui, &themes[index], selected, text),
     );
     if let Some(index) = picked {
-        if o.theme.as_ref() != Some(&theme_names[index]) {
-            o.theme = Some(theme_names[index].clone());
+        if o.theme.as_deref() != Some(theme_names[index]) {
+            o.theme = Some(theme_names[index].to_string());
             changed = true;
         }
+    }
+    // The terminal shows the theme under the highlight while the list is open. It is only
+    // shown: nothing is saved until Enter, and Esc or a click away puts the old one back.
+    if let Some(index) = list_highlight(ui, "theme") {
+        ui.ctx().data_mut(|d| {
+            d.insert_temp(theme_preview_id(), theme_names[index].to_string());
+        });
+        ui.ctx().request_repaint();
     }
     combo.labelled_by(header.label);
     if let Some(font) = font {
@@ -1377,15 +1466,55 @@ fn serial_rows(ui: &mut Ui, r: &Resolved, o: &mut Overrides, chrome: &Chrome) ->
             }
         });
         ui.data_mut(|d| d.insert_temp(state_id, (text, problem)));
-        number_row!(
+        let header = row_header(
             ui,
             "Data bits",
-            r.serial_data_bits,
-            o.serial_data_bits,
-            5..=8,
+            &r.serial_data_bits,
+            o.serial_data_bits.is_some(),
             chrome,
-            changed
         );
+        if header.clear {
+            o.serial_data_bits = None;
+            changed = true;
+        }
+        let data_bits = o.serial_data_bits.unwrap_or(r.serial_data_bits.value);
+        ui.horizontal(|ui| {
+            for value in 5u8..=8 {
+                if ui
+                    .selectable_label(data_bits == value, value.to_string())
+                    .clicked()
+                    && o.serial_data_bits != Some(value)
+                {
+                    o.serial_data_bits = Some(value);
+                    changed = true;
+                }
+            }
+        });
+        let header = row_header(
+            ui,
+            "Stop bits",
+            &r.serial_stop_half_bits,
+            o.serial_stop_half_bits.is_some(),
+            chrome,
+        );
+        if header.clear {
+            o.serial_stop_half_bits = None;
+            changed = true;
+        }
+        // Kept as half bits (2, 3, 4), the way the engine takes them.
+        let stop = o
+            .serial_stop_half_bits
+            .unwrap_or(r.serial_stop_half_bits.value);
+        ui.horizontal(|ui| {
+            for (value, text) in [(2u8, "1"), (3, "1.5"), (4, "2")] {
+                if ui.selectable_label(stop == value, text).clicked()
+                    && o.serial_stop_half_bits != Some(value)
+                {
+                    o.serial_stop_half_bits = Some(value);
+                    changed = true;
+                }
+            }
+        });
         let header = row_header(
             ui,
             "Parity",
@@ -1609,7 +1738,7 @@ impl App {
     ) -> bool {
         let section = self.settings_section;
         ui.data_mut(|d| d.insert_temp(rows_untagged_id(), target == InspectTarget::Root));
-        let theme_names: Vec<String> = self.themes.iter().map(|t| t.name.clone()).collect();
+        let theme_list = self.themes.clone();
         let palette = super::keyword_list::Palette::of(&self.theme_named(&resolved.theme.value));
         let jump_choices = jump_host_choices(&self.config);
         let default_log_dir = self.location.logs_dir().display().to_string();
@@ -1668,6 +1797,26 @@ impl App {
                     self.show_agent_log();
                 }
                 ui.separator();
+                // Only builds that can update ask. Unanswered shows unticked, and
+                // ticking or unticking answers the first run question.
+                if self.update_key.is_some() {
+                    let mut check = self.config.update_checks == Some(true);
+                    if ui
+                        .checkbox(&mut check, "Check for updates when linecon0 starts")
+                        .changed()
+                    {
+                        self.config.update_checks = Some(check);
+                        changed = true;
+                    }
+                    ui.label(
+                        RichText::new(
+                            "Asks GitHub for a new release. Nothing installs without you \
+                             choosing to.",
+                        )
+                        .color(chrome.muted),
+                    );
+                    ui.separator();
+                }
                 // Stored the other way round, so an old file means "ask".
                 let mut ask = !self.config.skip_close_confirm;
                 if ui
@@ -1767,7 +1916,7 @@ impl App {
                             ui,
                             resolved,
                             overrides,
-                            &theme_names,
+                            &theme_list,
                             &jump_choices,
                             section,
                             &default_log_dir,
@@ -1896,13 +2045,54 @@ impl App {
             });
         }
         let mut remove = None;
+        let mut rename = None;
+        let mut save = None;
         for name in &imported {
+            let editing = self
+                .renaming_theme
+                .as_ref()
+                .is_some_and(|(old, _)| old == name);
             ui.horizontal(|ui| {
-                ui.label(name);
-                if ui.button("Remove").clicked() {
-                    remove = Some(name.clone());
+                if editing {
+                    let mut cancel = false;
+                    if let Some((_, typed)) = self.renaming_theme.as_mut() {
+                        let field = ui.add(
+                            TextEdit::singleline(typed)
+                                .desired_width(180.0)
+                                .hint_text("New name"),
+                        );
+                        field.widget_info(|| {
+                            egui::WidgetInfo::labeled(
+                                egui::Role::TextInput,
+                                true,
+                                format!("New name for {name}"),
+                            )
+                        });
+                        let enter = field.lost_focus() && ui.input(|i| i.key_pressed(Key::Enter));
+                        if ui.button("Save name").clicked() || enter {
+                            save = Some((name.clone(), typed.clone()));
+                        }
+                        cancel = ui.button("Cancel").clicked();
+                    }
+                    if cancel {
+                        self.renaming_theme = None;
+                    }
+                } else {
+                    ui.label(name);
+                    if ui.button("Rename").clicked() {
+                        rename = Some(name.clone());
+                    }
+                    if ui.button("Remove").clicked() {
+                        remove = Some(name.clone());
+                    }
                 }
             });
+        }
+        if let Some(name) = rename {
+            self.renaming_theme = Some((name.clone(), name));
+        }
+        if let Some((old, new)) = save {
+            self.rename_imported_theme(&old, &new);
         }
         if let Some(name) = remove {
             if self.theme_users(&name) == (0, 0, false) {

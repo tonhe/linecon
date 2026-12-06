@@ -37,7 +37,7 @@ impl Chord {
     /// How the window's menus and the palette write it.
     pub(super) fn text(self) -> String {
         match self {
-            Chord::Command(key) => shortcut(key),
+            Chord::Command(key) => shortcut(symbol_name(key)),
             Chord::Ctrl(key) if cfg!(target_os = "macos") => format!("⌃{key}"),
             Chord::Ctrl(key) => format!("Ctrl+{key}"),
             Chord::Alt(key) if cfg!(target_os = "macos") => format!("⌥{}", arrow_name(key)),
@@ -84,7 +84,7 @@ impl Chord {
     #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
     pub(super) fn accelerator(self) -> String {
         match self {
-            Chord::Command(key) => format!("Cmd+{key}"),
+            Chord::Command(key) => format!("Cmd+{}", accelerator_name(key)),
             Chord::Ctrl(key) => format!("Ctrl+{key}"),
             Chord::Alt(key) => format!("Alt+{key}"),
             Chord::AltShift(key) => format!("Alt+Shift+{key}"),
@@ -99,6 +99,24 @@ pub(super) fn has_fresh_press(events: &[egui::Event], key: Key) -> bool {
     events.iter().any(
         |e| matches!(e, egui::Event::Key { key: k, pressed: true, repeat: false, .. } if *k == key),
     )
+}
+
+/// How a key that is not a letter is written in a shortcut shown to people.
+fn symbol_name(key: &str) -> &str {
+    match key {
+        "Plus" => "+",
+        "Minus" => "-",
+        other => other,
+    }
+}
+
+/// The same keys as the native menu spells them.
+#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+fn accelerator_name(key: &str) -> &str {
+    match key {
+        "Plus" => "=",
+        other => symbol_name(other),
+    }
 }
 
 fn arrow_name(key: &str) -> &str {
@@ -180,7 +198,20 @@ pub(super) fn menu_columns(updates: bool, passphrase: bool) -> Vec<MenuColumn> {
             None,
             Command::ExportSessions { with_logins: false },
         ),
+        item("Import\u{2026}", None, Command::ImportFiles),
         item("Import SSH Config", None, Command::ImportSshConfig),
+        #[cfg(windows)]
+        item(
+            "Import PuTTY Sessions",
+            None,
+            Command::ImportRegistry { kitty: false },
+        ),
+        #[cfg(windows)]
+        item(
+            "Import KiTTY Sessions",
+            None,
+            Command::ImportRegistry { kitty: true },
+        ),
         None,
         item("Close Pane", Some(Chord::Command("W")), Command::ClosePane),
     ];
@@ -223,6 +254,22 @@ pub(super) fn menu_columns(updates: bool, passphrase: bool) -> Vec<MenuColumn> {
                 "Focus Sidebar",
                 Some(Chord::Command("L")),
                 Command::FocusSidebar,
+            ),
+            None,
+            item(
+                "Bigger Text",
+                Some(Chord::Command("Plus")),
+                Command::BiggerText,
+            ),
+            item(
+                "Smaller Text",
+                Some(Chord::Command("Minus")),
+                Command::SmallerText,
+            ),
+            item(
+                "Reset Text Size",
+                Some(Chord::Command("0")),
+                Command::ResetTextSize,
             ),
             None,
             item("Sessions in Sidebar", None, Command::ShowSessionsInSidebar),
@@ -380,6 +427,7 @@ impl App {
         let pane = self.focused_pane().and_then(|id| self.panes.get(&id));
         match command {
             Command::ToggleSidebar | Command::FocusSidebar => !self.config.use_session_manager,
+            Command::BiggerText | Command::SmallerText | Command::ResetTextSize => pane.is_some(),
             Command::Disconnect => {
                 pane.is_some_and(|e| !matches!(e.pane.status(), Status::Closed { .. }))
             }
@@ -421,7 +469,7 @@ impl App {
         match command {
             Command::ShowSessionsInSidebar => !self.config.use_session_manager,
             Command::ShowSessionsInWindow => self.config.use_session_manager,
-            Command::ToggleSidebar => self.sidebar_open && !self.config.use_session_manager,
+            Command::ToggleSidebar => self.sidebar_showing() && !self.config.use_session_manager,
             Command::ToggleLogging => self
                 .focused_pane()
                 .and_then(|id| self.panes.get(&id))
@@ -879,6 +927,57 @@ mod tests {
         let chords = chords();
         assert!(chords.contains(&("Move Tab Left", Chord::Command("PageUp"))));
         assert!(chords.contains(&("Move Tab Right", Chord::Command("PageDown"))));
+    }
+
+    fn file_column() -> Vec<MenuEntry> {
+        menu_columns(true, true)
+            .into_iter()
+            .find(|(name, _)| *name == "File")
+            .map(|(_, entries)| entries.into_iter().flatten().collect())
+            .unwrap_or_default()
+    }
+
+    /// File opens a chooser for anything a drop could import, so import needs no drag (#232).
+    #[test]
+    fn the_file_menu_imports_from_a_file() {
+        let file = file_column();
+        assert!(
+            file.iter()
+                .any(|e| e.label == "Import\u{2026}" && e.command == Command::ImportFiles),
+            "File has no Import\u{2026} item"
+        );
+        assert!(
+            file.iter()
+                .any(|e| e.label == "Import SSH Config" && e.command == Command::ImportSshConfig),
+            "the one-click SSH config item went"
+        );
+    }
+
+    /// On Windows, File imports PuTTY and KiTTY sessions from the registry (#234).
+    #[cfg(windows)]
+    #[test]
+    fn the_file_menu_imports_putty_and_kitty_sessions() {
+        let file = file_column();
+        for (label, kitty) in [
+            ("Import PuTTY Sessions", false),
+            ("Import KiTTY Sessions", true),
+        ] {
+            assert!(
+                file.iter()
+                    .any(|e| e.label == label && e.command == Command::ImportRegistry { kitty }),
+                "{label} is missing"
+            );
+        }
+    }
+
+    /// Elsewhere there is no registry, so neither item is offered.
+    #[cfg(not(windows))]
+    #[test]
+    fn the_file_menu_has_no_registry_imports_off_windows() {
+        let file = file_column();
+        for label in ["Import PuTTY Sessions", "Import KiTTY Sessions"] {
+            assert!(!file.iter().any(|e| e.label == label), "{label} is offered");
+        }
     }
 
     fn press(repeat: bool) -> egui::Event {
