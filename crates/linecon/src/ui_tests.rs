@@ -15753,6 +15753,43 @@ fn the_file_list_keys_rename_and_give_the_keyboard_back() {
     assert!(h.state().files_pane_renaming(), "F2 did not start a rename");
 }
 
+/// The menu key opens the menu of the selected file, so it can be used without a mouse.
+#[test]
+fn the_menu_key_opens_the_selected_files_menu() {
+    let mut h = files_harness();
+    let ctx = h.ctx.clone();
+    h.state_mut()
+        .run_command_for_test(&ctx, crate::app::Command::FocusFiles);
+    h.run_steps(3);
+    h.key_press(egui::Key::ArrowDown);
+    h.run_steps(2);
+    assert!(h.query_by_label("Download to...").is_none());
+    h.key_press(egui::Key::Menu);
+    h.run_steps(3);
+    assert!(
+        h.query_by_label("Download to...").is_some(),
+        "the menu key did not open the row's menu"
+    );
+}
+
+/// Shift+F10 does the same for keyboards with no menu key.
+#[test]
+fn shift_f10_opens_the_selected_files_menu() {
+    let mut h = files_harness();
+    let ctx = h.ctx.clone();
+    h.state_mut()
+        .run_command_for_test(&ctx, crate::app::Command::FocusFiles);
+    h.run_steps(3);
+    h.key_press(egui::Key::ArrowDown);
+    h.run_steps(2);
+    h.key_press_modifiers(egui::Modifiers::SHIFT, egui::Key::F10);
+    h.run_steps(3);
+    assert!(
+        h.query_by_label("Download to...").is_some(),
+        "Shift+F10 did not open the row's menu"
+    );
+}
+
 #[test]
 fn escape_in_the_file_list_goes_back_to_the_terminal() {
     let mut h = files_harness();
