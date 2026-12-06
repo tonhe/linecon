@@ -34,6 +34,7 @@ NEEDS_SESSION = [
     ("Session", "Reconnect"), ("Session", "Disconnect"), ("Session", "Send Break"), ("Session", "Log Session"),
     ("Session", "Open Current Log"), ("Session", "Split Right"), ("Session", "Split Down"),
     ("Session", "Next Pane"), ("Session", "Previous Pane"),
+    ("View", "Bigger Text"), ("View", "Smaller Text"), ("View", "Reset Text Size"),
     ("Edit", "Copy"), ("Session", "Next Tab"), ("Session", "Previous Tab"),
 ]
 
@@ -60,7 +61,8 @@ ENTRY = re.compile(r'item\(\s*"([^"]+)",\s*Some\(Chord::(\w+)\("([^"]+)"\)\),\s*
 # Keys that are not one printable character: the character AppKit reports, and the key code.
 NAMED = {"Tab": ("\t", 48), "ArrowRight": ("", 124), "ArrowLeft": ("", 123),
          "ArrowDown": ("", 125), "ArrowUp": ("", 126),
-         "PageUp": ("\uf72c", 116), "PageDown": ("\uf72d", 121)}
+         "PageUp": ("\uf72c", 116), "PageDown": ("\uf72d", 121),
+         "Plus": ("=", 24), "Minus": ("-", 27)}
 
 # AXMenuItemCmdModifiers: 0 is Command alone; 1 Shift, 2 Option, 4 Control, 8 no Command.
 MODIFIERS = {"Command": 0, "Ctrl": 4 | 8, "CtrlShift": 1 | 4 | 8, "Alt": 2 | 8,

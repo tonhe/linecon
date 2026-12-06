@@ -10,6 +10,8 @@ pub const PUTTY_COMMIT: &str = env!("LINECON_PUTTY_COMMIT");
 
 pub enum lc_session {}
 
+pub const LC_KEY_SALT_LEN: usize = 16;
+
 pub const LC_EV_OUTPUT: c_int = 0;
 pub const LC_EV_STARTED: c_int = 1;
 pub const LC_EV_ECHOEDIT: c_int = 2;
@@ -72,10 +74,13 @@ extern "C" {
     pub fn lc_engine_wake();
     pub fn lc_random_pool_live() -> c_int;
     pub fn lc_key_openssh_status(path: *const c_char) -> c_int;
+    /// Fills `LC_KEY_SALT_LEN` bytes.
+    pub fn lc_key_convert_prepare(salt: *mut u8);
     pub fn lc_key_convert(
         path: *const c_char,
         passphrase: *const c_char,
         out: *const c_char,
+        salt: *const u8,
         error_out: *mut *mut c_char,
     ) -> c_int;
     pub fn lc_session_open(

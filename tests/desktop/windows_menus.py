@@ -40,7 +40,9 @@ NEEDS_SESSION = {"Reconnect", "SendBreak", "ToggleLogging", "OpenCurrentLog", "S
                  # pane needs two in the tab, and this check's fresh home has no layout to reopen
                  # and no closed tab.
                  "MovePaneToNewTab", "ReopenLastSessions", "ReopenClosedTab", "NextTab", "PreviousTab",
-                 "Disconnect"}
+                 "Disconnect",
+                 # Text size is the focused pane's.
+                 "BiggerText", "SmallerText", "ResetTextSize"}
 
 # Commands whose state hangs on more than a session: the sidebar and the window count.
 OTHER_STATE = {"ToggleSidebar", "FocusSidebar", "MoveTabToNewWindow"}
@@ -85,6 +87,7 @@ def all_items():
 
 def windows_text(kind, key):
     """The shortcut as the row shows it on Windows, the way Chord::text spells it."""
+    key = {"Plus": "+", "Minus": "-"}.get(key, key)
     if kind == "Command":
         return f"Ctrl+Shift+{key}"
     if kind == "Ctrl":

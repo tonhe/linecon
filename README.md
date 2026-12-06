@@ -60,7 +60,8 @@ Downloads are on the [releases page](https://github.com/tonhe/linecon/releases).
 ### Updates
 
 From v0.0.1-alpha.18, linecon0 asks once whether to check GitHub for new releases at startup, and the palette can check at
-any time. Nothing installs unless you choose it, and an update must pass a signature check first.
+any time. Global settings (Preferences on macOS) turns the startup check on or off. Nothing installs unless you choose it,
+and an update must pass a signature check first.
 
 ### Code signing
 
