@@ -41,6 +41,8 @@ pub(super) enum TreeAction {
     PasteTopLevel,
     /// The File menu's import of an SSH config.
     ImportSshConfig,
+    /// Any other command, from a button in the sidebar.
+    Run(Command),
     /// A navigation key on a focused row, and the id the rows are made under.
     Key(Id, Key, egui::Id),
 }
@@ -196,6 +198,11 @@ pub(super) fn target_text(target: &Target, user: Option<&str>, baud: u32) -> Str
     text
 }
 
+/// Where the sidebar keeps how each open session is doing, for the rows to read.
+fn states_key() -> egui::Id {
+    egui::Id::unique("linecon-sidebar-states")
+}
+
 /// Where the sidebar keeps which sessions have a transfer going, for the rows to read.
 fn transfers_key() -> egui::Id {
     egui::Id::unique("linecon-sidebar-transfers")
@@ -206,7 +213,6 @@ pub(super) fn tree_rows(
     ui: &mut Ui,
     nodes: &[Node],
     depth: usize,
-    open: &HashSet<Id>,
     chrome: &Chrome,
     selected: Option<Id>,
     marked: &[Id],
@@ -244,6 +250,15 @@ pub(super) fn tree_rows(
                 let baud = session.settings.serial_baud.or(info.baud).unwrap_or(9600);
                 Some(target_text(&session.target, user.as_deref(), baud))
             }
+            Node::Folder(_) => None,
+        };
+        // How an open session is doing, for the dot and its hover.
+        let state = match node {
+            Node::Session(_) => ui
+                .data(|d| {
+                    d.get_temp::<std::collections::HashMap<Id, crate::pane::Status>>(states_key())
+                })
+                .and_then(|m| m.get(&id).cloned()),
             Node::Folder(_) => None,
         };
         // A session with a file transfer going says so, whichever tab it is in.
@@ -285,11 +300,17 @@ pub(super) fn tree_rows(
                     Stroke::NONE,
                 ));
             }
-            Node::Session(session) => {
-                // Filled when open, hollow when not, so this does not rely on color alone.
-                if open.contains(&session.id) {
-                    ui.painter()
-                        .circle_filled(pos2(x + 3.0, y), 4.0, chrome.success);
+            Node::Session(_) => {
+                // Shape as well as colour: filled when connected, a ring while connecting, a
+                // crossed ring once dropped, a plain muted ring when not open at all.
+                if let Some(status) = &state {
+                    super::panes::paint_state_dot(
+                        ui.painter(),
+                        pos2(x + 3.0, y),
+                        4.0,
+                        status,
+                        chrome,
+                    );
                 } else {
                     ui.painter().circle_stroke(
                         pos2(x + 3.0, y),
@@ -375,7 +396,12 @@ pub(super) fn tree_rows(
                 color,
             );
             // The whole name when it is cut, and where a session connects.
-            let tip = match (&address, cut) {
+            // How an open session is doing goes under where it connects.
+            let where_to = address.as_ref().map(|text| match &state {
+                Some(status) => format!("{text}\n{}", super::panes::state_words(status)),
+                None => text.clone(),
+            });
+            let tip = match (&where_to, cut) {
                 (Some(address), true) => Some(format!("{}\n{address}", node.name())),
                 (Some(address), false) => Some(address.clone()),
                 (None, true) => Some(node.name().to_string()),
@@ -656,21 +682,44 @@ pub(super) fn tree_rows(
                     ui.close();
                 }
             }
-            if ui.button("Settings").clicked() {
+            let is_folder = matches!(node, Node::Folder(_));
+            let settings = if is_folder {
+                "Folder Settings"
+            } else {
+                "Session Settings"
+            };
+            if ui.button(settings).clicked() {
                 actions.push(TreeAction::Inspect(id));
                 ui.close();
             }
-            if ui.button("Rename").clicked() {
+            if ui
+                .add(egui::Button::new("Rename").shortcut_text("F2"))
+                .clicked()
+            {
                 actions.push(TreeAction::StartRename(id, node.name().to_string()));
                 ui.close();
             }
             ui.separator();
-            if ui.button("Copy").clicked() {
+            if ui
+                .button(if is_folder {
+                    "Copy folder"
+                } else {
+                    "Copy session"
+                })
+                .clicked()
+            {
                 actions.push(TreeAction::Copy(id));
                 ui.close();
             }
             if ui
-                .add_enabled(can_paste, egui::Button::new("Paste"))
+                .add_enabled(
+                    can_paste,
+                    egui::Button::new(if is_folder {
+                        "Paste here"
+                    } else {
+                        "Paste session"
+                    }),
+                )
                 .clicked()
             {
                 actions.push(TreeAction::Paste(id, None));
@@ -698,18 +747,21 @@ pub(super) fn tree_rows(
                     actions.push(TreeAction::NewFolder(Some(id)));
                     ui.close();
                 }
-                if ui.button("Export this folder").clicked() {
+                if ui.button("Export this folder…").clicked() {
                     actions.push(TreeAction::Export(id, false));
                     ui.close();
                 }
-                if ui.button("Export this folder with logins").clicked() {
+                if ui.button("Export this folder with logins…").clicked() {
                     actions.push(TreeAction::Export(id, true));
                     ui.close();
                 }
             }
             ui.separator();
             if ui
-                .button(RichText::new("Delete").color(chrome.danger))
+                .add(
+                    egui::Button::new(RichText::new("Delete").color(chrome.danger))
+                        .shortcut_text("Del"),
+                )
                 .clicked()
             {
                 actions.push(TreeAction::AskDelete(id));
@@ -735,7 +787,6 @@ pub(super) fn tree_rows(
                     ui,
                     &folder.children,
                     depth + 1,
-                    open,
                     chrome,
                     selected,
                     marked,
@@ -786,6 +837,7 @@ impl App {
         self.open_in_new_tab(spec);
         if let Some(entry) = self.focused_pane().and_then(|id| self.panes.get_mut(&id)) {
             entry.quick = true;
+            entry.typed = Some(text.to_string());
         }
         true
     }
@@ -1046,6 +1098,27 @@ impl App {
             })
             .collect();
         ui.data_mut(|d| d.insert_temp(transfers_key(), transfers));
+        // A session open in several panes shows its best state: connected, then connecting.
+        let mut states: std::collections::HashMap<Id, crate::pane::Status> =
+            std::collections::HashMap::new();
+        for entry in self.panes.values() {
+            let Some(id) = entry.pane.spec.session_id else {
+                continue;
+            };
+            let status = entry.pane.status();
+            let rank = |s: &crate::pane::Status| match s {
+                crate::pane::Status::Live => 2,
+                crate::pane::Status::Connecting => 1,
+                crate::pane::Status::Closed { .. } => 0,
+            };
+            match states.get(&id) {
+                Some(have) if rank(have) >= rank(&status) => {}
+                _ => {
+                    states.insert(id, status);
+                }
+            }
+        }
+        ui.data_mut(|d| d.insert_temp(states_key(), states));
         let mut actions = Vec::new();
         if let Some(id) = self.pending_delete {
             let (name, is_folder) = match self.config.find(id) {
@@ -1236,7 +1309,6 @@ impl App {
                     ui,
                     &nodes,
                     0,
-                    &open,
                     chrome,
                     self.selected_node,
                     &self.marked,
@@ -1260,6 +1332,34 @@ impl App {
                 if self.config.nodes.is_empty() && self.config_error.is_none() {
                     ui.add_space(12.0);
                     ui.label(RichText::new("No saved sessions yet.").color(chrome.muted));
+                    ui.add_space(4.0);
+                    if ui.button("New session").clicked() {
+                        actions.push(TreeAction::NewSession(None));
+                    }
+                    ui.menu_button("Import\u{2026}", |ui| {
+                        #[allow(unused_mut)]
+                        let mut choices = vec![
+                            ("Import from a file\u{2026}", Command::ImportFiles),
+                            ("Import SSH config", Command::ImportSshConfig),
+                        ];
+                        #[cfg(windows)]
+                        {
+                            choices.push((
+                                "Import PuTTY sessions",
+                                Command::ImportRegistry { kitty: false },
+                            ));
+                            choices.push((
+                                "Import KiTTY sessions",
+                                Command::ImportRegistry { kitty: true },
+                            ));
+                        }
+                        for (label, command) in choices {
+                            if ui.button(label).clicked() {
+                                actions.push(TreeAction::Run(command));
+                                ui.close();
+                            }
+                        }
+                    });
                 }
                 // Clicking the empty space below clears the selection, back to the top level.
                 // Short of the bottom by the row spacing, or it would always need a scrollbar.
@@ -1649,6 +1749,7 @@ impl App {
                 }
             }
             TreeAction::ImportSshConfig => self.run_command(ctx, Command::ImportSshConfig),
+            TreeAction::Run(command) => self.run_command(ctx, command),
             TreeAction::Duplicate(id) => {
                 let rows = self.group_for(id);
                 for row in rows {

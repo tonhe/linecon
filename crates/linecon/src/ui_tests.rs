@@ -33,7 +33,17 @@ const TOP: &[u8] = b"\x1b[7m  PID USER      PR  NI    VIRT    RES  %CPU %MEM COM
   640 root      20   0   88.4m   7.7m   1.1  0.2 \x1b[1mospfd\x1b[0m\r\n\
 \r\n\x1b[38;2;255;150;50mtrue color\x1b[0m \x1b[38;5;45m256 color\x1b[0m \x1b[4munderline\x1b[0m\r\n";
 
+/// One folder for converted keys for the whole test run, which no test removes. The first
+/// window would otherwise put them in its own folder, and some tests remove theirs when they
+/// end, so a key could vanish between its conversion and the connection reading it.
+pub(crate) fn share_key_cache() {
+    crate::openssh_keys::set_cache_dir(
+        std::env::temp_dir().join(format!("linecon-key-cache-{}", std::process::id())),
+    );
+}
+
 pub(crate) fn location() -> ConfigLocation {
+    share_key_cache();
     // One folder per app: tests run in parallel, and a shared config file would
     // let one test load the tree another just saved.
     static NEXT: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
@@ -211,6 +221,65 @@ fn split_panes_and_tabs() {
     screenshot(&mut h, "split");
 }
 
+/// Each pane of a split names its session in a strip along its top, above the terminal, so
+/// two sessions side by side can be told apart, and a click on the strip moves the keyboard
+/// there. A pane alone in its tab has no strip: the tab names it (#123).
+#[test]
+fn split_panes_name_their_sessions_above_the_terminal() {
+    let mut app = App::new(location());
+    app.add_demo_tab("alpha", None, b"AAAA");
+    let mut h = harness(app);
+    h.run_steps(3);
+    let alone = h.state().window_pane_rects_for_test(0)[0].1;
+    assert!(
+        !h.query_all_by_label("alpha pane")
+            .any(|n| alone.contains_rect(n.rect())),
+        "a pane alone in its tab has no strip"
+    );
+
+    h.state_mut().split_demo_named("beta", b"BBBB");
+    h.run_steps(3);
+    let rects = h.state().window_pane_rects_for_test(0);
+    assert_eq!(rects.len(), 2);
+    let mut owners = Vec::new();
+    for name in ["alpha pane", "beta pane"] {
+        let (label, pane, rect) = h
+            .query_all_by_label(name)
+            .find_map(|n| {
+                let at = n.rect();
+                rects
+                    .iter()
+                    .find(|(_, r)| r.contains_rect(at))
+                    .map(|(p, r)| (at, *p, *r))
+            })
+            .unwrap_or_else(|| panic!("{name} is named inside its pane"));
+        let terminal = h
+            .state()
+            .terminal_rect_for_test(&h.ctx, pane)
+            .expect("the pane draws a terminal");
+        assert!(
+            terminal.top() >= label.bottom() && terminal.bottom() <= rect.bottom(),
+            "{name}: the terminal {terminal:?} starts below the strip {label:?}"
+        );
+        owners.push((pane, label));
+    }
+    assert_ne!(owners[0].0, owners[1].0, "each pane names its own session");
+
+    // A click on the strip of the pane without the keyboard gives it the keyboard.
+    let focused = h.state().focused_pane_for_test();
+    let (other, strip) = *owners.iter().find(|(p, _)| Some(*p) != focused).unwrap();
+    h.get_all_by_label(if owners[0].0 == other {
+        "alpha pane"
+    } else {
+        "beta pane"
+    })
+    .find(|n| n.rect() == strip)
+    .unwrap()
+    .click();
+    h.run_steps(3);
+    assert_eq!(h.state().focused_pane_for_test(), Some(other));
+}
+
 #[test]
 fn palette_filters() {
     let mut s = sample();
@@ -249,9 +318,96 @@ fn negotiation_failure_card_shows_both_sides() {
     h.run_steps(3);
     assert!(h.query_by_label("Could not agree on algorithms").is_some());
     assert!(h
-        .query_by_label("Allow legacy algorithms and retry")
+        .query_by_label("Allow for this session and retry")
         .is_some());
     screenshot(&mut h, "failure");
+}
+
+/// The failure card leads with the one thing the user needs: what the device wants that
+/// is not used by default. PuTTY's own wording and the full lists sit behind Details.
+#[test]
+fn a_failed_negotiation_says_what_the_device_wants_in_plain_words() {
+    let mut s = sample();
+    s.app.add_demo_tab("core-sw1", Some(s.core_sw), b"");
+    s.app.demo_failure(failure());
+    let mut h = harness(s.app);
+    h.run_steps(3);
+    h.get_by_label("core-sw1 only offers older encryption that linecon0 does not use by default.");
+    h.get_by_label("Key exchange: diffie-hellman-group1-sha1");
+    assert!(h.query_by_label_contains("threshold").is_none());
+    h.get_by_label("Allow for this session and retry");
+    h.get_by_label_contains("turns on Legacy algorithms in this session's saved settings");
+    // The lists are still there for whoever wants them.
+    h.get_by_label("Details").click();
+    h.run_steps(3);
+    h.get_by_label_contains("threshold");
+}
+
+/// A connection that is not a saved session has no setting to change.
+#[test]
+fn allowing_legacy_algorithms_on_an_unsaved_connection_says_it_is_this_time_only() {
+    let mut s = sample();
+    s.app.add_demo_tab("10.20.0.2", None, b"");
+    s.app.demo_failure(failure());
+    let mut h = harness(s.app);
+    h.run_steps(3);
+    h.get_by_label("Allow for this session and retry");
+    h.get_by_label_contains("this connection only");
+    assert!(h.query_by_label_contains("saved settings").is_none());
+}
+
+/// With several tabs connecting at once, the question says which one is asking, and the
+/// fingerprint stands on its own line where it can be read and copied.
+#[test]
+fn a_host_key_question_names_the_session_and_shows_the_fingerprint() {
+    let mut s = sample();
+    s.app.add_demo_tab("core-sw1", Some(s.core_sw), b"");
+    s.app.demo_pending(Pending::HostKey(HostKeyPrompt {
+        host: "10.20.0.2".into(),
+        key_type: "ssh-rsa".into(),
+        key: "0x10001,0xabc".into(),
+        port: 22,
+        description: "The host key is not cached for this server:\n  10.20.0.2 (port 22)\n\
+             You have no guarantee that the server is the computer you think it is.\n\
+             The server's rsa2 key fingerprint is:\n  ssh-rsa 1024 SHA256:Qm1t9V0mB2Xk7eQe1n3Y"
+            .into(),
+        known_types: Vec::new(),
+        changed: false,
+        forgotten: false,
+    }));
+    let mut h = harness(s.app);
+    h.run_steps(3);
+    h.get_by_label("New host key for core-sw1 (10.20.0.2)");
+    h.get_by_label_contains("first connection to this host");
+    h.get_by_label("ssh-rsa");
+    h.get_by_label("SHA256:Qm1t9V0mB2Xk7eQe1n3Y");
+    // The engine's own text is kept, folded away.
+    assert!(h.query_by_label_contains("no guarantee").is_none());
+    h.get_by_label("Copy fingerprint").click();
+    h.step();
+    let copied = h.output().platform_output.commands.iter().any(
+        |c| matches!(c, egui::OutputCommand::CopyText(t) if t == "SHA256:Qm1t9V0mB2Xk7eQe1n3Y"),
+    );
+    assert!(copied, "the fingerprint alone goes on the clipboard");
+    h.run_steps(2);
+    // Copying answers nothing.
+    h.get_by_label("Trust and remember");
+}
+
+/// A changed key names the session too, and keeps the engine's warning in view.
+#[test]
+fn a_changed_host_key_names_the_session_and_keeps_its_warning() {
+    let mut s = sample();
+    s.app.add_demo_tab("core-sw1", Some(s.core_sw), b"");
+    s.app.demo_pending(Pending::HostKey(HostKeyPrompt {
+        description: "WARNING - POTENTIAL SECURITY BREACH!\n  ssh-ed25519 255 SHA256:abcdef".into(),
+        ..host_key_prompt(Vec::new(), true)
+    }));
+    let mut h = harness(s.app);
+    h.run_steps(3);
+    h.get_by_label("Host key has CHANGED for core-sw1 (10.20.0.2)");
+    h.get_by_label_contains("POTENTIAL SECURITY BREACH");
+    assert!(has_keyboard(&h, "Cancel"));
 }
 
 #[test]
@@ -259,6 +415,7 @@ fn prompts_and_host_keys_appear_as_cards() {
     let mut s = sample();
     s.app.add_demo_tab("core-sw1", Some(s.core_sw), b"");
     s.app.demo_pending(Pending::HostKey(HostKeyPrompt {
+        host: "10.20.0.2".into(),
         key_type: "ssh-rsa".into(),
         key: "0x10001,0xabc".into(),
         port: 22,
@@ -297,6 +454,7 @@ fn two_panes_asking_for_a_host_key_at_once_do_not_clash() {
     s.app.split_demo(b"");
     s.app.demo_pending_everywhere(|| {
         Pending::HostKey(HostKeyPrompt {
+            host: "10.20.0.2".into(),
             key_type: "ssh-rsa".into(),
             key: "0x10001,0xabc".into(),
             port: 22,
@@ -1647,7 +1805,7 @@ fn logins_can_be_made_and_edited_from_the_session_itself() {
         h.query_by_label("Connect").is_some(),
         "no way to connect from the editor"
     );
-    h.get_by_label("New login").click();
+    h.get_by_label("Add login").click();
     h.run_steps(3);
     assert!(h
         .state()
@@ -3332,6 +3490,7 @@ fn a_host_known_with_a_different_key_says_so() {
     let mut s = sample();
     s.app.add_demo_tab("core-sw1", Some(s.core_sw), b"");
     s.app.demo_pending(Pending::HostKey(HostKeyPrompt {
+        host: "10.20.0.2".into(),
         key_type: "ecdsa-sha2-nistp256".into(),
         key: "abc".into(),
         port: 22,
@@ -3342,8 +3501,8 @@ fn a_host_known_with_a_different_key_says_so() {
     }));
     let mut h = harness(s.app);
     h.run_steps(3);
-    h.get_by_label("This host is known with a different key");
-    assert!(h.query_by_label("Unknown host key").is_none());
+    h.get_by_label_contains("This host is known with a different key");
+    assert!(h.query_by_label("New host key").is_none());
 }
 
 fn agent_call(
@@ -3578,6 +3737,23 @@ fn the_next_window_owns_the_settings_while_other_threads_fork() {
     );
 }
 
+/// Converted keys are kept outside every test's own settings folder, as some tests remove
+/// theirs when they end, which took a key another test was connecting with.
+#[test]
+fn converted_keys_are_kept_outside_every_tests_own_folder() {
+    let place = location();
+    drop(App::new(place.clone()));
+    let cache = crate::openssh_keys::cache_dir().expect("the window sets the key folder");
+    let own = format!("linecon-ui-{}-", std::process::id());
+    assert!(
+        !cache
+            .components()
+            .any(|c| c.as_os_str().to_string_lossy().starts_with(&own)),
+        "converted keys go in a test's own folder: {}",
+        cache.display()
+    );
+}
+
 /// A settings file that cannot be read is never overwritten, by autosave, by an edit or
 /// by quitting: the sessions in it are still there for the user to repair.
 #[test]
@@ -3766,9 +3942,7 @@ fn an_encrypted_openssh_key_asks_before_connecting() {
         eprintln!("SKIPPED: no ssh-keygen");
         return;
     }
-    crate::openssh_keys::set_cache_dir(
-        std::env::temp_dir().join(format!("linecon-key-cache-{}", std::process::id())),
-    );
+    share_key_cache();
     let app = App::new(location());
     let target = Target {
         host: "127.0.0.1".to_string(),
@@ -4226,6 +4400,66 @@ fn f10_with_a_modifier_stays_with_the_terminal() {
     }
 }
 
+/// With "Send F10 to the device" on, a plain F10 in the terminal goes to the device (htop and
+/// mc quit on it) and the keyboard stays put; an Alt tap still reaches the menu bar (#617).
+#[test]
+fn f10_goes_to_the_device_when_chosen() {
+    if cfg!(target_os = "macos") {
+        return;
+    }
+    let mut h = terminal_with_keyboard();
+    h.state_mut().config.f10_to_device = true;
+    h.key_press(egui::Key::F10);
+    h.run_steps(3);
+    assert!(
+        h.state().keyboard_on_terminal_for_test(&h.ctx),
+        "F10 took the keyboard to the menu bar"
+    );
+    assert_eq!(h.state().focused_sent_for_test(), b"\x1b[21~".to_vec());
+    h.event(egui::Event::ModifiersChanged(egui::Modifiers::ALT));
+    h.run_steps(2);
+    h.event(egui::Event::ModifiersChanged(egui::Modifiers::NONE));
+    h.run_steps(3);
+    assert!(
+        has_keyboard(&h, "File"),
+        "an Alt tap did not reach the menu bar"
+    );
+}
+
+/// The F10 choice is in Settings on Windows and Linux, and off until ticked.
+#[test]
+fn f10_to_device_is_a_setting() {
+    let mut app = App::new(location());
+    app.inspect_root_for_test();
+    let mut h = harness(app);
+    h.run_steps(3);
+    let label = "Send F10 to the device instead of opening the menu bar";
+    if cfg!(target_os = "macos") {
+        assert!(h.query_by_label(label).is_none());
+        return;
+    }
+    assert!(!h.state().config.f10_to_device);
+    h.get_by_label(label).click();
+    h.run_steps(3);
+    assert!(h.state().config.f10_to_device);
+}
+
+/// With the option on but no terminal holding the keyboard, F10 still opens the menu bar, so
+/// it is never a dead key.
+#[test]
+fn f10_still_reaches_the_menu_bar_with_no_terminal_when_sent_to_the_device() {
+    if cfg!(target_os = "macos") {
+        return;
+    }
+    let mut app = App::new(location());
+    app.config.f10_to_device = true;
+    let mut h = harness(app);
+    h.run_steps(3);
+    h.key_press(egui::Key::F10);
+    h.run_steps(3);
+    assert!(has_keyboard(&h, "File"));
+}
+
 /// Left and Right walk the titles and wrap, Down opens a menu on its first item, and Enter
 /// runs it.
 #[test]
@@ -4472,6 +4706,7 @@ fn has_keyboard(h: &Harness<'static, App>, label: &str) -> bool {
 
 fn host_key_prompt(known_types: Vec<String>, changed: bool) -> HostKeyPrompt {
     HostKeyPrompt {
+        host: "10.20.0.2".into(),
         key_type: "ssh-ed25519".into(),
         key: "abc".into(),
         port: 22,
@@ -4642,7 +4877,7 @@ fn a_forgotten_host_is_asked_about_with_cancel_first() {
     }));
     let mut h = harness(s.app);
     h.run_steps(3);
-    h.get_by_label("This host's key was forgotten");
+    h.get_by_label("Forgotten host key for core-sw1 (10.20.0.2)");
     assert!(has_keyboard(&h, "Cancel"));
     assert!(!has_keyboard(&h, "Trust and remember"));
 }
@@ -5373,7 +5608,7 @@ fn a_new_session_can_pick_its_login() {
     let before = h.state().config.identities.len();
     h.state_mut().start_new_session_in_selection_for_test();
     h.run_steps(3);
-    h.get_by_label("New login").click();
+    h.get_by_label("Add login").click();
     h.run_steps(8);
     h.get_by_label("Username");
     assert_eq!(h.state().config.identities.len(), before + 1);
@@ -7888,9 +8123,7 @@ fn a_key_passphrase_is_never_sent_as_a_password() {
         eprintln!("SKIPPED: no ssh-keygen");
         return;
     }
-    crate::openssh_keys::set_cache_dir(
-        std::env::temp_dir().join(format!("linecon-key-cache-{}", std::process::id())),
-    );
+    share_key_cache();
 
     let docker = |args: &[&str]| -> Option<String> {
         let out = Command::new("docker").args(args).output().ok()?;
@@ -8059,9 +8292,7 @@ fn a_second_tab_on_the_same_key_does_not_ask_again() {
     linecon_engine::convert_key(openssh.to_str().unwrap(), "sesame", ppk.to_str().unwrap())
         .expect("convert to ppk");
     let authorized = std::fs::read_to_string(dir.join("id.pub")).unwrap();
-    crate::openssh_keys::set_cache_dir(
-        std::env::temp_dir().join(format!("linecon-key-again-cache-{}", std::process::id())),
-    );
+    share_key_cache();
 
     let docker = |args: &[&str]| -> Option<String> {
         let out = Command::new("docker").args(args).output().ok()?;
@@ -8276,9 +8507,7 @@ fn a_saved_key_passphrase_connects_without_asking() {
         authorized.push_str(&std::fs::read_to_string(dir.join(format!("{name}.pub"))).unwrap());
         keys.push((openssh, ppk));
     }
-    crate::openssh_keys::set_cache_dir(
-        std::env::temp_dir().join(format!("linecon-key-saved-cache-{}", std::process::id())),
-    );
+    share_key_cache();
 
     let docker = |args: &[&str]| -> Option<String> {
         let out = Command::new("docker").args(args).output().ok()?;
@@ -9396,9 +9625,43 @@ fn the_menu_for_one_row_has_no_counts() {
     h.get_by_label("core-sw1").click_secondary();
     h.run_steps(3);
     h.get_by_label("Connect");
-    h.get_by_label("Settings");
-    h.get_by_label("Copy");
-    h.get_by_label("Delete");
+    h.get_by_label("Session Settings");
+    h.get_by_label("Copy session");
+    h.get_by_label("Delete Del");
+}
+
+/// The right-click menu names what each item does, and shows the keys that do it.
+#[test]
+fn the_sidebar_menu_names_its_items_and_shows_their_keys() {
+    let s = sample();
+    let mut h = harness(s.app);
+    h.run_steps(3);
+    h.get_by_label("core-sw1").click_secondary();
+    h.run_steps(3);
+    for label in [
+        "Session Settings",
+        "Copy session",
+        "Paste session",
+        "Rename F2",
+        "Delete Del",
+    ] {
+        h.get_by_label_contains(label);
+    }
+    assert!(h.query_by_label("Settings").is_none());
+    assert!(h.query_by_label("Copy").is_none());
+    h.key_press(egui::Key::Escape);
+    h.run_steps(3);
+    h.get_by_label("Datacenter").click_secondary();
+    h.run_steps(3);
+    for label in [
+        "Folder Settings",
+        "Copy folder",
+        "Paste here",
+        "Export this folder…",
+        "Export this folder with logins…",
+    ] {
+        h.get_by_label_contains(label);
+    }
 }
 
 /// Empty sidebar space has a menu for the top level.
@@ -9425,7 +9688,7 @@ fn right_click_on_empty_sidebar_space_has_a_top_level_menu() {
     // Paste puts a copy at the top level, even with a folder row selected.
     h.get_by_label("core-sw1").click_secondary();
     h.run_steps(2);
-    h.get_by_label("Copy").click();
+    h.get_by_label("Copy session").click();
     h.run_steps(2);
     let before = top(&h);
     right_click_empty_sidebar(&mut h);
@@ -9476,7 +9739,7 @@ fn deleting_a_folder_says_how_many_sessions_go() {
     h.run_steps(3);
     h.get_by_label("Datacenter").click_secondary();
     h.run_steps(2);
-    h.get_by_label("Delete").click();
+    h.get_by_label("Delete Del").click();
     h.run_steps(3);
     h.get_by_label("Delete Datacenter and the 3 sessions in 2 folders?");
     h.get_by_label("Keep").click();
@@ -9484,7 +9747,7 @@ fn deleting_a_folder_says_how_many_sessions_go() {
 
     h.get_by_label("Edge").click_secondary();
     h.run_steps(2);
-    h.get_by_label("Delete").click();
+    h.get_by_label("Delete Del").click();
     h.run_steps(3);
     h.get_by_label("Delete Edge and the 1 session in it?");
     h.get_by_label("Keep").click();
@@ -9510,7 +9773,7 @@ fn deleting_an_empty_folder_has_no_count() {
     h.run_steps(3);
     h.get_by_label("Empty").click_secondary();
     h.run_steps(2);
-    h.get_by_label("Delete").click();
+    h.get_by_label("Delete Del").click();
     h.run_steps(3);
     h.get_by_label("Delete Empty?");
 }
@@ -9524,7 +9787,7 @@ fn deleting_a_folder_says_when_its_sessions_are_open() {
     h.run_steps(3);
     h.get_by_label("Datacenter").click_secondary();
     h.run_steps(2);
-    h.get_by_label("Delete").click();
+    h.get_by_label("Delete Del").click();
     h.run_steps(3);
     h.get_by_label("1 of them is open. Their tabs stay open.");
     h.get_by_label("Delete").click();
@@ -9868,6 +10131,7 @@ fn the_host_key_card_fits_a_small_window() {
     let mut s = sample();
     s.app.add_demo_tab("core-sw1", Some(s.core_sw), b"");
     s.app.demo_pending(Pending::HostKey(HostKeyPrompt {
+        host: "10.20.0.2".into(),
         key_type: "ssh-ed25519".into(),
         key: "0x10001,0xabc".into(),
         port: 22,
@@ -9894,9 +10158,8 @@ fn the_host_key_card_fits_a_small_window() {
             "{name} is outside the window: {rect:?}"
         );
     }
-    let fingerprint = h
-        .get_by_label_contains("SHA256:Qm1t9V0mB2Xk7eQe1n3Y")
-        .rect();
+    // The fingerprint's own line, not the engine's text that also quotes it.
+    let fingerprint = h.get_by_label("SHA256:Qm1t9V0mB2Xk7eQe1n3Y").rect();
     assert!(
         screen.contains_rect(fingerprint),
         "the fingerprint is outside the window: {fingerprint:?}"
@@ -10195,12 +10458,53 @@ fn ctrl_shift_page_up_moves_the_tab_left() {
     );
 }
 
+/// Previous Tab goes back one tab and round from the first to the last (#163).
+#[test]
+fn previous_tab_goes_back_and_wraps_round() {
+    use crate::app::Command;
+    let mut h = harness(three_tabs());
+    h.run_steps(3);
+    let ctx = h.ctx.clone();
+    assert_eq!(h.state().tab_title_for_test().as_deref(), Some("charlie"));
+    h.state_mut()
+        .run_command_for_test(&ctx, Command::PreviousTab);
+    assert_eq!(h.state().tab_title_for_test().as_deref(), Some("bravo"));
+    h.state_mut()
+        .run_command_for_test(&ctx, Command::PreviousTab);
+    assert_eq!(h.state().tab_title_for_test().as_deref(), Some("alpha"));
+    h.state_mut()
+        .run_command_for_test(&ctx, Command::PreviousTab);
+    assert_eq!(h.state().tab_title_for_test().as_deref(), Some("charlie"));
+}
+
+/// Ctrl+Shift+Tab is Previous Tab on every platform, and is not taken as Ctrl+Tab.
+#[test]
+fn ctrl_shift_tab_goes_to_the_previous_tab() {
+    let mut h = harness(three_tabs());
+    h.run_steps(3);
+    let mods = if cfg!(target_os = "macos") {
+        egui::Modifiers::CTRL | egui::Modifiers::SHIFT
+    } else {
+        egui::Modifiers::CTRL | egui::Modifiers::COMMAND | egui::Modifiers::SHIFT
+    };
+    h.event(egui::Event::Key {
+        key: egui::Key::Tab,
+        physical_key: Some(egui::Key::Tab),
+        pressed: true,
+        repeat: false,
+        modifiers: mods,
+    });
+    h.step();
+    assert_eq!(h.state().tab_title_for_test().as_deref(), Some("bravo"));
+}
+
 #[test]
 fn the_session_menu_and_palette_offer_moving_tabs() {
     let app = three_tabs();
     let labels = app.palette_labels_for_test();
     assert!(labels.iter().any(|l| l == "Move tab left"), "{labels:?}");
     assert!(labels.iter().any(|l| l == "Move tab right"), "{labels:?}");
+    assert!(labels.iter().any(|l| l == "Previous tab"), "{labels:?}");
 }
 
 fn two_tabs() -> App {
@@ -11444,6 +11748,7 @@ fn the_file_browser_host_key_question_fits_a_small_window() {
         .add_demo_tab("core-sw1", Some(s.core_sw), SHOW_VERSION);
     let pane = SftpPane::demo("/home/netops", Vec::new());
     pane.state.lock().unwrap().question = Some(Question::HostKey(HostKeyPrompt {
+        host: "10.20.0.2".into(),
         key_type: "ssh-rsa".into(),
         key: "0x10001,0xabc".into(),
         port: 22,
@@ -13499,7 +13804,7 @@ fn sheet_gives_focus_back_to_the_sidebar_row() {
     assert!(has_keyboard(&h, "core-sw1"));
     h.get_by_label("core-sw1").click_secondary();
     h.run_steps(3);
-    h.get_by_label("Settings").click();
+    h.get_by_label("Session Settings").click();
     h.run_steps(4);
     assert!(h.state().settings_open_for_test().is_some(), "never opened");
     h.key_press(egui::Key::Escape);
@@ -13671,7 +13976,12 @@ fn sheet_has_every_setting() {
         "Parity",
         "Flow control",
     ];
-    const SNIPPETS: &[&str] = &["Snippets"];
+    // The empty-state help is the one label an empty list always shows.
+    const SNIPPETS: &[&str] = &[if cfg!(target_os = "macos") {
+        "A snippet is a command you run often, such as `show version`. Run one from the command palette (⌘P) by typing `run`."
+    } else {
+        "A snippet is a command you run often, such as `show version`. Run one from the command palette (Ctrl+Shift+P) by typing `run`."
+    }];
     const LOGINS: &[&str] = &["All logins"];
     let sample_app = sample();
     let core_sw = sample_app.core_sw;
@@ -15398,6 +15708,26 @@ fn forget_passphrase_asks_to_unlock_first() {
 }
 
 #[test]
+fn the_login_form_names_each_field_for_what_it_does() {
+    let (h, _ops) = login_form_harness(false, false, false);
+    assert!(
+        h.query_by_label_contains("Name in linecon").is_some(),
+        "the record's own name needs a label that says so"
+    );
+    assert!(h.query_by_label("Login name").is_none());
+}
+
+#[test]
+fn the_key_file_browse_button_fills_in_the_path() {
+    let (mut h, ops) = login_form_harness(false, false, false);
+    h.state_mut()
+        .choose_key_file_for_test(std::path::Path::new("/home/sam/.ssh/id_picked"));
+    h.get_by_label("Browse…").click();
+    h.run_steps(4);
+    assert_eq!(ops_login(&h, ops).key_file, "/home/sam/.ssh/id_picked");
+}
+
+#[test]
 fn changing_the_key_file_removes_its_saved_passphrase() {
     let (mut h, ops) = login_form_harness(true, true, false);
     h.get_by_label("Key file (.ppk or OpenSSH)").click();
@@ -16873,9 +17203,9 @@ fn an_empty_new_login_is_not_kept_when_the_settings_close() {
     let mut h = harness(s.app);
     h.run_steps(3);
     // Pressing New login twice leaves one blank login, not two.
-    h.get_by_label("New login").click();
+    h.get_by_label("Add login").click();
     h.run_steps(3);
-    h.get_by_label("New login").click();
+    h.get_by_label("Add login").click();
     h.run_steps(3);
     assert_eq!(h.state().config.identities.len(), before + 1);
     assert!(
@@ -17052,7 +17382,7 @@ fn a_new_login_with_a_username_is_kept_when_the_settings_close() {
     let before = s.app.config.identities.len();
     let mut h = harness(s.app);
     h.run_steps(3);
-    h.get_by_label("New login").click();
+    h.get_by_label("Add login").click();
     h.run_steps(3);
     h.get_by_label("Username").click();
     h.get_by_label("Username").type_text("netops");
@@ -18959,6 +19289,8 @@ fn connect_once_is_taken_on_the_cards_first_frames() {
 fn the_disconnected_notice_leaves_the_output_uncovered() {
     let mut app = App::new(location());
     app.add_demo_tab("alpha", None, b"first line\r\nsecond line\r\n");
+    // It had been connected, so this is a drop, not a first attempt that failed.
+    app.mark_focused_ever_live_for_test();
     app.demo_close_focused_connection();
     let mut h = harness(app);
     h.run_steps(3);
@@ -19212,6 +19544,107 @@ fn a_tab_has_its_own_close_and_split_menu() {
     assert_eq!(h.state().tab_names_for_test().len(), 4);
 }
 
+/// A tab whose first connection failed, as the pane shows it.
+fn first_connection_failed(text: &str) -> Harness<'static, App> {
+    let mut h = Harness::builder()
+        .with_size(egui::vec2(1180.0, 720.0))
+        .with_pixels_per_point(2.0)
+        .with_max_steps(8)
+        .build_ui_state(|ui, app: &mut App| app.show(ui), App::new(location()));
+    h.run_steps(3);
+    h.state_mut().quick_open_like_the_sidebar(text);
+    h.state_mut().demo_closed_reason("Connection refused");
+    h.run_steps(3);
+    h
+}
+
+#[test]
+fn a_first_connection_that_fails_says_so_and_offers_try_again() {
+    let h = first_connection_failed("admin@127.0.0.1:2222");
+    h.get_by_label_contains("Couldn't connect to admin@127.0.0.1 port 2222");
+    h.get_by_label_contains("Connection refused");
+    h.get_by_label("Try again");
+    assert!(h.query_by_label("Reconnect").is_none());
+    assert!(h.query_by_label_contains("Disconnected").is_none());
+}
+
+#[test]
+fn a_cancelled_first_connection_says_the_session_ended_not_no_answer() {
+    let mut h = first_connection_failed("admin@127.0.0.1:2222");
+    h.state_mut().demo_closed_without_reason();
+    h.run_steps(3);
+    h.get_by_label_contains("Session ended");
+    assert!(h.query_by_label_contains("no answer").is_none());
+    assert!(h.query_by_label_contains("Couldn't connect").is_none());
+    h.get_by_label("Try again");
+}
+
+#[test]
+fn a_dropped_session_that_was_live_still_says_disconnected() {
+    let mut h = Harness::builder()
+        .with_size(egui::vec2(1180.0, 720.0))
+        .with_pixels_per_point(2.0)
+        .with_max_steps(8)
+        .build_ui_state(|ui, app: &mut App| app.show(ui), App::new(location()));
+    h.run_steps(3);
+    h.state_mut().add_demo_tab("lab", None, b"hello");
+    h.state_mut().mark_focused_ever_live_for_test();
+    h.state_mut().demo_closed_reason("Connection reset");
+    h.run_steps(3);
+    h.get_by_label_contains("Disconnected: Connection reset");
+    h.get_by_label("Reconnect");
+    assert!(h.query_by_label("Try again").is_none());
+    assert!(h.query_by_label("Edit…").is_none());
+}
+
+#[test]
+fn edit_puts_the_typed_text_back_in_the_quick_connect_box() {
+    let mut h = first_connection_failed("admin@127.0.0.1:2222");
+    h.get_by_label("Edit…").click();
+    h.run_steps(3);
+    assert_eq!(
+        h.state().quick_connect_text_for_test(),
+        "admin@127.0.0.1:2222"
+    );
+    assert_eq!(h.state().tab_count_for_test(), 0);
+}
+
+#[test]
+fn a_saved_session_that_fails_has_no_edit_button() {
+    let mut h = Harness::builder()
+        .with_size(egui::vec2(1180.0, 720.0))
+        .with_pixels_per_point(2.0)
+        .with_max_steps(8)
+        .build_ui_state(|ui, app: &mut App| app.show(ui), App::new(location()));
+    h.run_steps(3);
+    h.state_mut().quick_open("raw://127.0.0.1:9");
+    h.state_mut().demo_closed_reason("Connection refused");
+    h.run_steps(3);
+    h.get_by_label("Try again");
+    assert!(h.query_by_label("Edit…").is_none());
+}
+
+#[test]
+fn a_tab_names_its_connection_state_in_words() {
+    let mut h = Harness::builder()
+        .with_size(egui::vec2(1180.0, 720.0))
+        .with_pixels_per_point(2.0)
+        .with_max_steps(8)
+        .build_ui_state(|ui, app: &mut App| app.show(ui), App::new(location()));
+    h.run_steps(3);
+    h.state_mut().add_demo_tab("lab", None, b"hello");
+    h.state_mut().add_demo_tab("other", None, b"hello");
+    h.run_steps(3);
+    h.get_by_label("lab, Connected");
+    h.get_by_label("other, Connected");
+    // The one in front is the one that drops.
+    h.state_mut().demo_closed_reason("Connection reset");
+    h.run_steps(3);
+    h.get_by_label("lab, Connected");
+    h.get_by_label("other, Disconnected: Connection reset");
+    assert!(h.query_by_label("other, Connected").is_none());
+}
+
 /// The window size the small-window issues were seen at, above the minimum of 420 x 260.
 const SMALL_WINDOW: egui::Vec2 = egui::vec2(560.0, 380.0);
 
@@ -19363,7 +19796,7 @@ fn the_failure_card_fits_a_small_window() {
     let pane = h.state().window_pane_rects_for_test(0)[0].1;
     for name in [
         "Could not agree on algorithms",
-        "Allow legacy algorithms and retry",
+        "Allow for this session and retry",
         "Close",
     ] {
         let rect = h.get_by_label(name).rect();
@@ -19487,6 +19920,24 @@ fn focus_sidebar_lands_on_the_session_list() {
 }
 
 /// With no sessions saved, Focus Sidebar still goes to the quick connect box.
+/// With no saved sessions the sidebar offers the next steps as buttons, and the first screen
+/// says where the button is.
+#[test]
+fn an_empty_sidebar_offers_new_session_and_import_buttons() {
+    let mut h = harness(App::new(location()));
+    h.run_steps(3);
+    h.get_by_label("No saved sessions yet.");
+    h.get_by_label_contains("choose + then New session");
+    assert!(!h.state().new_session_form_open_for_test());
+    h.get_by_label("Import\u{2026}").click();
+    h.run_steps(3);
+    h.get_by_label("Import from a file\u{2026}");
+    h.get_by_label("Import SSH config");
+    h.get_by_label("New session").click();
+    h.run_steps(3);
+    assert!(h.state().new_session_form_open_for_test());
+}
+
 #[test]
 fn focus_sidebar_with_no_sessions_goes_to_quick_connect() {
     let mut h = harness(App::new(location()));
@@ -19622,6 +20073,79 @@ fn disconnect_keeps_the_tab_and_its_text_until_reconnect() {
         h.step();
         std::thread::sleep(Duration::from_millis(20));
     }
+}
+
+/// The global settings open on the Snippets tab, with `names` saved.
+fn snippets_harness(names: &[&str]) -> Harness<'static, App> {
+    let mut app = App::new(location());
+    for name in names {
+        app.config.snippets.push(snippet(name));
+    }
+    app.inspect_root_for_test();
+    let mut h = harness(app);
+    h.run_steps(3);
+    h.get_by_label("Snippets").click();
+    h.run_steps(3);
+    h
+}
+
+/// With no snippets the tab says what one is and how to run it, and does not repeat its own
+/// name as a heading (#143).
+#[test]
+fn the_empty_snippets_tab_says_what_a_snippet_is() {
+    let h = snippets_harness(&[]);
+    assert_eq!(
+        h.query_all_by_label("Snippets").count(),
+        1,
+        "the tab name is repeated as a heading"
+    );
+    h.get_by_label_contains("A snippet is a command you run often");
+}
+
+/// Once there are snippets, a line still says how they are sent (#143).
+#[test]
+fn the_snippets_tab_keeps_saying_how_commands_are_sent() {
+    let h = snippets_harness(&["a"]);
+    h.get_by_label("Each line is sent as a command, with Enter after each.");
+    assert!(h
+        .query_by_label_contains("A snippet is a command you run often")
+        .is_none());
+}
+
+/// Delete is a quiet button on the name row, and Undo brings the snippet back where it was (#144).
+#[test]
+fn a_deleted_snippet_can_be_brought_back() {
+    let mut h = snippets_harness(&["first", "second", "third"]);
+    h.get_all_by_label("×").nth(1).unwrap().click();
+    h.run_steps(3);
+    let names = |h: &Harness<'static, App>| {
+        h.state()
+            .config
+            .snippets
+            .iter()
+            .map(|s| s.name.clone())
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(names(&h), ["first", "third"]);
+    h.get_by_label("Undo").click();
+    h.run_steps(3);
+    assert_eq!(names(&h), ["first", "second", "third"]);
+    assert!(h.query_by_label("Undo").is_none());
+}
+
+/// New puts the keyboard in the new snippet's name box, with its text selected (#144).
+#[test]
+fn a_new_snippet_takes_the_keyboard_in_its_name_box() {
+    let mut h = snippets_harness(&["a"]);
+    h.get_by_label("New").click();
+    h.run_steps(4);
+    assert_eq!(h.state().config.snippets.len(), 2);
+    h.key_press(egui::Key::X);
+    h.run_steps(2);
+    h.event(egui::Event::Text("zz".into()));
+    h.run_steps(3);
+    assert_eq!(h.state().config.snippets[1].name, "zz");
+    assert_eq!(h.state().config.snippets[0].name, "a");
 }
 
 const LONG_NAME: &str = "dist-sw-north-bldg14-fl3-rack2-uplink";
