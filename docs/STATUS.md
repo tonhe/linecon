@@ -215,6 +215,7 @@
 - Dragging a selection above or below the pane scrolls the view and extends the selection, faster the further out the pointer is (#205).
 - OpenSSH private keys are converted once for PuTTY, kept beside the settings. Keys PuTTY cannot import, such as hardware-backed
   ones, still need an agent.
+- A .ppk key saved with heavy Argon2 settings pauses the other open sessions while it is decrypted at login, because PuTTY loads it on the thread every session shares. OpenSSH keys are converted off that thread and do not pause anything (#620).
 - A key passphrase that opened a key is kept in memory until linecon0 quits, so later tabs and splits on the same key
   don't ask again. It is never written to disk, and it is dropped when the key file changes. The file browser uses it
   too, or the saved one, and sends it once before asking. It also converts OpenSSH keys, and a passphrase typed there
