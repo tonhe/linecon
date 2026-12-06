@@ -258,6 +258,54 @@ impl NegotiationFailure {
     }
 }
 
+impl NegotiationFailure {
+    /// What the device wants that is not allowed now, by kind: each kind where nothing the
+    /// device offers is allowed, with the device's whole offer for it. When the offer could
+    /// not be read, or every kind has something in common, the algorithm PuTTY's own message
+    /// names instead.
+    pub fn unusable(&self) -> Vec<(&'static str, String)> {
+        let mut found = Vec::new();
+        if let Some(offer) = &self.offer {
+            let rows = [
+                ("Key exchange", &offer.kex, &self.allowed_kex),
+                ("Host key", &offer.host_keys, &self.allowed_host_keys),
+                ("Cipher", &offer.ciphers_c2s, &self.allowed_ciphers),
+                ("MAC", &offer.macs_c2s, &self.allowed_macs),
+            ];
+            for (label, offered, allowed) in rows {
+                if !offered.is_empty() && !offered.iter().any(|name| allowed.contains(name)) {
+                    found.push((label, offered.join(", ")));
+                }
+            }
+        }
+        if found.is_empty() {
+            found.extend(named_in_reason(&self.reason));
+        }
+        found
+    }
+}
+
+/// The algorithm a PuTTY "the first ... supported by the server is NAME, which is below the
+/// configured warning threshold" message names (or "... we have stored for this server is"), with its kind. The name comes from PuTTY's
+/// own table of what it knows, not from the server.
+fn named_in_reason(reason: &str) -> Option<(&'static str, String)> {
+    let (what, rest) = reason.strip_prefix("The first ")?.split_once(" is ")?;
+    let name = rest.split([',', ' ']).next().filter(|n| !n.is_empty())?;
+    let what = what.to_ascii_lowercase();
+    let label = if what.contains("host key") {
+        "Host key"
+    } else if what.contains("key exchange") || what.contains("key-exchange") {
+        "Key exchange"
+    } else if what.contains("cipher") {
+        "Cipher"
+    } else if what.contains("mac") {
+        "MAC"
+    } else {
+        return None;
+    };
+    Some((label, name.to_string()))
+}
+
 impl fmt::Display for NegotiationFailure {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         writeln!(f, "{}", self.reason)?;
@@ -319,6 +367,42 @@ mod hostile_server_tests {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn failure_with(reason: &str, offer: Option<ServerOffer>) -> NegotiationFailure {
+        NegotiationFailure::new(reason, &AlgorithmPolicy::modern(), offer)
+    }
+
+    #[test]
+    fn the_kinds_with_nothing_in_common_are_named() {
+        let offer = ServerOffer {
+            kex: vec!["diffie-hellman-group1-sha1".into()],
+            host_keys: vec!["ssh-ed25519".into()],
+            ..Default::default()
+        };
+        let found = failure_with("Couldn't agree a key exchange algorithm", Some(offer)).unusable();
+        assert_eq!(
+            found,
+            vec![("Key exchange", "diffie-hellman-group1-sha1".to_string())]
+        );
+    }
+
+    #[test]
+    fn without_an_offer_the_name_comes_from_the_message() {
+        let found = failure_with(
+            "The first host key type we have stored for this server is ssh-dss, which is below \
+             the configured warning threshold.",
+            None,
+        )
+        .unusable();
+        assert_eq!(found, vec![("Host key", "ssh-dss".to_string())]);
+        let found = failure_with(
+            "The first cipher supported by the server is 3des-cbc, which is below the \
+             configured warning threshold.",
+            None,
+        )
+        .unusable();
+        assert_eq!(found, vec![("Cipher", "3des-cbc".to_string())]);
+    }
 
     #[test]
     fn a_trickling_server_cannot_stretch_a_probe() {
