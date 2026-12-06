@@ -310,4 +310,5 @@
 - The tab row shows as soon as one session is open, with its name, close button, "+" for a new tab and the all-tabs list, so the window always says what it is connected to. The first screen with nothing open has no row (#106). A tab that ended says why in plain words, such as "the device only offers older encryption" or "no access to /dev/ttyUSB0", and its card keeps PuTTY's own wording.
 - With no saved sessions the sidebar shows New session and Import… buttons under the text, and the first screen says to choose + then New session (#126).
 - In settings, each on/off setting is one row with its checkbox beside the words, and clicking the words toggles it (#105).
+- On Windows and Linux the menu titles are plain text with a highlight on hover, not bordered buttons (#109)
 - The search bar shows which match you are on and how many there are ("2 of 17") or "No matches", and its buttons have tooltips and names: Previous match (Shift+Enter), Next match (Enter), Close search (Esc) (#125).
