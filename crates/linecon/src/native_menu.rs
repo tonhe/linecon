@@ -105,6 +105,7 @@ mod platform {
         let columns = crate::app::native_menu_items(crate::app::has_update_key(), passphrase);
         let menu = Menu::new();
         let mut items = Vec::new();
+        let mut quit = None;
         for (index, (title, entries)) in columns.into_iter().enumerate() {
             let submenu = Submenu::new(title, true);
             for entry in entries {
@@ -142,9 +143,24 @@ mod platform {
                 let _ = submenu.append(&PredefinedMenuItem::hide_others(None));
                 let _ = submenu.append(&PredefinedMenuItem::show_all(None));
                 let _ = submenu.append(&PredefinedMenuItem::separator());
-                let _ = submenu.append(&PredefinedMenuItem::quit(None));
+                // The stock Quit item ends the program at once, past the question asked
+                // while a session is connected, so Quit runs the app's own command.
+                let mut commands = COMMANDS.lock().unwrap();
+                let item = MenuItem::with_id(
+                    commands.len().to_string(),
+                    "Quit linecon0",
+                    true,
+                    "Cmd+Q".parse::<Accelerator>().ok(),
+                );
+                commands.push(Command::Quit);
+                let _ = submenu.append(&item);
+                quit = Some(item);
             }
             let _ = menu.append(&submenu);
+        }
+        // Listed last, as its command is, so items and commands stay in step.
+        if let Some(item) = quit {
+            items.push((Item::Plain(item), true));
         }
         menu.init_for_nsapp();
         ITEMS.with(|cell| *cell.borrow_mut() = items);
