@@ -6839,6 +6839,217 @@ fn a_dropped_file_over_the_import_limit_is_refused_unread() {
     assert!(refused, "the oversized file was read instead of refused");
 }
 
+/// A folder of its own for one drop test, emptied first.
+fn drop_dir(tag: &str) -> PathBuf {
+    let dir = std::env::temp_dir().join(format!("linecon-dropmsg-{tag}-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    dir
+}
+
+/// Drops `paths` together on a fresh window and gives back the error and notice it shows.
+fn drop_together(paths: &[PathBuf]) -> (Harness<'static, App>, Option<String>, Option<String>) {
+    let mut h = harness(App::new(location()));
+    h.run();
+    for path in paths {
+        h.input_mut()
+            .dropped_files
+            .push(std::sync::Arc::new(Dropped(path.clone())));
+    }
+    h.run();
+    let error = h.state().error_for_test();
+    let info = h.state().info_for_test().map(str::to_owned);
+    (h, error, info)
+}
+
+/// An import error gives the reason and the file's name, not its whole path, which wraps over
+/// several lines of the narrow sidebar. The path is kept for the tooltip (#190).
+#[test]
+fn an_import_error_names_the_file_not_its_path() {
+    let dir = drop_dir("path");
+    let nested = dir
+        .join("network")
+        .join("exports")
+        .join("2026")
+        .join("site-b");
+    std::fs::create_dir_all(&nested).unwrap();
+    let path = nested.join("notes-from-the-migration.txt");
+    std::fs::write(&path, "just some notes\n").unwrap();
+    let (h, error, _) = drop_together(std::slice::from_ref(&path));
+    let detail = h.state().error_detail_for_test();
+    let _ = std::fs::remove_dir_all(&dir);
+    let error = error.expect("no error shown");
+    assert!(
+        error.starts_with("Can't import notes-from-the-migration.txt"),
+        "{error}"
+    );
+    assert!(
+        !error.contains("site-b"),
+        "the folder path is in the message: {error}"
+    );
+    assert!(
+        detail.is_some_and(|d| d.contains(&path.display().to_string())),
+        "the full path is not kept for the tooltip"
+    );
+}
+
+/// A very long file name is cut short, so the message stays at a line or two (#190).
+#[test]
+fn a_long_file_name_is_cut_short_in_an_import_error() {
+    let dir = drop_dir("longname");
+    let name = format!("{}.txt", "a-very-long-file-name-".repeat(6));
+    let path = dir.join(&name);
+    std::fs::write(&path, "nothing to see\n").unwrap();
+    let (_, error, _) = drop_together(&[path]);
+    let _ = std::fs::remove_dir_all(&dir);
+    let error = error.expect("no error shown");
+    assert!(
+        !error.contains(&name),
+        "the whole name is in the message: {error}"
+    );
+    assert!(error.contains("..."), "the name was not cut: {error}");
+    assert!(error.contains(".txt"), "the extension was cut off: {error}");
+}
+
+/// A file nothing can import says what linecon0 does import (#191).
+#[test]
+fn an_unrecognised_file_says_what_can_be_imported() {
+    let dir = drop_dir("unknown");
+    let path = dir.join("notes.txt");
+    std::fs::write(&path, "just some notes\n").unwrap();
+    let (_, error, _) = drop_together(&[path]);
+    let _ = std::fs::remove_dir_all(&dir);
+    let error = error.expect("no error shown");
+    assert!(error.starts_with("Can't import notes.txt."), "{error}");
+    for kind in [
+        "SSH config",
+        "PuTTY",
+        "SecureCRT",
+        "snippet",
+        ".itermcolors",
+    ] {
+        assert!(error.contains(kind), "{kind} is not named: {error}");
+    }
+}
+
+/// A folder with nothing importable in it says so, and does not call it "not a file" (#191).
+#[test]
+fn a_folder_with_nothing_to_import_says_so() {
+    let dir = drop_dir("emptyfolder");
+    let folder = dir.join("old-configs");
+    std::fs::create_dir_all(&folder).unwrap();
+    std::fs::write(folder.join("readme.txt"), "hello\n").unwrap();
+    let (_, error, _) = drop_together(&[folder]);
+    let _ = std::fs::remove_dir_all(&dir);
+    assert_eq!(
+        error.as_deref(),
+        Some("Nothing to import in \"old-configs\"")
+    );
+}
+
+/// A .json file that is not a colour scheme says it was read as one, and which colour was
+/// missing, not the parser's bare "missing or bad color" (#192).
+#[test]
+fn a_json_file_that_is_not_a_scheme_says_what_was_tried() {
+    let dir = drop_dir("json");
+    let path = dir.join("package.json");
+    std::fs::write(&path, r#"{"name":"demo","version":"1.0.0"}"#).unwrap();
+    let broken = dir.join("broken.json");
+    std::fs::write(&broken, "{ not json").unwrap();
+    let (_, error, _) = drop_together(&[path]);
+    let (_, broken_error, _) = drop_together(&[broken]);
+    let _ = std::fs::remove_dir_all(&dir);
+    assert_eq!(
+        error.as_deref(),
+        Some("package.json is not a colour scheme linecon0 can read (no \"black\" colour).")
+    );
+    assert_eq!(
+        broken_error.as_deref(),
+        Some("broken.json is not a colour scheme linecon0 can read (it is not valid JSON).")
+    );
+}
+
+/// Several files dropped together get one report that accounts for every file, whichever
+/// order the system hands them over in (#193).
+#[test]
+fn a_drop_of_several_files_reports_every_file() {
+    let dir = drop_dir("several");
+    let config = dir.join("ssh_config");
+    std::fs::write(
+        &config,
+        "Host a1\n  HostName 10.0.0.1\nHost a2\n  HostName 10.0.0.2\n",
+    )
+    .unwrap();
+    let notes = dir.join("notes.txt");
+    std::fs::write(&notes, "just some notes\n").unwrap();
+    let logo = dir.join("logo.png");
+    std::fs::write(&logo, [0x89u8, b'P', b'N', b'G']).unwrap();
+
+    let (_, bad_first, bad_first_info) = drop_together(&[notes.clone(), config.clone()]);
+    let (_, good_first, good_first_info) = drop_together(&[config.clone(), notes.clone()]);
+    let (_, two_bad, _) = drop_together(&[notes.clone(), logo.clone()]);
+    let _ = std::fs::remove_dir_all(&dir);
+
+    for (error, info) in [(bad_first, bad_first_info), (good_first, good_first_info)] {
+        assert!(
+            error.as_deref().is_some_and(|e| e.contains("notes.txt")),
+            "the bad file was not named: {error:?}"
+        );
+        assert_eq!(info.as_deref(), Some("Imported 2 sessions from SSH config"));
+    }
+    let two_bad = two_bad.expect("no error shown");
+    assert!(
+        two_bad.contains("notes.txt") && two_bad.contains("logo.png"),
+        "both bad files are not named: {two_bad}"
+    );
+}
+
+/// An import error can be dismissed, and goes by itself once it is stale (#194).
+#[test]
+fn an_import_error_can_be_dismissed_and_goes_by_itself() {
+    let dir = drop_dir("dismiss");
+    let path = dir.join("notes.txt");
+    std::fs::write(&path, "just some notes\n").unwrap();
+    let (mut h, error, _) = drop_together(std::slice::from_ref(&path));
+    assert!(error.is_some());
+    h.get_by_label("Dismiss").click();
+    h.run();
+    assert_eq!(h.state().error_for_test(), None, "Dismiss left the error");
+
+    h.input_mut()
+        .dropped_files
+        .push(std::sync::Arc::new(Dropped(path)));
+    h.run();
+    let _ = std::fs::remove_dir_all(&dir);
+    assert!(h.state().error_for_test().is_some());
+    h.state_mut()
+        .age_error_for_test(std::time::Duration::from_secs(10));
+    h.run();
+    assert!(
+        h.state().error_for_test().is_some(),
+        "the error went before it could be read"
+    );
+    h.state_mut()
+        .age_error_for_test(std::time::Duration::from_secs(60));
+    h.run();
+    assert_eq!(h.state().error_for_test(), None, "the stale error stayed");
+}
+
+/// An SSH config with only wildcard entries names the file and says why nothing came of it
+/// (#196).
+#[test]
+fn an_ssh_config_with_only_wildcards_says_why_nothing_was_imported() {
+    let dir = drop_dir("wildcards");
+    let path = dir.join("config");
+    std::fs::write(&path, "Host *\n  ServerAliveInterval 30\n").unwrap();
+    let (_, error, _) = drop_together(&[path]);
+    let _ = std::fs::remove_dir_all(&dir);
+    assert_eq!(
+        error.as_deref(),
+        Some("No hosts to import in config: it has only wildcard entries (Host *).")
+    );
+}
+
 #[derive(Debug)]
 struct Dropped(std::path::PathBuf);
 
@@ -16507,9 +16718,15 @@ fn a_dropped_folder_on_the_file_browser_says_it_cannot_be_uploaded() {
             .is_some(),
         "the panel gave no notice"
     );
-    assert!(
-        h.query_by_label_contains("not a file linecon0 recognises")
-            .is_none(),
+    for importer_message in ["Nothing to import", "Can't import"] {
+        assert!(
+            h.query_by_label_contains(importer_message).is_none(),
+            "the folder went to the session importer"
+        );
+    }
+    assert_eq!(
+        h.state().error_for_test(),
+        None,
         "the folder went to the session importer"
     );
 }

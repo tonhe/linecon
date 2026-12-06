@@ -830,6 +830,21 @@ impl App {
         self.error.clone()
     }
 
+    /// The tooltip of the error shown now.
+    pub fn error_detail_for_test(&self) -> Option<String> {
+        self.error_detail
+            .as_ref()
+            .filter(|(message, _)| self.error.as_ref() == Some(message))
+            .map(|(_, detail)| detail.clone())
+    }
+
+    /// Makes the error shown now look `age` older.
+    pub fn age_error_for_test(&mut self, age: std::time::Duration) {
+        if let Some((_, since)) = &mut self.error_expires {
+            *since -= age;
+        }
+    }
+
     pub fn ask_paste_for_test(&mut self, text: &str) {
         if let Some(id) = self.focused_pane() {
             self.paste_confirm = Some((id, text.to_string()));

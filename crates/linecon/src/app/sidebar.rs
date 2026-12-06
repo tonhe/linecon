@@ -744,10 +744,32 @@ impl App {
     }
 
     /// Errors and what just happened.
-    pub(super) fn status_messages(&self, ui: &mut Ui, chrome: &Chrome) {
-        for message in self.error.iter() {
+    pub(super) fn status_messages(&mut self, ui: &mut Ui, chrome: &Chrome) {
+        if let Some(message) = &self.error {
+            let detail = self
+                .error_detail
+                .as_ref()
+                .filter(|(for_message, _)| for_message == message)
+                .map(|(_, detail)| detail.clone());
+            let mut dismiss = false;
             ui.add_space(4.0);
-            ui.label(RichText::new(message).color(chrome.danger).small());
+            ui.horizontal_top(|ui| {
+                let button = ui.small_button("x").on_hover_text("Dismiss");
+                button
+                    .widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, "Dismiss"));
+                dismiss = button.clicked();
+                let label = ui.add(
+                    egui::Label::new(RichText::new(message).color(chrome.danger).small()).wrap(),
+                );
+                if let Some(detail) = detail {
+                    label.on_hover_text(detail);
+                }
+            });
+            if dismiss {
+                self.error = None;
+                self.error_detail = None;
+                self.error_expires = None;
+            }
         }
         if let Some(message) = &self.info {
             ui.add_space(4.0);

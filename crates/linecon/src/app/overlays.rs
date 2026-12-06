@@ -1292,7 +1292,7 @@ impl App {
 
     /// Asks what to do with sessions an earlier import of the same file already added.
     pub(super) fn import_again_overlay(&mut self, ctx: &egui::Context, chrome: &Chrome) {
-        let Some((result, existing)) = &self.pending_import else {
+        let Some((result, existing)) = self.pending_import.front() else {
             return;
         };
         let names: Vec<&str> = existing
@@ -1332,14 +1332,14 @@ impl App {
                 }
                 if ui.button("Cancel").clicked() || cancel_key {
                     decision = None;
-                    self.pending_import = None;
+                    self.pending_import.pop_front();
                 }
             });
         });
         let Some(skip_existing) = decision else {
             return;
         };
-        let Some((mut result, existing)) = self.pending_import.take() else {
+        let Some((mut result, existing)) = self.pending_import.pop_front() else {
             return;
         };
         if skip_existing {

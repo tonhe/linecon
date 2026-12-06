@@ -648,6 +648,11 @@ pub struct App {
     /// Passwords being typed into identity forms, by identity.
     password_drafts: HashMap<Id, Zeroizing<String>>,
     error: Option<String>,
+    /// More about `error` for its tooltip, such as a file's whole path, kept with the message
+    /// it belongs to so a later error does not show it.
+    error_detail: Option<(String, String)>,
+    /// An import error that goes by itself, and when it appeared.
+    error_expires: Option<(String, Instant)>,
     info: Option<String>,
     /// The key updates must be signed with. `None` turns updating off entirely, as in a
     /// development build.
@@ -750,7 +755,7 @@ pub struct App {
     renaming: Option<(Id, String)>,
     paste_confirm: Option<(PaneId, String)>,
     /// An import with sessions that are already here, and their positions in it.
-    pending_import: Option<(linecon_config::import::ImportResult, Vec<usize>)>,
+    pending_import: std::collections::VecDeque<(linecon_config::import::ImportResult, Vec<usize>)>,
     themes: Vec<Theme>,
     applied_chrome: Option<String>,
     /// The terminal font now installed: `None` before the first frame, `Some(None)` for the
@@ -1109,6 +1114,8 @@ impl App {
             #[cfg(test)]
             update_results_paused: false,
             info_shown: None,
+            error_detail: None,
+            error_expires: None,
             windows: vec![windows::TabWindow::new(0)],
             current: 0,
             drawing: 0,
@@ -1158,7 +1165,7 @@ impl App {
             sheet_return_focus: None,
             renaming: None,
             paste_confirm: None,
-            pending_import: None,
+            pending_import: std::collections::VecDeque::new(),
             themes,
             applied_chrome: None,
             installed_font: None,
@@ -2287,6 +2294,26 @@ impl App {
         }
     }
 
+    /// An import error stays long enough to read, then goes, unless something replaced it.
+    fn expire_error(&mut self, ctx: &egui::Context) {
+        const SHOWN_FOR: Duration = Duration::from_secs(30);
+        let Some((message, since)) = &self.error_expires else {
+            return;
+        };
+        if self.error.as_ref() != Some(message) {
+            self.error_expires = None;
+            return;
+        }
+        let shown = since.elapsed();
+        if shown >= SHOWN_FOR {
+            self.error = None;
+            self.error_detail = None;
+            self.error_expires = None;
+        } else {
+            ctx.request_repaint_after(SHOWN_FOR - shown);
+        }
+    }
+
     /// Status messages say what just happened, then get out of the way.
     fn expire_info(&mut self, ctx: &egui::Context) {
         const SHOWN_FOR: Duration = Duration::from_secs(8);
@@ -2344,7 +2371,7 @@ impl App {
         if self.new_session.is_some()
             || self.pending_delete.is_some()
             || self.pending_connect_all.is_some()
-            || self.pending_import.is_some()
+            || !self.pending_import.is_empty()
             || self.close_ask.is_some()
         {
             return;
@@ -2714,6 +2741,7 @@ impl App {
         }
         self.commit_logins();
         self.expire_info(&ctx);
+        self.expire_error(&ctx);
         self.select_all_on_focus(&ctx);
         self.sync_agent_server(&ctx);
         // Overlays belong to the window in front. When that is not the main window, its own
