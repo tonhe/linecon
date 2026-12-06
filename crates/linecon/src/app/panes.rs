@@ -319,7 +319,7 @@ impl App {
         let multiple = self
             .current_tab()
             .is_some_and(|t| matches!(t.layout, Layout::Split { .. }));
-        if let Some((text, access)) = self.agent_mark(id) {
+        if let Some((_, access)) = self.agent_mark(id) {
             let color = if access == Access::Control {
                 chrome.warning
             } else {
@@ -331,13 +331,7 @@ impl App {
                 Stroke::new(2.0, color),
                 StrokeKind::Inside,
             );
-            ui.painter().text(
-                rect.right_bottom() - vec2(10.0, 8.0),
-                Align2::RIGHT_BOTTOM,
-                text,
-                FontId::proportional(12.0),
-                color,
-            );
+            // The words live in the tab, so nothing covers the terminal text.
         }
         // The pane an open approval box is about.
         if self.proposal_target() == Some(id) {
@@ -835,13 +829,13 @@ impl App {
                                                     let (color, level) = match tab_agents[index] {
                                                         Access::Control => (
                                                             chrome.warning,
-                                                            "can type without asking",
+                                                            "can type in this session without asking",
                                                         ),
                                                         Access::Ask => (
                                                             chrome.accent,
-                                                            "can read and ask to type",
+                                                            "can read this session and ask to type",
                                                         ),
-                                                        _ => (chrome.accent, "can read"),
+                                                        _ => (chrome.accent, "can read this session"),
                                                     };
                                                     ui.label(
                                                             RichText::new("agent")
@@ -849,7 +843,7 @@ impl App {
                                                                 .color(color),
                                                         )
                                                         .on_hover_text(format!(
-                                                            "An agent {level} here"
+                                                            "An agent {level}"
                                                         ));
                                                 }
                                                 if let Some(text) = &tab_transfers[index] {

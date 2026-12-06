@@ -1382,6 +1382,36 @@ fn the_agent_access_palette_entry_says_whether_it_is_on() {
     assert_eq!(hint(&s.app), "on");
 }
 
+/// The agent notice is a marker on the tab, and nothing is painted over the terminal's text.
+#[test]
+fn the_agent_notice_never_covers_terminal_text() {
+    fn painted(shape: &egui::Shape, out: &mut Vec<String>) {
+        match shape {
+            egui::Shape::Vec(v) => v.iter().for_each(|s| painted(s, out)),
+            egui::Shape::Text(t) => out.push(t.galley.text().to_string()),
+            _ => {}
+        }
+    }
+    use crate::mcp::Access;
+    let mut s = sample();
+    s.app
+        .add_demo_tab("core-sw1", Some(s.core_sw), SHOW_VERSION);
+    s.app.config.mcp_enabled = true;
+    let mut h = harness(s.app);
+    h.state_mut().set_focused_agent_access(Access::Read);
+    h.run_steps(3);
+    let mut texts = Vec::new();
+    for clipped in &h.output().shapes {
+        painted(&clipped.shape, &mut texts);
+    }
+    assert!(
+        !texts.iter().any(|t| t.starts_with("agent can")),
+        "the notice is painted in the pane: {texts:?}"
+    );
+    // It stays visible, in the tab.
+    h.get_by_label("agent");
+}
+
 /// A tab says an agent can read or type in it, and the palette marks the pane's level
 /// (#259, #262).
 #[test]
