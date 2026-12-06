@@ -1684,6 +1684,23 @@ impl App {
                     )
                     .color(chrome.muted),
                 );
+                // The macOS menu bar is the system's, and F10 never opens it.
+                if !cfg!(target_os = "macos") {
+                    ui.separator();
+                    changed |= ui
+                        .checkbox(
+                            &mut self.config.f10_to_device,
+                            "Send F10 to the device instead of opening the menu bar",
+                        )
+                        .changed();
+                    ui.label(
+                        RichText::new(
+                            "For programs on the device that use F10, such as htop and mc. \
+                             Alt pressed on its own still opens the menu bar.",
+                        )
+                        .color(chrome.muted),
+                    );
+                }
                 ui.separator();
                 ui.horizontal(|ui| {
                     ui.label("Terminal bell");

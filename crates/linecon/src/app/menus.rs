@@ -431,11 +431,16 @@ impl App {
     }
 
     /// The menu row, where menus live inside the window. F10, or Alt pressed and released on
-    /// its own, moves the keyboard to the first title; leaving the menus gives it back.
+    /// its own, moves the keyboard to the first title; leaving the menus gives it back. With
+    /// `f10_to_device` on, F10 in the terminal is left for the device.
     pub(super) fn menu_bar(&mut self, ui: &mut Ui) {
         let ctx = ui.ctx().clone();
         let tapped = ctx.input(|i| self.menu_keys.alt_tapped(&i.raw.events));
-        let summoned = take_plain_key(&ctx, Key::F10) || tapped;
+        let f10_for_device = self.config.f10_to_device
+            && self
+                .focused_pane()
+                .is_some_and(|id| ctx.memory(|m| m.has_focus(terminal_id(id))));
+        let summoned = (!f10_for_device && take_plain_key(&ctx, Key::F10)) || tapped;
         self.menu_keys_before_drawing(&ctx, summoned);
 
         let mut chosen = None;
