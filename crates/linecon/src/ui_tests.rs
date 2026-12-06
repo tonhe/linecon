@@ -12233,6 +12233,37 @@ fn native_items() -> Vec<crate::app::NativeItem> {
         .collect()
 }
 
+/// Current Macs call the ⌘, item "Settings…". Elsewhere it keeps the name the File menu uses.
+#[test]
+fn the_global_settings_item_is_named_settings_on_macos() {
+    let labels: Vec<String> = native_items().into_iter().map(|item| item.label).collect();
+    let (wanted, old) = if cfg!(target_os = "macos") {
+        ("Settings…", "Preferences…")
+    } else {
+        ("Preferences…", "Settings…")
+    };
+    assert!(
+        labels.iter().any(|l| l == wanted),
+        "no {wanted:?} in {labels:?}"
+    );
+    assert!(!labels.iter().any(|l| l == old), "{old:?} is still there");
+}
+
+/// Global settings has had two names, so the palette finds it by either.
+#[test]
+fn the_palette_finds_global_settings_as_settings_or_preferences() {
+    for query in ["settings", "preferences", "prefer"] {
+        let mut h = harness(App::new(location()));
+        h.run_steps(3);
+        h.state_mut().open_palette(query);
+        h.run_steps(3);
+        assert!(
+            h.query_by_label("Global settings").is_some(),
+            "{query:?} does not find Global settings"
+        );
+    }
+}
+
 /// The macOS menu makes check items of exactly those the window's menus can mark, so a mark
 /// shown in one shows in the other.
 #[test]

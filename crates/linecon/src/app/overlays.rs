@@ -2,6 +2,15 @@
 
 use super::*;
 
+/// Another name a command goes by, which the palette also searches: Global settings was
+/// Preferences in the menus.
+fn also_known_as(command: &Command) -> &'static str {
+    match command {
+        Command::GlobalSettings => "preferences",
+        _ => "",
+    }
+}
+
 pub(super) struct PaletteItem {
     pub(super) label: String,
     pub(super) hint: String,
@@ -767,7 +776,9 @@ impl App {
             .iter()
             .filter(|i| {
                 lowered.split_whitespace().all(|w| {
-                    i.label.to_lowercase().contains(w) || i.hint.to_lowercase().contains(w)
+                    i.label.to_lowercase().contains(w)
+                        || i.hint.to_lowercase().contains(w)
+                        || also_known_as(&i.command).contains(w)
                 })
             })
             .collect();
