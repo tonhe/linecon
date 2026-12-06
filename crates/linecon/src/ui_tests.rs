@@ -15886,6 +15886,57 @@ fn a_typed_password_says_it_is_not_saved_until_save_password_is_pressed() {
     assert!(h.query_by_label("Not saved yet").is_none());
 }
 
+fn typed_password_form() -> Harness<'static, App> {
+    let mut app = App::new(location());
+    app.use_vault(Box::<MemoryStore>::default());
+    app.config.add_identity("ops", "netops");
+    app.inspect_root_for_test();
+    let mut h = harness(app);
+    h.run_steps(3);
+    choose_section(&mut h, "Logins");
+    h.get_by_label_contains("ops \u{b7} ").click();
+    h.run_steps(3);
+    h.get_by_role(egui::accesskit::Role::PasswordInput)
+        .scroll_to_me();
+    h.run_steps(3);
+    h.get_by_role(egui::accesskit::Role::PasswordInput).click();
+    h.get_by_role(egui::accesskit::Role::PasswordInput)
+        .type_text("hunter2");
+    h.run_steps(3);
+    h
+}
+
+#[test]
+fn closing_settings_with_a_typed_password_asks_before_dropping_it() {
+    let mut h = typed_password_form();
+    h.get_by_label("Done").click();
+    h.run_steps(3);
+    h.get_by_label_contains("Save the password for");
+    assert!(h.state().sheet_open_for_test(), "the sheet stays open");
+    h.get_by_label("Don't save").click();
+    h.run_steps(3);
+    assert!(!h.state().sheet_open_for_test());
+    assert!(h.query_by_label_contains("Save the password for").is_none());
+    assert!(!h.state().login_has_password_for_test("ops"));
+}
+
+#[test]
+fn the_unsaved_password_question_can_save_or_cancel() {
+    let mut h = typed_password_form();
+    h.get_by_label("Done").click();
+    h.run_steps(3);
+    h.get_by_label("Cancel").click();
+    h.run_steps(3);
+    assert!(h.state().sheet_open_for_test(), "Cancel keeps the sheet");
+    h.get_by_label("Not saved yet");
+    h.get_by_label("Done").click();
+    h.run_steps(3);
+    h.get_by_label("Save").click();
+    h.run_steps(3);
+    assert!(!h.state().sheet_open_for_test());
+    assert!(h.state().login_has_password_for_test("ops"));
+}
+
 fn two_tab_app() -> Harness<'static, App> {
     let s = sample();
     let core_sw = s.core_sw;
