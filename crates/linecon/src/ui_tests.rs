@@ -17112,6 +17112,90 @@ fn a_busy_file_browser_says_so_and_disables_its_buttons() {
     assert!(!is_disabled(&h, "Refresh"));
 }
 
+/// Double-click selects a whole MAC or IPv6 address, and a trailing colon stays out (#204).
+#[test]
+fn double_click_selects_a_whole_mac_or_ipv6_address() {
+    use crate::pane::{Pane, PaneSpec};
+    use crate::terminal_view::{cell_size, PADDING};
+    use alacritty_terminal::index::Point;
+    use std::sync::Arc;
+    let spec = PaneSpec {
+        key_passphrase: None,
+        name: "s".into(),
+        session_id: None,
+        settings: linecon_engine::settings::Settings::raw("demo", 1),
+        policy: AlgorithmPolicy::modern(),
+        log: None,
+        log_at_start: false,
+        scrollback: 100,
+        copy_on_select: false,
+        auto_reconnect: false,
+        accept_weak: false,
+        trust_new_host_keys: false,
+        password: None,
+    };
+    let pane = Arc::new(Pane::offline(spec, Arc::new(|| {})));
+    pane.shared
+        .core
+        .lock()
+        .unwrap()
+        .feed(b"aa:bb:cc:dd:ee:ff 2001:db8::1 fe80:: Password:\r\n");
+    let theme = crate::themes::builtin().remove(0);
+    let cell = std::cell::Cell::new(egui::Vec2::ZERO);
+    let rect = std::cell::Cell::new(egui::Rect::NOTHING);
+    let mut anchor: Option<Point> = None;
+    let shown = pane.clone();
+    let pane_id = egui::Id::unique("pane");
+    let fonts = std::cell::Cell::new(false);
+    let mut h = Harness::new_ui(|ui| {
+        if !fonts.replace(true) {
+            crate::style::install_fonts(ui.ctx(), None);
+            return;
+        }
+        let area = ui.max_rect();
+        let font = egui::FontId::monospace(14.0);
+        cell.set(cell_size(ui, &font));
+        rect.set(area);
+        crate::terminal_view::show(
+            ui,
+            area,
+            pane_id,
+            &shown,
+            &theme,
+            14.0,
+            None,
+            Default::default(),
+            true,
+            &Default::default(),
+            &mut anchor,
+        );
+    });
+    h.run_steps(3);
+    let (c, r) = (cell.get(), rect.get());
+    let y = r.top() + PADDING + c.y / 2.0;
+    let double = |h: &mut Harness<'_>, col: f32| {
+        let pos = egui::pos2(r.left() + PADDING + c.x * col, y);
+        h.hover_at(pos);
+        h.run();
+        for _ in 0..2 {
+            for pressed in [true, false] {
+                h.input_mut().events.push(egui::Event::PointerButton {
+                    pos,
+                    button: egui::PointerButton::Primary,
+                    pressed,
+                    modifiers: egui::Modifiers::NONE,
+                });
+            }
+        }
+        h.run_steps(2);
+        pane.shared.core.lock().unwrap().term.selection_to_string()
+    };
+    assert_eq!(double(&mut h, 7.5).as_deref(), Some("aa:bb:cc:dd:ee:ff"));
+    assert_eq!(double(&mut h, 22.5).as_deref(), Some("2001:db8::1"));
+    assert_eq!(double(&mut h, 33.5).as_deref(), Some("fe80::"));
+    assert_eq!(double(&mut h, 40.5).as_deref(), Some("Password"));
+}
+
 /// A click puts down the start of a selection, and Shift+click extends it to the cell that
 /// is clicked, as in every terminal. Before, Shift+click only cleared the selection.
 #[test]
