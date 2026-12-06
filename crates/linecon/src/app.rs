@@ -674,6 +674,12 @@ pub struct App {
     /// The "Updated to" notice was closed or timed out.
     updated_closed: bool,
     update_rx: Option<std::sync::mpsc::Receiver<UpdateEvent>>,
+    /// How far the running install has got.
+    update_progress: Option<update::Progress>,
+    /// Set to stop the running install before it replaces anything.
+    update_cancel: std::sync::Arc<std::sync::atomic::AtomicBool>,
+    /// The install card is put away while the download carries on.
+    update_hidden: bool,
     update_started: bool,
     /// Frames leave the update thread's result unread, so a test can hold it.
     #[cfg(test)]
@@ -1121,6 +1127,9 @@ impl App {
             updated_shown: None,
             updated_closed: false,
             update_rx: None,
+            update_progress: None,
+            update_cancel: Default::default(),
+            update_hidden: false,
             update_started: false,
             #[cfg(test)]
             update_results_paused: false,

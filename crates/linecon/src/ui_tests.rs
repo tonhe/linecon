@@ -2862,9 +2862,62 @@ fn the_update_notice_closes_and_goes_away_on_its_own() {
     let mut h = harness(app_after_update(&location(), Some("0.0.1"), "0.0.2"));
     h.run_steps(3);
     h.get_by_role_and_label(egui::accesskit::Role::Label, "Updated to linecon0 0.0.2");
-    h.state_mut().age_update_notice_for_test(std::time::Duration::from_secs(60));
+    h.state_mut()
+        .age_update_notice_for_test(std::time::Duration::from_secs(60));
     h.run_steps(3);
     assert!(h.query_by_label_contains("Updated to").is_none());
+}
+
+/// An install says how far the download has got, then that it is verifying (#158).
+#[test]
+fn an_install_shows_its_progress() {
+    use crate::update::Progress;
+    let mut h = harness(app_with_updates(Some(false)));
+    h.state_mut()
+        .report_install_progress_for_test(Progress::Downloading {
+            done: 12_000_000,
+            total: Some(31_000_000),
+        });
+    h.run_steps(3);
+    h.get_by_label_contains("12 MB of 31 MB");
+    h.state_mut()
+        .report_install_progress_for_test(Progress::Verifying);
+    h.run_steps(3);
+    h.get_by_label_contains("Verifying");
+}
+
+/// Cancel stops the install and closes the card, with no error, and Hide puts the card
+/// away until the install is done (#158).
+#[test]
+fn an_install_can_be_cancelled_or_hidden() {
+    use crate::update::Progress;
+    let progress = Progress::Downloading {
+        done: 1_000_000,
+        total: Some(31_000_000),
+    };
+    let mut h = harness(app_with_updates(Some(false)));
+    h.state_mut().report_install_progress_for_test(progress);
+    h.run_steps(3);
+    h.get_by_label("Cancel").click();
+    h.run_steps(3);
+    assert!(h.state().update_cancelled_for_test());
+    assert!(h.query_by_label_contains("Installing").is_none());
+    h.state_mut()
+        .finish_update_install_for_test(Err(crate::update::CANCELLED.to_string()));
+    h.run_steps(3);
+    assert!(h.query_by_label_contains("not installed").is_none());
+    assert!(h.query_by_label_contains("cancelled").is_none());
+
+    let mut h = harness(app_with_updates(Some(false)));
+    h.state_mut().report_install_progress_for_test(progress);
+    h.run_steps(3);
+    h.get_by_label("Hide").click();
+    h.run_steps(3);
+    assert!(h.query_by_label_contains("Installing").is_none());
+    assert!(!h.state().update_cancelled_for_test());
+    h.state_mut().finish_update_install_for_test(Ok(()));
+    h.run_steps(3);
+    h.get_by_role_and_label(egui::accesskit::Role::Label, "linecon0 0.0.2 is ready");
 }
 
 /// Un-notarized Mac releases, for one, can only be installed by hand.

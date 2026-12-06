@@ -34,6 +34,10 @@ pub(super) enum UpdateChoice {
     Skip(String),
     Dismiss,
     Restart,
+    /// Puts the install card away while the download carries on.
+    Hide,
+    /// Stops the install before it replaces anything.
+    Cancel,
 }
 
 /// How a button on the update notice is drawn.
@@ -51,7 +55,18 @@ pub(super) enum UpdateEvent {
         manual: bool,
         result: Result<Option<update::Offer>, String>,
     },
+    /// How far an install has got. More follow.
+    Progress(update::Progress),
     Installed(Result<(), String>),
+}
+
+/// A size in bytes as people read it on a download.
+fn megabytes(bytes: u64) -> String {
+    if bytes < 1_000_000 {
+        format!("{} KB", bytes.div_ceil(1000))
+    } else {
+        format!("{} MB", (bytes + 500_000) / 1_000_000)
+    }
 }
 
 /// What the program-wide settings are called where the user finds them.
@@ -110,10 +125,26 @@ impl App {
         self.update_rx = Some(rx);
         let repaint = self.repaint.clone();
         self.update_state = UpdateState::Installing(offer.clone());
+        self.update_progress = None;
+        self.update_hidden = false;
+        self.update_cancel = Default::default();
+        let cancel = self.update_cancel.clone();
         std::thread::spawn(move || {
+            let progress_tx = tx.clone();
+            let progress_repaint = repaint.clone();
+            let mut report = move |progress| {
+                let _ = progress_tx.send(UpdateEvent::Progress(progress));
+                if let Some(repaint) = &progress_repaint {
+                    repaint();
+                }
+            };
+            let mut watch = update::Watch {
+                cancel: &cancel,
+                progress: &mut report,
+            };
             let result = update::program_path()
                 .map_err(|e| e.to_string())
-                .and_then(|exe| update::install(&offer, &exe));
+                .and_then(|exe| update::install_watched(&offer, &exe, &mut watch));
             let _ = tx.send(UpdateEvent::Installed(result));
             if let Some(repaint) = repaint {
                 repaint();
@@ -133,11 +164,15 @@ impl App {
         if self.update_results_paused {
             return;
         }
-        let Some(event) = self.update_rx.as_ref().and_then(|rx| rx.try_recv().ok()) else {
+        while let Some(event) = self.update_rx.as_ref().and_then(|rx| rx.try_recv().ok()) {
+            if let UpdateEvent::Progress(progress) = event {
+                self.update_progress = Some(progress);
+                continue;
+            }
+            self.update_rx = None;
+            self.finish_update_step(event);
             return;
-        };
-        self.update_rx = None;
-        self.finish_update_step(event);
+        }
     }
 
     pub(super) fn finish_update_step(&mut self, event: UpdateEvent) {
@@ -173,11 +208,17 @@ impl App {
                 }
                 Err(_) => {}
             },
+            UpdateEvent::Progress(progress) => {
+                self.update_state = state;
+                self.update_progress = Some(progress);
+            }
             UpdateEvent::Installed(Ok(())) => {
                 if let UpdateState::Installing(offer) = state {
                     self.update_state = UpdateState::Installed(offer);
                 }
             }
+            // Asked for, so not a failure. The offer comes back at the next check.
+            UpdateEvent::Installed(Err(e)) if e == update::CANCELLED => {}
             UpdateEvent::Installed(Err(e)) => match state {
                 UpdateState::Installing(offer) => {
                     let reason = e.trim().trim_end_matches('.');
@@ -228,10 +269,24 @@ impl App {
                 format!("linecon0 {} is available", offer.version),
                 "This one has to be installed by hand from the download page.".to_string(),
             ),
-            UpdateState::Installing(offer) => (
-                format!("Installing linecon0 {}", offer.version),
-                "Downloading and verifying. Your sessions keep running.".to_string(),
-            ),
+            UpdateState::Installing(_) if self.update_hidden => return None,
+            UpdateState::Installing(offer) => {
+                let step = match self.update_progress {
+                    None => "Downloading".to_string(),
+                    Some(update::Progress::Downloading {
+                        done,
+                        total: Some(total),
+                    }) => format!("{} of {}", megabytes(done), megabytes(total)),
+                    Some(update::Progress::Downloading { done, total: None }) => {
+                        format!("{} downloaded", megabytes(done))
+                    }
+                    Some(update::Progress::Verifying) => "Verifying".to_string(),
+                };
+                (
+                    format!("Installing linecon0 {}", offer.version),
+                    format!("{step}. Your sessions keep running."),
+                )
+            }
             UpdateState::Installed(offer) => (
                 format!("linecon0 {} is ready", offer.version),
                 format!("It starts the next time you open linecon0.{closes}"),
@@ -241,7 +296,10 @@ impl App {
                 message.clone(),
             ),
             // Quieter than any of the above, so it waits behind them.
-            _ => (format!("Updated to linecon0 {}", self.updated_to()?), String::new()),
+            _ => (
+                format!("Updated to linecon0 {}", self.updated_to()?),
+                String::new(),
+            ),
         })
     }
 
@@ -282,6 +340,10 @@ impl App {
                 choices.push(("Later", UpdateChoice::Dismiss, Plain));
                 choices
             }
+            UpdateState::Installing(_) => vec![
+                ("Hide", UpdateChoice::Hide, Plain),
+                ("Cancel", UpdateChoice::Cancel, Plain),
+            ],
             UpdateState::Installed(_) => vec![
                 ("Restart now", UpdateChoice::Restart, Main),
                 ("Later", UpdateChoice::Dismiss, Plain),
@@ -334,6 +396,8 @@ impl App {
                 UpdateChoice::Skip(version) => format!("Updates: skip linecon0 {version}"),
                 UpdateChoice::Restart => "Restart to finish updating".to_string(),
                 UpdateChoice::Dismiss => format!("Updates: {}", label.to_lowercase()),
+                UpdateChoice::Hide => "Updates: hide the download".to_string(),
+                UpdateChoice::Cancel => "Updates: cancel the update".to_string(),
             })
             .collect()
     }
@@ -355,7 +419,9 @@ impl App {
             UpdateState::Idle | UpdateState::Checking | UpdateState::Waiting(_)
         ) && self.config.update_checks.is_some();
         if quiet {
-            let shown = *self.updated_shown.get_or_insert_with(std::time::Instant::now);
+            let shown = *self
+                .updated_shown
+                .get_or_insert_with(std::time::Instant::now);
             let left = UPDATED_NOTICE_FOR.saturating_sub(shown.elapsed());
             if left.is_zero() {
                 self.updated_closed = true;
@@ -392,7 +458,18 @@ impl App {
                         }
                     }
                     if installing {
-                        ui.spinner();
+                        match self.update_progress {
+                            Some(update::Progress::Downloading {
+                                done,
+                                total: Some(total),
+                            }) if total > 0 => {
+                                let part = done as f32 / total as f32;
+                                ui.add(egui::ProgressBar::new(part).desired_width(160.0));
+                            }
+                            _ => {
+                                ui.spinner();
+                            }
+                        }
                     }
                     ui.with_layout(egui::Layout::top_down(Align::Min), |ui| {
                         ui.label(RichText::new(&title).strong());
@@ -441,6 +518,15 @@ impl App {
                         self.updated_closed = true;
                     }
                 }
+            }
+            UpdateChoice::Hide => self.update_hidden = true,
+            UpdateChoice::Cancel => {
+                // The thread stops at its next chunk and reports back, and only then does
+                // the state go back to idle. Should it already be past the last point it
+                // can stop, the "is ready" card says so.
+                self.update_cancel
+                    .store(true, std::sync::atomic::Ordering::SeqCst);
+                self.update_hidden = true;
             }
             UpdateChoice::Restart => {
                 // The new copy reads the file as soon as it starts.

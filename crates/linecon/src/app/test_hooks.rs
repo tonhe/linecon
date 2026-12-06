@@ -203,11 +203,33 @@ impl App {
             "pause the update results before the thread starts"
         );
         let rx = self.update_rx.take().expect("no update thread is running");
-        let event = rx.recv().expect("the update thread sent nothing");
+        let event = rx
+            .iter()
+            .find(|event| !matches!(event, UpdateEvent::Progress(_)))
+            .expect("the update thread sent nothing");
         let (tx, rx) = std::sync::mpsc::channel();
         tx.send(event).expect("the channel is open");
         self.update_rx = Some(rx);
         self.update_results_paused = false;
+    }
+
+    /// Starts a pretend install of 0.0.2 if none is running, and reports how far it got.
+    pub fn report_install_progress_for_test(&mut self, progress: crate::update::Progress) {
+        if !matches!(self.update_state, UpdateState::Installing(_)) {
+            self.offer_update("0.0.2", true);
+            let UpdateState::Offered(offer) =
+                std::mem::replace(&mut self.update_state, UpdateState::Idle)
+            else {
+                unreachable!()
+            };
+            self.update_state = UpdateState::Installing(offer);
+        }
+        self.finish_update_step(UpdateEvent::Progress(progress));
+    }
+
+    /// Whether the running install has been asked to stop.
+    pub fn update_cancelled_for_test(&self) -> bool {
+        self.update_cancel.load(std::sync::atomic::Ordering::SeqCst)
     }
 
     /// Delivers the outcome of an install, as the install thread would. Like a real

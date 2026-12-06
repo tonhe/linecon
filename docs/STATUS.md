@@ -175,6 +175,7 @@
 - An update offer has a What's new link to the release notes. It, and Open download page while Update is on offer, leave the offer open (#159).
 - Global settings has "Check for updates when linecon0 starts". Ticking or unticking it also answers the first run question, which now says the choice can be changed there (#157).
 - The first start after an update shows "Updated to linecon0 X" with a What's new link. It closes with Close or on its own after 20 seconds, and does not come back (#160).
+- Installing an update shows a bar with "12 MB of 31 MB", then "Verifying". Cancel stops it before anything is replaced, and Hide puts the card away until the update is ready (#158).
 - While an update notice shows, the command palette lists its choices first, so it can be answered without the mouse. The notice is named by its title for screen readers (#161).
 - The Jump host field suggests saved SSH sessions by name and address as you type. The stored text is still `user@host:port` (#339).
 - Send Break has a shortcut: Ctrl+Shift+J (Cmd+J on macOS), shown in the Session menu and the command palette. Holding the keys sends one break, not a stream, and the keys are not sent to the device (#309).
