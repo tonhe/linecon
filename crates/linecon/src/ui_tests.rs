@@ -17112,6 +17112,110 @@ fn a_busy_file_browser_says_so_and_disables_its_buttons() {
     assert!(!is_disabled(&h, "Refresh"));
 }
 
+/// A click puts down the start of a selection, and Shift+click extends it to the cell that
+/// is clicked, as in every terminal. Before, Shift+click only cleared the selection.
+#[test]
+fn shift_click_extends_a_selection_from_the_last_click() {
+    use crate::pane::{Pane, PaneSpec};
+    use crate::terminal_view::{cell_size, PADDING};
+    use alacritty_terminal::index::Point;
+    use std::sync::Arc;
+    let spec = PaneSpec {
+        key_passphrase: None,
+        name: "s".into(),
+        session_id: None,
+        settings: linecon_engine::settings::Settings::raw("demo", 1),
+        policy: AlgorithmPolicy::modern(),
+        log: None,
+        log_at_start: false,
+        scrollback: 100,
+        copy_on_select: false,
+        auto_reconnect: false,
+        accept_weak: false,
+        trust_new_host_keys: false,
+        password: None,
+    };
+    let pane = Arc::new(Pane::offline(spec, Arc::new(|| {})));
+    pane.shared
+        .core
+        .lock()
+        .unwrap()
+        .feed(b"alpha beta gamma\r\nsecond line\r\n");
+    let theme = crate::themes::builtin().remove(0);
+    let cell = std::cell::Cell::new(egui::Vec2::ZERO);
+    let rect = std::cell::Cell::new(egui::Rect::NOTHING);
+    let mut anchor: Option<Point> = None;
+    let shown = pane.clone();
+    let pane_id = egui::Id::unique("pane");
+    let fonts = std::cell::Cell::new(false);
+    let mut h = Harness::new_ui(|ui| {
+        if !fonts.replace(true) {
+            crate::style::install_fonts(ui.ctx(), None);
+            return;
+        }
+        let area = ui.max_rect();
+        let font = egui::FontId::monospace(14.0);
+        cell.set(cell_size(ui, &font));
+        rect.set(area);
+        crate::terminal_view::show(
+            ui,
+            area,
+            pane_id,
+            &shown,
+            &theme,
+            14.0,
+            None,
+            Default::default(),
+            true,
+            &Default::default(),
+            &mut anchor,
+        );
+    });
+    h.run_steps(3);
+    let (cell, rect) = (cell.get(), rect.get());
+    let y = rect.top() + PADDING + cell.y / 2.0;
+    let at = |col: f32| egui::pos2(rect.left() + PADDING + cell.x * col + 1.0, y);
+    let click = |h: &mut Harness<'_>, pos: egui::Pos2, shift: bool| {
+        let modifiers = if shift {
+            egui::Modifiers::SHIFT
+        } else {
+            egui::Modifiers::NONE
+        };
+        h.hover_at(pos);
+        h.run();
+        h.input_mut()
+            .events
+            .push(egui::Event::ModifiersChanged(modifiers));
+        h.step();
+        for pressed in [true, false] {
+            h.input_mut().events.push(egui::Event::PointerButton {
+                pos,
+                button: egui::PointerButton::Primary,
+                pressed,
+                modifiers,
+            });
+            h.step();
+        }
+        h.input_mut()
+            .events
+            .push(egui::Event::ModifiersChanged(egui::Modifiers::NONE));
+        h.run_steps(2);
+    };
+    // "beta" starts in column 6 and "gamma" ends in column 15.
+    click(&mut h, at(6.0), false);
+    assert_eq!(
+        pane.shared.core.lock().unwrap().term.selection_to_string(),
+        None
+    );
+    click(&mut h, at(15.8), true);
+    let text = pane.shared.core.lock().unwrap().term.selection_to_string();
+    assert_eq!(text.as_deref(), Some("beta gamma"));
+    // A second Shift+click moves the end and keeps the start.
+    click(&mut h, at(9.8), true);
+    let text = pane.shared.core.lock().unwrap().term.selection_to_string();
+    assert_eq!(text.as_deref(), Some("beta"));
+}
+
 /// A click on the host key card counts from the first frame the card is drawn, as the
 /// desktop checks click as soon as the button is in the accessibility tree (#547).
 #[test]
