@@ -868,6 +868,21 @@ impl App {
         self.error.clone()
     }
 
+    /// The tooltip of the error shown now.
+    pub fn error_detail_for_test(&self) -> Option<String> {
+        self.error_detail
+            .as_ref()
+            .filter(|(message, _)| self.error.as_ref() == Some(message))
+            .map(|(_, detail)| detail.clone())
+    }
+
+    /// Makes the error shown now look `age` older.
+    pub fn age_error_for_test(&mut self, age: std::time::Duration) {
+        if let Some((_, since)) = &mut self.error_expires {
+            *since -= age;
+        }
+    }
+
     pub fn ask_paste_for_test(&mut self, text: &str) {
         if let Some(id) = self.focused_pane() {
             self.paste_confirm = Some((id, text.to_string()));
@@ -1185,7 +1200,13 @@ impl App {
     }
 
     pub fn import_bundle_for_test(&mut self, text: &str) {
-        self.import_bundle(text);
+        match self.add_bundle(text) {
+            Ok(notice) => {
+                self.error = None;
+                self.info = Some(notice);
+            }
+            Err(e) => self.error = Some(format!("Could not import: {e}")),
+        }
     }
 
     pub fn demo_session_login_password(&self, id: Id) -> Option<String> {
