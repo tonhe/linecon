@@ -142,11 +142,20 @@ pub(super) fn menu_columns(updates: bool, passphrase: bool) -> Vec<MenuColumn> {
         app.push(item("Check for Updates…", None, Command::CheckForUpdates));
     }
     app.push(None);
-    app.push(item(
-        "Preferences…",
-        Some(Chord::Command(",")),
-        Command::GlobalSettings,
-    ));
+    // Current Macs call this item Settings; the File menu elsewhere keeps Preferences.
+    app.push(if cfg!(target_os = "macos") {
+        item(
+            "Settings…",
+            Some(Chord::Command(",")),
+            Command::GlobalSettings,
+        )
+    } else {
+        item(
+            "Preferences…",
+            Some(Chord::Command(",")),
+            Command::GlobalSettings,
+        )
+    });
     if passphrase {
         app.push(item("Change Passphrase…", None, Command::ChangePassphrase));
     }

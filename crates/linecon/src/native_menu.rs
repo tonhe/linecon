@@ -106,8 +106,16 @@ mod platform {
         let menu = Menu::new();
         let mut items = Vec::new();
         let mut quit = None;
+        let mut window_menu = None;
         for (index, (title, entries)) in columns.into_iter().enumerate() {
             let submenu = Submenu::new(title, true);
+            if title == "Window" {
+                // macOS's own window items, as in other Mac programs. Cmd+M is no shortcut of
+                // the app's, so the menu taking it costs the session nothing.
+                let _ = submenu.append(&PredefinedMenuItem::minimize(None));
+                let _ = submenu.append(&PredefinedMenuItem::maximize(None));
+                let _ = submenu.append(&PredefinedMenuItem::separator());
+            }
             for entry in entries {
                 let _ = match entry {
                     None => submenu.append(&PredefinedMenuItem::separator()),
@@ -136,6 +144,14 @@ mod platform {
                 let moves = Submenu::new("Move Tab to Window", false);
                 let _ = submenu.append(&moves);
                 MOVE_MENU.with(|cell| *cell.borrow_mut() = Some(moves));
+                let _ = submenu.append(&PredefinedMenuItem::separator());
+                let _ = submenu.append(&PredefinedMenuItem::bring_all_to_front(None));
+                window_menu = Some(submenu.clone());
+            }
+            if title == "View" {
+                // AppKit names it Enter or Exit Full Screen as the window is.
+                let _ = submenu.append(&PredefinedMenuItem::separator());
+                let _ = submenu.append(&PredefinedMenuItem::fullscreen(Some("Enter Full Screen")));
             }
             if index == 0 {
                 let _ = submenu.append(&PredefinedMenuItem::separator());
@@ -163,6 +179,10 @@ mod platform {
             items.push((Item::Plain(item), true));
         }
         menu.init_for_nsapp();
+        // macOS lists the open windows under it, and only once the bar is installed.
+        if let Some(window_menu) = window_menu {
+            window_menu.set_as_windows_menu_for_nsapp();
+        }
         ITEMS.with(|cell| *cell.borrow_mut() = items);
         // The bar lasts as long as the program.
         std::mem::forget(menu);

@@ -43,6 +43,9 @@
   on that side instead, and the tab closes. The half it will take is shaded while hovering.
   The macOS menu bar's Window menu has Move Tab to Window too, with one item for each other
   window, kept current as windows open and close. CI checks it in the real macOS menu bar.
+  It also has Minimize (Cmd+M), Zoom, Bring All to Front and the list of open windows, View ends
+  with Enter Full Screen (Ctrl+Cmd+F), and the app menu's Cmd+, item is called Settings…, as on
+  current Macs (#162, #164). The palette finds Global settings as "settings" or "preferences".
   Panes not on screen in the window in front (windows behind it, tabs behind others) redraw
   their output about 20 times a second at most, so busy windows in the back do not slow typing.
 
@@ -51,7 +54,7 @@
 - Saved identities: username, key file, agent and password, inherited through folders. Passwords
   use the OS store, or a passphrase-encrypted file in portable mode, and are answered once. A forgotten passphrase can be given up: "Forgot the passphrase?" in the
   unlock prompt, after a confirmation, moves the file aside (kept) and clears the saved-password marks.
-  Change passphrase… (palette, and the menu by Preferences) gives that file a new passphrase,
+  Change passphrase… (palette, and the menu by Preferences, or Settings on macOS) gives that file a new passphrase,
   in the same format, so older versions still open it.
 - A login's key passphrase can be saved the same way: tick "Remember this passphrase" in the key prompt, and it is
   saved once the session connects. It is not offered through a jump host or for a quick connect. If a saved one stops

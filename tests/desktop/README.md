@@ -64,7 +64,10 @@ Command+T opens the new tab picker, Command+K opens the finder with the keyboard
 Command+V and Command+C paste into and copy from that field, Command+I opens Session Settings,
 and Command+O brings the Session Manager window to the front with the keyboard in its search.
 That last check reads the Session Manager's own accessibility tree, which eframe only builds for
-the main window without the patch in `vendor/eframe`.
+the main window without the patch in `vendor/eframe`. The items every Mac program has are
+checked too: Settings… (Command+,) in the app menu, Minimize (Command+M), Zoom and Bring All to
+Front in Window, and Enter Full Screen (Control+Command+F) in View. With the Session Manager in
+front, Window lists it, Command+M minimizes it, and choosing it from Window brings it back.
 
 A second start opens two raw sessions against `fake_device.py`. Session > Reconnect is enabled
 and Log Session's check mark follows each click. Window > Move Tab to New Window opens a second
