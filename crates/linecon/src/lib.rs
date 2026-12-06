@@ -35,6 +35,8 @@ mod themes;
 #[cfg(test)]
 mod ui_tests;
 mod update;
+#[cfg(feature = "update-test-feed")]
+mod update_test;
 #[cfg(windows)]
 mod windows_cli;
 
@@ -63,6 +65,10 @@ pub fn run(build: Build) -> ! {
         .skip(1)
         .filter(|a| !a.starts_with("-psn_"))
         .collect();
+    #[cfg(feature = "update-test-feed")]
+    if let Some(code) = run_update_test(&args) {
+        std::process::exit(code);
+    }
     if let ["--smoke-test", file] = args.iter().map(String::as_str).collect::<Vec<_>>()[..] {
         std::process::exit(run_window(Some(file.into()), None));
     }
@@ -81,6 +87,20 @@ pub fn run(build: Build) -> ! {
     }
     hide_own_console();
     std::process::exit(run_window(None, None));
+}
+
+/// Test builds only: `--test-update <report>` runs a real update without the window, and a
+/// start with `LINECON_TEST_START_REPORT` set reports itself and stops before the window.
+#[cfg(feature = "update-test-feed")]
+fn run_update_test(args: &[String]) -> Option<i32> {
+    if let ["--test-update", report] = args.iter().map(String::as_str).collect::<Vec<_>>()[..] {
+        return Some(update_test::run_test_update(std::path::Path::new(report)));
+    }
+    let report = std::env::var_os("LINECON_TEST_START_REPORT")?;
+    if !args.is_empty() || report.is_empty() {
+        return None;
+    }
+    Some(update_test::start_report(std::path::Path::new(&report)))
 }
 
 /// OpenGL is the lighter of the two and the usual default. Windows starts with

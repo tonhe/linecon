@@ -1,0 +1,80 @@
+name: Self-update
+
+# A real update between two test builds, served from this machine. Nothing is published, and no
+# real release or key is used. See tests/update/README.md.
+on:
+  push:
+    branches: [main, "ci/**"]
+  pull_request:
+  workflow_dispatch:
+
+# The same rule as ci.yml: a new push to a pull request cancels its older run.
+concurrency:
+  group: ${{ github.workflow }}-${{ github.event_name == 'pull_request' && github.event.pull_request.number || github.sha }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+env:
+  CARGO_TERM_COLOR: always
+  MACOSX_DEPLOYMENT_TARGET: "11.0"
+
+jobs:
+  self-update:
+    name: self-update ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-22.04, windows-2022, macos-15]
+    runs-on: ${{ matrix.os }}
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+      # Runs the check only when something it covers changed, but always reports a result, so a
+      # required check is never left missing.
+      - name: Does this change touch updates
+        id: relevant
+        env:
+          BASE_REF: ${{ github.base_ref }}
+        run: |
+          if [ "$GITHUB_EVENT_NAME" = workflow_dispatch ] || [ "$GITHUB_REF" = refs/heads/main ]; then
+            echo "run=yes" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+          base="origin/${BASE_REF:-main}"
+          changed=$(git diff --name-only "$base...HEAD")
+          if printf '%s\n' "$changed" | grep -Eq '^(crates/linecon/src/(update|update_test|lib|windows_cli)\.rs|crates/linecon/src/app/updates\.rs|crates/[^/]+/build\.rs|(.*/)?Cargo\.toml|Cargo\.lock|packaging/|tests/update/|\.github/workflows/)'; then
+            echo "run=yes" >> "$GITHUB_OUTPUT"
+          else
+            echo "nothing here touches updates"
+            echo "run=no" >> "$GITHUB_OUTPUT"
+          fi
+      - uses: dtolnay/rust-toolchain@ff7f6a3374ce205788da40198ec918bd5d67aea7 # 1.99.0
+        if: steps.relevant.outputs.run == 'yes'
+        with:
+          components: clippy
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
+        if: steps.relevant.outputs.run == 'yes'
+      - name: Clippy with the test hooks
+        if: steps.relevant.outputs.run == 'yes'
+        run: cargo clippy -p linecon --all-targets --locked --features update-test-feed -- -D warnings
+      - name: Unit tests with the test hooks
+        if: steps.relevant.outputs.run == 'yes'
+        run: cargo test -p linecon --lib --locked --features update-test-feed
+      - name: A real update, and the refusals
+        if: steps.relevant.outputs.run == 'yes'
+        run: |
+          python=python3
+          if [ "$RUNNER_OS" = Windows ]; then python=python; fi
+          "$python" tests/update/self_update.py
+      - name: The release check refuses this test build
+        if: steps.relevant.outputs.run == 'yes'
+        run: |
+          program=target/release/linecon
+          if [ "$RUNNER_OS" = Windows ]; then program=target/release/linecon.exe; fi
+          if sh packaging/no-test-feed.sh "$program"; then
+            echo "packaging/no-test-feed.sh passed a test build" >&2
+            exit 1
+          fi

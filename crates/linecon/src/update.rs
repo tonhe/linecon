@@ -552,7 +552,7 @@ fn exe_from_tarball(data: &[u8]) -> Result<Vec<u8>, String> {
     Err("the update archive has no program in it".to_string())
 }
 
-fn old_path(exe: &Path) -> PathBuf {
+pub(crate) fn old_path(exe: &Path) -> PathBuf {
     let mut name = exe.file_name().unwrap_or_default().to_os_string();
     name.push(".old");
     exe.with_file_name(name)
