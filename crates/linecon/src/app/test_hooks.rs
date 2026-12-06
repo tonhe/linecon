@@ -460,8 +460,9 @@ impl App {
     }
 
     /// Puts a canned listing in the focused pane's file browser, for screenshots.
-    pub fn demo_files(&mut self, sftp: SftpPane) {
+    pub fn demo_files(&mut self, mut sftp: SftpPane) {
         let id = self.focused_pane().unwrap();
+        sftp.device = self.panes[&id].pane.spec.name.clone();
         self.panes.get_mut(&id).unwrap().sftp = Some(sftp);
     }
 
