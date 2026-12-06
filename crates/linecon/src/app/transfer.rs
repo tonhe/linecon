@@ -452,6 +452,33 @@ impl App {
         (sessions, folders, global)
     }
 
+    /// Gives an imported scheme a new name. Whatever used it follows the new name.
+    pub(super) fn rename_imported_theme(&mut self, old: &str, new: &str) {
+        self.renaming_theme = None;
+        let new = new.trim();
+        if new == old {
+            return;
+        }
+        if self.themes.iter().any(|t| t.name == new) {
+            self.error = Some(format!("A theme named \"{new}\" already exists."));
+            return;
+        }
+        if let Err(e) = themes::rename_in_dir(&self.location.themes_dir(), old, new) {
+            self.error = Some(format!("Could not rename the theme \"{old}\": {e}"));
+            return;
+        }
+        for t in self.themes.iter_mut().filter(|t| t.name == old) {
+            t.name = new.to_string();
+        }
+        rename_theme_users(&mut self.config.nodes, old, new);
+        if self.config.settings.theme.as_deref() == Some(old) {
+            self.config.settings.theme = Some(new.to_string());
+        }
+        self.dirty = true;
+        self.info = Some(format!("Renamed the theme \"{old}\" to \"{new}\"."));
+        self.error = None;
+    }
+
     /// Deletes an imported scheme. What used it goes back to its inherited theme, and the
     /// global setting back to the default, so no saved name points at nothing.
     pub(super) fn remove_imported_theme(&mut self, name: &str) {
@@ -494,6 +521,24 @@ fn count_theme_users(nodes: &[Node], name: &str, sessions: &mut usize, folders: 
             Node::Folder(f) => {
                 *folders += usize::from(f.settings.theme.as_deref() == Some(name));
                 count_theme_users(&f.children, name, sessions, folders);
+            }
+        }
+    }
+}
+
+fn rename_theme_users(nodes: &mut [Node], old: &str, new: &str) {
+    for node in nodes {
+        match node {
+            Node::Session(s) => {
+                if s.settings.theme.as_deref() == Some(old) {
+                    s.settings.theme = Some(new.to_string());
+                }
+            }
+            Node::Folder(f) => {
+                if f.settings.theme.as_deref() == Some(old) {
+                    f.settings.theme = Some(new.to_string());
+                }
+                rename_theme_users(&mut f.children, old, new);
             }
         }
     }

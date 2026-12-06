@@ -3,6 +3,7 @@
 //! Vulkan driver, and is how the README images are produced.
 
 use std::path::PathBuf;
+
 use std::time::Duration;
 
 use egui_kittest::kittest::Queryable;
@@ -19033,4 +19034,110 @@ fn disconnect_keeps_the_tab_and_its_text_until_reconnect() {
         h.step();
         std::thread::sleep(Duration::from_millis(20));
     }
+}
+
+/// The Theme list marks each row Light or Dark (#286).
+#[test]
+fn the_theme_list_marks_light_and_dark_themes() {
+    let mut app = App::new(location());
+    app.inspect_root_for_test();
+    let mut h = harness(app);
+    h.run_steps(3);
+    h.get_by_label("Terminal").click();
+    h.run_steps(3);
+    // Labels the settings page has anyway, with the list shut.
+    let (light_before, dark_before) = (
+        h.query_all_by_label("Light").count(),
+        h.query_all_by_label("Dark").count(),
+    );
+    h.get_by_label("Theme").click();
+    h.run_steps(4);
+    let all = crate::themes::builtin();
+    let light = all.iter().filter(|t| t.light).count();
+    let dark = all.len() - light;
+    assert!(light > 0 && dark > 0);
+    let count = |label: &str| h.query_all_by_label(label).count();
+    assert_eq!(count("Light") - light_before, light);
+    assert_eq!(count("Dark") - dark_before, dark);
+}
+
+/// A palette theme entry says whether the theme is light or dark, so searching "dark" finds them.
+#[test]
+fn palette_theme_entries_say_light_or_dark() {
+    let h = harness(App::new(location()));
+    let hints = h.state().palette_hints_for_test();
+    let hint_of = |label: &str| {
+        hints
+            .iter()
+            .find(|(l, _)| l.starts_with(label))
+            .map(|(_, hint)| hint.clone())
+    };
+    assert_eq!(
+        hint_of("Global theme: Catppuccin Latte").as_deref(),
+        Some("Light")
+    );
+    assert_eq!(hint_of("Global theme: Dracula").as_deref(), Some("Dark"));
+}
+
+/// An imported scheme is renamed in the global settings, and what used it follows the new name (#287).
+#[test]
+fn an_imported_scheme_can_be_renamed_and_what_used_it_follows() {
+    let (mut h, id, dir) = settings_with_imported_scheme("rename");
+    h.state_mut().config.overrides_mut(id).unwrap().theme = Some("Campbell".into());
+    h.get_by_label("Rename").scroll_to_me();
+    h.run_steps(3);
+    h.get_by_label("Rename").click();
+    h.run_steps(3);
+    let field = h.get_by_label("New name for Campbell");
+    field.focus();
+    h.run_steps(2);
+    h.get_by_label("New name for Campbell").type_text("Console");
+    h.run_steps(2);
+    h.get_by_label("Save name").click();
+    h.run_steps(3);
+    assert_eq!(h.state().config.settings.theme.as_deref(), Some("Console"));
+    assert_eq!(
+        h.state_mut()
+            .config
+            .overrides_mut(id)
+            .unwrap()
+            .theme
+            .as_deref(),
+        Some("Console")
+    );
+    let labels = h.state().palette_labels_for_test();
+    assert!(labels
+        .iter()
+        .any(|l| l.starts_with("Global theme: Console")));
+    assert!(!labels
+        .iter()
+        .any(|l| l.starts_with("Global theme: Campbell (") || l == "Global theme: Campbell"));
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// A name that another theme already has is refused, and nothing changes.
+#[test]
+fn renaming_a_scheme_to_a_taken_name_is_refused() {
+    let (mut h, _, dir) = settings_with_imported_scheme("rename-taken");
+    h.get_by_label("Rename").scroll_to_me();
+    h.run_steps(3);
+    h.get_by_label("Rename").click();
+    h.run_steps(3);
+    h.get_by_label("New name for Campbell").focus();
+    h.run_steps(2);
+    h.key_press_modifiers(egui::Modifiers::COMMAND, egui::Key::A);
+    h.get_by_label("New name for Campbell").type_text("Nord");
+    h.run_steps(2);
+    h.get_by_label("Save name").click();
+    h.run_steps(3);
+    assert!(h
+        .state()
+        .error_for_test()
+        .is_some_and(|e| e.contains("already")));
+    assert!(h
+        .state()
+        .palette_labels_for_test()
+        .iter()
+        .any(|l| l.starts_with("Global theme: Campbell")));
+    let _ = std::fs::remove_dir_all(&dir);
 }
