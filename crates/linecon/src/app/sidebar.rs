@@ -1183,53 +1183,60 @@ impl App {
             });
             // Read first: the modal takes Escape for itself.
             let keep_key = ui.input(|i| i.key_pressed(Key::Escape));
-            egui::Modal::new(egui::Id::unique("linecon-confirm-delete")).show(ui.ctx(), |ui| {
-                ui.set_width(340.0);
-                ui.label(RichText::new(question).size(15.0));
-                ui.add_space(4.0);
-                if let Some(line) = &open_line {
-                    ui.label(RichText::new(line).color(chrome.muted));
+            super::overlays::window_dialog(ui.ctx(), egui::Id::unique("linecon-confirm-delete"))
+                .show(ui.ctx(), |ui| {
+                    ui.set_width(340.0);
+                    ui.label(RichText::new(question).size(15.0));
                     ui.add_space(4.0);
-                }
-                ui.label(RichText::new("This cannot be undone.").color(chrome.muted));
-                ui.add_space(12.0);
-                let delete = egui::Button::new(RichText::new("Delete").color(chrome.danger));
-                let (delete, keep) = super::overlays::confirm_buttons(ui, delete, "Keep");
-                if delete.clicked() {
-                    actions.push(TreeAction::Delete(id));
-                }
-                // Enter takes the harmless answer.
-                if ui.memory(|m| m.focused().is_none()) {
-                    keep.request_focus();
-                }
-                if keep.clicked() || keep_key {
-                    self.pending_delete = None;
-                }
-            });
+                    if let Some(line) = &open_line {
+                        ui.label(RichText::new(line).color(chrome.muted));
+                        ui.add_space(4.0);
+                    }
+                    ui.label(RichText::new("This cannot be undone.").color(chrome.muted));
+                    ui.add_space(12.0);
+                    let delete = egui::Button::new(RichText::new("Delete").color(chrome.danger));
+                    let (delete, keep) =
+                        super::overlays::confirm_buttons(ui, delete, "Keep", chrome);
+                    if delete.clicked() {
+                        actions.push(TreeAction::Delete(id));
+                    }
+                    // Enter takes the harmless answer.
+                    if ui.memory(|m| m.focused().is_none()) {
+                        keep.request_focus();
+                    }
+                    if keep.clicked() || keep_key {
+                        self.pending_delete = None;
+                    }
+                });
         }
         if let Some(id) = self.pending_connect_all {
             let ids = self.direct_sessions(id);
             let keep_key = ui.input(|i| i.key_pressed(Key::Escape));
-            egui::Modal::new(egui::Id::unique("linecon-confirm-connect-all")).show(
+            super::overlays::window_dialog(
                 ui.ctx(),
-                |ui| {
-                    ui.set_width(340.0);
-                    ui.label(RichText::new(format!("Open {} sessions?", ids.len())).size(15.0));
-                    ui.add_space(12.0);
-                    let (open, cancel) =
-                        super::overlays::confirm_buttons(ui, egui::Button::new("Open"), "Cancel");
-                    if open.clicked() {
-                        actions.push(TreeAction::ConnectAllNow(id));
-                    }
-                    // Enter takes the harmless answer.
-                    if ui.memory(|m| m.focused().is_none()) {
-                        cancel.request_focus();
-                    }
-                    if cancel.clicked() || keep_key {
-                        self.pending_connect_all = None;
-                    }
-                },
-            );
+                egui::Id::unique("linecon-confirm-connect-all"),
+            )
+            .show(ui.ctx(), |ui| {
+                ui.set_width(340.0);
+                ui.label(RichText::new(format!("Open {} sessions?", ids.len())).size(15.0));
+                ui.add_space(12.0);
+                let (open, cancel) = super::overlays::confirm_buttons(
+                    ui,
+                    egui::Button::new("Open"),
+                    "Cancel",
+                    chrome,
+                );
+                if open.clicked() {
+                    actions.push(TreeAction::ConnectAllNow(id));
+                }
+                // Enter takes the harmless answer.
+                if ui.memory(|m| m.focused().is_none()) {
+                    cancel.request_focus();
+                }
+                if cancel.clicked() || keep_key {
+                    self.pending_connect_all = None;
+                }
+            });
         }
         let ctx = ui.ctx().clone();
         let dragging = egui::DragAndDrop::has_payload_of_type::<Id>(&ctx);

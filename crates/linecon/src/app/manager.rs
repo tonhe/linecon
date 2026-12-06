@@ -74,10 +74,13 @@ impl App {
     /// Shows the window while it is open. Where a platform cannot open a second window, egui
     /// shows it inside the main one instead.
     pub(super) fn session_manager(&mut self, ctx: &egui::Context, chrome: &Chrome) {
+        let viewport = egui::ViewportId::from_hash_of("linecon-session-manager");
+        let embedded_id = egui::Id::unique(viewport);
         if !self.manager_open {
             self.manager_wants_focus = true;
             self.manager_position = None;
             self.manager_tabs_seen = self.tab_total();
+            ctx.data_mut(|d| d.remove::<bool>(embedded_id.with("placed")));
             return;
         }
         // What was just opened is in the window in front, so that is where to go.
@@ -107,35 +110,59 @@ impl App {
         if let Some(position) = self.manager_position {
             builder = builder.with_position(position);
         }
-        ctx.show_viewport_immediate(
-            egui::ViewportId::from_hash_of("linecon-session-manager"),
-            builder,
-            |ui, _| {
-                let ctx = ui.ctx().clone();
-                // In a window of its own the keys pressed here never reach the main window,
-                // so the app's shortcuts are read here too.
-                if !ctx.embed_viewports() {
-                    self.manager_keys(&ctx);
-                    self.current = self.front();
-                    self.handle_shortcuts(&ctx);
-                    if !self.manager_open {
-                        return;
-                    }
+        if ctx.embed_viewports() {
+            self.place_embedded_manager(ctx, embedded_id);
+        }
+        ctx.show_viewport_immediate(viewport, builder, |ui, _| {
+            let ctx = ui.ctx().clone();
+            // In a window of its own the keys pressed here never reach the main window,
+            // so the app's shortcuts are read here too.
+            if !ctx.embed_viewports() {
+                self.manager_keys(&ctx);
+                self.current = self.front();
+                self.handle_shortcuts(&ctx);
+                if !self.manager_open {
+                    return;
                 }
-                self.session_manager_contents(ui, chrome);
-                self.settings_sheet(&ctx, chrome);
-                if self.new_session.as_ref().is_some_and(|d| d.in_manager) {
-                    self.new_session_dialog(&ctx, chrome);
-                }
-                if ui.input(|i| i.viewport().close_requested()) {
-                    self.manager_open = false;
-                }
-            },
-        );
+            }
+            self.session_manager_contents(ui, chrome);
+            self.settings_sheet(&ctx, chrome);
+            if self.new_session.as_ref().is_some_and(|d| d.in_manager) {
+                self.new_session_dialog(&ctx, chrome);
+            }
+            if ui.input(|i| i.viewport().close_requested()) {
+                self.manager_open = false;
+            }
+        });
         // Opened during this frame: the next one closes the window.
         if self.tab_total() > self.manager_tabs_seen {
             ctx.request_repaint();
         }
+    }
+
+    /// Drawn inside the main window, egui would put the window over the menus. It opens
+    /// centred in what is below them instead, and after that stays where it is moved to.
+    fn place_embedded_manager(&self, ctx: &egui::Context, id: egui::Id) {
+        if ctx
+            .data(|d| d.get_temp::<bool>(id.with("placed")))
+            .is_some()
+        {
+            return;
+        }
+        let Some(mut state) = egui::AreaState::load(ctx, id) else {
+            return;
+        };
+        let Some(size) = state.size else {
+            return;
+        };
+        let below = overlays::below_menus(ctx);
+        let corner = below.center() - size / 2.0;
+        state.set_left_top_pos(pos2(corner.x, corner.y.max(below.top())));
+        ctx.memory_mut(|m| {
+            m.areas_mut()
+                .set_state(egui::LayerId::new(egui::Order::Middle, id), state)
+        });
+        ctx.data_mut(|d| d.insert_temp(id.with("placed"), true));
     }
 
     fn session_manager_contents(&mut self, ui: &mut Ui, chrome: &Chrome) {
