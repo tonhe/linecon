@@ -2516,6 +2516,39 @@ impl App {
         }
     }
 
+    /// The work `show_frame` does that is not drawing, for when there is no ui pass because
+    /// the window is hidden. Sessions reconnect, agent input reaches its pane, changes are
+    /// saved and update checks finish. Each of these is safe to run twice in one frame, which
+    /// happens when another window keeps the ui pass running.
+    pub(crate) fn tick_while_hidden(&mut self, ctx: &egui::Context) {
+        if self.repaint.is_none() {
+            let repaint_ctx = ctx.clone();
+            self.repaint = Some(Arc::new(move || repaint_ctx.request_repaint()));
+        }
+        if let Some(what) = self.start_open.take() {
+            self.open_on_start(&what);
+        }
+        self.check_saved();
+        self.continue_reopening();
+        for entry in self.panes.values_mut() {
+            entry.pane.tick_reconnect();
+            if entry.pane.reconnect_at.is_some() {
+                ctx.request_repaint_after(Duration::from_millis(500));
+            }
+        }
+        if self.held_elsewhere && !self.reload_waiting {
+            if self.last_lock_try.elapsed() >= LOCK_RECHECK {
+                self.retake_lock(false);
+            }
+            ctx.request_repaint_after(LOCK_RECHECK);
+        }
+        self.commit_logins();
+        self.sync_agent_server(ctx);
+        self.poll_imported_passwords();
+        self.poll_updates();
+        self.save_after_pause(ctx);
+    }
+
     fn show_frame(&mut self, ui: &mut Ui) {
         let ctx = ui.ctx().clone();
         self.frame_stats.count(&ctx);
@@ -2750,6 +2783,13 @@ impl App {
 }
 
 impl eframe::App for App {
+    // eframe calls this before every `ui`, and alone while the window is minimized or covered.
+    fn logic(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
+        if ctx.input(|i| i.viewport().visible()) == Some(false) {
+            self.tick_while_hidden(ctx);
+        }
+    }
+
     fn ui(&mut self, ui: &mut Ui, _frame: &mut eframe::Frame) {
         self.take_picked_download_folder(ui.ctx());
         self.frame_ctx = Some(ui.ctx().clone());
