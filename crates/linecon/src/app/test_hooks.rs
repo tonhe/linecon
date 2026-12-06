@@ -500,7 +500,17 @@ impl App {
             name: "running-config.txt".into(),
             done,
             total,
+            ..Default::default()
         });
+    }
+
+    /// Ends the transfer in the file browser of tab `index`, as done or failed.
+    pub fn files_pane_set_result_in_tab(&mut self, index: usize, ok: bool) {
+        let id = self.tabs()[index].focused;
+        let sftp = self.panes[&id].sftp.as_ref().unwrap();
+        let mut s = sftp.state.lock().unwrap();
+        s.progress = None;
+        s.transfer_result = Some(ok);
     }
 
     /// True while the focused pane's file browser has a command in flight.
