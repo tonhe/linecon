@@ -509,6 +509,15 @@ impl App {
             .is_some()
     }
 
+    /// Pushes the focused pane's scheduled retry an hour out, so a test can look at the
+    /// countdown card however slowly the machine runs its frames.
+    pub fn hold_focused_retry_for_test(&mut self) {
+        let id = self.focused_pane().unwrap();
+        let pane = &mut self.panes.get_mut(&id).unwrap().pane;
+        assert!(pane.reconnect_at.is_some(), "no retry is scheduled");
+        pane.reconnect_at = Some(std::time::Instant::now() + std::time::Duration::from_secs(3600));
+    }
+
     /// Drops the question the focused pane is showing, as answering it would.
     pub fn clear_focused_pending_for_test(&mut self) {
         let id = self.focused_pane().unwrap();
