@@ -573,9 +573,15 @@ impl App {
                 ui.with_layout(egui::Layout::right_to_left(Align::Center), |ui| {
                     // A text field gives up focus on Escape before this runs.
                     let escape = ui.input(|i| i.key_pressed(Key::Escape));
-                    let close = ui.button("×").clicked();
-                    let down = ui.button("↓").clicked();
-                    let up = ui.button("↑").clicked();
+                    let named = |ui: &mut Ui, text: &str, name: &str| {
+                        let response = ui.button(text).on_hover_text(name);
+                        ui.ctx()
+                            .accesskit_node_builder(response.id, |node| node.set_label(name));
+                        response.clicked()
+                    };
+                    let close = named(ui, "×", "Close search (Esc)");
+                    let down = named(ui, "↓", "Next match (Enter)");
+                    let up = named(ui, "↑", "Previous match (Shift+Enter)");
                     let mut toggled = false;
                     for (flag, text, hint) in [
                         (&mut entry.search.regex, ".*", "Read as a pattern"),
@@ -593,7 +599,9 @@ impl App {
                     if entry.search.bad_pattern {
                         ui.label(RichText::new("bad pattern").color(chrome.danger).small());
                     } else if entry.search.no_match {
-                        ui.label(RichText::new("none").color(chrome.danger).small());
+                        ui.label(RichText::new("No matches").color(chrome.danger).small());
+                    } else if let Some((index, total)) = entry.search.position {
+                        ui.label(RichText::new(format!("{index} of {total}")).small());
                     }
                     let edit = TextEdit::singleline(&mut entry.search.query)
                         .id(search_field_id(id))
