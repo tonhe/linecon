@@ -4375,6 +4375,66 @@ fn f10_with_a_modifier_stays_with_the_terminal() {
     }
 }
 
+/// With "Send F10 to the device" on, a plain F10 in the terminal goes to the device (htop and
+/// mc quit on it) and the keyboard stays put; an Alt tap still reaches the menu bar (#617).
+#[test]
+fn f10_goes_to_the_device_when_chosen() {
+    if cfg!(target_os = "macos") {
+        return;
+    }
+    let mut h = terminal_with_keyboard();
+    h.state_mut().config.f10_to_device = true;
+    h.key_press(egui::Key::F10);
+    h.run_steps(3);
+    assert!(
+        h.state().keyboard_on_terminal_for_test(&h.ctx),
+        "F10 took the keyboard to the menu bar"
+    );
+    assert_eq!(h.state().focused_sent_for_test(), b"\x1b[21~".to_vec());
+    h.event(egui::Event::ModifiersChanged(egui::Modifiers::ALT));
+    h.run_steps(2);
+    h.event(egui::Event::ModifiersChanged(egui::Modifiers::NONE));
+    h.run_steps(3);
+    assert!(
+        has_keyboard(&h, "File"),
+        "an Alt tap did not reach the menu bar"
+    );
+}
+
+/// The F10 choice is in Settings on Windows and Linux, and off until ticked.
+#[test]
+fn f10_to_device_is_a_setting() {
+    let mut app = App::new(location());
+    app.inspect_root_for_test();
+    let mut h = harness(app);
+    h.run_steps(3);
+    let label = "Send F10 to the device instead of opening the menu bar";
+    if cfg!(target_os = "macos") {
+        assert!(h.query_by_label(label).is_none());
+        return;
+    }
+    assert!(!h.state().config.f10_to_device);
+    h.get_by_label(label).click();
+    h.run_steps(3);
+    assert!(h.state().config.f10_to_device);
+}
+
+/// With the option on but no terminal holding the keyboard, F10 still opens the menu bar, so
+/// it is never a dead key.
+#[test]
+fn f10_still_reaches_the_menu_bar_with_no_terminal_when_sent_to_the_device() {
+    if cfg!(target_os = "macos") {
+        return;
+    }
+    let mut app = App::new(location());
+    app.config.f10_to_device = true;
+    let mut h = harness(app);
+    h.run_steps(3);
+    h.key_press(egui::Key::F10);
+    h.run_steps(3);
+    assert!(has_keyboard(&h, "File"));
+}
+
 /// Left and Right walk the titles and wrap, Down opens a menu on its first item, and Enter
 /// runs it.
 #[test]
