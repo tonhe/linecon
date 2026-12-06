@@ -89,7 +89,7 @@ New checks, and the macOS scripts so far, use `steps.py`. A script defines
 
 Each passed step prints `ok  <step>`. The first failed step prints
 `FAIL <step>: <expected> / <seen>` and saves a screenshot to the path given as the second
-argument.
+argument, taken as the step fails, while the app is still on screen.
 
 | Exit code | Meaning |
 |---|---|
