@@ -653,9 +653,16 @@ fn disconnect_keeps_the_tab_and_its_text_until_reconnect() {
         a.focused_screen_contains("still here")
     });
     rx.recv_timeout(Duration::from_secs(5)).unwrap();
-    h.get_by_label("Session").click();
-    h.run_steps(3);
-    h.get_by_label_contains("Disconnect").click();
+    if cfg!(target_os = "macos") {
+        // The menu bar is the system's there, so the command runs without it.
+        let ctx = h.ctx.clone();
+        h.state_mut()
+            .run_command_for_test(&ctx, crate::app::Command::Disconnect);
+    } else {
+        h.get_by_label("Session").click();
+        h.run_steps(3);
+        h.get_by_label_contains("Disconnect").click();
+    }
     h.run_steps(3);
     assert!(h.state().focused_pane_closed_for_test());
     assert_eq!(h.state().tab_count_for_test(), 1);
