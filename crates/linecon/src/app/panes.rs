@@ -214,7 +214,7 @@ impl App {
             || self.new_session.is_some()
             || self.pending_delete.is_some()
             || self.pending_connect_all.is_some()
-            || self.pending_import.is_some()
+            || !self.pending_import.is_empty()
             || self.close_ask.is_some()
             || prompt_wanted(&self.imported_passwords);
         let has_pending = entry.pane.shared.pending.lock().unwrap().is_some();
