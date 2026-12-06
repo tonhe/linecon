@@ -620,6 +620,47 @@ fn stop_retrying_keeps_the_tab_and_ends_the_countdown() {
     }
 }
 
+/// While the window is minimized or covered, eframe calls only `App::logic`. A dropped
+/// connection must still come back then, not wait for the window to be shown again.
+#[test]
+fn a_dropped_connection_reconnects_while_the_window_is_hidden() {
+    use std::io::Write;
+    use std::time::{Duration, Instant};
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let port = listener.local_addr().unwrap().port();
+    let (tx, rx) = std::sync::mpsc::channel();
+    std::thread::spawn(move || {
+        let (mut first, _) = listener.accept().unwrap();
+        first.write_all(b"first\r\n").unwrap();
+        std::thread::sleep(Duration::from_millis(200));
+        drop(first);
+        while let Ok((stream, _)) = listener.accept() {
+            let _ = tx.send(());
+            std::mem::forget(stream);
+        }
+    });
+    let mut h = harness(App::new(location()));
+    h.run_steps(3);
+    h.state_mut().quick_open(&format!("raw://127.0.0.1:{port}"));
+    h.state_mut().set_focused_auto_reconnect_for_test();
+    h.run_steps(2);
+    // From here on the window is covered: no more ui passes, only logic.
+    let ctx = h.ctx.clone();
+    let mut input = egui::RawInput::default();
+    let root = input.viewports.entry(egui::ViewportId::ROOT).or_default();
+    root.minimized = Some(false);
+    root.occluded = Some(true);
+    let mut frame = eframe::Frame::_new_kittest();
+    let deadline = Instant::now() + Duration::from_secs(20);
+    while rx.try_recv().is_err() {
+        assert!(Instant::now() < deadline, "never reconnected while hidden");
+        let _ = ctx.run_logic(&input, |ctx| {
+            eframe::App::logic(h.state_mut(), ctx, &mut frame);
+        });
+        std::thread::sleep(Duration::from_millis(20));
+    }
+}
+
 /// A console server dropping the connection comes back by itself.
 #[test]
 fn a_dropped_connection_reconnects_when_asked_to() {
@@ -2192,6 +2233,81 @@ fn a_prompt_in_a_narrow_split_pane_fits_the_window() {
         assert!(
             h.state().pane_pending_is_none_for_test(id),
             "Continue could not be clicked (left pane: {left})"
+        );
+    }
+}
+
+/// Two narrow split panes asking at once draw their cards on the same spot of the window.
+/// Both questions can still be answered, one after the other (#212).
+#[test]
+fn two_narrow_panes_asking_at_once_can_both_be_answered() {
+    let mut s = sample();
+    s.app.add_demo_tab("core-sw1", Some(s.core_sw), b"");
+    s.app.split_demo(b"");
+    let mut h = Harness::builder()
+        .with_size(egui::vec2(560.0, 380.0))
+        .with_pixels_per_point(2.0)
+        .with_max_steps(8)
+        .build_ui_state(|ui, app: &mut App| app.show(ui), s.app);
+    h.run_steps(3);
+    let mut panes = h.state().window_pane_rects_for_test(0);
+    panes.sort_by(|a, b| a.1.min.x.total_cmp(&b.1.min.x));
+    let ids = [panes[0].0, panes[1].0];
+    for id in ids {
+        h.state_mut().demo_pending_on(
+            id,
+            Pending::Prompt(Prompt {
+                name: None,
+                instruction: None,
+                from_server: false,
+                error: None,
+                fields: vec![PromptField {
+                    text: "admin@sw1's password: ".into(),
+                    echo: false,
+                    hover: None,
+                }],
+            }),
+        );
+    }
+    h.run_steps(3);
+    for round in 0..2 {
+        let open = ids
+            .iter()
+            .filter(|id| !h.state().pane_pending_is_none_for_test(**id))
+            .count();
+        assert_eq!(open, 2 - round, "round {round}");
+        let buttons = h.query_all_by_label("Continue").count();
+        assert!(buttons >= 1, "no Continue button in round {round}");
+        let button = h
+            .query_all_by_label("Continue")
+            .last()
+            .expect("a button")
+            .rect();
+        // The card drawn last is the one in front, so it is the one a click reaches.
+        h.hover_at(button.center());
+        h.run_steps(1);
+        h.input_mut().events.push(egui::Event::PointerButton {
+            pos: button.center(),
+            button: egui::PointerButton::Primary,
+            pressed: true,
+            modifiers: egui::Modifiers::NONE,
+        });
+        h.step();
+        h.input_mut().events.push(egui::Event::PointerButton {
+            pos: button.center(),
+            button: egui::PointerButton::Primary,
+            pressed: false,
+            modifiers: egui::Modifiers::NONE,
+        });
+        h.run_steps(3);
+        let left = ids
+            .iter()
+            .filter(|id| !h.state().pane_pending_is_none_for_test(**id))
+            .count();
+        assert_eq!(
+            left,
+            1 - round,
+            "a click answered one question (round {round})"
         );
     }
 }
@@ -4849,13 +4965,17 @@ fn the_window_comes_back_as_it_was_left_without_connecting() {
     {
         let mut app = App::new(place.clone());
         let lab = app.config.add_folder(None, "Lab").unwrap();
+        // A device that never answers: whatever listens on port 22 of the test machine would
+        // answer at its own pace, and each answer wakes the window for more frames.
+        let mut device = target("127.0.0.1");
+        device.port = Some(silent_device());
         sw1 = app
             .config
-            .add_session(Some(lab), "lab-sw1", target("127.0.0.1"))
+            .add_session(Some(lab), "lab-sw1", device.clone())
             .unwrap();
         sw2 = app
             .config
-            .add_session(Some(lab), "lab-sw2", target("127.0.0.1"))
+            .add_session(Some(lab), "lab-sw2", device)
             .unwrap();
         app.mark_dirty_for_test();
         app.open_saved_for_test(sw1);
@@ -4872,10 +4992,7 @@ fn the_window_comes_back_as_it_was_left_without_connecting() {
     let mut h = harness(app);
     h.run();
     h.get_by_label("Open lab-sw1 and lab-sw2 again").click();
-    // The two tabs start connecting, and how soon each attempt fails depends on the machine,
-    // so the window may not settle in a fixed number of frames. A few frames are enough for
-    // what is checked here.
-    h.run_steps(6);
+    h.run();
     assert_eq!(
         h.state().tab_count_for_test(),
         3,
@@ -11514,6 +11631,59 @@ fn the_view_menu_shows_and_follows_where_sessions_live() {
     );
 }
 
+/// Next Tab, Next Pane, Previous Pane and Copy are greyed when they could do nothing (#173).
+#[test]
+fn navigation_and_copy_items_are_greyed_when_they_cannot_act() {
+    if cfg!(target_os = "macos") {
+        return; // native there
+    }
+    use egui_kittest::kittest::NodeT;
+    let mut h = harness(App::new(location()));
+    h.run_steps(3);
+    let open = |h: &mut Harness<'_, App>, menu: &str| {
+        h.get_by_label(menu).click();
+        h.run_steps(3);
+    };
+    let close = |h: &mut Harness<'_, App>| {
+        h.key_press(egui::Key::Escape);
+        h.run_steps(3);
+    };
+    let disabled = |h: &Harness<'_, App>, label: &str| {
+        h.get_by_label_contains(label)
+            .accesskit_node()
+            .is_disabled()
+    };
+    open(&mut h, "Session");
+    assert!(disabled(&h, "Next Tab"), "no tabs");
+    close(&mut h);
+    open(&mut h, "Edit");
+    assert!(disabled(&h, "Copy"), "no session");
+    close(&mut h);
+
+    h.state_mut().add_demo_tab("lab", None, b"hello");
+    h.run_steps(3);
+    open(&mut h, "Session");
+    assert!(disabled(&h, "Next Tab"), "one tab");
+    assert!(disabled(&h, "Next Pane"), "one pane");
+    assert!(disabled(&h, "Previous Pane"), "one pane");
+    close(&mut h);
+    open(&mut h, "Edit");
+    assert!(!disabled(&h, "Copy"), "a session is open");
+    close(&mut h);
+
+    h.state_mut().add_demo_tab("lab2", None, b"hello");
+    h.run_steps(3);
+    open(&mut h, "Session");
+    assert!(!disabled(&h, "Next Tab"), "two tabs");
+    close(&mut h);
+
+    h.state_mut().split_demo(b"hello");
+    h.run_steps(3);
+    open(&mut h, "Session");
+    assert!(!disabled(&h, "Next Pane"), "two panes");
+    assert!(!disabled(&h, "Previous Pane"), "two panes");
+}
+
 /// Menu items that need a session are greyed out until there is one, and the file browser
 /// stays greyed for a session that is not SSH.
 #[test]
@@ -11555,13 +11725,7 @@ fn session_menu_items_are_greyed_without_a_session() {
     h.run_steps(3);
     h.get_by_label("Session").click();
     h.run_steps(3);
-    for label in [
-        "Reconnect",
-        "Send Break",
-        "Log Session",
-        "Split Right",
-        "Next Pane",
-    ] {
+    for label in ["Reconnect", "Send Break", "Log Session", "Split Right"] {
         assert!(!disabled(&h, label), "{label} should work with a session");
     }
     h.key_press(egui::Key::Escape);
@@ -17725,6 +17889,143 @@ fn connect_once_is_taken_on_the_cards_first_frames() {
         assert!(
             h.query_by_label("Connect once").is_none(),
             "a click {frames} frame(s) after the card appeared was lost"
+        );
+    }
+}
+
+/// A pane with history has a scrollbar that can be dragged, clicked in its track, and a button
+/// that returns to the newest output (#203).
+#[test]
+fn the_scrollbar_can_be_dragged_and_clicked_and_jumps_to_the_bottom() {
+    use crate::pane::{Pane, PaneSpec};
+    use crate::terminal_view::{cell_size, SCROLLBAR_WIDTH};
+    use alacritty_terminal::grid::Dimensions;
+    use alacritty_terminal::index::Point;
+    use std::sync::Arc;
+    let spec = PaneSpec {
+        key_passphrase: None,
+        name: "s".into(),
+        session_id: None,
+        settings: linecon_engine::settings::Settings::raw("demo", 1),
+        policy: AlgorithmPolicy::modern(),
+        log: None,
+        log_at_start: false,
+        scrollback: 1000,
+        copy_on_select: false,
+        auto_reconnect: false,
+        accept_weak: false,
+        trust_new_host_keys: false,
+        password: None,
+    };
+    let pane = Arc::new(Pane::offline(spec, Arc::new(|| {})));
+    {
+        let mut core = pane.shared.core.lock().unwrap();
+        for i in 0..300 {
+            core.feed(format!("line {i}\r\n").as_bytes());
+        }
+    }
+    let theme = crate::themes::builtin().remove(0);
+    let cell = std::cell::Cell::new(egui::Vec2::ZERO);
+    let rect = std::cell::Cell::new(egui::Rect::NOTHING);
+    let mut anchor: Option<Point> = None;
+    let shown = pane.clone();
+    let pane_id = egui::Id::unique("pane");
+    let fonts = std::cell::Cell::new(false);
+    let mut h = Harness::new_ui(|ui| {
+        if !fonts.replace(true) {
+            crate::style::install_fonts(ui.ctx(), None);
+            return;
+        }
+        let area = ui.max_rect();
+        let font = egui::FontId::monospace(14.0);
+        cell.set(cell_size(ui, &font));
+        rect.set(area);
+        crate::terminal_view::show(
+            ui,
+            area,
+            pane_id,
+            &shown,
+            &theme,
+            14.0,
+            None,
+            Default::default(),
+            true,
+            &Default::default(),
+            &mut anchor,
+        );
+    });
+    h.run_steps(3);
+    let r = rect.get();
+    let x = r.right() - SCROLLBAR_WIDTH / 2.0;
+    let offset = || {
+        pane.shared
+            .core
+            .lock()
+            .unwrap()
+            .term
+            .grid()
+            .display_offset()
+    };
+    let history = pane.shared.core.lock().unwrap().term.grid().history_size();
+    assert!(history > 100 && offset() == 0);
+    let press = |h: &mut Harness<'_>, pos: egui::Pos2, pressed: bool| {
+        h.input_mut().events.push(egui::Event::PointerButton {
+            pos,
+            button: egui::PointerButton::Primary,
+            pressed,
+            modifiers: egui::Modifiers::NONE,
+        });
+        h.step();
+    };
+    let moved = |h: &mut Harness<'_>, pos: egui::Pos2| {
+        h.input_mut().events.push(egui::Event::PointerMoved(pos));
+        h.step();
+    };
+    // Drag the thumb, which sits at the bottom, to the top of the track.
+    let grab = egui::pos2(x, r.bottom() - 10.0);
+    moved(&mut h, grab);
+    press(&mut h, grab, true);
+    for y in [200.0, 100.0, 40.0, 0.0] {
+        moved(&mut h, egui::pos2(x, r.top() + y));
+    }
+    press(&mut h, egui::pos2(x, r.top()), false);
+    h.run_steps(2);
+    assert_eq!(offset(), history, "dragging the thumb to the top");
+    assert_eq!(
+        pane.shared.core.lock().unwrap().term.selection_to_string(),
+        None,
+        "dragging the scrollbar selected text"
+    );
+    // A click in the track below the thumb moves a page toward the newest output.
+    let below = egui::pos2(x, r.bottom() - 10.0);
+    moved(&mut h, below);
+    press(&mut h, below, true);
+    press(&mut h, below, false);
+    h.run_steps(2);
+    let page = pane.shared.core.lock().unwrap().term.grid().screen_lines();
+    assert_eq!(
+        offset(),
+        history - page,
+        "a click in the track moves a page"
+    );
+    // The Jump to bottom button returns to the newest output.
+    h.get_by_label("Jump to bottom").click();
+    h.run_steps(3);
+    assert_eq!(offset(), 0, "Jump to bottom");
+}
+
+#[test]
+fn the_text_columns_end_before_the_scrollbar_strip() {
+    use crate::terminal_view::{size_for, PADDING, SCROLLBAR_WIDTH};
+    for width in [400.0_f32, 503.0, 640.5, 801.0, 1000.0] {
+        let rect = egui::Rect::from_min_size(egui::pos2(10.0, 20.0), egui::vec2(width, 300.0));
+        let cell = egui::vec2(8.4, 17.0);
+        let size = size_for(rect, cell);
+        let text_right = rect.left() + PADDING + size.cols as f32 * cell.x;
+        assert!(
+            text_right <= rect.right() - SCROLLBAR_WIDTH + 0.01,
+            "width {width}: text ends at {text_right}, the strip starts at {}",
+            rect.right() - SCROLLBAR_WIDTH
         );
     }
 }
