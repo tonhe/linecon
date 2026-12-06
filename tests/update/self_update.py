@@ -415,6 +415,10 @@ def updates(case, old, new, start, names):
     pid = int(report.get("pid", "0"))
     if pid:
         case.started.append(pid)
+    # The files first: a program that was never swapped also restarts as the old version.
+    for name in names:
+        if sha256(case.install / name) != sha256(new / name):
+            case.fail("swap", f"{name} is not the new build")
     if report.get("version") != NEW:
         case.fail("restart", f"the restarted program is version {report.get('version')}, not {NEW}")
     if Path(report.get("path", "")).resolve() != (case.install / start).resolve():
@@ -426,30 +430,28 @@ def updates(case, old, new, start, names):
         case.fail("cleanup", f"companion-old-left is {report.get('companion-old-left')}, not {companion}")
     if pid and not wait_for(lambda: not alive(pid), EXIT_WAIT):
         case.fail("restart", f"the restarted program (pid {pid}) was still running after {EXIT_WAIT} s")
-    for name in names:
-        if sha256(case.install / name) != sha256(new / name):
-            case.fail("swap", f"{name} is not the new build")
     if WINDOWS and names == ["linecon.exe"] and (case.install / "linecon-cli.exe").exists():
         case.fail("swap", "the update created linecon-cli.exe where there was none")
     case.no_leftovers(["linecon.exe", "linecon-cli.exe"] if WINDOWS else names, "cleanup")
     case.no_strays()
 
 
-def refused(case, old, step, message):
-    """The update must stop at `step` with `message`, and leave the old program as it was."""
+def refused(case, old, guard, line, message):
+    """The update must stop with `line` error `message`, and leave the old program as it was.
+    Any failure names `guard`, the step that should have refused."""
     names = program_names()
     before = case.set_up(old, names)
     start = names[0]
     code, lines = case.run_update(start)
     last = lines[-1] if lines else ""
-    if code != 1 or not last.startswith(f"{step} error") or message not in last:
-        case.fail(failing_step(last), f"expected '{step} error ... {message}', got {last!r} (exit {code})")
+    if code != 1 or not last.startswith(f"{line} error") or message not in last:
+        case.fail(guard, f"expected '{line} error ... {message}', got {last!r} (exit {code})")
     if case.start_report.exists():
-        case.fail("check", "a refused update still restarted the program")
+        case.fail(guard, "a refused update still restarted the program")
     for name in names:
         if sha256(case.install / name) != before[name]:
-            case.fail("swap", f"a refused update changed {name}")
-    case.no_leftovers(names, "swap")
+            case.fail(guard, f"a refused update changed {name}")
+    case.no_leftovers(names, guard)
     case.no_strays()
 
 
@@ -516,11 +518,11 @@ def main():
             elif name == "update-window-only":
                 updates(case, old, new, "linecon.exe", ["linecon.exe"])
             elif name == "wrong-key":
-                refused(case, old, "check", "the update signature is not valid")
+                refused(case, old, "verify", "check", "the update signature is not valid")
             elif name == "bad-hash":
-                refused(case, old, "install", "does not match its signed checksum")
+                refused(case, old, "verify", "install", "does not match its signed checksum")
             elif name == "fails-trial":
-                refused(case, old, "install", "did not start properly")
+                refused(case, old, "swap", "install", "did not start properly")
             passed += 1
         print(f"self-update {os_name}-{arch}: {passed} of {len(wanted)} cases passed")
         return 0

@@ -157,6 +157,10 @@
   a local host. The key is in place from v0.0.1-alpha.18. A real update with restart, alpha.28 to alpha.29, worked on
   Windows; Linux has had one without the window (alpha.30 to alpha.31, real release and file swap); the same release is refused with a wrong key or a wrong checksum, and nothing is installed; macOS has not yet. A release with a wrong-key signature or a tampered archive is refused
   in tests, the running program is kept, and the reason is shown, including on the startup check.
+- CI updates a real built program on Linux, Windows and macOS: an old test build checks, downloads, verifies,
+  swaps itself (and on Windows both programs) and restarts as the new one, served from the CI machine with a key made
+  for the run. A wrong key, a changed download and a new program that will not start are refused there too, and the
+  old program is left as it was (`tests/update/`, #7).
 - macOS releases are signed and notarized from v0.0.1-alpha.15. Fetching the ticket failed on one CI machine in two
   runs, cause unknown, and rerunning the job on a fresh machine passed.
 - The New session dialog scrolls in a short window, so Save and Cancel stay on screen.
@@ -232,6 +236,8 @@
 - Windows signing: the SignPath Foundation declined for now, wanting more public visibility. See #5.
 
 ## Known gaps
+- The self-update check in CI covers the bare program. Replacing the macOS app bundle, a real GitHub download over
+  TLS and the update prompt clicked by a person are still checked by hand (`tests/update/README.md`).
 - On Windows, CI drives the host-key card, the password prompt, a refused connection, drag select, double-click and clearing a selection with real input (`tests/desktop/windows_dialogs.py`). On macOS the same checks run, plus the multi-line paste warning (`tests/desktop/mac_dialogs.py`, against a throwaway local account and sshd). The update offer is not automated on either. Drag anchors about 6 px late (#92).
 - Dragging a selection above or below the pane scrolls the view and extends the selection, faster the further out the pointer is (#205).
 - OpenSSH private keys are converted once for PuTTY, kept beside the settings. Keys PuTTY cannot import, such as hardware-backed
