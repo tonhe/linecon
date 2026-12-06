@@ -408,6 +408,9 @@ impl App {
         if self.unlock.is_some() {
             return;
         }
+        if self.continue_reopening_closed() {
+            return;
+        }
         if !self.restoring.is_empty() {
             self.continue_restoring();
             return;

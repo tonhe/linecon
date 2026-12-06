@@ -26,6 +26,9 @@ pub(super) enum Chord {
     AltShift(&'static str),
     /// Command and Alt together (Cmd+Option on macOS, Ctrl+Shift+Alt elsewhere).
     CommandAlt(&'static str),
+    /// Command and Shift together (Cmd+Shift on macOS). Elsewhere Command already holds
+    /// Shift, so it adds Alt instead: Ctrl+Shift+Alt.
+    CommandShift(&'static str),
 }
 
 impl Chord {
@@ -41,6 +44,8 @@ impl Chord {
             Chord::AltShift(key) => format!("Alt+Shift+{}", arrow_name(key)),
             Chord::CommandAlt(key) if cfg!(target_os = "macos") => format!("⌘⌥{}", arrow_name(key)),
             Chord::CommandAlt(key) => format!("Ctrl+Shift+Alt+{}", arrow_name(key)),
+            Chord::CommandShift(key) if cfg!(target_os = "macos") => format!("⌘⇧{key}"),
+            Chord::CommandShift(key) => format!("Ctrl+Shift+Alt+{key}"),
         }
     }
 
@@ -50,7 +55,8 @@ impl Chord {
             | Chord::Ctrl(key)
             | Chord::Alt(key)
             | Chord::AltShift(key)
-            | Chord::CommandAlt(key) => Key::from_name(key),
+            | Chord::CommandAlt(key)
+            | Chord::CommandShift(key) => Key::from_name(key),
         }
     }
 
@@ -65,6 +71,10 @@ impl Chord {
                 Modifiers::MAC_CMD | Modifiers::ALT
             }
             Chord::CommandAlt(_) => Modifiers::CTRL | Modifiers::SHIFT | Modifiers::ALT,
+            Chord::CommandShift(_) if cfg!(target_os = "macos") => {
+                Modifiers::MAC_CMD | Modifiers::SHIFT
+            }
+            Chord::CommandShift(_) => Modifiers::CTRL | Modifiers::SHIFT | Modifiers::ALT,
         }
     }
 
@@ -77,6 +87,7 @@ impl Chord {
             Chord::Alt(key) => format!("Alt+{key}"),
             Chord::AltShift(key) => format!("Alt+Shift+{key}"),
             Chord::CommandAlt(key) => format!("Cmd+Alt+{key}"),
+            Chord::CommandShift(key) => format!("Cmd+Shift+{key}"),
         }
     }
 }
@@ -142,6 +153,11 @@ pub(super) fn menu_columns(updates: bool, passphrase: bool) -> Vec<MenuColumn> {
     let mut file = vec![
         item("New Tab", Some(Chord::Command("T")), Command::NewTab),
         item("Reopen Last Sessions", None, Command::ReopenLastSessions),
+        item(
+            "Reopen Closed Tab",
+            Some(Chord::CommandShift("T")),
+            Command::ReopenClosedTab,
+        ),
         item(
             "Find or Connect…",
             Some(Chord::Command("K")),
@@ -373,6 +389,7 @@ impl App {
                 ids.len() > 1
             }),
             Command::ReopenLastSessions => self.reopen_offer_available(),
+            Command::ReopenClosedTab => !self.closed_tabs.is_empty(),
             Command::MoveTabToNewWindow => self.tear_off_problem(self.current).is_none(),
             _ => true,
         }
