@@ -825,8 +825,23 @@ fn stop_retrying_keeps_the_tab_and_ends_the_countdown() {
 /// connection must still come back then, not wait for the window to be shown again.
 #[test]
 fn a_dropped_connection_reconnects_while_the_window_is_hidden() {
+    reconnects_while_hidden(
+        std::time::Duration::from_secs(20),
+        std::time::Duration::ZERO,
+    );
+}
+
+/// Every session in the process shares one engine thread, and other tests hold it. Time it
+/// spends on their work must not count against the wait for the reconnect.
+#[test]
+fn a_dropped_connection_reconnects_while_hidden_and_the_engine_is_held() {
+    use std::time::Duration;
+    reconnects_while_hidden(Duration::from_secs(5), Duration::from_secs(6));
+}
+
+fn reconnects_while_hidden(patience: std::time::Duration, engine_held: std::time::Duration) {
     use std::io::Write;
-    use std::time::{Duration, Instant};
+    use std::time::Duration;
     let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
     let port = listener.local_addr().unwrap().port();
     let (tx, rx) = std::sync::mpsc::channel();
@@ -851,26 +866,63 @@ fn a_dropped_connection_reconnects_while_the_window_is_hidden() {
     let root = input.viewports.entry(egui::ViewportId::ROOT).or_default();
     root.minimized = Some(false);
     root.occluded = Some(true);
-    let mut frame = eframe::Frame::_new_kittest();
-    let deadline = Instant::now() + Duration::from_secs(20);
-    while rx.try_recv().is_err() {
-        assert!(Instant::now() < deadline, "never reconnected while hidden");
-        let _ = ctx.run_logic(&input, |ctx| {
-            eframe::App::logic(h.state_mut(), ctx, &mut frame);
-        });
-        std::thread::sleep(Duration::from_millis(20));
+    let h = std::cell::RefCell::new(h);
+    let frame = std::cell::RefCell::new(eframe::Frame::_new_kittest());
+    let held = std::cell::Cell::new(false);
+    crate::test_wait::wait_for(
+        patience,
+        &|| "never reconnected while hidden".to_string(),
+        &|| {
+            if rx.try_recv().is_ok() {
+                return true;
+            }
+            let mut h = h.borrow_mut();
+            // The hold starts once the drop is seen, so the reconnect queues behind it.
+            if !held.get() && h.state().focused_retry_pending_for_test() {
+                held.set(true);
+                hold_the_engine(engine_held);
+            }
+            let _ = ctx.run_logic(&input, |ctx| {
+                eframe::App::logic(h.state_mut(), ctx, &mut frame.borrow_mut());
+            });
+            std::thread::sleep(Duration::from_millis(20));
+            false
+        },
+    );
+}
+
+/// Holds the shared engine thread from another thread, as a test running alongside does.
+fn hold_the_engine(time: std::time::Duration) {
+    if time.is_zero() {
+        return;
     }
+    std::thread::spawn(move || linecon_engine::stall_for_test(time));
+    std::thread::sleep(std::time::Duration::from_millis(100));
 }
 
 /// A console server dropping the connection comes back by itself.
 #[test]
 fn a_dropped_connection_reconnects_when_asked_to() {
+    reconnects_when_asked_to(
+        std::time::Duration::from_secs(20),
+        std::time::Duration::ZERO,
+    );
+}
+
+/// As above, while another test holds the engine thread.
+#[test]
+fn a_dropped_connection_reconnects_while_the_engine_is_held() {
+    use std::time::Duration;
+    reconnects_when_asked_to(Duration::from_secs(5), Duration::from_secs(6));
+}
+
+fn reconnects_when_asked_to(patience: std::time::Duration, engine_held: std::time::Duration) {
     use crate::pane::{Pane, PaneSpec, Status};
     use linecon_engine::algorithms::AlgorithmPolicy;
     use linecon_engine::settings::Settings;
     use std::io::Write;
     use std::sync::Arc;
-    use std::time::{Duration, Instant};
+    use std::time::Duration;
 
     let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
     let port = listener.local_addr().unwrap().port();
@@ -899,8 +951,7 @@ fn a_dropped_connection_reconnects_when_asked_to() {
         trust_new_host_keys: false,
         password: None,
     };
-    let mut pane = Pane::new(spec, Arc::new(|| {}));
-    let deadline = Instant::now() + Duration::from_secs(20);
+    let pane = std::cell::RefCell::new(Pane::new(spec, Arc::new(|| {})));
     let sees = |pane: &Pane, text: &str| {
         pane.shared
             .core
@@ -910,15 +961,25 @@ fn a_dropped_connection_reconnects_when_asked_to() {
             .iter()
             .any(|l| l.contains(text))
     };
-    while !sees(&pane, "second") {
-        assert!(
-            Instant::now() < deadline,
-            "never reconnected: {:?}",
-            pane.status()
-        );
-        pane.tick_reconnect();
-        std::thread::sleep(Duration::from_millis(50));
-    }
+    // The hold starts once the drop is seen, so the reconnect queues behind it.
+    let held = std::cell::Cell::new(false);
+    crate::test_wait::wait_for(
+        patience,
+        &|| format!("never reconnected: {:?}", pane.borrow().status()),
+        &|| {
+            if sees(&pane.borrow(), "second") {
+                return true;
+            }
+            if !held.get() && matches!(pane.borrow().status(), Status::Closed { .. }) {
+                held.set(true);
+                hold_the_engine(engine_held);
+            }
+            pane.borrow_mut().tick_reconnect();
+            std::thread::sleep(Duration::from_millis(50));
+            false
+        },
+    );
+    let pane = pane.into_inner();
     // What came before the drop is still on screen.
     assert!(sees(&pane, "first"));
     assert_eq!(pane.status(), Status::Live);
