@@ -1006,6 +1006,17 @@ impl App {
         self.start_new_session(self.selected_folder(), false);
     }
 
+    /// A second handle on this window's lock file, as a child process forked from another
+    /// thread would hold.
+    pub fn instance_lock_copy_for_test(&self) -> std::fs::File {
+        self._instance_lock
+            .as_ref()
+            .expect("this window owns the settings")
+            .file()
+            .try_clone()
+            .expect("lock file copied")
+    }
+
     pub fn new_session_form_open_for_test(&self) -> bool {
         self.new_session.is_some()
     }
