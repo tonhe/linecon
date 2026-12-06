@@ -1757,6 +1757,26 @@ impl App {
                     self.show_agent_log();
                 }
                 ui.separator();
+                // Only builds that can update ask. Unanswered shows unticked, and
+                // ticking or unticking answers the first run question.
+                if self.update_key.is_some() {
+                    let mut check = self.config.update_checks == Some(true);
+                    if ui
+                        .checkbox(&mut check, "Check for updates when linecon0 starts")
+                        .changed()
+                    {
+                        self.config.update_checks = Some(check);
+                        changed = true;
+                    }
+                    ui.label(
+                        RichText::new(
+                            "Asks GitHub for a new release. Nothing installs without you \
+                             choosing to.",
+                        )
+                        .color(chrome.muted),
+                    );
+                    ui.separator();
+                }
                 // Stored the other way round, so an old file means "ask".
                 let mut ask = !self.config.skip_close_confirm;
                 if ui

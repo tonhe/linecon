@@ -2609,6 +2609,70 @@ fn the_first_launch_asks_about_update_checks_and_remembers() {
         .is_none());
 }
 
+/// The startup check is a program-wide choice, so Global settings shows and changes it.
+#[test]
+fn global_settings_turns_the_update_check_on_and_off() {
+    let mut app = app_with_updates(Some(true));
+    app.inspect_root_for_test();
+    let mut h = harness(app);
+    h.run_steps(3);
+    let label = "Check for updates when linecon0 starts";
+    h.get_by_label(label).click();
+    h.run_steps(3);
+    assert_eq!(h.state().update_checks(), Some(false));
+    h.get_by_label(label).click();
+    h.run_steps(3);
+    assert_eq!(h.state().update_checks(), Some(true));
+}
+
+/// Ticking the box before the first run question is answered answers it.
+#[test]
+fn the_update_check_box_answers_the_first_run_question() {
+    let mut app = app_with_updates(None);
+    app.inspect_root_for_test();
+    let mut h = harness(app);
+    h.run_steps(3);
+    h.get_by_label("Check for updates when linecon0 starts")
+        .click();
+    h.run_steps(3);
+    assert_eq!(h.state().update_checks(), Some(true));
+    assert!(h
+        .query_by_role_and_label(
+            egui::accesskit::Role::Label,
+            "Check for updates automatically?"
+        )
+        .is_none());
+}
+
+/// The first run question points at the place the choice can be changed.
+#[test]
+fn the_first_run_question_says_where_to_change_it() {
+    let mut h = harness(app_with_updates(None));
+    h.run_steps(3);
+    let place = if cfg!(target_os = "macos") {
+        "Preferences"
+    } else {
+        "Global settings"
+    };
+    let text = format!("You can change this later in {place}.");
+    assert!(
+        h.query_by_label_contains(&text).is_some(),
+        "the question does not say {text:?}"
+    );
+}
+
+/// Without an update key, Global settings has no update check box.
+#[test]
+fn global_settings_has_no_update_box_without_a_key() {
+    let mut app = App::new(location());
+    app.inspect_root_for_test();
+    let mut h = harness(app);
+    h.run_steps(3);
+    assert!(h
+        .query_by_label("Check for updates when linecon0 starts")
+        .is_none());
+}
+
 #[test]
 fn the_update_question_does_not_take_the_keyboard() {
     let mut h = harness(app_with_updates(None));
@@ -2675,6 +2739,7 @@ fn each_update_notice_has_one_main_button() {
         app.update_buttons_for_test(),
         [
             ("Update", "main"),
+            ("What's new", "quiet"),
             ("Open download page", "quiet"),
             ("Skip this version", "plain"),
             ("Later", "plain")
@@ -2685,6 +2750,7 @@ fn each_update_notice_has_one_main_button() {
         app.update_buttons_for_test(),
         [
             ("Open download page", "main"),
+            ("What's new", "quiet"),
             ("Skip this version", "plain"),
             ("Later", "plain")
         ]
@@ -2749,9 +2815,10 @@ fn the_palette_answers_the_update_notice() {
     app.set_update_checks(Some(false));
     app.offer_update("0.0.2", true);
     assert_eq!(
-        top(&app, 4),
+        top(&app, 5),
         [
             "Update to linecon0 0.0.2",
+            "Updates: what's new in linecon0 0.0.2",
             "Open the download page",
             "Updates: skip linecon0 0.0.2",
             "Updates: later"
@@ -2814,6 +2881,159 @@ fn a_skipped_version_stays_quiet_at_startup_only() {
     h.state_mut().finish_update_found_for_test(true, "0.0.2");
     h.run_steps(3);
     h.get_by_role_and_label(egui::accesskit::Role::Label, "linecon0 0.0.2 is available");
+}
+
+/// Reading what changed, or looking at the download page, leaves the offer open, so
+/// Update is still there afterwards (#159).
+#[test]
+fn whats_new_and_the_download_page_leave_the_offer_open() {
+    let mut h = harness(app_with_updates(Some(false)));
+    h.state_mut().offer_update("0.0.9", true);
+    h.run_steps(3);
+    h.get_by_label("Open download page").click();
+    h.run_steps(3);
+    h.get_by_label("Update");
+    h.get_by_label("What's new").click();
+    h.run_steps(3);
+    h.get_by_label("Update");
+}
+
+/// When the update has to be installed by hand, opening the download page is the answer,
+/// so the card goes away. What's new still leaves it open.
+#[test]
+fn the_download_page_closes_an_offer_that_cannot_install() {
+    let mut h = harness(app_with_updates(Some(false)));
+    h.state_mut().offer_update("0.0.9", false);
+    h.run_steps(3);
+    h.get_by_label("What's new").click();
+    h.run_steps(3);
+    h.get_by_label("Open download page").click();
+    h.run_steps(3);
+    assert!(h.query_by_label("Skip this version").is_none());
+}
+
+/// An app that last ran `last` (from the window state file, `None` for no file) and is now
+/// `running`, in a build that can update.
+fn app_after_update(place: &ConfigLocation, last: Option<&str>, running: &str) -> App {
+    if let Some(last) = last {
+        std::fs::create_dir_all(&place.dir).unwrap();
+        let body = format!("{{\"last_version\": \"{last}\"}}");
+        std::fs::write(place.dir.join("window-state.json"), body).unwrap();
+    }
+    let mut app = App::new(place.clone());
+    app.set_update_key([1; 32]);
+    app.set_update_checks(Some(false));
+    app.set_running_version_for_test(running);
+    app
+}
+
+/// The first start of a newer version says so once, with a link to what changed (#160).
+#[test]
+fn the_first_start_after_an_update_says_so_once() {
+    let place = location();
+    let mut h = harness(app_after_update(&place, Some("0.0.1"), "0.0.2"));
+    h.run_steps(3);
+    h.get_by_role_and_label(egui::accesskit::Role::Label, "Updated to linecon0 0.0.2");
+    h.get_by_label("What's new");
+    h.state_mut().save_before_exit();
+    drop(h);
+
+    let mut app = App::new(place.clone());
+    app.set_update_key([1; 32]);
+    app.set_update_checks(Some(false));
+    app.set_running_version_for_test("0.0.2");
+    let mut h = harness(app);
+    h.run_steps(3);
+    assert!(h.query_by_label_contains("Updated to").is_none());
+}
+
+/// A first install, a start with no remembered version, a downgrade and a development
+/// build say nothing.
+#[test]
+fn no_update_notice_without_a_newer_version() {
+    for (last, running) in [
+        (None, "0.0.2"),
+        (Some("0.0.2"), "0.0.1"),
+        (Some("0.0.2"), "0.0.2"),
+        (Some("0.0.1"), "0.0.2-dev"),
+    ] {
+        let mut h = harness(app_after_update(&location(), last, running));
+        h.run_steps(3);
+        assert!(
+            h.query_by_label_contains("Updated to").is_none(),
+            "{last:?} to {running}"
+        );
+    }
+}
+
+/// The notice needs no answer: Close puts it away, and so does time.
+#[test]
+fn the_update_notice_closes_and_goes_away_on_its_own() {
+    let mut h = harness(app_after_update(&location(), Some("0.0.1"), "0.0.2"));
+    h.run_steps(3);
+    h.get_by_label("Close").click();
+    h.run_steps(3);
+    assert!(h.query_by_label_contains("Updated to").is_none());
+
+    let mut h = harness(app_after_update(&location(), Some("0.0.1"), "0.0.2"));
+    h.run_steps(3);
+    h.get_by_role_and_label(egui::accesskit::Role::Label, "Updated to linecon0 0.0.2");
+    h.state_mut()
+        .age_update_notice_for_test(std::time::Duration::from_secs(60));
+    h.run_steps(3);
+    assert!(h.query_by_label_contains("Updated to").is_none());
+}
+
+/// An install says how far the download has got, then that it is verifying (#158).
+#[test]
+fn an_install_shows_its_progress() {
+    use crate::update::Progress;
+    let mut h = harness(app_with_updates(Some(false)));
+    h.state_mut()
+        .report_install_progress_for_test(Progress::Downloading {
+            done: 12_000_000,
+            total: Some(31_000_000),
+        });
+    h.run_steps(3);
+    h.get_by_label_contains("12 MB of 31 MB");
+    h.state_mut()
+        .report_install_progress_for_test(Progress::Verifying);
+    h.run_steps(3);
+    h.get_by_label_contains("Verifying");
+}
+
+/// Cancel stops the install and closes the card, with no error, and Hide puts the card
+/// away until the install is done (#158).
+#[test]
+fn an_install_can_be_cancelled_or_hidden() {
+    use crate::update::Progress;
+    let progress = Progress::Downloading {
+        done: 1_000_000,
+        total: Some(31_000_000),
+    };
+    let mut h = harness(app_with_updates(Some(false)));
+    h.state_mut().report_install_progress_for_test(progress);
+    h.run_steps(3);
+    h.get_by_label("Cancel").click();
+    h.run_steps(3);
+    assert!(h.state().update_cancelled_for_test());
+    assert!(h.query_by_label_contains("Installing").is_none());
+    h.state_mut()
+        .finish_update_install_for_test(Err(crate::update::CANCELLED.to_string()));
+    h.run_steps(3);
+    assert!(h.query_by_label_contains("not installed").is_none());
+    assert!(h.query_by_label_contains("cancelled").is_none());
+
+    let mut h = harness(app_with_updates(Some(false)));
+    h.state_mut().report_install_progress_for_test(progress);
+    h.run_steps(3);
+    h.get_by_label("Hide").click();
+    h.run_steps(3);
+    assert!(h.query_by_label_contains("Installing").is_none());
+    assert!(!h.state().update_cancelled_for_test());
+    h.state_mut().finish_update_install_for_test(Ok(()));
+    h.run_steps(3);
+    h.get_by_role_and_label(egui::accesskit::Role::Label, "linecon0 0.0.2 is ready");
 }
 
 /// Un-notarized Mac releases, for one, can only be installed by hand.

@@ -22,6 +22,10 @@ pub(crate) struct Remembered {
     /// that cannot be read is treated as none: the list above still works.
     #[serde(skip_serializing_if = "Option::is_none", deserialize_with = "lenient")]
     pub layout: Option<RememberedLayout>,
+    /// The version that last ran here, so the first start of a newer one can say so. A file
+    /// without it says nothing, as on a first install.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub last_version: Option<String>,
 }
 
 /// Every tab of the window, in order, and which one was in front.
@@ -232,6 +236,7 @@ impl App {
     /// Puts back the selection and sidebar, and keeps the open sessions to offer.
     pub(super) fn restore_remembered(&mut self, remembered: Remembered) {
         self.sidebar_open = !remembered.sidebar_hidden;
+        self.last_run_version = remembered.last_version;
         if let Some(id) = remembered
             .selected
             .filter(|id| self.config.find(*id).is_some())
@@ -390,6 +395,7 @@ impl App {
             sidebar_hidden: !self.sidebar_open,
             open_sessions,
             layout,
+            last_version: Some(self.running_version.clone()),
         }
     }
 

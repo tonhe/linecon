@@ -16,6 +16,7 @@ use std::fs;
 use std::io::{self, Read};
 use std::path::{Path, PathBuf};
 use std::process::Command;
+use std::sync::atomic::{AtomicBool, Ordering as AtomicOrdering};
 use std::sync::OnceLock;
 use std::time::Duration;
 
@@ -355,6 +356,11 @@ pub fn check(
 }
 
 /// The link comes from an unsigned listing, so it only stands if it is really ours.
+/// The release notes of one version.
+pub fn notes_page(version: &str) -> String {
+    format!("{RELEASES_PAGE}/tag/v{version}")
+}
+
 fn release_page(url: Option<&str>) -> String {
     url.filter(|u| u.starts_with("https://github.com/tonhe/linecon/releases/"))
         .unwrap_or(RELEASES_PAGE)
@@ -366,9 +372,72 @@ pub fn check_github(key: &[u8; 32]) -> Result<Option<Offer>, String> {
     check(API, key, linecon_engine::VERSION, &exe)
 }
 
-/// Downloads a file and checks it against its signed hash.
-fn download(agent: &ureq::Agent, url: &str, sha256: &str) -> Result<Vec<u8>, String> {
-    let data = get(agent, url, MAX_DOWNLOAD)?;
+/// How far an install has got, reported while it runs.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Progress {
+    /// Bytes downloaded so far, and of how many when the server said.
+    Downloading { done: u64, total: Option<u64> },
+    /// Checking what was downloaded against its signed checksum, and trying it.
+    Verifying,
+}
+
+/// What an install returns when it was cancelled. Nothing was changed.
+pub const CANCELLED: &str = "the update was cancelled, and the current version was kept";
+
+/// Lets an install report progress and be stopped part way.
+pub struct Watch<'a> {
+    /// Checked between chunks of the download, and once more before anything is replaced.
+    pub cancel: &'a AtomicBool,
+    pub progress: &'a mut dyn FnMut(Progress),
+}
+
+impl Watch<'_> {
+    fn check(&self) -> Result<(), String> {
+        if self.cancel.load(AtomicOrdering::SeqCst) {
+            Err(CANCELLED.to_string())
+        } else {
+            Ok(())
+        }
+    }
+}
+
+/// Downloads a file and checks it against its signed hash. `before` is what earlier files
+/// of the same install came to, so progress counts across all of them.
+fn download(
+    agent: &ureq::Agent,
+    url: &str,
+    sha256: &str,
+    before: u64,
+    watch: &mut Watch,
+) -> Result<Vec<u8>, String> {
+    watch.check()?;
+    let mut response = agent
+        .get(url)
+        .call()
+        .map_err(|e| format!("could not reach {url}: {e}"))?;
+    let total = response.body().content_length().map(|n| before + n);
+    let mut reader = response
+        .body_mut()
+        .with_config()
+        .limit(MAX_DOWNLOAD)
+        .reader();
+    let mut data = Vec::new();
+    let mut chunk = vec![0u8; 64 * 1024];
+    loop {
+        watch.check()?;
+        let n = reader
+            .read(&mut chunk)
+            .map_err(|e| format!("could not read {url}: {e}"))?;
+        if n == 0 {
+            break;
+        }
+        data.extend_from_slice(&chunk[..n]);
+        (watch.progress)(Progress::Downloading {
+            done: before + data.len() as u64,
+            total,
+        });
+    }
+    (watch.progress)(Progress::Verifying);
     if encode_hex(&Sha256::digest(&data)) != sha256 {
         return Err(
             "the download does not match its signed checksum, so nothing was installed".to_string(),
@@ -379,16 +448,37 @@ fn download(agent: &ureq::Agent, url: &str, sha256: &str) -> Result<Vec<u8>, Str
 
 /// Downloads and verifies an update, then installs it over `exe`. On Windows the other
 /// program of the pair is updated too when it sits next to `exe`, so the two never
-/// differ in version. One that is not there is not added.
+/// differ in version. One that is not there is not added. The app uses [`install_watched`].
+#[cfg(test)]
 pub fn install(offer: &Offer, exe: &Path) -> Result<(), String> {
+    let cancel = AtomicBool::new(false);
+    install_watched(
+        offer,
+        exe,
+        &mut Watch {
+            cancel: &cancel,
+            progress: &mut |_| {},
+        },
+    )
+}
+
+/// [`install`], reporting progress as it goes. Cancelling stops it before anything is
+/// replaced, never during, and it returns [`CANCELLED`].
+pub fn install_watched(offer: &Offer, exe: &Path, watch: &mut Watch) -> Result<(), String> {
     let agent = agent();
-    let data = download(&agent, &offer.url, &offer.sha256)?;
+    let data = download(&agent, &offer.url, &offer.sha256, 0, watch)?;
     let companion = match (&offer.companion, companion_path(exe)) {
         (Some(file), Some(path)) if offer.asset == Asset::WindowsExe && path.is_file() => {
-            Some((download(&agent, &file.url, &file.sha256)?, path))
+            let before = data.len() as u64;
+            Some((
+                download(&agent, &file.url, &file.sha256, before, watch)?,
+                path,
+            ))
         }
         _ => None,
     };
+    // The last moment to stop: from here the files are being swapped.
+    watch.check()?;
     match offer.asset {
         Asset::Tarball => swap_files(&[(&exe_from_tarball(&data)?, exe)], &offer.version),
         Asset::WindowsExe => {
@@ -1074,6 +1164,71 @@ pub(crate) mod tests {
             fs::copy(exe, &other).unwrap();
             fs::write(&other, script(version)).unwrap();
             other
+        }
+
+        /// Cancelling part way through the download stops it there and replaces nothing
+        /// (#158).
+        #[test]
+        fn a_cancelled_install_changes_nothing() {
+            let exe = installed("cancel", "0.0.1");
+            // Large enough to arrive in many chunks.
+            let mut program = script("0.0.2");
+            program.resize(4 * 1024 * 1024, b'#');
+            let mut offer = pair_offer(&program, &[]);
+            offer.companion = None;
+            let cancel = AtomicBool::new(false);
+            let mut seen = Vec::new();
+            let result = install_watched(
+                &offer,
+                &exe,
+                &mut Watch {
+                    cancel: &cancel,
+                    progress: &mut |p| {
+                        seen.push(p);
+                        if matches!(p, Progress::Downloading { done, .. } if done > 256 * 1024) {
+                            cancel.store(true, AtomicOrdering::SeqCst);
+                        }
+                    },
+                },
+            );
+            assert_eq!(result, Err(CANCELLED.to_string()));
+            assert_eq!(run_version(&exe), "linecon 0.0.1");
+            assert!(!old_path(&exe).exists());
+            assert!(!seen.contains(&Progress::Verifying), "{seen:?}");
+            let Some(Progress::Downloading { done, total }) = seen.last().copied() else {
+                panic!("no progress: {seen:?}");
+            };
+            assert!(done < program.len() as u64, "it read to the end");
+            assert_eq!(total, Some(program.len() as u64));
+        }
+
+        /// The download reports how far it has got across both programs, then verifies.
+        #[test]
+        fn an_install_reports_its_progress() {
+            let exe = installed("progress", "0.0.1");
+            with_companion(&exe, "0.0.1");
+            let (program, other) = (script("0.0.2"), script("0.0.2"));
+            let offer = pair_offer(&program, &other);
+            let both = (program.len() + other.len()) as u64;
+            let cancel = AtomicBool::new(false);
+            let mut seen = Vec::new();
+            retry(|| {
+                seen.clear();
+                install_watched(
+                    &offer,
+                    &exe,
+                    &mut Watch {
+                        cancel: &cancel,
+                        progress: &mut |p| seen.push(p),
+                    },
+                )
+            })
+            .unwrap();
+            assert_eq!(seen.last(), Some(&Progress::Verifying));
+            assert!(seen.contains(&Progress::Downloading {
+                done: both,
+                total: Some(both)
+            }));
         }
 
         /// Both Windows programs move to the new version together (#462).
