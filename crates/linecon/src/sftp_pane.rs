@@ -39,12 +39,7 @@ pub fn safe_local_name(name: &str) -> Option<String> {
     if clean.contains('/') || clean.contains('\\') {
         return None;
     }
-    let stem = clean.split('.').next().unwrap_or("").to_ascii_uppercase();
-    let reserved = matches!(stem.as_str(), "CON" | "PRN" | "AUX" | "NUL")
-        || (stem.len() == 4
-            && (stem.starts_with("COM") || stem.starts_with("LPT"))
-            && stem.as_bytes()[3].is_ascii_digit());
-    if reserved {
+    if crate::device_names::is_windows_device(&clean) {
         return Some(format!("_{clean}"));
     }
     Some(clean)
@@ -1211,6 +1206,13 @@ mod tests {
             Some("console.log")
         );
         assert_eq!(safe_local_name(".bashrc").as_deref(), Some(".bashrc"));
+        for device in ["Aux .log", "CONIN$", "conout$.txt", "COM\u{b9}", "lpt9"] {
+            assert_eq!(
+                safe_local_name(device),
+                Some(format!("_{device}")),
+                "kept {device:?}"
+            );
+        }
     }
 
     #[test]
