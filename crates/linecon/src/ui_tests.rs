@@ -14185,6 +14185,38 @@ fn a_transfer_in_a_background_tab_shows_its_percent_on_the_tab() {
     );
 }
 
+/// The session's row in the sidebar carries the running transfer too (#226).
+#[test]
+fn a_running_transfer_shows_on_the_sessions_sidebar_row() {
+    let mut h = files_harness();
+    h.state_mut().files_pane_set_progress(25, Some(100));
+    h.run_steps(3);
+    assert!(
+        h.query_by_label("core-sw1 (transfer 25%)").is_some(),
+        "the sidebar row shows no transfer"
+    );
+}
+
+/// A transfer that ends while its tab is behind says so on the tab, until the tab is seen (#226).
+#[test]
+fn a_transfer_that_ends_in_a_background_tab_says_so_until_seen() {
+    let mut h = files_harness();
+    h.state_mut().files_pane_set_progress(25, Some(100));
+    h.state_mut().add_demo_tab("in front", None, b"");
+    h.run_steps(3);
+    h.state_mut().files_pane_set_result_in_tab(0, false);
+    h.run_steps(3);
+    assert!(h.query_by_label("transfer failed").is_some());
+    h.state_mut().set_active_tab_for_test(0);
+    h.run_steps(3);
+    h.state_mut().set_active_tab_for_test(1);
+    h.run_steps(3);
+    assert!(
+        h.query_by_label("transfer failed").is_none(),
+        "still marked after the tab was seen"
+    );
+}
+
 /// Opens a tab on an offline pane standing in for a device, and returns the pane. The bell
 /// tests hand it output themselves, so they never wait on a connection.
 fn open_bell_device(h: &mut Harness<'static, App>) -> crate::app::PaneId {

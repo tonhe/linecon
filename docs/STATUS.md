@@ -219,3 +219,4 @@
 - A typed password in a login says "Not saved yet" beside a highlighted "Save password" until it is saved (#283).
 - The "Open ... again" offer stays until it is used or linecon quits, skips sessions already open, and is also File > Reopen Last Sessions and a palette command (greyed or hidden when nothing is left) (#245).
 - A file transfer running in a tab you are not looking at shows its percent on that tab, and in the all-tabs list (#226).
+- A transfer also shows on its session's row in the sidebar, and a transfer that ends in a tab you are not looking at reads `transfer done` or `transfer failed` there until you look (#226).
