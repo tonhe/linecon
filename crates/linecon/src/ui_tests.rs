@@ -4578,10 +4578,16 @@ fn about_keeps_frame_timing_behind_a_diagnostics_heading() {
     h.state_mut().open_about_for_test();
     h.run_steps(3);
     h.get_by_label("Diagnostics");
-    assert!(!drawing(&h), "frame timing shown before Diagnostics is opened");
+    assert!(
+        !drawing(&h),
+        "frame timing shown before Diagnostics is opened"
+    );
     h.get_by_label("Diagnostics").click();
     h.run_steps(3);
-    assert!(drawing(&h), "frame timing missing after Diagnostics is opened");
+    assert!(
+        drawing(&h),
+        "frame timing missing after Diagnostics is opened"
+    );
 }
 
 #[test]
