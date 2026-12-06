@@ -19,6 +19,8 @@ pub(super) enum UpdateChoice {
     Automatic(bool),
     Install(update::Offer),
     OpenPage(String),
+    /// Startup checks stop offering this version.
+    Skip(String),
     Dismiss,
     Restart,
 }
@@ -103,6 +105,10 @@ impl App {
         let state = std::mem::replace(&mut self.update_state, UpdateState::Idle);
         match event {
             UpdateEvent::Checked { manual, result } => match result {
+                // A version the user skipped waits for them to ask.
+                Ok(Some(offer))
+                    if !manual
+                        && self.config.skipped_update.as_deref() == Some(&*offer.version) => {}
                 Ok(Some(offer)) => {
                     if manual {
                         self.info = None;
@@ -212,6 +218,11 @@ impl App {
                 } else {
                     choices.push(("Open download page", page, Main));
                 }
+                choices.push((
+                    "Skip this version",
+                    UpdateChoice::Skip(offer.version.clone()),
+                    Plain,
+                ));
                 choices.push(("Later", UpdateChoice::Dismiss, Plain));
                 choices
             }
@@ -290,6 +301,11 @@ impl App {
             UpdateChoice::Install(offer) => self.start_update_install(offer),
             UpdateChoice::OpenPage(page) => {
                 ctx.open_url(egui::OpenUrl::new_tab(page));
+                self.update_state = UpdateState::Idle;
+            }
+            UpdateChoice::Skip(version) => {
+                self.config.skipped_update = Some(version);
+                self.dirty = true;
                 self.update_state = UpdateState::Idle;
             }
             UpdateChoice::Dismiss => self.update_state = UpdateState::Idle,

@@ -170,6 +170,7 @@
 - A failed update install keeps the update card open with what went wrong, that nothing was changed, and Try again, Open download page and Close (#345).
 - The update question, offer and restart notice are a strip across the top of the window in front, above the terminal, which moves down while it shows. It no longer covers the first lines of output (#153).
 - Each update notice draws its usual choice in the accent colour (Update, Restart now, Check automatically). When Update shows, Open download page is a quieter link (#154).
+- An update notice has Skip this version. Checks at startup stop offering that version, but a newer one is still offered, and so is the skipped one when you choose Check for updates (#155).
 - The Jump host field suggests saved SSH sessions by name and address as you type. The stored text is still `user@host:port` (#339).
 - Send Break has a shortcut: Ctrl+Shift+J (Cmd+J on macOS), shown in the Session menu and the command palette. Holding the keys sends one break, not a stream, and the keys are not sent to the device (#309).
 - A saved login answers a prompt that asks for the username and the password together, once per connection. A prompt with any other question still goes to the person (#374).

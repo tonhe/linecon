@@ -2547,19 +2547,51 @@ fn each_update_notice_has_one_main_button() {
         [
             ("Update", "main"),
             ("Open download page", "quiet"),
+            ("Skip this version", "plain"),
             ("Later", "plain")
         ]
     );
     app.offer_update("0.0.9", false);
     assert_eq!(
         app.update_buttons_for_test(),
-        [("Open download page", "main"), ("Later", "plain")]
+        [
+            ("Open download page", "main"),
+            ("Skip this version", "plain"),
+            ("Later", "plain")
+        ]
     );
     app.update_installed("0.0.9");
     assert_eq!(
         app.update_buttons_for_test(),
         [("Restart now", "main"), ("Later", "plain")]
     );
+}
+
+/// A skipped version is not offered again at startup, but a newer one is, and so is the
+/// skipped one when the user asks.
+#[test]
+fn a_skipped_version_stays_quiet_at_startup_only() {
+    let mut h = harness(app_with_updates(Some(true)));
+    h.state_mut().offer_update("0.0.2", true);
+    h.run_steps(3);
+    h.get_by_label("Skip this version").click();
+    h.run_steps(3);
+    assert!(h.query_by_label("linecon0 0.0.2 is available").is_none());
+    assert_eq!(h.state().skipped_update_for_test().as_deref(), Some("0.0.2"));
+
+    h.state_mut().finish_update_found_for_test(false, "0.0.2");
+    h.run_steps(3);
+    assert!(h.query_by_label("linecon0 0.0.2 is available").is_none());
+
+    h.state_mut().finish_update_found_for_test(false, "0.0.3");
+    h.run_steps(3);
+    h.get_by_label("linecon0 0.0.3 is available");
+    h.get_by_label("Later").click();
+    h.run_steps(3);
+
+    h.state_mut().finish_update_found_for_test(true, "0.0.2");
+    h.run_steps(3);
+    h.get_by_label("linecon0 0.0.2 is available");
 }
 
 /// Un-notarized Mac releases, for one, can only be installed by hand.

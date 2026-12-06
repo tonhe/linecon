@@ -369,6 +369,10 @@ pub struct Config {
     /// Whether to look for updates at startup. `None` until the user has been asked.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub update_checks: Option<bool>,
+    /// A version the user chose to skip. Startup checks stay quiet about it; a check the
+    /// user asks for still offers it.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub skipped_update: Option<String>,
     /// Browse sessions in the session manager, with no sidebar at all.
     #[serde(skip_serializing_if = "std::ops::Not::not")]
     pub use_session_manager: bool,
@@ -402,6 +406,7 @@ impl Default for Config {
             appearance: Appearance::Auto,
             mcp_enabled: false,
             update_checks: None,
+            skipped_update: None,
             use_session_manager: false,
             skip_close_confirm: false,
             trust_new_host_keys: false,
@@ -867,6 +872,22 @@ mod tests {
         assert_eq!(back.terminal_font.as_deref(), Some("Fira Mono"));
         let old: Config = toml::from_str("next_id = 1").unwrap();
         assert_eq!(old.terminal_font, None);
+    }
+
+    #[test]
+    fn a_skipped_update_is_written_only_once_chosen() {
+        let default = crate::encode(&Config::default()).unwrap();
+        assert!(!default.contains("skipped_update"), "{default}");
+        let chosen = Config {
+            skipped_update: Some("0.0.2".into()),
+            ..Default::default()
+        };
+        let text = crate::encode(&chosen).unwrap();
+        assert!(text.contains("skipped_update = \"0.0.2\""), "{text}");
+        let back: Config = toml::from_str(&text).unwrap();
+        assert_eq!(back.skipped_update.as_deref(), Some("0.0.2"));
+        let old: Config = toml::from_str("next_id = 1").unwrap();
+        assert_eq!(old.skipped_update, None);
     }
 
     #[test]
