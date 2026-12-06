@@ -17708,6 +17708,8 @@ fn connect_once_is_taken_on_the_cards_first_frames() {
 fn the_disconnected_notice_leaves_the_output_uncovered() {
     let mut app = App::new(location());
     app.add_demo_tab("alpha", None, b"first line\r\nsecond line\r\n");
+    // It had been connected, so this is a drop, not a first attempt that failed.
+    app.mark_focused_ever_live_for_test();
     app.demo_close_focused_connection();
     let mut h = harness(app);
     h.run_steps(3);
@@ -18028,4 +18030,25 @@ fn a_saved_session_that_fails_has_no_edit_button() {
     h.run_steps(3);
     h.get_by_label("Try again");
     assert!(h.query_by_label("Edit…").is_none());
+}
+
+#[test]
+fn a_tab_names_its_connection_state_in_words() {
+    let mut h = Harness::builder()
+        .with_size(egui::vec2(1180.0, 720.0))
+        .with_pixels_per_point(2.0)
+        .with_max_steps(8)
+        .build_ui_state(|ui, app: &mut App| app.show(ui), App::new(location()));
+    h.run_steps(3);
+    h.state_mut().add_demo_tab("lab", None, b"hello");
+    h.state_mut().add_demo_tab("other", None, b"hello");
+    h.run_steps(3);
+    h.get_by_label("lab, Connected");
+    h.get_by_label("other, Connected");
+    // The one in front is the one that drops.
+    h.state_mut().demo_closed_reason("Connection reset");
+    h.run_steps(3);
+    h.get_by_label("lab, Connected");
+    h.get_by_label("other, Disconnected: Connection reset");
+    assert!(h.query_by_label("other, Connected").is_none());
 }
