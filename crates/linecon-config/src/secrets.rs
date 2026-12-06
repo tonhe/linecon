@@ -67,6 +67,7 @@ pub struct NewPassphrase {
 const MAGIC: &[u8; 8] = b"LCSECRT1";
 const CHANGED_MEANWHILE: &str =
     "saved passwords changed while the passphrase was being changed, so nothing was changed. Try again";
+const CHANGED_ELSEWHERE: &str = "the saved passwords file was changed by another window, so nothing was saved. Lock and unlock again";
 const SALT_LEN: usize = 16;
 const NONCE_LEN: usize = 12;
 const HEADER_LEN: usize = MAGIC.len() + 12 + SALT_LEN + NONCE_LEN;
@@ -96,6 +97,33 @@ fn derive_key(
         .hash_password_into(passphrase.as_bytes(), salt, key.as_mut())
         .map_err(|_| SecretError::Corrupt("key derivation"))?;
     Ok(key)
+}
+
+/// Decrypts and parses a whole secret file with a key already derived, which is the
+/// header's salt and cost plus the passphrase. A key that does not fit is `BadPassphrase`.
+fn decrypt_entries(
+    data: &[u8],
+    key: &[u8],
+) -> Result<BTreeMap<String, Zeroizing<String>>, SecretError> {
+    let cipher = ChaCha20Poly1305::new(&cipher_key(key)?);
+    let plain = cipher
+        .decrypt(
+            &cipher_nonce(&data[HEADER_LEN - NONCE_LEN..HEADER_LEN])?,
+            chacha20poly1305::aead::Payload {
+                msg: &data[HEADER_LEN..],
+                aad: &data[..HEADER_LEN],
+            },
+        )
+        .map_err(|_| SecretError::BadPassphrase)?;
+    let mut text = String::from_utf8(plain).map_err(|_| SecretError::Corrupt("contents"))?;
+    let parsed = toml::from_str::<BTreeMap<String, String>>(&text)
+        .map_err(|_| SecretError::Corrupt("contents"));
+    text.zeroize();
+    // Move each value straight into a wiping wrapper, so none is left in a plain String.
+    Ok(parsed?
+        .into_iter()
+        .map(|(k, v)| (k, Zeroizing::new(v)))
+        .collect())
 }
 
 /// A passphrase-encrypted file of secrets, for portable mode and for systems
@@ -148,27 +176,8 @@ impl EncryptedFile {
         }
         let mut salt = [0u8; SALT_LEN];
         salt.copy_from_slice(&data[m + 12..m + 12 + SALT_LEN]);
-        let nonce = &data[m + 12 + SALT_LEN..HEADER_LEN];
         let key = derive_key(passphrase, &salt, cost)?;
-        let cipher = ChaCha20Poly1305::new(&cipher_key(key.as_ref())?);
-        let plain = cipher
-            .decrypt(
-                &cipher_nonce(nonce)?,
-                chacha20poly1305::aead::Payload {
-                    msg: &data[HEADER_LEN..],
-                    aad: &data[..HEADER_LEN],
-                },
-            )
-            .map_err(|_| SecretError::BadPassphrase)?;
-        let mut text = String::from_utf8(plain).map_err(|_| SecretError::Corrupt("contents"))?;
-        let parsed = toml::from_str::<BTreeMap<String, String>>(&text)
-            .map_err(|_| SecretError::Corrupt("contents"));
-        text.zeroize();
-        // Move each value straight into a wiping wrapper, so none is left in a plain String.
-        let entries = parsed?
-            .into_iter()
-            .map(|(k, v)| (k, Zeroizing::new(v)))
-            .collect();
+        let entries = decrypt_entries(&data, key.as_ref())?;
         Ok(Self {
             path: path.to_path_buf(),
             key,
@@ -201,6 +210,45 @@ impl EncryptedFile {
         getrandom::fill(&mut salt).map_err(|e| SecretError::Unavailable(e.to_string()))?;
         let key = derive_key(new, &salt, opened.cost)?;
         Ok((opened, NewPassphrase { key, salt, read }))
+    }
+
+    /// Applies one change to what is on disk now, not to what this window read when it
+    /// unlocked, so two windows on one file keep each other's entries. The file is read again
+    /// under a lock on a file beside it, the change is made, and the result is written before
+    /// the lock is let go. If the file was re-keyed since this window opened it, the key here
+    /// no longer fits and nothing is written.
+    fn save_change(
+        &mut self,
+        change: impl FnOnce(&mut BTreeMap<String, Zeroizing<String>>),
+    ) -> Result<(), SecretError> {
+        if let Some(dir) = self.path.parent() {
+            linecon_engine::private_files::create_dir(dir).map_err(SecretError::Io)?;
+        }
+        let lock = linecon_engine::private_files::open_for_lock(&self.path.with_extension("lock"))
+            .map_err(SecretError::Io)?;
+        lock.lock().map_err(SecretError::Io)?;
+        let mut entries = match fs::read(&self.path) {
+            Ok(data) => {
+                let m = MAGIC.len();
+                if data.len() < HEADER_LEN
+                    || &data[..m] != MAGIC
+                    || data[m + 12..m + 12 + SALT_LEN] != self.salt
+                {
+                    return Err(SecretError::Unavailable(CHANGED_ELSEWHERE.to_string()));
+                }
+                decrypt_entries(&data, self.key.as_ref())
+                    .map_err(|_| SecretError::Unavailable(CHANGED_ELSEWHERE.to_string()))?
+            }
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => self.entries.clone(),
+            Err(e) => return Err(SecretError::Io(e)),
+        };
+        change(&mut entries);
+        let previous = std::mem::replace(&mut self.entries, entries);
+        let saved = self.save();
+        if saved.is_err() {
+            self.entries = previous;
+        }
+        saved
     }
 
     fn save(&self) -> Result<(), SecretError> {
@@ -255,16 +303,15 @@ impl SecretStore for EncryptedFile {
     }
 
     fn set(&mut self, key: &str, value: &str) -> Result<(), SecretError> {
-        self.entries
-            .insert(key.to_string(), Zeroizing::new(value.to_string()));
-        self.save()
+        self.save_change(|entries| {
+            entries.insert(key.to_string(), Zeroizing::new(value.to_string()));
+        })
     }
 
     fn remove(&mut self, key: &str) -> Result<(), SecretError> {
-        if self.entries.remove(key).is_some() {
-            self.save()?;
-        }
-        Ok(())
+        self.save_change(|entries| {
+            entries.remove(key);
+        })
     }
 
     /// The file is written whole to a new file and renamed over the old one, so a crash
@@ -582,6 +629,34 @@ mod tests {
             .iter()
             .map(|(k, v)| (k.clone(), v.as_str().to_string()))
             .collect()
+    }
+
+    #[test]
+    fn two_windows_saving_passwords_keep_each_others_entries() {
+        let path = temp_path("two-windows");
+        let mut a = open(&path, "pw").unwrap();
+        a.set("first", "1").unwrap();
+        let mut b = open(&path, "pw").unwrap();
+        a.set("from-a", "2").unwrap();
+        b.set("from-b", "3").unwrap();
+        a.remove("first").unwrap();
+        let seen: Vec<String> = entries(&path, "pw").into_iter().map(|(k, _)| k).collect();
+        assert_eq!(seen, ["from-a", "from-b"]);
+        // The window that saved first sees the other's entry too, without reopening.
+        assert_eq!(a.get("from-b").unwrap().unwrap().as_str(), "3");
+    }
+
+    #[test]
+    fn a_save_is_refused_when_the_file_now_has_another_passphrase() {
+        let path = temp_path("changed-under");
+        let mut a = open(&path, "old").unwrap();
+        a.set("k", "v").unwrap();
+        let (opened, new) = EncryptedFile::prepare_passphrase_change(&path, "old", "new").unwrap();
+        let mut other = Vault::new(true, path.clone());
+        other.change_passphrase(opened, new).unwrap();
+        assert!(a.set("late", "x").is_err());
+        let seen: Vec<String> = entries(&path, "new").into_iter().map(|(k, _)| k).collect();
+        assert_eq!(seen, ["k"]);
     }
 
     #[test]
