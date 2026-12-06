@@ -513,7 +513,7 @@ impl App {
                 ui.with_layout(egui::Layout::right_to_left(Align::Center), |ui| {
                     // A text field gives up focus on Escape before this runs.
                     let escape = ui.input(|i| i.key_pressed(Key::Escape));
-                    let mut named = |ui: &mut Ui, text: &str, name: &str| {
+                    let named = |ui: &mut Ui, text: &str, name: &str| {
                         let response = ui.button(text).on_hover_text(name);
                         ui.ctx()
                             .accesskit_node_builder(response.id, |node| node.set_label(name));
