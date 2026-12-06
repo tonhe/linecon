@@ -64,6 +64,7 @@ pub use test_hooks::{cached_log_folder_problem_for_test, log_folder_problem_for_
 
 use agent::*;
 use cards::*;
+#[cfg(not(test))]
 use files::*;
 use imported_passwords::*;
 use logins::*;
@@ -795,6 +796,16 @@ pub struct App {
         bool,
         std::sync::mpsc::Receiver<std::path::PathBuf>,
     )>,
+    /// The egui context of the last frame, so a dialog thread can wake the window.
+    frame_ctx: Option<egui::Context>,
+    /// A save dialog for an export that is open: what is being exported, and its channel.
+    export_pick: Option<(
+        transfer::ExportKind,
+        std::sync::mpsc::Receiver<std::path::PathBuf>,
+    )>,
+    /// What the export save dialog answers in tests, which cannot show one. None is a cancel.
+    #[cfg(test)]
+    chosen_export_path_for_test: Option<std::path::PathBuf>,
     /// An Upload file chooser that is open: the pane it is for, and its channel.
     upload_pick: Option<(PaneId, std::sync::mpsc::Receiver<std::path::PathBuf>)>,
     /// What the upload chooser answers in tests.
@@ -1165,6 +1176,10 @@ impl App {
             revealed: None,
             last_download_dir: None,
             download_pick: None,
+            export_pick: None,
+            frame_ctx: None,
+            #[cfg(test)]
+            chosen_export_path_for_test: None,
             upload_pick: None,
             #[cfg(test)]
             chosen_upload_file_for_test: None,
@@ -2709,6 +2724,8 @@ impl App {
 impl eframe::App for App {
     fn ui(&mut self, ui: &mut Ui, _frame: &mut eframe::Frame) {
         self.take_picked_download_folder(ui.ctx());
+        self.frame_ctx = Some(ui.ctx().clone());
+        self.take_picked_export_path(ui.ctx());
         self.take_picked_upload_file(ui.ctx());
         self.show(ui);
     }
