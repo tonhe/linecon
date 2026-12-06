@@ -6708,6 +6708,159 @@ fn the_session_tree_works_from_the_keyboard() {
     assert_eq!(h.state().tab_count_for_test(), 1, "Enter connects");
 }
 
+/// #10: the whole sidebar tree with no pointer at all. Tab reaches it, the arrows walk folders
+/// and sessions, Left and Right close and open a folder, Enter connects.
+#[test]
+fn the_sidebar_tree_works_with_no_pointer_at_all() {
+    let s = sample();
+    let core_sw2 = session_named(&s.app, "core-sw2").unwrap();
+    let edge_rtr1 = session_named(&s.app, "edge-rtr1").unwrap();
+    let mut h = harness(s.app);
+    h.run_steps(3);
+    let press = |h: &mut Harness<'static, App>, key| {
+        h.key_press(key);
+        h.run_steps(3);
+    };
+    let selected = |h: &Harness<'static, App>| {
+        let id = h.state().selected_for_test()?;
+        Some(h.state().config_for_test().find(id)?.name().to_string())
+    };
+
+    // Tab from the start of the window until a row of the tree has the keyboard.
+    let rows = [
+        "Datacenter",
+        "Core switches",
+        "core-sw1",
+        "core-sw2",
+        "Edge",
+        "Branch office",
+    ];
+    let mut reached = false;
+    for _ in 0..40 {
+        if rows
+            .iter()
+            .any(|r| h.query_by_label(r).is_some() && has_keyboard(&h, r))
+        {
+            reached = true;
+            break;
+        }
+        press(&mut h, egui::Key::Tab);
+    }
+    assert!(reached, "Tab never reached the session tree");
+
+    // Home goes to the first row, then the arrows walk down through folders and sessions.
+    press(&mut h, egui::Key::Home);
+    assert_eq!(selected(&h).as_deref(), Some("Datacenter"));
+    assert!(has_keyboard(&h, "Datacenter"), "the keyboard follows");
+    press(&mut h, egui::Key::ArrowDown);
+    assert_eq!(selected(&h).as_deref(), Some("Core switches"));
+    press(&mut h, egui::Key::ArrowDown);
+    assert_eq!(selected(&h).as_deref(), Some("core-sw1"));
+    press(&mut h, egui::Key::ArrowDown);
+    assert_eq!(h.state().selected_for_test(), Some(core_sw2));
+    press(&mut h, egui::Key::ArrowDown);
+    assert_eq!(selected(&h).as_deref(), Some("Edge"));
+
+    // Left closes an open folder, Right opens it again.
+    press(&mut h, egui::Key::ArrowLeft);
+    assert!(
+        h.query_by_label("edge-rtr1").is_none(),
+        "Left did not close Edge"
+    );
+    press(&mut h, egui::Key::ArrowRight);
+    assert!(
+        h.query_by_label("edge-rtr1").is_some(),
+        "Right did not open Edge"
+    );
+    assert_eq!(selected(&h).as_deref(), Some("Edge"));
+
+    // Right again steps inside, and Enter connects the session.
+    press(&mut h, egui::Key::ArrowRight);
+    assert_eq!(h.state().selected_for_test(), Some(edge_rtr1));
+    assert_eq!(h.state().tab_count_for_test(), 0);
+    press(&mut h, egui::Key::Enter);
+    assert_eq!(h.state().tab_count_for_test(), 1, "Enter did not connect");
+}
+
+/// #10: at 200% (Ctrl/Cmd and + twice over, as a person with low vision would) the window,
+/// the settings sheet and the session manager still lay out inside the screen.
+#[test]
+fn at_200_percent_zoom_the_main_window_settings_and_manager_fit() {
+    use egui_kittest::kittest::{NodeT, Queryable};
+    let s = sample();
+    // A 1100 x 700 window at 200% is 550 x 350 points.
+    let mut h = Harness::builder()
+        .with_size(egui::vec2(550.0, 350.0))
+        .with_pixels_per_point(4.0)
+        .with_max_steps(8)
+        .build_ui_state(|ui, app: &mut App| app.show(ui), s.app);
+    h.run_steps(3);
+    let screen = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(550.0, 350.0));
+    // Scrolling lists run past the bottom on purpose, so only the sideways edge is held to
+    // the screen, and no two visible controls overlap.
+    let probe = |h: &Harness<'static, App>, what: &str, behind: &[(String, egui::Rect)]| {
+        use egui::accesskit::Role;
+        let mut seen: Vec<(String, egui::Rect)> = Vec::new();
+        for n in h.query_all(egui_kittest::kittest::By::new()) {
+            let node = n.accesskit_node();
+            if node.raw_bounds().is_none() {
+                continue;
+            }
+            let label = node.label().unwrap_or_default();
+            let r = n.rect();
+            if label.is_empty()
+                || r.width() <= 0.0
+                || r.height() <= 0.0
+                || label.starts_with("Resize window")
+            {
+                continue;
+            }
+            assert!(
+                r.left() >= -1.0 && r.right() <= screen.right() + 1.0,
+                "{what}: {label:?} runs off the side: {r:?}"
+            );
+            let control = matches!(
+                node.role(),
+                Role::Button | Role::CheckBox | Role::TextInput | Role::ComboBox | Role::Switch
+            );
+            let behind = behind.iter().any(|(l, b)| *l == label && *b == r);
+            if control && !behind && screen.expand(1.0).contains_rect(r) {
+                seen.push((label.to_string(), r));
+            }
+        }
+        for (i, (la, ra)) in seen.iter().enumerate() {
+            for (lb, rb) in &seen[i + 1..] {
+                let both = ra.intersect(*rb);
+                assert!(
+                    both.width() <= 1.0 || both.height() <= 1.0,
+                    "{what}: {la:?} {ra:?} overlaps {lb:?} {rb:?}"
+                );
+            }
+        }
+        seen
+    };
+    // What the main window shows stays put behind a sheet or the manager, so it is not
+    // compared with them.
+    let main = probe(&h, "main", &[]);
+    assert!(main.len() > 3, "the main window shows few controls");
+    let ctx = h.ctx.clone();
+    h.state_mut()
+        .run_command_for_test(&ctx, crate::app::Command::GlobalSettings);
+    h.run_steps(3);
+    assert!(
+        probe(&h, "settings", &main).len() > 3,
+        "the settings sheet shows few controls"
+    );
+    h.get_by_label("Close settings").click();
+    h.run_steps(3);
+    h.state_mut().open_manager_for_test();
+    h.run_steps(3);
+    assert!(
+        probe(&h, "manager", &main).len() > 3,
+        "the session manager shows few controls"
+    );
+}
+
 #[test]
 fn several_sessions_move_and_delete_together() {
     let s = sample();
