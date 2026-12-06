@@ -29,6 +29,8 @@ pub(super) struct PaletteItem {
 #[derive(Default)]
 pub(super) struct Unlock {
     pub(super) passphrase: Zeroizing<String>,
+    /// The passphrase typed a second time, asked for only when choosing a new one.
+    pub(super) repeat: Zeroizing<String>,
     pub(super) error: Option<String>,
     /// Why the question appeared, and what Skip does. Empty falls back to a general line.
     pub(super) why: String,
@@ -1199,6 +1201,7 @@ impl App {
                 Ok(Err(e)) => {
                     unlock.error = Some(unlock_error_text(&e));
                     unlock.passphrase.clear();
+                    unlock.repeat.clear();
                     unlock.opening = None;
                 }
                 Err(std::sync::mpsc::TryRecvError::Empty) => {
@@ -1269,8 +1272,26 @@ impl App {
                         !working,
                     )
                     .labelled_by(label);
-                    if !working {
+                    let repeat = is_new.then(|| {
+                        let label = ui.label("Type it again").id;
+                        secret_edit(
+                            ui,
+                            &mut unlock.repeat,
+                            egui::Id::unique("linecon-unlock-repeat"),
+                            !working,
+                        )
+                        .labelled_by(label)
+                    });
+                    // Keep the keyboard in the dialog, but let the second field have it.
+                    let repeat_focused = repeat.is_some_and(|r| r.has_focus());
+                    if !working && !repeat_focused {
                         response.request_focus();
+                    }
+                    let differ = is_new && *unlock.passphrase != *unlock.repeat;
+                    if differ && !unlock.repeat.is_empty() {
+                        ui.label(
+                            RichText::new("The two passphrases differ.").color(chrome.muted),
+                        );
                     }
                     if let Some(error) = &unlock.error {
                         ui.label(RichText::new(error).color(chrome.danger));
@@ -1289,20 +1310,23 @@ impl App {
                             ui.spinner();
                             ui.label(RichText::new("Unlocking…").color(chrome.muted));
                         } else {
-                            let filled = !unlock.passphrase.is_empty();
-                            let unlock_button = ui.add_enabled(filled, chrome.main_button("Unlock"));
+                            let ready = !unlock.passphrase.is_empty() && !differ;
+                            let name = if is_new { "Set passphrase" } else { "Unlock" };
+                            let unlock_button = ui.add_enabled(ready, chrome.main_button(name));
                             crate::style::mark_main(ui, &unlock_button);
                             submit = unlock_button.clicked()
-                                || (filled && ui.input(|i| i.key_pressed(Key::Enter)));
+                                || (ready && ui.input(|i| i.key_pressed(Key::Enter)));
                         }
                         cancel = cancel
                             || ui.button("Skip").clicked()
                             || ui.input(|i| i.key_pressed(Key::Escape));
                     });
-                    let skip_note = if unlock.skip_note.is_empty() {
-                        "Skip leaves saved passwords locked."
-                    } else {
+                    let skip_note = if !unlock.skip_note.is_empty() {
                         unlock.skip_note.as_str()
+                    } else if is_new {
+                        "Skip saves no passwords. You are asked for them when you connect."
+                    } else {
+                        "Skip leaves saved passwords locked."
                     };
                     ui.label(RichText::new(skip_note).color(chrome.muted));
                 });
@@ -1333,7 +1357,8 @@ impl App {
                 }
             }
         }
-        if submit && !working && !unlock.passphrase.is_empty() {
+        let mistyped = is_new && *unlock.passphrase != *unlock.repeat;
+        if submit && !working && !unlock.passphrase.is_empty() && !mistyped {
             // Off this thread, so the window keeps drawing while the key is derived.
             let file = self.vault.lock().unwrap().file().to_path_buf();
             let passphrase = unlock.passphrase.clone();
@@ -1350,7 +1375,10 @@ impl App {
             unlock.error = None;
         }
         if cancel {
-            ctx.memory_mut(|m| m.surrender_focus(egui::Id::unique("linecon-unlock-input")));
+            ctx.memory_mut(|m| {
+                m.surrender_focus(egui::Id::unique("linecon-unlock-input"));
+                m.surrender_focus(egui::Id::unique("linecon-unlock-repeat"));
+            });
             let unlocked = !self.vault.lock().unwrap().is_locked();
             if unlocked {
                 for key in std::mem::take(&mut self.stale_key_passphrases) {
