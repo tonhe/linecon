@@ -1317,7 +1317,7 @@ fn pane_menu(
 }
 
 /// Selects everything the pane holds, scrollback included.
-fn select_all(pane: &Pane) {
+pub fn select_all(pane: &Pane) {
     let mut core = pane.shared.core.lock().unwrap();
     let start = Point::new(core.term.topmost_line(), Column(0));
     let end = Point::new(core.term.bottommost_line(), core.term.last_column());

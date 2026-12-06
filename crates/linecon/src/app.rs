@@ -467,6 +467,8 @@ pub(crate) enum Command {
     SendBreak,
     /// Drops the lines above the screen. Nothing is sent to the device.
     ClearScrollback,
+    /// Selects everything the pane holds, scrollback included.
+    SelectAll,
     /// Drops the screen and the lines above it.
     ClearScreenAndScrollback,
     Reconnect,
@@ -2268,6 +2270,11 @@ impl App {
             Command::Copy => {
                 if let Some(entry) = focused.and_then(|id| self.panes.get(&id)) {
                     terminal_view::copy_selection(ctx, &entry.pane);
+                }
+            }
+            Command::SelectAll => {
+                if let Some(entry) = focused.and_then(|id| self.panes.get(&id)) {
+                    terminal_view::select_all(&entry.pane);
                 }
             }
             Command::Paste => {

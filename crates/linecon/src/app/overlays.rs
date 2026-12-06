@@ -488,7 +488,11 @@ impl App {
                 );
             }
         }
-        add("Search scrollback", &shortcut("F"), Command::Search);
+        add(
+            "Find in scrollback (search)",
+            &shortcut("F"),
+            Command::Search,
+        );
         add("Clear scrollback", "", Command::ClearScrollback);
         add(
             "Clear screen and scrollback",
