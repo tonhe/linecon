@@ -2074,37 +2074,99 @@ impl App {
         };
         let Some(list) = list else { return false };
         let mut changed = false;
+        let palette = if cfg!(target_os = "macos") {
+            "⌘P"
+        } else {
+            "Ctrl+Shift+P"
+        };
+        let mut added = None;
         ui.add_space(6.0);
-        ui.separator();
         ui.horizontal(|ui| {
-            ui.label(RichText::new("Snippets").size(13.0));
-            ui.with_layout(UiLayout::right_to_left(Align::Center), |ui| {
-                if ui.button("New").clicked() {
-                    list.push(Snippet {
-                        name: "New snippet".to_string(),
-                        text: String::new(),
-                    });
-                    changed = true;
-                }
-            });
+            if ui.button("New").clicked() {
+                added = Some(list.len());
+                list.push(Snippet {
+                    name: "New snippet".to_string(),
+                    text: String::new(),
+                });
+                changed = true;
+            }
+            let help = if list.is_empty() {
+                format!(
+                    "A snippet is a command you run often, such as `show version`. Run \
+                     one from the command palette ({palette}) by typing `run`."
+                )
+            } else {
+                "Each line is sent as a command, with Enter after each.".to_string()
+            };
+            ui.add(egui::Label::new(RichText::new(help).size(12.0).color(chrome.muted)).wrap());
         });
-        if list.is_empty() {
-            ui.label(
-                RichText::new("Run these from the command palette.")
-                    .size(12.0)
-                    .color(chrome.muted),
-            );
+        // A snippet just deleted can be brought back for a few seconds.
+        let waiting = Duration::from_secs(8);
+        if let Some(gone) = &self.removed_snippet {
+            let left = waiting.saturating_sub(gone.at.elapsed());
+            if left.is_zero() || gone.target != target {
+                self.removed_snippet = None;
+            } else {
+                ui.ctx().request_repaint_after(left);
+                let mut undo = false;
+                ui.horizontal(|ui| {
+                    ui.label(
+                        RichText::new(format!("Deleted \"{}\".", gone.snippet.name))
+                            .size(12.0)
+                            .color(chrome.muted),
+                    );
+                    undo = ui.button("Undo").clicked();
+                });
+                if undo {
+                    if let Some(gone) = self.removed_snippet.take() {
+                        list.insert(gone.index.min(list.len()), gone.snippet);
+                        changed = true;
+                    }
+                }
+            }
         }
         let mut remove = None;
         for (index, snippet) in list.iter_mut().enumerate() {
             ui.push_id(("snippet", index), |ui| {
+                if index > 0 {
+                    ui.add_space(4.0);
+                    ui.separator();
+                }
                 let label = ui
                     .label(RichText::new("Name").size(12.0).color(chrome.muted))
                     .id;
-                changed |= ui
-                    .add(TextEdit::singleline(&mut snippet.name).desired_width(f32::INFINITY))
-                    .labelled_by(label)
-                    .changed();
+                ui.horizontal(|ui| {
+                    let delete = ui
+                        .add(egui::Button::new(RichText::new("×").color(chrome.muted)).frame(false))
+                        .on_hover_text("Delete snippet");
+                    if delete.hovered() {
+                        ui.painter().rect_filled(
+                            delete.rect,
+                            3.0,
+                            chrome.danger.gamma_multiply(0.25),
+                        );
+                    }
+                    if delete.clicked() {
+                        remove = Some(index);
+                    }
+                    let response = ui
+                        .add(TextEdit::singleline(&mut snippet.name).desired_width(f32::INFINITY))
+                        .labelled_by(label);
+                    changed |= response.changed();
+                    if added == Some(index) {
+                        // A new snippet is where the typing goes: scrolled to, name selected.
+                        let len = snippet.name.chars().count();
+                        let mut state = egui::text_edit::TextEditState::load(ui.ctx(), response.id)
+                            .unwrap_or_default();
+                        state.cursor.set_char_range(Some(CCursorRange::two(
+                            CCursor::new(0),
+                            CCursor::new(len),
+                        )));
+                        state.store(ui.ctx(), response.id);
+                        response.request_focus();
+                        response.scroll_to_me(None);
+                    }
+                });
                 let label = ui
                     .label(RichText::new("Command").size(12.0).color(chrome.muted))
                     .id;
@@ -2118,16 +2180,16 @@ impl App {
                     )
                     .labelled_by(label)
                     .changed();
-                if ui
-                    .small_button(RichText::new("Delete snippet").color(chrome.danger))
-                    .clicked()
-                {
-                    remove = Some(index);
-                }
             });
         }
         if let Some(index) = remove {
-            list.remove(index);
+            let snippet = list.remove(index);
+            self.removed_snippet = Some(RemovedSnippet {
+                target,
+                index,
+                snippet,
+                at: Instant::now(),
+            });
             changed = true;
         }
         changed

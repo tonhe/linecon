@@ -1,6 +1,7 @@
 # Status
 
 ## Done
+- The Snippets tab says what a snippet is and how to run one when it is empty, and how commands are sent once there are some. Entries are separated, Delete is a quiet × on the name row with an Undo for a few seconds, and New puts the keyboard in the new snippet's name with its text selected (#143, #144).
 - The terminal text stops before the scrollbar strip, so the last column can be clicked and selected once a pane has scrollback.
 - A pane with scrollback has a scrollbar at its right edge: drag the thumb, click the track to move a page, and a "Jump to bottom" button appears while scrolled back.
 - Two split panes that ask at once (a password each) keep separate password fields, so both can be answered.
