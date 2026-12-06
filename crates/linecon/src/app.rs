@@ -697,7 +697,16 @@ pub struct App {
     next_window_key: u64,
     panes: HashMap<PaneId, PaneEntry>,
     next_pane: PaneId,
+    /// The sidebar is wanted. This is what is saved, whatever the window's width.
     sidebar_open: bool,
+    /// The window is too narrow for the sidebar and a usable terminal, so the sidebar gives
+    /// way, as of the last frame.
+    sidebar_squeezed: bool,
+    /// The sidebar was asked for while the window was narrow, so it shows anyway until the
+    /// window widens or it is hidden.
+    sidebar_forced: bool,
+    /// The sidebar's width as last drawn.
+    sidebar_width: f32,
     /// Set by Focus Sidebar; the sidebar takes the keyboard on its next frame.
     focus_sidebar: bool,
     /// The tab being dragged by its label.
@@ -1137,6 +1146,9 @@ impl App {
             panes: HashMap::new(),
             next_pane: 1,
             sidebar_open: true,
+            sidebar_squeezed: false,
+            sidebar_forced: false,
+            sidebar_width: SIDEBAR_WIDTH,
             focus_sidebar: false,
             tab_drag: None,
             reopen_offer: Vec::new(),
@@ -2074,12 +2086,16 @@ impl App {
             // There is nothing to toggle when the session manager replaces it.
             Command::ToggleSidebar => {
                 if !self.config.use_session_manager {
-                    self.sidebar_open = !self.sidebar_open;
+                    if self.sidebar_showing() {
+                        self.hide_sidebar();
+                    } else {
+                        self.show_sidebar();
+                    }
                 }
             }
             Command::FocusSidebar => {
                 if !self.config.use_session_manager {
-                    self.sidebar_open = true;
+                    self.show_sidebar();
                     self.focus_sidebar = true;
                 }
             }
@@ -2755,7 +2771,8 @@ impl App {
                 .show(ui, |ui| self.agent_access_mark(ui, &chrome));
         }
         let use_sidebar = !self.config.use_session_manager;
-        if !(use_sidebar && self.sidebar_open) && self.has_status_messages() {
+        self.fit_sidebar(ui);
+        if !(use_sidebar && self.sidebar_showing()) && self.has_status_messages() {
             // These normally live in the sidebar, and must not go unseen when it is not showing.
             Panel::bottom("status")
                 .frame(
@@ -2765,7 +2782,7 @@ impl App {
                 )
                 .show(ui, |ui| self.status_messages(ui, &chrome));
         }
-        if use_sidebar && !self.sidebar_open {
+        if use_sidebar && !self.sidebar_showing() {
             Panel::left("sidebar-handle")
                 .exact_size(30.0)
                 .resizable(false)
@@ -2776,14 +2793,14 @@ impl App {
                 )
                 .show(ui, |ui| {
                     if ui.button("›").on_hover_text("Show the sidebar").clicked() {
-                        self.sidebar_open = true;
+                        self.show_sidebar();
                     }
                 });
         }
-        if use_sidebar && self.sidebar_open {
-            Panel::left("sidebar")
+        if use_sidebar && self.sidebar_showing() {
+            let drawn = Panel::left("sidebar")
                 .resizable(true)
-                .default_size(250.0)
+                .default_size(SIDEBAR_WIDTH)
                 .size_range(180.0..=480.0)
                 .frame(
                     Frame::new()
@@ -2791,6 +2808,7 @@ impl App {
                         .inner_margin(Margin::same(10)),
                 )
                 .show(ui, |ui| self.sidebar(ui, &chrome));
+            self.sidebar_width = drawn.response.rect.width();
         }
         // The tab row only shows with something to choose between.
         self.windows[0].last_rect = Some(ui.max_rect());
@@ -2863,7 +2881,48 @@ impl App {
     }
 }
 
+/// The sidebar's width until the user drags it.
+const SIDEBAR_WIDTH: f32 = 250.0;
+
+/// The fewest terminal columns worth keeping the sidebar for. Below this the sidebar gives
+/// way in a narrow window.
+const SIDEBAR_MIN_COLUMNS: usize = 60;
+
 impl App {
+    /// Whether the sidebar is drawn this frame: wanted, and not giving way to a narrow
+    /// window unless it was asked for there.
+    pub(super) fn sidebar_showing(&self) -> bool {
+        self.sidebar_open && (!self.sidebar_squeezed || self.sidebar_forced)
+    }
+
+    /// Shows the sidebar, even in a window too narrow for it.
+    pub(super) fn show_sidebar(&mut self) {
+        self.sidebar_open = true;
+        self.sidebar_forced = self.sidebar_squeezed;
+    }
+
+    /// Hides the sidebar until it is asked for again.
+    pub(super) fn hide_sidebar(&mut self) {
+        self.sidebar_open = false;
+        self.sidebar_forced = false;
+    }
+
+    /// Works out whether the window has room for the sidebar beside a terminal of
+    /// `SIDEBAR_MIN_COLUMNS` at the global font size. Widening the window again brings back
+    /// a sidebar that gave way, and ends one shown anyway.
+    fn fit_sidebar(&mut self, ui: &Ui) {
+        let font_size = self.config.resolve_root().font_size.value as f32;
+        let terminal = terminal_view::width_for_columns(ui, font_size, SIDEBAR_MIN_COLUMNS);
+        // With no tab open there is no terminal to make room for, and the welcome text
+        // points at the sidebar.
+        let squeezed =
+            !self.tabs().is_empty() && ui.max_rect().width() - self.sidebar_width < terminal;
+        if !squeezed {
+            self.sidebar_forced = false;
+        }
+        self.sidebar_squeezed = squeezed;
+    }
+
     /// The palette, the paste question and the vault unlock box.
     pub(super) fn front_overlays_a(&mut self, ctx: &egui::Context, chrome: &Chrome) {
         self.overlay_drawn_in = Some(self.drawing);

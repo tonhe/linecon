@@ -784,7 +784,7 @@ impl App {
                 });
             }
             if ui.button("‹").on_hover_text("Hide the sidebar").clicked() {
-                self.sidebar_open = false;
+                self.hide_sidebar();
             }
         });
         ui.add_space(4.0);

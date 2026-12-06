@@ -802,7 +802,7 @@ impl App {
     }
 
     pub fn hide_sidebar_for_test(&mut self) {
-        self.sidebar_open = false;
+        self.hide_sidebar();
     }
 
     pub fn open_unlock_for_test(&mut self) {
