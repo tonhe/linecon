@@ -223,12 +223,45 @@ pub(super) fn row_header<T>(
     is_own: bool,
     chrome: &Chrome,
 ) -> RowHeader {
+    row_with(ui, inherited, is_own, chrome, |ui| {
+        ui.label(RichText::new(label).size(13.0))
+    })
+}
+
+/// An on/off row: the checkbox carries its own words, so clicking them toggles it, with
+/// where the value comes from at the right of the same row (#105). Returns whether to
+/// go back to inheriting, and whether the box was clicked.
+pub(super) fn toggle_header<T>(
+    ui: &mut Ui,
+    label: &str,
+    value: &mut bool,
+    inherited: &Inherited<T>,
+    is_own: bool,
+    chrome: &Chrome,
+) -> (bool, bool) {
+    let mut toggled = false;
+    let header = row_with(ui, inherited, is_own, chrome, |ui| {
+        let r = ui.checkbox(value, RichText::new(label).size(13.0));
+        toggled = r.changed();
+        r
+    });
+    (header.clear, toggled)
+}
+
+/// A row whose left side `left` draws, followed by the source tag and clear button.
+fn row_with<T>(
+    ui: &mut Ui,
+    inherited: &Inherited<T>,
+    is_own: bool,
+    chrome: &Chrome,
+    left: impl FnOnce(&mut Ui) -> egui::Response,
+) -> RowHeader {
     let mut clear = false;
     let mut label_id = egui::Id::NULL;
     let untagged = ui.data(|d| d.get_temp::<bool>(rows_untagged_id()).unwrap_or(false));
     ui.add_space(4.0);
     ui.horizontal(|ui| {
-        label_id = ui.label(RichText::new(label).size(13.0)).id;
+        label_id = left(ui).id;
         ui.with_layout(UiLayout::right_to_left(Align::Center), |ui| {
             if untagged {
                 // A changed global value can still go back to linecon's own default.
@@ -266,17 +299,19 @@ pub(super) fn row_header<T>(
 
 macro_rules! toggle_row {
     ($ui:expr, $label:expr, $resolved:expr, $over:expr, $chrome:expr, $changed:ident) => {{
-        let header = row_header($ui, $label, &$resolved, $over.is_some(), $chrome);
-        if header.clear {
+        let mut value = $over.unwrap_or($resolved.value);
+        let (clear, toggled) = toggle_header(
+            $ui,
+            $label,
+            &mut value,
+            &$resolved,
+            $over.is_some(),
+            $chrome,
+        );
+        if clear {
             $over = None;
             $changed = true;
-        }
-        let mut value = $over.unwrap_or($resolved.value);
-        if $ui
-            .checkbox(&mut value, "")
-            .labelled_by(header.label)
-            .changed()
-        {
+        } else if toggled {
             $over = Some(value);
             $changed = true;
         }
