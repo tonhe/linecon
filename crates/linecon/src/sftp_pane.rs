@@ -100,6 +100,8 @@ pub struct State {
     /// The folder a finished download landed in, for "Show in folder".
     pub saved_dir: Option<PathBuf>,
     pub progress: Option<Progress>,
+    /// How the last transfer ended, `true` for done, until its tab is looked at.
+    pub transfer_result: Option<bool>,
     pub question: Option<Question>,
 }
 
@@ -631,13 +633,23 @@ fn worker(
         };
         {
             let mut s = state.lock().unwrap();
-            s.progress = None;
+            let was_transfer = s.progress.take().is_some();
             match result {
-                Ok(info) => s.info = info,
+                Ok(info) => {
+                    s.info = info;
+                    if was_transfer {
+                        s.transfer_result = Some(true);
+                    }
+                }
                 Err(e) if e.kind() == io::ErrorKind::Interrupted => {
                     s.info = Some("Cancelled".to_string())
                 }
-                Err(e) => s.error = Some(e.to_string()),
+                Err(e) => {
+                    s.error = Some(e.to_string());
+                    if was_transfer {
+                        s.transfer_result = Some(false);
+                    }
+                }
             }
         }
         finish(&state, &repaint);
