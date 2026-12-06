@@ -2906,8 +2906,9 @@ impl App {
         }
         let use_sidebar = !self.config.use_session_manager;
         self.fit_sidebar(ui);
-        if !(use_sidebar && self.sidebar_showing()) && self.has_status_messages() {
-            // These normally live in the sidebar, and must not go unseen when it is not showing.
+        if self.has_status_messages() {
+            // One fixed place for notices, so they never push the session list around and are
+            // seen with the sidebar hidden too. It takes no room while there is nothing to say.
             Panel::bottom("status")
                 .frame(
                     Frame::new()

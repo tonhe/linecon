@@ -969,7 +969,6 @@ impl App {
         if let Some(problem) = self.quick_connect_error {
             ui.label(RichText::new(problem).color(chrome.danger).small());
         }
-        self.status_messages(ui, chrome);
         ui.add_space(6.0);
         self.session_tree(ui, chrome, false);
     }
