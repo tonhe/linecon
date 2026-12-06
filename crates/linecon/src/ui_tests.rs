@@ -4720,6 +4720,34 @@ fn about_shows_the_version_and_closes() {
     assert_eq!(h.query_all_by_label_contains("Version ").count(), 1);
 }
 
+/// The frame timing is for bug reports, so About keeps it behind a closed "Diagnostics" heading.
+#[test]
+fn about_keeps_frame_timing_behind_a_diagnostics_heading() {
+    use egui_kittest::kittest::NodeT;
+    let drawing = |h: &Harness<'_, App>| {
+        h.root().children_recursive().any(|n| {
+            let n = n.accesskit_node();
+            n.value()
+                .or_else(|| n.label())
+                .is_some_and(|t| t.starts_with("Drawing"))
+        })
+    };
+    let mut h = harness(App::new(location()));
+    h.state_mut().open_about_for_test();
+    h.run_steps(3);
+    h.get_by_label("Diagnostics");
+    assert!(
+        !drawing(&h),
+        "frame timing shown before Diagnostics is opened"
+    );
+    h.get_by_label("Diagnostics").click();
+    h.run_steps(3);
+    assert!(
+        drawing(&h),
+        "frame timing missing after Diagnostics is opened"
+    );
+}
+
 #[test]
 fn the_session_manager_lists_searches_and_edits() {
     let mut s = sample();
