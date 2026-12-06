@@ -19036,6 +19036,46 @@ fn disconnect_keeps_the_tab_and_its_text_until_reconnect() {
     }
 }
 
+const LONG_NAME: &str = "dist-sw-north-bldg14-fl3-rack2-uplink";
+
+/// A sample with a long session name three folders deep, shown in the sidebar.
+fn long_name_harness() -> Harness<'static, App> {
+    let mut app = App::new(location());
+    let c = &mut app.config;
+    let campus = c.add_folder(None, "Campus north").unwrap();
+    let building = c.add_folder(Some(campus), "Building 14").unwrap();
+    c.add_session(Some(building), LONG_NAME, target("10.9.9.9"))
+        .unwrap();
+    c.add_session(Some(building), "sw1", target("10.9.9.8"))
+        .unwrap();
+    let mut h = harness(app);
+    h.run_steps(3);
+    h
+}
+
+/// A name that does not fit the sidebar shows its whole self when the row is hovered (#180).
+#[test]
+fn hovering_a_cut_name_in_the_sidebar_shows_the_whole_name() {
+    let mut h = long_name_harness();
+    let before = h.query_all_by_label_contains(LONG_NAME).count();
+    h.get_by_label(LONG_NAME).hover();
+    h.run_steps(8);
+    assert!(
+        h.query_all_by_label_contains(LONG_NAME).count() > before,
+        "no tooltip with the full name"
+    );
+}
+
+/// A name that fits needs no tooltip of its own: the address is all a session row says.
+#[test]
+fn a_name_that_fits_gets_no_name_tooltip() {
+    let mut h = long_name_harness();
+    h.get_by_label("sw1").hover();
+    h.run_steps(8);
+    assert_eq!(h.query_all_by_label("sw1").count(), 1);
+    h.get_by_label("10.9.9.8");
+}
+
 /// The Theme list marks each row Light or Dark (#286).
 #[test]
 fn the_theme_list_marks_light_and_dark_themes() {
