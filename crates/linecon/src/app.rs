@@ -409,6 +409,14 @@ struct PaneEntry {
     bell_unseen: bool,
 }
 
+/// A snippet taken out of a list, and where it came from.
+struct RemovedSnippet {
+    target: InspectTarget,
+    index: usize,
+    snippet: Snippet,
+    at: Instant,
+}
+
 #[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
 enum InspectTarget {
     Root,
@@ -832,6 +840,8 @@ pub struct App {
     pending_delete: Option<Id>,
     /// An imported colour scheme the owner asked to remove while sessions or folders use it.
     pending_theme_removal: Option<String>,
+    /// The snippet just deleted from the settings, kept a few seconds for Undo.
+    removed_snippet: Option<RemovedSnippet>,
     /// The imported scheme being renamed, and the name typed so far.
     renaming_theme: Option<(String, String)>,
     /// Questions to draw over the settings sheet this frame, and where.
@@ -1253,6 +1263,7 @@ impl App {
             last_focused_session: None,
             pending_delete: None,
             pending_theme_removal: None,
+            removed_snippet: None,
             renaming_theme: None,
             sheet_prompts: Vec::new(),
             pending_connect_all: None,

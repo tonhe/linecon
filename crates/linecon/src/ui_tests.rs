@@ -13709,7 +13709,12 @@ fn sheet_has_every_setting() {
         "Parity",
         "Flow control",
     ];
-    const SNIPPETS: &[&str] = &["Snippets"];
+    // The empty-state help is the one label an empty list always shows.
+    const SNIPPETS: &[&str] = &[if cfg!(target_os = "macos") {
+        "A snippet is a command you run often, such as `show version`. Run one from the command palette (⌘P) by typing `run`."
+    } else {
+        "A snippet is a command you run often, such as `show version`. Run one from the command palette (Ctrl+Shift+P) by typing `run`."
+    }];
     const LOGINS: &[&str] = &["All logins"];
     let sample_app = sample();
     let core_sw = sample_app.core_sw;
@@ -19763,6 +19768,79 @@ fn disconnect_keeps_the_tab_and_its_text_until_reconnect() {
         h.step();
         std::thread::sleep(Duration::from_millis(20));
     }
+}
+
+/// The global settings open on the Snippets tab, with `names` saved.
+fn snippets_harness(names: &[&str]) -> Harness<'static, App> {
+    let mut app = App::new(location());
+    for name in names {
+        app.config.snippets.push(snippet(name));
+    }
+    app.inspect_root_for_test();
+    let mut h = harness(app);
+    h.run_steps(3);
+    h.get_by_label("Snippets").click();
+    h.run_steps(3);
+    h
+}
+
+/// With no snippets the tab says what one is and how to run it, and does not repeat its own
+/// name as a heading (#143).
+#[test]
+fn the_empty_snippets_tab_says_what_a_snippet_is() {
+    let h = snippets_harness(&[]);
+    assert_eq!(
+        h.query_all_by_label("Snippets").count(),
+        1,
+        "the tab name is repeated as a heading"
+    );
+    h.get_by_label_contains("A snippet is a command you run often");
+}
+
+/// Once there are snippets, a line still says how they are sent (#143).
+#[test]
+fn the_snippets_tab_keeps_saying_how_commands_are_sent() {
+    let h = snippets_harness(&["a"]);
+    h.get_by_label("Each line is sent as a command, with Enter after each.");
+    assert!(h
+        .query_by_label_contains("A snippet is a command you run often")
+        .is_none());
+}
+
+/// Delete is a quiet button on the name row, and Undo brings the snippet back where it was (#144).
+#[test]
+fn a_deleted_snippet_can_be_brought_back() {
+    let mut h = snippets_harness(&["first", "second", "third"]);
+    h.get_all_by_label("×").nth(1).unwrap().click();
+    h.run_steps(3);
+    let names = |h: &Harness<'static, App>| {
+        h.state()
+            .config
+            .snippets
+            .iter()
+            .map(|s| s.name.clone())
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(names(&h), ["first", "third"]);
+    h.get_by_label("Undo").click();
+    h.run_steps(3);
+    assert_eq!(names(&h), ["first", "second", "third"]);
+    assert!(h.query_by_label("Undo").is_none());
+}
+
+/// New puts the keyboard in the new snippet's name box, with its text selected (#144).
+#[test]
+fn a_new_snippet_takes_the_keyboard_in_its_name_box() {
+    let mut h = snippets_harness(&["a"]);
+    h.get_by_label("New").click();
+    h.run_steps(4);
+    assert_eq!(h.state().config.snippets.len(), 2);
+    h.key_press(egui::Key::X);
+    h.run_steps(2);
+    h.event(egui::Event::Text("zz".into()));
+    h.run_steps(3);
+    assert_eq!(h.state().config.snippets[1].name, "zz");
+    assert_eq!(h.state().config.snippets[0].name, "a");
 }
 
 const LONG_NAME: &str = "dist-sw-north-bldg14-fl3-rack2-uplink";
