@@ -1244,6 +1244,38 @@ mod tests {
     /// second rather than one for each read, and its last output is still drawn.
     #[test]
     fn busy_pane_out_of_view_asks_for_few_frames() {
+        busy_pane_out_of_view(Duration::from_secs(20), Duration::ZERO);
+    }
+
+    /// The same, with the engine thread held for a while first, as it is when other sessions
+    /// in the process are loading keys. The pane is late, not wrong.
+    #[test]
+    fn busy_pane_out_of_view_is_patient_with_a_busy_engine() {
+        busy_pane_out_of_view(Duration::from_secs(1), Duration::from_secs(3));
+    }
+
+    /// Waits for `done`. The engine runs every session in the process on one thread, so while
+    /// this waits it asks the engine something small now and then. If that has to wait, the
+    /// engine is busy with someone else's work, and `patience` starts again from the moment
+    /// it answered. It only gives up once the engine has been idle for `patience` and what was
+    /// waited for has still not come.
+    fn wait_for(patience: Duration, what: &dyn Fn() -> String, done: &dyn Fn() -> bool) {
+        let mut idle_since = Instant::now();
+        let mut probed = Instant::now();
+        while !done() {
+            if probed.elapsed() >= Duration::from_millis(100) {
+                linecon_engine::stall_for_test(Duration::ZERO);
+                if probed.elapsed() >= Duration::from_millis(250) {
+                    idle_since = Instant::now();
+                }
+                probed = Instant::now();
+            }
+            assert!(idle_since.elapsed() < patience, "{}", what());
+            std::thread::sleep(Duration::from_millis(5));
+        }
+    }
+
+    fn busy_pane_out_of_view(patience: Duration, engine_held: Duration) {
         use linecon_engine::settings::Settings;
         use std::io::Write;
         use std::sync::atomic::AtomicUsize;
@@ -1308,28 +1340,33 @@ mod tests {
             let core = pane.shared.core.lock().unwrap();
             core.visible_lines().iter().any(|l| l.contains(text))
         };
-        let deadline = Instant::now() + Duration::from_secs(20);
-        while !sees("ready") {
-            assert!(Instant::now() < deadline, "the device never connected");
-            std::thread::sleep(Duration::from_millis(10));
-        }
+        wait_for(
+            Duration::from_secs(20),
+            &|| "the device never connected".to_string(),
+            &|| sees("ready"),
+        );
         pane.shared.out_of_view.store(true, Ordering::Relaxed);
         std::thread::sleep(Duration::from_millis(150));
         frames.store(0, Ordering::SeqCst);
+        if !engine_held.is_zero() {
+            std::thread::spawn(move || linecon_engine::stall_for_test(engine_held));
+            std::thread::sleep(Duration::from_millis(100));
+        }
         let start = Instant::now();
         go_tx.send(()).unwrap();
         let lines = sent_rx.recv_timeout(Duration::from_secs(20)).unwrap();
         // A frame is asked for once the last line is on the grid, however slow the machine.
-        let deadline = Instant::now() + Duration::from_secs(20);
-        while !last_drawn.load(Ordering::SeqCst) {
-            assert!(
-                Instant::now() < deadline,
-                "no frame was asked for the last output (on the grid: {}, frames asked: {})",
-                sees("last line"),
-                frames.load(Ordering::SeqCst)
-            );
-            std::thread::sleep(Duration::from_millis(5));
-        }
+        wait_for(
+            patience,
+            &|| {
+                format!(
+                    "no frame was asked for the last output (on the grid: {}, frames asked: {})",
+                    sees("last line"),
+                    frames.load(Ordering::SeqCst)
+                )
+            },
+            &|| last_drawn.load(Ordering::SeqCst),
+        );
         let asked = frames.load(Ordering::SeqCst);
         // One frame for each 50 ms at most, so about 12 for the 600 ms of output, plus the
         // first and the last. No lower bound: on a loaded machine the pump can be late and
