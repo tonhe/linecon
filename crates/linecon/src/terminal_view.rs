@@ -195,6 +195,12 @@ pub fn cell_size(ui: &Ui, font: &FontId) -> egui::Vec2 {
     vec2(width.max(1.0), height.max(1.0))
 }
 
+/// The width a terminal needs to show `cols` columns at a font size.
+pub fn width_for_columns(ui: &Ui, font_size: f32, cols: usize) -> f32 {
+    let cell = cell_size(ui, &mono_font(font_size, false, false));
+    cols as f32 * cell.x + 2.0 * PADDING
+}
+
 pub fn size_for(rect: Rect, cell: egui::Vec2) -> TermSize {
     // The scrollbar strip sits over the right edge, so the text stops before it.
     let right = PADDING.max(SCROLLBAR_WIDTH);

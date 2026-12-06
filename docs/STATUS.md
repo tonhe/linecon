@@ -8,6 +8,8 @@
 - A question or failure card in a narrow split pane is centred on the window, in front of every pane, instead of hanging over the sidebar and being clipped by the pane beside it (#212).
 - Enter in the palette or connection finder is no longer lost when it comes in the same moment as the last typed characters, as with fast typing or a paste followed by Enter. It acts on the list for the full text.
 - A question or failure card in a narrow split pane is centred on the window, in front of every pane, instead of hanging over the sidebar and being clipped by the pane beside it (#212).
+- In a narrow window with a tab open, the sidebar steps aside so the terminal keeps at least 60 columns, and comes back when the window widens. The › button still shows it on request, and hiding it by hand is remembered (#189).
+- The palette, the settings sheet's section list and the algorithm failure card fit a small window: the palette narrows and keeps its list inside the window, the section list scrolls instead of running into the footer, and the failure card's buttons wrap (#181, #197, #182).
 - Shift+click in a terminal extends the selection from the last click, or from where a drag started, to the clicked cell; a second Shift+click moves the end.
 - Double-click selects a whole MAC or IPv6 address: a colon no longer ends a word. A word such as `Password:` is selected without its one trailing colon.
 - Ctrl+click (Cmd+click on macOS) on an http or https address in the terminal output opens it in the browser. While the key is held, the address under the pointer is underlined and the pointer becomes a hand. A plain click still selects text. An address wrapped across two rows is not joined.

@@ -828,15 +828,21 @@ impl App {
         };
         let mut typed_into = false;
         let mut held_enter_now = false;
+        // In a small window the palette narrows, moves up (staying below the menu bar)
+        // and keeps its list short enough to end inside the window.
+        let menu_bar = if cfg!(target_os = "macos") { 0.0 } else { 26.0 };
+        let width = 500.0_f32.min(screen.width() - 40.0).max(200.0);
+        let top = screen.top() + (screen.height() * 0.18).clamp(menu_bar + 8.0, 70.0);
+        let list_height = (screen.bottom() - top - 80.0).clamp(60.0, 340.0);
         egui::Area::new(egui::Id::unique("linecon-palette"))
             .order(egui::Order::Foreground)
-            .fixed_pos(pos2(screen.center().x - 260.0, screen.top() + 70.0))
+            .fixed_pos(pos2(screen.center().x - width / 2.0 - 10.0, top))
             .show(ctx, |ui| {
                 Frame::popup(ui.style())
                     .fill(chrome.raised)
                     .inner_margin(Margin::same(10))
                     .show(ui, |ui| {
-                        ui.set_width(500.0);
+                        ui.set_width(width);
                         let edit = TextEdit::singleline(&mut query)
                             .id(egui::Id::unique("linecon-palette-input"))
                             .hint_text(if connections_only {
@@ -876,9 +882,9 @@ impl App {
                                 .any(|e| matches!(e, egui::Event::PointerMoved(_)))
                         });
                         egui::ScrollArea::vertical()
-                            .max_height(340.0)
+                            .max_height(list_height)
                             // Otherwise it starts at the size the last, shorter list left it.
-                            .min_scrolled_height((matches.len() as f32 * 34.0).min(340.0))
+                            .min_scrolled_height((matches.len() as f32 * 34.0).min(list_height))
                             .show(ui, |ui| {
                                 for (index, item) in matches.iter().enumerate() {
                                     let (rect, row) = ui.allocate_exact_size(

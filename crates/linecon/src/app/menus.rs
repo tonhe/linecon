@@ -456,7 +456,7 @@ impl App {
         match command {
             Command::ShowSessionsInSidebar => !self.config.use_session_manager,
             Command::ShowSessionsInWindow => self.config.use_session_manager,
-            Command::ToggleSidebar => self.sidebar_open && !self.config.use_session_manager,
+            Command::ToggleSidebar => self.sidebar_showing() && !self.config.use_session_manager,
             Command::ToggleLogging => self
                 .focused_pane()
                 .and_then(|id| self.panes.get(&id))
