@@ -57,6 +57,18 @@ pub(super) fn tab_labels(titles: &[String], max: usize) -> Vec<String> {
         .collect()
 }
 
+/// An entry in a tab's right-click menu.
+#[derive(Clone, Copy)]
+enum TabAction {
+    Close,
+    CloseOthers,
+    CloseRight,
+    Reconnect,
+    Duplicate,
+    SplitRight,
+    SplitDown,
+}
+
 impl App {
     pub(super) fn other_widget_has_focus(&self, ctx: &egui::Context) -> bool {
         let focused = ctx.memory(|m| m.focused());
@@ -365,7 +377,7 @@ impl App {
             self.pane_handle(ui, id, rect, chrome);
         }
         self.search_bar(ui, id, rect, font_size, chrome);
-        self.connection_card(ui, id, rect, chrome);
+        self.connection_card(ui, id, rect, multiple, chrome);
 
         // The menu acts on the pane it was opened over, once drawing is done: a split or
         // a move changes the tab's panes, and the layout being drawn would undo that.
@@ -559,6 +571,7 @@ impl App {
         let mut tear = None;
         let mut move_to = None;
         let mut break_out = None;
+        let mut tab_action: Option<(usize, TabAction)> = None;
         let current = self.current;
         let targets = self.move_targets(current);
         let problem = self.tear_off_problem(current);
@@ -871,6 +884,35 @@ impl App {
                                         response
                                     };
                                     response.context_menu(|ui| {
+                                        let mut pick = |ui: &mut Ui, label: &str, on: bool, a| {
+                                            if ui
+                                                .add_enabled(on, egui::Button::new(label))
+                                                .clicked()
+                                            {
+                                                tab_action = Some((index, a));
+                                                ui.close();
+                                            }
+                                        };
+                                        let count = tabs.len();
+                                        pick(ui, "Close", true, TabAction::Close);
+                                        pick(
+                                            ui,
+                                            "Close Other Tabs",
+                                            count > 1,
+                                            TabAction::CloseOthers,
+                                        );
+                                        pick(
+                                            ui,
+                                            "Close Tabs to the Right",
+                                            index + 1 < count,
+                                            TabAction::CloseRight,
+                                        );
+                                        ui.separator();
+                                        pick(ui, "Reconnect", true, TabAction::Reconnect);
+                                        pick(ui, "Duplicate", true, TabAction::Duplicate);
+                                        pick(ui, "Split Right", true, TabAction::SplitRight);
+                                        pick(ui, "Split Down", true, TabAction::SplitDown);
+                                        ui.separator();
                                         let item = ui.add_enabled(
                                             problem.is_none(),
                                             egui::Button::new("Move Tab to New Window"),
@@ -969,6 +1011,9 @@ impl App {
             self.open_new_tab_picker();
         }
         self.tab_drop(ui, chrome, &places, dropped);
+        if let Some((index, action)) = tab_action {
+            self.run_tab_action(ui.ctx(), index, action);
+        }
         if let Some(index) = tear {
             self.tear_off(current, index, None);
         }
@@ -995,6 +1040,46 @@ impl App {
                 let ctx = ui.ctx().clone();
                 self.ask_to_close(&ctx, CloseAsk::Tab(*first));
             }
+        }
+    }
+
+    /// What a tab's right-click menu does, to the tab that was clicked.
+    fn run_tab_action(&mut self, ctx: &egui::Context, index: usize, action: TabAction) {
+        let Some(tab) = self.tabs().get(index) else {
+            return;
+        };
+        let (first, focused) = {
+            let mut ids = Vec::new();
+            tab.layout.panes(&mut ids);
+            (ids.first().copied(), tab.focused)
+        };
+        let Some(first) = first else {
+            return;
+        };
+        match action {
+            TabAction::Close => self.ask_to_close(ctx, CloseAsk::Tab(first)),
+            TabAction::CloseOthers => self.ask_to_close(
+                ctx,
+                CloseAsk::TabsAround {
+                    of: first,
+                    right_only: false,
+                },
+            ),
+            TabAction::CloseRight => self.ask_to_close(
+                ctx,
+                CloseAsk::TabsAround {
+                    of: first,
+                    right_only: true,
+                },
+            ),
+            TabAction::Reconnect => {
+                if let Some(entry) = self.panes.get_mut(&focused) {
+                    entry.pane.connect();
+                }
+            }
+            TabAction::Duplicate => self.duplicate_tab(index),
+            TabAction::SplitRight => drop(self.split_tab(index, false)),
+            TabAction::SplitDown => drop(self.split_tab(index, true)),
         }
     }
 

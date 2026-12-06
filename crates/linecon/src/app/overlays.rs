@@ -181,7 +181,37 @@ impl App {
                 }
                 panes
             }
+            CloseAsk::TabsAround { of, right_only } => self
+                .tabs_around(of, right_only)
+                .into_iter()
+                .flatten()
+                .collect(),
         }
+    }
+
+    /// The panes of each tab that `TabsAround` closes, tab by tab.
+    fn tabs_around(&self, of: PaneId, right_only: bool) -> Vec<Vec<PaneId>> {
+        let mut out = Vec::new();
+        for window in &self.windows {
+            let all: Vec<Vec<PaneId>> = window
+                .tabs
+                .iter()
+                .map(|tab| {
+                    let mut found = Vec::new();
+                    tab.layout.panes(&mut found);
+                    found
+                })
+                .collect();
+            let Some(at) = all.iter().position(|panes| panes.contains(&of)) else {
+                continue;
+            };
+            for (index, panes) in all.into_iter().enumerate() {
+                if index != at && (!right_only || index > at) {
+                    out.push(panes);
+                }
+            }
+        }
+        out
     }
 
     /// Closes at once when nothing connected would be lost, and asks first otherwise.
@@ -206,6 +236,16 @@ impl App {
                 }
             }
             CloseAsk::Pane(id) => self.close_pane(id),
+            CloseAsk::TabsAround { of, right_only } => {
+                for tab in self.tabs_around(of, right_only) {
+                    if let Some(first) = tab.first() {
+                        self.remember_tab_holding(*first, false);
+                    }
+                    for id in tab {
+                        self.close_pane(id);
+                    }
+                }
+            }
             CloseAsk::Tab(first) => {
                 self.remember_tab_holding(first, false);
                 for id in self.panes_for(ask) {
@@ -248,6 +288,10 @@ impl App {
         };
         let (question, answer) = match ask {
             CloseAsk::Quit => (format!("Quit linecon0? {}", sessions(connected)), "Quit"),
+            CloseAsk::TabsAround { .. } => (
+                format!("Close these tabs? {}", sessions(connected)),
+                "Close",
+            ),
             CloseAsk::Tab(_) if connected > 1 => {
                 (format!("Close this tab? {}", sessions(connected)), "Close")
             }
@@ -688,8 +732,12 @@ impl App {
 
     pub(super) fn palette_overlay(&mut self, ctx: &egui::Context, chrome: &Chrome) {
         let Some((mut query, mut selected)) = self.palette.take() else {
+            self.palette_enter_pending = false;
             return;
         };
+        // An Enter held from the last frame acts now, on the list built from the text it
+        // was typed with.
+        let held_enter = std::mem::take(&mut self.palette_enter_pending);
         let connections_only = self.palette_connections_only;
         let items = if connections_only {
             self.connection_items()
@@ -748,6 +796,7 @@ impl App {
             })
         };
         let mut typed_into = false;
+        let mut held_enter_now = false;
         egui::Area::new(egui::Id::unique("linecon-palette"))
             .order(egui::Order::Foreground)
             .fixed_pos(pos2(screen.center().x - 260.0, screen.top() + 70.0))
@@ -769,8 +818,13 @@ impl App {
                         let response = ui.add(edit);
                         response.request_focus();
                         typed_into = response.changed();
-                        if ui.input(|i| i.key_pressed(Key::Enter)) && !typed_into {
+                        let enter = ui.input(|i| i.key_pressed(Key::Enter));
+                        if held_enter || (enter && !typed_into) {
                             chosen = matches.get(selected).map(|i| i.command.clone());
+                        } else if enter {
+                            // The list above is from before this frame's typing. Keep the
+                            // Enter for the next frame rather than act on the old list.
+                            held_enter_now = true;
                         }
                         ui.separator();
                         if matches.is_empty() {
@@ -870,6 +924,10 @@ impl App {
             ctx.memory_mut(|m| m.surrender_focus(egui::Id::unique("linecon-palette-input")));
         } else {
             self.palette = Some((query, selected));
+            if held_enter_now {
+                self.palette_enter_pending = true;
+                ctx.request_repaint();
+            }
         }
     }
 
