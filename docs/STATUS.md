@@ -268,3 +268,4 @@
 - A transfer also shows on its session's row in the sidebar, and a transfer that ends in a tab you are not looking at reads `transfer done` or `transfer failed` there until you look (#226).
 - Choosing a file with Upload while the file browser is asking a question no longer replaces that question: it says to answer first, as a dropped file does.
 - A session that ends shows "Disconnected: <reason>" with Reconnect and Close as one bar along the bottom of the pane, so the output above it stays readable. Failures and questions still use the card (#184).
+- The search bar shows which match you are on and how many there are ("2 of 17") or "No matches", and its buttons have tooltips and names: Previous match (Shift+Enter), Next match (Enter), Close search (Esc) (#125).

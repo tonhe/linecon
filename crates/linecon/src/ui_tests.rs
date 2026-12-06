@@ -990,7 +990,7 @@ fn the_search_bar_keeps_its_buttons_inside_whatever_it_says() {
     h.run_steps(3);
     let (bar, _) = h.state().search_rects_for_test();
     let bar = bar.expect("the bar was drawn");
-    let close = h.get_by_label("×").rect();
+    let close = h.get_by_label("Close search (Esc)").rect();
     assert!(
         bar.contains_rect(close),
         "the close button {close:?} is outside the bar {bar:?}"
@@ -1010,6 +1010,34 @@ fn every_match_on_screen_is_marked_not_only_the_current_one() {
     h.run_steps(3);
     h.state_mut().search_for_test("unset");
     assert_eq!(h.state().marked_matches_for_test(), 3);
+}
+
+/// The search bar says which match it is on and how many there are, says so when there are
+/// none, and its buttons carry names.
+#[test]
+fn the_search_bar_counts_matches_and_names_its_buttons() {
+    let mut h = harness(App::new(location()));
+    h.run_steps(3);
+    h.state_mut()
+        .add_demo_tab("s", None, b"up\r\ndown\r\nup\r\nup\r\n");
+    h.run_steps(3);
+    h.state_mut().search_for_test("up");
+    h.run_steps(3);
+    // Search starts from the newest output, so the last match comes first.
+    h.get_by_label("3 of 3");
+    h.get_by_label("Close search (Esc)");
+    h.get_by_label("Previous match (Shift+Enter)").click();
+    h.run_steps(3);
+    h.get_by_label("2 of 3");
+    h.get_by_label("Next match (Enter)").click();
+    h.run_steps(3);
+    h.get_by_label("3 of 3");
+    h.get_by_label("Next match (Enter)").click();
+    h.run_steps(3);
+    h.get_by_label("1 of 3");
+    h.state_mut().search_for_test("zzz");
+    h.run_steps(3);
+    h.get_by_label("No matches");
 }
 
 #[test]
