@@ -1,6 +1,8 @@
 # Status
 
 ## Done
+- Enter in the palette or connection finder is no longer lost when it comes in the same moment as the last typed characters, as with fast typing or a paste followed by Enter. It acts on the list for the full text.
+- A question or failure card in a narrow split pane is centred on the window, in front of every pane, instead of hanging over the sidebar and being clipped by the pane beside it (#212).
 - Windows ships two programs: `linecon.exe` is a window program, so Explorer and the Start menu open it with no console window on any Windows version, and `linecon-cli.exe` is the console program for shells. An update replaces both when both are installed (#462).
 - "Lock saved passwords" in the command palette forgets the opened passwords again, for the encrypted file; connected sessions stay connected.
 - The unlock-saved-passwords prompt says why it appeared and what Skip does, labels its field, keeps Unlock greyed while the field is empty, and reports a wrong passphrase in plain words. Serial sessions, and Telnet or Raw sessions with no jump host, no longer ask for it.
@@ -84,9 +86,17 @@
 - SFTP file browser on request (Ctrl+Shift+S): list, download, upload by drop, mkdir, rename, delete. Long file names are cut in the middle before the size column; hover shows the full name.
 - File browser: New folder and Rename take the keyboard when opened (Rename selects the name up to the extension); Enter confirms, Esc cancels.
 - File browser: the path is a box. Type or paste a path and press Enter to go there (a missing folder shows the error under it), or select and copy it (#227).
+- File browser: its login prompt now shows the same title and server text as the terminal's login card, with the host it is signing in to (#222).
+- File browser: a long host key question scrolls inside the panel and the buttons stay in view in a small window (#223).
+- File browser from the keyboard: Focus File Browser (Ctrl+Shift+G, or Cmd+G) opens it and moves the keyboard into the list. Up, Down, Home and End move a visible selection, Enter opens a folder or downloads a file, Backspace goes up, F2 renames, Delete asks to delete, the menu key or Shift+F10 opens the row's menu, Esc returns to the terminal (#219).
+- File browser: the delete question names the file or folder and the device, says it cannot be undone, and says up front that only an empty folder can be deleted (#220).
+- File browser: folders end in a slash, the list has Name, Size and Modified headings (Modified when the panel is wide), the toolbar has Upload and Download, and the close button matches the others (#127).
 - File browser from the keyboard: Focus File Browser (Ctrl+Shift+G, or Cmd+G) opens it and moves the keyboard into the list. Up, Down, Home and End move a visible selection, Enter opens a folder or downloads a file, Backspace goes up, F2 renames, Delete asks to delete, Esc returns to the terminal (#219).
+- File browser: in a small window the panel narrows (below its usual minimum if it must) so the terminal keeps at least 200 points of width (#224).
+- File browser: one form at a time. New folder, Rename, Delete and Replace close each other, and a Delete or Replace question blocks the others until answered, and a file dropped meanwhile gets a notice (#221).
 - File browser: the row menu has "Download to..." (a folder chooser that starts where the last one was, for this run). A connection that fails shows a "Try again" button, and a device without SFTP says so in plain words (#216, #217).
 - File browser: while it waits for the device it shows a spinner and "Loading...", and Up, Refresh and New folder are disabled until the answer arrives.
+- File browser: dropping a folder on it says "Folders can't be uploaded yet. Drop the files inside it." instead of treating it as sessions to import (#229).
 
 - MCP server: off by default, loopback with a token, per-pane read or control that is never saved.
 
@@ -122,6 +132,7 @@
   runs, cause unknown, and rerunning the job on a fresh machine passed.
 - The New session dialog scrolls in a short window, so Save and Cancel stay on screen.
 - A paste containing Ctrl+Z or Ctrl+O now asks for confirmation, like one with a line ending.
+- The paste question says "1 line" for one line, and says why it asks: the line ends with Enter, or the text holds Ctrl+Z or Ctrl+O, which the preview shows as ^Z or ^O. The preview numbers each line, keeps a long line on one row (it scrolls sideways) and uses the normal text colour (#201, #202).
 - Dragging to select text starts at the point where the button went down, so a word pressed at its first letter is copied whole.
 - The serial baud rate can be typed (any whole number above zero, Enter to apply) as well as picked from the list, which now also has 300, 460800 and 921600. The box is named Baud rate for screen readers (#301, #302). The session file field is unchanged.
 - The Console preset box in a serial session's settings shows the preset that matches the current baud rate, data bits, parity, stop bits and flow control (or Custom), and highlights it in the open list. It used to read "Choose a cable type" even after a pick (#300). The baud box is tied to its label (#301).
@@ -221,3 +232,7 @@
 - A key file path that does not exist, or is not a .ppk or OpenSSH key, gets a warning under the field. The path is still saved as typed (#282).
 - A typed password in a login says "Not saved yet" beside a highlighted "Save password" until it is saved (#283).
 - The "Open ... again" offer stays until it is used or linecon quits, skips sessions already open, and is also File > Reopen Last Sessions and a palette command (greyed or hidden when nothing is left) (#245).
+- A file transfer running in a tab you are not looking at shows its percent on that tab, and in the all-tabs list (#226).
+- A running transfer reads like `Downloading 393.2 MB of 1.9 GB (20%), 4.1 MB/s, about 6 min left`, and the bar animates when the size is not known (#214).
+- A transfer also shows on its session's row in the sidebar, and a transfer that ends in a tab you are not looking at reads `transfer done` or `transfer failed` there until you look (#226).
+- Choosing a file with Upload while the file browser is asking a question no longer replaces that question: it says to answer first, as a dropped file does.

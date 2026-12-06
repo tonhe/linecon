@@ -688,8 +688,12 @@ impl App {
 
     pub(super) fn palette_overlay(&mut self, ctx: &egui::Context, chrome: &Chrome) {
         let Some((mut query, mut selected)) = self.palette.take() else {
+            self.palette_enter_pending = false;
             return;
         };
+        // An Enter held from the last frame acts now, on the list built from the text it
+        // was typed with.
+        let held_enter = std::mem::take(&mut self.palette_enter_pending);
         let connections_only = self.palette_connections_only;
         let items = if connections_only {
             self.connection_items()
@@ -748,6 +752,7 @@ impl App {
             })
         };
         let mut typed_into = false;
+        let mut held_enter_now = false;
         egui::Area::new(egui::Id::unique("linecon-palette"))
             .order(egui::Order::Foreground)
             .fixed_pos(pos2(screen.center().x - 260.0, screen.top() + 70.0))
@@ -769,8 +774,13 @@ impl App {
                         let response = ui.add(edit);
                         response.request_focus();
                         typed_into = response.changed();
-                        if ui.input(|i| i.key_pressed(Key::Enter)) && !typed_into {
+                        let enter = ui.input(|i| i.key_pressed(Key::Enter));
+                        if held_enter || (enter && !typed_into) {
                             chosen = matches.get(selected).map(|i| i.command.clone());
+                        } else if enter {
+                            // The list above is from before this frame's typing. Keep the
+                            // Enter for the next frame rather than act on the old list.
+                            held_enter_now = true;
                         }
                         ui.separator();
                         if matches.is_empty() {
@@ -870,6 +880,10 @@ impl App {
             ctx.memory_mut(|m| m.surrender_focus(egui::Id::unique("linecon-palette-input")));
         } else {
             self.palette = Some((query, selected));
+            if held_enter_now {
+                self.palette_enter_pending = true;
+                ctx.request_repaint();
+            }
         }
     }
 
@@ -1302,7 +1316,12 @@ impl App {
             return;
         };
         let mut decision = None;
-        let lines = text.lines().count();
+        let rows = keys::paste_preview_lines(&text);
+        let lines = match rows.len() {
+            1 => "1 line".to_string(),
+            n => format!("{n} lines"),
+        };
+        let reason = keys::paste_reason(&text);
         let target = self
             .panes
             .get(&id)
@@ -1317,9 +1336,9 @@ impl App {
             Vec::new()
         };
         let heading = match others.len() {
-            0 => format!("Paste {lines} lines into {target}?"),
-            1 => format!("Paste {lines} lines into {target} and 1 other pane?"),
-            n => format!("Paste {lines} lines into {target} and {n} other panes?"),
+            0 => format!("Paste {lines} into {target}?"),
+            1 => format!("Paste {lines} into {target} and 1 other pane?"),
+            n => format!("Paste {lines} into {target} and {n} other panes?"),
         };
         let screen = ctx.content_rect();
         egui::Area::new(egui::Id::unique("linecon-paste"))
@@ -1339,16 +1358,37 @@ impl App {
                         if !others.is_empty() {
                             ui.label(RichText::new(others.join(", ")).color(chrome.warning));
                         }
+                        if let Some(reason) = reason {
+                            ui.label(RichText::new(reason).color(chrome.text));
+                        }
                         ui.add_space(4.0);
-                        egui::ScrollArea::vertical()
+                        // One row per line, numbered, scrolling sideways rather than wrapping,
+                        // so a long line can't pass for several commands.
+                        let width = rows.len().to_string().len();
+                        egui::ScrollArea::both()
                             .max_height(220.0)
+                            .auto_shrink([false, true])
                             .show(ui, |ui| {
-                                ui.label(
-                                    RichText::new(&text)
-                                        .monospace()
-                                        .size(12.0)
-                                        .color(chrome.muted),
-                                );
+                                ui.spacing_mut().item_spacing.y = 0.0;
+                                for (n, row) in rows.iter().enumerate() {
+                                    ui.horizontal(|ui| {
+                                        ui.label(
+                                            RichText::new(format!("{:>width$}", n + 1))
+                                                .monospace()
+                                                .size(12.0)
+                                                .color(chrome.muted),
+                                        );
+                                        ui.add(
+                                            egui::Label::new(
+                                                RichText::new(row)
+                                                    .monospace()
+                                                    .size(12.0)
+                                                    .color(chrome.text),
+                                            )
+                                            .extend(),
+                                        );
+                                    });
+                                }
                             });
                         ui.add_space(8.0);
                         ui.horizontal(|ui| {
