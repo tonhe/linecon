@@ -4425,6 +4425,32 @@ fn messages_are_still_seen_with_no_sidebar() {
     h.get_by_label("Saved the thing");
 }
 
+/// A notice has a place of its own: the session list stays where it is, and with the sidebar
+/// hidden the notice is still shown.
+#[test]
+fn a_notice_does_not_move_the_session_list() {
+    let long = "Logging to /home/someone/.config/linecon/logs/core-sw1-2026-03-02-140509.log";
+    let mut s = sample();
+    let mut h = {
+        s.app.config.use_session_manager = false;
+        harness(s.app)
+    };
+    h.run_steps(3);
+    let before = h.get_by_label("core-sw1").rect();
+    h.state_mut().show_info_for_test(long);
+    h.run_steps(3);
+    h.get_by_label(long);
+    let after = h.get_by_label("core-sw1").rect();
+    assert_eq!(before, after, "the notice moved the session list");
+
+    let mut s = sample();
+    s.app.show_info_for_test(long);
+    s.app.hide_sidebar_for_test();
+    let mut h = harness(s.app);
+    h.run_steps(3);
+    h.get_by_label(long);
+}
+
 /// While About is up, keys are for it, including the Esc that closes it.
 #[test]
 fn the_about_box_keeps_keys_from_the_device() {
@@ -9312,7 +9338,8 @@ fn importing_a_file_again_can_cancel_or_make_copies() {
 
 /// Right-click on empty sidebar space, below the last row.
 fn right_click_empty_sidebar(h: &mut Harness<'static, App>) {
-    let at = egui::pos2(100.0, 690.0);
+    // Well above the strip along the bottom that a notice takes.
+    let at = egui::pos2(100.0, 640.0);
     h.hover_at(at);
     h.run();
     secondary_click_at(h, at, egui::Modifiers::NONE);

@@ -241,8 +241,16 @@ impl App {
                         ui.label(RichText::new(problem).color(chrome.danger).small());
                     }
                 });
-                self.status_messages(ui, chrome);
             });
+        if self.has_status_messages() {
+            Panel::bottom("manager-status")
+                .frame(
+                    Frame::new()
+                        .fill(chrome.sidebar)
+                        .inner_margin(Margin::symmetric(10, 4)),
+                )
+                .show(ui, |ui| self.status_messages(ui, chrome));
+        }
         Frame::new()
             .fill(chrome.sidebar)
             .inner_margin(Margin::same(10))
