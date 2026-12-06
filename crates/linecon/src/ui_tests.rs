@@ -10194,6 +10194,36 @@ fn files_harness() -> Harness<'static, App> {
     h
 }
 
+/// The file browser's login question carries the same words as the terminal's login card.
+#[test]
+fn the_file_browser_login_prompt_shows_title_host_and_server_text() {
+    use crate::sftp_pane::{Question, SftpPane};
+    let mut pane = SftpPane::demo("/home/netops", Vec::new());
+    pane.host = "10.20.0.2".into();
+    pane.state.lock().unwrap().question = Some(Question::Prompt(linecon_engine::Prompt {
+        name: Some("Token login".into()),
+        instruction: Some("Use the blue token, not the red one.".into()),
+        from_server: true,
+        error: None,
+        fields: vec![linecon_engine::PromptField {
+            text: "Verification code: ".into(),
+            echo: false,
+            hover: None,
+        }],
+    }));
+    let mut s = sample();
+    s.app
+        .add_demo_tab("core-sw1", Some(s.core_sw), SHOW_VERSION);
+    let mut h = harness(s.app);
+    h.run_steps(2);
+    h.state_mut().demo_files(pane);
+    h.run_steps(3);
+    h.get_by_label("Token login");
+    h.get_by_label_contains("Use the blue token");
+    h.get_by_label_contains("This text came from the server");
+    h.get_by_label_contains("10.20.0.2");
+}
+
 /// The file browser shows its actions and columns without a right-click, and marks folders
 /// by more than colour.
 #[test]
