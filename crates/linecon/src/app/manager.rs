@@ -63,7 +63,7 @@ impl App {
             || self.new_session.is_some()
             || self.pending_delete.is_some()
             || self.pending_connect_all.is_some()
-            || self.pending_import.is_some()
+            || !self.pending_import.is_empty()
             || self.close_ask.is_some()
             || self.renaming.is_some()
             || egui::Popup::is_any_open(ctx)

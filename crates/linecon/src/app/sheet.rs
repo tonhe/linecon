@@ -239,33 +239,41 @@ impl App {
                         .accessibility_role(egui::accesskit::Role::List)
                         .accessibility_label("Sections"),
                 );
-                for section in sections.iter().copied() {
-                    let current = self.settings_section == section;
-                    let sense = if current {
-                        Sense::click()
-                    } else {
-                        Sense::CLICK
-                    };
-                    let item =
-                        list.add(egui::Button::selectable(current, section.label()).sense(sense));
-                    list.ctx().accesskit_node_builder(item.id, |n| {
-                        n.set_role(egui::accesskit::Role::ListItem);
-                        n.clear_toggled();
-                        n.set_selected(current);
-                    });
-                    if current {
-                        list.ctx()
-                            .data_mut(|d| d.insert_temp(list_focus_key, item.id));
-                        if focus_list {
-                            item.request_focus();
+                // In a short window the list scrolls rather than run into the footer.
+                egui::ScrollArea::vertical()
+                    .id_salt("linecon-settings-sections")
+                    .auto_shrink([false, false])
+                    .max_height(list_rect.height())
+                    .show(&mut list, |ui| {
+                        for section in sections.iter().copied() {
+                            let current = self.settings_section == section;
+                            let sense = if current {
+                                Sense::click()
+                            } else {
+                                Sense::CLICK
+                            };
+                            let item = ui.add(
+                                egui::Button::selectable(current, section.label()).sense(sense),
+                            );
+                            ui.ctx().accesskit_node_builder(item.id, |n| {
+                                n.set_role(egui::accesskit::Role::ListItem);
+                                n.clear_toggled();
+                                n.set_selected(current);
+                            });
+                            if current {
+                                ui.ctx()
+                                    .data_mut(|d| d.insert_temp(list_focus_key, item.id));
+                                if focus_list {
+                                    item.request_focus();
+                                }
+                            }
+                            if item.clicked() {
+                                // The keyboard follows the click, so the arrows go on from there.
+                                self.settings_section = section;
+                                item.request_focus();
+                            }
                         }
-                    }
-                    if item.clicked() {
-                        // The keyboard follows the click, so the arrows go on from there.
-                        self.settings_section = section;
-                        item.request_focus();
-                    }
-                }
+                    });
                 ui.painter().vline(
                     line_x,
                     body.y_range(),

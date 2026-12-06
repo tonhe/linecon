@@ -461,6 +461,10 @@ pub(crate) enum Command {
     ToggleSidebar,
     /// Hands the keyboard to the sidebar, which the terminal otherwise keeps for itself.
     FocusSidebar,
+    /// Changes the terminal text size in this window, for this run only.
+    BiggerText,
+    SmallerText,
+    ResetTextSize,
     ToggleBroadcast,
     BroadcastAll,
     SendBreak,
@@ -500,6 +504,8 @@ pub(crate) enum Command {
     ExportSnippets,
     SetAgentAccess(Access),
     ImportSshConfig,
+    /// Opens a file chooser and imports what is picked, as a drop would.
+    ImportFiles,
     #[cfg(windows)]
     ImportRegistry {
         kitty: bool,
@@ -657,6 +663,11 @@ pub struct App {
     /// Passwords being typed into identity forms, by identity.
     password_drafts: HashMap<Id, Zeroizing<String>>,
     error: Option<String>,
+    /// More about `error` for its tooltip, such as a file's whole path, kept with the message
+    /// it belongs to so a later error does not show it.
+    error_detail: Option<(String, String)>,
+    /// An import error that goes by itself, and when it appeared.
+    error_expires: Option<(String, Instant)>,
     info: Option<String>,
     /// The key updates must be signed with. `None` turns updating off entirely, as in a
     /// development build.
@@ -696,7 +707,16 @@ pub struct App {
     next_window_key: u64,
     panes: HashMap<PaneId, PaneEntry>,
     next_pane: PaneId,
+    /// The sidebar is wanted. This is what is saved, whatever the window's width.
     sidebar_open: bool,
+    /// The window is too narrow for the sidebar and a usable terminal, so the sidebar gives
+    /// way, as of the last frame.
+    sidebar_squeezed: bool,
+    /// The sidebar was asked for while the window was narrow, so it shows anyway until the
+    /// window widens or it is hidden.
+    sidebar_forced: bool,
+    /// The sidebar's width as last drawn.
+    sidebar_width: f32,
     /// Set by Focus Sidebar; the sidebar takes the keyboard on its next frame.
     focus_sidebar: bool,
     /// The tab being dragged by its label.
@@ -763,7 +783,7 @@ pub struct App {
     renaming: Option<(Id, String)>,
     paste_confirm: Option<(PaneId, String)>,
     /// An import with sessions that are already here, and their positions in it.
-    pending_import: Option<(linecon_config::import::ImportResult, Vec<usize>)>,
+    pending_import: std::collections::VecDeque<(linecon_config::import::ImportResult, Vec<usize>)>,
     themes: Vec<Theme>,
     applied_chrome: Option<String>,
     /// The terminal font now installed: `None` before the first frame, `Some(None)` for the
@@ -795,6 +815,8 @@ pub struct App {
     pending_delete: Option<Id>,
     /// An imported colour scheme the owner asked to remove while sessions or folders use it.
     pending_theme_removal: Option<String>,
+    /// The imported scheme being renamed, and the name typed so far.
+    renaming_theme: Option<(String, String)>,
     /// Questions to draw over the settings sheet this frame, and where.
     sheet_prompts: Vec<(PaneId, Rect)>,
     /// A folder whose sessions are about to open all at once, waiting on the answer.
@@ -829,6 +851,11 @@ pub struct App {
     /// What the export save dialog answers in tests, which cannot show one. None is a cancel.
     #[cfg(test)]
     chosen_export_path_for_test: Option<std::path::PathBuf>,
+    /// An Import file chooser that is open, and its channel.
+    import_pick: Option<std::sync::mpsc::Receiver<Vec<std::path::PathBuf>>>,
+    /// What the Import chooser answers in tests. None is a cancel.
+    #[cfg(test)]
+    chosen_import_paths_for_test: Option<Vec<std::path::PathBuf>>,
     /// An Upload file chooser that is open: the pane it is for, and its channel.
     upload_pick: Option<(PaneId, std::sync::mpsc::Receiver<std::path::PathBuf>)>,
     /// What the upload chooser answers in tests.
@@ -918,6 +945,9 @@ impl FrameStats {
         }
     }
 }
+/// The text sizes the shortcuts keep to.
+const MIN_TEXT: f32 = 6.0;
+const MAX_TEXT: f32 = 72.0;
 const SAVE_PAUSE: Duration = Duration::from_millis(600);
 
 /// A shortcut as this platform writes it.
@@ -1122,6 +1152,8 @@ impl App {
             #[cfg(test)]
             update_results_paused: false,
             info_shown: None,
+            error_detail: None,
+            error_expires: None,
             windows: vec![windows::TabWindow::new(0)],
             current: 0,
             drawing: 0,
@@ -1133,6 +1165,9 @@ impl App {
             panes: HashMap::new(),
             next_pane: 1,
             sidebar_open: true,
+            sidebar_squeezed: false,
+            sidebar_forced: false,
+            sidebar_width: SIDEBAR_WIDTH,
             focus_sidebar: false,
             tab_drag: None,
             reopen_offer: Vec::new(),
@@ -1173,7 +1208,7 @@ impl App {
             menu_keys: Default::default(),
             renaming: None,
             paste_confirm: None,
-            pending_import: None,
+            pending_import: std::collections::VecDeque::new(),
             themes,
             applied_chrome: None,
             installed_font: None,
@@ -1193,6 +1228,7 @@ impl App {
             last_focused_session: None,
             pending_delete: None,
             pending_theme_removal: None,
+            renaming_theme: None,
             sheet_prompts: Vec::new(),
             pending_connect_all: None,
             marked: Vec::new(),
@@ -1206,6 +1242,9 @@ impl App {
             frame_ctx: None,
             #[cfg(test)]
             chosen_export_path_for_test: None,
+            import_pick: None,
+            #[cfg(test)]
+            chosen_import_paths_for_test: None,
             upload_pick: None,
             #[cfg(test)]
             chosen_upload_file_for_test: None,
@@ -2071,14 +2110,21 @@ impl App {
             // There is nothing to toggle when the session manager replaces it.
             Command::ToggleSidebar => {
                 if !self.config.use_session_manager {
-                    self.sidebar_open = !self.sidebar_open;
+                    if self.sidebar_showing() {
+                        self.hide_sidebar();
+                    } else {
+                        self.show_sidebar();
+                    }
                 }
             }
             Command::FocusSidebar => {
                 if !self.config.use_session_manager {
-                    self.sidebar_open = true;
+                    self.show_sidebar();
                     self.focus_sidebar = true;
                 }
+            }
+            Command::BiggerText | Command::SmallerText | Command::ResetTextSize => {
+                self.change_text_size(&command);
             }
             Command::CheckForUpdates => self.start_update_check(true),
             Command::AnswerUpdate(index) => {
@@ -2289,6 +2335,7 @@ impl App {
                     entry.agent = access;
                 }
             }
+            Command::ImportFiles => self.ask_import_paths(),
             Command::ImportSshConfig => {
                 let path =
                     directories::BaseDirs::new().map(|d| d.home_dir().join(".ssh").join("config"));
@@ -2311,6 +2358,26 @@ impl App {
                     Err(e) => self.error = Some(e),
                 }
             }
+        }
+    }
+
+    /// An import error stays long enough to read, then goes, unless something replaced it.
+    fn expire_error(&mut self, ctx: &egui::Context) {
+        const SHOWN_FOR: Duration = Duration::from_secs(30);
+        let Some((message, since)) = &self.error_expires else {
+            return;
+        };
+        if self.error.as_ref() != Some(message) {
+            self.error_expires = None;
+            return;
+        }
+        let shown = since.elapsed();
+        if shown >= SHOWN_FOR {
+            self.error = None;
+            self.error_detail = None;
+            self.error_expires = None;
+        } else {
+            ctx.request_repaint_after(SHOWN_FOR - shown);
         }
     }
 
@@ -2366,16 +2433,96 @@ impl App {
         }
     }
 
+    /// Bigger, smaller or the saved size, for the window in front, for this run only. The saved
+    /// size is untouched.
+    fn change_text_size(&mut self, command: &Command) {
+        let Some(id) = self.focused_pane() else {
+            return;
+        };
+        let base = self
+            .panes
+            .get(&id)
+            .and_then(|e| e.pane.spec.session_id)
+            .and_then(|s| self.config.resolve(s))
+            .unwrap_or_else(|| self.config.resolve_root())
+            .font_size
+            .value as i16;
+        let Some(window) = self.windows.get_mut(self.current) else {
+            return;
+        };
+        let delta = match command {
+            Command::BiggerText => window.text_delta + 1,
+            Command::SmallerText => window.text_delta - 1,
+            _ => 0,
+        };
+        let size = (base + delta).clamp(MIN_TEXT as i16, MAX_TEXT as i16);
+        window.text_delta = size - base;
+        self.info = Some(format!("{size} pt"));
+    }
+
+    /// Ctrl+wheel (Command+wheel on macOS) over a pane, and the plain = key beside the plus
+    /// sign, which is how the shortcut is typed on most keyboards.
+    fn handle_text_size_input(&mut self, ctx: &egui::Context) {
+        let mods = if cfg!(target_os = "macos") {
+            Modifiers::MAC_CMD
+        } else {
+            Modifiers::CTRL | Modifiers::SHIFT
+        };
+        if ctx.input_mut(|i| i.consume_key(mods, Key::Equals)) {
+            self.run_command(ctx, Command::BiggerText);
+        }
+        let (wheel, pos) = ctx.input(|i| {
+            (
+                i.events
+                    .iter()
+                    .map(|e| match e {
+                        egui::Event::MouseWheel {
+                            delta, modifiers, ..
+                        } if modifiers.command => delta.y,
+                        _ => 0.0,
+                    })
+                    .sum::<f32>(),
+                i.pointer.hover_pos(),
+            )
+        });
+        let over_pane = pos.is_some_and(|p| {
+            self.windows
+                .get(self.current)
+                .is_some_and(|w| w.panes.iter().any(|(_, r)| r.contains(p)))
+        });
+        // A touchpad swipe sends many small events: they add up, and one step is taken
+        // for each 8 points, at most one a frame.
+        if over_pane {
+            let key = egui::Id::NULL.with("text-wheel");
+            let total = ctx.data(|d| d.get_temp::<f32>(key)).unwrap_or(0.0) + wheel;
+            if total.abs() < 8.0 {
+                ctx.data_mut(|d| d.insert_temp(key, total));
+                return;
+            }
+            ctx.data_mut(|d| d.insert_temp(key, 0.0f32));
+            let wheel = total;
+            self.run_command(
+                ctx,
+                if wheel > 0.0 {
+                    Command::BiggerText
+                } else {
+                    Command::SmallerText
+                },
+            );
+        }
+    }
+
     fn handle_shortcuts(&mut self, ctx: &egui::Context) {
         self.take_decision_chords(ctx);
         if self.new_session.is_some()
             || self.pending_delete.is_some()
             || self.pending_connect_all.is_some()
-            || self.pending_import.is_some()
+            || !self.pending_import.is_empty()
             || self.close_ask.is_some()
         {
             return;
         }
+        self.handle_text_size_input(ctx);
         let pressed = |key: Key, mods: Modifiers| ctx.input_mut(|i| i.consume_key(mods, key));
         let mut entries: Vec<_> = self
             .menu_columns()
@@ -2669,7 +2816,8 @@ impl App {
                 .show(ui, |ui| self.agent_access_mark(ui, &chrome));
         }
         let use_sidebar = !self.config.use_session_manager;
-        if !(use_sidebar && self.sidebar_open) && self.has_status_messages() {
+        self.fit_sidebar(ui);
+        if !(use_sidebar && self.sidebar_showing()) && self.has_status_messages() {
             // These normally live in the sidebar, and must not go unseen when it is not showing.
             Panel::bottom("status")
                 .frame(
@@ -2679,7 +2827,7 @@ impl App {
                 )
                 .show(ui, |ui| self.status_messages(ui, &chrome));
         }
-        if use_sidebar && !self.sidebar_open {
+        if use_sidebar && !self.sidebar_showing() {
             Panel::left("sidebar-handle")
                 .exact_size(30.0)
                 .resizable(false)
@@ -2690,14 +2838,14 @@ impl App {
                 )
                 .show(ui, |ui| {
                     if ui.button("›").on_hover_text("Show the sidebar").clicked() {
-                        self.sidebar_open = true;
+                        self.show_sidebar();
                     }
                 });
         }
-        if use_sidebar && self.sidebar_open {
-            Panel::left("sidebar")
+        if use_sidebar && self.sidebar_showing() {
+            let drawn = Panel::left("sidebar")
                 .resizable(true)
-                .default_size(250.0)
+                .default_size(SIDEBAR_WIDTH)
                 .size_range(180.0..=480.0)
                 .frame(
                     Frame::new()
@@ -2705,6 +2853,7 @@ impl App {
                         .inner_margin(Margin::same(10)),
                 )
                 .show(ui, |ui| self.sidebar(ui, &chrome));
+            self.sidebar_width = drawn.response.rect.width();
         }
         // The tab row only shows with something to choose between.
         self.windows[0].last_rect = Some(ui.max_rect());
@@ -2745,6 +2894,7 @@ impl App {
         }
         self.commit_logins();
         self.expire_info(&ctx);
+        self.expire_error(&ctx);
         self.select_all_on_focus(&ctx);
         self.sync_agent_server(&ctx);
         // Overlays belong to the window in front. When that is not the main window, its own
@@ -2777,7 +2927,48 @@ impl App {
     }
 }
 
+/// The sidebar's width until the user drags it.
+const SIDEBAR_WIDTH: f32 = 250.0;
+
+/// The fewest terminal columns worth keeping the sidebar for. Below this the sidebar gives
+/// way in a narrow window.
+const SIDEBAR_MIN_COLUMNS: usize = 60;
+
 impl App {
+    /// Whether the sidebar is drawn this frame: wanted, and not giving way to a narrow
+    /// window unless it was asked for there.
+    pub(super) fn sidebar_showing(&self) -> bool {
+        self.sidebar_open && (!self.sidebar_squeezed || self.sidebar_forced)
+    }
+
+    /// Shows the sidebar, even in a window too narrow for it.
+    pub(super) fn show_sidebar(&mut self) {
+        self.sidebar_open = true;
+        self.sidebar_forced = self.sidebar_squeezed;
+    }
+
+    /// Hides the sidebar until it is asked for again.
+    pub(super) fn hide_sidebar(&mut self) {
+        self.sidebar_open = false;
+        self.sidebar_forced = false;
+    }
+
+    /// Works out whether the window has room for the sidebar beside a terminal of
+    /// `SIDEBAR_MIN_COLUMNS` at the global font size. Widening the window again brings back
+    /// a sidebar that gave way, and ends one shown anyway.
+    fn fit_sidebar(&mut self, ui: &Ui) {
+        let font_size = self.config.resolve_root().font_size.value as f32;
+        let terminal = terminal_view::width_for_columns(ui, font_size, SIDEBAR_MIN_COLUMNS);
+        // With no tab open there is no terminal to make room for, and the welcome text
+        // points at the sidebar.
+        let squeezed =
+            !self.tabs().is_empty() && ui.max_rect().width() - self.sidebar_width < terminal;
+        if !squeezed {
+            self.sidebar_forced = false;
+        }
+        self.sidebar_squeezed = squeezed;
+    }
+
     /// The palette, the paste question and the vault unlock box.
     pub(super) fn front_overlays_a(&mut self, ctx: &egui::Context, chrome: &Chrome) {
         self.overlay_drawn_in = Some(self.drawing);
@@ -2824,6 +3015,7 @@ impl eframe::App for App {
         self.take_picked_download_folder(ui.ctx());
         self.frame_ctx = Some(ui.ctx().clone());
         self.take_picked_export_path(ui.ctx());
+        self.take_picked_import_paths(ui.ctx());
         self.take_picked_upload_file(ui.ctx());
         self.show(ui);
     }
