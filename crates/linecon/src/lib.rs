@@ -29,6 +29,8 @@ mod sftp_pane;
 mod style;
 mod terminal;
 mod terminal_view;
+#[cfg(test)]
+mod test_wait;
 mod themes;
 #[cfg(test)]
 mod ui_tests;

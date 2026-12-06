@@ -3,6 +3,7 @@
 //! Vulkan driver, and is how the README images are produced.
 
 use std::path::PathBuf;
+use std::time::Duration;
 
 use egui_kittest::kittest::Queryable;
 use egui_kittest::Harness;
@@ -7720,12 +7721,13 @@ fn a_session_that_failed_at_once_leaves_the_keyboard_in_the_sidebar() {
     h.get_by_label("focus-sw1").click();
     h.run();
     h.state_mut().open_saved_for_test(id);
-    // Let the refusal land before the first frame that draws the new pane.
-    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
-    while !h.state().focused_pane_closed_for_test() {
-        assert!(std::time::Instant::now() < deadline, "never closed");
-        std::thread::sleep(std::time::Duration::from_millis(5));
-    }
+    // Let the refusal land before the first frame that draws the new pane. The engine runs
+    // every session in the process on one thread, so this waits out a busy one.
+    crate::test_wait::wait_for(
+        Duration::from_secs(10),
+        &|| "never closed".to_string(),
+        &|| h.state().focused_pane_closed_for_test(),
+    );
     h.run_steps(4);
     assert!(!h.state().keyboard_on_terminal_for_test(&h.ctx));
 }
