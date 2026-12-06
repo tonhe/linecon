@@ -66,6 +66,9 @@ pub struct Prompt {
 
 #[derive(Debug, Clone)]
 pub struct HostKeyPrompt {
+    /// The host the key belongs to, as the engine looked it up: the jump host's name when it
+    /// is the jump host being asked about.
+    pub host: String,
     pub key_type: String,
     pub key: String,
     pub port: i32,
@@ -232,6 +235,7 @@ unsafe extern "C" fn on_event(ev: *const sys::lc_event) -> usize {
             );
             let forgotten = store.forgotten(&host, ev.arg);
             Event::HostKey(HostKeyPrompt {
+                host,
                 key_type,
                 key,
                 port: ev.arg,
@@ -392,31 +396,31 @@ pub fn convert_key(path: &str, passphrase: &str, out: &str) -> Result<(), KeyCon
     let (path, out) = (text(path)?, text(out)?);
     let passphrase =
         Zeroizing::new(CString::new(passphrase).map_err(|_| KeyConvertError::WrongPassphrase)?);
-    // Only drawing the salt needs the engine thread. The slow part, decrypting the key and
-    // hashing the passphrase for the new file, runs here so no session waits on it.
-    let Some(salt) = on_engine(|| {
+    // The whole conversion runs on the engine thread. PuTTY's curve arithmetic keeps
+    // shared scratch space that the sessions on that thread use too, so decrypting a key
+    // anywhere else could run at the same time as a session's own key work.
+    let Some(result) = on_engine(move || {
         let mut salt = [0u8; sys::LC_KEY_SALT_LEN];
         unsafe { sys::lc_key_convert_prepare(salt.as_mut_ptr()) };
-        salt
+        unsafe {
+            let mut error: *mut c_char = std::ptr::null_mut();
+            let status = sys::lc_key_convert(
+                path.as_ptr(),
+                passphrase.as_ptr(),
+                out.as_ptr(),
+                salt.as_ptr(),
+                &mut error,
+            );
+            let message = opt_string(error);
+            if !error.is_null() {
+                sys::lc_free_string(error);
+            }
+            (status, message)
+        }
     }) else {
         return Err(KeyConvertError::Failed(
             "the protocol engine is not running".to_string(),
         ));
-    };
-    let result = unsafe {
-        let mut error: *mut c_char = std::ptr::null_mut();
-        let status = sys::lc_key_convert(
-            path.as_ptr(),
-            passphrase.as_ptr(),
-            out.as_ptr(),
-            salt.as_ptr(),
-            &mut error,
-        );
-        let message = opt_string(error);
-        if !error.is_null() {
-            sys::lc_free_string(error);
-        }
-        (status, message)
     };
     match result {
         (0, _) => Ok(()),
