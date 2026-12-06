@@ -1592,15 +1592,10 @@ pub(crate) mod tests {
         }
     }
 
-    /// The release job's script and this program must agree on the format and signature.
+    /// Signs `dist` with a fresh key through the release script, and returns the manifest this
+    /// program accepts from it.
     #[cfg(target_os = "linux")]
-    #[test]
-    fn the_release_signing_script_produces_what_this_program_accepts() {
-        let dir = std::env::temp_dir().join(format!("linecon-sign-{}", std::process::id()));
-        let _ = fs::remove_dir_all(&dir);
-        let dist = dir.join("dist");
-        fs::create_dir_all(&dist).unwrap();
-        fs::write(dist.join("linecon-linux-x64.tar.gz"), b"payload").unwrap();
+    fn signed_by_the_release_script(dir: &Path, dist: &Path) -> Manifest {
         let key_file = dir.join("key.pem");
         let made = Command::new("openssl")
             .args(["genpkey", "-algorithm", "ed25519", "-out"])
@@ -1618,7 +1613,7 @@ pub(crate) mod tests {
         let script = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../packaging/sign-update.sh");
         let signed = Command::new("sh")
             .arg(script)
-            .arg(&dist)
+            .arg(dist)
             .args(["v0.0.2-alpha.3", "yes"])
             .env("UPDATE_SIGNING_KEY", fs::read_to_string(&key_file).unwrap())
             .status()
@@ -1626,7 +1621,19 @@ pub(crate) mod tests {
         assert!(signed.success());
         let text = fs::read(dist.join(MANIFEST_NAME)).unwrap();
         let signature = fs::read(dist.join(SIGNATURE_NAME)).unwrap();
-        let manifest = verified_manifest(&text, &signature, &public).unwrap();
+        verified_manifest(&text, &signature, &public).unwrap()
+    }
+
+    /// The release job's script and this program must agree on the format and signature.
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn the_release_signing_script_produces_what_this_program_accepts() {
+        let dir = std::env::temp_dir().join(format!("linecon-sign-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        let dist = dir.join("dist");
+        fs::create_dir_all(&dist).unwrap();
+        fs::write(dist.join("linecon-linux-x64.tar.gz"), b"payload").unwrap();
+        let manifest = signed_by_the_release_script(&dir, &dist);
         assert_eq!(manifest.version, "0.0.2-alpha.3", "the tag's v is dropped");
         assert!(manifest.notarized);
         assert_eq!(
@@ -1634,6 +1641,24 @@ pub(crate) mod tests {
             encode_hex(&Sha256::digest(b"payload"))
         );
         assert_eq!(manifest.files.len(), 1, "the manifest does not list itself");
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    /// On Windows the release folder's path has backslashes, which `sha256sum` escapes by
+    /// putting a backslash in front of the hash it prints.
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn the_release_signing_script_hashes_files_in_a_folder_with_a_backslash() {
+        let dir = std::env::temp_dir().join(format!("linecon-sign-bs-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        let dist = dir.join("C:\\work\\dist");
+        fs::create_dir_all(&dist).unwrap();
+        fs::write(dist.join("linecon-windows-x64.zip"), b"payload").unwrap();
+        let manifest = signed_by_the_release_script(&dir, &dist);
+        assert_eq!(
+            manifest.files["linecon-windows-x64.zip"],
+            encode_hex(&Sha256::digest(b"payload"))
+        );
         let _ = fs::remove_dir_all(&dir);
     }
 
