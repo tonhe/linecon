@@ -2360,7 +2360,17 @@ impl App {
                 .get(self.current)
                 .is_some_and(|w| w.panes.iter().any(|(_, r)| r.contains(p)))
         });
-        if wheel != 0.0 && over_pane {
+        // A touchpad swipe sends many small events: they add up, and one step is taken
+        // for each 8 points, at most one a frame.
+        if over_pane {
+            let key = egui::Id::NULL.with("text-wheel");
+            let total = ctx.data(|d| d.get_temp::<f32>(key)).unwrap_or(0.0) + wheel;
+            if total.abs() < 8.0 {
+                ctx.data_mut(|d| d.insert_temp(key, total));
+                return;
+            }
+            ctx.data_mut(|d| d.insert_temp(key, 0.0f32));
+            let wheel = total;
             self.run_command(
                 ctx,
                 if wheel > 0.0 {
