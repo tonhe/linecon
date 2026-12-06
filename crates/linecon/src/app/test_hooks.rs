@@ -807,7 +807,7 @@ impl App {
     }
 
     pub fn hide_sidebar_for_test(&mut self) {
-        self.sidebar_open = false;
+        self.hide_sidebar();
     }
 
     pub fn open_unlock_for_test(&mut self) {
@@ -917,6 +917,10 @@ impl App {
 
     pub fn mark_dirty_for_test(&mut self) {
         self.dirty = true;
+    }
+
+    pub fn is_dirty_for_test(&self) -> bool {
+        self.dirty
     }
 
     /// The ordinary save, through the saver's thread, then waits for it.

@@ -178,6 +178,19 @@ pub fn builtin() -> Vec<Theme> {
 }
 
 impl Theme {
+    /// The colours a theme list shows beside its name: the background, the text, then red,
+    /// green, yellow and blue.
+    pub fn swatch(&self) -> [Rgb8; 6] {
+        [
+            self.background,
+            self.foreground,
+            self.ansi[1],
+            self.ansi[2],
+            self.ansi[3],
+            self.ansi[4],
+        ]
+    }
+
     /// Looks up a theme by name, falling back to the first built-in.
     #[cfg(test)]
     pub fn named(name: &str, extra: &[Theme]) -> Theme {
@@ -405,6 +418,54 @@ pub fn remove_from_dir(dir: &std::path::Path, name: &str) -> Result<usize, Strin
     Ok(removed)
 }
 
+/// Gives every saved scheme named `old` the name `new`. A Windows Terminal file is rewritten
+/// with the new name inside; an iTerm2 file takes its name from the file, so it is renamed.
+/// Gives how many changed.
+pub fn rename_in_dir(dir: &std::path::Path, old: &str, new: &str) -> Result<usize, String> {
+    let new = new.trim();
+    if new.is_empty() {
+        return Err("The name is empty.".to_string());
+    }
+    if new.contains(['/', '\\', ':']) || new.starts_with('.') {
+        return Err("The name can't contain / \\ or : or start with a dot.".to_string());
+    }
+    let Ok(entries) = std::fs::read_dir(dir) else {
+        return Ok(0);
+    };
+    let mut changed = 0;
+    for entry in entries.flatten() {
+        let path = entry.path();
+        if !import_file(&path).is_ok_and(|t| t.name == old) {
+            continue;
+        }
+        let is_json = path
+            .extension()
+            .and_then(|e| e.to_str())
+            .is_some_and(|e| e.eq_ignore_ascii_case("json"));
+        if is_json {
+            let text = std::fs::read_to_string(&path).map_err(|e| e.to_string())?;
+            let mut value: serde_json::Value =
+                serde_json::from_str(&text).map_err(|e| e.to_string())?;
+            let scheme = if value.get("schemes").and_then(|s| s.get(0)).is_some() {
+                &mut value["schemes"][0]
+            } else {
+                &mut value
+            };
+            scheme["name"] = serde_json::Value::String(new.to_string());
+            let out = serde_json::to_string_pretty(&value).map_err(|e| e.to_string())?;
+            std::fs::write(&path, out).map_err(|e| format!("{}: {e}", path.display()))?;
+        } else {
+            let to = path.with_file_name(format!("{new}.itermcolors"));
+            if to.exists() {
+                return Err(format!("{} already exists.", to.display()));
+            }
+            std::fs::rename(&path, &to).map_err(|e| format!("{}: {e}", path.display()))?;
+        }
+        changed += 1;
+    }
+    Ok(changed)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -422,6 +483,83 @@ mod tests {
         assert!(!dir.join("campbell.json").exists());
         assert!(dir.join("notes.txt").exists());
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_swatch_shows_the_background_the_text_and_four_palette_colours() {
+        let theme = import_windows_terminal(WT).unwrap();
+        let swatch = theme.swatch();
+        assert_eq!(swatch[0], theme.background);
+        assert_eq!(swatch[1], theme.foreground);
+        assert_eq!(
+            swatch[2..],
+            [theme.ansi[1], theme.ansi[2], theme.ansi[3], theme.ansi[4]]
+        );
+    }
+
+    #[test]
+    fn every_builtin_theme_says_whether_it_is_light() {
+        let all = builtin();
+        assert!(all.iter().any(|t| t.light) && all.iter().any(|t| !t.light));
+        assert_eq!(
+            all.iter()
+                .find(|t| t.name == "Catppuccin Latte")
+                .map(|t| t.light),
+            Some(true)
+        );
+        assert_eq!(
+            all.iter().find(|t| t.name == "Dracula").map(|t| t.light),
+            Some(false)
+        );
+    }
+
+    #[test]
+    fn renaming_a_windows_terminal_scheme_rewrites_its_name() {
+        let dir = std::env::temp_dir().join(format!("linecon-themes-mv-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(dir.join("campbell.json"), WT).unwrap();
+        assert_eq!(rename_in_dir(&dir, "Campbell", "Dark Console"), Ok(1));
+        let themes = load_dir(&dir);
+        assert_eq!(themes.len(), 1);
+        assert_eq!(themes[0].name, "Dark Console");
+        assert_eq!(themes[0].ansi[1], Rgb8(0xc5, 0x0f, 0x1f));
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn renaming_an_iterm_scheme_renames_its_file() {
+        let dir = std::env::temp_dir().join(format!("linecon-themes-mv2-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let mut body = String::new();
+        let keys = (0..16)
+            .map(|i| format!("Ansi {i} Color"))
+            .chain(["Foreground Color".into(), "Background Color".into()]);
+        for key in keys {
+            body.push_str(&format!(
+                "<key>{key}</key><dict><key>Red Component</key><real>1</real>\
+                 <key>Green Component</key><real>0</real>\
+                 <key>Blue Component</key><real>0</real></dict>"
+            ));
+        }
+        let xml =
+            format!("<?xml version=\"1.0\"?><plist version=\"1.0\"><dict>{body}</dict></plist>");
+        std::fs::write(dir.join("Old.itermcolors"), xml).unwrap();
+        assert_eq!(load_dir(&dir)[0].name, "Old");
+        assert_eq!(rename_in_dir(&dir, "Old", "New"), Ok(1));
+        assert!(!dir.join("Old.itermcolors").exists());
+        assert_eq!(load_dir(&dir)[0].name, "New");
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn a_rename_that_would_leave_a_scheme_with_no_usable_name_is_refused() {
+        let dir = std::env::temp_dir().join(format!("linecon-themes-mv3-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(dir.join("campbell.json"), WT).unwrap();
+        assert!(rename_in_dir(&dir, "Campbell", "  ").is_err());
+        assert!(rename_in_dir(&dir, "Campbell", "a/b").is_err());
+        assert_eq!(load_dir(&dir)[0].name, "Campbell");
+        std::fs::remove_dir_all(dir).unwrap();
     }
 
     #[test]

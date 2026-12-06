@@ -3,6 +3,7 @@
 //! Vulkan driver, and is how the README images are produced.
 
 use std::path::PathBuf;
+
 use std::time::Duration;
 
 use egui_kittest::kittest::Queryable;
@@ -16806,8 +16807,10 @@ fn clear_commands_are_greyed_with_no_session() {
 
 #[test]
 fn the_reconnect_card_buttons_stay_inside_a_narrow_window() {
-    // The sidebar takes its share, so the pane is narrow here.
-    let h = dropped_with_countdown(egui::vec2(420.0, 380.0));
+    // The sidebar, shown on request, takes its share, so the pane is narrow here.
+    let mut h = dropped_with_countdown(egui::vec2(420.0, 380.0));
+    h.get_by_label("›").click();
+    h.run_steps(3);
     let pane = h.get_by_label("Quick connect").rect().right();
     for name in ["Reconnect", "Stop retrying", "Close"] {
         let r = h.get_by_label(name).rect();
@@ -18231,6 +18234,89 @@ fn a_busy_file_browser_says_so_and_disables_its_buttons() {
     assert!(!is_disabled(&h, "Refresh"));
 }
 
+/// Bigger Text, Smaller Text and Reset Text Size change the size for the window for this
+/// run. The saved size does not change and nothing is queued to be saved.
+#[test]
+fn text_size_keys_change_the_window_and_not_the_saved_setting() {
+    let mut s = sample();
+    s.app.add_demo_tab("core-sw1", Some(s.core_sw), b"BEFORE");
+    let mut h = harness(s.app);
+    h.run_steps(3);
+    let saved = h.state().config_for_test().resolve_root().font_size.value;
+    let (cols, _) = h.state().focused_size_for_test();
+
+    h.key_press_modifiers(app_shortcut(), egui::Key::Plus);
+    h.run_steps(3);
+    let (bigger, _) = h.state().focused_size_for_test();
+    assert!(
+        bigger < cols,
+        "bigger text fits fewer columns: {bigger} vs {cols}"
+    );
+
+    h.key_press_modifiers(app_shortcut(), egui::Key::Minus);
+    h.key_press_modifiers(app_shortcut(), egui::Key::Minus);
+    h.run_steps(3);
+    let (smaller, _) = h.state().focused_size_for_test();
+    assert!(
+        smaller > cols,
+        "smaller text fits more columns: {smaller} vs {cols}"
+    );
+
+    h.key_press_modifiers(app_shortcut(), egui::Key::Num0);
+    h.run_steps(3);
+    assert_eq!(h.state().focused_size_for_test().0, cols, "reset");
+
+    assert_eq!(
+        h.state().config_for_test().resolve_root().font_size.value,
+        saved
+    );
+    assert!(!h.state().is_dirty_for_test(), "nothing to save");
+}
+
+#[test]
+fn the_command_wheel_over_a_pane_changes_the_text_size() {
+    let mut s = sample();
+    s.app.add_demo_tab("core-sw1", Some(s.core_sw), b"BEFORE");
+    let mut h = harness(s.app);
+    h.run_steps(3);
+    let (cols, _) = h.state().focused_size_for_test();
+    h.hover_at(egui::pos2(400.0, 300.0));
+    let wheel = |h: &mut Harness<'static, App>, y: f32| {
+        h.event(egui::Event::MouseWheel {
+            unit: egui::MouseWheelUnit::Point,
+            delta: egui::vec2(0.0, y),
+            phase: egui::TouchPhase::Move,
+            source: egui::MouseWheelSource::Unknown,
+            modifiers: egui::Modifiers::COMMAND,
+        });
+        h.run_steps(3);
+    };
+    wheel(&mut h, 10.0);
+    assert!(
+        h.state().focused_size_for_test().0 < cols,
+        "wheel up is bigger"
+    );
+    wheel(&mut h, -10.0);
+    wheel(&mut h, -10.0);
+    assert!(
+        h.state().focused_size_for_test().0 > cols,
+        "wheel down is smaller"
+    );
+}
+
+#[test]
+fn the_text_size_commands_are_in_the_view_menu_and_the_palette() {
+    let mut s = sample();
+    s.app.add_demo_tab("core-sw1", Some(s.core_sw), b"BEFORE");
+    let mut h = harness(s.app);
+    h.run_steps(2);
+    h.key_press_modifiers(app_shortcut(), egui::Key::P);
+    h.run_steps(2);
+    h.get_by_label_contains("Bigger text");
+    h.get_by_label_contains("Smaller text");
+    h.get_by_label_contains("Reset text size");
+}
+
 /// Ctrl (Command on macOS) and click opens an http or https address from the output; a plain
 /// click, and a click on other text, open nothing (#208).
 #[test]
@@ -18799,6 +18885,197 @@ fn a_tab_has_its_own_close_and_split_menu() {
     assert_eq!(h.state().tab_names_for_test().len(), 4);
 }
 
+/// The window size the small-window issues were seen at, above the minimum of 420 x 260.
+const SMALL_WINDOW: egui::Vec2 = egui::vec2(560.0, 380.0);
+
+fn small_harness(app: App) -> Harness<'static, App> {
+    Harness::builder()
+        .with_size(SMALL_WINDOW)
+        .with_pixels_per_point(2.0)
+        .with_max_steps(8)
+        .build_ui_state(|ui, app: &mut App| app.show(ui), app)
+}
+
+fn assert_inside_small_window(name: &str, rect: egui::Rect) {
+    let screen = egui::Rect::from_min_size(egui::Pos2::ZERO, SMALL_WINDOW).expand(0.5);
+    assert!(
+        screen.contains_rect(rect),
+        "{name} is outside the window: {rect:?}"
+    );
+}
+
+/// In a small window the settings sheet fits inside it, nothing on either side is cut,
+/// and the terminal behind keeps its size (#197).
+#[test]
+fn the_settings_sheet_fits_a_small_window() {
+    let mut s = sample();
+    s.app
+        .add_demo_tab("core-sw1", Some(s.core_sw), SHOW_VERSION);
+    let mut h = small_harness(s.app);
+    h.run_steps(3);
+    let before = h.state().window_pane_rects_for_test(0);
+    h.state_mut().inspect_root_for_test();
+    h.run_steps(4);
+    let ctx = h.ctx.clone();
+    let sheet = h
+        .state()
+        .settings_sheet_rect_for_test(&ctx)
+        .expect("no sheet");
+    assert_inside_small_window("the sheet", sheet);
+    for name in ["Global settings", "Done"] {
+        use egui_kittest::kittest::NodeT;
+        // The dialog itself is named after what it edits, and has no rect of its own.
+        let drawn = h
+            .query_all_by_label(name)
+            .filter(|n| n.accesskit_node().bounding_box().is_some());
+        for node in drawn {
+            let rect = node.rect();
+            assert_inside_small_window(name, rect);
+            assert!(
+                sheet.expand(0.5).contains_rect(rect),
+                "{name} is cut by the sheet: {rect:?} in {sheet:?}"
+            );
+        }
+    }
+    let after = h.state().window_pane_rects_for_test(0);
+    assert_eq!(before, after, "the terminal changed size under the sheet");
+    // The section list stops above the footer: its last rows scroll into view rather than
+    // run into "Changes are saved" and Done.
+    let footer = h.get_by_label("Done").rect().top() - 8.0;
+    let top = h.get_by_label("Connection").rect().top();
+    screenshot(&mut h, "settings-sheet-small");
+    // Scrolling the list brings its last section into view.
+    h.hover_at(h.get_by_label("Connection").rect().center());
+    h.event(egui::Event::MouseWheel {
+        unit: egui::MouseWheelUnit::Point,
+        delta: egui::vec2(0.0, -400.0),
+        modifiers: egui::Modifiers::NONE,
+        source: egui::MouseWheelSource::Unknown,
+        phase: egui::TouchPhase::Move,
+    });
+    h.run_steps(4);
+    let logins = h.get_by_label("Logins").rect();
+    assert!(
+        logins.bottom() <= footer && logins.top() >= top - 0.5,
+        "Logins can't be scrolled into view: {logins:?}, list from {top} to {footer}"
+    );
+}
+
+/// A window too narrow for the sidebar and a usable terminal hides the sidebar, and
+/// widening it brings the sidebar back. A sidebar hidden by hand stays hidden (#189).
+#[test]
+fn the_sidebar_gives_way_in_a_narrow_window() {
+    let mut s = sample();
+    s.app
+        .add_demo_tab("core-sw1", Some(s.core_sw), SHOW_VERSION);
+    let mut h = small_harness(s.app);
+    h.run_steps(3);
+    assert!(
+        h.query_by_label("core-sw2").is_none(),
+        "the sidebar still shows in a 560 pt window"
+    );
+    assert!(h.query_by_label("›").is_some(), "no button to show it");
+    let terminal = h.state().window_pane_rects_for_test(0)[0].1;
+    assert!(
+        terminal.width() >= 480.0,
+        "the terminal is only {} wide",
+        terminal.width()
+    );
+    h.set_size(egui::vec2(1180.0, 720.0));
+    h.run_steps(4);
+    assert!(
+        h.query_by_label("core-sw2").is_some(),
+        "the sidebar did not come back in a wide window"
+    );
+    // Hidden by hand: narrowing and widening again leaves it hidden.
+    h.state_mut().hide_sidebar_for_test();
+    h.run_steps(2);
+    h.set_size(SMALL_WINDOW);
+    h.run_steps(3);
+    h.set_size(egui::vec2(1180.0, 720.0));
+    h.run_steps(4);
+    assert!(
+        h.query_by_label("core-sw2").is_none(),
+        "a sidebar hidden by hand came back"
+    );
+    assert!(!h.state().sidebar_open_for_test());
+}
+
+/// The command palette fits inside a small window, below the menu bar, and its list
+/// scrolls in the height that is left (#181).
+#[test]
+fn the_palette_fits_a_small_window() {
+    let mut s = sample();
+    s.app
+        .add_demo_tab("core-sw1", Some(s.core_sw), SHOW_VERSION);
+    s.app.open_palette("");
+    let mut h = small_harness(s.app);
+    h.run_steps(4);
+    let ctx = h.ctx.clone();
+    let palette = ctx
+        .memory(|m| m.area_rect(egui::Id::unique("linecon-palette")))
+        .expect("no palette");
+    assert_inside_small_window("the palette", palette);
+    if !cfg!(target_os = "macos") {
+        assert!(
+            palette.top() >= 26.0,
+            "the palette covers the menu bar: {palette:?}"
+        );
+    }
+}
+
+/// The algorithm failure card fits a small window with the sidebar showing: its text
+/// stays inside and its buttons are whole (#182).
+#[test]
+fn the_failure_card_fits_a_small_window() {
+    let mut s = sample();
+    s.app.add_demo_tab("core-sw1", Some(s.core_sw), b"");
+    s.app.demo_failure(failure());
+    let mut h = small_harness(s.app);
+    h.run_steps(3);
+    let pane = h.state().window_pane_rects_for_test(0)[0].1;
+    for name in [
+        "Could not agree on algorithms",
+        "Allow legacy algorithms and retry",
+        "Close",
+    ] {
+        let rect = h.get_by_label(name).rect();
+        assert_inside_small_window(name, rect);
+        assert!(
+            rect.right() <= pane.right() + 0.5,
+            "{name} runs past the pane: {rect:?} in {pane:?}"
+        );
+    }
+}
+
+/// The sidebar can still be asked for in a narrow window, and gives way again once the
+/// window has been widened and narrowed (#189).
+#[test]
+fn the_sidebar_shows_when_asked_for_in_a_narrow_window() {
+    let mut s = sample();
+    s.app
+        .add_demo_tab("core-sw1", Some(s.core_sw), SHOW_VERSION);
+    let mut h = small_harness(s.app);
+    h.run_steps(3);
+    h.get_by_label("›").click();
+    h.run_steps(3);
+    assert!(
+        h.query_by_label("core-sw2").is_some(),
+        "the sidebar did not show when asked for"
+    );
+    h.set_size(egui::vec2(1180.0, 720.0));
+    h.run_steps(3);
+    h.set_size(SMALL_WINDOW);
+    h.run_steps(3);
+    assert!(
+        h.query_by_label("core-sw2").is_none(),
+        "the sidebar did not give way the next time the window narrowed"
+    );
+    assert!(
+        h.state().sidebar_open_for_test(),
+        "the saved choice changed"
+    );
+}
 /// Labels of the sidebar rows the sample shows at the start.
 const SAMPLE_TOP_ROWS: [&str; 3] = ["Datacenter", "Branch office", "Bench console"];
 
@@ -19018,4 +19295,150 @@ fn disconnect_keeps_the_tab_and_its_text_until_reconnect() {
         h.step();
         std::thread::sleep(Duration::from_millis(20));
     }
+}
+
+const LONG_NAME: &str = "dist-sw-north-bldg14-fl3-rack2-uplink";
+
+/// A sample with a long session name three folders deep, shown in the sidebar.
+fn long_name_harness() -> Harness<'static, App> {
+    let mut app = App::new(location());
+    let c = &mut app.config;
+    let campus = c.add_folder(None, "Campus north").unwrap();
+    let building = c.add_folder(Some(campus), "Building 14").unwrap();
+    c.add_session(Some(building), LONG_NAME, target("10.9.9.9"))
+        .unwrap();
+    c.add_session(Some(building), "sw1", target("10.9.9.8"))
+        .unwrap();
+    let mut h = harness(app);
+    h.run_steps(3);
+    h
+}
+
+/// A name that does not fit the sidebar shows its whole self when the row is hovered (#180).
+#[test]
+fn hovering_a_cut_name_in_the_sidebar_shows_the_whole_name() {
+    let mut h = long_name_harness();
+    let before = h.query_all_by_label_contains(LONG_NAME).count();
+    h.get_by_label(LONG_NAME).hover();
+    h.run_steps(8);
+    assert!(
+        h.query_all_by_label_contains(LONG_NAME).count() > before,
+        "no tooltip with the full name"
+    );
+}
+
+/// A name that fits needs no tooltip of its own: the address is all a session row says.
+#[test]
+fn a_name_that_fits_gets_no_name_tooltip() {
+    let mut h = long_name_harness();
+    h.get_by_label("sw1").hover();
+    h.run_steps(8);
+    assert_eq!(h.query_all_by_label("sw1").count(), 1);
+    h.get_by_label("10.9.9.8");
+}
+
+/// The Theme list marks each row Light or Dark (#286).
+#[test]
+fn the_theme_list_marks_light_and_dark_themes() {
+    let mut app = App::new(location());
+    app.inspect_root_for_test();
+    let mut h = harness(app);
+    h.run_steps(3);
+    h.get_by_label("Terminal").click();
+    h.run_steps(3);
+    // Labels the settings page has anyway, with the list shut.
+    let (light_before, dark_before) = (
+        h.query_all_by_label("Light").count(),
+        h.query_all_by_label("Dark").count(),
+    );
+    h.get_by_label("Theme").click();
+    h.run_steps(4);
+    let all = crate::themes::builtin();
+    let light = all.iter().filter(|t| t.light).count();
+    let dark = all.len() - light;
+    assert!(light > 0 && dark > 0);
+    let count = |label: &str| h.query_all_by_label(label).count();
+    assert_eq!(count("Light") - light_before, light);
+    assert_eq!(count("Dark") - dark_before, dark);
+}
+
+/// A palette theme entry says whether the theme is light or dark, so searching "dark" finds them.
+#[test]
+fn palette_theme_entries_say_light_or_dark() {
+    let h = harness(App::new(location()));
+    let hints = h.state().palette_hints_for_test();
+    let hint_of = |label: &str| {
+        hints
+            .iter()
+            .find(|(l, _)| l.starts_with(label))
+            .map(|(_, hint)| hint.clone())
+    };
+    assert_eq!(
+        hint_of("Global theme: Catppuccin Latte").as_deref(),
+        Some("Light")
+    );
+    assert_eq!(hint_of("Global theme: Dracula").as_deref(), Some("Dark"));
+}
+
+/// An imported scheme is renamed in the global settings, and what used it follows the new name (#287).
+#[test]
+fn an_imported_scheme_can_be_renamed_and_what_used_it_follows() {
+    let (mut h, id, dir) = settings_with_imported_scheme("rename");
+    h.state_mut().config.overrides_mut(id).unwrap().theme = Some("Campbell".into());
+    h.get_by_label("Rename").scroll_to_me();
+    h.run_steps(3);
+    h.get_by_label("Rename").click();
+    h.run_steps(3);
+    let field = h.get_by_label("New name for Campbell");
+    field.focus();
+    h.run_steps(2);
+    h.get_by_label("New name for Campbell").type_text("Console");
+    h.run_steps(2);
+    h.get_by_label("Save name").click();
+    h.run_steps(3);
+    assert_eq!(h.state().config.settings.theme.as_deref(), Some("Console"));
+    assert_eq!(
+        h.state_mut()
+            .config
+            .overrides_mut(id)
+            .unwrap()
+            .theme
+            .as_deref(),
+        Some("Console")
+    );
+    let labels = h.state().palette_labels_for_test();
+    assert!(labels
+        .iter()
+        .any(|l| l.starts_with("Global theme: Console")));
+    assert!(!labels
+        .iter()
+        .any(|l| l.starts_with("Global theme: Campbell (") || l == "Global theme: Campbell"));
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// A name that another theme already has is refused, and nothing changes.
+#[test]
+fn renaming_a_scheme_to_a_taken_name_is_refused() {
+    let (mut h, _, dir) = settings_with_imported_scheme("rename-taken");
+    h.get_by_label("Rename").scroll_to_me();
+    h.run_steps(3);
+    h.get_by_label("Rename").click();
+    h.run_steps(3);
+    h.get_by_label("New name for Campbell").focus();
+    h.run_steps(2);
+    h.key_press_modifiers(egui::Modifiers::COMMAND, egui::Key::A);
+    h.get_by_label("New name for Campbell").type_text("Nord");
+    h.run_steps(2);
+    h.get_by_label("Save name").click();
+    h.run_steps(3);
+    assert!(h
+        .state()
+        .error_for_test()
+        .is_some_and(|e| e.contains("already")));
+    assert!(h
+        .state()
+        .palette_labels_for_test()
+        .iter()
+        .any(|l| l.starts_with("Global theme: Campbell")));
+    let _ = std::fs::remove_dir_all(&dir);
 }
