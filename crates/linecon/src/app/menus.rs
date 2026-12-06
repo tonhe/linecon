@@ -663,6 +663,7 @@ mod tests {
             assert!(chords.contains(&Chord::Command(key)), "{key}");
         }
         assert!(chords.contains(&Chord::Ctrl("Tab")));
+        assert!(chords.contains(&Chord::CtrlShift("Tab")));
         assert!(chords.contains(&Chord::Alt("ArrowRight")));
         assert!(chords.contains(&Chord::Alt("ArrowLeft")));
     }
