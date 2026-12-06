@@ -395,14 +395,7 @@ pub fn show(
                 .copied()
                 .flatten();
             if let Some(tone) = tone {
-                use crate::highlight::Tone;
-                fg = theme.ansi[match tone {
-                    Tone::Good => 2,
-                    Tone::Bad => 1,
-                    Tone::Warn => 3,
-                    Tone::Address => 6,
-                    Tone::Hardware => 5,
-                }];
+                fg = crate::highlight::color(theme, tone);
             }
         }
         let mut bg = theme.resolve(c.bg, colors);
