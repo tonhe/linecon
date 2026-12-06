@@ -2463,7 +2463,10 @@ fn with_no_update_key_there_is_no_sign_of_updating() {
     let mut h = harness(App::new(location()));
     h.run_steps(3);
     assert!(h
-        .query_by_label("Check for updates automatically?")
+        .query_by_role_and_label(
+            egui::accesskit::Role::Label,
+            "Check for updates automatically?"
+        )
         .is_none());
     h.state_mut().open_palette("updates");
     h.run_steps(3);
@@ -2475,12 +2478,18 @@ fn with_no_update_key_there_is_no_sign_of_updating() {
 fn the_first_launch_asks_about_update_checks_and_remembers() {
     let mut h = harness(app_with_updates(None));
     h.run_steps(3);
-    h.get_by_label("Check for updates automatically?");
+    h.get_by_role_and_label(
+        egui::accesskit::Role::Label,
+        "Check for updates automatically?",
+    );
     h.get_by_label("Don't check").click();
     h.run_steps(3);
     assert_eq!(h.state().update_checks(), Some(false));
     assert!(h
-        .query_by_label("Check for updates automatically?")
+        .query_by_role_and_label(
+            egui::accesskit::Role::Label,
+            "Check for updates automatically?"
+        )
         .is_none());
 }
 
@@ -2499,11 +2508,13 @@ fn an_update_can_be_refused_and_nothing_happens() {
     let mut h = harness(app_with_updates(Some(false)));
     h.state_mut().offer_update("0.0.9", true);
     h.run_steps(3);
-    h.get_by_label("linecon0 0.0.9 is available");
+    h.get_by_role_and_label(egui::accesskit::Role::Label, "linecon0 0.0.9 is available");
     h.get_by_label("Update");
     h.get_by_label("Later").click();
     h.run_steps(3);
-    assert!(h.query_by_label("linecon0 0.0.9 is available").is_none());
+    assert!(h
+        .query_by_role_and_label(egui::accesskit::Role::Label, "linecon0 0.0.9 is available")
+        .is_none());
 }
 
 /// The update notice sits beside the terminal, never over its output.
@@ -2521,7 +2532,9 @@ fn the_update_notice_leaves_the_terminal_uncovered() {
         } else {
             "linecon0 0.0.9 is available"
         };
-        let notice = h.get_by_label(title).rect();
+        let notice = h
+            .get_by_role_and_label(egui::accesskit::Role::Label, title)
+            .rect();
         assert!(
             !notice.intersects(pane),
             "{title} at {notice:?} covers the terminal at {pane:?}"
@@ -2585,7 +2598,7 @@ fn a_ready_update_put_off_stays_in_reach() {
     );
     h.get_by_label("Restart to Update").click();
     h.run_steps(3);
-    h.get_by_label("linecon0 0.0.2 is ready");
+    h.get_by_role_and_label(egui::accesskit::Role::Label, "linecon0 0.0.2 is ready");
     h.get_by_label("Restart now");
     assert!(h.query_by_label("Restart to Update").is_none());
     assert!(!crate::native_menu::shown_restart());
@@ -2638,7 +2651,10 @@ fn the_palette_answers_the_update_notice() {
     h.run_steps(3);
     assert_eq!(h.state().update_checks(), Some(false));
     assert!(h
-        .query_by_label("Check for updates automatically?")
+        .query_by_role_and_label(
+            egui::accesskit::Role::Label,
+            "Check for updates automatically?"
+        )
         .is_none());
 }
 
@@ -2651,7 +2667,9 @@ fn a_skipped_version_stays_quiet_at_startup_only() {
     h.run_steps(3);
     h.get_by_label("Skip this version").click();
     h.run_steps(3);
-    assert!(h.query_by_label("linecon0 0.0.2 is available").is_none());
+    assert!(h
+        .query_by_role_and_label(egui::accesskit::Role::Label, "linecon0 0.0.2 is available")
+        .is_none());
     assert_eq!(
         h.state().skipped_update_for_test().as_deref(),
         Some("0.0.2")
@@ -2659,17 +2677,19 @@ fn a_skipped_version_stays_quiet_at_startup_only() {
 
     h.state_mut().finish_update_found_for_test(false, "0.0.2");
     h.run_steps(3);
-    assert!(h.query_by_label("linecon0 0.0.2 is available").is_none());
+    assert!(h
+        .query_by_role_and_label(egui::accesskit::Role::Label, "linecon0 0.0.2 is available")
+        .is_none());
 
     h.state_mut().finish_update_found_for_test(false, "0.0.3");
     h.run_steps(3);
-    h.get_by_label("linecon0 0.0.3 is available");
+    h.get_by_role_and_label(egui::accesskit::Role::Label, "linecon0 0.0.3 is available");
     h.get_by_label("Later").click();
     h.run_steps(3);
 
     h.state_mut().finish_update_found_for_test(true, "0.0.2");
     h.run_steps(3);
-    h.get_by_label("linecon0 0.0.2 is available");
+    h.get_by_role_and_label(egui::accesskit::Role::Label, "linecon0 0.0.2 is available");
 }
 
 /// Un-notarized Mac releases, for one, can only be installed by hand.
