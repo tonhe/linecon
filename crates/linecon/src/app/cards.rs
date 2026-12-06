@@ -25,17 +25,27 @@ pub(super) fn host_key_buttons(
     ui: &mut Ui,
     key: &linecon_engine::HostKeyPrompt,
     terminal: Option<egui::Id>,
+    chrome: &Chrome,
 ) -> Option<HostKeyVerdict> {
     let mut answer = None;
+    let new_host = key.is_new_host();
     ui.horizontal_wrapped(|ui| {
-        let trust = ui.button("Trust and remember");
+        let trust = if new_host {
+            chrome.add_main_button(ui, "Trust and remember")
+        } else {
+            ui.button("Trust and remember")
+        };
         if trust.clicked() {
             answer = Some(HostKeyVerdict::AcceptAndStore);
         }
         if ui.button("Connect once").clicked() {
             answer = Some(HostKeyVerdict::AcceptOnce);
         }
-        let cancel = ui.button("Cancel");
+        let cancel = if new_host {
+            ui.button("Cancel")
+        } else {
+            chrome.add_main_button(ui, "Cancel")
+        };
         if cancel.clicked() || ui.input(|i| i.key_pressed(Key::Escape)) {
             answer = Some(HostKeyVerdict::Reject);
         }
@@ -43,7 +53,7 @@ pub(super) fn host_key_buttons(
             .ctx()
             .memory(|m| m.focused().is_none_or(|f| Some(f) == terminal));
         if idle && answer.is_none() {
-            if key.is_new_host() {
+            if new_host {
                 trust.request_focus();
             } else {
                 cancel.request_focus();
@@ -245,7 +255,7 @@ pub(super) fn prompt_card(
     }
     ui.add_space(6.0);
     ui.horizontal(|ui| {
-        if ui.button("Continue").clicked() || submit {
+        if chrome.add_main_button(ui, "Continue").clicked() || submit {
             action = CardAction::Answer;
         }
         if ui.button("Cancel").clicked() || ui.input(|i| i.key_pressed(Key::Escape)) {
@@ -334,7 +344,7 @@ pub(super) fn failure_card(
         if ui.button("Allow legacy algorithms and retry").clicked() {
             action = CardAction::EnableLegacy;
         }
-        if ui.button("Close").clicked() {
+        if chrome.add_main_button(ui, "Close").clicked() {
             action = CardAction::Close;
         }
     });
@@ -414,7 +424,7 @@ impl App {
         let narrow = multiple && rect.width() - 40.0 < MIN_CARD_WIDTH;
         let (area, wide) = if narrow {
             let screen = ui.ctx().content_rect();
-            let wide = (screen.width() - 40.0).clamp(MIN_CARD_WIDTH.min(screen.width()), 620.0);
+            let wide = (screen.width() - 40.0).clamp(MIN_CARD_WIDTH.min(screen.width()), 560.0);
             let top = rect.top() + 24.0;
             let high = (screen.bottom() - top - 16.0).max(40.0);
             (
@@ -422,7 +432,7 @@ impl App {
                 wide,
             )
         } else {
-            let wide = (rect.width() - 40.0).clamp(200.0_f32.min(rect.width() - 20.0), 620.0);
+            let wide = (rect.width() - 40.0).clamp(200.0_f32.min(rect.width() - 20.0), 560.0);
             (
                 Rect::from_min_size(
                     pos2(rect.center().x - wide / 2.0, rect.top() + 24.0),
@@ -659,7 +669,7 @@ impl App {
                                 }
                             });
                         ui.add_space(8.0);
-                        if let Some(verdict) = host_key_buttons(ui, key, Some(terminal_id(id))) {
+                        if let Some(verdict) = host_key_buttons(ui, key, Some(terminal_id(id)), chrome) {
                             action = CardAction::HostKey(verdict);
                         }
                     }

@@ -74,6 +74,11 @@ impl App {
         (size.cols, size.rows)
     }
 
+    /// The part of the window below the menu bar, where window dialogs are centred.
+    pub fn below_menus_for_test(ctx: &egui::Context) -> egui::Rect {
+        overlays::below_menus(ctx)
+    }
+
     /// Where the settings sheet was drawn last frame.
     pub fn settings_sheet_rect_for_test(&self, ctx: &egui::Context) -> Option<egui::Rect> {
         self.inspector?;

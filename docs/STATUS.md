@@ -255,6 +255,8 @@
 - The command line help lists `linecon --open <session name or link>`, which starts the window with that session open.
 - Global settings, Terminal has a Window appearance row (Follow theme, Light, Dark), and the palette marks the one in use (#284).
 - The close question and the other yes/no dialogs (delete a session, open every session in a folder) put their buttons at the right, Cancel then the action, with the action first on Windows. "Don't ask again" now says it covers quitting and closing tabs and panes, and where to turn it back on (#293, #294).
+- Every dialog has one main button, filled with the accent colour and named as the default to a screen reader. Enter takes it and Esc cancels. It is the safe choice: Keep before a delete, Cancel for a host key that changed, Trust and remember for a new one, Continue for a password, Unlock for the passphrase and Connect in session settings. Enter in New session now saves and connects (#107).
+- Password and host key cards stay over their pane and are at most 560 wide. Dialogs for the whole window (About, the passphrase dialogs, New session, the delete question, the session manager when drawn inside the main window) open centred below the menu bar over a dimmed window, never over the menus (#108).
 - A login made with "New login" in the settings is dropped when the settings close, or when another is made, if nothing was entered into it, and the keyboard goes to its Username field (#280).
 - "All logins" rows read like `ops · netops · password saved · used by 14 sessions`, so two logins can be told apart and an unused one found without opening each (#281).
 - A key file path that does not exist, or is not a .ppk or OpenSSH key, gets a warning under the field. The path is still saved as typed (#282).

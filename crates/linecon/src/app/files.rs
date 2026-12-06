@@ -123,7 +123,7 @@ pub(super) fn files_body(ui: &mut Ui, pane: super::PaneId, sftp: &mut SftpPane, 
                         .wrap(),
                     );
                 });
-            if let Some(verdict) = host_key_buttons(ui, key, None) {
+            if let Some(verdict) = host_key_buttons(ui, key, None, chrome) {
                 sftp.answer_host_key(verdict);
             }
             return;
@@ -157,7 +157,7 @@ pub(super) fn files_body(ui: &mut Ui, pane: super::PaneId, sftp: &mut SftpPane, 
             }
             let mut decided = None;
             ui.horizontal(|ui| {
-                if ui.button("Continue").clicked() || submit {
+                if chrome.add_main_button(ui, "Continue").clicked() || submit {
                     decided = Some(Some(sftp.answer_text.clone()));
                 }
                 if ui.button("Cancel").clicked() {
