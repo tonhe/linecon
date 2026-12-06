@@ -15980,6 +15980,107 @@ fn escape_in_the_passphrase_field_skips_the_prompt() {
         .is_none());
 }
 
+/// A quick double-click selects the word even when the frame after the first click is slow to
+/// draw, as it can be in the window drawn on the processor: the clicks keep the time they
+/// arrived, not the time the slow frame finished (#464).
+#[test]
+fn a_double_click_selects_the_word_when_a_frame_is_slow() {
+    use crate::click_times::ClickTimes;
+    use crate::pane::{Pane, PaneSpec};
+    use crate::terminal_view::{cell_size, PADDING};
+    use alacritty_terminal::index::Point;
+    use std::sync::Arc;
+    use std::time::{Duration, Instant};
+    let spec = PaneSpec {
+        key_passphrase: None,
+        name: "s".into(),
+        session_id: None,
+        settings: linecon_engine::settings::Settings::raw("demo", 1),
+        policy: AlgorithmPolicy::modern(),
+        log: None,
+        log_at_start: false,
+        scrollback: 100,
+        copy_on_select: false,
+        auto_reconnect: false,
+        accept_weak: false,
+        trust_new_host_keys: false,
+        password: None,
+    };
+    let pane = Arc::new(Pane::offline(spec, Arc::new(|| {})));
+    pane.shared.core.lock().unwrap().feed(b"beta gamma\r\n");
+    let theme = crate::themes::builtin().remove(0);
+    let cell = std::cell::Cell::new(egui::Vec2::ZERO);
+    let rect = std::cell::Cell::new(egui::Rect::NOTHING);
+    let mut anchor: Option<Point> = None;
+    let shown = pane.clone();
+    let pane_id = egui::Id::unique("pane");
+    let fonts = std::cell::Cell::new(false);
+    let mut h = Harness::new_ui(|ui| {
+        if !fonts.replace(true) {
+            crate::style::install_fonts(ui.ctx(), None);
+            return;
+        }
+        let area = ui.max_rect();
+        let font = egui::FontId::monospace(14.0);
+        cell.set(cell_size(ui, &font));
+        rect.set(area);
+        crate::terminal_view::show(
+            ui,
+            area,
+            pane_id,
+            &shown,
+            &theme,
+            14.0,
+            None,
+            Default::default(),
+            true,
+            &Default::default(),
+            &mut anchor,
+        );
+    });
+    // The window's clock: `at(s)` is `s` seconds after it started, as egui's frame times are.
+    let start = Instant::now();
+    let at = |s: f64| start + Duration::from_secs_f64(s);
+    let mut clicks = ClickTimes::default();
+    let frame = |h: &mut Harness<'_>, clicks: &mut ClickTimes, began: f64| {
+        h.input_mut().time = Some(began);
+        clicks.stamp(h.input_mut(), at(began));
+        h.step();
+    };
+    for i in 1..=3 {
+        frame(&mut h, &mut clicks, 0.02 * f64::from(i));
+    }
+    let (c, r) = (cell.get(), rect.get());
+    let word = egui::pos2(
+        r.left() + PADDING + c.x * 7.5,
+        r.top() + PADDING + c.y / 2.0,
+    );
+    h.input_mut().events.push(egui::Event::PointerMoved(word));
+    frame(&mut h, &mut clicks, 0.1);
+    let click = |h: &mut Harness<'_>, clicks: &mut ClickTimes, when: f64| {
+        for pressed in [true, false] {
+            h.input_mut().events.push(egui::Event::PointerButton {
+                pos: word,
+                button: egui::PointerButton::Primary,
+                pressed,
+                modifiers: egui::Modifiers::NONE,
+            });
+            clicks.button(at(when));
+        }
+    };
+    // The first click starts a frame at once; that frame takes 0.4 s to draw, and the second
+    // click, made 0.05 s after the first, waits for the next frame.
+    click(&mut h, &mut clicks, 1.0);
+    frame(&mut h, &mut clicks, 1.0);
+    click(&mut h, &mut clicks, 1.05);
+    frame(&mut h, &mut clicks, 1.4);
+    for i in 1..=3 {
+        frame(&mut h, &mut clicks, 1.4 + 0.02 * f64::from(i));
+    }
+    let text = pane.shared.core.lock().unwrap().term.selection_to_string();
+    assert_eq!(text.as_deref(), Some("gamma"));
+}
+
 /// While the file browser waits for the device it says so and will not take a second click.
 #[test]
 fn a_busy_file_browser_says_so_and_disables_its_buttons() {
