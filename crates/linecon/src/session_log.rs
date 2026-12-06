@@ -83,10 +83,46 @@ pub struct LogOptions {
     pub fields: LogFields,
 }
 
-/// The fields offered in the settings, for showing beside them.
-pub const FIELD_HELP: &str = "%S session  %H host  %P port  %U user  %F folder  \
-                              %Y year  %M month  %D day  %h hour  %m minute  %s second  \
-                              %t milliseconds  %% a percent sign";
+/// The fields offered in the settings, for listing beside them: the token and what it stands for.
+pub const FIELDS: [(&str, &str); 12] = [
+    ("%S", "session"),
+    ("%H", "host"),
+    ("%P", "port"),
+    ("%U", "user"),
+    ("%F", "folder"),
+    ("%Y", "year"),
+    ("%M", "month"),
+    ("%D", "day"),
+    ("%h", "hour"),
+    ("%m", "minute"),
+    ("%s", "second"),
+    ("%t", "milliseconds"),
+];
+
+/// The file name a pattern makes for a made-up session at a fixed time, for showing under
+/// the field. It goes through the same code as a real log, so it cannot disagree.
+pub fn example_log_name(pattern: &str) -> String {
+    let options = LogOptions {
+        dir: PathBuf::new(),
+        name: pattern.to_string(),
+        append: false,
+        raw: false,
+        line_prefix: String::new(),
+        on_connect: String::new(),
+        on_disconnect: String::new(),
+        rotate: LogRotate::default(),
+        max_mb: 0,
+        fields: LogFields {
+            session: "core-sw1".into(),
+            host: "10.0.0.1".into(),
+            port: "22".into(),
+            user: "admin".into(),
+            folder: "lab/core".into(),
+        },
+    };
+    let at = time::macros::datetime!(2026-03-02 14:05:09.250 UTC);
+    log_path(&options, at).to_string_lossy().replace('\\', "/")
+}
 
 /// Fills in the fields. `clean` makes each value safe as part of a file name.
 pub fn expand(template: &str, fields: &LogFields, at: OffsetDateTime, clean: bool) -> String {
@@ -537,6 +573,16 @@ fn open_at(path: &Path, append: bool) -> io::Result<(BufWriter<File>, u64)> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_example_name_follows_the_pattern() {
+        assert_eq!(
+            example_log_name("%S-%Y%M%D-%h%m%s"),
+            "core-sw1-20260302-140509.log"
+        );
+        assert_eq!(example_log_name("%F/%H.txt"), "lab_core/10_0_0_1.txt");
+        assert_eq!(example_log_name(""), "core-sw1.log");
+    }
 
     fn options(dir: &Path) -> LogOptions {
         LogOptions {

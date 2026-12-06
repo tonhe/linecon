@@ -1116,7 +1116,27 @@ fn logging_rows(
         chrome,
     );
     ui.label(
-        RichText::new(crate::session_log::FIELD_HELP)
+        RichText::new(format!(
+            "Example: {}",
+            crate::session_log::example_log_name(&r.log_name.value)
+        ))
+        .size(12.0)
+        .color(chrome.muted),
+    );
+    egui::Grid::new("linecon-log-tokens")
+        .num_columns(4)
+        .spacing([12.0, 2.0])
+        .show(ui, |ui| {
+            for (n, (token, meaning)) in crate::session_log::FIELDS.iter().enumerate() {
+                ui.label(RichText::new(*token).monospace().size(11.0));
+                ui.label(RichText::new(*meaning).size(11.0).color(chrome.muted));
+                if n % 2 == 1 {
+                    ui.end_row();
+                }
+            }
+        });
+    ui.label(
+        RichText::new("%% a percent sign")
             .size(11.0)
             .color(chrome.muted),
     );
