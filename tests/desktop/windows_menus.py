@@ -343,7 +343,7 @@ def answer(window, steps, what, button, question=ASKS):
                 f"buttons {sorted(buttons(window))}")
     if not found:
         return False
-    found[0].click_input()
+    press(found[0])
     gone = wait_for(lambda: shown.exists(timeout=0), False, timeout=10) is False
     steps.check(f"{button} puts the question away", gone, "the question gone", "still on screen")
     return gone
