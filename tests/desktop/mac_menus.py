@@ -182,7 +182,27 @@ def menu_items(pid):
         if len(fields) == 7:
             menu, name, char, mods, vkey, enabled, mark = fields
             items.setdefault(name, (menu, char, mods, vkey, enabled == "true", mark))
+    for name, item in items.items():
+        MENU_OF.setdefault(name, item[0])
     return items
+
+
+# Which menu each item is in, from the first full read. Reading every item takes several
+# seconds, so later checks read only the item they need.
+MENU_OF = {}
+
+ONE_ITEM = """
+tell application "System Events"
+  set p to first process whose unix id is %d
+  set e to menu item "%s" of menu 1 of menu bar item "%s" of menu bar 1 of p
+  set mark to ""
+  try
+    set v to value of attribute "AXMenuItemMarkChar" of e
+    if v is not missing value then set mark to v as text
+  end try
+  return ((enabled of e) as text) & (ASCII character 31) & mark
+end tell
+"""
 
 
 SUBMENU = """
@@ -405,8 +425,17 @@ def start(exe, steps):
 
 def state(pid, label):
     """(enabled, marked) for one menu item, or None when the menus have no such item."""
-    item = menu_items(pid).get(native(label))
-    return None if item is None else (item[4], item[5] == MARK)
+    name = native(label)
+    if name not in MENU_OF:
+        item = menu_items(pid).get(name)
+        return None if item is None else (item[4], item[5] == MARK)
+    try:
+        enabled, mark = osascript(ONE_ITEM % (pid, name, MENU_OF[name])).split("\x1f", 1)
+    except RuntimeError:
+        # The item has gone from where it was; the full read says whether it is anywhere.
+        item = menu_items(pid).get(name)
+        return None if item is None else (item[4], item[5] == MARK)
+    return enabled == "true", mark == MARK
 
 
 def greying(pid, items, steps):
