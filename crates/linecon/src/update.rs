@@ -36,6 +36,37 @@ pub fn public_key() -> Option<[u8; 32]> {
     parse_key(PUBLIC_KEY_HEX)
 }
 
+/// The release listing the update check reads. Builds made with the `update-test-feed` feature
+/// may name another one in `LINECON_TEST_UPDATE_FEED`; release builds always read GitHub's.
+pub fn feed() -> String {
+    feed_from(|name| std::env::var(name).ok())
+}
+
+fn feed_from(lookup: impl Fn(&str) -> Option<String>) -> String {
+    let _ = &lookup;
+    #[cfg(feature = "update-test-feed")]
+    if let Some(feed) = lookup("LINECON_TEST_UPDATE_FEED") {
+        return feed;
+    }
+    API.to_string()
+}
+
+/// The key a release must be signed with. Builds made with the `update-test-feed` feature may
+/// name another one in `LINECON_TEST_UPDATE_KEY`, and a key there that does not parse is an
+/// error, never a quiet fall back to the built-in key. Release builds always use the built-in key.
+pub fn trusted_key() -> Result<[u8; 32], String> {
+    trusted_key_from(|name| std::env::var(name).ok())
+}
+
+fn trusted_key_from(lookup: impl Fn(&str) -> Option<String>) -> Result<[u8; 32], String> {
+    let _ = &lookup;
+    #[cfg(feature = "update-test-feed")]
+    if let Some(hex) = lookup("LINECON_TEST_UPDATE_KEY") {
+        return parse_key(&hex).ok_or_else(|| "the update key is not valid".to_string());
+    }
+    public_key().ok_or_else(|| "this build has no update key".to_string())
+}
+
 fn parse_key(hex: &str) -> Option<[u8; 32]> {
     let bytes = decode_hex(hex.trim())?;
     bytes.try_into().ok()
@@ -369,7 +400,7 @@ fn release_page(url: Option<&str>) -> String {
 
 pub fn check_github(key: &[u8; 32]) -> Result<Option<Offer>, String> {
     let exe = program_path().map_err(|e| e.to_string())?;
-    check(API, key, linecon_engine::VERSION, &exe)
+    check(&feed(), key, linecon_engine::VERSION, &exe)
 }
 
 /// How far an install has got, reported while it runs.
@@ -774,6 +805,62 @@ pub(crate) mod tests {
 
     fn key() -> [u8; 32] {
         SigningKey::from_bytes(&SECRET).verifying_key().to_bytes()
+    }
+
+    /// Looks names up in a fixed list, so no test sets the process environment.
+    fn env(pairs: &'static [(&'static str, &'static str)]) -> impl Fn(&str) -> Option<String> {
+        move |name| {
+            pairs
+                .iter()
+                .find(|(n, _)| *n == name)
+                .map(|(_, v)| v.to_string())
+        }
+    }
+
+    #[test]
+    fn with_nothing_set_the_feed_and_key_are_the_real_ones() {
+        assert_eq!(feed_from(env(&[])), API);
+        assert_eq!(trusted_key_from(env(&[])), Ok(public_key().unwrap()));
+    }
+
+    #[cfg(not(feature = "update-test-feed"))]
+    #[test]
+    fn a_release_build_ignores_a_test_feed_and_key() {
+        let set = env(&[
+            ("LINECON_TEST_UPDATE_FEED", "http://127.0.0.1:1/releases"),
+            ("LINECON_TEST_UPDATE_KEY", "00"),
+        ]);
+        assert_eq!(feed_from(&set), API);
+        assert_eq!(trusted_key_from(&set), Ok(public_key().unwrap()));
+    }
+
+    #[cfg(feature = "update-test-feed")]
+    #[test]
+    fn a_test_build_reads_the_feed_and_key_from_its_environment() {
+        const HEX: &str = "0101010101010101010101010101010101010101010101010101010101010101";
+        let set = env(&[
+            (
+                "LINECON_TEST_UPDATE_FEED",
+                "http://127.0.0.1:1/update/releases",
+            ),
+            ("LINECON_TEST_UPDATE_KEY", HEX),
+        ]);
+        assert_eq!(feed_from(&set), "http://127.0.0.1:1/update/releases");
+        assert_eq!(trusted_key_from(&set), Ok([1; 32]));
+    }
+
+    #[cfg(feature = "update-test-feed")]
+    #[test]
+    fn a_test_build_refuses_a_bad_key_and_never_falls_back_to_the_real_one() {
+        for bad in ["", "zz", "0101", &"0".repeat(66)] {
+            let lookup =
+                move |name: &str| (name == "LINECON_TEST_UPDATE_KEY").then(|| bad.to_string());
+            assert_eq!(
+                trusted_key_from(lookup),
+                Err("the update key is not valid".to_string()),
+                "{bad:?}"
+            );
+        }
     }
 
     fn sign(text: &str) -> Vec<u8> {

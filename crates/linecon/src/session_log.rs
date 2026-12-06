@@ -35,22 +35,7 @@ pub fn safe_name(name: &str) -> String {
 /// (`COM1.log` is the serial port, `NUL.log` goes nowhere). Such a name gets an underscore in
 /// front, on every platform, as session files travel between them.
 fn not_a_device(part: String) -> String {
-    let stem = part
-        .split('.')
-        .next()
-        .unwrap_or("")
-        .trim()
-        .to_ascii_uppercase();
-    let numbered = |prefix: &str| {
-        stem.strip_prefix(prefix)
-            .is_some_and(|n| n.len() == 1 && n != "0" && n.chars().all(|c| c.is_ascii_digit()))
-    };
-    let device = matches!(
-        stem.as_str(),
-        "CON" | "PRN" | "AUX" | "NUL" | "CONIN$" | "CONOUT$"
-    ) || numbered("COM")
-        || numbered("LPT");
-    if device {
+    if crate::device_names::is_windows_device(&part) {
         format!("_{part}")
     } else {
         part

@@ -1072,7 +1072,7 @@ pub fn native_menu_items(updates: bool, passphrase: bool) -> Vec<NativeMenu> {
 /// Whether this build carries a key for checking updates.
 #[cfg(target_os = "macos")]
 pub fn has_update_key() -> bool {
-    update::public_key().is_some() && update::Version::parse(linecon_engine::VERSION).is_some()
+    update::trusted_key().is_ok() && update::Version::parse(linecon_engine::VERSION).is_some()
 }
 
 pub fn parse_quick_connect(text: &str) -> Option<(Target, String)> {
@@ -1195,7 +1195,7 @@ impl App {
             error: known_hosts_error,
             info: None,
             // Tests turn this on themselves, and never reach the network by accident.
-            update_key: update::public_key().filter(|_| {
+            update_key: update::trusted_key().ok().filter(|_| {
                 !cfg!(test) && update::Version::parse(linecon_engine::VERSION).is_some()
             }),
             focus_last_frame: None,

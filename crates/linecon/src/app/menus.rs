@@ -164,7 +164,18 @@ pub(super) fn menu_checkable(command: &Command) -> bool {
 /// Everything the menus offer. `None` is a separator. `passphrase` is true when saved
 /// passwords are kept in the encrypted file, whose passphrase can be changed.
 pub(super) fn menu_columns(updates: bool, passphrase: bool) -> Vec<MenuColumn> {
-    let mut app = vec![item("About linecon0", None, Command::About)];
+    let about = item("About linecon0", None, Command::About);
+    let mut app = Vec::new();
+    let mut help = vec![
+        item("linecon0 Help", None, Command::OpenUrl(HELP)),
+        item("Release Notes", None, Command::OpenUrl(RELEASES)),
+        item("Report an Issue", None, Command::OpenUrl(ISSUES)),
+    ];
+    if cfg!(target_os = "macos") {
+        app.push(about);
+    } else {
+        help.push(about);
+    }
     if updates {
         app.push(item("Check for Updates…", None, Command::CheckForUpdates));
     }
@@ -206,7 +217,7 @@ pub(super) fn menu_columns(updates: bool, passphrase: bool) -> Vec<MenuColumn> {
             Command::ExportSessions { with_logins: false },
         ),
         item("Import\u{2026}", None, Command::ImportFiles),
-        item("Import SSH Config", None, Command::ImportSshConfig),
+        item("Import SSH Config\u{2026}", None, Command::ImportSshConfig),
         #[cfg(windows)]
         item(
             "Import PuTTY Sessions",
@@ -226,7 +237,7 @@ pub(super) fn menu_columns(updates: bool, passphrase: bool) -> Vec<MenuColumn> {
         app.append(&mut file);
         file = app;
         file.push(None);
-        file.push(item("Quit", None, Command::Quit));
+        file.push(item("Quit", Some(Chord::Command("Q")), Command::Quit));
         app = Vec::new();
     }
     let mut columns: Vec<MenuColumn> = Vec::new();
@@ -411,14 +422,7 @@ pub(super) fn menu_columns(updates: bool, passphrase: bool) -> Vec<MenuColumn> {
             Command::MoveTabToNewWindow,
         )],
     ));
-    columns.push((
-        "Help",
-        vec![
-            item("linecon0 Help", None, Command::OpenUrl(HELP)),
-            item("Release Notes", None, Command::OpenUrl(RELEASES)),
-            item("Report an Issue", None, Command::OpenUrl(ISSUES)),
-        ],
-    ));
+    columns.push(("Help", help));
     columns
 }
 
@@ -547,6 +551,8 @@ impl App {
                 for &index in row {
                     let (title, entries) = &columns[index];
                     let shown = ui.menu_button(*title, |ui| {
+                        // Wide enough that a shortcut is pushed to the right edge, clear of its label.
+                        ui.set_min_width(260.0);
                         let mut first = None;
                         for entry in entries {
                             match entry {
@@ -1007,7 +1013,8 @@ mod tests {
         );
         assert!(
             file.iter()
-                .any(|e| e.label == "Import SSH Config" && e.command == Command::ImportSshConfig),
+                .any(|e| e.label == "Import SSH Config\u{2026}"
+                    && e.command == Command::ImportSshConfig),
             "the one-click SSH config item went"
         );
     }
@@ -1064,5 +1071,45 @@ mod tests {
         assert!(window_handles_keys(&Command::Paste));
         assert!(window_handles_keys(&Command::SendBreak));
         assert!(!window_handles_keys(&Command::SessionSettings));
+    }
+
+    fn column(name: &str) -> Vec<MenuEntry> {
+        menu_columns(true, true)
+            .into_iter()
+            .find(|(n, _)| *n == name)
+            .map(|(_, entries)| entries.into_iter().flatten().collect())
+            .unwrap_or_default()
+    }
+
+    /// Off macOS About sits at the end of Help, as in other Windows and Linux apps.
+    #[cfg(not(target_os = "macos"))]
+    #[test]
+    fn about_is_the_last_item_of_help_off_macos() {
+        let help = column("Help");
+        assert_eq!(help.last().map(|e| e.label), Some("About linecon0"));
+        assert!(!column("File").iter().any(|e| e.command == Command::About));
+    }
+
+    /// An item that opens a chooser says so with an ellipsis.
+    #[test]
+    fn items_that_open_a_chooser_end_in_an_ellipsis() {
+        for entry in column("File") {
+            if matches!(
+                entry.command,
+                Command::ImportFiles | Command::ImportSshConfig | Command::ExportSessions { .. }
+            ) {
+                assert!(entry.label.ends_with('\u{2026}'), "{}", entry.label);
+            }
+        }
+    }
+
+    /// Quit shows a shortcut that works.
+    #[cfg(not(target_os = "macos"))]
+    #[test]
+    fn quit_has_a_shortcut_off_macos() {
+        let quit = column("File")
+            .into_iter()
+            .find(|e| e.command == Command::Quit);
+        assert!(quit.is_some_and(|e| e.shortcut.is_some()));
     }
 }

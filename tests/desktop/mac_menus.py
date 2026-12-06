@@ -286,8 +286,9 @@ def wanted(kind, key, command):
 
 
 # Items macOS shows under another name: the ⌘, item is "Global settings…" in the File menu elsewhere,
-# and "Settings…" here, as macOS 13 and later call it.
-RENAMED = {"Global settings…": "Settings…"}
+# and "Settings…" here, as macOS 13 and later call it. Quit is listed in the File menu off macOS;
+# here it is the app menu's "Quit linecon0", and that item must show ⌘Q too.
+RENAMED = {"Global settings…": "Settings…", "Quit": "Quit linecon0"}
 
 
 def shows(entry, items):
