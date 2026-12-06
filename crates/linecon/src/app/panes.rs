@@ -70,6 +70,11 @@ enum TabAction {
 }
 
 impl App {
+    pub(super) fn terminal_has_keyboard(&self, ctx: &egui::Context) -> bool {
+        let focused = ctx.memory(|m| m.focused());
+        focused.is_some_and(|id| self.panes.keys().any(|p| terminal_id(*p) == id))
+    }
+
     pub(super) fn other_widget_has_focus(&self, ctx: &egui::Context) -> bool {
         let focused = ctx.memory(|m| m.focused());
         focused.is_some_and(|id| !self.panes.keys().any(|p| terminal_id(*p) == id))
