@@ -476,6 +476,18 @@ impl App {
         sftp.state.lock().unwrap().busy = busy;
     }
 
+    /// Makes the focused pane's file browser look as if a download is part way through.
+    pub fn files_pane_set_download(&mut self, done: u64, total: Option<u64>) {
+        let id = self.focused_pane().unwrap();
+        let sftp = self.panes[&id].sftp.as_ref().unwrap();
+        sftp.state.lock().unwrap().progress = Some(crate::sftp_pane::Progress {
+            name: "running-config.txt".into(),
+            done,
+            total,
+            ..Default::default()
+        });
+    }
+
     /// True while the focused pane's file browser has a command in flight.
     pub fn files_pane_busy(&self) -> bool {
         let id = self.focused_pane().unwrap();
