@@ -19828,6 +19828,30 @@ fn a_first_connection_that_fails_says_so_and_offers_try_again() {
 }
 
 #[test]
+fn a_tab_that_never_connected_is_not_named_disconnected() {
+    let mut h = Harness::builder()
+        .with_size(egui::vec2(1180.0, 720.0))
+        .with_pixels_per_point(2.0)
+        .with_max_steps(8)
+        .build_ui_state(|ui, app: &mut App| app.show(ui), App::new(location()));
+    h.run_steps(3);
+    // Two tabs, so the tab row is drawn.
+    h.state_mut().add_demo_tab("lab", None, b"hello");
+    h.state_mut()
+        .quick_open_like_the_sidebar("admin@127.0.0.1:2222");
+    h.state_mut().demo_closed_reason("Connection refused");
+    h.run_steps(3);
+    h.get_by_label("lab, Connected");
+    h.get_by_label_contains(", Couldn't connect: Connection refused");
+    assert!(h.query_by_label_contains("Disconnected").is_none());
+    // Stopped by the user before it connected: no failure to report either.
+    h.state_mut().demo_closed_without_reason();
+    h.run_steps(3);
+    h.get_by_label_contains(", Ended before it connected");
+    assert!(h.query_by_label_contains("Disconnected").is_none());
+}
+
+#[test]
 fn a_cancelled_first_connection_says_the_session_ended_not_no_answer() {
     let mut h = first_connection_failed("admin@127.0.0.1:2222");
     h.state_mut().demo_closed_without_reason();
@@ -19899,7 +19923,8 @@ fn a_tab_names_its_connection_state_in_words() {
     h.run_steps(3);
     h.get_by_label("lab, Connected");
     h.get_by_label("other, Connected");
-    // The one in front is the one that drops.
+    // The one in front is the one that drops. It had been connected, so it was disconnected.
+    h.state_mut().mark_focused_ever_live_for_test();
     h.state_mut().demo_closed_reason("Connection reset");
     h.run_steps(3);
     h.get_by_label("lab, Connected");
