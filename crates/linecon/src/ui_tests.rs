@@ -4762,6 +4762,27 @@ fn reopened(path: &std::path::Path) -> linecon_engine::hostkeys::KnownHostsFile 
     linecon_engine::hostkeys::KnownHostsFile::open(path).unwrap()
 }
 
+/// With trust for new host keys on, a known hosts file that cannot be read must not make
+/// every host look new: a changed key would then be trusted without a question.
+#[test]
+fn an_unreadable_known_hosts_file_turns_off_trust_for_new_hosts() {
+    let target = Target {
+        host: "10.20.0.2".to_string(),
+        ..Default::default()
+    };
+
+    let mut app = App::new(location());
+    app.config_mut_for_test().trust_new_host_keys = true;
+    assert!(app.spec_for_test("sw", &target).trust_new_host_keys);
+
+    let location = location();
+    // A folder where the file should be: it is there, and it cannot be read as one.
+    std::fs::create_dir_all(location.known_hosts_file()).unwrap();
+    let mut app = App::new(location);
+    app.config_mut_for_test().trust_new_host_keys = true;
+    assert!(!app.spec_for_test("sw", &target).trust_new_host_keys);
+}
+
 /// The global SSH settings list every remembered key with its fingerprint, find one by
 /// host, and forget it only once the question is answered.
 #[test]

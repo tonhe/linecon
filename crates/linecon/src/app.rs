@@ -1149,7 +1149,7 @@ impl App {
                     None
                 }
                 Err(e) => Some(format!(
-                    "Could not read known hosts, so changed host keys cannot be detected: {e}"
+                    "Could not read known hosts, so changed host keys cannot be detected and every host key will be asked about: {e}"
                 )),
             };
         let vault = Arc::new(Mutex::new(Vault::new(
@@ -1879,7 +1879,8 @@ impl App {
             copy_on_select: r.copy_on_select.value,
             auto_reconnect: r.auto_reconnect.value,
             accept_weak: r.legacy_algorithms.value,
-            trust_new_host_keys: self.config.trust_new_host_keys,
+            // Without the file every host looks new, a changed one too, so none is trusted unasked.
+            trust_new_host_keys: self.config.trust_new_host_keys && self.known_hosts.is_some(),
             password: r
                 .identity(&self.config)
                 .filter(|i| i.has_password)
