@@ -78,7 +78,6 @@ fn visible_rows(nodes: &[Node], parent: Option<Id>, out: &mut Vec<(Id, Option<Id
     }
 }
 
-/// Where the "···" settings button sits in a row.
 /// A row's name on one line, ended with "…" when it is wider than `room`.
 fn row_name_job(
     name: &str,
@@ -99,6 +98,7 @@ fn name_is_cut(galley: &egui::Galley) -> bool {
     galley.elided
 }
 
+/// Where the "···" settings button sits in a row.
 fn settings_button_rect(row: Rect) -> Rect {
     Rect::from_center_size(row.right_center() - vec2(16.0, 0.0), vec2(34.0, 24.0))
 }
