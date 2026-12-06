@@ -711,6 +711,9 @@ pub struct App {
     palette: Option<(String, usize)>,
     /// The palette is only finding connections, not commands.
     palette_connections_only: bool,
+    /// Enter came in the same frame as typed text, so it waits one frame for the list to
+    /// catch up with the text.
+    palette_enter_pending: bool,
     about_open: bool,
     manager_open: bool,
     manager_search: String,
@@ -1118,6 +1121,7 @@ impl App {
             quick_connect_error: None,
             palette: None,
             palette_connections_only: false,
+            palette_enter_pending: false,
             about_open: false,
             manager_open: false,
             manager_search: String::new(),

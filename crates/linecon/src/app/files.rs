@@ -2,7 +2,7 @@
 
 use super::*;
 
-pub(super) use crate::sftp_pane::human_size;
+pub(super) use crate::sftp_pane::{human_size, progress_text};
 
 /// Give a form's text field the keyboard the first frame it shows, selecting the
 /// first `select_to` characters when asked.
@@ -48,12 +48,46 @@ pub(super) fn downloads_dir() -> std::path::PathBuf {
         .unwrap_or_else(std::env::temp_dir)
 }
 
+/// The height the host key buttons take when they wrap at the width left in `ui`. A button
+/// wider than the row wraps its own text, which makes it taller.
+fn host_key_buttons_height(ui: &Ui) -> f32 {
+    let style = ui.style();
+    let font = egui::TextStyle::Button.resolve(style);
+    let spacing = &style.spacing;
+    let avail = ui.available_width();
+    let (mut total, mut row_height, mut used) = (0.0_f32, 0.0_f32, 0.0_f32);
+    for text in ["Trust and remember", "Connect once", "Cancel"] {
+        let galley = ui
+            .painter()
+            .layout_no_wrap(text.into(), font.clone(), Color32::WHITE);
+        let width = galley.size().x + spacing.button_padding.x * 2.0;
+        let lines = (width / avail.max(1.0)).ceil().max(1.0);
+        let height =
+            (lines * galley.size().y + spacing.button_padding.y * 2.0).max(spacing.interact_size.y);
+        if used > 0.0 && used + spacing.item_spacing.x + width > avail {
+            total += row_height + spacing.item_spacing.y;
+            row_height = 0.0;
+            used = 0.0;
+        }
+        used += width.min(avail)
+            + if used > 0.0 {
+                spacing.item_spacing.x
+            } else {
+                0.0
+            };
+        row_height = row_height.max(height);
+    }
+    total + row_height + spacing.item_spacing.y
+}
+
 pub(super) fn files_body(ui: &mut Ui, pane: super::PaneId, sftp: &mut SftpPane, chrome: &Chrome) {
     // Each pane has its own forms, so each keeps its own "already took the keyboard" mark.
     let new_folder_key = egui::Id::unique(("files-new-folder-focused", pane));
     let rename_key = egui::Id::unique(("files-rename-focused", pane));
     let (path, entries, busy, error, info, saved_dir, progress, question, connected) = {
-        let s = sftp.state.lock().unwrap();
+        let mut s = sftp.state.lock().unwrap();
+        // Looked at now, so the tab's "transfer done" mark has done its job.
+        s.transfer_result = None;
         (
             s.path.clone(),
             s.entries.clone(),
@@ -71,12 +105,24 @@ pub(super) fn files_body(ui: &mut Ui, pane: super::PaneId, sftp: &mut SftpPane, 
         Some(Question::HostKey(key)) => {
             let (heading, color) = host_key_heading(key, chrome);
             ui.label(RichText::new(heading).color(color));
-            ui.label(
-                RichText::new(&key.description)
-                    .monospace()
-                    .size(11.0)
-                    .color(chrome.muted),
-            );
+            // The long text scrolls, so the buttons below stay in view. They wrap, so the room
+            // kept for them is worked out from how many rows they take at this width.
+            let room = (ui.available_height() - host_key_buttons_height(ui)).max(48.0);
+            egui::ScrollArea::vertical()
+                .id_salt("linecon-files-host-key")
+                .max_height(room)
+                .auto_shrink([false, true])
+                .show(ui, |ui| {
+                    ui.add(
+                        egui::Label::new(
+                            RichText::new(&key.description)
+                                .monospace()
+                                .size(11.0)
+                                .color(chrome.muted),
+                        )
+                        .wrap(),
+                    );
+                });
             if let Some(verdict) = host_key_buttons(ui, key, None) {
                 sftp.answer_host_key(verdict);
             }
@@ -84,6 +130,11 @@ pub(super) fn files_body(ui: &mut Ui, pane: super::PaneId, sftp: &mut SftpPane, 
         }
         Some(Question::Prompt(prompt)) => {
             sftp.answer_text.resize(prompt.fields.len(), String::new());
+            if !sftp.host.is_empty() {
+                ui.label(RichText::new(format!("Signing in to {}", sftp.host)).color(chrome.muted));
+            }
+            super::cards::prompt_header(ui, prompt, chrome);
+            ui.add_space(4.0);
             let mut submit = false;
             for (index, field) in prompt.fields.iter().enumerate() {
                 let label = ui.label(field.text.trim_end_matches([' ', ':'])).id;
@@ -215,7 +266,20 @@ pub(super) fn files_body(ui: &mut Ui, pane: super::PaneId, sftp: &mut SftpPane, 
             .filter(|t| *t > 0)
             .map(|t| progress.done as f32 / t as f32);
         ui.label(RichText::new(&progress.name).size(12.0));
-        ui.add(egui::ProgressBar::new(fraction.unwrap_or(0.0)).text(human_size(progress.done)));
+        let elapsed = progress.started.map(|t| t.elapsed()).unwrap_or_default();
+        ui.add(
+            egui::ProgressBar::new(fraction.unwrap_or(0.0))
+                .animate(true)
+                .text(progress_text(
+                    progress.upload,
+                    progress.done,
+                    progress.total,
+                    elapsed,
+                )),
+        );
+        // The speed and time left change with the clock, not only with the data.
+        ui.ctx()
+            .request_repaint_after(std::time::Duration::from_millis(500));
         if ui.button("Cancel transfer").clicked() {
             sftp.cancel_transfer();
         }
@@ -822,8 +886,12 @@ impl App {
         let Some(sftp) = self.panes.get_mut(&id).and_then(|e| e.sftp.as_mut()) else {
             return;
         };
-        if sftp.would_overwrite(&file) {
-            sftp.confirm_overwrite = Some(file);
+        if sftp.question_pending() {
+            // Say so, or the user would think it is uploading.
+            sftp.state.lock().unwrap().error =
+                Some("Answer the question above first, then upload it again.".into());
+        } else if sftp.would_overwrite(&file) {
+            sftp.ask_overwrite(file);
         } else {
             sftp.upload(&file);
         }

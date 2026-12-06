@@ -367,7 +367,7 @@ impl App {
             self.pane_handle(ui, id, rect, chrome);
         }
         self.search_bar(ui, id, rect, font_size, chrome);
-        self.connection_card(ui, id, rect, chrome);
+        self.connection_card(ui, id, rect, multiple, chrome);
 
         // The menu acts on the pane it was opened over, once drawing is done: a split or
         // a move changes the tab's panes, and the layout being drawn would undo that.
