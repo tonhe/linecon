@@ -10192,12 +10192,53 @@ fn ctrl_shift_page_up_moves_the_tab_left() {
     );
 }
 
+/// Previous Tab goes back one tab and round from the first to the last (#163).
+#[test]
+fn previous_tab_goes_back_and_wraps_round() {
+    use crate::app::Command;
+    let mut h = harness(three_tabs());
+    h.run_steps(3);
+    let ctx = h.ctx.clone();
+    assert_eq!(h.state().tab_title_for_test().as_deref(), Some("charlie"));
+    h.state_mut()
+        .run_command_for_test(&ctx, Command::PreviousTab);
+    assert_eq!(h.state().tab_title_for_test().as_deref(), Some("bravo"));
+    h.state_mut()
+        .run_command_for_test(&ctx, Command::PreviousTab);
+    assert_eq!(h.state().tab_title_for_test().as_deref(), Some("alpha"));
+    h.state_mut()
+        .run_command_for_test(&ctx, Command::PreviousTab);
+    assert_eq!(h.state().tab_title_for_test().as_deref(), Some("charlie"));
+}
+
+/// Ctrl+Shift+Tab is Previous Tab on every platform, and is not taken as Ctrl+Tab.
+#[test]
+fn ctrl_shift_tab_goes_to_the_previous_tab() {
+    let mut h = harness(three_tabs());
+    h.run_steps(3);
+    let mods = if cfg!(target_os = "macos") {
+        egui::Modifiers::CTRL | egui::Modifiers::SHIFT
+    } else {
+        egui::Modifiers::CTRL | egui::Modifiers::COMMAND | egui::Modifiers::SHIFT
+    };
+    h.event(egui::Event::Key {
+        key: egui::Key::Tab,
+        physical_key: Some(egui::Key::Tab),
+        pressed: true,
+        repeat: false,
+        modifiers: mods,
+    });
+    h.step();
+    assert_eq!(h.state().tab_title_for_test().as_deref(), Some("bravo"));
+}
+
 #[test]
 fn the_session_menu_and_palette_offer_moving_tabs() {
     let app = three_tabs();
     let labels = app.palette_labels_for_test();
     assert!(labels.iter().any(|l| l == "Move tab left"), "{labels:?}");
     assert!(labels.iter().any(|l| l == "Move tab right"), "{labels:?}");
+    assert!(labels.iter().any(|l| l == "Previous tab"), "{labels:?}");
 }
 
 fn two_tabs() -> App {

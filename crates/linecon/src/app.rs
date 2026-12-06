@@ -448,6 +448,7 @@ pub(crate) enum Command {
     ClosePane,
     MovePaneToNewTab,
     NextTab,
+    PreviousTab,
     /// Moves the active tab one place along the tab bar.
     MoveTabLeft,
     MoveTabRight,
@@ -2114,6 +2115,12 @@ impl App {
             Command::NextTab => {
                 if !self.tabs().is_empty() {
                     self.set_active_tab((self.active_tab() + 1) % self.tabs().len());
+                }
+            }
+            Command::PreviousTab => {
+                let count = self.tabs().len();
+                if count > 0 {
+                    self.set_active_tab((self.active_tab() + count - 1) % count);
                 }
             }
             Command::MoveTabLeft => {
