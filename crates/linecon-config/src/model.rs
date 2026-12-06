@@ -389,6 +389,10 @@ pub struct Config {
     /// Play the system alert sound on a bell as well. Only written once turned on.
     #[serde(skip_serializing_if = "std::ops::Not::not")]
     pub bell_sound: bool,
+    /// A plain F10 in the terminal goes to the device instead of opening the menu bar. Only
+    /// written once turned on.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub f10_to_device: bool,
     /// The terminal's font family, when it is not the built-in one. Only written once chosen.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub terminal_font: Option<String>,
@@ -415,6 +419,7 @@ impl Default for Config {
             trust_new_host_keys: false,
             bell: Bell::Visual,
             bell_sound: false,
+            f10_to_device: false,
             terminal_font: None,
             settings: Overrides::default(),
             next_id: 1,
@@ -870,6 +875,22 @@ mod tests {
         assert!(text.contains("bell_sound = true"), "{text}");
         let back: Config = toml::from_str(&text).unwrap();
         assert!(back.bell_sound);
+    }
+
+    #[test]
+    fn f10_to_device_is_written_only_once_turned_on() {
+        let default = crate::encode(&Config::default()).unwrap();
+        assert!(!default.contains("f10_to_device"), "{default}");
+        let old: Config = toml::from_str("next_id = 1").unwrap();
+        assert!(!old.f10_to_device);
+        let on = Config {
+            f10_to_device: true,
+            ..Default::default()
+        };
+        let text = crate::encode(&on).unwrap();
+        assert!(text.contains("f10_to_device = true"), "{text}");
+        let back: Config = toml::from_str(&text).unwrap();
+        assert!(back.f10_to_device);
     }
 
     #[test]
