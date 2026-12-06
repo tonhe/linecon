@@ -522,7 +522,8 @@ def confirmations(app, window, keyboard, device, steps):
 
     # Quit from the menu row.
     in_front(window, app.process)
-    clicked = click_item(window, keyboard, "File", "Quit")
+    quit_name = next(n for n, c in all_items() if c == "Quit")  # the row names its shortcut
+    clicked = click_item(window, keyboard, "File", quit_name)
     steps.check("File > Quit can be clicked", clicked, "the item", "not found")
     if not clicked:
         return

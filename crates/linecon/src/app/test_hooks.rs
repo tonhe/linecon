@@ -413,10 +413,6 @@ impl App {
         self.about_open = true;
     }
 
-    pub fn about_open_for_test(&self) -> bool {
-        self.about_open
-    }
-
     pub fn focused_is_quick_for_test(&self) -> bool {
         self.panes[&self.focused_pane().unwrap()].quick
     }
