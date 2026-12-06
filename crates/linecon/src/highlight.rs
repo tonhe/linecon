@@ -102,7 +102,6 @@ pub fn built_in(group: linecon_config::KeywordGroup) -> impl Iterator<Item = &'s
         .map(|(w, _)| *w)
 }
 
-/// The tone of each column of a row of the screen, one entry per column.
 /// The color a tone is drawn in: the theme's own ANSI color, moved toward black on a light
 /// theme or white on a dark one only as far as it takes to reach 4.5 to 1 against the
 /// background. The hue stays, and a color that already reads is left alone. This is only for
@@ -124,6 +123,7 @@ pub fn color(theme: &crate::themes::Theme, tone: Tone) -> crate::themes::Rgb8 {
     crate::themes::Rgb8(c.r(), c.g(), c.b())
 }
 
+/// The tone of each column of a row of the screen, one entry per column.
 pub fn row_tones(row: &[char], matcher: &Matcher) -> Vec<Option<Tone>> {
     let mut tones = vec![None; row.len()];
     let lower: Vec<char> = row.iter().flat_map(|c| c.to_lowercase().take(1)).collect();
