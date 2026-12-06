@@ -2623,6 +2623,7 @@ fn each_update_notice_has_one_main_button() {
         app.update_buttons_for_test(),
         [
             ("Update", "main"),
+            ("What's new", "quiet"),
             ("Open download page", "quiet"),
             ("Skip this version", "plain"),
             ("Later", "plain")
@@ -2633,6 +2634,7 @@ fn each_update_notice_has_one_main_button() {
         app.update_buttons_for_test(),
         [
             ("Open download page", "main"),
+            ("What's new", "quiet"),
             ("Skip this version", "plain"),
             ("Later", "plain")
         ]
@@ -2697,9 +2699,10 @@ fn the_palette_answers_the_update_notice() {
     app.set_update_checks(Some(false));
     app.offer_update("0.0.2", true);
     assert_eq!(
-        top(&app, 4),
+        top(&app, 5),
         [
             "Update to linecon0 0.0.2",
+            "Updates: what's new in linecon0 0.0.2",
             "Open the download page",
             "Updates: skip linecon0 0.0.2",
             "Updates: later"
@@ -2762,6 +2765,35 @@ fn a_skipped_version_stays_quiet_at_startup_only() {
     h.state_mut().finish_update_found_for_test(true, "0.0.2");
     h.run_steps(3);
     h.get_by_role_and_label(egui::accesskit::Role::Label, "linecon0 0.0.2 is available");
+}
+
+/// Reading what changed, or looking at the download page, leaves the offer open, so
+/// Update is still there afterwards (#159).
+#[test]
+fn whats_new_and_the_download_page_leave_the_offer_open() {
+    let mut h = harness(app_with_updates(Some(false)));
+    h.state_mut().offer_update("0.0.9", true);
+    h.run_steps(3);
+    h.get_by_label("Open download page").click();
+    h.run_steps(3);
+    h.get_by_label("Update");
+    h.get_by_label("What's new").click();
+    h.run_steps(3);
+    h.get_by_label("Update");
+}
+
+/// When the update has to be installed by hand, opening the download page is the answer,
+/// so the card goes away. What's new still leaves it open.
+#[test]
+fn the_download_page_closes_an_offer_that_cannot_install() {
+    let mut h = harness(app_with_updates(Some(false)));
+    h.state_mut().offer_update("0.0.9", false);
+    h.run_steps(3);
+    h.get_by_label("What's new").click();
+    h.run_steps(3);
+    h.get_by_label("Open download page").click();
+    h.run_steps(3);
+    assert!(h.query_by_label("Skip this version").is_none());
 }
 
 /// Un-notarized Mac releases, for one, can only be installed by hand.

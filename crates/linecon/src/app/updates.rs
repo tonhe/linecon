@@ -20,7 +20,16 @@ pub(super) enum UpdateState {
 pub(super) enum UpdateChoice {
     Automatic(bool),
     Install(update::Offer),
-    OpenPage(String),
+    /// Opens the release page. The card stays when `close` is false.
+    OpenPage {
+        page: String,
+        close: bool,
+    },
+    /// Opens the release notes for this version and leaves the card open.
+    WhatsNew {
+        version: String,
+        page: String,
+    },
     /// Startup checks stop offering this version.
     Skip(String),
     Dismiss,
@@ -232,13 +241,23 @@ impl App {
         }
         match &self.update_state {
             UpdateState::Offered(offer) => {
-                let page = UpdateChoice::OpenPage(offer.page.clone());
+                // While Update is on offer the page is only a look, so the card stays.
+                let page = UpdateChoice::OpenPage {
+                    page: offer.page.clone(),
+                    close: !offer.can_install,
+                };
+                let notes = UpdateChoice::WhatsNew {
+                    version: offer.version.clone(),
+                    page: offer.page.clone(),
+                };
                 let mut choices = Vec::new();
                 if offer.can_install {
                     choices.push(("Update", UpdateChoice::Install(offer.clone()), Main));
+                    choices.push(("What's new", notes, Quiet));
                     choices.push(("Open download page", page, Quiet));
                 } else {
                     choices.push(("Open download page", page, Main));
+                    choices.push(("What's new", notes, Quiet));
                 }
                 choices.push((
                     "Skip this version",
@@ -256,7 +275,10 @@ impl App {
                 ("Try again", UpdateChoice::Install(offer.clone()), Main),
                 (
                     "Open download page",
-                    UpdateChoice::OpenPage(offer.page.clone()),
+                    UpdateChoice::OpenPage {
+                        page: offer.page.clone(),
+                        close: true,
+                    },
                     Plain,
                 ),
                 ("Close", UpdateChoice::Dismiss, Plain),
@@ -277,7 +299,10 @@ impl App {
                 UpdateChoice::Automatic(true) => "Updates: check automatically".to_string(),
                 UpdateChoice::Automatic(false) => "Updates: don't check".to_string(),
                 UpdateChoice::Install(offer) => format!("Update to linecon0 {}", offer.version),
-                UpdateChoice::OpenPage(_) => "Open the download page".to_string(),
+                UpdateChoice::OpenPage { .. } => "Open the download page".to_string(),
+                UpdateChoice::WhatsNew { version, .. } => {
+                    format!("Updates: what's new in linecon0 {version}")
+                }
                 UpdateChoice::Skip(version) => format!("Updates: skip linecon0 {version}"),
                 UpdateChoice::Restart => "Restart to finish updating".to_string(),
                 UpdateChoice::Dismiss => format!("Updates: {}", label.to_lowercase()),
@@ -346,10 +371,13 @@ impl App {
                 self.dirty = true;
             }
             UpdateChoice::Install(offer) => self.start_update_install(offer),
-            UpdateChoice::OpenPage(page) => {
+            UpdateChoice::OpenPage { page, close } => {
                 ctx.open_url(egui::OpenUrl::new_tab(page));
-                self.update_state = UpdateState::Idle;
+                if close {
+                    self.update_state = UpdateState::Idle;
+                }
             }
+            UpdateChoice::WhatsNew { page, .. } => ctx.open_url(egui::OpenUrl::new_tab(page)),
             UpdateChoice::Skip(version) => {
                 self.config.skipped_update = Some(version);
                 self.dirty = true;
