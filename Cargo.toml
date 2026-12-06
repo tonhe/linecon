@@ -19,3 +19,10 @@ codegen-units = 4
 # See vendor/eframe/LINECON.md and docs/DECISIONS.md for when to drop it.
 [patch.crates-io]
 eframe = { path = "vendor/eframe" }
+
+# Key derivation is deliberately heavy (64 MiB, 3 passes). Unoptimised, one run takes seconds,
+# which made the passphrase tests take most of a minute and fail on a busy machine.
+[profile.dev.package.argon2]
+opt-level = 3
+[profile.dev.package.blake2]
+opt-level = 3
