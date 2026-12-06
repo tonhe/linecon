@@ -113,17 +113,29 @@ def in_front(window, pid):
                        "so keys and clicks would go to it")
 
 
-def buttons(window):
-    """Every button in the window: {name: enabled}."""
+def placed_buttons(window):
+    """Every named button in the window: {(name, place): (enabled, element)}. Keyed by place
+    too, so a menu item stays apart from a sidebar row or tab with the same name (a window
+    named after its session, say)."""
     found = {}
     for e in window.descendants(control_type="Button"):
         try:
             name = e.window_text()
             if name:
-                found.setdefault(name, e.is_enabled())
+                r = e.rectangle()
+                found.setdefault((name, (r.left, r.top, r.right, r.bottom)), (e.is_enabled(), e))
         except Exception:
             continue
     return found
+
+
+def appeared(window, before):
+    """The buttons that are new since before (a placed_buttons reading), in screen order:
+    [(name, enabled, element)]."""
+    now = placed_buttons(window)
+    new = [(key, value) for key, value in now.items() if key not in before]
+    new.sort(key=lambda kv: (kv[0][1][1], kv[0][1][0]))
+    return [(name, on, e) for (name, _), (on, e) in new]
 
 
 def marked(element):
@@ -138,7 +150,7 @@ def marked(element):
 def state(window, keyboard, title, label):
     """(enabled, marked) for one item of one menu, or None when the menu has no such item. The
     item's name is its label, followed by its shortcut when it has one."""
-    names = set(buttons(window))
+    before = placed_buttons(window)
     press(window.child_window(title=title, control_type="Button", found_index=0))
     end = time.time() + 5
     seen, last = None, ()
@@ -146,15 +158,10 @@ def state(window, keyboard, title, label):
         time.sleep(0.3)
         last = seen
         seen = None
-        for e in window.descendants(control_type="Button"):
-            try:
-                name = e.window_text()
-                if name in names or not (name == label or name.startswith(label + " ")):
-                    continue
-                seen = (e.is_enabled(), marked(e))
+        for name, on, e in appeared(window, before):
+            if name == label or name.startswith(label + " "):
+                seen = (on, marked(e))
                 break
-            except Exception:
-                continue
     keyboard.send_keys("{ESC}")
     time.sleep(0.5)
     return seen
@@ -196,14 +203,16 @@ def press(element):
 
 def open_menu(window, keyboard, title):
     """Clicks a menu title and returns the buttons that appeared: {name: enabled}."""
-    before = buttons(window)
+    before = placed_buttons(window)
     press(window.child_window(title=title, control_type="Button", found_index=0))
     # The menu's items appear together; wait for them, and for one more reading to agree.
     end = time.time() + 8
     items, same = {}, 0
     while time.time() < end and same < 2:
         time.sleep(0.2)
-        now = {name: on for name, on in buttons(window).items() if name not in before}
+        now = {}
+        for name, on, _ in appeared(window, before):
+            now.setdefault(name, on)
         same = same + 1 if now and now == items else 1
         items = now
     keyboard.send_keys("{ESC}")
@@ -394,21 +403,24 @@ def with_sessions(app, window, keyboard, devices, steps):
     if not listed:
         keyboard.send_keys("{ESC}")
         return
-    before = buttons(window)
+    # The other window is named after its session, so a sidebar row or tab can carry the same
+    # name: look for the buttons that appear, by place as well as name, and press that one.
+    before = placed_buttons(window)
     press(sub)
     end = time.time() + 5
-    targets = {}
+    targets = []
     while time.time() < end and not targets:
         time.sleep(0.3)
-        targets = {n: on for n, on in buttons(window).items() if n not in before}
-    steps.check("Move Tab to Window lists the other window by name", list(targets) == [name],
-                f"[{name!r}], from its title {other!r}", f"{list(targets)}")
-    if name not in targets:
+        targets = appeared(window, before)
+    listed = [n for n, _, _ in targets]
+    steps.check("Move Tab to Window lists the other window by name", listed == [name],
+                f"[{name!r}], from its title {other!r}", f"{listed}")
+    if listed != [name]:
         keyboard.send_keys("{ESC}")
         time.sleep(0.5)
         keyboard.send_keys("{ESC}")
         return
-    press(window.child_window(title=name, control_type="Button", found_index=0))
+    press(targets[0][2])
     time.sleep(1.5)
 
     # The main window is left with no tab: its session items grey out and it has nothing to
@@ -444,7 +456,7 @@ def answer(window, steps, what, button, question=ASKS):
     found = [b for b in window.descendants(control_type="Button", title=button)
              if b.rectangle().top >= top]
     steps.check(f"the question has a {button} button", bool(found), f"a {button!r} button",
-                f"buttons {sorted(buttons(window))}")
+                f"buttons {sorted({n for n, _ in placed_buttons(window)})}")
     if not found:
         return False
     press(found[0])
