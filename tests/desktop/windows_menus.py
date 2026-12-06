@@ -34,12 +34,12 @@ ITEM = re.compile(r'item\(\s*"([^"]+)",\s*(?:None|Some\(Chord::(\w+)\("([^"]+)"\
 
 # The commands menu_enabled in menus.rs greys out when no session is open.
 NEEDS_SESSION = {"Reconnect", "SendBreak", "ToggleLogging", "OpenCurrentLog", "SplitRight",
-                 "SplitDown", "NextPane", "PreviousPane", "Search", "ClosePane", "ToggleFiles",
+                 "SplitDown", "NextPane", "PreviousPane", "Search", "ClosePane", "ToggleFiles", "Copy",
                  "FocusFiles", "ClearScrollback", "ClearScreenAndScrollback",
                  # These need more than one session, but none still means greyed out: moving a
                  # pane needs two in the tab, and this check's fresh home has no layout to reopen
                  # and no closed tab.
-                 "MovePaneToNewTab", "ReopenLastSessions", "ReopenClosedTab"}
+                 "MovePaneToNewTab", "ReopenLastSessions", "ReopenClosedTab", "NextTab", "Disconnect"}
 
 # Commands whose state hangs on more than a session: the sidebar and the window count.
 OTHER_STATE = {"ToggleSidebar", "FocusSidebar", "MoveTabToNewWindow"}
@@ -50,6 +50,9 @@ COLUMN = re.compile(r'columns\.push\(\(\s*"([^"]+)"')
 # Only the native macOS menu has this column.
 MAC_ONLY = {"linecon0"}
 
+# Labels menus.rs uses on macOS only: the Cmd+, item there is Settings…, here Preferences….
+MAC_LABELS = {"Settings…"}
+
 run = {"home": None, "pid": None}
 
 
@@ -58,7 +61,7 @@ def expected():
     with open(MENUS_RS, encoding="utf-8") as f:
         source = f.read()
     titles = [t for t in COLUMN.findall(source) if t not in MAC_ONLY]
-    entries = ENTRY.findall(source)
+    entries = [e for e in ENTRY.findall(source) if e[0] not in MAC_LABELS]
     if not titles or not entries:
         raise RuntimeError(f"no menus found in {MENUS_RS}; has its layout changed?")
     return titles, entries
@@ -70,6 +73,8 @@ def all_items():
         source = f.read()
     found = []
     for label, kind, key, command in ITEM.findall(source):
+        if label in MAC_LABELS:
+            continue
         name = f"{label} {windows_text(kind, key)}" if kind else label
         found.append((name, command))
     if not found:

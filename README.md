@@ -89,7 +89,7 @@ Hovering a session shows where it connects, such as `admin@10.0.0.1` or `/dev/tt
 | Ctrl+Shift+O | Session manager |
 | Ctrl+Shift+P | Command palette |
 | Ctrl+Shift+B | Hide or show the sidebar |
-| Ctrl+Shift+L | Move the keyboard to the sidebar (Tab and the arrow keys work from there) |
+| Ctrl+Shift+L | Move the keyboard to the session list, on the open session's row. The list is one Tab stop: the arrow keys move inside it, the menu key or Shift+F10 opens the row's menu, and Shift+Tab reaches quick connect |
 | Ctrl+Shift+I | Settings for this session |
 | Ctrl+Shift+S | File browser |
 | Ctrl+Shift+D / E | Split right / down |

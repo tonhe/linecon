@@ -466,6 +466,8 @@ pub(crate) enum Command {
     /// Drops the screen and the lines above it.
     ClearScreenAndScrollback,
     Reconnect,
+    /// Ends the connection and keeps the tab and its text, as if the far end had closed.
+    Disconnect,
     Search,
     GlobalSettings,
     /// Changes the passphrase of the encrypted file that holds saved passwords.
@@ -747,6 +749,8 @@ pub struct App {
     /// The search result Enter would open.
     manager_pick: usize,
     manager_enter: bool,
+    /// The id the manager's tree rows are made under, for the keyboard to reach them.
+    manager_tree_base: Option<egui::Id>,
     new_session: Option<inspector::NewSessionDraft>,
     settings_section: inspector::SettingsSection,
     settings_wants_focus: bool,
@@ -765,6 +769,8 @@ pub struct App {
     sheet_open: bool,
     /// Where the keyboard goes back to when the sheet closes. None gives it to the terminal.
     sheet_return_focus: Option<egui::Id>,
+    /// Keyboard access to the menu row.
+    menu_keys: menus::MenuKeys,
     renaming: Option<(Id, String)>,
     paste_confirm: Option<(PaneId, String)>,
     /// An import with sessions that are already here, and their positions in it.
@@ -1168,6 +1174,7 @@ impl App {
             manager_tabs_seen: 0,
             manager_pick: 0,
             manager_enter: false,
+            manager_tree_base: None,
             new_session: None,
             settings_section: inspector::SettingsSection::Connection,
             settings_wants_focus: false,
@@ -1181,6 +1188,7 @@ impl App {
             inspector: None,
             sheet_open: false,
             sheet_return_focus: None,
+            menu_keys: Default::default(),
             renaming: None,
             paste_confirm: None,
             pending_import: None,
@@ -2132,6 +2140,11 @@ impl App {
                     entry.pane.connect();
                 }
             }
+            Command::Disconnect => {
+                if let Some(entry) = focused.and_then(|id| self.panes.get_mut(&id)) {
+                    entry.pane.disconnect();
+                }
+            }
             Command::Search => {
                 if let Some(entry) = focused.and_then(|id| self.panes.get_mut(&id)) {
                     // Open already: the keyboard goes to the box with its text selected,
@@ -2241,7 +2254,8 @@ impl App {
                 self.vault.lock().unwrap().lock();
                 self.info = Some("Saved passwords are locked.".to_string());
             }
-            Command::SessionManager => self.manager_open = !self.manager_open,
+            Command::SessionManager if self.manager_open => self.close_manager(ctx),
+            Command::SessionManager => self.manager_open = true,
             Command::ToggleSessionManagerPreference => {
                 let window = !self.config.use_session_manager;
                 self.set_sessions_in_window(window);
@@ -2546,6 +2560,39 @@ impl App {
         }
     }
 
+    /// The work `show_frame` does that is not drawing, for when there is no ui pass because
+    /// the window is hidden. Sessions reconnect, agent input reaches its pane, changes are
+    /// saved and update checks finish. Each of these is safe to run twice in one frame, which
+    /// happens when another window keeps the ui pass running.
+    pub(crate) fn tick_while_hidden(&mut self, ctx: &egui::Context) {
+        if self.repaint.is_none() {
+            let repaint_ctx = ctx.clone();
+            self.repaint = Some(Arc::new(move || repaint_ctx.request_repaint()));
+        }
+        if let Some(what) = self.start_open.take() {
+            self.open_on_start(&what);
+        }
+        self.check_saved();
+        self.continue_reopening();
+        for entry in self.panes.values_mut() {
+            entry.pane.tick_reconnect();
+            if entry.pane.reconnect_at.is_some() {
+                ctx.request_repaint_after(Duration::from_millis(500));
+            }
+        }
+        if self.held_elsewhere && !self.reload_waiting {
+            if self.last_lock_try.elapsed() >= LOCK_RECHECK {
+                self.retake_lock(false);
+            }
+            ctx.request_repaint_after(LOCK_RECHECK);
+        }
+        self.commit_logins();
+        self.sync_agent_server(ctx);
+        self.poll_imported_passwords();
+        self.poll_updates();
+        self.save_after_pause(ctx);
+    }
+
     fn show_frame(&mut self, ui: &mut Ui) {
         let ctx = ui.ctx().clone();
         self.frame_stats.count(&ctx);
@@ -2585,6 +2632,10 @@ impl App {
         }
         self.check_saved();
         if self.front() == 0 {
+            // Shown inside this window, the manager has the keys unless a terminal has them.
+            if ctx.embed_viewports() && !self.terminal_has_keyboard(&ctx) {
+                self.manager_keys(&ctx);
+            }
             self.handle_shortcuts(&ctx);
             // A command may have moved a tab out, which makes the new window current.
             self.current = 0;
@@ -2779,6 +2830,13 @@ impl App {
 }
 
 impl eframe::App for App {
+    // eframe calls this before every `ui`, and alone while the window is minimized or covered.
+    fn logic(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
+        if ctx.input(|i| i.viewport().visible()) == Some(false) {
+            self.tick_while_hidden(ctx);
+        }
+    }
+
     fn ui(&mut self, ui: &mut Ui, _frame: &mut eframe::Frame) {
         self.take_picked_download_folder(ui.ctx());
         self.frame_ctx = Some(ui.ctx().clone());
