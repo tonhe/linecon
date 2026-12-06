@@ -139,7 +139,7 @@ def state(window, keyboard, title, label):
     """(enabled, marked) for one item of one menu, or None when the menu has no such item. The
     item's name is its label, followed by its shortcut when it has one."""
     names = set(buttons(window))
-    window.child_window(title=title, control_type="Button", found_index=0).click_input()
+    press(window.child_window(title=title, control_type="Button", found_index=0))
     end = time.time() + 5
     seen, last = None, ()
     while time.time() < end and (seen is None or seen != last):
@@ -447,7 +447,7 @@ def answer(window, steps, what, button, question=ASKS):
                 f"buttons {sorted(buttons(window))}")
     if not found:
         return False
-    found[0].click_input()
+    press(found[0])
     gone = wait_for(lambda: shown.exists(timeout=0), False, timeout=10) is False
     steps.check(f"{button} puts the question away", gone, "the question gone", "still on screen")
     return gone
