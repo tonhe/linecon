@@ -11219,6 +11219,59 @@ fn the_view_menu_shows_and_follows_where_sessions_live() {
     );
 }
 
+/// Next Tab, Next Pane, Previous Pane and Copy are greyed when they could do nothing (#173).
+#[test]
+fn navigation_and_copy_items_are_greyed_when_they_cannot_act() {
+    if cfg!(target_os = "macos") {
+        return; // native there
+    }
+    use egui_kittest::kittest::NodeT;
+    let mut h = harness(App::new(location()));
+    h.run_steps(3);
+    let open = |h: &mut Harness<'_, App>, menu: &str| {
+        h.get_by_label(menu).click();
+        h.run_steps(3);
+    };
+    let close = |h: &mut Harness<'_, App>| {
+        h.key_press(egui::Key::Escape);
+        h.run_steps(3);
+    };
+    let disabled = |h: &Harness<'_, App>, label: &str| {
+        h.get_by_label_contains(label)
+            .accesskit_node()
+            .is_disabled()
+    };
+    open(&mut h, "Session");
+    assert!(disabled(&h, "Next Tab"), "no tabs");
+    close(&mut h);
+    open(&mut h, "Edit");
+    assert!(disabled(&h, "Copy"), "no session");
+    close(&mut h);
+
+    h.state_mut().add_demo_tab("lab", None, b"hello");
+    h.run_steps(3);
+    open(&mut h, "Session");
+    assert!(disabled(&h, "Next Tab"), "one tab");
+    assert!(disabled(&h, "Next Pane"), "one pane");
+    assert!(disabled(&h, "Previous Pane"), "one pane");
+    close(&mut h);
+    open(&mut h, "Edit");
+    assert!(!disabled(&h, "Copy"), "a session is open");
+    close(&mut h);
+
+    h.state_mut().add_demo_tab("lab2", None, b"hello");
+    h.run_steps(3);
+    open(&mut h, "Session");
+    assert!(!disabled(&h, "Next Tab"), "two tabs");
+    close(&mut h);
+
+    h.state_mut().split_demo(b"hello");
+    h.run_steps(3);
+    open(&mut h, "Session");
+    assert!(!disabled(&h, "Next Pane"), "two panes");
+    assert!(!disabled(&h, "Previous Pane"), "two panes");
+}
+
 /// Menu items that need a session are greyed out until there is one, and the file browser
 /// stays greyed for a session that is not SSH.
 #[test]
@@ -11260,13 +11313,7 @@ fn session_menu_items_are_greyed_without_a_session() {
     h.run_steps(3);
     h.get_by_label("Session").click();
     h.run_steps(3);
-    for label in [
-        "Reconnect",
-        "Send Break",
-        "Log Session",
-        "Split Right",
-        "Next Pane",
-    ] {
+    for label in ["Reconnect", "Send Break", "Log Session", "Split Right"] {
         assert!(!disabled(&h, label), "{label} should work with a session");
     }
     h.key_press(egui::Key::Escape);
