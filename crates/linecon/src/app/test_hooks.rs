@@ -32,6 +32,23 @@ impl App {
         tab.layout.split(focused, new, false);
     }
 
+    /// Splits the focused pane with a new offline pane for a session called `name`.
+    pub fn split_demo_named(&mut self, name: &str, output: &[u8]) {
+        let focused = self.focused_pane().unwrap();
+        let mut spec = self.panes[&focused].pane.spec.clone();
+        spec.name = name.to_string();
+        let pane = Pane::offline(spec, Arc::new(|| {}));
+        pane.shared.core.lock().unwrap().feed(output);
+        let new = self.add_pane(pane);
+        let tab = self.current_tab_mut().expect("a tab in front");
+        tab.layout.split(focused, new, false);
+    }
+
+    /// Where pane `pane` drew its terminal last frame.
+    pub fn terminal_rect_for_test(&self, ctx: &egui::Context, pane: PaneId) -> Option<egui::Rect> {
+        ctx.read_response(super::terminal_id(pane)).map(|r| r.rect)
+    }
+
     /// Stands in for the fonts installed on this computer.
     pub fn set_system_fonts_for_test(&mut self, fonts: crate::fonts::SystemFonts) {
         let cell = std::sync::OnceLock::new();
