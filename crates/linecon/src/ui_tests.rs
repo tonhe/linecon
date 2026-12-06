@@ -10211,12 +10211,53 @@ fn ctrl_shift_page_up_moves_the_tab_left() {
     );
 }
 
+/// Previous Tab goes back one tab and round from the first to the last (#163).
+#[test]
+fn previous_tab_goes_back_and_wraps_round() {
+    use crate::app::Command;
+    let mut h = harness(three_tabs());
+    h.run_steps(3);
+    let ctx = h.ctx.clone();
+    assert_eq!(h.state().tab_title_for_test().as_deref(), Some("charlie"));
+    h.state_mut()
+        .run_command_for_test(&ctx, Command::PreviousTab);
+    assert_eq!(h.state().tab_title_for_test().as_deref(), Some("bravo"));
+    h.state_mut()
+        .run_command_for_test(&ctx, Command::PreviousTab);
+    assert_eq!(h.state().tab_title_for_test().as_deref(), Some("alpha"));
+    h.state_mut()
+        .run_command_for_test(&ctx, Command::PreviousTab);
+    assert_eq!(h.state().tab_title_for_test().as_deref(), Some("charlie"));
+}
+
+/// Ctrl+Shift+Tab is Previous Tab on every platform, and is not taken as Ctrl+Tab.
+#[test]
+fn ctrl_shift_tab_goes_to_the_previous_tab() {
+    let mut h = harness(three_tabs());
+    h.run_steps(3);
+    let mods = if cfg!(target_os = "macos") {
+        egui::Modifiers::CTRL | egui::Modifiers::SHIFT
+    } else {
+        egui::Modifiers::CTRL | egui::Modifiers::COMMAND | egui::Modifiers::SHIFT
+    };
+    h.event(egui::Event::Key {
+        key: egui::Key::Tab,
+        physical_key: Some(egui::Key::Tab),
+        pressed: true,
+        repeat: false,
+        modifiers: mods,
+    });
+    h.step();
+    assert_eq!(h.state().tab_title_for_test().as_deref(), Some("bravo"));
+}
+
 #[test]
 fn the_session_menu_and_palette_offer_moving_tabs() {
     let app = three_tabs();
     let labels = app.palette_labels_for_test();
     assert!(labels.iter().any(|l| l == "Move tab left"), "{labels:?}");
     assert!(labels.iter().any(|l| l == "Move tab right"), "{labels:?}");
+    assert!(labels.iter().any(|l| l == "Previous tab"), "{labels:?}");
 }
 
 fn two_tabs() -> App {
@@ -13687,7 +13728,12 @@ fn sheet_has_every_setting() {
         "Parity",
         "Flow control",
     ];
-    const SNIPPETS: &[&str] = &["Snippets"];
+    // The empty-state help is the one label an empty list always shows.
+    const SNIPPETS: &[&str] = &[if cfg!(target_os = "macos") {
+        "A snippet is a command you run often, such as `show version`. Run one from the command palette (⌘P) by typing `run`."
+    } else {
+        "A snippet is a command you run often, such as `show version`. Run one from the command palette (Ctrl+Shift+P) by typing `run`."
+    }];
     const LOGINS: &[&str] = &["All logins"];
     let sample_app = sample();
     let core_sw = sample_app.core_sw;
@@ -18975,6 +19021,8 @@ fn connect_once_is_taken_on_the_cards_first_frames() {
 fn the_disconnected_notice_leaves_the_output_uncovered() {
     let mut app = App::new(location());
     app.add_demo_tab("alpha", None, b"first line\r\nsecond line\r\n");
+    // It had been connected, so this is a drop, not a first attempt that failed.
+    app.mark_focused_ever_live_for_test();
     app.demo_close_focused_connection();
     let mut h = harness(app);
     h.run_steps(3);
@@ -19226,6 +19274,107 @@ fn a_tab_has_its_own_close_and_split_menu() {
     h.get_by_label("Duplicate").click();
     h.run_steps(3);
     assert_eq!(h.state().tab_names_for_test().len(), 4);
+}
+
+/// A tab whose first connection failed, as the pane shows it.
+fn first_connection_failed(text: &str) -> Harness<'static, App> {
+    let mut h = Harness::builder()
+        .with_size(egui::vec2(1180.0, 720.0))
+        .with_pixels_per_point(2.0)
+        .with_max_steps(8)
+        .build_ui_state(|ui, app: &mut App| app.show(ui), App::new(location()));
+    h.run_steps(3);
+    h.state_mut().quick_open_like_the_sidebar(text);
+    h.state_mut().demo_closed_reason("Connection refused");
+    h.run_steps(3);
+    h
+}
+
+#[test]
+fn a_first_connection_that_fails_says_so_and_offers_try_again() {
+    let h = first_connection_failed("admin@127.0.0.1:2222");
+    h.get_by_label_contains("Couldn't connect to admin@127.0.0.1 port 2222");
+    h.get_by_label_contains("Connection refused");
+    h.get_by_label("Try again");
+    assert!(h.query_by_label("Reconnect").is_none());
+    assert!(h.query_by_label_contains("Disconnected").is_none());
+}
+
+#[test]
+fn a_cancelled_first_connection_says_the_session_ended_not_no_answer() {
+    let mut h = first_connection_failed("admin@127.0.0.1:2222");
+    h.state_mut().demo_closed_without_reason();
+    h.run_steps(3);
+    h.get_by_label_contains("Session ended");
+    assert!(h.query_by_label_contains("no answer").is_none());
+    assert!(h.query_by_label_contains("Couldn't connect").is_none());
+    h.get_by_label("Try again");
+}
+
+#[test]
+fn a_dropped_session_that_was_live_still_says_disconnected() {
+    let mut h = Harness::builder()
+        .with_size(egui::vec2(1180.0, 720.0))
+        .with_pixels_per_point(2.0)
+        .with_max_steps(8)
+        .build_ui_state(|ui, app: &mut App| app.show(ui), App::new(location()));
+    h.run_steps(3);
+    h.state_mut().add_demo_tab("lab", None, b"hello");
+    h.state_mut().mark_focused_ever_live_for_test();
+    h.state_mut().demo_closed_reason("Connection reset");
+    h.run_steps(3);
+    h.get_by_label_contains("Disconnected: Connection reset");
+    h.get_by_label("Reconnect");
+    assert!(h.query_by_label("Try again").is_none());
+    assert!(h.query_by_label("Edit…").is_none());
+}
+
+#[test]
+fn edit_puts_the_typed_text_back_in_the_quick_connect_box() {
+    let mut h = first_connection_failed("admin@127.0.0.1:2222");
+    h.get_by_label("Edit…").click();
+    h.run_steps(3);
+    assert_eq!(
+        h.state().quick_connect_text_for_test(),
+        "admin@127.0.0.1:2222"
+    );
+    assert_eq!(h.state().tab_count_for_test(), 0);
+}
+
+#[test]
+fn a_saved_session_that_fails_has_no_edit_button() {
+    let mut h = Harness::builder()
+        .with_size(egui::vec2(1180.0, 720.0))
+        .with_pixels_per_point(2.0)
+        .with_max_steps(8)
+        .build_ui_state(|ui, app: &mut App| app.show(ui), App::new(location()));
+    h.run_steps(3);
+    h.state_mut().quick_open("raw://127.0.0.1:9");
+    h.state_mut().demo_closed_reason("Connection refused");
+    h.run_steps(3);
+    h.get_by_label("Try again");
+    assert!(h.query_by_label("Edit…").is_none());
+}
+
+#[test]
+fn a_tab_names_its_connection_state_in_words() {
+    let mut h = Harness::builder()
+        .with_size(egui::vec2(1180.0, 720.0))
+        .with_pixels_per_point(2.0)
+        .with_max_steps(8)
+        .build_ui_state(|ui, app: &mut App| app.show(ui), App::new(location()));
+    h.run_steps(3);
+    h.state_mut().add_demo_tab("lab", None, b"hello");
+    h.state_mut().add_demo_tab("other", None, b"hello");
+    h.run_steps(3);
+    h.get_by_label("lab, Connected");
+    h.get_by_label("other, Connected");
+    // The one in front is the one that drops.
+    h.state_mut().demo_closed_reason("Connection reset");
+    h.run_steps(3);
+    h.get_by_label("lab, Connected");
+    h.get_by_label("other, Disconnected: Connection reset");
+    assert!(h.query_by_label("other, Connected").is_none());
 }
 
 /// The window size the small-window issues were seen at, above the minimum of 420 x 260.
@@ -19638,6 +19787,79 @@ fn disconnect_keeps_the_tab_and_its_text_until_reconnect() {
         h.step();
         std::thread::sleep(Duration::from_millis(20));
     }
+}
+
+/// The global settings open on the Snippets tab, with `names` saved.
+fn snippets_harness(names: &[&str]) -> Harness<'static, App> {
+    let mut app = App::new(location());
+    for name in names {
+        app.config.snippets.push(snippet(name));
+    }
+    app.inspect_root_for_test();
+    let mut h = harness(app);
+    h.run_steps(3);
+    h.get_by_label("Snippets").click();
+    h.run_steps(3);
+    h
+}
+
+/// With no snippets the tab says what one is and how to run it, and does not repeat its own
+/// name as a heading (#143).
+#[test]
+fn the_empty_snippets_tab_says_what_a_snippet_is() {
+    let h = snippets_harness(&[]);
+    assert_eq!(
+        h.query_all_by_label("Snippets").count(),
+        1,
+        "the tab name is repeated as a heading"
+    );
+    h.get_by_label_contains("A snippet is a command you run often");
+}
+
+/// Once there are snippets, a line still says how they are sent (#143).
+#[test]
+fn the_snippets_tab_keeps_saying_how_commands_are_sent() {
+    let h = snippets_harness(&["a"]);
+    h.get_by_label("Each line is sent as a command, with Enter after each.");
+    assert!(h
+        .query_by_label_contains("A snippet is a command you run often")
+        .is_none());
+}
+
+/// Delete is a quiet button on the name row, and Undo brings the snippet back where it was (#144).
+#[test]
+fn a_deleted_snippet_can_be_brought_back() {
+    let mut h = snippets_harness(&["first", "second", "third"]);
+    h.get_all_by_label("×").nth(1).unwrap().click();
+    h.run_steps(3);
+    let names = |h: &Harness<'static, App>| {
+        h.state()
+            .config
+            .snippets
+            .iter()
+            .map(|s| s.name.clone())
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(names(&h), ["first", "third"]);
+    h.get_by_label("Undo").click();
+    h.run_steps(3);
+    assert_eq!(names(&h), ["first", "second", "third"]);
+    assert!(h.query_by_label("Undo").is_none());
+}
+
+/// New puts the keyboard in the new snippet's name box, with its text selected (#144).
+#[test]
+fn a_new_snippet_takes_the_keyboard_in_its_name_box() {
+    let mut h = snippets_harness(&["a"]);
+    h.get_by_label("New").click();
+    h.run_steps(4);
+    assert_eq!(h.state().config.snippets.len(), 2);
+    h.key_press(egui::Key::X);
+    h.run_steps(2);
+    h.event(egui::Event::Text("zz".into()));
+    h.run_steps(3);
+    assert_eq!(h.state().config.snippets[1].name, "zz");
+    assert_eq!(h.state().config.snippets[0].name, "a");
 }
 
 const LONG_NAME: &str = "dist-sw-north-bldg14-fl3-rack2-uplink";
