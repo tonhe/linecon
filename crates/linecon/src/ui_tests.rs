@@ -7512,13 +7512,21 @@ fn ctrl_v_with_an_empty_clipboard_still_reaches_the_peer_once() {
     });
     let mut app = App::new(location());
     app.quick_open(&format!("raw://127.0.0.1:{port}"));
-    let mut h = harness(app);
-    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(20);
-    while !h.state().focused_screen_contains("ready") {
-        assert!(std::time::Instant::now() < deadline, "never connected");
-        h.step();
-        std::thread::sleep(std::time::Duration::from_millis(20));
-    }
+    let h = std::cell::RefCell::new(harness(app));
+    // The engine runs every session in the process on one thread, so this waits out a busy one.
+    crate::test_wait::wait_for(
+        std::time::Duration::from_secs(20),
+        &|| "never connected".to_string(),
+        &|| {
+            let mut h = h.borrow_mut();
+            let connected = h.state().focused_screen_contains("ready");
+            if !connected {
+                h.step();
+            }
+            connected
+        },
+    );
+    let mut h = h.into_inner();
     h.step();
     let ctrl = egui::Modifiers::CTRL | egui::Modifiers::COMMAND;
     let v_up = |modifiers| egui::Event::Key {
