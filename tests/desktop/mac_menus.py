@@ -30,12 +30,12 @@ ESCAPE = 53
 # What needs an open session, by menu and label: greyed out with none (menu_enabled in
 # menus.rs). Written out here, not read from the app, so a change to it fails this check.
 NEEDS_SESSION = [
-    ("File", "Close Pane"), ("View", "Search Scrollback"), ("View", "File Browser"),
+    ("File", "Close Pane"), ("Edit", "Find…"), ("View", "File Browser"),
     ("Session", "Reconnect"), ("Session", "Disconnect"), ("Session", "Send Break"), ("Session", "Log Session"),
     ("Session", "Open Current Log"), ("Session", "Split Right"), ("Session", "Split Down"),
     ("Session", "Next Pane"), ("Session", "Previous Pane"),
     ("View", "Bigger Text"), ("View", "Smaller Text"), ("View", "Reset Text Size"),
-    ("Edit", "Copy"), ("Session", "Next Tab"), ("Session", "Previous Tab"),
+    ("Edit", "Copy"), ("Edit", "Select All"), ("Session", "Next Tab"), ("Session", "Previous Tab"),
 ]
 
 # What works with no session at all, so a menu greyed out whole fails too.
@@ -285,9 +285,9 @@ def wanted(kind, key, command):
     return "", char, str(MODIFIERS[kind]), vkey
 
 
-# Items macOS shows under another name: the ⌘, item is "Preferences…" in the File menu elsewhere,
+# Items macOS shows under another name: the ⌘, item is "Global settings…" in the File menu elsewhere,
 # and "Settings…" here, as macOS 13 and later call it.
-RENAMED = {"Preferences…": "Settings…"}
+RENAMED = {"Global settings…": "Settings…"}
 
 
 def shows(entry, items):
@@ -363,8 +363,14 @@ def run_once(binary, steps):
 
         set_clipboard("menu-paste")
         chord("v", "command down")
-        time.sleep(1)
+        # The paste lands after the app's next frame, which on a slow runner can be later than
+        # a fixed sleep. Wait for the text; the comparison stays exact, and a paste that never
+        # happens still reads empty and fails.
+        end = time.time() + 10
         value = focused(app.pid)[2]
+        while value != "menu-paste" and time.time() < end:
+            time.sleep(0.5)
+            value = focused(app.pid)[2]
         steps.check("Command+V pastes into the field", value == "menu-paste", "'menu-paste'", repr(value))
         set_clipboard("something else")
         chord("a", "command down")
@@ -480,8 +486,8 @@ def stock_items(items, steps):
             seen = f"in {got_menu}, char {got_char!r}, modifiers {got_mods or 'none'}"
         want = f"in {menu or 'the app menu'}" + (f", char {char!r}, modifiers {' or '.join(sorted(mods))}" if char else "")
         steps.check(f"{menu or 'the app menu'} > {label} is there", ok, want, seen)
-    steps.check("no item is still called Preferences…", "Preferences…" not in items,
-                "Settings… only", "a Preferences… item")
+    steps.check("no item is still called Global settings…", "Global settings…" not in items,
+                "Settings… only", "a Global settings… item")
 
 
 def minimized(pid, title):
