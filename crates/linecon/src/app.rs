@@ -652,6 +652,13 @@ pub struct App {
     /// What the last look at each key file path found, and when, so the login form does not
     /// read the file every frame.
     key_checks: std::collections::HashMap<String, (std::time::Instant, Option<&'static str>)>,
+    /// A key file chooser that is open, and the login it will fill in.
+    key_pick: Option<(Id, std::sync::mpsc::Receiver<std::path::PathBuf>)>,
+    /// A key file the chooser picked, waiting for its login form to take it.
+    key_picked: Option<(Id, String)>,
+    /// What the key file chooser answers in tests, which have no dialog.
+    #[cfg(test)]
+    chosen_key_file_for_test: Option<std::path::PathBuf>,
     /// The login whose Username field takes the keyboard when it first shows.
     focus_new_login: Option<Id>,
     /// Saved key passphrases whose login changed key file while saved passwords were
@@ -1271,6 +1278,10 @@ impl App {
             forget_key_ask: None,
             fresh_logins: Vec::new(),
             key_checks: std::collections::HashMap::new(),
+            key_pick: None,
+            key_picked: None,
+            #[cfg(test)]
+            chosen_key_file_for_test: None,
             focus_new_login: None,
             stale_key_passphrases: Vec::new(),
             password_drafts: HashMap::new(),
@@ -3012,6 +3023,7 @@ impl eframe::App for App {
         self.frame_ctx = Some(ui.ctx().clone());
         self.take_picked_export_path(ui.ctx());
         self.take_picked_import_paths(ui.ctx());
+        self.take_picked_key_file(ui.ctx());
         self.take_picked_upload_file(ui.ctx());
         self.show(ui);
     }

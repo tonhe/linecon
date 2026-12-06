@@ -1649,7 +1649,7 @@ fn logins_can_be_made_and_edited_from_the_session_itself() {
         h.query_by_label("Connect").is_some(),
         "no way to connect from the editor"
     );
-    h.get_by_label("New login").click();
+    h.get_by_label("Add login").click();
     h.run_steps(3);
     assert!(h
         .state()
@@ -5152,7 +5152,7 @@ fn a_new_session_can_pick_its_login() {
     let before = h.state().config.identities.len();
     h.state_mut().start_new_session_in_selection_for_test();
     h.run_steps(3);
-    h.get_by_label("New login").click();
+    h.get_by_label("Add login").click();
     h.run_steps(8);
     h.get_by_label("Username");
     assert_eq!(h.state().config.identities.len(), before + 1);
@@ -15103,6 +15103,26 @@ fn forget_passphrase_asks_to_unlock_first() {
 }
 
 #[test]
+fn the_login_form_names_each_field_for_what_it_does() {
+    let (h, _ops) = login_form_harness(false, false, false);
+    assert!(
+        h.query_by_label_contains("Name in linecon").is_some(),
+        "the record's own name needs a label that says so"
+    );
+    assert!(h.query_by_label("Login name").is_none());
+}
+
+#[test]
+fn the_key_file_browse_button_fills_in_the_path() {
+    let (mut h, ops) = login_form_harness(false, false, false);
+    h.state_mut()
+        .choose_key_file_for_test(std::path::Path::new("/home/sam/.ssh/id_picked"));
+    h.get_by_label("Browse…").click();
+    h.run_steps(4);
+    assert_eq!(ops_login(&h, ops).key_file, "/home/sam/.ssh/id_picked");
+}
+
+#[test]
 fn changing_the_key_file_removes_its_saved_passphrase() {
     let (mut h, ops) = login_form_harness(true, true, false);
     h.get_by_label("Key file (.ppk or OpenSSH)").click();
@@ -16546,9 +16566,9 @@ fn an_empty_new_login_is_not_kept_when_the_settings_close() {
     let mut h = harness(s.app);
     h.run_steps(3);
     // Pressing New login twice leaves one blank login, not two.
-    h.get_by_label("New login").click();
+    h.get_by_label("Add login").click();
     h.run_steps(3);
-    h.get_by_label("New login").click();
+    h.get_by_label("Add login").click();
     h.run_steps(3);
     assert_eq!(h.state().config.identities.len(), before + 1);
     assert!(
@@ -16725,7 +16745,7 @@ fn a_new_login_with_a_username_is_kept_when_the_settings_close() {
     let before = s.app.config.identities.len();
     let mut h = harness(s.app);
     h.run_steps(3);
-    h.get_by_label("New login").click();
+    h.get_by_label("Add login").click();
     h.run_steps(3);
     h.get_by_label("Username").click();
     h.get_by_label("Username").type_text("netops");

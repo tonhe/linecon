@@ -2304,7 +2304,7 @@ impl App {
                 new_choice = Some(Some(ids[index]));
             }
             combo.labelled_by(header.label);
-            if ui.button("New login").clicked() {
+            if ui.button("Add login").clicked() {
                 let id = self.make_login();
                 new_choice = Some(Some(id));
             }
@@ -2399,7 +2399,7 @@ impl App {
                 draft.login = logins[index];
             }
             combo.labelled_by(label);
-            if ui.button("New login").clicked() {
+            if ui.button("Add login").clicked() {
                 let id = self.config.add_identity("New login", "");
                 draft.made_logins.push(id);
                 draft.login = Some(id);
@@ -2427,6 +2427,63 @@ impl App {
         self.key_checks
             .insert(path.to_string(), (std::time::Instant::now(), found));
         found
+    }
+
+    /// Opens the system file chooser for a login's key file, starting in `~/.ssh`.
+    fn ask_key_file(&mut self, id: Id, current: &str) {
+        if self.key_pick.is_some() {
+            return;
+        }
+        let _ = current;
+        #[cfg(test)]
+        if let Some(path) = self.chosen_key_file_for_test.take() {
+            self.key_picked = Some((id, path.to_string_lossy().into_owned()));
+        }
+        #[cfg(not(test))]
+        {
+            let (tx, rx) = std::sync::mpsc::channel();
+            let ctx = self.frame_ctx.clone();
+            let start = std::path::Path::new(current)
+                .parent()
+                .filter(|p| !current.is_empty() && p.is_dir())
+                .map(|p| p.to_path_buf())
+                .or_else(|| {
+                    directories::BaseDirs::new()
+                        .map(|d| d.home_dir().join(".ssh"))
+                        .filter(|p| p.is_dir())
+                });
+            std::thread::spawn(move || {
+                let mut dialog = rfd::FileDialog::new().set_title("Key file");
+                if let Some(start) = start {
+                    dialog = dialog.set_directory(&start);
+                }
+                if let Some(path) = dialog.pick_file() {
+                    let _ = tx.send(path);
+                }
+                if let Some(ctx) = ctx {
+                    ctx.request_repaint();
+                }
+            });
+            self.key_pick = Some((id, rx));
+        }
+    }
+
+    /// Puts the picked key file into its login once the chooser has answered.
+    pub(super) fn take_picked_key_file(&mut self, ctx: &egui::Context) {
+        let Some((id, rx)) = &self.key_pick else {
+            return;
+        };
+        let id = *id;
+        match rx.try_recv() {
+            Ok(path) => {
+                self.key_pick = None;
+                self.key_picked = Some((id, path.to_string_lossy().into_owned()));
+            }
+            Err(std::sync::mpsc::TryRecvError::Disconnected) => self.key_pick = None,
+            Err(std::sync::mpsc::TryRecvError::Empty) => {
+                ctx.request_repaint_after(std::time::Duration::from_millis(200));
+            }
+        }
     }
 
     /// Makes a login from the settings sheet, dropping any blank one made before it.
@@ -2492,7 +2549,13 @@ impl App {
                 )
                 .labelled_by(label)
             };
-            let username = field(ui, "Username", &mut edited.username, "");
+            let name = field(
+                ui,
+                "Name in linecon",
+                &mut edited.name,
+                "Shown in the login list",
+            );
+            let username = field(ui, "Username", &mut edited.username, "Sent to the device");
             if self.focus_new_login == Some(id) {
                 self.focus_new_login = None;
                 username.request_focus();
@@ -2502,14 +2565,32 @@ impl App {
             if changed && (identity.name == "New login" || identity.name == identity.username) {
                 edited.name = edited.username.clone();
             }
-            changed |= field(ui, "Login name", &mut edited.name, "").changed();
-            changed |= field(
-                ui,
-                "Key file (.ppk or OpenSSH)",
-                &mut edited.key_file,
-                "None",
-            )
-            .changed();
+            changed |= name.changed();
+            if let Some((_, path)) = self.key_picked.take_if(|(pid, _)| *pid == id) {
+                edited.key_file = path;
+                changed = true;
+            }
+            let key_label = ui
+                .label(
+                    RichText::new("Key file (.ppk or OpenSSH)")
+                        .size(12.0)
+                        .color(chrome.muted),
+                )
+                .id;
+            ui.horizontal(|ui| {
+                let browse = ui.button("Browse…");
+                changed |= ui
+                    .add(
+                        TextEdit::singleline(&mut edited.key_file)
+                            .hint_text("None")
+                            .desired_width(f32::INFINITY),
+                    )
+                    .labelled_by(key_label)
+                    .changed();
+                if browse.clicked() {
+                    self.ask_key_file(id, &edited.key_file);
+                }
+            });
             if let Some(problem) = self.key_file_check(&edited.key_file) {
                 ui.label(RichText::new(problem).color(chrome.warning));
             }

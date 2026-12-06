@@ -265,6 +265,10 @@ impl App {
         self.export_sessions(None, with_logins);
     }
 
+    pub fn choose_key_file_for_test(&mut self, path: &std::path::Path) {
+        self.chosen_key_file_for_test = Some(path.to_path_buf());
+    }
+
     pub fn export_snippets_for_test(&mut self) {
         self.export_snippets();
     }
