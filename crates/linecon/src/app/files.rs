@@ -886,8 +886,12 @@ impl App {
         let Some(sftp) = self.panes.get_mut(&id).and_then(|e| e.sftp.as_mut()) else {
             return;
         };
-        if sftp.would_overwrite(&file) {
-            sftp.confirm_overwrite = Some(file);
+        if sftp.question_pending() {
+            // Say so, or the user would think it is uploading.
+            sftp.state.lock().unwrap().error =
+                Some("Answer the question above first, then upload it again.".into());
+        } else if sftp.would_overwrite(&file) {
+            sftp.ask_overwrite(file);
         } else {
             sftp.upload(&file);
         }
