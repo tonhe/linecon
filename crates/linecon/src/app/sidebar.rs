@@ -742,11 +742,7 @@ fn gear_button(ui: &mut Ui) -> egui::Response {
     );
     let (rect, response) = ui.allocate_exact_size(size, egui::Sense::click());
     response.widget_info(|| {
-        egui::WidgetInfo::labeled(
-            egui::WidgetType::Button,
-            ui.is_enabled(),
-            "Open global settings",
-        )
+        egui::WidgetInfo::labeled(egui::Role::Button, ui.is_enabled(), "Open global settings")
     });
     if ui.is_rect_visible(rect) {
         let visuals = ui.style().interact(&response);
