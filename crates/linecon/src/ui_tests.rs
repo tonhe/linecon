@@ -18912,6 +18912,17 @@ fn a_first_connection_that_fails_says_so_and_offers_try_again() {
 }
 
 #[test]
+fn a_cancelled_first_connection_says_the_session_ended_not_no_answer() {
+    let mut h = first_connection_failed("admin@127.0.0.1:2222");
+    h.state_mut().demo_closed_without_reason();
+    h.run_steps(3);
+    h.get_by_label_contains("Session ended");
+    assert!(h.query_by_label_contains("no answer").is_none());
+    assert!(h.query_by_label_contains("Couldn't connect").is_none());
+    h.get_by_label("Try again");
+}
+
+#[test]
 fn a_dropped_session_that_was_live_still_says_disconnected() {
     let mut h = Harness::builder()
         .with_size(egui::vec2(1180.0, 720.0))

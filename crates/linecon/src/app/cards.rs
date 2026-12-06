@@ -459,11 +459,18 @@ impl App {
             .ever_live
             .load(std::sync::atomic::Ordering::SeqCst);
         let can_edit = never_live && entry.typed.is_some();
-        let mut text = if never_live {
+        let mut text = if never_live && reason.is_none() {
+            // No reason means the user stopped it (a cancelled card or prompt), not that the
+            // device failed to answer.
+            format!(
+                "Session ended before it connected to {}",
+                tried_target(&entry.pane.spec.settings)
+            )
+        } else if never_live {
             format!(
                 "Couldn't connect to {}: {}",
                 tried_target(&entry.pane.spec.settings),
-                reason.as_deref().unwrap_or("no answer")
+                reason.as_deref().unwrap_or_default()
             )
         } else {
             format!(

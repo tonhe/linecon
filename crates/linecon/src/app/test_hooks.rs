@@ -386,6 +386,12 @@ impl App {
         };
     }
 
+    /// Ends the focused pane with no reason, as cancelling a card or prompt does.
+    pub fn demo_closed_without_reason(&mut self) {
+        let id = self.focused_pane().unwrap();
+        *self.panes[&id].pane.shared.status.lock().unwrap() = Status::Closed { reason: None };
+    }
+
     /// The device the focused pane will open.
     pub fn focused_serial_line_for_test(&self) -> Option<String> {
         let id = self.focused_pane()?;
