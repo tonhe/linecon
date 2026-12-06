@@ -61,6 +61,8 @@ jobs:
     runs-on: ${{ matrix.os }}
     env:
       LINECON_REQUIRE_DOCKER: ${{ matrix.require_docker }}
+      # Draft only (spec 017 T026): every steps.py script runs ten times in a row.
+      LINECON_DESKTOP_REPEAT: "10"
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - uses: dtolnay/rust-toolchain@ff7f6a3374ce205788da40198ec918bd5d67aea7 # 1.99.0
@@ -127,7 +129,6 @@ jobs:
           python3 -m venv "$RUNNER_TEMP/dialogs-venv"
           "$RUNNER_TEMP/dialogs-venv/bin/pip" install --quiet pillow pyobjc-framework-Quartz
           # Twice in a row: the second run finds nothing left by the first.
-          "$RUNNER_TEMP/dialogs-venv/bin/python" tests/desktop/mac_dialogs.py target/release/linecon dialogs-screen.png
           "$RUNNER_TEMP/dialogs-venv/bin/python" tests/desktop/mac_dialogs.py target/release/linecon dialogs-screen.png
       - name: Menu bar and shortcuts in the real window (macOS)
         if: runner.os == 'macOS'
