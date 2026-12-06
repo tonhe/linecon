@@ -313,3 +313,10 @@ painted. AccessKit refuses to attach to a window that is already showing, so the
 Drop the patch, the `[patch.crates-io]` entry and `vendor/eframe` when linecon moves to an eframe release that
 includes that change. Showing the Session Manager inside the main window was the other choice, and was not taken:
 it keeps a separate window where the platform can open one.
+
+## 2026-12-06: Ctrl+Shift+Minus is Smaller Text off macOS
+
+Bigger Text, Smaller Text and Reset Text Size use the app modifier with +, - and 0 (Ctrl+Shift off macOS, Command on
+macOS), so Ctrl+Shift+Minus no longer reaches the device on Windows and Linux. The device still gets 0x1F (Ctrl+_,
+undo in emacs) from Ctrl+/ and from Ctrl+Minus, as xterm sends it. The text size changes for one window for this run
+and is never saved.

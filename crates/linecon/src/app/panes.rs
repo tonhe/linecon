@@ -185,7 +185,9 @@ impl App {
             .session_id
             .and_then(|s| self.config.resolve(s))
             .unwrap_or_else(|| self.config.resolve_root());
-        let font_size = resolved.font_size.value as f32;
+        let delta = self.windows.get(self.current).map_or(0, |w| w.text_delta);
+        let font_size =
+            (resolved.font_size.value as f32 + f32::from(delta)).clamp(MIN_TEXT, MAX_TEXT);
         let highlight = resolved
             .highlight_keywords
             .value
