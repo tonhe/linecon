@@ -50,6 +50,7 @@ def expected():
 
 def windows_text(kind, key):
     """The shortcut as the row shows it on Windows, the way Chord::text spells it."""
+    key = {"Plus": "+", "Minus": "-"}.get(key, key)
     if kind == "Command":
         return f"Ctrl+Shift+{key}"
     if kind == "Ctrl":
