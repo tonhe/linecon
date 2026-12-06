@@ -213,6 +213,65 @@ fn split_panes_and_tabs() {
     screenshot(&mut h, "split");
 }
 
+/// Each pane of a split names its session in a strip along its top, above the terminal, so
+/// two sessions side by side can be told apart, and a click on the strip moves the keyboard
+/// there. A pane alone in its tab has no strip: the tab names it (#123).
+#[test]
+fn split_panes_name_their_sessions_above_the_terminal() {
+    let mut app = App::new(location());
+    app.add_demo_tab("alpha", None, b"AAAA");
+    let mut h = harness(app);
+    h.run_steps(3);
+    let alone = h.state().window_pane_rects_for_test(0)[0].1;
+    assert!(
+        !h.query_all_by_label("alpha")
+            .any(|n| alone.contains_rect(n.rect())),
+        "a pane alone in its tab has no strip"
+    );
+
+    h.state_mut().split_demo_named("beta", b"BBBB");
+    h.run_steps(3);
+    let rects = h.state().window_pane_rects_for_test(0);
+    assert_eq!(rects.len(), 2);
+    let mut owners = Vec::new();
+    for name in ["alpha", "beta"] {
+        let (label, pane, rect) = h
+            .query_all_by_label(name)
+            .find_map(|n| {
+                let at = n.rect();
+                rects
+                    .iter()
+                    .find(|(_, r)| r.contains_rect(at))
+                    .map(|(p, r)| (at, *p, *r))
+            })
+            .unwrap_or_else(|| panic!("{name} is named inside its pane"));
+        let terminal = h
+            .state()
+            .terminal_rect_for_test(&h.ctx, pane)
+            .expect("the pane draws a terminal");
+        assert!(
+            terminal.top() >= label.bottom() && terminal.bottom() <= rect.bottom(),
+            "{name}: the terminal {terminal:?} starts below the strip {label:?}"
+        );
+        owners.push((pane, label));
+    }
+    assert_ne!(owners[0].0, owners[1].0, "each pane names its own session");
+
+    // A click on the strip of the pane without the keyboard gives it the keyboard.
+    let focused = h.state().focused_pane_for_test();
+    let (other, strip) = *owners.iter().find(|(p, _)| Some(*p) != focused).unwrap();
+    h.get_all_by_label(if owners[0].0 == other {
+        "alpha"
+    } else {
+        "beta"
+    })
+    .find(|n| n.rect() == strip)
+    .unwrap()
+    .click();
+    h.run_steps(3);
+    assert_eq!(h.state().focused_pane_for_test(), Some(other));
+}
+
 #[test]
 fn palette_filters() {
     let mut s = sample();
