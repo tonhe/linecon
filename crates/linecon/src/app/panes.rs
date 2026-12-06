@@ -673,7 +673,7 @@ impl App {
                             .shared
                             .ever_live
                             .load(std::sync::atomic::Ordering::SeqCst);
-                        (title, entry.pane.status(), ever_live)
+                        (title, super::cards::plain_status(&entry.pane), ever_live)
                     }
                     None => (String::new(), Status::Connecting, false),
                 }
