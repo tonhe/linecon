@@ -7589,6 +7589,50 @@ fn an_ssh_config_with_only_wildcards_says_why_nothing_was_imported() {
     );
 }
 
+/// A file picked in the Import chooser comes in as the same file dropped would, with the same
+/// notice, and several can be picked at once (#232).
+#[test]
+fn a_file_picked_to_import_comes_in_as_a_dropped_one_would() {
+    let dir = drop_dir("picked");
+    let config = dir.join("ssh_config");
+    std::fs::write(
+        &config,
+        "Host a1\n  HostName 10.0.0.1\nHost a2\n  HostName 10.0.0.2\n",
+    )
+    .unwrap();
+    let notes = dir.join("notes.txt");
+    std::fs::write(&notes, "just some notes\n").unwrap();
+    let paths = [config, notes];
+    let (_, dropped_error, dropped_info) = drop_together(&paths);
+
+    let mut h = harness(App::new(location()));
+    h.run();
+    h.state_mut().choose_import_paths_for_test(&paths);
+    let ctx = h.ctx.clone();
+    h.state_mut()
+        .run_command_for_test(&ctx, crate::app::Command::ImportFiles);
+    h.run();
+    let _ = std::fs::remove_dir_all(&dir);
+    assert_eq!(
+        h.state().info_for_test(),
+        Some("Imported 2 sessions from SSH config")
+    );
+    assert_eq!(h.state().info_for_test().map(str::to_owned), dropped_info);
+    assert_eq!(h.state().error_for_test(), dropped_error);
+}
+
+/// Find or Connect offers the chooser too, for those who look there (#232).
+#[test]
+fn find_or_connect_offers_import_from_a_file() {
+    let app = App::new(location());
+    assert!(
+        app.palette_labels_for_test()
+            .iter()
+            .any(|l| l == "Import from a file\u{2026}"),
+        "Find or Connect has no import from a file"
+    );
+}
+
 #[derive(Debug)]
 struct Dropped(std::path::PathBuf);
 

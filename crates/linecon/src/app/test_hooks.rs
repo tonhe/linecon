@@ -256,6 +256,11 @@ impl App {
         self.chosen_export_path_for_test = Some(path.to_path_buf());
     }
 
+    /// The files the next Import chooser answers with. Without them it is cancelled.
+    pub fn choose_import_paths_for_test(&mut self, paths: &[std::path::PathBuf]) {
+        self.chosen_import_paths_for_test = Some(paths.to_vec());
+    }
+
     pub fn export_sessions_for_test(&mut self, with_logins: bool) {
         self.export_sessions(None, with_logins);
     }
