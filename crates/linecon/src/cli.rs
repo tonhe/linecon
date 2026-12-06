@@ -85,11 +85,7 @@ pub fn run(args: Vec<String>) -> i32 {
         return 0;
     }
     if flags.contains(&"--version") {
-        println!(
-            "linecon {} (PuTTY {})",
-            linecon_engine::VERSION,
-            linecon_engine::PUTTY_COMMIT
-        );
+        println!("{}", version_line());
         return 0;
     }
     if let Some(bad) = unknown_option(&args) {
@@ -791,6 +787,20 @@ mod target_tests {
     }
 }
 
+/// What `--version` prints. Test builds that can be pointed at another update feed say so.
+fn version_line() -> String {
+    let marker = if cfg!(feature = "update-test-feed") {
+        " (update-test-feed)"
+    } else {
+        ""
+    };
+    format!(
+        "linecon {} (PuTTY {}){marker}",
+        linecon_engine::VERSION,
+        linecon_engine::PUTTY_COMMIT
+    )
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -805,6 +815,17 @@ mod tests {
             }
         }
         text
+    }
+
+    #[test]
+    fn version_names_the_test_feed_only_in_test_builds() {
+        let line = version_line();
+        assert!(line.starts_with("linecon "), "{line}");
+        assert_eq!(
+            line.ends_with(" (update-test-feed)"),
+            cfg!(feature = "update-test-feed"),
+            "{line}"
+        );
     }
 
     #[test]

@@ -6,6 +6,11 @@ edition.workspace = true
 license.workspace = true
 repository.workspace = true
 
+[features]
+# Test builds only: lets the update check read a local feed and key from the environment.
+# No release build turns this on, and packaging/no-test-feed.sh refuses any program that has it.
+update-test-feed = []
+
 [dependencies]
 linecon-engine = { path = "../linecon-engine" }
 linecon-config = { path = "../linecon-config" }

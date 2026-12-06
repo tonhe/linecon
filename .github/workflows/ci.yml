@@ -36,6 +36,8 @@ jobs:
           LINECON_RELEASE: v0.0.0-alpha.0
       - name: Licence notices are current
         run: python3 packaging/notices.py --check
+      - name: The test build check refuses test builds
+        run: sh tests/update/no_test_feed_check.sh
 
   audit:
     runs-on: ubuntu-22.04
@@ -80,6 +82,16 @@ jobs:
         run: |
           target/release/linecon --version
           if [ "$RUNNER_OS" = Windows ]; then target/release/linecon-cli --version; fi
+      - name: The release binary has no test update hooks
+        if: runner.os == 'Linux'
+        run: |
+          sh packaging/no-test-feed.sh target/release/linecon
+          if target/release/linecon --test-update report.txt 2>err.txt; then
+            echo "a release build accepted --test-update" >&2
+            exit 1
+          fi
+          grep -q "unknown option --test-update" err.txt || { cat err.txt; exit 1; }
+          [ ! -e report.txt ] || { echo "a release build wrote a test update report" >&2; exit 1; }
       - name: Command-line tests against the release binary
         # The protocol tests above run a debug build; this is the one that ships.
         if: runner.os == 'Linux'
@@ -190,6 +202,8 @@ jobs:
           for file in linecon-windows-x64.exe linecon-windows-x64-cli.exe; do
             [ -s "dist/$file" ] || { echo "dist/$file is missing" >&2; exit 1; }
           done
+      - name: No test build ships
+        run: sh packaging/no-test-feed.sh dist/*
       - name: Sign the update manifest
         env:
           UPDATE_SIGNING_KEY: ${{ secrets.UPDATE_SIGNING_KEY }}
