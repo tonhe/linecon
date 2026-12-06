@@ -13120,7 +13120,12 @@ fn sheet_has_every_setting() {
         "Parity",
         "Flow control",
     ];
-    const SNIPPETS: &[&str] = &["Snippets"];
+    // The empty-state help is the one label an empty list always shows.
+    const SNIPPETS: &[&str] = &[if cfg!(target_os = "macos") {
+        "A snippet is a command you run often, such as `show version`. Run one from the command palette (⌘P) by typing `run`."
+    } else {
+        "A snippet is a command you run often, such as `show version`. Run one from the command palette (Ctrl+Shift+P) by typing `run`."
+    }];
     const LOGINS: &[&str] = &["All logins"];
     let sample_app = sample();
     let core_sw = sample_app.core_sw;
