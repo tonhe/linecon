@@ -164,6 +164,11 @@ pub(super) fn target_text(target: &Target, user: Option<&str>, baud: u32) -> Str
     text
 }
 
+/// Where the sidebar keeps which sessions have a transfer going, for the rows to read.
+fn transfers_key() -> egui::Id {
+    egui::Id::unique("linecon-sidebar-transfers")
+}
+
 #[allow(clippy::too_many_arguments)]
 pub(super) fn tree_rows(
     ui: &mut Ui,
@@ -205,7 +210,20 @@ pub(super) fn tree_rows(
         if let Some(text) = &address {
             response = response.on_hover_text(text);
         }
-        response.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, node.name()));
+        // A session with a file transfer going says so, whichever tab it is in.
+        let transfer = match node {
+            Node::Session(_) => ui
+                .data(|d| d.get_temp::<std::collections::HashMap<Id, String>>(transfers_key()))
+                .and_then(|m| m.get(&id).cloned()),
+            Node::Folder(_) => None,
+        };
+        response.widget_info(|| {
+            let label = match &transfer {
+                Some(t) => format!("{} ({t})", node.name()),
+                None => node.name().to_owned(),
+            };
+            egui::WidgetInfo::labeled(egui::Role::Button, true, label)
+        });
         let indent = 6.0 + depth as f32 * 14.0;
         if selected == Some(id) || marked.contains(&id) {
             ui.painter().rect_filled(rect, 6, chrome.selected);
@@ -244,6 +262,15 @@ pub(super) fn tree_rows(
                     );
                 }
             }
+        }
+        if let Some(t) = &transfer {
+            ui.painter().text(
+                pos2(rect.right() - 8.0, y),
+                egui::Align2::RIGHT_CENTER,
+                t,
+                egui::FontId::proportional(11.0),
+                chrome.accent,
+            );
         }
         let text_x = x + 14.0;
         let is_renaming = renaming.as_ref().is_some_and(|(r, _)| *r == id);
@@ -854,6 +881,18 @@ impl App {
             .values()
             .filter_map(|e| e.pane.spec.session_id)
             .collect();
+        // Which sessions have a file transfer going, for their rows to show.
+        let transfers: std::collections::HashMap<Id, String> = self
+            .panes
+            .values()
+            .filter_map(|e| {
+                Some((
+                    e.pane.spec.session_id?,
+                    super::windows::transfer_words(e.sftp.as_ref()?)?,
+                ))
+            })
+            .collect();
+        ui.data_mut(|d| d.insert_temp(transfers_key(), transfers));
         let mut actions = Vec::new();
         if let Some(id) = self.pending_delete {
             let (name, is_folder) = match self.config.find(id) {

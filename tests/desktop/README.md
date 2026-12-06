@@ -37,6 +37,11 @@ free loopback port with a throwaway host key and a throwaway local account made 
     python tests/desktop/windows_dialogs.py target/release/linecon.exe dialogs-screen.png   # pip install pywinauto pillow
     python3 tests/desktop/mac_dialogs.py target/release/linecon dialogs-screen.png          # pip install pillow pyobjc-framework-Quartz; needs sudo and Accessibility
 
+`LINECON_DIALOGS_ROUNDS=N` makes the Windows script answer the host key card with Connect once
+N times in a row, to catch a miss that happens once in many runs. When Connect once reaches no
+password prompt, the script says whether the card was still up, the session had ended, or
+neither, and prints where it clicked and the tail of the sshd log.
+
 | Check | Windows | macOS |
 |---|---|---|
 | Refused connection shows its reason | automated | automated |
