@@ -2506,6 +2506,31 @@ fn an_update_can_be_refused_and_nothing_happens() {
     assert!(h.query_by_label("linecon0 0.0.9 is available").is_none());
 }
 
+/// The update notice sits beside the terminal, never over its output.
+#[test]
+fn the_update_notice_leaves_the_terminal_uncovered() {
+    for checks in [None, Some(false)] {
+        let mut app = app_with_updates(checks);
+        app.add_demo_tab("alpha", None, b"first line\r\nsecond line\r\n");
+        app.offer_update("0.0.9", true);
+        let mut h = harness(app);
+        h.run_steps(3);
+        let pane = h.state().window_pane_rects_for_test(0)[0].1;
+        let title = if checks.is_none() {
+            "Check for updates automatically?"
+        } else {
+            "linecon0 0.0.9 is available"
+        };
+        let notice = h.get_by_label(title).rect();
+        assert!(
+            !notice.intersects(pane),
+            "{title} at {notice:?} covers the terminal at {pane:?}"
+        );
+        assert!(h.state().focused_screen_contains("second line"));
+        screenshot(&mut h, &format!("update-notice-{}", checks.is_none()));
+    }
+}
+
 /// Un-notarized Mac releases, for one, can only be installed by hand.
 #[test]
 fn an_update_that_cannot_install_offers_only_the_download_page() {

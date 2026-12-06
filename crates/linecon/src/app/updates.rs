@@ -13,6 +13,16 @@ pub(super) enum UpdateState {
     Failed(update::Offer, String),
 }
 
+/// An answer to the update notice.
+#[derive(Clone)]
+pub(super) enum UpdateChoice {
+    Automatic(bool),
+    Install(update::Offer),
+    OpenPage(String),
+    Dismiss,
+    Restart,
+}
+
 pub(super) enum UpdateEvent {
     Checked {
         manual: bool,
@@ -127,146 +137,152 @@ impl App {
         }
     }
 
-    /// The first-run question and the update offer. These take the mouse only, because
-    /// the keyboard may be in the middle of a session with a device.
-    pub(super) fn update_overlay(&mut self, ctx: &egui::Context, chrome: &Chrome) {
-        if self.update_key.is_none() {
-            return;
-        }
-        let sessions = self.panes.len();
-        let closes = match sessions {
+    /// What the update notice says, or `None` when there is nothing to show.
+    fn update_notice(&self) -> Option<(String, String)> {
+        self.update_key?;
+        let closes = match self.panes.len() {
             0 => String::new(),
             1 => " Restarting closes your 1 open session.".to_string(),
             n => format!(" Restarting closes your {n} open sessions."),
         };
-        enum Choice {
-            Automatic(bool),
-            Install(update::Offer),
-            Retry(update::Offer),
-            OpenPage(String),
-            Dismiss,
-            Restart,
-        }
-        let mut choice = None;
-        let (title, body): (String, String) = if self.config.update_checks.is_none() {
-            (
+        if self.config.update_checks.is_none() {
+            return Some((
                 "Check for updates automatically?".to_string(),
                 "linecon0 can ask GitHub for new releases when it starts. GitHub sees your IP \
                  address and this version number, and nothing else is sent. Nothing installs \
                  without you choosing to. You can change this in the palette."
                     .to_string(),
-            )
-        } else {
-            match &self.update_state {
-                UpdateState::Offered(offer) if offer.can_install => (
-                    format!("linecon0 {} is available", offer.version),
-                    format!(
-                        "You are on {}. It is checked against a signature before it \
-                         replaces anything.",
-                        linecon_engine::VERSION
-                    ),
+            ));
+        }
+        Some(match &self.update_state {
+            UpdateState::Offered(offer) if offer.can_install => (
+                format!("linecon0 {} is available", offer.version),
+                format!(
+                    "You are on {}. It is checked against a signature before it \
+                     replaces anything.",
+                    linecon_engine::VERSION
                 ),
-                UpdateState::Offered(offer) => (
-                    format!("linecon0 {} is available", offer.version),
-                    "This one has to be installed by hand from the download page.".to_string(),
-                ),
-                UpdateState::Installing(offer) => (
-                    format!("Installing linecon0 {}", offer.version),
-                    "Downloading and verifying. Your sessions keep running.".to_string(),
-                ),
-                UpdateState::Installed(offer) => (
-                    format!("linecon0 {} is ready", offer.version),
-                    format!("It starts the next time you open linecon0.{closes}"),
-                ),
-                UpdateState::Failed(offer, message) => (
-                    format!("linecon0 {} was not installed", offer.version),
-                    message.clone(),
-                ),
-                _ => return,
+            ),
+            UpdateState::Offered(offer) => (
+                format!("linecon0 {} is available", offer.version),
+                "This one has to be installed by hand from the download page.".to_string(),
+            ),
+            UpdateState::Installing(offer) => (
+                format!("Installing linecon0 {}", offer.version),
+                "Downloading and verifying. Your sessions keep running.".to_string(),
+            ),
+            UpdateState::Installed(offer) => (
+                format!("linecon0 {} is ready", offer.version),
+                format!("It starts the next time you open linecon0.{closes}"),
+            ),
+            UpdateState::Failed(offer, message) => (
+                format!("linecon0 {} was not installed", offer.version),
+                message.clone(),
+            ),
+            _ => return None,
+        })
+    }
+
+    /// The buttons the update notice offers, in reading order.
+    fn update_choices(&self) -> Vec<(&'static str, UpdateChoice)> {
+        if self.config.update_checks.is_none() {
+            return vec![
+                ("Check automatically", UpdateChoice::Automatic(true)),
+                ("Don't check", UpdateChoice::Automatic(false)),
+            ];
+        }
+        match &self.update_state {
+            UpdateState::Offered(offer) => {
+                let mut choices = Vec::new();
+                if offer.can_install {
+                    choices.push(("Update", UpdateChoice::Install(offer.clone())));
+                }
+                choices.push((
+                    "Open download page",
+                    UpdateChoice::OpenPage(offer.page.clone()),
+                ));
+                choices.push(("Later", UpdateChoice::Dismiss));
+                choices
             }
+            UpdateState::Installed(_) => vec![
+                ("Restart now", UpdateChoice::Restart),
+                ("Later", UpdateChoice::Dismiss),
+            ],
+            UpdateState::Failed(offer, _) => vec![
+                ("Try again", UpdateChoice::Install(offer.clone())),
+                (
+                    "Open download page",
+                    UpdateChoice::OpenPage(offer.page.clone()),
+                ),
+                ("Close", UpdateChoice::Dismiss),
+            ],
+            _ => Vec::new(),
+        }
+    }
+
+    /// The first-run question and the update offer, as a strip across the top of the
+    /// window in front, which pushes the terminal down rather than covering its output.
+    /// They take the mouse only, because the keyboard may be in the middle of a session
+    /// with a device.
+    pub(super) fn update_bar(&mut self, ui: &mut Ui, chrome: &Chrome) {
+        if self.drawing != self.front() {
+            return;
+        }
+        let Some((title, body)) = self.update_notice() else {
+            return;
         };
-        let screen = ctx.content_rect();
-        egui::Area::new(egui::Id::unique("linecon-update"))
-            .order(egui::Order::Foreground)
-            .fixed_pos(pos2(screen.center().x - 210.0, screen.top() + 60.0))
-            .show(ctx, |ui| {
-                Frame::popup(ui.style())
+        let choices = self.update_choices();
+        let installing = matches!(self.update_state, UpdateState::Installing(_))
+            && self.config.update_checks.is_some();
+        let mut choice = None;
+        Panel::top(("linecon-update", self.drawing))
+            .frame(
+                Frame::new()
                     .fill(chrome.raised)
-                    .inner_margin(Margin::same(14))
-                    .show(ui, |ui| {
-                        ui.set_width(400.0);
-                        ui.label(RichText::new(&title).size(15.0));
-                        ui.add_space(4.0);
+                    .inner_margin(Margin::symmetric(12, 8)),
+            )
+            .show(ui, |ui| {
+                ui.with_layout(egui::Layout::right_to_left(Align::Center), |ui| {
+                    // Right to left, so the last button goes in first.
+                    for (label, pick) in choices.iter().rev() {
+                        if ui.button(*label).clicked() {
+                            choice = Some(pick.clone());
+                        }
+                    }
+                    if installing {
+                        ui.spinner();
+                    }
+                    ui.with_layout(egui::Layout::top_down(Align::Min), |ui| {
+                        ui.label(RichText::new(&title).strong());
                         ui.label(RichText::new(&body).color(chrome.muted));
-                        ui.add_space(8.0);
-                        ui.horizontal(|ui| {
-                            if self.config.update_checks.is_none() {
-                                if ui.button("Check automatically").clicked() {
-                                    choice = Some(Choice::Automatic(true));
-                                }
-                                if ui.button("Don't check").clicked() {
-                                    choice = Some(Choice::Automatic(false));
-                                }
-                                return;
-                            }
-                            match &self.update_state {
-                                UpdateState::Offered(offer) => {
-                                    if offer.can_install && ui.button("Update").clicked() {
-                                        choice = Some(Choice::Install(offer.clone()));
-                                    }
-                                    if ui.button("Open download page").clicked() {
-                                        choice = Some(Choice::OpenPage(offer.page.clone()));
-                                    }
-                                    if ui.button("Later").clicked() {
-                                        choice = Some(Choice::Dismiss);
-                                    }
-                                }
-                                UpdateState::Installing(_) => {
-                                    ui.spinner();
-                                }
-                                UpdateState::Installed(_) => {
-                                    if ui.button("Restart now").clicked() {
-                                        choice = Some(Choice::Restart);
-                                    }
-                                    if ui.button("Later").clicked() {
-                                        choice = Some(Choice::Dismiss);
-                                    }
-                                }
-                                UpdateState::Failed(offer, _) => {
-                                    if ui.button("Try again").clicked() {
-                                        choice = Some(Choice::Retry(offer.clone()));
-                                    }
-                                    if ui.button("Open download page").clicked() {
-                                        choice = Some(Choice::OpenPage(offer.page.clone()));
-                                    }
-                                    if ui.button("Close").clicked() {
-                                        choice = Some(Choice::Dismiss);
-                                    }
-                                }
-                                _ => {}
-                            }
-                        });
                     });
+                });
             });
+        if let Some(choice) = choice {
+            let ctx = ui.ctx().clone();
+            self.run_update_choice(&ctx, choice);
+        }
+    }
+
+    pub(super) fn run_update_choice(&mut self, ctx: &egui::Context, choice: UpdateChoice) {
         match choice {
-            Some(Choice::Automatic(on)) => {
+            UpdateChoice::Automatic(on) => {
                 self.config.update_checks = Some(on);
                 self.dirty = true;
             }
-            Some(Choice::Install(offer) | Choice::Retry(offer)) => self.start_update_install(offer),
-            Some(Choice::OpenPage(page)) => {
+            UpdateChoice::Install(offer) => self.start_update_install(offer),
+            UpdateChoice::OpenPage(page) => {
                 ctx.open_url(egui::OpenUrl::new_tab(page));
                 self.update_state = UpdateState::Idle;
             }
-            Some(Choice::Dismiss) => self.update_state = UpdateState::Idle,
-            Some(Choice::Restart) => {
+            UpdateChoice::Dismiss => self.update_state = UpdateState::Idle,
+            UpdateChoice::Restart => {
                 // The new copy reads the file as soon as it starts.
                 let saved = self.can_leave(overlays::Leave::Restart);
                 if saved {
                     self.restart_after_update(ctx);
                 }
             }
-            None => {}
         }
     }
 }

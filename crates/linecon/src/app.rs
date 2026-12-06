@@ -2702,7 +2702,6 @@ impl App {
         {
             self.new_session_dialog(ctx, chrome);
         }
-        self.update_overlay(ctx, chrome);
     }
 }
 
