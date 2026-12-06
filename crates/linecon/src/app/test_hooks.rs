@@ -1158,7 +1158,13 @@ impl App {
     }
 
     pub fn import_bundle_for_test(&mut self, text: &str) {
-        self.import_bundle(text);
+        match self.add_bundle(text) {
+            Ok(notice) => {
+                self.error = None;
+                self.info = Some(notice);
+            }
+            Err(e) => self.error = Some(format!("Could not import: {e}")),
+        }
     }
 
     pub fn demo_session_login_password(&self, id: Id) -> Option<String> {

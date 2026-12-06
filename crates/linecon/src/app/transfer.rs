@@ -217,18 +217,8 @@ impl App {
         }
     }
 
-    pub(super) fn import_bundle(&mut self, text: &str) {
-        match self.add_bundle(text) {
-            Ok(notice) => {
-                self.error = None;
-                self.info = Some(notice);
-            }
-            Err(e) => self.error = Some(format!("Could not import: {e}")),
-        }
-    }
-
     /// Adds the sessions in an export and says what came in.
-    fn add_bundle(&mut self, text: &str) -> Result<String, String> {
+    pub(super) fn add_bundle(&mut self, text: &str) -> Result<String, String> {
         linecon_config::import::import_bundle(&mut self.config, text)
             .map(|result| {
                 self.selected_node = Some(result.folder);
