@@ -17055,3 +17055,24 @@ fn connect_once_is_taken_on_the_cards_first_frames() {
         );
     }
 }
+
+#[test]
+fn the_disconnected_notice_leaves_the_output_uncovered() {
+    let mut app = App::new(location());
+    app.add_demo_tab("alpha", None, b"first line\r\nsecond line\r\n");
+    app.demo_close_focused_connection();
+    let mut h = harness(app);
+    h.run_steps(3);
+    let pane = h.state().window_pane_rects_for_test(0)[0].1;
+    let notice = h.get_by_label_contains("Disconnected").rect();
+    // One row along the bottom, so nothing above it is hidden.
+    assert!(
+        notice.top() > pane.center().y,
+        "the notice starts at {} in a pane spanning {:?}",
+        notice.top(),
+        pane
+    );
+    assert!(h.state().focused_screen_contains("first line"));
+    h.get_by_label("Reconnect");
+    h.get_by_label("Close");
+}
