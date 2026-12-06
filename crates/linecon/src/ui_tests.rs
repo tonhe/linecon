@@ -9983,6 +9983,46 @@ fn files_harness() -> Harness<'static, App> {
     h
 }
 
+/// One form at a time: the next one replaces a light form, and a delete question stays.
+#[test]
+fn the_file_browser_shows_one_form_at_a_time() {
+    let mut h = files_harness();
+    h.get_by_label("New folder").click();
+    h.run_steps(3);
+    assert_eq!(h.state().files_forms_open(), (true, false));
+    h.get_by_label("vlan.dat").click_secondary();
+    h.run_steps(3);
+    h.get_by_label("Rename").click();
+    h.run_steps(3);
+    assert_eq!(
+        h.state().files_forms_open(),
+        (false, true),
+        "Rename did not close New folder"
+    );
+
+    h.get_by_label("backups").click_secondary();
+    h.run_steps(3);
+    h.get_by_label("Delete").click();
+    h.run_steps(3);
+    assert_eq!(
+        h.state().files_forms_open(),
+        (false, false),
+        "Delete did not close Rename"
+    );
+    h.get_by_label("Keep");
+
+    // The question blocks the others until it is answered.
+    h.get_by_label("New folder").click();
+    h.run_steps(3);
+    assert_eq!(h.state().files_forms_open(), (false, false));
+    h.get_by_label("Keep");
+    h.get_by_label("Keep").click();
+    h.run_steps(3);
+    h.get_by_label("New folder").click();
+    h.run_steps(3);
+    assert_eq!(h.state().files_forms_open(), (true, false));
+}
+
 /// A folder's menu offers Open and Download; a file's offers Download.
 #[test]
 fn a_folder_menu_has_open_and_download() {

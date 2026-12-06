@@ -264,7 +264,7 @@ impl App {
             {
                 if path.is_file() {
                     if sftp.would_overwrite(&path) {
-                        sftp.confirm_overwrite = Some(path);
+                        sftp.ask_overwrite(path);
                     } else {
                         sftp.upload(&path);
                     }

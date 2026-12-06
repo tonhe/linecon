@@ -531,7 +531,7 @@ impl App {
     pub fn demo_start_rename(&mut self, name: &str) {
         let id = self.focused_pane().unwrap();
         let sftp = self.panes.get_mut(&id).unwrap().sftp.as_mut().unwrap();
-        sftp.renaming = Some((name.into(), name.into()));
+        sftp.open_rename(name);
     }
 
     /// (new folder form open, rename form open) on the focused pane's file browser.

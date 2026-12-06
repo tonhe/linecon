@@ -170,7 +170,7 @@ pub(super) fn files_body(ui: &mut Ui, pane: super::PaneId, sftp: &mut SftpPane, 
                 sftp.list(&path);
             }
             if ui.button("New folder").clicked() {
-                sftp.new_folder = Some(String::new());
+                sftp.open_new_folder();
             }
         });
         if busy {
@@ -291,9 +291,9 @@ pub(super) fn files_body(ui: &mut Ui, pane: super::PaneId, sftp: &mut SftpPane, 
                         sftp.download(&entry.name, &downloads_dir());
                     }
                 } else if press(Key::F2) {
-                    sftp.renaming = Some((entry.name.clone(), entry.name.clone()));
+                    sftp.open_rename(&entry.name);
                 } else if press(Key::Delete) {
-                    sftp.confirm_delete = Some((entry.name.clone(), entry.attrs.is_dir()));
+                    sftp.ask_delete(&entry.name, entry.attrs.is_dir());
                 }
             }
         }
@@ -391,14 +391,14 @@ pub(super) fn files_body(ui: &mut Ui, pane: super::PaneId, sftp: &mut SftpPane, 
                         ui.close();
                     }
                     if ui.button("Rename").clicked() {
-                        sftp.renaming = Some((entry.name.clone(), entry.name.clone()));
+                        sftp.open_rename(&entry.name);
                         ui.close();
                     }
                     if ui
                         .button(RichText::new("Delete").color(chrome.danger))
                         .clicked()
                     {
-                        sftp.confirm_delete = Some((entry.name.clone(), is_dir));
+                        sftp.ask_delete(&entry.name, is_dir);
                         ui.close();
                     }
                 });
