@@ -1,7 +1,8 @@
 # Device lab checks
 
 CI cannot run these because the device images are licensed. Run them on a machine with netlab, containerlab and
-the images in `topology.yml`, before tagging a release.
+the images in `topology.yml`, before tagging a release. Self-update has its own check, which CI runs:
+see `tests/update/README.md`.
 
     mkdir -p ~/labs/linecon0-matrix && cp tests/lab/topology.yml ~/labs/linecon0-matrix/
     (cd ~/labs/linecon0-matrix && netlab up)
