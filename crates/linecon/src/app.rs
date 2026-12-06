@@ -678,7 +678,21 @@ pub struct App {
     claim_fresh: bool,
     imported_passwords: ImportedPasswords,
     update_state: UpdateState,
+    /// The version that ran last on this machine, from the window state file.
+    last_run_version: Option<String>,
+    /// This program's version. Tests stand in a release version.
+    running_version: String,
+    /// When the "Updated to" notice first showed, so it can go away on its own.
+    updated_shown: Option<std::time::Instant>,
+    /// The "Updated to" notice was closed or timed out.
+    updated_closed: bool,
     update_rx: Option<std::sync::mpsc::Receiver<UpdateEvent>>,
+    /// How far the running install has got.
+    update_progress: Option<update::Progress>,
+    /// Set to stop the running install before it replaces anything.
+    update_cancel: std::sync::Arc<std::sync::atomic::AtomicBool>,
+    /// The install card is put away while the download carries on.
+    update_hidden: bool,
     update_started: bool,
     /// Frames leave the update thread's result unread, so a test can hold it.
     #[cfg(test)]
@@ -782,6 +796,8 @@ pub struct App {
     /// An import with sessions that are already here, and their positions in it.
     pending_import: std::collections::VecDeque<(linecon_config::import::ImportResult, Vec<usize>)>,
     themes: Vec<Theme>,
+    /// The theme the open Theme list is on, drawn instead of the real one until it closes.
+    theme_preview: Option<String>,
     applied_chrome: Option<String>,
     /// The terminal font now installed: `None` before the first frame, `Some(None)` for the
     /// built-in font. Compared with the setting each frame.
@@ -1144,7 +1160,14 @@ impl App {
             claim_fresh: false,
             imported_passwords: ImportedPasswords::default(),
             update_state: UpdateState::Idle,
+            last_run_version: None,
+            running_version: linecon_engine::VERSION.to_string(),
+            updated_shown: None,
+            updated_closed: false,
             update_rx: None,
+            update_progress: None,
+            update_cancel: Default::default(),
+            update_hidden: false,
             update_started: false,
             #[cfg(test)]
             update_results_paused: false,
@@ -1207,6 +1230,7 @@ impl App {
             paste_confirm: None,
             pending_import: std::collections::VecDeque::new(),
             themes,
+            theme_preview: None,
             applied_chrome: None,
             installed_font: None,
             font_missing: false,
@@ -1564,13 +1588,17 @@ impl App {
             .and_then(|id| self.config.resolve(id))
             .map(|r| r.theme.value)
             .unwrap_or_else(|| self.config.resolve_root().theme.value);
-        self.theme_named(&name)
+        self.theme_named(self.theme_preview.as_deref().unwrap_or(&name))
     }
 
     fn chrome_theme(&self) -> Theme {
         let current = match self.focused_pane().and_then(|id| self.panes.get(&id)) {
             Some(entry) => self.pane_theme(&entry.pane),
-            None => self.theme_named(&self.config.resolve_root().theme.value),
+            None => self.theme_named(
+                self.theme_preview
+                    .as_deref()
+                    .unwrap_or(&self.config.resolve_root().theme.value),
+            ),
         };
         match self.config.appearance {
             Appearance::Auto => current,
@@ -2629,6 +2657,9 @@ impl App {
 
     /// Draws everything. Separate from the eframe trait so tests can drive it.
     pub fn show(&mut self, ui: &mut Ui) {
+        self.theme_preview = ui
+            .ctx()
+            .data_mut(|d| d.remove_temp::<String>(inspector::theme_preview_id()));
         let started = Instant::now();
         self.show_frame(ui);
         self.frame_stats.building += started.elapsed();
