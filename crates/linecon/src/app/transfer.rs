@@ -428,13 +428,7 @@ impl App {
     /// folder of them imports the sessions.
     pub(super) fn import_dropped_themes(&mut self, ctx: &egui::Context) {
         let dropped = ctx.input(|i| i.raw.dropped_files.clone());
-        if dropped.is_empty() {
-            return;
-        }
-        // Each file's outcome is gathered, then one report covers them all.
-        let before = (self.error.take(), self.info.take());
-        let (mut successes, mut failures) = (Vec::new(), Vec::new());
-        let mut handled = false;
+        let mut to_import = Vec::new();
         for path in dropped.into_iter().map(|f| f.path().to_path_buf()) {
             // With a file browser open, a dropped file is an upload.
             if let Some(sftp) = self
@@ -461,7 +455,18 @@ impl App {
                     continue;
                 }
             }
-            handled = true;
+            to_import.push(path);
+        }
+        self.import_paths(to_import);
+    }
+
+    /// Imports files and folders, dropped or picked, and gives one report for them all.
+    pub(super) fn import_paths(&mut self, paths: Vec<std::path::PathBuf>) {
+        if paths.is_empty() {
+            return;
+        }
+        let (mut successes, mut failures) = (Vec::new(), Vec::new());
+        for path in paths {
             self.error = None;
             self.info = None;
             let name = short_name(&path);
@@ -495,11 +500,6 @@ impl App {
             if let Some(error) = self.error.take() {
                 failures.push((path, error, unknown));
             }
-        }
-        if !handled {
-            self.error = before.0;
-            self.info = before.1;
-            return;
         }
         let (info, error) = drop_report(&successes, &failures);
         self.info = info;
@@ -556,6 +556,55 @@ impl App {
             Err(e) => {
                 self.error = Some(format!("Can't import {name}: {e}"));
                 false
+            }
+        }
+    }
+
+    /// Opens the Import chooser, which can pick several files. `take_picked_import_paths`
+    /// collects the answer.
+    pub(super) fn ask_import_paths(&mut self) {
+        if self.import_pick.is_some() {
+            return;
+        }
+        #[cfg(test)]
+        if let Some(paths) = self.chosen_import_paths_for_test.take() {
+            self.import_paths(paths);
+        }
+        #[cfg(not(test))]
+        {
+            let (tx, rx) = std::sync::mpsc::channel();
+            let ctx = self.frame_ctx.clone();
+            std::thread::spawn(move || {
+                // No filter: a SecureCRT export or an SSH config often has no extension.
+                let mut dialog = rfd::FileDialog::new().set_title("Import");
+                let start = downloads_dir();
+                if start.is_dir() {
+                    dialog = dialog.set_directory(&start);
+                }
+                if let Some(paths) = dialog.pick_files() {
+                    let _ = tx.send(paths);
+                }
+                if let Some(ctx) = ctx {
+                    ctx.request_repaint();
+                }
+            });
+            self.import_pick = Some(rx);
+        }
+    }
+
+    /// Imports what the Import chooser picked, once it has answered. A cancel says nothing.
+    pub(super) fn take_picked_import_paths(&mut self, ctx: &egui::Context) {
+        let Some(rx) = &self.import_pick else {
+            return;
+        };
+        match rx.try_recv() {
+            Ok(paths) => {
+                self.import_pick = None;
+                self.import_paths(paths);
+            }
+            Err(std::sync::mpsc::TryRecvError::Disconnected) => self.import_pick = None,
+            Err(std::sync::mpsc::TryRecvError::Empty) => {
+                ctx.request_repaint_after(std::time::Duration::from_millis(200));
             }
         }
     }

@@ -215,6 +215,7 @@
 - The Jump host field shows `user@host:port` as its hint, says user and port are optional, and explains a mistake in a sentence.
 - Tabs shortened to fit keep what tells them apart: a host name shows its first label whole (`core-switch-01` for `core-switch-01.example.net`), and other long names lose their middle, so the end still shows (#291).
 - Import errors name the file, not its whole path (the path is in the tooltip), and a file nothing can import says what can be. A .json file that is not a colour scheme says which colour was missing or that it is not valid JSON. Several files dropped together get one report that names every file that failed. An SSH config with only wildcard entries says so. Import errors have a Dismiss button and go by themselves after 30 seconds (#190 to #194, #196).
+- File, Import… opens a file chooser for anything a drop can import, and several files can be picked at once. Find or Connect has the same item ("Import from a file…"). On Windows, File also has Import PuTTY Sessions and Import KiTTY Sessions, from the registry (#232, #234).
 - Holding a file over the window outlines it and says what a drop will do: upload, import sessions, add snippets or use as a colour scheme.
 - The key passphrase prompt, in a terminal and in the file browser, says "Passphrase" and shows the key's full path when you hover the label (#312, #468).
 - A sign-in prompt answered with Remember ticked saves the username and the password to the login, and the same prompt is answered from it on reconnect (#374).

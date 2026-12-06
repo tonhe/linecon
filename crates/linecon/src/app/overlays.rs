@@ -582,6 +582,11 @@ impl App {
             Command::SetAppearance(Appearance::Dark),
         );
         add(
+            "Import from a file\u{2026}",
+            "sessions, snippets or a colour scheme",
+            Command::ImportFiles,
+        );
+        add(
             "Import ~/.ssh/config",
             "or drop session files here",
             Command::ImportSshConfig,
