@@ -380,10 +380,15 @@ impl App {
             | Command::OpenCurrentLog
             | Command::SplitRight
             | Command::SplitDown
-            | Command::NextPane
-            | Command::PreviousPane
             | Command::Search
+            | Command::Copy
             | Command::ClosePane => pane.is_some(),
+            Command::NextTab => self.tabs().len() > 1,
+            Command::NextPane | Command::PreviousPane => self.current_tab().is_some_and(|tab| {
+                let mut ids = Vec::new();
+                tab.layout.panes(&mut ids);
+                ids.len() > 1
+            }),
             Command::ToggleFiles | Command::FocusFiles => {
                 pane.is_some_and(|e| e.pane.spec.settings.get("Protocol") == Some("ssh"))
             }
