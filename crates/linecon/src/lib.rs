@@ -15,6 +15,7 @@ mod click_times;
 mod cpu_paint;
 #[cfg(not(target_os = "macos"))]
 mod cpu_window;
+mod device_names;
 mod fonts;
 mod highlight;
 mod key_passphrases;

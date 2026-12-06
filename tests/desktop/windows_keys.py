@@ -27,6 +27,10 @@ def set_clipboard(text):
     subprocess.run(["powershell", "-NoProfile", "-Command", f"Set-Clipboard -Value '{text}'"], check=True)
 
 
+def clear_clipboard():
+    subprocess.run(["powershell", "-NoProfile", "-Command", "Set-Clipboard -Value $null"], check=True)
+
+
 def screenshot(path):
     subprocess.run(
         [
@@ -88,6 +92,9 @@ def main():
         device.check("Ctrl+Insert copies and sends nothing", keys("^{INSERT}"), b"")
         device.check("Ctrl+Shift+K opens the finder, not the device", keys("^+k"), b"")
         device.check("Escape closes the finder", keys("{ESC}"), b"")
+        # With nothing on the clipboard, egui-winit gives the app no paste and drops the key.
+        clear_clipboard()
+        device.check("Ctrl+V with an empty clipboard goes to the device", keys("^v"), b"\x16")
         set_clipboard("pasted-line")
         # With text on the clipboard, which is when it could be mistaken for a paste.
         device.check("Ctrl+V goes to the device", keys("^v"), b"\x16")

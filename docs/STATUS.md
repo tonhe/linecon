@@ -180,6 +180,7 @@
 - A session's settings show SSH only for SSH sessions, and a serial session no longer shows a Login picker it would never use. Reconnect automatically moved from SSH to Connection, since it works for Telnet, Raw and serial sessions too. Saved settings are unchanged.
 - The settings sheet's header says what you are editing: a session's protocol, address and folder, how many sessions a folder holds, or that global settings apply to every session that does not set its own. A folder's Connection section has a Name field that renames it, and global settings no longer tag every row "default".
 - The settings sheet takes the keyboard when it opens. The section list is one Tab stop and Up and Down change section, Tab stays inside the sheet, and a screen reader hears it as a dialog named after what it edits, with a list of sections.
+- Two checks for accessibility (#10): the session tree works with no pointer at all (Tab reaches it, the arrows walk it, Left and Right close and open folders, Enter connects), and at 200% zoom in a 1100 by 700 window the main window, the settings sheet and the session manager keep every control inside the window and none over another. A person with a screen reader still has to try it.
 - The Logging settings show an example file name under the pattern ("Example: core-sw1-20260302-140509.log") and list the tokens one per row (#121).
 - The SSH settings explain the Port forwards box (L, R and D, with an example) and what Legacy algorithms allows (#122).
 - Screen readers can read the Session Manager window. Before, only the main window had an accessibility tree, so the Session Manager was an empty window to them (#532).
@@ -251,7 +252,7 @@
 - PuTTY does not read ~/.ssh/config. Use the import command.
 - Windows and macOS do not run the Docker legacy test, because hosted runners lack a Linux
   container runtime. They run the loopback tests, and the protocol code is shared.
-- On Windows, Ctrl+V with an empty clipboard sends nothing: egui-winit drops the key.
+- On Windows, Ctrl+V with an empty clipboard reaches the device: egui-winit drops the press, so the release of V stands in for it (only caught while Ctrl is still held).
 - The system clipboard on macOS awaits confirmation on a build that has the clipboard fix.
 - OS secret stores are only automatically tested on Windows. Keychain is confirmed by hand on a real Mac: a saved
   login appears under the service `linecon0` in the login keychain. secret-service needs a logged-in desktop session.
@@ -280,11 +281,12 @@
 - The "Open ... again" offer brings the window back as it was: the same tabs in order, their splits and sizes, two panes on one saved session, and quick connections by host and user (never a password). If a pane cannot come back, a line under the offer says how many (#276).
 - File > Reopen Closed Tab (Ctrl+Shift+Alt+T, Cmd+Shift+T on macOS, and in the palette) brings back the tab closed last, with its splits, sizes and focused pane, reconnecting each pane. It steps back through the last ten closed tabs, including the tabs of a closed window. A quick serial line comes back with its speed and parity. A pane whose saved session was deleted is left out and the window says how many. Nothing is written to disk and no password is kept (#244).
 - The open tab and its close button are brought back into view when the tab row gets narrower (a smaller window, a wider sidebar), and the all-tabs list opens scrolled to the open tab (#289, #290).
+- The open tab is filled with its terminal's background and underlined, and a tab's close button sits just after its title. Other tabs show their close button only while the pointer is over them (#128).
 - Choosing a theme in the palette says "Global theme is now ..." and names the open session when it keeps another theme, and from where. Dropping a colour scheme says it was added or updated and made the global theme (#285, #288).
 - Choosing a theme in the palette says "Global theme is now ..." and names the open session when it keeps another theme, and from where. Dropping a colour scheme says it was added or updated and made the global theme (#285, #288).
 - The palette lists "Theme for this session: ..." (sets that session's own theme) next to "Global theme: ...", and only the global ones when no session is open. The theme in use in each list is marked "(in use)" (#285).
 - Global settings, Terminal lists the imported colour schemes with a Remove button each and an Open themes folder button. Removing one that is in use asks first and says how many, and they go back to their inherited theme and the global theme to the default. Each also has a Rename button: the name changes in the saved file and in everything that used it (#287).
-- The Theme list shows a swatch of each theme (background, text, red, green, yellow, blue) and marks it Light or Dark. The palette's theme entries say Light or Dark too, so searching "dark" finds them. Moving through the open list with the arrow keys previews each theme in the terminal; Esc puts the old one back and Enter keeps the new one (#286). Previewing on mouse hover is not done.
+- The Theme list shows a swatch of each theme (background, text, red, green, yellow, blue) and marks it Light or Dark. The palette's theme entries show the same swatch and say Light or Dark too, so searching "dark" finds them. Moving through the open list with the arrow keys or the pointer previews each theme in the terminal; Esc puts the old one back and Enter or a click keeps the new one (#286).
 - Terminal setting "Backspace sends": Delete (^?, the default) or Ctrl+H (^H), global, per folder or per session. Ctrl+Backspace sends the other one (#308).
 - Terminal setting "Backspace sends": Delete (^?, the default) or Ctrl+H (^H), global, per folder or per session. Ctrl+Backspace sends the other one (#308). The PuTTY, KiTTY and SecureCRT importers carry over a Ctrl+H choice.
 - Terminal setting "Right-click": Paste (the default) or a menu with Copy and Paste, global, per folder or per session (#307). Backspace sends and Right-click follow a change at once in open sessions.
@@ -318,4 +320,5 @@
 - With no saved sessions the sidebar shows New session and Import… buttons under the text, and the first screen says to choose + then New session (#126).
 - In settings, each on/off setting is one row with its checkbox beside the words, and clicking the words toggles it (#105).
 - On Windows and Linux the menu titles are plain text with a highlight on hover, not bordered buttons (#109)
+- On Windows and Linux, About is the last item of Help, Import SSH Config ends in an ellipsis like the other chooser items, Quit shows Ctrl+Shift+Q and works, and the menus are wide enough to keep shortcuts clear of their labels (#110)
 - The search bar shows which match you are on and how many there are ("2 of 17") or "No matches", and its buttons have tooltips and names: Previous match (Shift+Enter), Next match (Enter), Close search (Esc) (#125).

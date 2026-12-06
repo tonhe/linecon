@@ -186,6 +186,12 @@ def passphrase():
     if "passphrase" in screen_text().lower():
         shot("passphrase")
         typed("lab-passphrase")
+        # A new passphrase is asked twice (#658). The second field sits just under its label.
+        _, x, y = locate("again")
+        click_xy(x, y + 27)
+        typed("lab-passphrase")
+        shot("passphrase-twice")
+        # Return presses Set passphrase, the main button, once the two match.
         key("Return")
         gone("Choose a passphrase")
     wait("osxe")
@@ -687,13 +693,21 @@ def delete():
     click_xy(x, y, button=3)
     time.sleep(0.5)
     shot("context-menu")
-    click("Delete")
+    # The text reader cannot see the red Delete on dark (#685), so use the Del key on the
+    # row instead. A click puts the keyboard on the row; on a folder it also closes it.
+    key("Escape")
+    click_xy(x, y)
+    key("Delete")
     # A folder's delete question says what goes with it (#418).
     wait("cannot be undone")
     shot("delete-confirm")
     click("Keep")
     gone("cannot be undone")
     assert "Quick sessions" in read_config()
+    # Open the folder again for the restart step.
+    time.sleep(0.5)
+    click_xy(x, y)
+    wait("core-router")
 
 
 @step("after a restart the saved login connects with no password prompt")

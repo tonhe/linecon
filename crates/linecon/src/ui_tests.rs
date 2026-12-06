@@ -528,6 +528,48 @@ fn every_builtin_theme_renders() {
     }
 }
 
+/// Steps `h` until the focused terminal shows `text`. Every session in the process shares
+/// one engine thread, and time it spends on other tests' work does not count against
+/// `patience`.
+fn wait_for_screen(h: &mut Harness<'_, App>, text: &str, patience: std::time::Duration) {
+    let mut patience = crate::test_wait::Patience::new(patience);
+    while !h.state().focused_screen_contains(text) {
+        assert!(patience.left(), "never showed {text}");
+        h.step();
+        std::thread::sleep(std::time::Duration::from_millis(20));
+    }
+}
+
+/// Output still reaches the screen in time while another test holds the engine thread.
+#[test]
+fn waiting_for_output_outlasts_a_held_engine() {
+    use std::io::Write;
+    use std::time::Duration;
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let port = listener.local_addr().unwrap().port();
+    let (accepted, go) = (std::sync::mpsc::channel(), std::sync::mpsc::channel::<()>());
+    std::thread::spawn(move || {
+        let (mut stream, _) = listener.accept().unwrap();
+        accepted.0.send(()).unwrap();
+        go.1.recv().unwrap();
+        stream.write_all(b"ready\r\n").unwrap();
+        std::thread::sleep(Duration::from_secs(30));
+    });
+    let mut app = App::new(location());
+    app.quick_open(&format!("raw://127.0.0.1:{port}"));
+    let mut h = harness(app);
+    let mut patience = crate::test_wait::Patience::new(Duration::from_secs(20));
+    while accepted.1.try_recv().is_err() {
+        assert!(patience.left(), "never connected");
+        h.step();
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    // The output arrives while the engine is busy elsewhere, so it waits for the hold.
+    hold_the_engine(Duration::from_secs(6));
+    go.0.send(()).unwrap();
+    wait_for_screen(&mut h, "ready", Duration::from_secs(5));
+}
+
 /// Keys pressed in the window reach a real connection, and its output reaches
 /// the grid. This goes through the whole stack, PuTTY included.
 #[test]
@@ -551,15 +593,7 @@ fn typing_reaches_the_peer_and_output_reaches_the_screen() {
     let mut app = App::new(location());
     app.quick_open(&format!("raw://127.0.0.1:{port}"));
     let mut h = harness(app);
-    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(20);
-    while !h.state().focused_screen_contains("ready") {
-        assert!(
-            std::time::Instant::now() < deadline,
-            "output never reached the grid"
-        );
-        h.step();
-        std::thread::sleep(std::time::Duration::from_millis(20));
-    }
+    wait_for_screen(&mut h, "ready", std::time::Duration::from_secs(20));
     h.step();
     h.key_press_modifiers(egui::Modifiers::CTRL, egui::Key::Z);
     h.key_press(egui::Key::ArrowUp);
@@ -582,7 +616,7 @@ fn saved_password_logs_in_without_asking() {
     use linecon_engine::HostKeyVerdict;
     use std::process::Command;
     use std::sync::Arc;
-    use std::time::{Duration, Instant};
+    use std::time::Duration;
     use zeroize::Zeroizing;
 
     let docker = |args: &[&str]| -> Option<String> {
@@ -668,9 +702,9 @@ fn saved_password_logs_in_without_asking() {
 
     // Right password: only the host key is asked.
     let pane = run("lab-password");
-    let deadline = Instant::now() + Duration::from_secs(30);
+    let mut patience = crate::test_wait::Patience::new(Duration::from_secs(30));
     loop {
-        assert!(Instant::now() < deadline, "never went live");
+        assert!(patience.left(), "never went live");
         let pending = pane.shared.pending.lock().unwrap().clone();
         match pending {
             Some(Pending::HostKey(_)) => pane.answer_hostkey(HostKeyVerdict::AcceptOnce),
@@ -686,9 +720,9 @@ fn saved_password_logs_in_without_asking() {
 
     // Wrong password: tried once, then the user is asked.
     let pane = run("wrong-password");
-    let deadline = Instant::now() + Duration::from_secs(30);
+    let mut patience = crate::test_wait::Patience::new(Duration::from_secs(30));
     loop {
-        assert!(Instant::now() < deadline, "the user was never asked");
+        assert!(patience.left(), "the user was never asked");
         let pending = pane.shared.pending.lock().unwrap().clone();
         match pending {
             Some(Pending::HostKey(_)) => pane.answer_hostkey(HostKeyVerdict::AcceptOnce),
@@ -784,9 +818,9 @@ fn stop_retrying_keeps_the_tab_and_ends_the_countdown() {
     h.run_steps(3);
     h.state_mut().quick_open(&format!("raw://127.0.0.1:{port}"));
     h.state_mut().set_focused_auto_reconnect_for_test();
-    let deadline = Instant::now() + Duration::from_secs(20);
+    let mut patience = crate::test_wait::Patience::new(Duration::from_secs(20));
     while !h.state().focused_retry_pending_for_test() {
-        assert!(Instant::now() < deadline, "no retry was ever scheduled");
+        assert!(patience.left(), "no retry was ever scheduled");
         h.step();
         std::thread::sleep(Duration::from_millis(20));
     }
@@ -813,9 +847,9 @@ fn stop_retrying_keeps_the_tab_and_ends_the_countdown() {
     assert!(h.state().focused_screen_contains("last words"));
     // Reconnecting by hand turns retrying back on.
     h.get_by_label("Reconnect").click();
-    let deadline = Instant::now() + Duration::from_secs(10);
+    let mut patience = crate::test_wait::Patience::new(Duration::from_secs(10));
     while rx.try_recv().is_err() {
-        assert!(Instant::now() < deadline, "Reconnect did not connect");
+        assert!(patience.left(), "Reconnect did not connect");
         h.step();
         std::thread::sleep(Duration::from_millis(20));
     }
@@ -825,8 +859,23 @@ fn stop_retrying_keeps_the_tab_and_ends_the_countdown() {
 /// connection must still come back then, not wait for the window to be shown again.
 #[test]
 fn a_dropped_connection_reconnects_while_the_window_is_hidden() {
+    reconnects_while_hidden(
+        std::time::Duration::from_secs(20),
+        std::time::Duration::ZERO,
+    );
+}
+
+/// Every session in the process shares one engine thread, and other tests hold it. Time it
+/// spends on their work must not count against the wait for the reconnect.
+#[test]
+fn a_dropped_connection_reconnects_while_hidden_and_the_engine_is_held() {
+    use std::time::Duration;
+    reconnects_while_hidden(Duration::from_secs(5), Duration::from_secs(6));
+}
+
+fn reconnects_while_hidden(patience: std::time::Duration, engine_held: std::time::Duration) {
     use std::io::Write;
-    use std::time::{Duration, Instant};
+    use std::time::Duration;
     let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
     let port = listener.local_addr().unwrap().port();
     let (tx, rx) = std::sync::mpsc::channel();
@@ -851,26 +900,63 @@ fn a_dropped_connection_reconnects_while_the_window_is_hidden() {
     let root = input.viewports.entry(egui::ViewportId::ROOT).or_default();
     root.minimized = Some(false);
     root.occluded = Some(true);
-    let mut frame = eframe::Frame::_new_kittest();
-    let deadline = Instant::now() + Duration::from_secs(20);
-    while rx.try_recv().is_err() {
-        assert!(Instant::now() < deadline, "never reconnected while hidden");
-        let _ = ctx.run_logic(&input, |ctx| {
-            eframe::App::logic(h.state_mut(), ctx, &mut frame);
-        });
-        std::thread::sleep(Duration::from_millis(20));
+    let h = std::cell::RefCell::new(h);
+    let frame = std::cell::RefCell::new(eframe::Frame::_new_kittest());
+    let held = std::cell::Cell::new(false);
+    crate::test_wait::wait_for(
+        patience,
+        &|| "never reconnected while hidden".to_string(),
+        &|| {
+            if rx.try_recv().is_ok() {
+                return true;
+            }
+            let mut h = h.borrow_mut();
+            // The hold starts once the drop is seen, so the reconnect queues behind it.
+            if !held.get() && h.state().focused_retry_pending_for_test() {
+                held.set(true);
+                hold_the_engine(engine_held);
+            }
+            let _ = ctx.run_logic(&input, |ctx| {
+                eframe::App::logic(h.state_mut(), ctx, &mut frame.borrow_mut());
+            });
+            std::thread::sleep(Duration::from_millis(20));
+            false
+        },
+    );
+}
+
+/// Holds the shared engine thread from another thread, as a test running alongside does.
+fn hold_the_engine(time: std::time::Duration) {
+    if time.is_zero() {
+        return;
     }
+    std::thread::spawn(move || linecon_engine::stall_for_test(time));
+    std::thread::sleep(std::time::Duration::from_millis(100));
 }
 
 /// A console server dropping the connection comes back by itself.
 #[test]
 fn a_dropped_connection_reconnects_when_asked_to() {
+    reconnects_when_asked_to(
+        std::time::Duration::from_secs(20),
+        std::time::Duration::ZERO,
+    );
+}
+
+/// As above, while another test holds the engine thread.
+#[test]
+fn a_dropped_connection_reconnects_while_the_engine_is_held() {
+    use std::time::Duration;
+    reconnects_when_asked_to(Duration::from_secs(5), Duration::from_secs(6));
+}
+
+fn reconnects_when_asked_to(patience: std::time::Duration, engine_held: std::time::Duration) {
     use crate::pane::{Pane, PaneSpec, Status};
     use linecon_engine::algorithms::AlgorithmPolicy;
     use linecon_engine::settings::Settings;
     use std::io::Write;
     use std::sync::Arc;
-    use std::time::{Duration, Instant};
+    use std::time::Duration;
 
     let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
     let port = listener.local_addr().unwrap().port();
@@ -899,8 +985,7 @@ fn a_dropped_connection_reconnects_when_asked_to() {
         trust_new_host_keys: false,
         password: None,
     };
-    let mut pane = Pane::new(spec, Arc::new(|| {}));
-    let deadline = Instant::now() + Duration::from_secs(20);
+    let pane = std::cell::RefCell::new(Pane::new(spec, Arc::new(|| {})));
     let sees = |pane: &Pane, text: &str| {
         pane.shared
             .core
@@ -910,15 +995,25 @@ fn a_dropped_connection_reconnects_when_asked_to() {
             .iter()
             .any(|l| l.contains(text))
     };
-    while !sees(&pane, "second") {
-        assert!(
-            Instant::now() < deadline,
-            "never reconnected: {:?}",
-            pane.status()
-        );
-        pane.tick_reconnect();
-        std::thread::sleep(Duration::from_millis(50));
-    }
+    // The hold starts once the drop is seen, so the reconnect queues behind it.
+    let held = std::cell::Cell::new(false);
+    crate::test_wait::wait_for(
+        patience,
+        &|| format!("never reconnected: {:?}", pane.borrow().status()),
+        &|| {
+            if sees(&pane.borrow(), "second") {
+                return true;
+            }
+            if !held.get() && matches!(pane.borrow().status(), Status::Closed { .. }) {
+                held.set(true);
+                hold_the_engine(engine_held);
+            }
+            pane.borrow_mut().tick_reconnect();
+            std::thread::sleep(Duration::from_millis(50));
+            false
+        },
+    );
+    let pane = pane.into_inner();
     // What came before the drop is still on screen.
     assert!(sees(&pane, "first"));
     assert_eq!(pane.status(), Status::Live);
@@ -931,7 +1026,7 @@ fn legacy_toggle_reaches_an_ssh1_only_device() {
     use linecon_engine::HostKeyVerdict;
     use std::process::Command;
     use std::sync::Arc;
-    use std::time::{Duration, Instant};
+    use std::time::Duration;
     use zeroize::Zeroizing;
 
     let docker = |args: &[&str]| -> Option<String> {
@@ -1009,13 +1104,9 @@ fn legacy_toggle_reaches_an_ssh1_only_device() {
         })),
     };
     let mut pane = Pane::new(spec, Arc::new(|| {}));
-    let deadline = Instant::now() + Duration::from_secs(30);
+    let mut patience = crate::test_wait::Patience::new(Duration::from_secs(30));
     while pane.status() != Status::Live {
-        assert!(
-            Instant::now() < deadline,
-            "never connected: {:?}",
-            pane.status()
-        );
+        assert!(patience.left(), "never connected: {:?}", pane.status());
         let pending = pane.shared.pending.lock().unwrap().clone();
         if let Some(Pending::HostKey(_)) = pending {
             pane.answer_hostkey(HostKeyVerdict::AcceptOnce);
@@ -1344,7 +1435,7 @@ fn file_browser_moves_files_against_the_legacy_server() {
     use linecon_engine::HostKeyVerdict;
     use std::process::Command;
     use std::sync::Arc;
-    use std::time::{Duration, Instant};
+    use std::time::Duration;
     use zeroize::Zeroizing;
 
     let docker = |args: &[&str]| -> Option<String> {
@@ -1409,9 +1500,9 @@ fn file_browser_moves_files_against_the_legacy_server() {
         Arc::new(|| {}),
     );
     let wait_idle = |pane: &mut SftpPane| {
-        let deadline = Instant::now() + Duration::from_secs(30);
+        let mut patience = crate::test_wait::Patience::new(Duration::from_secs(30));
         loop {
-            assert!(Instant::now() < deadline, "the browser never settled");
+            assert!(patience.left(), "the browser never settled");
             let question = pane.state.lock().unwrap().question.clone();
             match question {
                 Some(Question::HostKey(_)) => pane.answer_host_key(HostKeyVerdict::AcceptOnce),
@@ -2712,7 +2803,7 @@ fn real_devices_through_the_window_path() {
     use crate::pane::{Pane, PaneSpec, Status};
     use linecon_engine::HostKeyVerdict;
     use std::sync::Arc;
-    use std::time::{Duration, Instant};
+    use std::time::Duration;
     use zeroize::Zeroizing;
 
     let lab = std::env::var("LINECON_LAB").expect("LINECON_LAB=name,host,user,password;...");
@@ -2745,9 +2836,9 @@ fn real_devices_through_the_window_path() {
         };
         assert!(!spec.accept_weak, "this must test default settings");
         let pane = Pane::new(spec, Arc::new(|| {}));
-        let deadline = Instant::now() + Duration::from_secs(40);
+        let mut patience = crate::test_wait::Patience::new(Duration::from_secs(40));
         while pane.status() != Status::Live {
-            assert!(Instant::now() < deadline, "{name}: {:?}", pane.status());
+            assert!(patience.left(), "{name}: {:?}", pane.status());
             let pending = pane.shared.pending.lock().unwrap().clone();
             match pending {
                 Some(Pending::HostKey(_)) => pane.answer_hostkey(HostKeyVerdict::AcceptOnce),
@@ -2762,13 +2853,13 @@ fn real_devices_through_the_window_path() {
             std::thread::sleep(Duration::from_millis(20));
         }
         pane.send(b"show version\r");
-        let deadline = Instant::now() + Duration::from_secs(20);
+        let mut patience = crate::test_wait::Patience::new(Duration::from_secs(20));
         let shown = loop {
             let text = pane.shared.core.lock().unwrap().text_with_scrollback(500);
             if text.to_lowercase().contains("version") && text.lines().count() > 3 {
                 break text;
             }
-            assert!(Instant::now() < deadline, "{name} showed: {text}");
+            assert!(patience.left(), "{name} showed: {text}");
             std::thread::sleep(Duration::from_millis(50));
         };
         println!(
@@ -4167,8 +4258,8 @@ fn a_failed_lookup_closes_only_that_session() {
         "connect waited for the lookup"
     );
     assert_eq!(pane.status(), Status::Connecting);
-    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(20);
-    while pane.status() == Status::Connecting && std::time::Instant::now() < deadline {
+    let mut patience = crate::test_wait::Patience::new(std::time::Duration::from_secs(20));
+    while pane.status() == Status::Connecting && patience.left() {
         pane.tick_reconnect();
         std::thread::sleep(std::time::Duration::from_millis(20));
     }
@@ -4236,8 +4327,8 @@ fn a_jump_host_is_looked_up_before_the_shared_thread_sees_it() {
     let mut pane = Pane::new(spec, std::sync::Arc::new(|| {}));
     pane.look_up = no_such_host;
     pane.connect();
-    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(20);
-    while pane.status() == Status::Connecting && std::time::Instant::now() < deadline {
+    let mut patience = crate::test_wait::Patience::new(std::time::Duration::from_secs(20));
+    while pane.status() == Status::Connecting && patience.left() {
         pane.tick_reconnect();
         std::thread::sleep(std::time::Duration::from_millis(20));
     }
@@ -4677,12 +4768,16 @@ fn the_arrows_walk_the_menu_bar_and_enter_runs_an_item() {
     h.key_press(egui::Key::ArrowDown);
     h.run_steps(4);
     assert!(
-        menu_item_has_keyboard(&h, "About linecon0"),
+        menu_item_has_keyboard(&h, "Global settings"),
         "Down did not open File on its first item"
     );
     h.key_press(egui::Key::Enter);
     h.run_steps(4);
-    assert!(h.state().about_open_for_test());
+    assert_eq!(
+        h.state().settings_open_for_test(),
+        Some(None),
+        "Enter on Global settings did not open the global settings"
+    );
     assert!(h.state().focused_sent_for_test().is_empty());
 }
 
@@ -4697,7 +4792,7 @@ fn enter_on_a_menu_title_opens_it_on_its_first_item() {
     h.run_steps(3);
     h.key_press(egui::Key::Enter);
     h.run_steps(4);
-    assert!(menu_item_has_keyboard(&h, "About linecon0"));
+    assert!(menu_item_has_keyboard(&h, "Global settings"));
     assert!(h.state().focused_sent_for_test().is_empty());
 }
 
@@ -5336,7 +5431,7 @@ fn the_trust_setting_only_covers_new_hosts() {
     use linecon_engine::HostKeyVerdict;
     use std::process::Command;
     use std::sync::Arc;
-    use std::time::{Duration, Instant};
+    use std::time::Duration;
     use zeroize::Zeroizing;
 
     /// Remembers keys, and claims anything at this address has changed.
@@ -5432,9 +5527,9 @@ fn the_trust_setting_only_covers_new_hosts() {
     };
 
     let pane = run("127.0.0.1");
-    let deadline = Instant::now() + Duration::from_secs(30);
+    let mut patience = crate::test_wait::Patience::new(Duration::from_secs(30));
     while pane.status() != Status::Live {
-        assert!(Instant::now() < deadline, "{:?}", pane.status());
+        assert!(patience.left(), "{:?}", pane.status());
         assert!(
             pane.shared.pending.lock().unwrap().is_none(),
             "a new host was asked about"
@@ -5448,10 +5543,10 @@ fn the_trust_setting_only_covers_new_hosts() {
     drop(pane);
 
     let pane = run("127.0.0.2");
-    let deadline = Instant::now() + Duration::from_secs(30);
+    let mut patience = crate::test_wait::Patience::new(Duration::from_secs(30));
     loop {
         assert!(
-            Instant::now() < deadline,
+            patience.left(),
             "never asked about a changed key: {:?}",
             pane.status()
         );
@@ -5912,9 +6007,9 @@ fn the_first_key_after_a_field_closes_reaches_the_device() {
     h.run_steps(3);
     h.state_mut().quick_open(&format!("raw://127.0.0.1:{port}"));
     // A busy machine can take a while to connect, and typing before then proves nothing.
-    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(20);
+    let mut patience = crate::test_wait::Patience::new(std::time::Duration::from_secs(20));
     while rx.try_recv().is_err() {
-        assert!(std::time::Instant::now() < deadline, "never connected");
+        assert!(patience.left(), "never connected");
         h.step();
         std::thread::sleep(std::time::Duration::from_millis(20));
     }
@@ -6560,12 +6655,7 @@ fn alt_and_a_letter_reaches_the_peer_once() {
     let mut app = App::new(location());
     app.quick_open(&format!("raw://127.0.0.1:{port}"));
     let mut h = harness(app);
-    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(20);
-    while !h.state().focused_screen_contains("ready") {
-        assert!(std::time::Instant::now() < deadline, "never connected");
-        h.step();
-        std::thread::sleep(std::time::Duration::from_millis(20));
-    }
+    wait_for_screen(&mut h, "ready", std::time::Duration::from_secs(20));
     h.step();
     // What egui-winit hands over for Alt+B: the key, then the letter as text.
     h.event(egui::Event::Key {
@@ -6706,6 +6796,159 @@ fn the_session_tree_works_from_the_keyboard() {
     h.run_steps(2);
     press(&mut h, egui::Key::Enter);
     assert_eq!(h.state().tab_count_for_test(), 1, "Enter connects");
+}
+
+/// #10: the whole sidebar tree with no pointer at all. Tab reaches it, the arrows walk folders
+/// and sessions, Left and Right close and open a folder, Enter connects.
+#[test]
+fn the_sidebar_tree_works_with_no_pointer_at_all() {
+    let s = sample();
+    let core_sw2 = session_named(&s.app, "core-sw2").unwrap();
+    let edge_rtr1 = session_named(&s.app, "edge-rtr1").unwrap();
+    let mut h = harness(s.app);
+    h.run_steps(3);
+    let press = |h: &mut Harness<'static, App>, key| {
+        h.key_press(key);
+        h.run_steps(3);
+    };
+    let selected = |h: &Harness<'static, App>| {
+        let id = h.state().selected_for_test()?;
+        Some(h.state().config_for_test().find(id)?.name().to_string())
+    };
+
+    // Tab from the start of the window until a row of the tree has the keyboard.
+    let rows = [
+        "Datacenter",
+        "Core switches",
+        "core-sw1",
+        "core-sw2",
+        "Edge",
+        "Branch office",
+    ];
+    let mut reached = false;
+    for _ in 0..40 {
+        if rows
+            .iter()
+            .any(|r| h.query_by_label(r).is_some() && has_keyboard(&h, r))
+        {
+            reached = true;
+            break;
+        }
+        press(&mut h, egui::Key::Tab);
+    }
+    assert!(reached, "Tab never reached the session tree");
+
+    // Home goes to the first row, then the arrows walk down through folders and sessions.
+    press(&mut h, egui::Key::Home);
+    assert_eq!(selected(&h).as_deref(), Some("Datacenter"));
+    assert!(has_keyboard(&h, "Datacenter"), "the keyboard follows");
+    press(&mut h, egui::Key::ArrowDown);
+    assert_eq!(selected(&h).as_deref(), Some("Core switches"));
+    press(&mut h, egui::Key::ArrowDown);
+    assert_eq!(selected(&h).as_deref(), Some("core-sw1"));
+    press(&mut h, egui::Key::ArrowDown);
+    assert_eq!(h.state().selected_for_test(), Some(core_sw2));
+    press(&mut h, egui::Key::ArrowDown);
+    assert_eq!(selected(&h).as_deref(), Some("Edge"));
+
+    // Left closes an open folder, Right opens it again.
+    press(&mut h, egui::Key::ArrowLeft);
+    assert!(
+        h.query_by_label("edge-rtr1").is_none(),
+        "Left did not close Edge"
+    );
+    press(&mut h, egui::Key::ArrowRight);
+    assert!(
+        h.query_by_label("edge-rtr1").is_some(),
+        "Right did not open Edge"
+    );
+    assert_eq!(selected(&h).as_deref(), Some("Edge"));
+
+    // Right again steps inside, and Enter connects the session.
+    press(&mut h, egui::Key::ArrowRight);
+    assert_eq!(h.state().selected_for_test(), Some(edge_rtr1));
+    assert_eq!(h.state().tab_count_for_test(), 0);
+    press(&mut h, egui::Key::Enter);
+    assert_eq!(h.state().tab_count_for_test(), 1, "Enter did not connect");
+}
+
+/// #10: at 200% (Ctrl/Cmd and + twice over, as a person with low vision would) the window,
+/// the settings sheet and the session manager still lay out inside the screen.
+#[test]
+fn at_200_percent_zoom_the_main_window_settings_and_manager_fit() {
+    use egui_kittest::kittest::{NodeT, Queryable};
+    let s = sample();
+    // A 1100 x 700 window at 200% is 550 x 350 points.
+    let mut h = Harness::builder()
+        .with_size(egui::vec2(550.0, 350.0))
+        .with_pixels_per_point(4.0)
+        .with_max_steps(8)
+        .build_ui_state(|ui, app: &mut App| app.show(ui), s.app);
+    h.run_steps(3);
+    let screen = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(550.0, 350.0));
+    // Scrolling lists run past the bottom on purpose, so only the sideways edge is held to
+    // the screen, and no two visible controls overlap.
+    let probe = |h: &Harness<'static, App>, what: &str, behind: &[(String, egui::Rect)]| {
+        use egui::accesskit::Role;
+        let mut seen: Vec<(String, egui::Rect)> = Vec::new();
+        for n in h.query_all(egui_kittest::kittest::By::new()) {
+            let node = n.accesskit_node();
+            if node.raw_bounds().is_none() {
+                continue;
+            }
+            let label = node.label().unwrap_or_default();
+            let r = n.rect();
+            if label.is_empty()
+                || r.width() <= 0.0
+                || r.height() <= 0.0
+                || label.starts_with("Resize window")
+            {
+                continue;
+            }
+            assert!(
+                r.left() >= -1.0 && r.right() <= screen.right() + 1.0,
+                "{what}: {label:?} runs off the side: {r:?}"
+            );
+            let control = matches!(
+                node.role(),
+                Role::Button | Role::CheckBox | Role::TextInput | Role::ComboBox | Role::Switch
+            );
+            let behind = behind.iter().any(|(l, b)| *l == label && *b == r);
+            if control && !behind && screen.expand(1.0).contains_rect(r) {
+                seen.push((label.to_string(), r));
+            }
+        }
+        for (i, (la, ra)) in seen.iter().enumerate() {
+            for (lb, rb) in &seen[i + 1..] {
+                let both = ra.intersect(*rb);
+                assert!(
+                    both.width() <= 1.0 || both.height() <= 1.0,
+                    "{what}: {la:?} {ra:?} overlaps {lb:?} {rb:?}"
+                );
+            }
+        }
+        seen
+    };
+    // What the main window shows stays put behind a sheet or the manager, so it is not
+    // compared with them.
+    let main = probe(&h, "main", &[]);
+    assert!(main.len() > 3, "the main window shows few controls");
+    let ctx = h.ctx.clone();
+    h.state_mut()
+        .run_command_for_test(&ctx, crate::app::Command::GlobalSettings);
+    h.run_steps(3);
+    assert!(
+        probe(&h, "settings", &main).len() > 3,
+        "the settings sheet shows few controls"
+    );
+    h.get_by_label("Close settings").click();
+    h.run_steps(3);
+    h.state_mut().open_manager_for_test();
+    h.run_steps(3);
+    assert!(
+        probe(&h, "manager", &main).len() > 3,
+        "the session manager shows few controls"
+    );
 }
 
 #[test]
@@ -7442,12 +7685,7 @@ fn quick_ctrl_insert_copies_and_ctrl_v_with_a_picture_still_reaches_the_peer() {
     let mut app = App::new(location());
     app.quick_open(&format!("raw://127.0.0.1:{port}"));
     let mut h = harness(app);
-    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(20);
-    while !h.state().focused_screen_contains("ready") {
-        assert!(std::time::Instant::now() < deadline, "never connected");
-        h.step();
-        std::thread::sleep(std::time::Duration::from_millis(20));
-    }
+    wait_for_screen(&mut h, "ready", std::time::Duration::from_secs(20));
     h.step();
     // Ctrl as egui-winit reports it off macOS: also the command key.
     let ctrl = egui::Modifiers::CTRL | egui::Modifiers::COMMAND;
@@ -7488,6 +7726,91 @@ fn quick_ctrl_insert_copies_and_ctrl_v_with_a_picture_still_reaches_the_peer() {
     assert_eq!(seen, [0x16, b'x'], "{:?}", String::from_utf8_lossy(&seen));
 }
 
+/// egui-winit drops the press of Ctrl+V when the clipboard has nothing it can paste, so the
+/// device would get nothing. The release of V still arrives, and stands in for the press.
+#[test]
+fn ctrl_v_with_an_empty_clipboard_still_reaches_the_peer_once() {
+    use std::io::{Read, Write};
+    if cfg!(target_os = "macos") {
+        return;
+    }
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let port = listener.local_addr().unwrap().port();
+    let (tx, rx) = std::sync::mpsc::channel();
+    std::thread::spawn(move || {
+        let (mut stream, _) = listener.accept().unwrap();
+        stream.write_all(b"ready\r\n").unwrap();
+        let mut buf = [0u8; 256];
+        while let Ok(n) = stream.read(&mut buf) {
+            if n == 0 {
+                break;
+            }
+            tx.send(buf[..n].to_vec()).unwrap();
+        }
+    });
+    let mut app = App::new(location());
+    app.quick_open(&format!("raw://127.0.0.1:{port}"));
+    let h = std::cell::RefCell::new(harness(app));
+    // The engine runs every session in the process on one thread, so this waits out a busy one.
+    crate::test_wait::wait_for(
+        std::time::Duration::from_secs(20),
+        &|| "never connected".to_string(),
+        &|| {
+            let mut h = h.borrow_mut();
+            let connected = h.state().focused_screen_contains("ready");
+            if !connected {
+                h.step();
+            }
+            connected
+        },
+    );
+    let mut h = h.into_inner();
+    h.step();
+    let ctrl = egui::Modifiers::CTRL | egui::Modifiers::COMMAND;
+    let v_up = |modifiers| egui::Event::Key {
+        key: egui::Key::V,
+        physical_key: Some(egui::Key::V),
+        pressed: false,
+        repeat: false,
+        modifiers,
+    };
+    // An empty clipboard: no paste event at all, only the release of V.
+    let input = h.input_mut();
+    input.events.push(egui::Event::ModifiersChanged(ctrl));
+    input.events.push(v_up(ctrl));
+    h.step();
+    // A clipboard with text: the paste event stands for the press, and the release after it
+    // must not send a second one.
+    let input = h.input_mut();
+    input.events.push(egui::Event::Paste("abc".into()));
+    h.step();
+    let input = h.input_mut();
+    input.events.push(v_up(ctrl));
+    h.step();
+    // A release of V without Ctrl is just a key coming up.
+    let input = h.input_mut();
+    input
+        .events
+        .push(egui::Event::ModifiersChanged(egui::Modifiers::NONE));
+    input.events.push(v_up(egui::Modifiers::NONE));
+    h.step();
+    h.event(egui::Event::Text("x".into()));
+    h.step();
+    let mut seen = Vec::new();
+    while !seen.ends_with(b"x") {
+        seen.extend(
+            rx.recv_timeout(std::time::Duration::from_secs(20))
+                .expect("peer got input"),
+        );
+    }
+    assert_eq!(
+        seen,
+        [0x16, 0x16, b'x'],
+        "{:?}",
+        String::from_utf8_lossy(&seen)
+    );
+}
+
 /// Ctrl+Shift+V asks for the clipboard, and the text can arrive a frame or two later, after
 /// Shift has been let go. It is still a paste then, not Ctrl+V for the device.
 #[test]
@@ -7513,12 +7836,7 @@ fn ctrl_shift_v_pastes_when_the_text_arrives_a_frame_late() {
     let mut app = App::new(location());
     app.quick_open(&format!("raw://127.0.0.1:{port}"));
     let mut h = harness(app);
-    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(20);
-    while !h.state().focused_screen_contains("ready") {
-        assert!(std::time::Instant::now() < deadline, "never connected");
-        h.step();
-        std::thread::sleep(std::time::Duration::from_millis(20));
-    }
+    wait_for_screen(&mut h, "ready", std::time::Duration::from_secs(20));
     h.step();
     let ctrl = egui::Modifiers::CTRL | egui::Modifiers::COMMAND;
     let ctrl_shift = ctrl | egui::Modifiers::SHIFT;
@@ -7589,12 +7907,7 @@ fn logging_starts_and_stops_on_an_open_tab() {
     h.state_mut()
         .quick_open_unlogged(&format!("raw://127.0.0.1:{port}"));
     let wait = |h: &mut Harness<'_, App>, text: &str| {
-        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(20);
-        while !h.state().focused_screen_contains(text) {
-            assert!(std::time::Instant::now() < deadline, "never showed {text}");
-            h.step();
-            std::thread::sleep(std::time::Duration::from_millis(20));
-        }
+        wait_for_screen(h, text, std::time::Duration::from_secs(20));
     };
     tx.send(b"before\r\n".to_vec()).unwrap();
     wait(&mut h, "before");
@@ -7664,12 +7977,7 @@ fn connect_logged(h: &mut Harness<'static, App>, banner: &'static str) {
     });
     h.state_mut()
         .quick_open_logged(&format!("raw://127.0.0.1:{port}"));
-    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(20);
-    while !h.state().focused_screen_contains(banner) {
-        assert!(std::time::Instant::now() < deadline, "never connected");
-        h.step();
-        std::thread::sleep(std::time::Duration::from_millis(20));
-    }
+    wait_for_screen(h, banner, std::time::Duration::from_secs(20));
     h.run_steps(3);
 }
 
@@ -8381,7 +8689,7 @@ fn a_key_passphrase_is_never_sent_as_a_password() {
     use linecon_engine::HostKeyVerdict;
     use std::process::Command;
     use std::sync::Arc;
-    use std::time::{Duration, Instant};
+    use std::time::Duration;
 
     let dir = std::env::temp_dir().join(format!("linecon-key-pass-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&dir);
@@ -8495,10 +8803,10 @@ fn a_key_passphrase_is_never_sent_as_a_password() {
     let mut pane = Pane::new(spec, Arc::new(|| {}));
 
     let mut converted = false;
-    let deadline = Instant::now() + Duration::from_secs(30);
+    let mut patience = crate::test_wait::Patience::new(Duration::from_secs(30));
     loop {
         assert!(
-            Instant::now() < deadline,
+            patience.left(),
             "never asked for the password: {:?}",
             pane.status()
         );
@@ -8546,7 +8854,7 @@ fn a_second_tab_on_the_same_key_does_not_ask_again() {
     use linecon_engine::HostKeyVerdict;
     use std::process::Command;
     use std::sync::Arc;
-    use std::time::{Duration, Instant};
+    use std::time::Duration;
 
     let dir = std::env::temp_dir().join(format!("linecon-key-again-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&dir);
@@ -8649,10 +8957,10 @@ fn a_second_tab_on_the_same_key_does_not_ask_again() {
         };
         let mut pane = Pane::new(spec, Arc::new(|| {}));
         let mut asked = 0;
-        let deadline = Instant::now() + Duration::from_secs(30);
+        let mut patience = crate::test_wait::Patience::new(Duration::from_secs(30));
         while pane.status() != Status::Live {
             assert!(
-                Instant::now() < deadline,
+                patience.left(),
                 "{} never went live: {:?}",
                 key.display(),
                 pane.status()
@@ -8685,10 +8993,10 @@ fn a_second_tab_on_the_same_key_does_not_ask_again() {
     let browse = |key: &std::path::Path| -> usize {
         let mut pane = SftpPane::open(settings_for(key), None, None, true, false, Arc::new(|| {}));
         let mut asked = 0;
-        let deadline = Instant::now() + Duration::from_secs(30);
+        let mut patience = crate::test_wait::Patience::new(Duration::from_secs(30));
         loop {
             assert!(
-                Instant::now() < deadline,
+                patience.left(),
                 "{}: the file browser never connected",
                 key.display()
             );
@@ -8754,7 +9062,7 @@ fn a_saved_key_passphrase_connects_without_asking() {
     use linecon_engine::HostKeyVerdict;
     use std::process::Command;
     use std::sync::Arc;
-    use std::time::{Duration, Instant};
+    use std::time::Duration;
     use zeroize::Zeroizing;
 
     let dir = std::env::temp_dir().join(format!("linecon-key-saved-{}", std::process::id()));
@@ -8864,10 +9172,10 @@ fn a_saved_key_passphrase_connects_without_asking() {
         let mut pane = Pane::new(spec, Arc::new(|| {}));
         let mut asked = 0;
         let mut failed_note = false;
-        let deadline = Instant::now() + Duration::from_secs(30);
+        let mut patience = crate::test_wait::Patience::new(Duration::from_secs(30));
         while pane.status() != Status::Live {
             assert!(
-                Instant::now() < deadline,
+                patience.left(),
                 "{} never went live: {:?}",
                 key.display(),
                 pane.status()
@@ -13257,12 +13565,7 @@ fn on_off_menu_items_show_their_state() {
     h.state_mut()
         .quick_open_unlogged(&format!("raw://127.0.0.1:{port}"));
     tx.send(b"hello\r\n".to_vec()).unwrap();
-    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(20);
-    while !h.state().focused_screen_contains("hello") {
-        assert!(std::time::Instant::now() < deadline, "never showed hello");
-        h.step();
-        std::thread::sleep(std::time::Duration::from_millis(20));
-    }
+    wait_for_screen(&mut h, "hello", std::time::Duration::from_secs(20));
     let on = |h: &Harness<'_, App>, label: &str| menu_item_state(h, label).0;
     h.get_by_label("View").click();
     h.run_steps(3);
@@ -13769,9 +14072,9 @@ fn open_recorded_session() -> (
     let mut h = harness(app);
     h.run_steps(3);
     h.state_mut().open_saved_for_test(id);
-    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(20);
+    let mut patience = crate::test_wait::Patience::new(std::time::Duration::from_secs(20));
     while rx.try_recv().is_err() {
-        assert!(std::time::Instant::now() < deadline, "never connected");
+        assert!(patience.left(), "never connected");
         h.step();
         std::thread::sleep(std::time::Duration::from_millis(20));
     }
@@ -13804,8 +14107,8 @@ fn received_until(
     want: usize,
 ) -> Vec<u8> {
     let mut got = Vec::new();
-    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
-    while got.len() < want && std::time::Instant::now() < deadline {
+    let mut patience = crate::test_wait::Patience::new(std::time::Duration::from_secs(10));
+    while got.len() < want && patience.left() {
         h.step();
         while let Ok(bytes) = rx.try_recv() {
             got.extend(bytes);
@@ -16537,6 +16840,30 @@ fn moving_through_the_theme_list_previews_a_theme_and_esc_puts_the_old_one_back(
 }
 
 #[test]
+fn pointing_at_a_theme_in_the_list_previews_it_and_esc_puts_the_old_one_back() {
+    let names = theme_list();
+    let mut h = theme_box_focused(&names[1]);
+    press(&mut h, egui::Key::ArrowDown);
+    h.run_steps(2);
+    let target = &names[3];
+    h.get_all_by_role_and_label(egui::accesskit::Role::Button, target.as_str())
+        .next()
+        .expect("the entry is listed")
+        .hover();
+    h.run_steps(3);
+    assert_eq!(
+        h.state().theme_preview_for_test().map(String::from),
+        Some(target.clone()),
+        "pointing at an entry previews it"
+    );
+    assert_eq!(chosen_theme(&h), Some(names[1].clone()));
+    press(&mut h, egui::Key::Escape);
+    h.run_steps(2);
+    assert_eq!(h.state().theme_preview_for_test(), None);
+    assert_eq!(chosen_theme(&h), Some(names[1].clone()));
+}
+
+#[test]
 fn typing_in_an_open_dropdown_list_jumps_to_an_entry_starting_with_it() {
     let names = theme_list();
     let starts = |prefix: &str| {
@@ -16994,6 +17321,25 @@ fn the_palette_offers_a_theme_for_the_session_and_a_global_one() {
     let root = h.state().config.resolve_root().theme.value;
     assert!(labels.contains(&format!("Global theme: {root} (in use)")));
     assert!(!labels.iter().any(|l| l.starts_with("Theme: ")));
+}
+
+/// Every theme entry in the palette shows the theme's colours; no other entry does (#286).
+#[test]
+fn the_palette_shows_a_swatch_on_theme_entries_only() {
+    let mut s = sample();
+    s.app.add_demo_tab("core-sw1", Some(s.core_sw), b"");
+    let mut h = harness(s.app);
+    h.run_steps(3);
+    let is_theme =
+        |l: &str| l.starts_with("Global theme: ") || l.starts_with("Theme for this session: ");
+    let rows = h.state().palette_swatches_for_test();
+    let themes: Vec<_> = rows.iter().filter(|(l, _)| is_theme(l)).collect();
+    assert!(themes.len() > 20, "{} theme entries", themes.len());
+    assert!(themes.iter().all(|(_, swatch)| *swatch), "{themes:?}");
+    assert!(rows
+        .iter()
+        .filter(|(l, _)| !is_theme(l))
+        .all(|(_, swatch)| !*swatch));
 }
 
 /// With no session in front there is nothing to set a theme on, so only global ones show.
@@ -17461,7 +17807,7 @@ fn busy_demo() -> Harness<'static, App> {
 /// A raw session that answers once and drops, with auto reconnect on, until its countdown runs.
 fn dropped_with_countdown(size: egui::Vec2) -> Harness<'static, App> {
     use std::io::Write;
-    use std::time::{Duration, Instant};
+    use std::time::Duration;
     let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
     let port = listener.local_addr().unwrap().port();
     std::thread::spawn(move || {
@@ -17481,9 +17827,9 @@ fn dropped_with_countdown(size: egui::Vec2) -> Harness<'static, App> {
     h.run_steps(3);
     h.state_mut().quick_open(&format!("raw://127.0.0.1:{port}"));
     h.state_mut().set_focused_auto_reconnect_for_test();
-    let deadline = Instant::now() + Duration::from_secs(20);
+    let mut patience = crate::test_wait::Patience::new(Duration::from_secs(20));
     while !h.state().focused_retry_pending_for_test() {
-        assert!(Instant::now() < deadline, "no retry was ever scheduled");
+        assert!(patience.left(), "no retry was ever scheduled");
         h.step();
         std::thread::sleep(Duration::from_millis(20));
     }
@@ -20477,9 +20823,9 @@ fn disconnect_keeps_the_tab_and_its_text_until_reconnect() {
     h.state_mut().quick_open(&format!("raw://127.0.0.1:{port}"));
     h.state_mut().set_focused_auto_reconnect_for_test();
     let wait = |h: &mut Harness<'_, App>, what: &str, done: &dyn Fn(&App) -> bool| {
-        let deadline = Instant::now() + Duration::from_secs(10);
+        let mut patience = crate::test_wait::Patience::new(Duration::from_secs(10));
         while !done(h.state()) {
-            assert!(Instant::now() < deadline, "{what}");
+            assert!(patience.left(), "{what}");
             h.step();
             std::thread::sleep(Duration::from_millis(20));
         }
@@ -20532,9 +20878,9 @@ fn disconnect_keeps_the_tab_and_its_text_until_reconnect() {
         h.run_steps(3);
         h.get_by_label("Reconnect").click();
     }
-    let deadline = Instant::now() + Duration::from_secs(10);
+    let mut patience = crate::test_wait::Patience::new(Duration::from_secs(10));
     while rx.try_recv().is_err() {
-        assert!(Instant::now() < deadline, "Reconnect did not connect");
+        assert!(patience.left(), "Reconnect did not connect");
         h.step();
         std::thread::sleep(Duration::from_millis(20));
     }
@@ -20757,6 +21103,70 @@ fn renaming_a_scheme_to_a_taken_name_is_refused() {
         .iter()
         .any(|l| l.starts_with("Global theme: Campbell")));
     let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// The close buttons in the tab bar, by where they are.
+fn tab_close_buttons(h: &Harness<'static, App>) -> Vec<egui::Rect> {
+    use egui_kittest::kittest::NodeT;
+    h.query_all_by_label("×")
+        .filter(|n| n.accesskit_node().description() == Some("Close this tab".into()))
+        .map(|n| n.rect())
+        .collect()
+}
+
+/// The open tab stands out and has its "×" right after the title; the others show theirs
+/// only under the pointer (#128).
+#[test]
+fn a_tabs_close_button_sits_by_its_title() {
+    let mut s = sample();
+    s.app.add_demo_tab("first", None, b"");
+    s.app.add_demo_tab("second", None, b"");
+    s.app.add_demo_tab("third", None, b"");
+    let mut h = harness(s.app);
+    h.run_steps(3);
+    let title = h.get_by_label("third").rect();
+    let closes = tab_close_buttons(&h);
+    assert_eq!(
+        closes.len(),
+        1,
+        "only the open tab shows its close button: {closes:?}"
+    );
+    let gap = closes[0].center().x - title.right();
+    assert!(
+        gap > 0.0 && gap < 24.0,
+        "the close button is {gap} from the title {title:?}: {closes:?}"
+    );
+
+    // Under the pointer, another tab shows its own, as close to its title.
+    h.get_by_label("first").hover();
+    h.run_steps(3);
+    let first = h.get_by_label("first").rect();
+    let closes = tab_close_buttons(&h);
+    assert_eq!(closes.len(), 2, "{closes:?}");
+    let near = closes
+        .iter()
+        .find(|c| c.center().x > first.right() && c.center().x - first.right() < 24.0);
+    assert!(near.is_some(), "no close button by {first:?}: {closes:?}");
+
+    // A middle click closes a tab, as the button does.
+    let at = h.get_by_label("second").rect().center();
+    h.event(egui::Event::PointerMoved(at));
+    for pressed in [true, false] {
+        h.event(egui::Event::PointerButton {
+            pos: at,
+            button: egui::PointerButton::Middle,
+            pressed,
+            modifiers: egui::Modifiers::NONE,
+        });
+        h.run_steps(1);
+    }
+    h.run_steps(3);
+    // The same question as the close button asks, for a connected session.
+    h.get_by_label_contains("Close second? The session is connected.");
+    h.get_by_label("Close").click();
+    h.run_steps(3);
+    assert_eq!(h.state().tab_count(), 2);
+    assert!(h.query_by_label("second").is_none());
 }
 
 /// Every label and value in the tree: plain text in the settings sheet is a node whose value

@@ -9,8 +9,10 @@ device receives. The device is `fake_device.py`, a TCP server reached as a raw s
 Each script runs a portable copy of the binary, so it starts with no settings and leaves none
 behind. On Windows the quick connect box is found by its screen reader name.
 
-Known gap: on Windows, Ctrl+V with an empty clipboard sends nothing. egui-winit turns Ctrl+V
-into a paste and drops the key when there is no text to paste.
+On Windows, egui-winit turns Ctrl+V into a paste and drops the key when there is no text to
+paste, so with an empty clipboard the app takes the release of V as the press. The script
+checks that the device still gets Ctrl+V with the clipboard cleared. Ctrl+V let go after Ctrl
+is not caught.
 
 ## Launch check (Windows)
 
