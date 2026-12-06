@@ -1154,7 +1154,7 @@ impl App {
             let Some(id) = entry.pane.spec.session_id else {
                 continue;
             };
-            let status = entry.pane.status();
+            let status = super::cards::plain_status(&entry.pane);
             let ever_live = entry
                 .pane
                 .shared

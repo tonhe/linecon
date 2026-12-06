@@ -119,6 +119,17 @@ impl OpenFailure {
         Some(OpenFailure { port, problem })
     }
 
+    /// What went wrong, short enough for a tab's name or a hover, to follow "Couldn't
+    /// connect: ". The card says the same and what to do about it.
+    pub fn short(&self) -> String {
+        let port = &self.port;
+        match self.problem {
+            OpenProblem::Missing => format!("{port} is not connected"),
+            OpenProblem::NoAccess => format!("no access to {port}"),
+            OpenProblem::InUse => format!("{port} is in use by another program"),
+        }
+    }
+
     /// What went wrong and what to do about it.
     pub fn explain(&self) -> String {
         let port = &self.port;
