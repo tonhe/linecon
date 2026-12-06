@@ -16203,6 +16203,31 @@ fn reopen_closed_tab_leaves_out_a_deleted_session() {
 }
 
 #[test]
+fn reopen_closed_tab_asks_to_unlock_once_for_the_whole_tab() {
+    let (mut app, ssh, ..) = locked_app_with_sessions();
+    app.unlock_vault_for_test("right");
+    app.open_saved_for_test(ssh);
+    app.split_focused_for_test();
+    let mut h = harness(app);
+    h.run_steps(3);
+    h.state_mut().close_tab_for_test(0);
+    h.run_steps(2);
+    let ctx = h.ctx.clone();
+    h.state_mut()
+        .run_command_for_test(&ctx, crate::app::Command::LockPasswords);
+    assert!(h.state().vault_locked_for_test());
+    reopen_closed(&mut h);
+    assert!(h.state().unlock_open_for_test(), "did not ask to unlock");
+    assert!(h.state().tab_shapes_for_test().is_empty());
+    h.get_by_label("Skip").click();
+    h.run_steps(4);
+    assert!(!h.state().unlock_open_for_test(), "asked a second time");
+    let shapes = h.state().tab_shapes_for_test();
+    assert_eq!(shapes.len(), 1, "{shapes:?}");
+    assert!(shapes[0].contains("(sw1 sw1)"), "{shapes:?}");
+}
+
+#[test]
 fn reopen_closed_tab_keeps_no_secret() {
     let mut app = App::new(location());
     app.quick_open("netops@192.0.2.60");
