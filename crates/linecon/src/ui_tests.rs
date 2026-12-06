@@ -268,6 +268,7 @@ fn prompts_and_host_keys_appear_as_cards() {
             .into(),
         known_types: Vec::new(),
         changed: false,
+        forgotten: false,
     }));
     let mut h = harness(s.app);
     h.run_steps(3);
@@ -303,6 +304,7 @@ fn two_panes_asking_for_a_host_key_at_once_do_not_clash() {
                 .into(),
             known_types: Vec::new(),
             changed: false,
+            forgotten: false,
         })
     });
     let mut h = harness(s.app);
@@ -2755,6 +2757,7 @@ fn a_host_known_with_a_different_key_says_so() {
         description: "The host key is not cached for this server".into(),
         known_types: vec!["ssh-ed25519".into()],
         changed: false,
+        forgotten: false,
     }));
     let mut h = harness(s.app);
     h.run_steps(3);
@@ -3679,6 +3682,7 @@ fn host_key_prompt(known_types: Vec<String>, changed: bool) -> HostKeyPrompt {
         description: "The fingerprint is:\n  ssh-ed25519 255 SHA256:abcdef".into(),
         known_types,
         changed,
+        forgotten: false,
     }
 }
 
@@ -3712,6 +3716,138 @@ fn enter_never_trusts_a_changed_key() {
     }
 }
 
+/// A key made with ssh-keygen, as PuTTY stores it, and the fingerprint ssh-keygen gives it.
+const ED25519_KEY: &str = "0x2ed6c25c3d564cbff378acc2643f961ada289a2477c656ad17bfa9b4614f6a5a,0x20a7667929119282d116f059fa3097e5f44f6bcbfd81fdb8d9fb9d219dc746d1";
+const ED25519_FINGERPRINT: &str = "SHA256:9LDzacnRwJvKZWDJqqrYNKYmVtzR7XQp0mJs+E702vc";
+
+fn remember_keys(app: &App, lines: &str) -> std::path::PathBuf {
+    let path = app.known_hosts_file_for_test();
+    std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+    std::fs::write(&path, lines).unwrap();
+    path
+}
+
+fn reopened(path: &std::path::Path) -> linecon_engine::hostkeys::KnownHostsFile {
+    linecon_engine::hostkeys::KnownHostsFile::open(path).unwrap()
+}
+
+/// The global SSH settings list every remembered key with its fingerprint, find one by
+/// host, and forget it only once the question is answered.
+#[test]
+fn remembered_host_keys_are_listed_searched_and_forgotten() {
+    use linecon_engine::hostkeys::HostKeyStore;
+    let mut app = App::new(location());
+    let path = remember_keys(
+        &app,
+        &format!("10.20.0.2 22 ssh-ed25519 {ED25519_KEY}\nedge-rtr1 2222 ssh-ed25519 0x1,0x2\n"),
+    );
+    app.inspect_root_for_test();
+    let mut h = harness(app);
+    h.run_steps(3);
+    h.get_by_label("SSH").click();
+    h.run_steps(3);
+    h.get_by_label("Remembered host keys");
+    h.get_by_label("10.20.0.2:22");
+    h.get_by_label("edge-rtr1:2222");
+    h.get_by_label_contains(ED25519_FINGERPRINT);
+    // Where the file is, and a way to it.
+    h.get_by_label_contains(&path.display().to_string());
+    h.get_by_label("Show in folder").click();
+    h.run_steps(2);
+    assert_eq!(
+        h.state().revealed_for_test().as_deref(),
+        Some(path.as_path())
+    );
+
+    h.get_by_label("Search host keys").focus();
+    h.run_steps(1);
+    h.get_by_label("Search host keys").type_text("10.20");
+    h.run_steps(3);
+    assert!(h.query_by_label("edge-rtr1:2222").is_none());
+    assert_eq!(h.get_all_by_label("Forget").count(), 1);
+
+    // Cancel keeps it.
+    h.get_by_label("Forget").scroll_to_me();
+    h.run();
+    h.get_by_label("Forget").click();
+    h.run_steps(3);
+    h.get_by_label_contains("Forget the host key for 10.20.0.2:22?");
+    h.get_by_label("Cancel").click();
+    h.run_steps(3);
+    assert!(h.query_by_label_contains("Forget the host key").is_none());
+    assert_eq!(
+        reopened(&path).check("10.20.0.2", 22, "ssh-ed25519", ED25519_KEY),
+        linecon_engine::hostkeys::HostKeyLookup::Match
+    );
+
+    h.get_by_label("Forget").scroll_to_me();
+    h.run();
+    h.get_by_label("Forget").click();
+    h.run_steps(3);
+    h.get_by_label("Forget key").click();
+    h.run_steps(3);
+    let store = reopened(&path);
+    assert_eq!(
+        store.check("10.20.0.2", 22, "ssh-ed25519", ED25519_KEY),
+        linecon_engine::hostkeys::HostKeyLookup::Unknown
+    );
+    assert!(store.forgotten("10.20.0.2", 22));
+    assert_eq!(
+        store.check("edge-rtr1", 2222, "ssh-ed25519", "0x1,0x2"),
+        linecon_engine::hostkeys::HostKeyLookup::Match
+    );
+    assert!(h.query_by_label("10.20.0.2:22").is_none());
+}
+
+/// A session's SSH settings show the key remembered for its own host, with a way to forget it.
+#[test]
+fn a_session_can_forget_its_own_host_key() {
+    use linecon_engine::hostkeys::HostKeyStore;
+    let mut s = sample();
+    let path = remember_keys(
+        &s.app,
+        &format!("10.20.0.2 22 ssh-ed25519 {ED25519_KEY}\n10.20.0.3 22 ssh-ed25519 0x1,0x2\n"),
+    );
+    s.app.inspect(s.core_sw);
+    let mut h = harness(s.app);
+    h.run_steps(3);
+    // The first is the section; the protocol picker has one too.
+    h.get_all_by_label("SSH").next().unwrap().click();
+    h.run_steps(3);
+    h.get_by_label_contains(ED25519_FINGERPRINT);
+    // Only this session's host.
+    assert!(h.query_by_label("10.20.0.3:22").is_none());
+    h.get_by_label("Forget host key").scroll_to_me();
+    h.run();
+    h.get_by_label("Forget host key").click();
+    h.run_steps(3);
+    h.get_by_label("Forget key").click();
+    h.run_steps(3);
+    h.get_by_label_contains("No host key is remembered for 10.20.0.2:22");
+    let store = reopened(&path);
+    assert!(store.forgotten("10.20.0.2", 22));
+    assert_eq!(
+        store.check("10.20.0.3", 22, "ssh-ed25519", "0x1,0x2"),
+        linecon_engine::hostkeys::HostKeyLookup::Match
+    );
+}
+
+/// After a forget, the question says why it is asked, and Enter does not trust the key.
+#[test]
+fn a_forgotten_host_is_asked_about_with_cancel_first() {
+    let mut s = sample();
+    s.app.add_demo_tab("core-sw1", Some(s.core_sw), b"");
+    s.app.demo_pending(Pending::HostKey(HostKeyPrompt {
+        forgotten: true,
+        ..host_key_prompt(Vec::new(), false)
+    }));
+    let mut h = harness(s.app);
+    h.run_steps(3);
+    h.get_by_label("This host's key was forgotten");
+    assert!(has_keyboard(&h, "Cancel"));
+    assert!(!has_keyboard(&h, "Trust and remember"));
+}
+
 /// Typing in a field stays in that field when a question arrives.
 #[test]
 fn a_host_key_question_does_not_take_a_field_from_the_user() {
@@ -3732,6 +3868,11 @@ fn only_a_host_with_nothing_remembered_counts_as_new() {
     assert!(host_key_prompt(Vec::new(), false).is_new_host());
     assert!(!host_key_prompt(Vec::new(), true).is_new_host());
     assert!(!host_key_prompt(vec!["ssh-rsa".into()], false).is_new_host());
+    let forgotten = HostKeyPrompt {
+        forgotten: true,
+        ..host_key_prompt(Vec::new(), false)
+    };
+    assert!(!forgotten.is_new_host(), "a forgotten host asks again");
     assert_eq!(
         host_key_prompt(Vec::new(), false).fingerprint(),
         "ssh-ed25519 255 SHA256:abcdef"
@@ -8427,6 +8568,7 @@ fn the_host_key_card_fits_a_small_window() {
             .into(),
         known_types: vec!["ssh-rsa".into()],
         changed: true,
+        forgotten: false,
     }));
     let size = egui::vec2(560.0, 380.0);
     let mut h = Harness::builder()
@@ -14427,8 +14569,12 @@ fn shortened_tab_names_still_tell_tabs_apart() {
 /// bold, standing in for a font on the system.
 fn installed_fonts() -> crate::fonts::SystemFonts {
     let mut db = fontdb::Database::new();
-    db.load_font_data(include_bytes!("../assets/fonts/JetBrainsMono-Regular.ttf").to_vec());
-    db.load_font_data(include_bytes!("../assets/fonts/JetBrainsMono-Bold.ttf").to_vec());
+    db.load_font_data(
+        include_bytes!("../assets/fonts/JetBrainsMonoNerdFontMono-Regular.ttf").to_vec(),
+    );
+    db.load_font_data(
+        include_bytes!("../assets/fonts/JetBrainsMonoNerdFontMono-Bold.ttf").to_vec(),
+    );
     crate::fonts::SystemFonts::from_database(db)
 }
 
@@ -14437,6 +14583,33 @@ fn terminal_font_of(h: &Harness<'static, App>, family: &str) -> String {
     let family = egui::FontFamily::Name(family.into());
     h.ctx
         .fonts(|f| f.definitions().families[&family][0].clone())
+}
+
+#[test]
+fn prompt_symbols_draw_from_the_built_in_symbols_font() {
+    // Powerline arrow, Octicons, Devicons, Seti, Material Design, Weather.
+    let glyphs = [
+        '\u{e0b0}',
+        '\u{f418}',
+        '\u{e718}',
+        '\u{e5fa}',
+        '\u{f0001}',
+        '\u{e30d}',
+    ];
+    let h = harness(App::new(location()));
+    let mut h = h;
+    h.run_steps(3);
+    for family in [
+        egui::FontFamily::Monospace,
+        egui::FontFamily::Name(crate::style::MONO_REGULAR.into()),
+        egui::FontFamily::Name(crate::style::MONO_BOLD.into()),
+    ] {
+        for c in glyphs {
+            let id = egui::FontId::new(14.0, family.clone());
+            let has = h.ctx.fonts_mut(|f| f.has_glyph(&id, c));
+            assert!(has, "{family:?} has no glyph for U+{:04X}", c as u32);
+        }
+    }
 }
 
 #[test]
@@ -14456,11 +14629,11 @@ fn the_terminal_font_can_be_chosen_from_the_installed_ones() {
     h.run_steps(3);
     row_control(&h, Role::ComboBox, "Font").click();
     h.run_steps(3);
-    h.get_by_label("JetBrains Mono").click();
+    h.get_by_label("JetBrainsMono Nerd Font Mono").click();
     h.run_steps(3);
     assert_eq!(
         h.state().config.terminal_font.as_deref(),
-        Some("JetBrains Mono")
+        Some("JetBrainsMono Nerd Font Mono")
     );
     assert_eq!(
         terminal_font_of(&h, crate::style::MONO_REGULAR),
@@ -14493,14 +14666,14 @@ fn the_terminal_font_list_works_from_the_keyboard() {
     // The list opens on the built-in font; the installed one is next.
     press(&mut h, egui::Key::ArrowDown);
     assert!(
-        h.query_by_label("JetBrains Mono").is_some(),
+        h.query_by_label("JetBrainsMono Nerd Font Mono").is_some(),
         "Down opens the list"
     );
     press(&mut h, egui::Key::ArrowDown);
     press(&mut h, egui::Key::Enter);
     assert_eq!(
         h.state().config.terminal_font.as_deref(),
-        Some("JetBrains Mono")
+        Some("JetBrainsMono Nerd Font Mono")
     );
 }
 
@@ -14537,7 +14710,7 @@ fn the_terminal_page_does_not_move_when_the_installed_fonts_arrive() {
 fn a_saved_terminal_font_is_used_from_the_start() {
     let mut app = App::new(location());
     app.set_system_fonts_for_test(installed_fonts());
-    app.config.terminal_font = Some("JetBrains Mono".into());
+    app.config.terminal_font = Some("JetBrainsMono Nerd Font Mono".into());
     let mut h = harness(app);
     h.run_steps(3);
     for family in [
@@ -14941,6 +15114,33 @@ fn layout_restore_does_not_remember_a_quick_serial_pane() {
         let text = app.remembered_text_for_test();
         assert!(!text.contains("ttyUSB7"), "{text}");
     }
+}
+
+#[test]
+fn layout_restore_counts_a_quick_serial_pane_it_did_not_keep() {
+    let (place, _) = left_a_layout();
+    {
+        let mut app = App::new(place.clone());
+        app.quick_open("admin@192.0.2.20");
+        // A tab split in two serial panes, and a third serial pane on its own tab.
+        app.quick_open("/dev/ttyUSB7");
+        app.split_focused_for_test();
+        app.quick_open("/dev/ttyUSB8");
+        app.save_before_exit();
+    }
+    let mut h = harness(App::new(place.clone()));
+    h.run();
+    assert_eq!(
+        h.state().reopen_not_kept_for_test().as_deref(),
+        Some("3 serial quick connections were not kept")
+    );
+    // Untaken, the offer and its count last to the next start.
+    h.state_mut().save_before_exit();
+    let h = harness(App::new(place));
+    assert_eq!(
+        h.state().reopen_not_kept_for_test().as_deref(),
+        Some("3 serial quick connections were not kept")
+    );
 }
 
 #[test]
@@ -15978,4 +16178,418 @@ fn escape_in_the_passphrase_field_skips_the_prompt() {
     assert!(h
         .query_by_label_contains("imported passwords are protected")
         .is_none());
+}
+
+fn reopen_closed(h: &mut Harness<'static, App>) {
+    let ctx = h.ctx.clone();
+    h.state_mut()
+        .run_command_for_test(&ctx, crate::app::Command::ReopenClosedTab);
+    h.run_steps(4);
+}
+
+#[test]
+fn reopen_closed_tab_brings_back_a_quick_connection() {
+    let mut app = App::new(location());
+    app.quick_open("admin@192.0.2.20:2222");
+    let mut h = harness(app);
+    h.run_steps(3);
+    h.state_mut().close_tab_for_test(0);
+    h.run_steps(3);
+    assert!(h.state().tab_shapes_for_test().is_empty());
+    reopen_closed(&mut h);
+    assert_eq!(
+        h.state().tab_shapes_for_test(),
+        vec!["quick:192.0.2.20".to_string()]
+    );
+    assert_eq!(
+        h.state().focused_quick_target_for_test().as_deref(),
+        Some("admin@192.0.2.20:2222")
+    );
+    assert_eq!(h.state().closed_tab_count_for_test(), 0);
+}
+
+#[test]
+fn reopen_closed_tab_is_greyed_out_with_nothing_closed() {
+    let mut app = App::new(location());
+    app.quick_open("192.0.2.21");
+    let mut h = harness(app);
+    h.run_steps(3);
+    let command = crate::app::Command::ReopenClosedTab;
+    assert!(!h.state().menu_enabled_for_test(&command));
+    let labels = h.state().palette_labels_for_test();
+    assert!(
+        !labels.iter().any(|l| l == "Reopen closed tab"),
+        "{labels:?}"
+    );
+    h.state_mut().close_tab_for_test(0);
+    h.run_steps(3);
+    assert!(h.state().menu_enabled_for_test(&command));
+    let labels = h.state().palette_labels_for_test();
+    assert!(
+        labels.iter().any(|l| l == "Reopen closed tab"),
+        "{labels:?}"
+    );
+    reopen_closed(&mut h);
+    assert!(!h.state().menu_enabled_for_test(&command));
+}
+
+#[test]
+fn reopen_closed_tab_keeps_splits_ratios_and_focus() {
+    let mut app = App::new(location());
+    let a = app
+        .config
+        .add_session(None, "lab-a", target("127.0.0.1"))
+        .unwrap();
+    app.mark_dirty_for_test();
+    app.quick_open("192.0.2.30");
+    app.open_saved_for_test(a);
+    app.split_focused_for_test();
+    app.set_outer_ratio_for_test(0.7);
+    let mut h = harness(app);
+    h.run_steps(3);
+    h.state_mut().set_active_tab_for_test(1);
+    let focused = h.state().focused_index_in_tab_for_test();
+    assert_eq!(focused, Some(1));
+    let ctx = h.ctx.clone();
+    h.state_mut()
+        .run_command_for_test(&ctx, crate::app::Command::ZoomPane);
+    h.run_steps(2);
+    assert!(h.state().zoomed_for_test());
+    h.state_mut().close_tab_for_test(1);
+    h.run_steps(3);
+    assert_eq!(
+        h.state().tab_shapes_for_test(),
+        vec!["quick:192.0.2.30".to_string()]
+    );
+    reopen_closed(&mut h);
+    assert_eq!(
+        h.state().tab_shapes_for_test(),
+        vec![
+            "quick:192.0.2.30".to_string(),
+            "h0.70(lab-a lab-a)".to_string()
+        ]
+    );
+    assert_eq!(h.state().active_tab_for_test(), 1);
+    assert_eq!(h.state().focused_index_in_tab_for_test(), focused);
+    assert!(!h.state().zoomed_for_test());
+}
+
+#[test]
+fn reopen_closed_tab_keeps_a_quick_serial_line_settings() {
+    let mut app = App::new(location());
+    app.quick_open("/dev/ttyUSB7");
+    app.set_focused_setting_for_test("SerialSpeed", "9600");
+    app.set_focused_setting_for_test("SerialParity", "2");
+    let mut h = harness(app);
+    h.run_steps(3);
+    h.state_mut().close_tab_for_test(0);
+    h.run_steps(3);
+    reopen_closed(&mut h);
+    assert_eq!(h.state().tab_shapes_for_test().len(), 1);
+    assert_eq!(
+        h.state().focused_serial_line_for_test().as_deref(),
+        Some("/dev/ttyUSB7")
+    );
+    assert_eq!(
+        h.state().focused_setting_for_test("SerialSpeed").as_deref(),
+        Some("9600")
+    );
+    assert_eq!(
+        h.state()
+            .focused_setting_for_test("SerialParity")
+            .as_deref(),
+        Some("2")
+    );
+}
+
+#[test]
+fn reopen_closed_tab_steps_back_through_ten() {
+    let mut app = App::new(location());
+    for n in 1..=12 {
+        app.quick_open(&format!("192.0.2.{n}"));
+    }
+    let mut h = harness(app);
+    h.run_steps(3);
+    for _ in 1..=12 {
+        h.state_mut().close_tab_for_test(0);
+        h.run_steps(2);
+    }
+    assert_eq!(h.state().closed_tab_count_for_test(), 10);
+    let mut back = Vec::new();
+    for _ in 0..11 {
+        reopen_closed(&mut h);
+        back = h.state().tab_shapes_for_test();
+    }
+    let want: Vec<String> = (3..=12)
+        .rev()
+        .map(|n| format!("quick:192.0.2.{n}"))
+        .collect();
+    assert_eq!(back, want);
+    assert!(!h
+        .state()
+        .menu_enabled_for_test(&crate::app::Command::ReopenClosedTab));
+}
+
+#[test]
+fn reopen_closed_tab_after_closing_a_window() {
+    let mut app = App::new(location());
+    app.quick_open("192.0.2.40");
+    app.quick_open("192.0.2.41");
+    app.quick_open("192.0.2.42");
+    let mut h = harness(app);
+    h.run_steps(3);
+    let ctx = h.ctx.clone();
+    // Moving tabs between windows closes nothing.
+    h.state_mut()
+        .run_command_for_test(&ctx, crate::app::Command::MoveTabToNewWindow);
+    h.run_steps(3);
+    let key = h.state().window_key_for_test(1);
+    h.state_mut().set_current_window_for_test(0);
+    h.state_mut().set_active_tab_for_test(1);
+    h.state_mut()
+        .run_command_for_test(&ctx, crate::app::Command::MoveTabToWindow(key));
+    h.run_steps(3);
+    assert_eq!(h.state().window_tabs_for_test()[1].len(), 2);
+    assert_eq!(h.state().closed_tab_count_for_test(), 0);
+    h.state_mut().close_window_for_test(1);
+    h.run_steps(4);
+    assert_eq!(
+        h.state().tab_shapes_for_test(),
+        vec!["quick:192.0.2.40".to_string()]
+    );
+    assert_eq!(h.state().closed_tab_count_for_test(), 2);
+    reopen_closed(&mut h);
+    reopen_closed(&mut h);
+    let mut shapes = h.state().tab_shapes_for_test();
+    shapes.sort();
+    assert_eq!(
+        shapes,
+        vec![
+            "quick:192.0.2.40".to_string(),
+            "quick:192.0.2.41".to_string(),
+            "quick:192.0.2.42".to_string()
+        ]
+    );
+    assert_eq!(h.state().closed_tab_count_for_test(), 0);
+}
+
+#[test]
+fn reopen_closed_tab_leaves_out_a_deleted_session() {
+    let mut app = App::new(location());
+    let a = app
+        .config
+        .add_session(None, "lab-a", target("127.0.0.1"))
+        .unwrap();
+    app.mark_dirty_for_test();
+    app.quick_open("192.0.2.50");
+    app.open_saved_for_test(a);
+    app.split_focused_for_test();
+    let mut h = harness(app);
+    h.run_steps(3);
+    h.state_mut().close_tab_for_test(0);
+    h.run_steps(2);
+    h.state_mut().close_tab_for_test(0);
+    h.run_steps(2);
+    h.state_mut().config.remove(a);
+    reopen_closed(&mut h);
+    assert_eq!(
+        h.state().info_for_test(),
+        Some("2 panes were not brought back: their saved sessions were deleted.")
+    );
+    assert_eq!(
+        h.state().tab_shapes_for_test(),
+        vec!["quick:192.0.2.50".to_string()]
+    );
+}
+
+#[test]
+fn reopen_closed_tab_asks_to_unlock_once_for_the_whole_tab() {
+    let (mut app, ssh, ..) = locked_app_with_sessions();
+    app.unlock_vault_for_test("right");
+    app.open_saved_for_test(ssh);
+    app.split_focused_for_test();
+    let mut h = harness(app);
+    h.run_steps(3);
+    h.state_mut().close_tab_for_test(0);
+    h.run_steps(2);
+    let ctx = h.ctx.clone();
+    h.state_mut()
+        .run_command_for_test(&ctx, crate::app::Command::LockPasswords);
+    assert!(h.state().vault_locked_for_test());
+    reopen_closed(&mut h);
+    assert!(h.state().unlock_open_for_test(), "did not ask to unlock");
+    assert!(h.state().tab_shapes_for_test().is_empty());
+    h.get_by_label("Skip").click();
+    h.run_steps(4);
+    assert!(!h.state().unlock_open_for_test(), "asked a second time");
+    let shapes = h.state().tab_shapes_for_test();
+    assert_eq!(shapes.len(), 1, "{shapes:?}");
+    assert!(shapes[0].contains("(sw1 sw1)"), "{shapes:?}");
+}
+
+#[test]
+fn reopen_closed_tab_keeps_no_secret() {
+    let mut app = App::new(location());
+    app.quick_open("netops@192.0.2.60");
+    app.demo_remember(Some("netops"), Some("typed-at-the-prompt"));
+    let mut h = harness(app);
+    h.run_steps(3);
+    h.state_mut().close_tab_for_test(0);
+    h.run_steps(2);
+    let kept = h.state().closed_tabs_for_test();
+    assert!(kept.contains("192.0.2.60"), "{kept}");
+    assert!(!kept.contains("typed-at-the-prompt"), "{kept}");
+}
+
+#[test]
+fn reopen_closed_tab_shortcut_text() {
+    let mut app = App::new(location());
+    app.quick_open("192.0.2.70");
+    let mut h = harness(app);
+    h.run_steps(3);
+    h.state_mut().close_tab_for_test(0);
+    h.run_steps(2);
+    let hints = h.state().palette_hints_for_test();
+    let want = if cfg!(target_os = "macos") {
+        "⌘⇧T"
+    } else {
+        "Ctrl+Shift+Alt+T"
+    };
+    assert!(
+        hints
+            .iter()
+            .any(|(l, k)| l == "Reopen closed tab" && k == want),
+        "{hints:?}"
+    );
+    let mods = if cfg!(target_os = "macos") {
+        egui::Modifiers::MAC_CMD | egui::Modifiers::SHIFT
+    } else {
+        egui::Modifiers::CTRL | egui::Modifiers::SHIFT | egui::Modifiers::ALT
+    };
+    h.key_press_modifiers(mods, egui::Key::T);
+    h.run_steps(4);
+    assert_eq!(
+        h.state().tab_shapes_for_test(),
+        vec!["quick:192.0.2.70".to_string()]
+    );
+}
+
+/// A quick double-click selects the word even when the frame after the first click is slow to
+/// draw, as it can be in the window drawn on the processor: the clicks keep the time they
+/// arrived, not the time the slow frame finished (#464).
+#[test]
+fn a_double_click_selects_the_word_when_a_frame_is_slow() {
+    use crate::click_times::ClickTimes;
+    use crate::pane::{Pane, PaneSpec};
+    use crate::terminal_view::{cell_size, PADDING};
+    use alacritty_terminal::index::Point;
+    use std::sync::Arc;
+    use std::time::{Duration, Instant};
+    let spec = PaneSpec {
+        key_passphrase: None,
+        name: "s".into(),
+        session_id: None,
+        settings: linecon_engine::settings::Settings::raw("demo", 1),
+        policy: AlgorithmPolicy::modern(),
+        log: None,
+        log_at_start: false,
+        scrollback: 100,
+        copy_on_select: false,
+        auto_reconnect: false,
+        accept_weak: false,
+        trust_new_host_keys: false,
+        password: None,
+    };
+    let pane = Arc::new(Pane::offline(spec, Arc::new(|| {})));
+    pane.shared.core.lock().unwrap().feed(b"beta gamma\r\n");
+    let theme = crate::themes::builtin().remove(0);
+    let cell = std::cell::Cell::new(egui::Vec2::ZERO);
+    let rect = std::cell::Cell::new(egui::Rect::NOTHING);
+    let mut anchor: Option<Point> = None;
+    let shown = pane.clone();
+    let pane_id = egui::Id::unique("pane");
+    let fonts = std::cell::Cell::new(false);
+    let mut h = Harness::new_ui(|ui| {
+        if !fonts.replace(true) {
+            crate::style::install_fonts(ui.ctx(), None);
+            return;
+        }
+        let area = ui.max_rect();
+        let font = egui::FontId::monospace(14.0);
+        cell.set(cell_size(ui, &font));
+        rect.set(area);
+        crate::terminal_view::show(
+            ui,
+            area,
+            pane_id,
+            &shown,
+            &theme,
+            14.0,
+            None,
+            Default::default(),
+            true,
+            &Default::default(),
+            &mut anchor,
+        );
+    });
+    // The window's clock: `at(s)` is `s` seconds after it started, as egui's frame times are.
+    let start = Instant::now();
+    let at = |s: f64| start + Duration::from_secs_f64(s);
+    let mut clicks = ClickTimes::default();
+    let frame = |h: &mut Harness<'_>, clicks: &mut ClickTimes, began: f64| {
+        h.input_mut().time = Some(began);
+        clicks.stamp(h.input_mut(), at(began));
+        h.step();
+    };
+    for i in 1..=3 {
+        frame(&mut h, &mut clicks, 0.02 * f64::from(i));
+    }
+    let (c, r) = (cell.get(), rect.get());
+    let word = egui::pos2(
+        r.left() + PADDING + c.x * 7.5,
+        r.top() + PADDING + c.y / 2.0,
+    );
+    h.input_mut().events.push(egui::Event::PointerMoved(word));
+    frame(&mut h, &mut clicks, 0.1);
+    let click = |h: &mut Harness<'_>, clicks: &mut ClickTimes, when: f64| {
+        for pressed in [true, false] {
+            h.input_mut().events.push(egui::Event::PointerButton {
+                pos: word,
+                button: egui::PointerButton::Primary,
+                pressed,
+                modifiers: egui::Modifiers::NONE,
+            });
+            clicks.button(at(when));
+        }
+    };
+    // The first click starts a frame at once; that frame takes 0.4 s to draw, and the second
+    // click, made 0.05 s after the first, waits for the next frame.
+    click(&mut h, &mut clicks, 1.0);
+    frame(&mut h, &mut clicks, 1.0);
+    click(&mut h, &mut clicks, 1.05);
+    frame(&mut h, &mut clicks, 1.4);
+    for i in 1..=3 {
+        frame(&mut h, &mut clicks, 1.4 + 0.02 * f64::from(i));
+    }
+    let text = pane.shared.core.lock().unwrap().term.selection_to_string();
+    assert_eq!(text.as_deref(), Some("gamma"));
+}
+
+/// While the file browser waits for the device it says so and will not take a second click.
+#[test]
+fn a_busy_file_browser_says_so_and_disables_its_buttons() {
+    let mut h = files_harness();
+    h.run_steps(3);
+    assert!(h.query_by_label("Loading...").is_none());
+    assert!(!is_disabled(&h, "Refresh"));
+    h.state_mut().files_pane_set_busy(true);
+    h.run_steps(3);
+    assert!(h.query_by_label("Loading...").is_some(), "no sign of work");
+    for label in ["Up", "Refresh", "New folder"] {
+        assert!(is_disabled(&h, label), "{label} is still clickable");
+    }
+    h.state_mut().files_pane_set_busy(false);
+    h.run_steps(3);
+    assert!(h.query_by_label("Loading...").is_none());
+    assert!(!is_disabled(&h, "Refresh"));
 }
