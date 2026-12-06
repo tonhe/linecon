@@ -6,7 +6,7 @@ case "$(uname -s)" in
   MINGW*|MSYS*|CYGWIN*) binary=${1:-target/release/linecon.exe} ;;
   *) binary=${1:-target/release/linecon} ;;
 esac
-rm -f smoke.txt
+rm -f smoke.txt smoke.txt.progress smoke-sample.txt
 case "$(uname -s)" in
   MINGW*|MSYS*|CYGWIN*)
     product=$(powershell -NoProfile -Command "(Get-Item '$binary').VersionInfo.ProductName" | tr -d '\r')
@@ -43,8 +43,21 @@ for _ in $(seq 1 90); do
     esac
   fi
 done
+if [ ! -s smoke.txt ] && kill -0 "$app" 2>/dev/null; then
+  # Still running with no result: say where it was before it is killed.
+  echo "--- smoke timed out; the app was still running"
+  echo "progress: $(cat smoke.txt.progress 2>/dev/null || echo 'none written')"
+  case "$(uname -s)" in
+    Darwin)
+      # Where the main thread is stuck, if it is.
+      sample "$app" 3 -file smoke-sample.txt >/dev/null 2>&1 || true
+      [ -s smoke-sample.txt ] && sed -n '/Call graph:/,/Total number in stack/p' smoke-sample.txt | head -60 ;;
+    Linux)
+      command -v gdb >/dev/null 2>&1 && gdb -p "$app" -batch -ex "thread apply all bt 12" 2>/dev/null | head -80 ;;
+  esac
+fi
 kill "$app" 2>/dev/null
 wait "$app" 2>/dev/null
 echo "--- smoke result"
-cat smoke.txt 2>/dev/null || echo "no result: the window never finished opening"
+cat smoke.txt 2>/dev/null || echo "no result: the window never finished opening (last progress: $(cat smoke.txt.progress 2>/dev/null || echo none))"
 grep -q "^window opened" smoke.txt 2>/dev/null
