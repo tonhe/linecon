@@ -60,7 +60,7 @@
   dynamic) and ssh-agent login, tested against the Docker server. Changed host keys block. New hosts can be trusted
   automatically by a global setting; a changed key still asks.
 
-- Machines with no GPU paint with the processor directly. Forced with `LINECON_RENDERER=cpu`.
+- Machines with no GPU paint with the processor directly. Forced with `LINECON_RENDERER=cpu`. In that window a quick double-click still selects a word when a frame is slow to draw.
 
 - Palette: typing puts the highlight on the first match, the mouse moves the highlight, a click outside closes it, an empty result says so, and long session names and folder paths are cut with an ellipsis and shown in full on hover.
 - Imports from ~/.ssh/config, PuTTY and KiTTY (registry, .reg, portable files) and SecureCRT, by palette
@@ -87,6 +87,7 @@
 - File browser: the path is a box. Type or paste a path and press Enter to go there (a missing folder shows the error under it), or select and copy it (#227).
 - File browser from the keyboard: Focus File Browser (Ctrl+Shift+G, or Cmd+G) opens it and moves the keyboard into the list. Up, Down, Home and End move a visible selection, Enter opens a folder or downloads a file, Backspace goes up, F2 renames, Delete asks to delete, Esc returns to the terminal (#219).
 - File browser: the row menu has "Download to..." (a folder chooser that starts where the last one was, for this run). A connection that fails shows a "Try again" button, and a device without SFTP says so in plain words (#216, #217).
+- File browser: while it waits for the device it shows a spinner and "Loading...", and Up, Refresh and New folder are disabled until the answer arrives.
 
 - MCP server: off by default, loopback with a token, per-pane read or control that is never saved.
 

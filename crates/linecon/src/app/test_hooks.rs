@@ -465,6 +465,13 @@ impl App {
         self.panes.get_mut(&id).unwrap().sftp = Some(sftp);
     }
 
+    /// Makes the focused pane's file browser look busy, or idle again.
+    pub fn files_pane_set_busy(&mut self, busy: bool) {
+        let id = self.focused_pane().unwrap();
+        let sftp = self.panes[&id].sftp.as_ref().unwrap();
+        sftp.state.lock().unwrap().busy = busy;
+    }
+
     /// True while the focused pane's file browser has a command in flight.
     pub fn files_pane_busy(&self) -> bool {
         let id = self.focused_pane().unwrap();
