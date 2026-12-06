@@ -123,6 +123,8 @@ pub struct SftpPane {
     pub new_folder: Option<String>,
     pub renaming: Option<(String, String)>,
     pub confirm_delete: Option<(String, bool)>,
+    /// The session's name, for questions that say which device they are about.
+    pub device: String,
     pub confirm_overwrite: Option<PathBuf>,
     /// Closing was asked for while a transfer runs; waiting for the answer.
     pub confirm_close: bool,
@@ -132,8 +134,14 @@ pub struct SftpPane {
     pub selected: Option<String>,
     /// The file list was asked to take the keyboard (Focus Files).
     pub focus_list: bool,
+    /// The menu key was pressed: open the selected row's menu.
+    pub menu_request: bool,
+    /// Where a menu opened from the keyboard sits, and for which row.
+    pub menu_at: Option<(String, egui::Pos2)>,
     /// A row to download to a folder the person picks: its name, and whether it is a folder.
     pub pick_folder: Option<(String, bool)>,
+    /// The Upload button was pressed; the app opens the file chooser.
+    pub pick_upload: bool,
     /// "Try again" was pressed on a connection that failed.
     pub retry: bool,
     /// A folder the panel asked the window to show in the file manager.
@@ -334,12 +342,16 @@ impl SftpPane {
             new_folder: None,
             renaming: None,
             confirm_delete: None,
+            device: String::new(),
             confirm_overwrite: None,
             confirm_close: false,
             path_text: String::new(),
             selected: None,
             focus_list: false,
+            menu_request: false,
+            menu_at: None,
             pick_folder: None,
+            pick_upload: false,
             retry: false,
             reveal: None,
         }
@@ -366,12 +378,16 @@ impl SftpPane {
             new_folder: None,
             renaming: None,
             confirm_delete: None,
+            device: String::new(),
             confirm_overwrite: None,
             confirm_close: false,
             path_text: String::new(),
             selected: None,
             focus_list: false,
+            menu_request: false,
+            menu_at: None,
             pick_folder: None,
+            pick_upload: false,
             retry: false,
             reveal: None,
         }
@@ -465,6 +481,47 @@ impl SftpPane {
             path: sftp::join(&self.current_path(), name),
             is_dir,
         });
+    }
+
+    /// A question that cannot be undone is open. Nothing else opens a form until it is answered.
+    pub fn question_pending(&self) -> bool {
+        self.confirm_delete.is_some() || self.confirm_overwrite.is_some()
+    }
+
+    /// Closes the forms that can be abandoned without losing anything.
+    fn clear_light_forms(&mut self) {
+        self.new_folder = None;
+        self.renaming = None;
+    }
+
+    /// One form at a time: opening one closes the others, except that a delete or replace
+    /// question stays until answered and blocks the rest.
+    pub fn open_new_folder(&mut self) {
+        if !self.question_pending() {
+            self.clear_light_forms();
+            self.new_folder = Some(String::new());
+        }
+    }
+
+    pub fn open_rename(&mut self, name: &str) {
+        if !self.question_pending() {
+            self.clear_light_forms();
+            self.renaming = Some((name.to_string(), name.to_string()));
+        }
+    }
+
+    pub fn ask_delete(&mut self, name: &str, is_dir: bool) {
+        if !self.question_pending() {
+            self.clear_light_forms();
+            self.confirm_delete = Some((name.to_string(), is_dir));
+        }
+    }
+
+    pub fn ask_overwrite(&mut self, path: PathBuf) {
+        if !self.question_pending() {
+            self.clear_light_forms();
+            self.confirm_overwrite = Some(path);
+        }
     }
 
     pub fn cancel_transfer(&self) {
@@ -837,6 +894,30 @@ fn upload(
     })
 }
 
+/// A modification time (seconds since 1970, UTC) as `YYYY-MM-DD`.
+pub fn shown_date(secs: u32) -> String {
+    // Days since 1970 to a calendar date (the civil-from-days method).
+    let z = i64::from(secs / 86_400) + 719_468;
+    let era = z.div_euclid(146_097);
+    let doe = z.rem_euclid(146_097);
+    let yoe = (doe - doe / 1_460 + doe / 36_524 - doe / 146_096) / 365;
+    let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
+    let mp = (5 * doy + 2) / 153;
+    let day = doy - (153 * mp + 2) / 5 + 1;
+    let month = if mp < 10 { mp + 3 } else { mp - 9 };
+    let year = yoe + era * 400 + i64::from(month <= 2);
+    format!("{year:04}-{month:02}-{day:02}")
+}
+
+/// The name as a row shows it: folders end in a slash, so colour is not the only mark.
+pub fn shown_name(entry: &DirEntry) -> String {
+    if entry.attrs.is_dir() {
+        format!("{}/", entry.name)
+    } else {
+        entry.name.clone()
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1040,6 +1121,13 @@ mod tests {
             Some("console.log")
         );
         assert_eq!(safe_local_name(".bashrc").as_deref(), Some(".bashrc"));
+    }
+
+    #[test]
+    fn modification_times_show_as_dates() {
+        assert_eq!(shown_date(0), "1970-01-01");
+        assert_eq!(shown_date(951_782_400), "2000-02-29");
+        assert_eq!(shown_date(1_796_428_800), "2026-12-05");
     }
 
     #[test]

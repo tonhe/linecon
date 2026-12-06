@@ -172,7 +172,22 @@ pub(super) fn files_body(ui: &mut Ui, pane: super::PaneId, sftp: &mut SftpPane, 
                 sftp.list(&path);
             }
             if ui.button("New folder").clicked() {
-                sftp.new_folder = Some(String::new());
+                sftp.open_new_folder();
+            }
+            if ui.button("Upload").clicked() {
+                sftp.pick_upload = true;
+            }
+            // Download takes the selected file; a folder has its own menu entry.
+            let file = sftp.selected.as_ref().and_then(|name| {
+                entries
+                    .iter()
+                    .find(|e| e.name == *name && !e.attrs.is_dir())
+            });
+            let download = ui.add_enabled(file.is_some(), egui::Button::new("Download"));
+            if download.clicked() {
+                if let Some(file) = file {
+                    sftp.download(&file.name, &downloads_dir());
+                }
             }
         });
         if busy {
@@ -292,10 +307,14 @@ pub(super) fn files_body(ui: &mut Ui, pane: super::PaneId, sftp: &mut SftpPane, 
                     } else {
                         sftp.download(&entry.name, &downloads_dir());
                     }
+                } else if press(Key::Menu)
+                    || ui.input_mut(|i| i.consume_key(egui::Modifiers::SHIFT, Key::F10))
+                {
+                    sftp.menu_request = true;
                 } else if press(Key::F2) {
-                    sftp.renaming = Some((entry.name.clone(), entry.name.clone()));
+                    sftp.open_rename(&entry.name);
                 } else if press(Key::Delete) {
-                    sftp.confirm_delete = Some((entry.name.clone(), entry.attrs.is_dir()));
+                    sftp.ask_delete(&entry.name, entry.attrs.is_dir());
                 }
             }
         }
@@ -304,6 +323,35 @@ pub(super) fn files_body(ui: &mut Ui, pane: super::PaneId, sftp: &mut SftpPane, 
         }
     }
     let list_focused = list.has_focus();
+    // Names, sizes and dates line up under their headings; the date column needs room.
+    let with_date = ui.available_width() >= DATE_MIN_WIDTH;
+    let date_room = if with_date { DATE_WIDTH } else { 0.0 };
+    {
+        let (rect, _) = ui.allocate_exact_size(vec2(ui.available_width(), 18.0), Sense::hover());
+        let head = |text: &str| RichText::new(text).size(11.0).color(chrome.muted);
+        let right = rect.right() - 6.0;
+        ui.put(
+            egui::Rect::from_min_size(rect.min + vec2(6.0, 0.0), vec2(80.0, rect.height())),
+            egui::Label::new(head("Name")),
+        );
+        let size_right = right - date_room;
+        ui.put(
+            egui::Rect::from_min_max(
+                egui::pos2(size_right - SIZE_WIDTH, rect.top()),
+                egui::pos2(size_right, rect.bottom()),
+            ),
+            egui::Label::new(head("Size")),
+        );
+        if with_date {
+            ui.put(
+                egui::Rect::from_min_max(
+                    egui::pos2(right - DATE_WIDTH + 8.0, rect.top()),
+                    egui::pos2(right, rect.bottom()),
+                ),
+                egui::Label::new(head("Modified")),
+            );
+        }
+    }
     egui::ScrollArea::vertical()
         .auto_shrink([false, false])
         .show(ui, |ui| {
@@ -339,6 +387,24 @@ pub(super) fn files_body(ui: &mut Ui, pane: super::PaneId, sftp: &mut SftpPane, 
                 let color = if is_dir { chrome.accent } else { chrome.text };
                 let name_font = FontId::proportional(13.0);
                 let mut name_room = rect.width() - 12.0;
+                let mut right_edge = rect.right() - 6.0;
+                if let (true, Some(secs)) = (with_date, entry.attrs.modified) {
+                    let galley = ui.painter().layout_no_wrap(
+                        crate::sftp_pane::shown_date(secs),
+                        FontId::proportional(11.0),
+                        chrome.muted,
+                    );
+                    ui.painter().galley(
+                        egui::pos2(
+                            right_edge - galley.size().x,
+                            rect.center().y - galley.size().y / 2.0,
+                        ),
+                        galley,
+                        chrome.muted,
+                    );
+                }
+                right_edge -= date_room;
+                name_room -= date_room;
                 if let (false, Some(size)) = (is_dir, entry.attrs.size) {
                     let size_galley = ui.painter().layout_no_wrap(
                         human_size(size),
@@ -347,14 +413,17 @@ pub(super) fn files_body(ui: &mut Ui, pane: super::PaneId, sftp: &mut SftpPane, 
                     );
                     name_room -= size_galley.size().x + 8.0;
                     ui.painter().galley(
-                        rect.right_center()
-                            - vec2(6.0 + size_galley.size().x, size_galley.size().y / 2.0),
+                        egui::pos2(
+                            right_edge - size_galley.size().x,
+                            rect.center().y - size_galley.size().y / 2.0,
+                        ),
                         size_galley,
                         chrome.muted,
                     );
                 }
-                let shown = fit_name(ui, &entry.name, &name_font, name_room);
-                let cut = shown != entry.name;
+                let full = crate::sftp_pane::shown_name(entry);
+                let shown = fit_name(ui, &full, &name_font, name_room);
+                let cut = shown != full;
                 ui.painter().text(
                     rect.left_center() + vec2(6.0, 0.0),
                     Align2::LEFT_CENTER,
@@ -374,7 +443,25 @@ pub(super) fn files_body(ui: &mut Ui, pane: super::PaneId, sftp: &mut SftpPane, 
                         sftp.download(&entry.name, &downloads_dir());
                     }
                 }
-                row.context_menu(|ui| {
+                // A menu asked for from the keyboard opens beside the row, not at the pointer.
+                let mut popup = egui::Popup::context_menu(&row);
+                let mut just_asked = false;
+                if on_row && std::mem::take(&mut sftp.menu_request) {
+                    just_asked = true;
+                    let at = rect.left_center() + vec2(24.0, 0.0);
+                    sftp.menu_at = Some((entry.name.clone(), at));
+                    popup = popup.open_memory(egui::SetOpenCommand::Bool(true));
+                }
+                if let Some((name, at)) = sftp.menu_at.clone() {
+                    if name == entry.name {
+                        if just_asked || popup.is_open() {
+                            popup = popup.at_position(at);
+                        } else {
+                            sftp.menu_at = None;
+                        }
+                    }
+                }
+                popup.show(|ui| {
                     if is_dir {
                         if ui.button("Open").clicked() {
                             sftp.list(&linecon_engine::sftp::join(&path, &entry.name));
@@ -393,14 +480,14 @@ pub(super) fn files_body(ui: &mut Ui, pane: super::PaneId, sftp: &mut SftpPane, 
                         ui.close();
                     }
                     if ui.button("Rename").clicked() {
-                        sftp.renaming = Some((entry.name.clone(), entry.name.clone()));
+                        sftp.open_rename(&entry.name);
                         ui.close();
                     }
                     if ui
                         .button(RichText::new("Delete").color(chrome.danger))
                         .clicked()
                     {
-                        sftp.confirm_delete = Some((entry.name.clone(), is_dir));
+                        sftp.ask_delete(&entry.name, is_dir);
                         ui.close();
                     }
                 });
@@ -476,7 +563,18 @@ fn files_forms(
     }
     // Deleting and replacing files on a device cannot be undone, so they ask first.
     if let Some((name, is_dir)) = sftp.confirm_delete.clone() {
-        ui.label(RichText::new(format!("Delete {name}?")).color(chrome.danger));
+        let what = if is_dir {
+            format!(
+                "Delete the folder \"{name}\" from {}? Only an empty folder can be deleted. This can't be undone.",
+                sftp.device
+            )
+        } else {
+            format!(
+                "Delete the file \"{name}\" from {}? This can't be undone.",
+                sftp.device
+            )
+        };
+        ui.label(RichText::new(what).color(chrome.danger));
         ui.horizontal(|ui| {
             if ui.button("Delete").clicked() {
                 sftp.delete(&name, is_dir);
@@ -538,6 +636,11 @@ pub(crate) fn fit_name(ui: &Ui, name: &str, font: &FontId, max_width: f32) -> St
     build(lo)
 }
 
+/// Column widths in the file list; the date column only shows when the panel is wide enough.
+const SIZE_WIDTH: f32 = 60.0;
+const DATE_WIDTH: f32 = 84.0;
+const DATE_MIN_WIDTH: f32 = 360.0;
+
 impl App {
     pub(super) fn files_panel(&mut self, ui: &mut Ui, chrome: &Chrome) {
         let Some(id) = self.focused_pane() else {
@@ -548,7 +651,7 @@ impl App {
             ui.label(RichText::new("Files").size(15.0));
             ui.with_layout(UiLayout::right_to_left(Align::Center), |ui| {
                 close = ui
-                    .small_button("×")
+                    .button("×")
                     .on_hover_text("Close the file browser")
                     .clicked();
             });
@@ -591,12 +694,16 @@ impl App {
         files_body(ui, id, sftp, chrome);
         let reveal = sftp.reveal.take();
         let pick = sftp.pick_folder.take();
+        let pick_upload = std::mem::take(&mut sftp.pick_upload);
         let retry = std::mem::take(&mut sftp.retry);
         if let Some(dir) = reveal {
             self.reveal(&dir);
         }
         if let Some((name, is_dir)) = pick {
             self.download_to_chosen_folder(ui.ctx(), id, &name, is_dir);
+        }
+        if pick_upload {
+            self.upload_chosen_file(ui.ctx(), id);
         }
         if retry {
             if let Some(entry) = self.panes.get_mut(&id) {
@@ -663,6 +770,67 @@ impl App {
         }
     }
 
+    /// Asks for a file to upload. Like the folder chooser it runs on its own thread;
+    /// `take_picked_upload_file` collects the answer.
+    fn upload_chosen_file(&mut self, ctx: &egui::Context, id: PaneId) {
+        if self.upload_pick.is_some() {
+            return;
+        }
+        #[cfg(test)]
+        {
+            let _ = ctx;
+            if let Some(file) = self.chosen_upload_file_for_test.take() {
+                self.upload_file(id, file);
+            }
+        }
+        #[cfg(not(test))]
+        {
+            let start = self.last_download_dir.clone().unwrap_or_else(downloads_dir);
+            let (tx, rx) = std::sync::mpsc::channel();
+            let ctx = ctx.clone();
+            std::thread::spawn(move || {
+                let mut dialog = rfd::FileDialog::new().set_title("Upload a file");
+                if start.is_dir() {
+                    dialog = dialog.set_directory(&start);
+                }
+                if let Some(path) = dialog.pick_file() {
+                    let _ = tx.send(path);
+                }
+                ctx.request_repaint();
+            });
+            self.upload_pick = Some((id, rx));
+        }
+    }
+
+    pub(super) fn take_picked_upload_file(&mut self, ctx: &egui::Context) {
+        let Some((id, rx)) = &self.upload_pick else {
+            return;
+        };
+        match rx.try_recv() {
+            Ok(file) => {
+                let id = *id;
+                self.upload_pick = None;
+                self.upload_file(id, file);
+            }
+            Err(std::sync::mpsc::TryRecvError::Disconnected) => self.upload_pick = None,
+            Err(std::sync::mpsc::TryRecvError::Empty) => {
+                ctx.request_repaint_after(std::time::Duration::from_millis(200));
+            }
+        }
+    }
+
+    /// Uploads a chosen file, asking first when the folder already has one by that name.
+    fn upload_file(&mut self, id: PaneId, file: std::path::PathBuf) {
+        let Some(sftp) = self.panes.get_mut(&id).and_then(|e| e.sftp.as_mut()) else {
+            return;
+        };
+        if sftp.would_overwrite(&file) {
+            sftp.confirm_overwrite = Some(file);
+        } else {
+            sftp.upload(&file);
+        }
+    }
+
     fn download_into(&mut self, id: PaneId, name: &str, is_dir: bool, dir: std::path::PathBuf) {
         self.last_download_dir = Some(dir.clone());
         if let Some(sftp) = self.panes.get(&id).and_then(|e| e.sftp.as_ref()) {
@@ -706,13 +874,15 @@ impl App {
         }
         let spec = &entry.pane.spec;
         // The file browser asks here, not in the terminal behind it.
-        entry.sftp = Some(SftpPane::open(
+        let mut sftp = SftpPane::open(
             spec.settings.clone(),
             spec.password.clone(),
             spec.key_passphrase.clone(),
             spec.accept_weak,
             spec.trust_new_host_keys,
             repaint,
-        ));
+        );
+        sftp.device = spec.name.clone();
+        entry.sftp = Some(sftp);
     }
 }

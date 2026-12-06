@@ -464,8 +464,9 @@ impl App {
     }
 
     /// Puts a canned listing in the focused pane's file browser, for screenshots.
-    pub fn demo_files(&mut self, sftp: SftpPane) {
+    pub fn demo_files(&mut self, mut sftp: SftpPane) {
         let id = self.focused_pane().unwrap();
+        sftp.device = self.panes[&id].pane.spec.name.clone();
         self.panes.get_mut(&id).unwrap().sftp = Some(sftp);
     }
 
@@ -518,6 +519,11 @@ impl App {
         self.other_widget_has_focus(ctx)
     }
 
+    /// What the Upload chooser answers.
+    pub fn choose_upload_file(&mut self, file: &std::path::Path) {
+        self.chosen_upload_file_for_test = Some(file.to_path_buf());
+    }
+
     /// The folder the next "Download to..." answers with.
     pub fn choose_download_folder_for_test(&mut self, dir: &std::path::Path) {
         self.chosen_download_folder_for_test = Some(dir.to_path_buf());
@@ -555,7 +561,7 @@ impl App {
     pub fn demo_start_rename(&mut self, name: &str) {
         let id = self.focused_pane().unwrap();
         let sftp = self.panes.get_mut(&id).unwrap().sftp.as_mut().unwrap();
-        sftp.renaming = Some((name.into(), name.into()));
+        sftp.open_rename(name);
     }
 
     /// (new folder form open, rename form open) on the focused pane's file browser.
