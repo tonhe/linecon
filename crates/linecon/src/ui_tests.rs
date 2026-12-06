@@ -4,8 +4,6 @@
 
 use std::path::PathBuf;
 
-use std::time::Duration;
-
 use egui_kittest::kittest::Queryable;
 use egui_kittest::Harness;
 use linecon_config::{ConfigLocation, Id, Mode, Protocol, Target};
@@ -8501,6 +8499,26 @@ fn open_focus_app() -> (App, Id, &'static str) {
 /// it is first drawn leaves the keyboard where it was.
 #[test]
 fn a_session_that_failed_at_once_leaves_the_keyboard_in_the_sidebar() {
+    failed_at_once_leaves_the_keyboard_in_the_sidebar(
+        std::time::Duration::from_secs(10),
+        std::time::Duration::ZERO,
+    );
+}
+
+/// The same, with the engine thread held for a while first, as it is when other sessions
+/// in the process are loading keys (#607). The refusal is late, not lost.
+#[test]
+fn a_session_that_failed_at_once_waits_out_a_busy_engine() {
+    failed_at_once_leaves_the_keyboard_in_the_sidebar(
+        std::time::Duration::from_secs(1),
+        std::time::Duration::from_secs(3),
+    );
+}
+
+fn failed_at_once_leaves_the_keyboard_in_the_sidebar(
+    patience: std::time::Duration,
+    engine_held: std::time::Duration,
+) {
     let free = {
         let l = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
         l.local_addr().unwrap().port()
@@ -8513,14 +8531,24 @@ fn a_session_that_failed_at_once_leaves_the_keyboard_in_the_sidebar() {
     h.run();
     h.get_by_label("focus-sw1").click();
     h.run();
+    if !engine_held.is_zero() {
+        // The engine runs what is queued for it in order, all of it, before it looks at
+        // sockets again. Hold it briefly so that the open, then a long hold, queue up
+        // behind; the refusal then waits out the long hold, after the open has returned.
+        let ms = std::time::Duration::from_millis;
+        std::thread::spawn(move || linecon_engine::stall_for_test(ms(1000)));
+        std::thread::sleep(ms(100));
+        std::thread::spawn(move || {
+            std::thread::sleep(ms(300));
+            linecon_engine::stall_for_test(engine_held);
+        });
+    }
     h.state_mut().open_saved_for_test(id);
     // Let the refusal land before the first frame that draws the new pane. The engine runs
     // every session in the process on one thread, so this waits out a busy one.
-    crate::test_wait::wait_for(
-        Duration::from_secs(10),
-        &|| "never closed".to_string(),
-        &|| h.state().focused_pane_closed_for_test(),
-    );
+    crate::test_wait::wait_for(patience, &|| "never closed".to_string(), &|| {
+        h.state().focused_pane_closed_for_test()
+    });
     h.run_steps(4);
     assert!(!h.state().keyboard_on_terminal_for_test(&h.ctx));
 }
