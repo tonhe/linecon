@@ -29,6 +29,13 @@ pub(crate) struct Remembered {
 pub(crate) struct RememberedLayout {
     pub tabs: Vec<RememberedTab>,
     pub active: usize,
+    /// Serial quick panes that were open but are not kept, so the offer can say so.
+    #[serde(default, skip_serializing_if = "is_zero")]
+    pub serial_not_kept: usize,
+}
+
+fn is_zero(n: &usize) -> bool {
+    *n == 0
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -189,7 +196,12 @@ impl RememberedLayout {
             return (None, dropped);
         }
         let active = active.min(tabs.len() - 1);
-        (Some(Self { tabs, active }), dropped)
+        let layout = Self {
+            tabs,
+            active,
+            serial_not_kept: self.serial_not_kept,
+        };
+        (Some(layout), dropped)
     }
 }
 
@@ -254,7 +266,7 @@ impl App {
             Some("serial") => ("serial", Protocol::Serial),
             _ => ("ssh", Protocol::Ssh),
         };
-        if protocol.1 == Protocol::Serial {
+        if self.is_quick_serial(pane) {
             // Only the line is kept for a quick pane, so the baud rate and the other serial
             // settings would be lost on the way back. Better not to offer a wrong one.
             return None;
@@ -273,6 +285,14 @@ impl App {
                 .filter(|p| *p != protocol.1.default_port()),
             user: settings.get("UserName").unwrap_or_default().to_string(),
             line,
+        })
+    }
+
+    /// A quick pane on a serial line. Only the line could be kept, so it is not remembered.
+    fn is_quick_serial(&self, pane: PaneId) -> bool {
+        self.panes.get(&pane).is_some_and(|e| {
+            e.pane.spec.session_id.is_none()
+                && e.pane.spec.settings.get("Protocol") == Some("serial")
         })
     }
 
@@ -317,8 +337,12 @@ impl App {
     fn remembered_layout(&self) -> Option<RememberedLayout> {
         let mut tabs = Vec::new();
         let mut active = 0;
+        let mut serial_not_kept = 0;
         for (w, window) in self.windows.iter().enumerate() {
             for (index, tab) in window.tabs.iter().enumerate() {
+                let mut panes = Vec::new();
+                tab.layout.panes(&mut panes);
+                serial_not_kept += panes.iter().filter(|p| self.is_quick_serial(**p)).count();
                 let (mut kept, mut focused) = (0, 0);
                 let Some(root) =
                     self.remembered_node(&tab.layout, tab.focused, &mut kept, &mut focused)
@@ -331,7 +355,11 @@ impl App {
                 tabs.push(RememberedTab { root, focused });
             }
         }
-        (!tabs.is_empty()).then_some(RememberedLayout { tabs, active })
+        (!tabs.is_empty()).then_some(RememberedLayout {
+            tabs,
+            active,
+            serial_not_kept,
+        })
     }
 
     pub(super) fn remembered_now(&self) -> Remembered {
@@ -570,13 +598,21 @@ impl App {
 
     /// What the layout cannot bring back, said under the offer.
     pub(super) fn reopen_not_kept_text(&self) -> Option<String> {
-        let (_, dropped) = self.reopen_layout.as_ref()?.pruned(&self.config);
+        let layout = self.reopen_layout.as_ref()?;
+        let (_, dropped) = layout.pruned(&self.config);
+        let mut lines = Vec::new();
         match dropped {
-            0 => None,
-            1 => Some("1 pane was not kept: its saved session was deleted".to_string()),
-            n => Some(format!(
+            0 => {}
+            1 => lines.push("1 pane was not kept: its saved session was deleted".to_string()),
+            n => lines.push(format!(
                 "{n} panes were not kept: their saved sessions were deleted"
             )),
         }
+        match layout.serial_not_kept {
+            0 => {}
+            1 => lines.push("1 serial quick connection was not kept".to_string()),
+            n => lines.push(format!("{n} serial quick connections were not kept")),
+        }
+        (!lines.is_empty()).then(|| lines.join("\n"))
     }
 }
