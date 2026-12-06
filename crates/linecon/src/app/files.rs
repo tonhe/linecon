@@ -496,7 +496,18 @@ fn files_forms(
     }
     // Deleting and replacing files on a device cannot be undone, so they ask first.
     if let Some((name, is_dir)) = sftp.confirm_delete.clone() {
-        ui.label(RichText::new(format!("Delete {name}?")).color(chrome.danger));
+        let what = if is_dir {
+            format!(
+                "Delete the folder \"{name}\" from {}? Only an empty folder can be deleted. This can't be undone.",
+                sftp.device
+            )
+        } else {
+            format!(
+                "Delete the file \"{name}\" from {}? This can't be undone.",
+                sftp.device
+            )
+        };
+        ui.label(RichText::new(what).color(chrome.danger));
         ui.horizontal(|ui| {
             if ui.button("Delete").clicked() {
                 sftp.delete(&name, is_dir);
@@ -726,13 +737,15 @@ impl App {
         }
         let spec = &entry.pane.spec;
         // The file browser asks here, not in the terminal behind it.
-        entry.sftp = Some(SftpPane::open(
+        let mut sftp = SftpPane::open(
             spec.settings.clone(),
             spec.password.clone(),
             spec.key_passphrase.clone(),
             spec.accept_weak,
             spec.trust_new_host_keys,
             repaint,
-        ));
+        );
+        sftp.device = spec.name.clone();
+        entry.sftp = Some(sftp);
     }
 }
