@@ -44,6 +44,8 @@ mod keyword_list;
 mod logins;
 mod manager;
 mod menus;
+#[cfg_attr(not(target_os = "macos"), allow(unused_imports))]
+pub(crate) use menus::RESTART_TO_UPDATE;
 mod overlays;
 #[cfg(test)]
 pub(crate) use inspector::BUILT_IN_FONT;
@@ -464,6 +466,8 @@ pub(crate) enum Command {
     /// Drops the screen and the lines above it.
     ClearScreenAndScrollback,
     Reconnect,
+    /// Ends the connection and keeps the tab and its text, as if the far end had closed.
+    Disconnect,
     Search,
     GlobalSettings,
     /// Changes the passphrase of the encrypted file that holds saved passwords.
@@ -483,6 +487,8 @@ pub(crate) enum Command {
     OpenCurrentLog,
     ToggleAgentServer,
     CheckForUpdates,
+    /// Answers the update notice showing now with its choice at this index.
+    AnswerUpdate(usize),
     ToggleUpdateChecks,
     SessionSettings,
     ExportSessions {
@@ -736,6 +742,8 @@ pub struct App {
     /// The search result Enter would open.
     manager_pick: usize,
     manager_enter: bool,
+    /// The id the manager's tree rows are made under, for the keyboard to reach them.
+    manager_tree_base: Option<egui::Id>,
     new_session: Option<inspector::NewSessionDraft>,
     settings_section: inspector::SettingsSection,
     settings_wants_focus: bool,
@@ -754,6 +762,8 @@ pub struct App {
     sheet_open: bool,
     /// Where the keyboard goes back to when the sheet closes. None gives it to the terminal.
     sheet_return_focus: Option<egui::Id>,
+    /// Keyboard access to the menu row.
+    menu_keys: menus::MenuKeys,
     renaming: Option<(Id, String)>,
     paste_confirm: Option<(PaneId, String)>,
     /// An import with sessions that are already here, and their positions in it.
@@ -1157,6 +1167,7 @@ impl App {
             manager_tabs_seen: 0,
             manager_pick: 0,
             manager_enter: false,
+            manager_tree_base: None,
             new_session: None,
             settings_section: inspector::SettingsSection::Connection,
             settings_wants_focus: false,
@@ -1170,6 +1181,7 @@ impl App {
             inspector: None,
             sheet_open: false,
             sheet_return_focus: None,
+            menu_keys: Default::default(),
             renaming: None,
             paste_confirm: None,
             pending_import: std::collections::VecDeque::new(),
@@ -2082,6 +2094,11 @@ impl App {
                 }
             }
             Command::CheckForUpdates => self.start_update_check(true),
+            Command::AnswerUpdate(index) => {
+                if let Some((_, choice, _)) = self.update_choices().into_iter().nth(index) {
+                    self.run_update_choice(ctx, choice);
+                }
+            }
             Command::ToggleUpdateChecks => {
                 let on = self.config.update_checks != Some(true);
                 self.config.update_checks = Some(on);
@@ -2117,6 +2134,11 @@ impl App {
             Command::Reconnect => {
                 if let Some(entry) = focused.and_then(|id| self.panes.get_mut(&id)) {
                     entry.pane.connect();
+                }
+            }
+            Command::Disconnect => {
+                if let Some(entry) = focused.and_then(|id| self.panes.get_mut(&id)) {
+                    entry.pane.disconnect();
                 }
             }
             Command::Search => {
@@ -2228,7 +2250,8 @@ impl App {
                 self.vault.lock().unwrap().lock();
                 self.info = Some("Saved passwords are locked.".to_string());
             }
-            Command::SessionManager => self.manager_open = !self.manager_open,
+            Command::SessionManager if self.manager_open => self.close_manager(ctx),
+            Command::SessionManager => self.manager_open = true,
             Command::ToggleSessionManagerPreference => {
                 let window = !self.config.use_session_manager;
                 self.set_sessions_in_window(window);
@@ -2626,6 +2649,10 @@ impl App {
         }
         self.check_saved();
         if self.front() == 0 {
+            // Shown inside this window, the manager has the keys unless a terminal has them.
+            if ctx.embed_viewports() && !self.terminal_has_keyboard(&ctx) {
+                self.manager_keys(&ctx);
+            }
             self.handle_shortcuts(&ctx);
             // A command may have moved a tab out, which makes the new window current.
             self.current = 0;
@@ -2817,7 +2844,6 @@ impl App {
         {
             self.new_session_dialog(ctx, chrome);
         }
-        self.update_overlay(ctx, chrome);
     }
 }
 

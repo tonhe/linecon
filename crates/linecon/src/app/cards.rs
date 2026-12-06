@@ -395,6 +395,17 @@ impl App {
         if !visible {
             return;
         }
+        // A plain disconnect leaves what is on the screen to read: a bar along the bottom says so.
+        if !asking
+            && entry.pane.shared.failure.lock().unwrap().is_none()
+            && !entry
+                .pane
+                .status_reason()
+                .is_some_and(|r| crate::serial_ports::OpenFailure::parse(&r).is_some())
+        {
+            self.disconnected_bar(ui, id, rect, chrome);
+            return;
+        }
         // A split pane too narrow for a usable card gets the card centred on the window and in
         // front of every pane, so the pane beside it cannot clip it.
         let narrow = multiple && rect.width() - 40.0 < MIN_CARD_WIDTH;
@@ -427,6 +438,67 @@ impl App {
         let mut child = ui.new_child(UiBuilder::new().max_rect(card_rect));
         child.set_max_width(wide);
         self.card_contents(&mut child, id, wide, chrome);
+    }
+
+    /// The disconnected state as one row along the bottom of the pane, so no output is hidden
+    /// behind it.
+    fn disconnected_bar(&mut self, ui: &mut Ui, id: PaneId, rect: Rect, chrome: &Chrome) {
+        let Some(entry) = self.panes.get(&id) else {
+            return;
+        };
+        let reason = entry.pane.status_reason();
+        let mut text = format!(
+            "Disconnected: {}",
+            reason.as_deref().unwrap_or("session ended")
+        );
+        if let Some(at) = entry.pane.reconnect_at {
+            let left = at.saturating_duration_since(std::time::Instant::now());
+            text.push_str(&format!(". Reconnecting in {}s", left.as_secs() + 1));
+        } else if entry.pane.retry_stopped {
+            text.push_str(". Auto reconnect stopped");
+        }
+        let retrying = entry.pane.reconnect_at.is_some();
+        // Anchored to the bottom and growing upward, so a narrow pane wraps the buttons onto a
+        // second row instead of pushing them out of view.
+        let mut child = ui.new_child(
+            UiBuilder::new()
+                .max_rect(rect)
+                .layout(egui::Layout::bottom_up(Align::Min)),
+        );
+        let mut action = CardAction::None;
+        Frame::new()
+            .fill(chrome.raised)
+            .stroke(Stroke::new(1.0, chrome.border))
+            .inner_margin(Margin::symmetric(8, 3))
+            .show(&mut child, |ui| {
+                ui.set_width(rect.width() - 18.0);
+                ui.horizontal_wrapped(|ui| {
+                    ui.label(RichText::new(text).color(chrome.text));
+                    if ui.button("Reconnect").clicked() {
+                        action = CardAction::Reconnect;
+                    }
+                    if retrying && ui.button("Stop retrying").clicked() {
+                        action = CardAction::StopRetrying;
+                    }
+                    if ui.button("Close").clicked() {
+                        action = CardAction::Close;
+                    }
+                });
+            });
+        match action {
+            CardAction::Reconnect => {
+                if let Some(entry) = self.panes.get_mut(&id) {
+                    entry.pane.connect();
+                }
+            }
+            CardAction::StopRetrying => {
+                if let Some(entry) = self.panes.get_mut(&id) {
+                    entry.pane.stop_retrying();
+                }
+            }
+            CardAction::Close => self.closing.push(id),
+            _ => {}
+        }
     }
 
     /// Questions raised while the settings sheet is open, each in a dialog over it, where

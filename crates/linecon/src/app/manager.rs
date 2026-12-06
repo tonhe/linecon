@@ -3,7 +3,74 @@
 
 use super::*;
 
+/// The search box, which has the keyboard when the window opens.
+pub(super) fn search_id() -> egui::Id {
+    egui::Id::unique("linecon-manager-search")
+}
+
 impl App {
+    /// Closes the window and gives the keyboard back to the terminal in front.
+    pub(super) fn close_manager(&mut self, ctx: &egui::Context) {
+        self.manager_open = false;
+        self.manager_search.clear();
+        let window = &self.windows[self.front()];
+        let pane = window.tabs.get(window.active_tab).map(|t| t.focused);
+        let viewport = window.viewport();
+        if let Some(pane) = pane {
+            self.claim_keyboard = Some(pane);
+            self.claim_fresh = true;
+        }
+        ctx.memory_mut(|m| {
+            if m.focused() == Some(search_id()) {
+                m.surrender_focus(search_id());
+            }
+        });
+        ctx.send_viewport_cmd_to(viewport, egui::ViewportCommand::Focus);
+        ctx.request_repaint();
+    }
+
+    /// The window's own keys, read before the app's shortcuts so a close key means this
+    /// window, not the pane behind it. Esc first empties the search, then closes.
+    pub(super) fn manager_keys(&mut self, ctx: &egui::Context) {
+        if !self.manager_open || self.manager_busy(ctx) {
+            return;
+        }
+        // The platform's close-window key, and the app's own close chord.
+        let platform = if cfg!(target_os = "macos") {
+            Modifiers::MAC_CMD
+        } else {
+            Modifiers::CTRL
+        };
+        let chord = menus::Chord::Command("W").modifiers();
+        let (close, escape) = ctx.input_mut(|i| {
+            (
+                i.consume_key(chord, Key::W) || i.consume_key(platform, Key::W),
+                i.consume_key(Modifiers::NONE, Key::Escape),
+            )
+        });
+        if escape && !self.manager_search.is_empty() {
+            self.manager_search.clear();
+            self.manager_pick = 0;
+            ctx.memory_mut(|m| m.request_focus(search_id()));
+        } else if close || escape {
+            self.close_manager(ctx);
+        }
+    }
+
+    /// Something in the window has Esc for itself: a dialog, a rename, a menu or a drag.
+    fn manager_busy(&self, ctx: &egui::Context) -> bool {
+        self.sheet_open
+            || self.new_session.is_some()
+            || self.pending_delete.is_some()
+            || self.pending_connect_all.is_some()
+            || !self.pending_import.is_empty()
+            || self.close_ask.is_some()
+            || self.renaming.is_some()
+            || egui::Popup::is_any_open(ctx)
+            || ctx.memory(|m| m.top_modal_layer()).is_some()
+            || egui::DragAndDrop::has_any_payload(ctx)
+    }
+
     /// Shows the window while it is open. Where a platform cannot open a second window, egui
     /// shows it inside the main one instead.
     pub(super) fn session_manager(&mut self, ctx: &egui::Context, chrome: &Chrome) {
@@ -44,8 +111,18 @@ impl App {
             egui::ViewportId::from_hash_of("linecon-session-manager"),
             builder,
             |ui, _| {
-                self.session_manager_contents(ui, chrome);
                 let ctx = ui.ctx().clone();
+                // In a window of its own the keys pressed here never reach the main window,
+                // so the app's shortcuts are read here too.
+                if !ctx.embed_viewports() {
+                    self.manager_keys(&ctx);
+                    self.current = self.front();
+                    self.handle_shortcuts(&ctx);
+                    if !self.manager_open {
+                        return;
+                    }
+                }
+                self.session_manager_contents(ui, chrome);
                 self.settings_sheet(&ctx, chrome);
                 if self.new_session.as_ref().is_some_and(|d| d.in_manager) {
                     self.new_session_dialog(&ctx, chrome);
@@ -87,20 +164,37 @@ impl App {
                 });
                 ui.add_space(6.0);
                 ui.horizontal(|ui| {
-                    let (down, up) = ui.input_mut(|i| {
-                        (
-                            i.consume_key(Modifiers::NONE, Key::ArrowDown),
-                            i.consume_key(Modifiers::NONE, Key::ArrowUp),
-                        )
-                    });
-                    self.manager_pick = if up {
-                        self.manager_pick.saturating_sub(1)
-                    } else {
-                        self.manager_pick + usize::from(down)
-                    };
+                    let searching = !self.manager_search.trim().is_empty();
+                    let in_search = ui.memory(|m| m.has_focus(search_id()));
+                    if searching {
+                        // Up and Down pick a result, wherever the keyboard is.
+                        let (down, up) = ui.input_mut(|i| {
+                            (
+                                i.consume_key(Modifiers::NONE, Key::ArrowDown),
+                                i.consume_key(Modifiers::NONE, Key::ArrowUp),
+                            )
+                        });
+                        self.manager_pick = if up {
+                            self.manager_pick.saturating_sub(1)
+                        } else {
+                            self.manager_pick + usize::from(down)
+                        };
+                    } else if in_search {
+                        // The whole tree is below, so Down goes into it.
+                        let (down, _) = ui.input_mut(|i| {
+                            (
+                                i.consume_key(Modifiers::NONE, Key::ArrowDown),
+                                i.consume_key(Modifiers::NONE, Key::ArrowUp),
+                            )
+                        });
+                        if down {
+                            let ctx = ui.ctx().clone();
+                            self.focus_first_manager_row(&ctx);
+                        }
+                    }
                     let search = ui.add(
                         TextEdit::singleline(&mut self.manager_search)
-                            .id(egui::Id::unique("linecon-manager-search"))
+                            .id(search_id())
                             .hint_text("Search sessions")
                             .desired_width(ui.available_width() * 0.55),
                     );
@@ -110,8 +204,12 @@ impl App {
                     if search.changed() {
                         self.manager_pick = 0;
                     }
-                    self.manager_enter =
-                        search.lost_focus() && ui.input(|i| i.key_pressed(Key::Enter));
+                    let enter = search.lost_focus() && ui.input(|i| i.key_pressed(Key::Enter));
+                    // Enter in an empty search has nothing to open, so the keyboard stays.
+                    self.manager_enter = enter && searching;
+                    if enter && !searching {
+                        search.request_focus();
+                    }
                     // Asked for until the new window is really the one in front.
                     if self.manager_wants_focus {
                         search.request_focus();
