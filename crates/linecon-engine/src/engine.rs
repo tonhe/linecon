@@ -122,6 +122,8 @@ pub enum OpenError {
     Backend(String),
     /// The settings cannot be handed to PuTTY as they are.
     Rejected(String),
+    /// Telnet over TLS: the user has to decide about the server's certificate first.
+    Certificate(crate::tls::CertDecision),
     EngineUnavailable,
 }
 
@@ -130,6 +132,7 @@ impl std::fmt::Display for OpenError {
         match self {
             OpenError::Backend(reason) => write!(f, "unable to open connection: {reason}"),
             OpenError::Rejected(reason) => write!(f, "unable to open connection: {reason}"),
+            OpenError::Certificate(_) => write!(f, "the server's certificate needs a decision"),
             OpenError::EngineUnavailable => write!(f, "the protocol engine is not running"),
         }
     }
@@ -438,9 +441,62 @@ pub struct Session {
     id: u64,
     shared: Arc<SessionShared>,
     events: Mutex<Receiver<Event>>,
+    /// Telnet over TLS: the loopback relay PuTTY is connected through. Kept for the life of
+    /// the session.
+    _relay: Option<crate::relay::Relay>,
 }
 
 impl Session {
+    /// Starts a `telnets` session: connects over TLS, decides about the certificate with
+    /// `trust`, and hands PuTTY's telnet backend an authenticated loopback relay.
+    ///
+    /// Returns `OpenError::Certificate` when the user has to decide first; nothing but the
+    /// handshake has been sent then. The proxy keys exist only in the copy of the settings made
+    /// here, so the caller's settings (and anything saved from them) never hold the token.
+    pub fn open_telnets(
+        settings: &Settings,
+        trust: &crate::tls::TrustParams,
+    ) -> Result<Session, OpenError> {
+        if settings.get("Protocol") != Some("telnets") {
+            return Err(OpenError::Rejected("this is not a telnets session".into()));
+        }
+        // A jump host would carry the TLS bytes in the clear to the jump host's own side, and
+        // the proxy keys below would replace it.
+        if settings.get("ProxyHost").is_some() || settings.get("ProxyMethod").is_some() {
+            return Err(OpenError::Rejected(
+                "telnet over TLS cannot go through a jump host or proxy".into(),
+            ));
+        }
+        let host = settings
+            .get("HostName")
+            .ok_or_else(|| OpenError::Rejected("no host to connect to".into()))?;
+        let port = settings
+            .get("PortNumber")
+            .and_then(|p| p.parse::<u16>().ok())
+            .unwrap_or(992);
+        let tls = crate::tls::connect(host, port, trust).map_err(|e| match e {
+            crate::tls::TlsError::Decision(d) => OpenError::Certificate(d),
+            crate::tls::TlsError::Failed(why) => OpenError::Rejected(why),
+        })?;
+        let relay = crate::relay::Relay::start(tls)
+            .map_err(|e| OpenError::Rejected(format!("could not start the TLS relay: {e}")))?;
+        // The launch copy only. These keys are never written to a session file.
+        let mut launch = settings.clone();
+        launch
+            .set("Protocol", "telnet")
+            .set("ProxyMethod", 3)
+            .set("ProxyHost", "127.0.0.1")
+            .set("ProxyPort", relay.port)
+            .set("ProxyUsername", crate::relay::PROXY_USER)
+            .set("ProxyPassword", relay.token())
+            .set("ProxyLocalhost", 1)
+            .set("ProxyExcludeList", "")
+            .set("ProxyDNS", 2);
+        let mut session = Self::open_plain(&launch)?;
+        session._relay = Some(relay);
+        Ok(session)
+    }
+
     /// Starts a connection. Failures that happen later arrive as events.
     pub fn open(settings: &Settings) -> Result<Session, OpenError> {
         // PuTTY has no `telnets`; handing it over would connect some other way. The TLS relay
@@ -450,6 +506,10 @@ impl Session {
                 "telnet over TLS is not available yet".into(),
             ));
         }
+        Self::open_plain(settings)
+    }
+
+    fn open_plain(settings: &Settings) -> Result<Session, OpenError> {
         let id = NEXT_ID.fetch_add(1, Ordering::Relaxed);
         let (events_tx, events) = mpsc::channel();
         let shared = Arc::new(SessionShared {
@@ -509,6 +569,7 @@ impl Session {
             id,
             shared,
             events: Mutex::new(events),
+            _relay: None,
         })
     }
 

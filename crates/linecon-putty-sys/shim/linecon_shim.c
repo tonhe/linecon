@@ -682,8 +682,19 @@ void lc_session_close(lc_session *s)
     s->dialog_cb = NULL;
     if (s->ldisc)
         ldisc_free(s->ldisc);
-    if (s->backend)
+    if (s->backend) {
+        /*
+         * A connection through a proxy lends the backend's seat to the proxy
+         * while it negotiates. The telnet backend frees that loan before it
+         * closes the proxy socket, and the socket then hands the seat back
+         * through memory that is gone. Returning it first makes both steps
+         * harmless. After negotiation the seat is already back, so this does
+         * nothing.
+         */
+        if (s->backend->interactor)
+            interactor_return_seat(s->backend->interactor);
         backend_free(s->backend);
+    }
     if (s->logctx)
         log_free(s->logctx);
     bufchain_clear(&s->pending_input);
