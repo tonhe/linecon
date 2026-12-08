@@ -236,8 +236,11 @@ fn serve(listener: TcpListener, expected: String, tls: Tls, done: Arc<AtomicBool
             let ok = match read_request(&stream, when) {
                 Request::Connect(Some(a)) if same(a.as_bytes(), expected.as_bytes()) => true,
                 Request::Connect(_) => {
+                    // PuTTY ends a header block only when it sees one more byte after the
+                    // blank line, so the reply carries a one-byte body. With an empty body
+                    // it would wait for that byte and never send the retry.
                     let _ = (&stream).write_all(
-                        b"HTTP/1.1 407 Proxy Authentication Required\r\nProxy-Authenticate: Basic realm=\"linecon\"\r\nContent-Length: 0\r\n\r\n",
+                        b"HTTP/1.1 407 Proxy Authentication Required\r\nProxy-Authenticate: Basic realm=\"linecon\"\r\nContent-Length: 1\r\n\r\n\n",
                     );
                     // The same connection may carry the retry, so keep reading.
                     match read_request(&stream, when) {

@@ -677,6 +677,9 @@ pub struct App {
     /// The host keys the engine checks against, for the list in the SSH settings. `None`
     /// when the file could not be read.
     known_hosts: Option<Arc<linecon_engine::hostkeys::KnownHostsFile>>,
+    /// The certificates trusted for telnet over TLS. A file that cannot be read becomes an
+    /// empty store that forgets, so every certificate is asked about and none is trusted unasked.
+    cert_store: Arc<dyn linecon_engine::certs::CertStore>,
     /// The remembered keys as last read, and when, so the list does not read the file on
     /// every frame.
     host_key_list: Option<(Instant, Vec<linecon_engine::hostkeys::RememberedKey>)>,
@@ -1180,6 +1183,17 @@ impl App {
                     "Could not read known hosts, so changed host keys cannot be detected and every host key will be asked about: {e}"
                 )),
             };
+        let (cert_store, cert_error): (Arc<dyn linecon_engine::certs::CertStore>, Option<String>) =
+            match linecon_engine::certs::CertsFile::open(&location.known_certs_file()) {
+                Ok(file) => (Arc::new(file), None),
+                Err(e) => (
+                    Arc::new(linecon_engine::certs::MemoryCerts::default()),
+                    Some(format!(
+                        "Could not read the trusted certificates, so every telnet over TLS certificate will be asked about: {e}"
+                    )),
+                ),
+            };
+        let known_hosts_error = known_hosts_error.or(cert_error);
         let vault = Arc::new(Mutex::new(Vault::new(
             location.mode == linecon_config::Mode::Portable,
             location.secrets_file(),
@@ -1343,6 +1357,7 @@ impl App {
             delete_login_ask: None,
             unsaved_password_ask: None,
             known_hosts,
+            cert_store,
             host_key_list: None,
             host_key_search: String::new(),
             forget_key_ask: None,
@@ -1918,6 +1933,7 @@ impl App {
             }
         });
         PaneSpec {
+            cert_store: Some(self.cert_store.clone()),
             telnet_login,
             name: name.to_string(),
             session_id: id,

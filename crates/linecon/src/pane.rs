@@ -48,11 +48,16 @@ pub struct PaneSpec {
     pub password: Option<PasswordLookup>,
     /// Fetches the login's saved key passphrase, tried once when the key asks for one.
     pub key_passphrase: Option<PasswordLookup>,
+    /// Where certificates the user trusted for telnet over TLS are remembered. Without one
+    /// nothing is remembered and every new certificate is asked about again.
+    pub cert_store: Option<Arc<dyn linecon_engine::certs::CertStore>>,
     /// Signs in to a telnet device by answering its prompts, when asked for.
     pub telnet_login: Option<crate::telnet_login::TelnetLogin>,
 }
 
 pub type PasswordLookup = Arc<dyn Fn() -> Option<Zeroizing<String>> + Send + Sync>;
+
+type DialResult = Result<Session, linecon_engine::OpenError>;
 
 /// The addresses a name has, or why it could not be looked up.
 type LookupResult = Result<Vec<std::net::IpAddr>, String>;
@@ -231,6 +236,8 @@ pub enum Refusal {
 pub enum Pending {
     Prompt(Prompt),
     HostKey(HostKeyPrompt),
+    /// Telnet over TLS: the server's certificate is not one that can be trusted unasked.
+    Cert(linecon_engine::tls::CertDecision),
 }
 
 pub struct PaneShared {
@@ -271,6 +278,8 @@ pub struct PaneShared {
     /// The key asked again after the saved passphrase was sent: it no longer opens it.
     pub(crate) saved_key_failed: AtomicBool,
     lookup_done: Mutex<Option<(u64, LookupResult)>>,
+    /// A telnet over TLS connection made on its own thread, waiting to be picked up.
+    dial_done: Mutex<Option<(u64, DialResult)>>,
     /// The device only speaks SSH-1, and the legacy toggle allows it.
     pub wants_ssh1: AtomicBool,
     /// The log being written, shared so it can be started and stopped from the menu.
@@ -321,6 +330,7 @@ impl PaneShared {
             saved_key_tried: AtomicBool::new(false),
             saved_key_failed: AtomicBool::new(false),
             lookup_done: Mutex::new(None),
+            dial_done: Mutex::new(None),
             wants_ssh1: AtomicBool::new(false),
             log: Mutex::new(None),
             log_wanted: AtomicBool::new(log_wanted),
@@ -437,6 +447,9 @@ pub struct Pane {
     starting_ssh1_fallback: bool,
     lookup_generation: u64,
     waiting_on_lookup: Option<(u64, Settings)>,
+    /// The public key pin of the certificate the user just chose to trust, used for the one
+    /// connection that follows so that exactly that certificate is the one accepted.
+    trusted_pin: Option<String>,
     pub look_up: fn(&str, u16) -> std::io::Result<Vec<std::net::IpAddr>>,
     pub reconnect_attempts: u32,
 }
@@ -465,6 +478,7 @@ impl Pane {
             starting_ssh1_fallback: false,
             lookup_generation: 0,
             waiting_on_lookup: None,
+            trusted_pin: None,
             look_up: system_look_up,
         };
         pane.connect();
@@ -492,6 +506,7 @@ impl Pane {
             starting_ssh1_fallback: false,
             lookup_generation: 0,
             waiting_on_lookup: None,
+            trusted_pin: None,
             look_up: system_look_up,
         }
     }
@@ -527,7 +542,14 @@ impl Pane {
         let size = self.shared.core.lock().unwrap().size();
         settings.terminal_size(size.cols as u16, size.rows as u16);
         self.lookup_generation += 1;
-        match settings.name_to_look_up() {
+        // Telnet over TLS checks the certificate against the name that was typed, so the
+        // name is not swapped for an address; the TLS dial looks it up on its own thread.
+        let lookup = if settings.get("Protocol") == Some("telnets") {
+            None
+        } else {
+            settings.name_to_look_up()
+        };
+        match lookup {
             Some((host, port)) => self.look_up_first(host, port, settings),
             None => self.open_session(settings),
         }
@@ -554,7 +576,30 @@ impl Pane {
         });
     }
 
+    /// Picks up a finished TLS dial: a session to run, a certificate to ask about, or a failure.
+    fn finish_dial(&mut self) {
+        let Some((generation, result)) = self.shared.dial_done.lock().unwrap().take() else {
+            return;
+        };
+        // A newer connect or a stop has moved on from this one.
+        if generation != self.lookup_generation || self.shared.stop.load(Ordering::SeqCst) {
+            return;
+        }
+        match result {
+            Ok(session) => self.start_session(session),
+            Err(linecon_engine::OpenError::Certificate(decision)) => {
+                *self.shared.pending.lock().unwrap() = Some(Pending::Cert(decision));
+            }
+            Err(e) => {
+                *self.shared.status.lock().unwrap() = Status::Closed {
+                    reason: Some(e.to_string()),
+                };
+            }
+        }
+    }
+
     fn finish_lookup(&mut self) {
+        self.finish_dial();
         let Some((generation, result)) = self.shared.lookup_done.lock().unwrap().take() else {
             return;
         };
@@ -579,17 +624,24 @@ impl Pane {
     }
 
     fn open_session(&mut self, settings: Settings) {
-        match Session::open(&settings) {
-            Ok(session) => {
-                let session = Arc::new(session);
-                self.session = Some(session.clone());
-                let shared = self.shared.clone();
-                let spec = self.spec.clone();
-                let repaint = self.repaint.clone();
-                self.pump = Some(std::thread::spawn(move || {
-                    pump(session, shared, spec, repaint);
-                }));
+        if settings.get("Protocol") == Some("telnets") {
+            // The relay uses PuTTY's proxy setting itself, so a jump host cannot be combined
+            // with it. Say so rather than quietly connecting some other way.
+            if settings.get("ProxyHost").is_some() {
+                self.session = None;
+                *self.shared.status.lock().unwrap() = Status::Closed {
+                    reason: Some(
+                        "Telnet over TLS cannot go through a jump host. Clear the jump host for this session."
+                            .to_string(),
+                    ),
+                };
+                return;
             }
+            self.dial_telnets(settings);
+            return;
+        }
+        match Session::open(&settings) {
+            Ok(session) => self.start_session(session),
             Err(e) => {
                 self.session = None;
                 *self.shared.status.lock().unwrap() = Status::Closed {
@@ -597,6 +649,68 @@ impl Pane {
                 };
             }
         }
+    }
+
+    fn start_session(&mut self, session: Session) {
+        let session = Arc::new(session);
+        self.session = Some(session.clone());
+        let shared = self.shared.clone();
+        let spec = self.spec.clone();
+        let repaint = self.repaint.clone();
+        self.pump = Some(std::thread::spawn(move || {
+            pump(session, shared, spec, repaint);
+        }));
+    }
+
+    /// Telnet over TLS: the handshake waits on the network, so it runs on its own thread and
+    /// the result is picked up on the next tick. The proxy keys PuTTY needs exist only in the
+    /// copy of the settings made inside `open_telnets`, never in `self.spec`.
+    fn dial_telnets(&mut self, settings: Settings) {
+        let trust = linecon_engine::tls::TrustParams {
+            store: self
+                .spec
+                .cert_store
+                .clone()
+                .unwrap_or_else(|| Arc::new(linecon_engine::certs::MemoryCerts::default())),
+            extra_roots: Vec::new(),
+            expect: self.trusted_pin.take(),
+            today: linecon_engine::tls::today(),
+            timeout: Duration::from_secs(10),
+        };
+        let generation = self.lookup_generation;
+        let shared = self.shared.clone();
+        let repaint = self.repaint.clone();
+        std::thread::spawn(move || {
+            let result = Session::open_telnets(&settings, &trust);
+            let mut done = shared.dial_done.lock().unwrap();
+            if done.as_ref().is_none_or(|(newest, _)| *newest < generation) {
+                *done = Some((generation, result));
+            }
+            drop(done);
+            repaint();
+        });
+    }
+
+    /// The person chose to trust the certificate being asked about: connect again, accepting
+    /// exactly that one. Only a `telnets` session has a certificate to trust.
+    pub fn trust_certificate(&mut self) {
+        let pending = self.shared.pending.lock().unwrap().take();
+        let Some(Pending::Cert(decision)) = pending else {
+            *self.shared.pending.lock().unwrap() = pending;
+            return;
+        };
+        if self.spec.settings.get("Protocol") == Some("telnets") {
+            self.trusted_pin = Some(decision.spki);
+            self.connect();
+        }
+    }
+
+    /// The person declined the certificate: nothing was sent, so the tab just ends.
+    pub fn refuse_certificate(&mut self) {
+        *self.shared.pending.lock().unwrap() = None;
+        *self.shared.status.lock().unwrap() = Status::Closed {
+            reason: Some("The server's certificate was not trusted.".to_string()),
+        };
     }
 
     /// Points the settings at a key PuTTY can read. False if that has to wait for an answer,
@@ -1335,6 +1449,92 @@ mod tests {
 
     use super::*;
 
+    /// Telnet over TLS uses the proxy setting for its own relay, so a jump host on the
+    /// session is refused with a plain message and nothing is dialled.
+    #[test]
+    fn telnets_through_a_jump_host_is_refused() {
+        let mut settings = Settings::telnets("192.0.2.1", 992);
+        settings.set("ProxyHost", "bastion.example");
+        let spec = PaneSpec {
+            telnet_login: None,
+            encoding: linecon_config::Encoding::Utf8,
+            cert_store: None,
+            key_passphrase: None,
+            name: "tls".into(),
+            session_id: None,
+            settings,
+            policy: AlgorithmPolicy::modern(),
+            log: None,
+            log_at_start: false,
+            scrollback: 1000,
+            copy_on_select: true,
+            auto_reconnect: false,
+            accept_weak: false,
+            trust_new_host_keys: false,
+            password: None,
+        };
+        let pane = Pane::new(spec, Arc::new(|| {}));
+        let reason = pane.status_reason().expect("the tab should have ended");
+        assert!(reason.contains("jump host"), "{reason}");
+        assert!(pane.shared.dial_done.lock().unwrap().is_none());
+    }
+
+    /// The relay's proxy keys and token live only in the copy of the settings used to open
+    /// the session. What a pane keeps, and so what could ever be saved or shown, has neither.
+    #[test]
+    fn a_telnets_pane_never_keeps_the_relay_keys() {
+        // A port nothing listens on, so the dial ends quickly.
+        let port = {
+            let l = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+            l.local_addr().unwrap().port()
+        };
+        let spec = PaneSpec {
+            telnet_login: None,
+            encoding: linecon_config::Encoding::Utf8,
+            cert_store: None,
+            key_passphrase: None,
+            name: "tls".into(),
+            session_id: None,
+            settings: Settings::telnets("127.0.0.1", port),
+            policy: AlgorithmPolicy::modern(),
+            log: None,
+            log_at_start: false,
+            scrollback: 1000,
+            copy_on_select: true,
+            auto_reconnect: false,
+            accept_weak: false,
+            trust_new_host_keys: false,
+            password: None,
+        };
+        let mut pane = Pane::new(spec, Arc::new(|| {}));
+        let start = Instant::now();
+        loop {
+            pane.finish_dial();
+            if matches!(pane.status(), Status::Closed { .. }) {
+                break;
+            }
+            assert!(
+                start.elapsed() < Duration::from_secs(20),
+                "the dial never finished"
+            );
+            std::thread::sleep(Duration::from_millis(20));
+        }
+        for key in [
+            "ProxyHost",
+            "ProxyPort",
+            "ProxyUsername",
+            "ProxyPassword",
+            "ProxyMethod",
+        ] {
+            assert_eq!(pane.spec.settings.get(key), None, "{key}");
+        }
+        let all = format!("{:?}", pane.spec.settings);
+        assert!(
+            !all.contains("127.0.0.1:") || !all.contains("Proxy"),
+            "{all}"
+        );
+    }
+
     #[test]
     fn frame_gate_holds_back_changes_out_of_view() {
         let start = Instant::now();
@@ -1404,6 +1604,7 @@ mod tests {
         let last_drawn = Arc::new(AtomicBool::new(false));
         let (watching, drawn) = (watched.clone(), last_drawn.clone());
         let spec = PaneSpec {
+            cert_store: None,
             key_passphrase: None,
             telnet_login: None,
             name: "console".into(),
@@ -1519,6 +1720,7 @@ mod tests {
             }
         });
         let spec = PaneSpec {
+            cert_store: None,
             encoding: linecon_config::Encoding::Utf8,
             key_passphrase: None,
             telnet_login: Some(crate::telnet_login::TelnetLogin {
