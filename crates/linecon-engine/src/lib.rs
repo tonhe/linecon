@@ -5,6 +5,7 @@
 //! and receive [`Event`]s on a channel.
 
 pub mod algorithms;
+pub mod certs;
 mod engine;
 pub mod hostkeys;
 pub mod negotiation;

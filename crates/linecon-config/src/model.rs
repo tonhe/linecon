@@ -322,6 +322,9 @@ pub struct Overrides {
     /// a session that is out of sight.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub notify_words: Option<bool>,
+    /// Milliseconds to wait between the lines of a pasted block. 0 sends it all at once.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub paste_delay_ms: Option<u32>,
     /// Shows the device's output without colour: the theme's own text and background.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub plain_colours: Option<bool>,
