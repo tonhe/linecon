@@ -443,6 +443,13 @@ pub struct Session {
 impl Session {
     /// Starts a connection. Failures that happen later arrive as events.
     pub fn open(settings: &Settings) -> Result<Session, OpenError> {
+        // PuTTY has no `telnets`; handing it over would connect some other way. The TLS relay
+        // rewrites the protocol before it gets here.
+        if settings.get("Protocol") == Some("telnets") {
+            return Err(OpenError::Rejected(
+                "telnet over TLS is not available yet".into(),
+            ));
+        }
         let id = NEXT_ID.fetch_add(1, Ordering::Relaxed);
         let (events_tx, events) = mpsc::channel();
         let shared = Arc::new(SessionShared {
