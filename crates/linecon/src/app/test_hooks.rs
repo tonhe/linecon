@@ -427,6 +427,18 @@ impl App {
         self.panes[&id].pane.shared.sent.lock().unwrap().clone()
     }
 
+    /// Hands the focused pane output the way its session does when the device sends it.
+    pub fn focused_device_sends_for_test(&self, output: &[u8]) {
+        let id = self.focused_pane().expect("a focused pane");
+        self.panes[&id].pane.shared.take_output(output);
+    }
+
+    /// Types into the focused pane the way the keyboard does.
+    pub fn focused_types_for_test(&self, data: &[u8]) {
+        let id = self.focused_pane().expect("a focused pane");
+        self.panes[&id].pane.send(data);
+    }
+
     pub fn run_command_for_test(&mut self, ctx: &egui::Context, command: Command) {
         self.run_command(ctx, command);
     }
