@@ -567,6 +567,11 @@ impl App {
             Command::ClearScreenAndScrollback,
         );
         add(
+            "Reset terminal",
+            &menus::Chord::CommandAlt("R").text(),
+            Command::ResetTerminal,
+        );
+        add(
             "Bigger text",
             &menus::Chord::Command("Plus").text(),
             Command::BiggerText,
