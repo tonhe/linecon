@@ -83,6 +83,7 @@ impl App {
         let settings = entry.pane.spec.settings.clone();
         let protocol = match settings.get("Protocol") {
             Some("telnet") => Protocol::Telnet,
+            Some("telnets") => Protocol::Telnets,
             Some("raw") => Protocol::Raw,
             Some("serial") => Protocol::Serial,
             _ => Protocol::Ssh,
