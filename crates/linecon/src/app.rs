@@ -1096,6 +1096,7 @@ pub fn parse_quick_connect(text: &str) -> Option<(Target, String)> {
     let (protocol, rest) = match text.split_once("://") {
         Some(("ssh", rest)) => (Protocol::Ssh, rest),
         Some(("telnet", rest)) => (Protocol::Telnet, rest),
+        Some(("telnets", rest)) => (Protocol::Telnets, rest),
         Some(("raw", rest)) => (Protocol::Raw, rest),
         Some(_) => return None,
         None => (Protocol::Ssh, text),
@@ -1987,7 +1988,9 @@ impl App {
             .map(|(r, s)| {
                 let uses_password = match s.target.protocol {
                     Protocol::Ssh => true,
-                    Protocol::Telnet | Protocol::Raw => !r.jump_host.value.is_empty(),
+                    Protocol::Telnet | Protocol::Telnets | Protocol::Raw => {
+                        !r.jump_host.value.is_empty()
+                    }
                     Protocol::Serial => false,
                 };
                 let uses_key = s.target.protocol == Protocol::Ssh && r.jump_host.value.is_empty();
