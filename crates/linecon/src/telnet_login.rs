@@ -82,14 +82,18 @@ impl Matcher {
     }
 
     /// The connection is up: start the clock.
-    pub fn started(&mut self, now: Instant) {
-        if self.state == State::Idle {
-            self.state = if self.cfg.user.is_empty() {
-                State::WaitPassword(now)
-            } else {
-                State::WaitUser(now)
-            };
+    ///
+    /// The device may have spoken first, so what was seen so far is checked at once.
+    pub fn started(&mut self, now: Instant) -> Step {
+        if self.state != State::Idle {
+            return Step::Nothing;
         }
+        self.state = if self.cfg.user.is_empty() {
+            State::WaitPassword(now)
+        } else {
+            State::WaitUser(now)
+        };
+        self.check(now)
     }
 
     /// The user typed or pasted something: they are signing in themselves.
@@ -231,8 +235,19 @@ mod tests {
     fn live() -> (Matcher, Instant) {
         let t = Instant::now();
         let mut m = Matcher::new(cfg());
-        m.started(t);
+        let _ = m.started(t);
         (m, t)
+    }
+
+    /// The device can speak before the "connected" event is handled. The prompt it already
+    /// sent must not be lost.
+    #[test]
+    fn a_prompt_that_arrived_before_the_connection_came_up_is_answered_then() {
+        let t = Instant::now();
+        let mut m = Matcher::new(cfg());
+        assert_eq!(m.feed(b"Welcome\r\nlogin: ", t), Step::Nothing);
+        assert_eq!(m.started(t), Step::SendUser);
+        assert_eq!(m.feed(b"admin\r\nPassword: ", t), Step::SendPassword);
     }
 
     #[test]
@@ -332,7 +347,7 @@ mod tests {
             user: String::new(),
             ..cfg()
         });
-        m.started(t);
+        let _ = m.started(t);
         assert_eq!(m.feed(b"Password: ", t), Step::SendPassword);
     }
 

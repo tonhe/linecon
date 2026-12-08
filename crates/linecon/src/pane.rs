@@ -950,6 +950,26 @@ impl Drop for PumpGuard {
     }
 }
 
+/// Sends what the automatic sign-in decided on.
+fn answer_login(session: &Session, spec: &PaneSpec, step: crate::telnet_login::Step) {
+    use crate::telnet_login::Step;
+    match step {
+        Step::Nothing => {}
+        Step::SendUser => {
+            let user = spec.telnet_login.as_ref().map(|l| l.user.as_str());
+            session.send(format!("{}\r", user.unwrap_or_default()).as_bytes());
+        }
+        Step::SendPassword => {
+            // Looked up only now, with its prompt on screen.
+            if let Some(password) = spec.password.as_ref().and_then(|f| f()) {
+                let mut line = zeroize::Zeroizing::new(Vec::from(password.as_bytes()));
+                line.push(b'\r');
+                session.send(&line);
+            }
+        }
+    }
+}
+
 fn pump(session: Arc<Session>, shared: Arc<PaneShared>, spec: PaneSpec, repaint: Repaint) {
     let _guard = PumpGuard(shared.clone());
     if spec.log.is_some() {
@@ -1002,23 +1022,8 @@ fn pump(session: Arc<Session>, shared: Arc<PaneShared>, spec: PaneSpec, repaint:
                     repaint();
                 }
                 if let Some(m) = login.as_mut() {
-                    use crate::telnet_login::Step;
-                    match m.feed(&data, Instant::now()) {
-                        Step::Nothing => {}
-                        Step::SendUser => {
-                            let user = spec.telnet_login.as_ref().map(|l| l.user.as_str());
-                            session.send(format!("{}\r", user.unwrap_or_default()).as_bytes());
-                        }
-                        Step::SendPassword => {
-                            // Looked up only now, with its prompt on screen.
-                            if let Some(password) = spec.password.as_ref().and_then(|f| f()) {
-                                let mut line =
-                                    zeroize::Zeroizing::new(Vec::from(password.as_bytes()));
-                                line.push(b'\r');
-                                session.send(&line);
-                            }
-                        }
-                    }
+                    let step = m.feed(&data, Instant::now());
+                    answer_login(&session, &spec, step);
                     if m.refused() {
                         // Stops an automatic reconnect from trying the same password again.
                         password_refused = true;
@@ -1030,7 +1035,9 @@ fn pump(session: Arc<Session>, shared: Arc<PaneShared>, spec: PaneSpec, repaint:
             }
             Event::Started | Event::SendOk => {
                 if let Some(m) = login.as_mut() {
-                    m.started(Instant::now());
+                    // The device may have sent its prompt before this event was handled.
+                    let step = m.started(Instant::now());
+                    answer_login(&session, &spec, step);
                 }
                 if !sent_started {
                     sent_started = true;
