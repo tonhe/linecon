@@ -27,6 +27,7 @@ impl App {
         let settings = match kind {
             "ssh" => Settings::ssh("demo", 22, "admin"),
             "telnet" => Settings::telnet("demo", 23),
+            "telnets" | "telnets-live" => Settings::telnets("demo", 992),
             "serial" => Settings::serial("COM1", 9600),
             _ => Settings::raw("demo", 1),
         };
@@ -35,6 +36,8 @@ impl App {
         spec.log = None;
         let mut pane = Pane::offline(spec, Arc::new(|| {}));
         pane.plain_tag_off = false;
+        // A demo pane has no relay. This one stands in for a verified, running one.
+        pane.tls_live_for_test = kind == "telnets-live";
         let id = self.add_pane(pane);
         self.tabs_mut().push(Tab {
             layout: Layout::Leaf(id),
