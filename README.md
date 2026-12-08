@@ -96,7 +96,7 @@ Hovering a session shows where it connects, such as `admin@10.0.0.1` or `/dev/tt
 | Ctrl+Shift+W | Close pane |
 | Ctrl+Shift+F | Search scrollback (text as typed, any case; `Aa` matches case, `.*` reads a pattern). Every match on screen is marked, the current one stronger. Pressed again with the bar open, it puts the keyboard in the box with its text selected |
 | Ctrl+Shift+C / V | Copy / paste (right-click also pastes, and selecting copies) |
-| Ctrl+right-click (Cmd on a Mac) | Opens the terminal menu (Copy, Paste, Select All, Search, Clear Scrollback, Clear Screen and Scrollback, Split Right, Split Down) when right-click is set to paste |
+| Ctrl+right-click (Cmd on a Mac) | Opens the terminal menu (Copy, Paste, Select All, Search, Clear Scrollback, Clear Screen and Scrollback, Reset Terminal, Split Right, Split Down) when right-click is set to paste |
 | Ctrl+Shift+R | Reconnect |
 | Ctrl+Tab / Ctrl+Shift+Tab | Next / previous tab (Control on a Mac too) |
 | Ctrl+Shift+PageUp / PageDown | Move the tab left / right (or drag the tab) |

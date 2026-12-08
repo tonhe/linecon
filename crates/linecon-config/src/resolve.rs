@@ -76,7 +76,9 @@ inheritable! {
     copy_on_select: bool = true;
     right_click: RightClick = RightClick::Paste;
     backspace_key: BackspaceKey = BackspaceKey::Delete;
+    encoding: Encoding = Encoding::Utf8;
     highlight_keywords: bool = false;
+    plain_colours: bool = false;
     highlight_words: Keywords = Keywords::default();
     jump_host: String = String::new();
     port_forwards: Vec<String> = Vec::new();

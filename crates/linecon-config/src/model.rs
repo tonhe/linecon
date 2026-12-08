@@ -68,6 +68,167 @@ pub enum BackspaceKey {
     CtrlH,
 }
 
+/// The character set a device speaks. Everything inside linecon is UTF-8; the others are
+/// converted at the edge, so old gear that prints one byte per character reads right.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
+pub enum Encoding {
+    /// What nearly everything speaks today. Bytes pass through untouched.
+    #[default]
+    #[serde(rename = "utf-8")]
+    Utf8,
+    /// ISO-8859-1, Western European.
+    #[serde(rename = "iso-8859-1")]
+    Latin1,
+    /// ISO-8859-15, Latin-1 with the euro sign and a few French and Finnish letters.
+    #[serde(rename = "iso-8859-15")]
+    Latin9,
+    /// Windows-1252, the Windows flavour of Western European.
+    #[serde(rename = "windows-1252")]
+    Windows1252,
+}
+
+/// Windows-1252 bytes 0x80..=0x9F. The five holes map to the control character itself.
+const CP1252_HIGH: [char; 32] = [
+    '\u{20AC}', '\u{81}', '\u{201A}', '\u{0192}', '\u{201E}', '\u{2026}', '\u{2020}', '\u{2021}',
+    '\u{02C6}', '\u{2030}', '\u{0160}', '\u{2039}', '\u{0152}', '\u{8D}', '\u{017D}', '\u{8F}',
+    '\u{90}', '\u{2018}', '\u{2019}', '\u{201C}', '\u{201D}', '\u{2022}', '\u{2013}', '\u{2014}',
+    '\u{02DC}', '\u{2122}', '\u{0161}', '\u{203A}', '\u{0153}', '\u{9D}', '\u{017E}', '\u{0178}',
+];
+
+/// ISO-8859-15 differs from Latin-1 in eight places.
+const LATIN9_DIFF: [(u8, char); 8] = [
+    (0xA4, '\u{20AC}'),
+    (0xA6, '\u{0160}'),
+    (0xA8, '\u{0161}'),
+    (0xB4, '\u{017D}'),
+    (0xB8, '\u{017E}'),
+    (0xBC, '\u{0152}'),
+    (0xBD, '\u{0153}'),
+    (0xBE, '\u{0178}'),
+];
+
+impl Encoding {
+    pub const ALL: [Encoding; 4] = [
+        Encoding::Utf8,
+        Encoding::Latin1,
+        Encoding::Latin9,
+        Encoding::Windows1252,
+    ];
+
+    pub fn label(self) -> &'static str {
+        match self {
+            Encoding::Utf8 => "UTF-8",
+            Encoding::Latin1 => "ISO-8859-1",
+            Encoding::Latin9 => "ISO-8859-15",
+            Encoding::Windows1252 => "Windows-1252",
+        }
+    }
+
+    fn char_for(self, byte: u8) -> char {
+        if byte < 0x80 {
+            return char::from(byte);
+        }
+        match self {
+            Encoding::Utf8 | Encoding::Latin1 => char::from(byte),
+            Encoding::Latin9 => LATIN9_DIFF
+                .iter()
+                .find(|(b, _)| *b == byte)
+                .map_or(char::from(byte), |(_, c)| *c),
+            Encoding::Windows1252 if byte < 0xA0 => CP1252_HIGH[usize::from(byte - 0x80)],
+            Encoding::Windows1252 => char::from(byte),
+        }
+    }
+
+    fn byte_for(self, c: char) -> Option<u8> {
+        if c.is_ascii() {
+            return Some(c as u8);
+        }
+        (0x80..=0xFFu8).find(|b| self.char_for(*b) == c)
+    }
+
+    /// What the device sent, as UTF-8. UTF-8 passes through untouched.
+    pub fn decode(self, bytes: &[u8]) -> Vec<u8> {
+        if self == Encoding::Utf8 || bytes.is_ascii() {
+            return bytes.to_vec();
+        }
+        let mut out = String::with_capacity(bytes.len() + bytes.len() / 2);
+        out.extend(bytes.iter().map(|b| self.char_for(*b)));
+        out.into_bytes()
+    }
+
+    /// What to send the device, from UTF-8. A character the set lacks goes as `?`. Bytes that
+    /// are not valid UTF-8 are not text, so they go as they are.
+    pub fn encode(self, bytes: &[u8]) -> Vec<u8> {
+        if self == Encoding::Utf8 || bytes.is_ascii() {
+            return bytes.to_vec();
+        }
+        let Ok(text) = std::str::from_utf8(bytes) else {
+            return bytes.to_vec();
+        };
+        text.chars()
+            .map(|c| self.byte_for(c).unwrap_or(b'?'))
+            .collect()
+    }
+}
+
+#[cfg(test)]
+mod encoding_tests {
+    use super::Encoding;
+
+    #[test]
+    fn utf8_and_ascii_pass_through_untouched() {
+        let bytes = "caf\u{e9} \u{20ac}".as_bytes();
+        assert_eq!(Encoding::Utf8.decode(bytes), bytes);
+        assert_eq!(Encoding::Utf8.encode(bytes), bytes);
+        assert_eq!(Encoding::Latin1.decode(b"show run\r\n"), b"show run\r\n");
+    }
+
+    #[test]
+    fn single_byte_sets_decode_to_utf8() {
+        assert_eq!(Encoding::Latin1.decode(&[0x63, 0xE9]), "c\u{e9}".as_bytes());
+        assert_eq!(Encoding::Latin9.decode(&[0xA4]), "\u{20ac}".as_bytes());
+        assert_eq!(Encoding::Latin1.decode(&[0xA4]), "\u{a4}".as_bytes());
+        assert_eq!(
+            Encoding::Windows1252.decode(&[0x80, 0x93]),
+            "\u{20ac}\u{201c}".as_bytes()
+        );
+        assert_eq!(Encoding::Windows1252.decode(&[0xE9]), "\u{e9}".as_bytes());
+    }
+
+    #[test]
+    fn typing_encodes_back_and_unmappable_characters_become_a_question_mark() {
+        assert_eq!(
+            Encoding::Latin1.encode("caf\u{e9}".as_bytes()),
+            [0x63, 0x61, 0x66, 0xE9]
+        );
+        assert_eq!(Encoding::Latin9.encode("\u{20ac}".as_bytes()), [0xA4]);
+        assert_eq!(Encoding::Latin1.encode("\u{20ac}".as_bytes()), [b'?']);
+        assert_eq!(Encoding::Windows1252.encode("\u{201c}".as_bytes()), [0x93]);
+        assert_eq!(Encoding::Latin1.encode(&[0xFF, 0xFE]), [0xFF, 0xFE]);
+    }
+
+    #[test]
+    fn every_byte_round_trips() {
+        for e in [Encoding::Latin1, Encoding::Latin9, Encoding::Windows1252] {
+            for b in 0u8..=255 {
+                // Latin-1 slots the other sets move are covered by their own tests.
+                let text = e.decode(&[b]);
+                assert_eq!(e.encode(&text), [b], "{e:?} byte {b:#x}");
+            }
+        }
+    }
+
+    #[test]
+    fn it_saves_under_the_names_people_know() {
+        let o = super::Overrides {
+            encoding: Some(Encoding::Latin9),
+            ..Default::default()
+        };
+        let text = toml::to_string(&o).unwrap();
+        assert!(text.contains("encoding = \"iso-8859-15\""), "{text}");
+    }
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
 #[serde(rename_all = "lowercase")]
 pub enum FlowControl {
@@ -151,9 +312,15 @@ pub struct Overrides {
     /// Which byte the Backspace key sends.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub backspace_key: Option<BackspaceKey>,
+    /// The character set the device speaks. Absent means UTF-8.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub encoding: Option<Encoding>,
     /// Colors link states and addresses in what a device prints.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub highlight_keywords: Option<bool>,
+    /// Shows the device's output without colour: the theme's own text and background.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub plain_colours: Option<bool>,
     /// Which words and addresses the highlighting colours.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub highlight_words: Option<Keywords>,
