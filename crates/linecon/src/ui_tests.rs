@@ -21678,6 +21678,41 @@ fn the_session_manager_opens_centred_below_the_menus() {
 }
 
 #[test]
+fn showing_output_without_colour_is_a_terminal_setting_that_is_off_by_default() {
+    let s = sample();
+    let core_sw = s.core_sw;
+    let mut app = s.app;
+    app.add_demo_tab(
+        "core-sw1",
+        Some(core_sw),
+        b"\x1b[31mred\x1b[0m \x1b[1mbold\x1b[0m\r\n",
+    );
+    app.inspect(core_sw);
+    let mut h = harness(app);
+    h.run_steps(3);
+    h.get_by_label("Terminal").click();
+    h.run_steps(3);
+    let resolved = |h: &Harness<'static, App>| {
+        h.state()
+            .config_for_test()
+            .resolve(core_sw)
+            .unwrap()
+            .plain_colours
+            .value
+    };
+    assert!(!resolved(&h), "colour stays on unless asked for");
+    h.get_by_label("Show output without colour").scroll_to_me();
+    h.run_steps(3);
+    h.get_by_label("Show output without colour").click();
+    h.run_steps(3);
+    assert!(resolved(&h));
+    assert!(
+        h.state().focused_screen_contains("red bold"),
+        "the text itself is untouched"
+    );
+}
+
+#[test]
 fn a_latin1_session_reads_and_types_accents_and_utf8_is_left_alone() {
     let mut app = App::new(location());
     app.add_demo_tab("utf8", None, &[0x63, 0xC3, 0xA9]);

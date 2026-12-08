@@ -917,6 +917,14 @@ fn terminal_rows(
     });
     toggle_row!(
         ui,
+        "Show output without colour",
+        r.plain_colours,
+        o.plain_colours,
+        chrome,
+        changed
+    );
+    toggle_row!(
+        ui,
         "Highlight states and addresses",
         r.highlight_keywords,
         o.highlight_keywords,
