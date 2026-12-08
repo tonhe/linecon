@@ -33,6 +33,8 @@ enum State {
     Idle,
     WaitUser(Instant),
     WaitPassword(Instant),
+    /// The password went out. Watching for the device asking again, which means it refused.
+    Sent(Instant),
     Done,
 }
 
@@ -45,6 +47,7 @@ pub struct Matcher {
     line: Vec<u8>,
     /// Where in an escape sequence the stripper is, kept across reads.
     esc: Esc,
+    refused: bool,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -63,7 +66,14 @@ impl Matcher {
             state: State::Idle,
             line: Vec::new(),
             esc: Esc::None,
+            refused: false,
         }
+    }
+
+    /// True once the password went out and the device then asked for a user name or a
+    /// password again: it was refused, and sending it again could lock the account.
+    pub fn refused(&self) -> bool {
+        self.refused
     }
 
     /// True once it has sent what it will send, or given up.
@@ -90,7 +100,7 @@ impl Matcher {
     /// Time passing with no output. Gives up when a prompt took too long.
     pub fn tick(&mut self, now: Instant) {
         match self.state {
-            State::WaitUser(since) | State::WaitPassword(since)
+            State::WaitUser(since) | State::WaitPassword(since) | State::Sent(since)
                 if now.duration_since(since) >= self.cfg.timeout =>
             {
                 self.state = State::Done;
@@ -184,8 +194,16 @@ impl Matcher {
             }
             State::WaitPassword(_) if self.line_ends_with(&self.cfg.password_prompts) => {
                 self.line.clear();
-                self.state = State::Done;
+                self.state = State::Sent(now);
                 Step::SendPassword
+            }
+            State::Sent(_)
+                if self.line_ends_with(&self.cfg.password_prompts)
+                    || self.line_ends_with(&self.cfg.user_prompts) =>
+            {
+                self.refused = true;
+                self.state = State::Done;
+                Step::Nothing
             }
             // The device asked for the user name again: the login restarted, so leave it.
             State::WaitPassword(_) if self.line_ends_with(&self.cfg.user_prompts) => {
@@ -256,6 +274,26 @@ mod tests {
         assert_eq!(m.feed(b"Password: ", t), Step::SendPassword);
         assert_eq!(m.feed(b"\r\nLogin incorrect\r\nlogin: ", t), Step::Nothing);
         assert_eq!(m.feed(b"Password: ", t), Step::Nothing);
+    }
+
+    #[test]
+    fn a_prompt_after_the_password_was_sent_means_it_was_refused() {
+        let (mut m, t) = live();
+        m.feed(b"login: ", t);
+        assert_eq!(m.feed(b"Password: ", t), Step::SendPassword);
+        assert!(!m.finished() && !m.refused());
+        assert_eq!(m.feed(b"\r\nLogin incorrect\r\nlogin: ", t), Step::Nothing);
+        assert!(m.finished() && m.refused());
+    }
+
+    #[test]
+    fn a_login_that_works_is_not_called_refused() {
+        let (mut m, t) = live();
+        m.feed(b"login: ", t);
+        m.feed(b"Password: ", t);
+        m.feed(b"\r\nLast login: today\r\nrouter# ", t);
+        m.tick(t + Duration::from_secs(11));
+        assert!(m.finished() && !m.refused());
     }
 
     #[test]

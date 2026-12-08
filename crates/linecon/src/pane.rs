@@ -977,6 +977,10 @@ fn pump(session: Arc<Session>, shared: Arc<PaneShared>, spec: PaneSpec, repaint:
                             }
                         }
                     }
+                    if m.refused() {
+                        // Stops an automatic reconnect from trying the same password again.
+                        password_refused = true;
+                    }
                     if m.finished() {
                         login = None;
                     }
@@ -1400,6 +1404,97 @@ mod tests {
         assert!(
             asked as u128 <= allowed,
             "{asked} frames asked for, {allowed} allowed, while {lines} lines arrived out of view"
+        );
+    }
+
+    /// A device that refuses the saved password and then drops the line must not be dialled
+    /// again by the automatic reconnect: another try could lock the account.
+    #[test]
+    fn a_refused_telnet_password_is_not_sent_again_by_auto_reconnect() {
+        use linecon_engine::settings::Settings;
+        use std::io::{Read, Write};
+        use std::sync::atomic::AtomicUsize;
+
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let connections = Arc::new(AtomicUsize::new(0));
+        let passwords = Arc::new(AtomicUsize::new(0));
+        let (c, p) = (connections.clone(), passwords.clone());
+        std::thread::spawn(move || {
+            for stream in listener.incoming() {
+                let Ok(mut stream) = stream else { return };
+                c.fetch_add(1, Ordering::SeqCst);
+                let (p, mut stream) = (p.clone(), stream.try_clone().map(|_| stream).unwrap());
+                std::thread::spawn(move || {
+                    let mut read_line = |stream: &mut std::net::TcpStream| {
+                        let mut byte = [0u8; 1];
+                        while stream.read(&mut byte).map(|n| n == 1).unwrap_or(false) {
+                            if byte[0] == b'\r' {
+                                return true;
+                            }
+                        }
+                        false
+                    };
+                    let _ = stream.write_all(b"login: ");
+                    if !read_line(&mut stream) {
+                        return;
+                    }
+                    let _ = stream.write_all(b"\r\nPassword: ");
+                    if !read_line(&mut stream) {
+                        return;
+                    }
+                    p.fetch_add(1, Ordering::SeqCst);
+                    let _ = stream.write_all(b"\r\nLogin incorrect\r\nlogin: ");
+                    std::thread::sleep(Duration::from_millis(300));
+                    // Dropping the stream closes the line.
+                });
+            }
+        });
+        let spec = PaneSpec {
+            key_passphrase: None,
+            telnet_login: Some(crate::telnet_login::TelnetLogin {
+                user: "admin".into(),
+                user_prompts: vec!["login:".into()],
+                password_prompts: vec!["password:".into()],
+                timeout: Duration::from_secs(10),
+            }),
+            name: "console".into(),
+            session_id: None,
+            settings: Settings::raw("127.0.0.1", port),
+            policy: AlgorithmPolicy::modern(),
+            log: None,
+            log_at_start: false,
+            scrollback: 1000,
+            copy_on_select: true,
+            auto_reconnect: true,
+            accept_weak: false,
+            trust_new_host_keys: false,
+            password: Some(Arc::new(|| {
+                Some(zeroize::Zeroizing::new("wrong".to_string()))
+            })),
+        };
+        let mut pane = Pane::new(spec, Arc::new(|| {}));
+        crate::test_wait::wait_for(
+            Duration::from_secs(20),
+            &|| "the device never saw the password".to_string(),
+            &|| passwords.load(Ordering::SeqCst) == 1,
+        );
+        crate::test_wait::wait_for(
+            Duration::from_secs(20),
+            &|| "the session never closed".to_string(),
+            &|| matches!(pane.status(), Status::Closed { .. }),
+        );
+        // The first reconnect delay is a second. Give it more than that.
+        let until = Instant::now() + Duration::from_millis(2500);
+        while Instant::now() < until {
+            pane.tick_reconnect();
+            std::thread::sleep(Duration::from_millis(50));
+        }
+        assert_eq!(connections.load(Ordering::SeqCst), 1, "it dialled again");
+        assert_eq!(
+            passwords.load(Ordering::SeqCst),
+            1,
+            "it sent the password again"
         );
     }
 
