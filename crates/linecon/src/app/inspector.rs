@@ -935,6 +935,14 @@ fn terminal_rows(
     );
     toggle_row!(
         ui,
+        "Flag a tab when one of my words shows up out of sight",
+        r.notify_words,
+        o.notify_words,
+        chrome,
+        changed
+    );
+    toggle_row!(
+        ui,
         "Highlight states and addresses",
         r.highlight_keywords,
         o.highlight_keywords,

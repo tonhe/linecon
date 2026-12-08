@@ -78,6 +78,7 @@ inheritable! {
     backspace_key: BackspaceKey = BackspaceKey::Delete;
     encoding: Encoding = Encoding::Utf8;
     highlight_keywords: bool = false;
+    notify_words: bool = false;
     paste_delay_ms: u32 = 0;
     plain_colours: bool = false;
     highlight_words: Keywords = Keywords::default();
