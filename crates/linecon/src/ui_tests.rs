@@ -18201,6 +18201,24 @@ fn clear_screen_and_scrollback_empties_the_pane() {
 }
 
 #[test]
+fn reset_terminal_clears_the_screen_and_keeps_the_scrollback() {
+    use crate::app::Command;
+    let mut h = busy_demo();
+    let (_, history) = h.state().focused_text_for_test(10_000);
+    assert!(history > 0);
+    let ctx = h.ctx.clone();
+    h.state_mut()
+        .run_command_for_test(&ctx, Command::ResetTerminal);
+    let (after, now) = h.state().focused_text_for_test(10_000);
+    assert!(now >= history, "{now} < {history}");
+    assert!(after.contains("row 0"), "the scrollback is kept: {after}");
+    let mut app = App::new(location());
+    assert!(!app.menu_enabled_for_test(&Command::ResetTerminal));
+    app.add_demo_tab("lab", None, b"hello");
+    assert!(app.menu_enabled_for_test(&Command::ResetTerminal));
+}
+
+#[test]
 fn clear_commands_are_greyed_with_no_session() {
     use crate::app::Command;
     let mut app = App::new(location());
