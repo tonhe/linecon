@@ -193,13 +193,13 @@ impl App {
         let delta = self.windows.get(self.current).map_or(0, |w| w.text_delta);
         let font_size =
             (resolved.font_size.value as f32 + f32::from(delta)).clamp(MIN_TEXT, MAX_TEXT);
-        let highlight = resolved
-            .highlight_keywords
-            .value
+        // Highlighting is colour too, so it waits while colour is off.
+        let highlight = (resolved.highlight_keywords.value && !resolved.plain_colours.value)
             .then(|| crate::highlight::Matcher::new(&resolved.highlight_words.value));
         let prefs = terminal_view::Prefs {
             right_click: resolved.right_click.value,
             backspace_key: resolved.backspace_key.value,
+            plain_colours: resolved.plain_colours.value,
             in_split: self
                 .current_tab()
                 .is_some_and(|t| matches!(t.layout, Layout::Split { .. })),

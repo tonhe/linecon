@@ -151,6 +151,9 @@ pub struct Overrides {
     /// Colors link states and addresses in what a device prints.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub highlight_keywords: Option<bool>,
+    /// Shows the device's output without colour: the theme's own text and background.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub plain_colours: Option<bool>,
     /// Which words and addresses the highlighting colours.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub highlight_words: Option<Keywords>,

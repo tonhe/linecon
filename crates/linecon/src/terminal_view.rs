@@ -245,11 +245,26 @@ fn flush_run(
     text.clear();
 }
 
+/// The colours a cell asks for, or the theme's own when colour is off. Reverse video still
+/// swaps them, so it keeps showing.
+fn cell_colours(fg: Color, bg: Color, plain: bool) -> (Color, Color) {
+    if plain {
+        (
+            Color::Named(NamedColor::Foreground),
+            Color::Named(NamedColor::Background),
+        )
+    } else {
+        (fg, bg)
+    }
+}
+
 /// Settings that change what a key or a click does, followed live.
 #[derive(Debug, Clone, Copy, Default)]
 pub struct Prefs {
     pub right_click: linecon_config::RightClick,
     pub backspace_key: linecon_config::BackspaceKey,
+    /// Draw the output without the colours the device asks for.
+    pub plain_colours: bool,
     /// The pane shares its tab with others, so it can move out to a tab of its own.
     pub in_split: bool,
 }
@@ -375,7 +390,8 @@ pub fn show(
         let y = origin.y + row as f32 * cell.y;
         let x = origin.x + point.column.0 as f32 * cell.x;
 
-        let mut fg = c.fg;
+        let (cell_fg, cell_bg) = cell_colours(c.fg, c.bg, prefs.plain_colours);
+        let mut fg = cell_fg;
         // Bold on the base palette traditionally means bright.
         if c.flags.contains(Flags::BOLD) {
             if let Color::Named(named) = fg {
@@ -389,7 +405,7 @@ pub fn show(
         }
         let mut fg = theme.resolve(fg, colors);
         // Only where the device left the color alone.
-        if c.fg == Color::Named(NamedColor::Foreground) {
+        if cell_fg == Color::Named(NamedColor::Foreground) {
             let tone = usize::try_from(row)
                 .ok()
                 .and_then(|r| tones.get(r))
@@ -400,7 +416,7 @@ pub fn show(
                 fg = crate::highlight::color(theme, tone);
             }
         }
-        let mut bg = theme.resolve(c.bg, colors);
+        let mut bg = theme.resolve(cell_bg, colors);
         if c.flags.contains(Flags::INVERSE) {
             std::mem::swap(&mut fg, &mut bg);
         }
@@ -419,7 +435,7 @@ pub fn show(
         };
         let cell_rect = Rect::from_min_size(pos2(x, y), vec2(cell.x * width_cells, cell.y));
         let is_default_bg =
-            c.bg == Color::Named(NamedColor::Background) && !c.flags.contains(Flags::INVERSE);
+            cell_bg == Color::Named(NamedColor::Background) && !c.flags.contains(Flags::INVERSE);
         if in_match {
             painter.rect_filled(cell_rect, CornerRadius::ZERO, to_color32(theme.ansi[3]));
             fg = theme.background;
@@ -1413,6 +1429,22 @@ pub fn search_step(pane: &Pane, search: &mut Search, forward: bool) {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn colour_off_gives_every_cell_the_themes_own_colours() {
+        use super::cell_colours;
+        use alacritty_terminal::vte::ansi::{Color, NamedColor};
+        let red = Color::Named(NamedColor::Red);
+        let blue = Color::Indexed(4);
+        assert_eq!(cell_colours(red, blue, false), (red, blue), "on by default");
+        assert_eq!(
+            cell_colours(red, blue, true),
+            (
+                Color::Named(NamedColor::Foreground),
+                Color::Named(NamedColor::Background)
+            )
+        );
+    }
+
     use super::*;
 
     #[test]
