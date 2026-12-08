@@ -1453,6 +1453,40 @@ mod tests {
         );
     }
 
+    /// The encrypted tag makes a claim only for a live telnets session that has a session.
+    /// A pane that is Live with no session yet, or one that has ended, claims nothing.
+    #[test]
+    fn a_telnets_pane_claims_encryption_only_while_live_with_a_session() {
+        let port = {
+            let l = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+            l.local_addr().unwrap().port()
+        };
+        let spec = PaneSpec {
+            cert_store: None,
+            key_passphrase: None,
+            name: "tls".into(),
+            session_id: None,
+            settings: Settings::telnets("127.0.0.1", port),
+            policy: AlgorithmPolicy::modern(),
+            log: None,
+            log_at_start: false,
+            scrollback: 1000,
+            copy_on_select: true,
+            auto_reconnect: false,
+            accept_weak: false,
+            trust_new_host_keys: false,
+            password: None,
+        };
+        let pane = Pane::new(spec, Arc::new(|| {}));
+        // Live, but the dial has not produced a session (finish_dial is never called).
+        *pane.shared.status.lock().unwrap() = Status::Live;
+        assert!(pane.session.is_none());
+        assert!(!pane.is_encrypted_tls());
+        // Ended.
+        *pane.shared.status.lock().unwrap() = Status::Closed { reason: None };
+        assert!(!pane.is_encrypted_tls());
+    }
+
     #[test]
     fn frame_gate_holds_back_changes_out_of_view() {
         let start = Instant::now();
