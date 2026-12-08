@@ -53,6 +53,78 @@ fn in_word(c: char) -> bool {
     c.is_alphanumeric() || c == '_' || c == '-'
 }
 
+/// The user's own highlight words (not the built-in list), lower case, for watching output.
+pub fn watched_words(keywords: &linecon_config::Keywords) -> Vec<String> {
+    keywords
+        .added
+        .iter()
+        .map(|k| k.word.trim().to_lowercase())
+        .filter(|w| !w.is_empty())
+        .collect()
+}
+
+/// The text of some device output without its escape sequences, so a coloured word still
+/// reads as one word.
+fn plain_text(data: &[u8]) -> String {
+    let text = String::from_utf8_lossy(data);
+    let mut out = String::with_capacity(text.len());
+    let mut chars = text.chars().peekable();
+    while let Some(c) = chars.next() {
+        if c != '\x1b' {
+            out.push(c);
+            continue;
+        }
+        match chars.next() {
+            // A control sequence ends at its first byte in @ to ~.
+            Some('[') => {
+                for n in chars.by_ref() {
+                    if ('@'..='~').contains(&n) {
+                        break;
+                    }
+                }
+            }
+            // A string sequence ends at a bell or ST.
+            Some(']' | 'P' | '_' | '^') => {
+                while let Some(n) = chars.next() {
+                    if n == '\x07' {
+                        break;
+                    }
+                    if n == '\x1b' {
+                        chars.next();
+                        break;
+                    }
+                }
+            }
+            _ => {}
+        }
+    }
+    out
+}
+
+/// Whether device output has one of `words` (lower case) as a whole word or phrase. `carry`
+/// holds the unfinished word at the end of the last output, so a word split between two
+/// reads is still found.
+pub fn output_has_word(data: &[u8], words: &[String], carry: &mut String) -> bool {
+    let mut text = std::mem::take(carry);
+    text.push_str(&plain_text(data));
+    let lower: Vec<char> = text.to_lowercase().chars().collect();
+    let start = lower
+        .iter()
+        .rposition(|c| !in_word(*c))
+        .map_or(0, |i| i + 1);
+    *carry = lower[start..].iter().take(64).collect();
+    words.iter().any(|word| {
+        let w: Vec<char> = word.chars().collect();
+        lower.windows(w.len()).enumerate().any(|(i, run)| {
+            run == w.as_slice()
+                && (i == 0 || !in_word(lower[i - 1]) || !in_word(w[0]))
+                && lower
+                    .get(i + w.len())
+                    .is_none_or(|c| !in_word(*c) || !in_word(w[w.len() - 1]))
+        })
+    })
+}
+
 /// The words and addresses to colour, from the built-in list and what the user changed.
 pub struct Matcher {
     /// Longest first, in lower case.
@@ -223,6 +295,20 @@ fn is_mac(token: &str) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn watching_finds_whole_words_through_colour_and_splits() {
+        let words = vec!["panic".to_string(), "link down".to_string()];
+        let mut carry = String::new();
+        let mut has = |t: &[u8]| output_has_word(t, &words, &mut carry);
+        assert!(has(b"kernel PANIC: oops\r\n"));
+        assert!(!has(b"panicked and the panicky\r\n"));
+        assert!(has(b"\x1b[31mpanic\x1b[0m"));
+        assert!(has(b"the Link Down event\r\n"));
+        // A word split between two reads.
+        assert!(!has(b"pan"));
+        assert!(has(b"ic now"));
+    }
 
     /// Highlighted words are the ones meant to stand out, so each tone reaches 4.5 to 1
     /// against the background on every bundled theme.

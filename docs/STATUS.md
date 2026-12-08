@@ -169,6 +169,7 @@
   runs, cause unknown, and rerunning the job on a fresh machine passed.
 - The New session dialog scrolls in a short window, so Save and Cancel stay on screen.
 - A paste containing Ctrl+Z or Ctrl+O now asks for confirmation, like one with a line ending.
+- A new setting, "Flag a tab when one of my words shows up out of sight", marks the tab and asks for your attention (a taskbar flash or dock bounce, not a pop-up) when one of the words you added to the highlight list appears in a session that is not in front. It is off by default and only watches the words you added, not the built-in list (#706).
 - A new setting, "Pause between pasted lines", sends a confirmed multi-line paste one line at a time with that many milliseconds between lines (0, the default, sends it all at once). A "Pasting: line 2 of 9" box with a Stop button shows the progress. A device that tells the program a paste is coming (bracketed paste) still gets it in one piece (#704).
 - The paste question says "1 line" for one line, and says why it asks: the line ends with Enter, or the text holds Ctrl+Z or Ctrl+O, which the preview shows as ^Z or ^O. The preview numbers each line, keeps a long line on one row (it scrolls sideways) and uses the normal text colour (#201, #202).
 - Dragging to select text starts at the point where the button went down, so a word pressed at its first letter is copied whole.
