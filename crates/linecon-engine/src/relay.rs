@@ -266,6 +266,9 @@ fn pump(client: TcpStream, tls: Tls) {
     // text still held inside rustls when the socket closes is not cut off.
     let mut tls_ended = false;
     let mut server_eof = false;
+    // The socket broke (a reset, say). rustls only notes an end when it reads 0 bytes, so once
+    // what it already holds is drained, nothing more will come.
+    let mut tls_failed = false;
     let mut idle = Duration::from_millis(1);
     let mut close_sent = false;
     let mut chunk = [0u8; 16 * 1024];
@@ -324,7 +327,10 @@ fn pump(client: TcpStream, tls: Tls) {
                     }
                 }
                 Err(e) if would_block(&e) => {}
-                Err(_) => tls_ended = true,
+                Err(_) => {
+                    tls_ended = true;
+                    tls_failed = true;
+                }
             }
         }
         if !server_eof && down.len() < HOLD {
@@ -334,7 +340,7 @@ fn pump(client: TcpStream, tls: Tls) {
                     down.extend_from_slice(&chunk[..n]);
                     moved = true;
                 }
-                Err(e) if would_block(&e) => {}
+                Err(e) if would_block(&e) => server_eof = tls_failed,
                 Err(_) => server_eof = true,
             }
         }
