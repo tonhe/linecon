@@ -228,6 +228,8 @@ impl Resolved {
         let mut s = match target.protocol {
             Protocol::Ssh => Settings::ssh(&target.host, port, username),
             Protocol::Telnet => Settings::telnet(&target.host, port),
+            // Not a PuTTY protocol: the relay (spec 022) rewrites this before the session opens.
+            Protocol::Telnets => Settings::telnets(&target.host, port),
             Protocol::Raw => Settings::raw(&target.host, port),
             Protocol::Serial => {
                 let mut s = Settings::serial(&target.line, self.serial_baud.value);

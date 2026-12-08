@@ -8,6 +8,8 @@ pub enum Protocol {
     #[default]
     Ssh,
     Telnet,
+    /// Telnet inside TLS. Saved as `telnets`; an older version refuses the file.
+    Telnets,
     Serial,
     Raw,
 }
@@ -17,6 +19,7 @@ impl Protocol {
         match self {
             Protocol::Ssh => 22,
             Protocol::Telnet => 23,
+            Protocol::Telnets => 992,
             Protocol::Serial | Protocol::Raw => 0,
         }
     }
@@ -994,6 +997,23 @@ fn remove(nodes: &mut Vec<Node>, id: Id) -> Option<Node> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn telnets_is_its_own_protocol_with_port_992() {
+        assert_eq!(Protocol::Telnets.default_port(), 992);
+        assert_eq!(Protocol::Telnet.default_port(), 23);
+        let t = Target {
+            host: "sw1".into(),
+            protocol: Protocol::Telnets,
+            ..Default::default()
+        };
+        let text = toml::to_string(&t).unwrap();
+        assert!(text.contains("\"telnets\""), "{text}");
+        let back: Target = toml::from_str(&text).unwrap();
+        assert_eq!(back.protocol, Protocol::Telnets);
+        // An unknown protocol still fails to load.
+        assert!(toml::from_str::<Target>(&text.replace("telnets", "telnetx")).is_err());
+    }
 
     fn target() -> Target {
         Target {
