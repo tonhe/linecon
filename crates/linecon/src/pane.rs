@@ -1422,11 +1422,11 @@ mod tests {
         let (c, p) = (connections.clone(), passwords.clone());
         std::thread::spawn(move || {
             for stream in listener.incoming() {
-                let Ok(mut stream) = stream else { return };
+                let Ok(stream) = stream else { return };
                 c.fetch_add(1, Ordering::SeqCst);
                 let (p, mut stream) = (p.clone(), stream.try_clone().map(|_| stream).unwrap());
                 std::thread::spawn(move || {
-                    let mut read_line = |stream: &mut std::net::TcpStream| {
+                    let read_line = |stream: &mut std::net::TcpStream| {
                         let mut byte = [0u8; 1];
                         while stream.read(&mut byte).map(|n| n == 1).unwrap_or(false) {
                             if byte[0] == b'\r' {

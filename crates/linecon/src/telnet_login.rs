@@ -240,7 +240,7 @@ mod tests {
         let (mut m, t) = live();
         assert_eq!(m.feed(b"Welcome\r\nlogin: ", t), Step::SendUser);
         assert_eq!(m.feed(b"admin\r\nPassword: ", t), Step::SendPassword);
-        assert!(m.finished());
+        assert!(!m.finished());
     }
 
     #[test]
