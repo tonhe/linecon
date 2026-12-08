@@ -51,6 +51,8 @@ pub struct PaneSpec {
     /// Where certificates the user trusted for telnet over TLS are remembered. Without one
     /// nothing is remembered and every new certificate is asked about again.
     pub cert_store: Option<Arc<dyn linecon_engine::certs::CertStore>>,
+    /// Signs in to a telnet device by answering its prompts, when asked for.
+    pub telnet_login: Option<crate::telnet_login::TelnetLogin>,
 }
 
 pub type PasswordLookup = Arc<dyn Fn() -> Option<Zeroizing<String>> + Send + Sync>;
@@ -251,6 +253,8 @@ pub struct PaneShared {
     /// Everything sent to the device, so tests can check exactly what went out.
     #[cfg(test)]
     pub sent: Mutex<Vec<u8>>,
+    /// The user has typed or pasted into this connection, so no automatic sign-in follows.
+    pub typed: AtomicBool,
     pub stop: AtomicBool,
     /// Has this pane ever had a working connection?
     pub ever_live: AtomicBool,
@@ -289,6 +293,12 @@ pub struct PaneShared {
     pub out_of_view: AtomicBool,
     /// The device rang the bell since the app last looked.
     pub bell: AtomicBool,
+    /// Words to watch for in the output (lower case), set by the app. Empty when not watching.
+    pub watch: Mutex<Vec<String>>,
+    /// The unfinished word at the end of the last output, for the watch.
+    watch_carry: Mutex<crate::highlight::WatchCarry>,
+    /// One of the watched words came up since the app last looked.
+    pub watch_hit: AtomicBool,
     /// A log that could not start or stopped on a write error, for the window to show once.
     log_problem: Mutex<Option<String>>,
     log_problem_dismissed: AtomicBool,
@@ -307,6 +317,7 @@ impl PaneShared {
             encoding: Mutex::new(linecon_config::Encoding::Utf8),
             #[cfg(test)]
             sent: Mutex::new(Vec::new()),
+            typed: AtomicBool::new(false),
             stop: AtomicBool::new(false),
             ever_live: AtomicBool::new(false),
             may_retry: AtomicBool::new(false),
@@ -326,6 +337,9 @@ impl PaneShared {
             last_log: Mutex::new(None),
             out_of_view: AtomicBool::new(false),
             bell: AtomicBool::new(false),
+            watch: Mutex::new(Vec::new()),
+            watch_carry: Mutex::new(Default::default()),
+            watch_hit: AtomicBool::new(false),
             log_problem: Mutex::new(None),
             log_problem_dismissed: AtomicBool::new(false),
         }
@@ -375,6 +389,16 @@ impl PaneShared {
         }
         if out.bell {
             self.bell.store(true, Ordering::Relaxed);
+        }
+        let watch = self.watch.lock().unwrap();
+        if !watch.is_empty()
+            && crate::highlight::output_has_word(
+                data,
+                &watch,
+                &mut self.watch_carry.lock().unwrap(),
+            )
+        {
+            self.watch_hit.store(true, Ordering::Relaxed);
         }
         (out.replies, out.bell)
     }
@@ -840,6 +864,7 @@ impl Pane {
     }
 
     pub fn send(&self, data: &[u8]) {
+        self.shared.typed.store(true, Ordering::SeqCst);
         let encoding = *self.shared.encoding.lock().unwrap();
         let wire;
         let out = if encoding == linecon_config::Encoding::Utf8 {
@@ -1057,6 +1082,26 @@ impl Drop for PumpGuard {
     }
 }
 
+/// Sends what the automatic sign-in decided on.
+fn answer_login(session: &Session, spec: &PaneSpec, step: crate::telnet_login::Step) {
+    use crate::telnet_login::Step;
+    match step {
+        Step::Nothing => {}
+        Step::SendUser => {
+            let user = spec.telnet_login.as_ref().map(|l| l.user.as_str());
+            session.send(format!("{}\r", user.unwrap_or_default()).as_bytes());
+        }
+        Step::SendPassword => {
+            // Looked up only now, with its prompt on screen.
+            if let Some(password) = spec.password.as_ref().and_then(|f| f()) {
+                let mut line = zeroize::Zeroizing::new(Vec::from(password.as_bytes()));
+                line.push(b'\r');
+                session.send(&line);
+            }
+        }
+    }
+}
+
 fn pump(session: Arc<Session>, shared: Arc<PaneShared>, spec: PaneSpec, repaint: Repaint) {
     let _guard = PumpGuard(shared.clone());
     if spec.log.is_some() {
@@ -1072,7 +1117,21 @@ fn pump(session: Arc<Session>, shared: Arc<PaneShared>, spec: PaneSpec, repaint:
     let mut tried_known_key = false;
     let mut password_refused = false;
     let mut frames = FrameGate::default();
+    shared.typed.store(false, Ordering::SeqCst);
+    let mut login = spec
+        .telnet_login
+        .clone()
+        .map(crate::telnet_login::Matcher::new);
     while !shared.stop.load(Ordering::SeqCst) {
+        if let Some(m) = login.as_mut() {
+            if shared.typed.load(Ordering::SeqCst) {
+                m.user_took_over();
+            }
+            m.tick(Instant::now());
+            if m.finished() {
+                login = None;
+            }
+        }
         let event = match session.recv_timeout(frames.wait(Instant::now())) {
             Ok(event) => event,
             Err(RecvError::Timeout) => {
@@ -1094,8 +1153,24 @@ fn pump(session: Arc<Session>, shared: Arc<PaneShared>, spec: PaneSpec, repaint:
                 if bell {
                     repaint();
                 }
+                if let Some(m) = login.as_mut() {
+                    let step = m.feed(&data, Instant::now());
+                    answer_login(&session, &spec, step);
+                    if m.refused() {
+                        // Stops an automatic reconnect from trying the same password again.
+                        password_refused = true;
+                    }
+                    if m.finished() {
+                        login = None;
+                    }
+                }
             }
             Event::Started | Event::SendOk => {
+                if let Some(m) = login.as_mut() {
+                    // The device may have sent its prompt before this event was handled.
+                    let step = m.started(Instant::now());
+                    answer_login(&session, &spec, step);
+                }
                 if !sent_started {
                     sent_started = true;
                     shared.ever_live.store(true, Ordering::SeqCst);
@@ -1381,6 +1456,7 @@ mod tests {
         let mut settings = Settings::telnets("192.0.2.1", 992);
         settings.set("ProxyHost", "bastion.example");
         let spec = PaneSpec {
+            telnet_login: None,
             encoding: linecon_config::Encoding::Utf8,
             cert_store: None,
             key_passphrase: None,
@@ -1413,6 +1489,7 @@ mod tests {
             l.local_addr().unwrap().port()
         };
         let spec = PaneSpec {
+            telnet_login: None,
             encoding: linecon_config::Encoding::Utf8,
             cert_store: None,
             key_passphrase: None,
@@ -1524,6 +1601,7 @@ mod tests {
         let spec = PaneSpec {
             cert_store: None,
             key_passphrase: None,
+            telnet_login: None,
             name: "console".into(),
             session_id: None,
             settings: Settings::raw("127.0.0.1", port),
@@ -1590,6 +1668,99 @@ mod tests {
         assert!(
             asked as u128 <= allowed,
             "{asked} frames asked for, {allowed} allowed, while {lines} lines arrived out of view"
+        );
+    }
+
+    /// A device that refuses the saved password and then drops the line must not be dialled
+    /// again by the automatic reconnect: another try could lock the account.
+    #[test]
+    fn a_refused_telnet_password_is_not_sent_again_by_auto_reconnect() {
+        use linecon_engine::settings::Settings;
+        use std::io::{Read, Write};
+        use std::sync::atomic::AtomicUsize;
+
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let connections = Arc::new(AtomicUsize::new(0));
+        let passwords = Arc::new(AtomicUsize::new(0));
+        let (c, p) = (connections.clone(), passwords.clone());
+        std::thread::spawn(move || {
+            for stream in listener.incoming() {
+                let Ok(stream) = stream else { return };
+                c.fetch_add(1, Ordering::SeqCst);
+                let (p, mut stream) = (p.clone(), stream.try_clone().map(|_| stream).unwrap());
+                std::thread::spawn(move || {
+                    let read_line = |stream: &mut std::net::TcpStream| {
+                        let mut byte = [0u8; 1];
+                        while stream.read(&mut byte).map(|n| n == 1).unwrap_or(false) {
+                            if byte[0] == b'\r' {
+                                return true;
+                            }
+                        }
+                        false
+                    };
+                    let _ = stream.write_all(b"login: ");
+                    if !read_line(&mut stream) {
+                        return;
+                    }
+                    let _ = stream.write_all(b"\r\nPassword: ");
+                    if !read_line(&mut stream) {
+                        return;
+                    }
+                    p.fetch_add(1, Ordering::SeqCst);
+                    let _ = stream.write_all(b"\r\nLogin incorrect\r\nlogin: ");
+                    std::thread::sleep(Duration::from_millis(300));
+                    // Dropping the stream closes the line.
+                });
+            }
+        });
+        let spec = PaneSpec {
+            cert_store: None,
+            encoding: linecon_config::Encoding::Utf8,
+            key_passphrase: None,
+            telnet_login: Some(crate::telnet_login::TelnetLogin {
+                user: "admin".into(),
+                user_prompts: vec!["login:".into()],
+                password_prompts: vec!["password:".into()],
+                timeout: Duration::from_secs(10),
+            }),
+            name: "console".into(),
+            session_id: None,
+            settings: Settings::raw("127.0.0.1", port),
+            policy: AlgorithmPolicy::modern(),
+            log: None,
+            log_at_start: false,
+            scrollback: 1000,
+            copy_on_select: true,
+            auto_reconnect: true,
+            accept_weak: false,
+            trust_new_host_keys: false,
+            password: Some(Arc::new(|| {
+                Some(zeroize::Zeroizing::new("wrong".to_string()))
+            })),
+        };
+        let mut pane = Pane::new(spec, Arc::new(|| {}));
+        crate::test_wait::wait_for(
+            Duration::from_secs(20),
+            &|| "the device never saw the password".to_string(),
+            &|| passwords.load(Ordering::SeqCst) == 1,
+        );
+        crate::test_wait::wait_for(
+            Duration::from_secs(20),
+            &|| "the session never closed".to_string(),
+            &|| matches!(pane.status(), Status::Closed { .. }),
+        );
+        // The first reconnect delay is a second. Give it more than that.
+        let until = Instant::now() + Duration::from_millis(2500);
+        while Instant::now() < until {
+            pane.tick_reconnect();
+            std::thread::sleep(Duration::from_millis(50));
+        }
+        assert_eq!(connections.load(Ordering::SeqCst), 1, "it dialled again");
+        assert_eq!(
+            passwords.load(Ordering::SeqCst),
+            1,
+            "it sent the password again"
         );
     }
 
