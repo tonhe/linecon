@@ -4,6 +4,7 @@ use super::*;
 
 /// Telnet and Raw use the login only for a jump host.
 const LOGIN_JUMP_ONLY: &str = "Used for the jump host only.";
+const LOGIN_TELNET_AUTO: &str = "Answers the device's user name and password prompts.";
 
 /// One Tab stop, as a radio group is: Tab lands on the current choice and the arrow keys
 /// change it, so reaching the host does not mean stepping over every protocol. Screen
@@ -1475,6 +1476,84 @@ fn ssh_rows(
     changed
 }
 
+/// One list of prompt texts, one per line. A list with nothing in it matches nothing.
+fn prompt_list_row(
+    ui: &mut Ui,
+    label: &str,
+    r: &linecon_config::Inherited<Vec<String>>,
+    o: &mut Option<Vec<String>>,
+    chrome: &Chrome,
+) -> bool {
+    let mut changed = false;
+    let header = row_header(ui, label, r, o.is_some(), chrome);
+    if header.clear {
+        *o = None;
+        changed = true;
+    }
+    let mut text = o.clone().unwrap_or_else(|| r.value.clone()).join("\n");
+    if ui
+        .add(
+            TextEdit::multiline(&mut text)
+                .desired_rows(2)
+                .desired_width(f32::INFINITY),
+        )
+        .labelled_by(header.label)
+        .changed()
+    {
+        // Blank lines stay while typing (Enter adds one); they are dropped when used.
+        *o = Some(text.split('\n').map(str::to_string).collect());
+        changed = true;
+    }
+    changed
+}
+
+/// Signing in to a telnet device by answering its prompts. Off unless asked for.
+fn telnet_login_rows(ui: &mut Ui, r: &Resolved, o: &mut Overrides, chrome: &Chrome) -> bool {
+    let mut changed = false;
+    toggle_row!(
+        ui,
+        "Sign in automatically",
+        r.telnet_auto_login,
+        o.telnet_auto_login,
+        chrome,
+        changed
+    );
+    ui.label(
+        RichText::new(
+            "Sends the saved login's user name and password when the device asks for them. \
+             The password goes out once, and only after its prompt shows up.",
+        )
+        .size(12.0)
+        .color(chrome.muted),
+    );
+    if r.telnet_auto_login.value {
+        changed |= prompt_list_row(
+            ui,
+            "User name prompts (one per line)",
+            &r.telnet_user_prompts,
+            &mut o.telnet_user_prompts,
+            chrome,
+        );
+        changed |= prompt_list_row(
+            ui,
+            "Password prompts (one per line)",
+            &r.telnet_password_prompts,
+            &mut o.telnet_password_prompts,
+            chrome,
+        );
+        number_row!(
+            ui,
+            "Seconds to wait for each prompt",
+            r.telnet_login_timeout_secs,
+            o.telnet_login_timeout_secs,
+            linecon_config::TELNET_LOGIN_TIMEOUT_RANGE,
+            chrome,
+            changed
+        );
+    }
+    changed
+}
+
 /// Reconnecting works for every protocol, so it sits in Connection for every target.
 fn reconnect_row(ui: &mut Ui, r: &Resolved, o: &mut Overrides, chrome: &Chrome) -> bool {
     let mut changed = false;
@@ -1878,11 +1957,13 @@ impl App {
         if section == SettingsSection::Connection {
             // A serial line sends no username or password, so it has no login (#360).
             let mut serial = false;
+            let mut telnet = false;
             if let (InspectTarget::Node(id), true) = (target, is_session) {
                 if let Some(Node::Session(session)) = self.config.find_mut(id) {
                     changed |=
                         target_editor(ui, &mut session.name, &mut session.target, name_id, chrome);
                     serial = session.target.protocol == Protocol::Serial;
+                    telnet = session.target.protocol == Protocol::Telnet;
                 }
                 ui.add_space(6.0);
                 ui.separator();
@@ -2015,6 +2096,10 @@ impl App {
                     ui.separator();
                 }
                 changed |= reconnect_row(ui, resolved, overrides, chrome);
+                if telnet {
+                    ui.separator();
+                    changed |= telnet_login_rows(ui, resolved, overrides, chrome);
+                }
             }
         } else if section == SettingsSection::Logins {
             self.identities_section(ui, chrome);
@@ -2564,7 +2649,9 @@ impl App {
             overridden.is_some(),
             chrome,
         );
-        if protocol.is_some_and(|p| p != Protocol::Ssh) {
+        if protocol == Some(Protocol::Telnet) && resolved.telnet_auto_login.value {
+            ui.label(RichText::new(LOGIN_TELNET_AUTO).color(chrome.muted));
+        } else if protocol.is_some_and(|p| p != Protocol::Ssh) {
             ui.label(RichText::new(LOGIN_JUMP_ONLY).color(chrome.muted));
         }
         let mut new_choice = header.clear.then_some(None);

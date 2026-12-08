@@ -1,6 +1,7 @@
 # Status
 
 ## Done
+- Telnet sessions can sign in by themselves (#708). Turn on "Sign in automatically" in the session's Connection settings and linecon sends the saved login's user name when a prompt like `login:` or `Username:` ends a line, then its saved password when `Password:` does. The prompt texts are editable, one per line, and the wait for each prompt is 10 seconds by default. The password goes out once per connection and only after its prompt was seen: a repeated prompt after a failed login, a prompt that never comes, or the user typing first leaves the sign-in to the user. When the device asks again after the password went out, linecon takes it as refused and an automatic reconnect does not try again. Off by default; the password comes from the same saved-password store as SSH.
 - Two windows on the same encrypted passwords file no longer drop each other's saved passwords: each save, and a change of passphrase, re-reads the file under a lock and applies only its own change. If the file was given a new passphrase meanwhile, the save is refused and says so (#660).
 - The Edit menu now reads Copy, Paste, Select All, Find… (the old View > Search Scrollback, same shortcut), then the clear items. Select All is also a menu item and not only in the right-click menu (#136).
 
