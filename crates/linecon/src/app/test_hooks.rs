@@ -33,7 +33,8 @@ impl App {
         let resolved = self.config.resolve_root();
         let mut spec = self.spec_from("demo", None, &resolved, settings);
         spec.log = None;
-        let pane = Pane::offline(spec, Arc::new(|| {}));
+        let mut pane = Pane::offline(spec, Arc::new(|| {}));
+        pane.plain_tag_off = false;
         let id = self.add_pane(pane);
         self.tabs_mut().push(Tab {
             layout: Layout::Leaf(id),
