@@ -165,6 +165,7 @@
   runs, cause unknown, and rerunning the job on a fresh machine passed.
 - The New session dialog scrolls in a short window, so Save and Cancel stay on screen.
 - A paste containing Ctrl+Z or Ctrl+O now asks for confirmation, like one with a line ending.
+- A new setting, "Flag a tab when one of my words shows up out of sight", marks the tab and asks for your attention (a taskbar flash or dock bounce, not a pop-up) when one of the words you added to the highlight list appears in a session that is not in front. It is off by default and only watches the words you added, not the built-in list (#706).
 - The paste question says "1 line" for one line, and says why it asks: the line ends with Enter, or the text holds Ctrl+Z or Ctrl+O, which the preview shows as ^Z or ^O. The preview numbers each line, keeps a long line on one row (it scrolls sideways) and uses the normal text colour (#201, #202).
 - Dragging to select text starts at the point where the button went down, so a word pressed at its first letter is copied whole.
 - The serial baud rate can be typed (any whole number above zero, Enter to apply) as well as picked from the list, which now also has 300, 460800 and 921600. The box is named Baud rate for screen readers (#301, #302). The session file field is unchanged.

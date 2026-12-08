@@ -280,6 +280,35 @@ impl App {
                 continue;
             };
             let seen = in_front_tab && window == front && front_focused;
+            // The words to watch for, from the settings the pane follows.
+            let resolved = entry
+                .pane
+                .spec
+                .session_id
+                .and_then(|s| self.config.resolve(s))
+                .unwrap_or_else(|| self.config.resolve_root());
+            let words = if resolved.notify_words.value {
+                crate::highlight::watched_words(&resolved.highlight_words.value)
+            } else {
+                Vec::new()
+            };
+            {
+                let mut watch = entry.pane.shared.watch.lock().unwrap();
+                if *watch != words {
+                    *watch = words;
+                }
+            }
+            let hit = entry
+                .pane
+                .shared
+                .watch_hit
+                .swap(false, std::sync::atomic::Ordering::Relaxed);
+            if hit && !seen {
+                entry.bell_unseen = true;
+                if !attention.contains(&window) {
+                    attention.push(window);
+                }
+            }
             if seen {
                 entry.bell_unseen = false;
             }

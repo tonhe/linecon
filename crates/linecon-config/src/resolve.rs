@@ -77,6 +77,7 @@ inheritable! {
     right_click: RightClick = RightClick::Paste;
     backspace_key: BackspaceKey = BackspaceKey::Delete;
     highlight_keywords: bool = false;
+    notify_words: bool = false;
     highlight_words: Keywords = Keywords::default();
     jump_host: String = String::new();
     port_forwards: Vec<String> = Vec::new();

@@ -17068,6 +17068,42 @@ fn a_bell_in_a_background_tab_marks_the_tab_until_it_is_seen() {
     );
 }
 
+/// A watched word in a session out of sight marks its tab, but only when the setting is on and
+/// only for the words the user added (#706).
+#[test]
+fn a_watched_word_in_a_background_tab_marks_the_tab_only_when_asked() {
+    let watched = |on: bool| {
+        let mut h = harness(App::new(location()));
+        h.run_steps(3);
+        let root = &mut h.state_mut().config_mut_for_test().settings;
+        root.notify_words = Some(on);
+        let mut words = linecon_config::Keywords::default();
+        words.added.push(linecon_config::CustomKeyword {
+            word: "Panic".into(),
+            group: linecon_config::KeywordGroup::Bad,
+        });
+        root.highlight_words = Some(words);
+        let pane = open_bell_device(&mut h);
+        h.state_mut().add_demo_tab("in front", None, b"");
+        h.run_steps(3);
+        // A built-in word that was not added, and a word that only contains the watched one.
+        h.state_mut()
+            .device_sends_for_test(pane, b"link down\r\npanicked\r\n");
+        h.run_steps(3);
+        let before = h.query_by_label("bell").is_some();
+        h.state_mut()
+            .device_sends_for_test(pane, b"kernel PANIC: oops\r\n");
+        h.run_steps(3);
+        (before, h.query_by_label("bell").is_some())
+    };
+    assert_eq!(
+        watched(true),
+        (false, true),
+        "marked on the added word only"
+    );
+    assert_eq!(watched(false), (false, false), "off by default");
+}
+
 #[test]
 fn with_the_bell_off_a_background_tab_is_not_marked() {
     let mut h = harness(App::new(location()));

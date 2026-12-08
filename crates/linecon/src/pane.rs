@@ -276,6 +276,12 @@ pub struct PaneShared {
     pub out_of_view: AtomicBool,
     /// The device rang the bell since the app last looked.
     pub bell: AtomicBool,
+    /// Words to watch for in the output (lower case), set by the app. Empty when not watching.
+    pub watch: Mutex<Vec<String>>,
+    /// The unfinished word at the end of the last output, for the watch.
+    watch_carry: Mutex<String>,
+    /// One of the watched words came up since the app last looked.
+    pub watch_hit: AtomicBool,
     /// A log that could not start or stopped on a write error, for the window to show once.
     log_problem: Mutex<Option<String>>,
     log_problem_dismissed: AtomicBool,
@@ -311,6 +317,9 @@ impl PaneShared {
             last_log: Mutex::new(None),
             out_of_view: AtomicBool::new(false),
             bell: AtomicBool::new(false),
+            watch: Mutex::new(Vec::new()),
+            watch_carry: Mutex::new(String::new()),
+            watch_hit: AtomicBool::new(false),
             log_problem: Mutex::new(None),
             log_problem_dismissed: AtomicBool::new(false),
         }
@@ -352,6 +361,16 @@ impl PaneShared {
         }
         if out.bell {
             self.bell.store(true, Ordering::Relaxed);
+        }
+        let watch = self.watch.lock().unwrap();
+        if !watch.is_empty()
+            && crate::highlight::output_has_word(
+                data,
+                &watch,
+                &mut self.watch_carry.lock().unwrap(),
+            )
+        {
+            self.watch_hit.store(true, Ordering::Relaxed);
         }
         (out.replies, out.bell)
     }
