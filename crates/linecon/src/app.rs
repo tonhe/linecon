@@ -1984,7 +1984,9 @@ impl App {
             .map(|(r, s)| {
                 let uses_password = match s.target.protocol {
                     Protocol::Ssh => true,
-                    Protocol::Telnet | Protocol::Telnets | Protocol::Raw => !r.jump_host.value.is_empty(),
+                    Protocol::Telnet | Protocol::Telnets | Protocol::Raw => {
+                        !r.jump_host.value.is_empty()
+                    }
                     Protocol::Serial => false,
                 };
                 let uses_key = s.target.protocol == Protocol::Ssh && r.jump_host.value.is_empty();
