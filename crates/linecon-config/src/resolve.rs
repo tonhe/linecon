@@ -78,6 +78,7 @@ inheritable! {
     backspace_key: BackspaceKey = BackspaceKey::Delete;
     encoding: Encoding = Encoding::Utf8;
     highlight_keywords: bool = false;
+    paste_delay_ms: u32 = 0;
     plain_colours: bool = false;
     highlight_words: Keywords = Keywords::default();
     jump_host: String = String::new();
@@ -109,6 +110,8 @@ inheritable! {
 pub const FONT_SIZE_RANGE: std::ops::RangeInclusive<u16> = 8..=40;
 /// The range the settings window offers for the keepalive, in seconds.
 pub const KEEPALIVE_RANGE: std::ops::RangeInclusive<u32> = 0..=3600;
+/// The range the settings window offers for the pause between pasted lines, in milliseconds.
+pub const PASTE_DELAY_RANGE: std::ops::RangeInclusive<u32> = 0..=5000;
 /// The range the settings window offers for the scrollback, in lines.
 pub const SCROLLBACK_RANGE: std::ops::RangeInclusive<u32> = 1000..=1_000_000;
 
@@ -123,6 +126,7 @@ impl Resolved {
             .clamp(*FONT_SIZE_RANGE.start(), *FONT_SIZE_RANGE.end());
         self.keepalive_secs.value = self.keepalive_secs.value.min(*KEEPALIVE_RANGE.end());
         self.scrollback_lines.value = self.scrollback_lines.value.min(*SCROLLBACK_RANGE.end());
+        self.paste_delay_ms.value = self.paste_delay_ms.value.min(*PASTE_DELAY_RANGE.end());
         self
     }
 }
