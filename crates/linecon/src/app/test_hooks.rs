@@ -22,6 +22,28 @@ impl App {
         self.set_active_tab(self.tabs().len() - 1);
     }
 
+    /// Like `add_demo_tab`, for a session of the given kind: "ssh", "telnet", "raw" or "serial".
+    pub fn add_demo_tab_of_kind(&mut self, kind: &str) {
+        let settings = match kind {
+            "ssh" => Settings::ssh("demo", 22, "admin"),
+            "telnet" => Settings::telnet("demo", 23),
+            "serial" => Settings::serial("COM1", 9600),
+            _ => Settings::raw("demo", 1),
+        };
+        let resolved = self.config.resolve_root();
+        let mut spec = self.spec_from("demo", None, &resolved, settings);
+        spec.log = None;
+        let mut pane = Pane::offline(spec, Arc::new(|| {}));
+        pane.plain_tag_off = false;
+        let id = self.add_pane(pane);
+        self.tabs_mut().push(Tab {
+            layout: Layout::Leaf(id),
+            focused: id,
+            zoomed: None,
+        });
+        self.set_active_tab(self.tabs().len() - 1);
+    }
+
     pub fn split_demo(&mut self, output: &[u8]) {
         let focused = self.focused_pane().unwrap();
         let spec = self.panes[&focused].pane.spec.clone();

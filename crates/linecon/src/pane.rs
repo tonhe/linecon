@@ -393,6 +393,10 @@ pub struct Pane {
     /// This connection fell back to SSH-1. It lasts for the one connection: an attacker who
     /// forced it once should not keep it for the life of the pane.
     on_ssh1_fallback: bool,
+    /// Tests only: offline demo panes are raw, so the not-encrypted tag stays off
+    /// unless a test asks for it.
+    #[cfg(test)]
+    pub plain_tag_off: bool,
     starting_ssh1_fallback: bool,
     lookup_generation: u64,
     waiting_on_lookup: Option<(u64, Settings)>,
@@ -418,6 +422,8 @@ impl Pane {
             retry_stopped: false,
             reconnect_attempts: 0,
             on_ssh1_fallback: false,
+            #[cfg(test)]
+            plain_tag_off: false,
             starting_ssh1_fallback: false,
             lookup_generation: 0,
             waiting_on_lookup: None,
@@ -442,6 +448,8 @@ impl Pane {
             retry_stopped: false,
             reconnect_attempts: 0,
             on_ssh1_fallback: false,
+            #[cfg(test)]
+            plain_tag_off: true,
             starting_ssh1_fallback: false,
             lookup_generation: 0,
             waiting_on_lookup: None,
@@ -649,6 +657,16 @@ impl Pane {
     pub fn stop_log(&self) {
         self.shared.log_wanted.store(false, Ordering::SeqCst);
         self.shared.close_log();
+    }
+
+    /// True when everything on this session crosses the network in clear: telnet and raw.
+    /// SSH and serial are not.
+    pub fn is_unencrypted(&self) -> bool {
+        #[cfg(test)]
+        if self.plain_tag_off {
+            return false;
+        }
+        matches!(self.spec.settings.get("Protocol"), Some("telnet" | "raw"))
     }
 
     /// Why this session is not being logged, until logging starts or it is dismissed.

@@ -268,7 +268,10 @@ impl App {
         if multiple {
             let strip = Rect::from_min_size(rect.min, vec2(rect.width(), PANE_STRIP));
             rect.min.y += PANE_STRIP;
-            let name = entry.pane.spec.name.clone();
+            let mut name = entry.pane.spec.name.clone();
+            if entry.pane.is_unencrypted() {
+                name.push_str(" (not encrypted)");
+            }
             if self.pane_strip(ui, id, strip, &name, is_focused_pane, chrome) {
                 if let Some(tab) = self.current_tab_mut() {
                     tab.focused = id;
@@ -705,6 +708,16 @@ impl App {
                 }
             })
             .collect();
+        // Whether a pane of each tab is telnet or raw, which send everything in clear.
+        let tab_plain: Vec<bool> = (0..self.tabs().len())
+            .map(|index| {
+                let mut tab_panes = Vec::new();
+                self.tabs()[index].layout.panes(&mut tab_panes);
+                tab_panes
+                    .iter()
+                    .any(|p| self.panes.get(p).is_some_and(|e| e.pane.is_unencrypted()))
+            })
+            .collect();
         let tab_agents: Vec<Access> = (0..self.tabs().len())
             .map(|index| self.tab_agent_level(index))
             .collect();
@@ -917,6 +930,22 @@ impl App {
                                                             .small()
                                                             .color(chrome.accent),
                                                     );
+                                                }
+                                                if tab_plain[index] {
+                                                    let tag = ui
+                                                        .label(
+                                                            RichText::new("not encrypted")
+                                                                .small()
+                                                                .color(chrome.warning),
+                                                        )
+                                                        .on_hover_text(NOT_ENCRYPTED_TEXT);
+                                                    tag.widget_info(|| {
+                                                        egui::WidgetInfo::labeled(
+                                                            egui::Role::Label,
+                                                            true,
+                                                            NOT_ENCRYPTED_TEXT,
+                                                        )
+                                                    });
                                                 }
                                                 if tab_agents[index] != Access::None {
                                                     let (color, level) = match tab_agents[index] {
@@ -1556,6 +1585,10 @@ pub(super) fn paint_state_dot(
         }
     }
 }
+
+/// What the "not encrypted" tag says on hover. Telnet and raw send everything in clear.
+pub(super) const NOT_ENCRYPTED_TEXT: &str =
+    "Not encrypted: everything on this session, passwords too, crosses the network in clear";
 
 /// The state in words, for a hover and for the tab's accessible name. A session that never
 /// connected was not disconnected, so it says it couldn't connect, as its card does.
