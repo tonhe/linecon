@@ -293,6 +293,7 @@
 - Terminal setting "Backspace sends": Delete (^?, the default) or Ctrl+H (^H), global, per folder or per session. Ctrl+Backspace sends the other one (#308).
 - Terminal setting "Backspace sends": Delete (^?, the default) or Ctrl+H (^H), global, per folder or per session. Ctrl+Backspace sends the other one (#308). The PuTTY, KiTTY and SecureCRT importers carry over a Ctrl+H choice.
 - Terminal setting "Character set": UTF-8 (the default, bytes pass through untouched), ISO-8859-1, ISO-8859-15 or Windows-1252, global, per folder or per session. What the device sends is converted to UTF-8 for the screen and the log, and what you type is converted back; a character the set lacks goes as `?` (#703).
+- Terminal setting "Show output without colour": off by default. When on, everything the device prints uses the theme's own text and background colours; bold, underline and reverse video still show, and highlighting waits while it is on. Global, per folder or per session (#707).
 - Terminal setting "Right-click": Paste (the default) or a menu with Copy and Paste, global, per folder or per session (#307). Backspace sends and Right-click follow a change at once in open sessions.
 - The command line help lists `linecon --open <session name or link>`, which starts the window with that session open.
 - Global settings, Terminal has a Window appearance row (Follow theme, Light, Dark), and the palette marks the one in use (#284).
