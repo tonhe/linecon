@@ -10716,7 +10716,7 @@ fn a_paste_with_a_pause_goes_a_line_at_a_time_and_can_be_stopped() {
 
     // On: the first line now, the rest as they fall due.
     let mut app = App::new(location());
-    app.config_mut_for_test().settings.paste_delay_ms = Some(50);
+    app.config_mut_for_test().settings.paste_delay_ms = Some(5000);
     app.quick_open("raw://127.0.0.1:1");
     app.ask_paste_for_test("a\nb\nc\nd");
     let mut h = harness(app);
@@ -10738,6 +10738,33 @@ fn a_paste_with_a_pause_goes_a_line_at_a_time_and_can_be_stopped() {
     h.state_mut().paste_due_now_for_test();
     h.step();
     assert_eq!(sent(&h), "a\rb\r", "stopped: nothing more goes");
+}
+
+/// A paste made while another is still going out waits its turn instead of replacing it.
+#[test]
+fn a_second_paste_waits_behind_the_one_still_going_out() {
+    let mut app = App::new(location());
+    app.config_mut_for_test().settings.paste_delay_ms = Some(5000);
+    app.quick_open("raw://127.0.0.1:1");
+    app.ask_paste_for_test("a\nb\nc\n");
+    let mut h = harness(app);
+    h.step();
+    h.get_by_label("Paste").click();
+    h.step();
+    h.state_mut().ask_paste_for_test("x\ny");
+    h.step();
+    h.get_by_label("Paste").click();
+    h.step();
+    h.step();
+    h.step();
+    h.get_by_label_contains("line 1 of 5");
+    for _ in 0..4 {
+        assert!(h.state_mut().paste_due_now_for_test());
+        h.step();
+    }
+    let sent = String::from_utf8(h.state().focused_sent_for_test()).unwrap();
+    assert_eq!(sent, "a\rb\rc\rx\ry", "every line, in order");
+    assert!(!h.state().paste_in_progress_for_test());
 }
 
 /// One line ending in Enter is counted as one line, and the question says why it asks.

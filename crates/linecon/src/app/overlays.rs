@@ -1687,6 +1687,12 @@ impl App {
             }
         }
         let mut steps: std::collections::VecDeque<_> = steps.into();
+        // A paste already going out keeps its place: this one follows it, in the same box.
+        if let Some(job) = &mut self.paste_job {
+            job.total += steps.len();
+            job.steps.append(&mut steps);
+            return;
+        }
         // The first line goes now.
         if let Some(first) = steps.pop_front() {
             for (target, bytes) in first {
