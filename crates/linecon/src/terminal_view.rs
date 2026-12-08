@@ -1313,6 +1313,7 @@ fn pane_menu(
             "Clear Screen and Scrollback",
             Command::ClearScreenAndScrollback,
         ),
+        ("Reset Terminal", Command::ResetTerminal),
         ("Split Right", Command::SplitRight),
         ("Split Down", Command::SplitDown),
     ] {
