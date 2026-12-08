@@ -76,6 +76,10 @@ impl ConfigLocation {
         self.dir.join("config.toml")
     }
 
+    pub fn known_certs_file(&self) -> PathBuf {
+        self.dir.join("known_certs")
+    }
+
     pub fn known_hosts_file(&self) -> PathBuf {
         self.dir.join("known_hosts")
     }
@@ -110,6 +114,7 @@ mod tests {
         let loc = ConfigLocation::choose(Some(&dir), Some(PathBuf::from("/home/x/.config")));
         assert_eq!(loc.mode, Mode::Portable);
         assert!(loc.known_hosts_file().starts_with(&dir));
+        assert_eq!(loc.known_certs_file(), dir.join("known_certs"));
         assert!(loc.config_file().starts_with(&dir));
         std::fs::remove_dir_all(dir).unwrap();
     }

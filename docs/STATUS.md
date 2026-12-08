@@ -33,6 +33,7 @@
 - Opening a session from the sidebar, a menu or the editor puts the keyboard in its terminal; a prompt that comes first keeps it until it closes.
 - In the session list the telnet, serial or raw tag keeps clear of the "···" settings button, so it can be read on the hovered and selected row.
 - PuTTY shim and engine: SSH, Telnet, serial and raw through one event API.
+- Telnet over TLS, part 1: a `telnets` protocol value (default port 992), the `telnets://` quick-connect form and a `known_certs` file path. It does not connect yet (the TLS relay follows), and it is not offered in the editor until then.
 - CI builds and tests macOS arm64/x64, Linux x64/arm64 and Windows x64.
 - Releases are listed at https://github.com/tonhe/linecon/releases, newest first.
 - Legacy test on both Linux runners against a Docker OpenSSH 6.7: group1-sha1, 3des-cbc,
