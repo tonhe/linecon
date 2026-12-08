@@ -20533,7 +20533,7 @@ fn edit_puts_the_typed_text_back_in_the_quick_connect_box() {
 }
 
 #[test]
-fn a_saved_session_that_fails_has_no_edit_button() {
+fn a_quick_connect_that_fails_has_no_edit_button() {
     let mut h = Harness::builder()
         .with_size(egui::vec2(1180.0, 720.0))
         .with_pixels_per_point(2.0)
