@@ -1457,6 +1457,19 @@ impl App {
         })
     }
 
+    /// The panes a broadcast from `source` also reaches.
+    fn broadcast_peer_ids(&self, source: PaneId) -> Vec<PaneId> {
+        self.panes
+            .iter()
+            .filter(|(id, peer)| {
+                peer.broadcast
+                    && **id != source
+                    && peer.pane.shared.pending.lock().unwrap().is_none()
+            })
+            .map(|(id, _)| *id)
+            .collect()
+    }
+
     /// Asks what to do with sessions an earlier import of the same file already added.
     pub(super) fn import_again_overlay(&mut self, ctx: &egui::Context, chrome: &Chrome) {
         let Some((result, existing)) = self.pending_import.front() else {
@@ -1523,6 +1536,7 @@ impl App {
     }
 
     pub(super) fn paste_overlay(&mut self, ctx: &egui::Context, chrome: &Chrome) {
+        self.paste_job_tick(ctx, chrome);
         let Some((id, text)) = self.paste_confirm.clone() else {
             return;
         };
@@ -1617,18 +1631,136 @@ impl App {
         if let Some(paste) = decision {
             self.paste_confirm = None;
             if paste {
-                if let Some(entry) = self.panes.get(&id) {
-                    let mode = entry.pane.shared.core.lock().unwrap().mode();
-                    entry.pane.send(&keys::encode_paste(&text, mode));
-                    // Goes everywhere a single line would have gone.
-                    if entry.broadcast {
-                        for peer in self.broadcast_peers(id) {
-                            let mode = peer.pane.shared.core.lock().unwrap().mode();
-                            peer.pane.send(&keys::encode_paste(&text, mode));
-                        }
+                self.send_paste(ctx, id, &text);
+            }
+        }
+    }
+}
+
+/// A paste sent a line at a time, so a slow device can keep up.
+pub(super) struct PasteJob {
+    /// What goes out at each step: one line for each pane it is going to.
+    steps: std::collections::VecDeque<Vec<(PaneId, Vec<u8>)>>,
+    total: usize,
+    delay: std::time::Duration,
+    pub(super) due: std::time::Instant,
+}
+
+impl App {
+    /// Sends a confirmed paste to the pane, and to its broadcast peers. With a pause set in
+    /// the settings, a paste of several lines goes a line at a time instead.
+    fn send_paste(&mut self, ctx: &egui::Context, id: PaneId, text: &str) {
+        let Some(entry) = self.panes.get(&id) else {
+            return;
+        };
+        let mut targets = vec![id];
+        // Goes everywhere a single line would have gone.
+        if entry.broadcast {
+            targets.extend(self.broadcast_peer_ids(id));
+        }
+        let resolved = entry
+            .pane
+            .spec
+            .session_id
+            .and_then(|s| self.config.resolve(s))
+            .unwrap_or_else(|| self.config.resolve_root());
+        let delay = std::time::Duration::from_millis(u64::from(resolved.paste_delay_ms.value));
+        let normalised = text.replace("\r\n", "\r").replace('\n', "\r");
+        let lines: Vec<&str> = normalised.split_inclusive('\r').collect();
+        let mut steps: Vec<Vec<(PaneId, Vec<u8>)>> = Vec::new();
+        for (n, line) in lines.iter().enumerate() {
+            let mut step = Vec::new();
+            for target in &targets {
+                let Some(e) = self.panes.get(target) else {
+                    continue;
+                };
+                let mode = e.pane.shared.core.lock().unwrap().mode();
+                if delay.is_zero()
+                    || lines.len() < 2
+                    || mode.contains(alacritty_terminal::term::TermMode::BRACKETED_PASTE)
+                {
+                    // One piece: the device is told it is a paste, or there is nothing to space.
+                    if n == 0 {
+                        step.push((*target, keys::encode_paste(text, mode)));
+                    }
+                } else {
+                    step.push((*target, line.as_bytes().to_vec()));
+                }
+            }
+            if !step.is_empty() {
+                steps.push(step);
+            }
+        }
+        let mut steps: std::collections::VecDeque<_> = steps.into();
+        // A paste already going out keeps its place: this one follows it, in the same box.
+        if let Some(job) = &mut self.paste_job {
+            job.total += steps.len();
+            job.steps.append(&mut steps);
+            return;
+        }
+        // The first line goes now.
+        if let Some(first) = steps.pop_front() {
+            for (target, bytes) in first {
+                if let Some(e) = self.panes.get(&target) {
+                    e.pane.send(&bytes);
+                }
+            }
+        }
+        if !steps.is_empty() {
+            self.paste_job = Some(PasteJob {
+                total: steps.len() + 1,
+                steps,
+                delay,
+                due: std::time::Instant::now() + delay,
+            });
+            ctx.request_repaint_after(delay);
+        }
+    }
+
+    /// Sends the next line of a paste in progress when it is due, and shows how far it is
+    /// with a way to stop it.
+    fn paste_job_tick(&mut self, ctx: &egui::Context, chrome: &Chrome) {
+        let Some(job) = &mut self.paste_job else {
+            return;
+        };
+        let now = std::time::Instant::now();
+        if now >= job.due {
+            if let Some(step) = job.steps.pop_front() {
+                for (target, bytes) in step {
+                    if let Some(e) = self.panes.get(&target) {
+                        e.pane.send(&bytes);
                     }
                 }
             }
+            job.due = now + job.delay;
+        }
+        if job.steps.is_empty() {
+            self.paste_job = None;
+            return;
+        }
+        let done = job.total - job.steps.len();
+        let total = job.total;
+        let left = job.due.saturating_duration_since(now);
+        ctx.request_repaint_after(left);
+        let mut stop = false;
+        egui::Area::new(egui::Id::unique("linecon-paste-progress"))
+            .anchor(egui::Align2::RIGHT_BOTTOM, [-12.0, -12.0])
+            .order(egui::Order::Foreground)
+            .show(ctx, |ui| {
+                Frame::popup(ui.style())
+                    .fill(chrome.raised)
+                    .inner_margin(Margin::same(10))
+                    .show(ui, |ui| {
+                        ui.horizontal(|ui| {
+                            ui.label(format!("Pasting: line {done} of {total}"));
+                            if ui.button("Stop").clicked() {
+                                stop = true;
+                            }
+                        });
+                    });
+            });
+        if stop {
+            self.paste_job = None;
         }
     }
 }
