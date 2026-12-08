@@ -483,6 +483,9 @@ pub(crate) enum Command {
     SelectAll,
     /// Drops the screen and the lines above it.
     ClearScreenAndScrollback,
+    /// Puts the terminal state back to the start (character sets, modes, colours, cursor,
+    /// tab stops), clears the screen and keeps the scrollback. Nothing is sent to the device.
+    ResetTerminal,
     Reconnect,
     /// Ends the connection and keeps the tab and its text, as if the far end had closed.
     Disconnect,
@@ -1913,6 +1916,7 @@ impl App {
             log: Some(log),
             log_at_start: r.logging.value,
             scrollback: r.scrollback_lines.value as usize,
+            encoding: r.encoding.value,
             copy_on_select: r.copy_on_select.value,
             auto_reconnect: r.auto_reconnect.value,
             accept_weak: r.legacy_algorithms.value,
@@ -2261,6 +2265,11 @@ impl App {
                 if let Some(entry) = focused.and_then(|id| self.panes.get(&id)) {
                     let screen = matches!(command, Command::ClearScreenAndScrollback);
                     entry.pane.shared.core.lock().unwrap().clear(screen);
+                }
+            }
+            Command::ResetTerminal => {
+                if let Some(entry) = focused.and_then(|id| self.panes.get(&id)) {
+                    entry.pane.shared.core.lock().unwrap().reset();
                 }
             }
             Command::Reconnect => {

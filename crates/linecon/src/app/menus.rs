@@ -260,6 +260,11 @@ pub(super) fn menu_columns(updates: bool, passphrase: bool) -> Vec<MenuColumn> {
                 None,
                 Command::ClearScreenAndScrollback,
             ),
+            item(
+                "Reset Terminal",
+                Some(Chord::CommandAlt("R")),
+                Command::ResetTerminal,
+            ),
         ],
     ));
     columns.push((
@@ -449,6 +454,7 @@ impl App {
             | Command::SendBreak
             | Command::ClearScrollback
             | Command::ClearScreenAndScrollback
+            | Command::ResetTerminal
             | Command::ToggleLogging
             | Command::OpenCurrentLog
             | Command::SplitRight
