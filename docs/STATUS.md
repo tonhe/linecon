@@ -292,6 +292,7 @@
 - The Theme list shows a swatch of each theme (background, text, red, green, yellow, blue) and marks it Light or Dark. The palette's theme entries show the same swatch and say Light or Dark too, so searching "dark" finds them. Moving through the open list with the arrow keys or the pointer previews each theme in the terminal; Esc puts the old one back and Enter or a click keeps the new one (#286).
 - Terminal setting "Backspace sends": Delete (^?, the default) or Ctrl+H (^H), global, per folder or per session. Ctrl+Backspace sends the other one (#308).
 - Terminal setting "Backspace sends": Delete (^?, the default) or Ctrl+H (^H), global, per folder or per session. Ctrl+Backspace sends the other one (#308). The PuTTY, KiTTY and SecureCRT importers carry over a Ctrl+H choice.
+- Terminal setting "Character set": UTF-8 (the default, bytes pass through untouched), ISO-8859-1, ISO-8859-15 or Windows-1252, global, per folder or per session. What the device sends is converted to UTF-8 for the screen and the log, and what you type is converted back; a character the set lacks goes as `?` (#703).
 - Terminal setting "Right-click": Paste (the default) or a menu with Copy and Paste, global, per folder or per session (#307). Backspace sends and Right-click follow a change at once in open sessions.
 - The command line help lists `linecon --open <session name or link>`, which starts the window with that session open.
 - Global settings, Terminal has a Window appearance row (Follow theme, Light, Dark), and the palette marks the one in use (#284).
