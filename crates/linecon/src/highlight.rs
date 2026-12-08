@@ -76,7 +76,7 @@ enum Esc {
     /// Inside a string sequence, which ends at a bell or ST.
     Str,
     /// After ESC inside a string sequence: the next byte ends it.
-    StrEsc,
+    StrEnd,
 }
 
 /// What the watch keeps between reads.
@@ -109,10 +109,10 @@ fn plain_text(data: &[u8], esc: &mut Esc) -> String {
             Esc::Csi => Esc::Csi,
             Esc::Str => match c {
                 '\x07' => Esc::None,
-                '\x1b' => Esc::StrEsc,
+                '\x1b' => Esc::StrEnd,
                 _ => Esc::Str,
             },
-            Esc::StrEsc => Esc::None,
+            Esc::StrEnd => Esc::None,
         };
     }
     out
