@@ -263,6 +263,27 @@ fn output_sent_just_before_the_server_closes_is_not_lost() {
     }
 }
 
+#[cfg(unix)]
+#[test]
+fn a_server_that_resets_the_connection_ends_the_session() {
+    let server = tls_server::serve_dump_then_reset("selfsigned-a", 1000);
+    let relay = relay_to(&server);
+    let mut s = dial(relay.port);
+    s.set_read_timeout(Some(Duration::from_secs(5))).unwrap();
+    s.write_all(connect_request(Some(&format!("{PROXY_USER}:{}", relay.token()))).as_bytes())
+        .unwrap();
+    let mut head = [0u8; 39];
+    s.read_exact(&mut head).unwrap();
+    let mut buf = vec![0u8; 4096];
+    loop {
+        match s.read(&mut buf) {
+            Ok(0) => break,
+            Ok(_) => {}
+            Err(e) => panic!("the relay never closed after a reset: {e}"),
+        }
+    }
+}
+
 #[test]
 fn a_caller_that_drips_its_request_is_cut_off_after_the_header_timeout_in_total() {
     let relay = relay();
