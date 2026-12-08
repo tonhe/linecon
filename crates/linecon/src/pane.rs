@@ -444,6 +444,9 @@ pub struct Pane {
     /// unless a test asks for it.
     #[cfg(test)]
     pub plain_tag_off: bool,
+    /// Test only: stands in for a verified, running relay on a pane that has no session.
+    #[cfg(test)]
+    pub tls_live_for_test: bool,
     starting_ssh1_fallback: bool,
     lookup_generation: u64,
     waiting_on_lookup: Option<(u64, Settings)>,
@@ -475,6 +478,8 @@ impl Pane {
             on_ssh1_fallback: false,
             #[cfg(test)]
             plain_tag_off: false,
+            #[cfg(test)]
+            tls_live_for_test: false,
             starting_ssh1_fallback: false,
             lookup_generation: 0,
             waiting_on_lookup: None,
@@ -503,6 +508,8 @@ impl Pane {
             on_ssh1_fallback: false,
             #[cfg(test)]
             plain_tag_off: true,
+            #[cfg(test)]
+            tls_live_for_test: false,
             starting_ssh1_fallback: false,
             lookup_generation: 0,
             waiting_on_lookup: None,
@@ -820,6 +827,19 @@ impl Pane {
             return false;
         }
         matches!(self.spec.settings.get("Protocol"), Some("telnet" | "raw"))
+    }
+
+    /// True when this is a telnets session whose certificate was accepted and whose relay is
+    /// running. A session still negotiating, waiting on a certificate answer, or ended makes
+    /// no claim either way.
+    pub fn is_encrypted_tls(&self) -> bool {
+        #[cfg(test)]
+        if self.tls_live_for_test {
+            return true;
+        }
+        self.spec.settings.get("Protocol") == Some("telnets")
+            && self.session.is_some()
+            && matches!(self.status(), Status::Live)
     }
 
     /// Why this session is not being logged, until logging starts or it is dismissed.
@@ -1533,6 +1553,42 @@ mod tests {
             !all.contains("127.0.0.1:") || !all.contains("Proxy"),
             "{all}"
         );
+    }
+
+    /// The encrypted tag makes a claim only for a live telnets session that has a session.
+    /// A pane that is Live with no session yet, or one that has ended, claims nothing.
+    #[test]
+    fn a_telnets_pane_claims_encryption_only_while_live_with_a_session() {
+        let port = {
+            let l = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+            l.local_addr().unwrap().port()
+        };
+        let spec = PaneSpec {
+            telnet_login: None,
+            encoding: linecon_config::Encoding::Utf8,
+            cert_store: None,
+            key_passphrase: None,
+            name: "tls".into(),
+            session_id: None,
+            settings: Settings::telnets("127.0.0.1", port),
+            policy: AlgorithmPolicy::modern(),
+            log: None,
+            log_at_start: false,
+            scrollback: 1000,
+            copy_on_select: true,
+            auto_reconnect: false,
+            accept_weak: false,
+            trust_new_host_keys: false,
+            password: None,
+        };
+        let pane = Pane::new(spec, Arc::new(|| {}));
+        // Live, but the dial has not produced a session (finish_dial is never called).
+        *pane.shared.status.lock().unwrap() = Status::Live;
+        assert!(pane.session.is_none());
+        assert!(!pane.is_encrypted_tls());
+        // Ended.
+        *pane.shared.status.lock().unwrap() = Status::Closed { reason: None };
+        assert!(!pane.is_encrypted_tls());
     }
 
     #[test]
