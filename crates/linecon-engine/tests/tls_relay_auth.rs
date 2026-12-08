@@ -174,3 +174,90 @@ fn the_token_is_not_in_debug_output() {
     assert!(!shown.contains(relay.token()), "{shown}");
     assert_eq!(relay.token().len(), 32);
 }
+
+fn relay_to(server: &tls_server::Server) -> Relay {
+    let pin = spki_pin(tls_server::cert("selfsigned-a").as_ref()).unwrap();
+    let tls = tls::connect(
+        "127.0.0.1",
+        server.port,
+        &TrustParams {
+            store: Arc::new(MemoryCerts::default()),
+            extra_roots: vec![],
+            expect: Some(pin),
+            today: "2026-01-02".into(),
+            timeout: Duration::from_secs(5),
+        },
+    )
+    .map_err(|e| e.to_string())
+    .unwrap();
+    Relay::start(tls).unwrap()
+}
+
+#[test]
+fn a_paste_during_a_long_server_output_does_not_stall_the_relay() {
+    // The server prints 16 MB before it reads anything, while the user pastes 8 MB. Both
+    // directions must keep moving, or the session hangs for good.
+    const DUMP: usize = 16 * 1024 * 1024;
+    const PASTE: usize = 8 * 1024 * 1024;
+    let server = tls_server::serve_dump_then_echo("selfsigned-a", DUMP);
+    let relay = relay_to(&server);
+    let mut s = dial(relay.port);
+    s.set_read_timeout(Some(Duration::from_secs(10))).unwrap();
+    s.write_all(connect_request(Some(&format!("{PROXY_USER}:{}", relay.token()))).as_bytes())
+        .unwrap();
+    let mut head = [0u8; 39];
+    s.read_exact(&mut head).unwrap(); // "HTTP/1.1 200 Connection established\r\n\r\n"
+    assert!(head.starts_with(b"HTTP/1.1 200"));
+    let mut writer = s.try_clone().unwrap();
+    let sender = std::thread::spawn(move || {
+        let chunk = vec![b'a'; 64 * 1024];
+        for _ in 0..PASTE / chunk.len() {
+            writer.write_all(&chunk).unwrap();
+        }
+    });
+    let started = std::time::Instant::now();
+    let mut got = 0usize;
+    let mut buf = vec![0u8; 64 * 1024];
+    while got < DUMP + PASTE {
+        let n = s.read(&mut buf).expect("output stalled");
+        assert!(n > 0, "closed after {got} bytes");
+        got += n;
+        assert!(
+            started.elapsed() < Duration::from_secs(40),
+            "too slow: {got}"
+        );
+    }
+    sender.join().unwrap();
+    assert_eq!(
+        server.received.load(std::sync::atomic::Ordering::SeqCst),
+        PASTE
+    );
+}
+
+#[test]
+fn a_caller_that_drips_its_request_is_cut_off_after_the_header_timeout_in_total() {
+    let relay = relay();
+    let mut s = dial(relay.port);
+    s.set_read_timeout(Some(Duration::from_secs(1))).unwrap();
+    let started = std::time::Instant::now();
+    let request = connect_request(None);
+    let mut closed = false;
+    for b in request.bytes() {
+        if s.write_all(&[b]).is_err() {
+            closed = true;
+            break;
+        }
+        let mut one = [0u8; 1];
+        // The relay closing shows up as a read of 0 (the read timing out is just the drip).
+        if let Ok(0) = s.read(&mut one) {
+            closed = true;
+            break;
+        }
+        if started.elapsed() > Duration::from_secs(12) {
+            break;
+        }
+    }
+    let took = started.elapsed();
+    assert!(closed, "still being served after {took:?}");
+    assert!(took < Duration::from_secs(8), "cut off too late: {took:?}");
+}

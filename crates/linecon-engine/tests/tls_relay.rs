@@ -214,3 +214,12 @@ fn a_name_that_cannot_be_checked_is_refused() {
     ));
     let _ = BANNER;
 }
+
+#[test]
+fn an_ipv6_address_with_a_zone_is_refused_in_plain_words() {
+    let store = Arc::new(MemoryCerts::default());
+    match tls::connect("fe80::1%eth0", 992, &params(&store, false, None)) {
+        Err(TlsError::Failed(why)) => assert!(why.contains('%'), "{why}"),
+        other => panic!("expected a refusal, got {:?}", other.err()),
+    }
+}

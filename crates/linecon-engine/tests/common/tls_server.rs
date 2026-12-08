@@ -35,9 +35,25 @@ pub struct Server {
     pub received: Arc<AtomicUsize>,
 }
 
+/// Like `serve`, but sends no banner, and echoes while reading, so a big upload and the
+/// echo of it are in flight together.
+pub fn serve_echo(leaf: &str) -> Server {
+    serve_with(leaf, false, 0)
+}
+
 /// Serves `leaf` (a name such as "good") on a loopback port. Each connection that finishes
 /// the handshake gets the banner, then everything it sends is echoed back in capitals.
 pub fn serve(leaf: &str) -> Server {
+    serve_with(leaf, true, 0)
+}
+
+/// Like `serve_echo`, but it first writes `dump` bytes of 'x' without reading anything, the
+/// way a server printing a long file does while the user pastes into the session.
+pub fn serve_dump_then_echo(leaf: &str, dump: usize) -> Server {
+    serve_with(leaf, false, dump)
+}
+
+fn serve_with(leaf: &str, banner: bool, dump: usize) -> Server {
     let chain = vec![cert(leaf)];
     let key = PrivateKeyDer::from_pem_file(fixture(&format!("test-only-{leaf}.key.pem"))).unwrap();
     let config = Arc::new(
@@ -62,7 +78,19 @@ pub fn serve(leaf: &str) -> Server {
                     return;
                 };
                 let mut tls = StreamOwned::new(conn, sock);
-                if tls.write_all(BANNER.as_bytes()).is_err() || tls.flush().is_err() {
+                if banner && (tls.write_all(BANNER.as_bytes()).is_err() || tls.flush().is_err()) {
+                    return;
+                }
+                let block = vec![b'x'; 16 * 1024];
+                let mut left = dump;
+                while left > 0 {
+                    let n = left.min(block.len());
+                    if tls.write_all(&block[..n]).is_err() {
+                        return;
+                    }
+                    left -= n;
+                }
+                if tls.flush().is_err() {
                     return;
                 }
                 let mut buf = [0u8; 1024];

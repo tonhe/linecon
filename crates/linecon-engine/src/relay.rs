@@ -130,10 +130,28 @@ enum Request {
     Bad,
 }
 
-fn read_request(stream: &TcpStream) -> Request {
-    let _ = stream.set_read_timeout(Some(HEADER_TIMEOUT));
-    let started = Instant::now();
-    let mut reader = BufReader::new(stream.take(MAX_HEADER_BYTES as u64));
+/// Reads from a socket until a fixed moment, however slowly the other side sends. A plain
+/// read timeout restarts with every byte, so a caller sending one byte at a time could
+/// hold a slot for as long as it liked.
+struct Until<'a> {
+    stream: &'a TcpStream,
+    when: Instant,
+}
+
+impl Read for Until<'_> {
+    fn read(&mut self, buf: &mut [u8]) -> std::io::Result<usize> {
+        let left = self.when.saturating_duration_since(Instant::now());
+        if left.is_zero() {
+            return Err(std::io::ErrorKind::TimedOut.into());
+        }
+        self.stream.set_read_timeout(Some(left))?;
+        self.stream.read(buf)
+    }
+}
+
+/// Reads one request, finishing before `when` in total.
+fn read_request(stream: &TcpStream, when: Instant) -> Request {
+    let mut reader = BufReader::new(Until { stream, when }.take(MAX_HEADER_BYTES as u64));
     let mut line = String::new();
     if reader.read_line(&mut line).is_err() || !line.starts_with("CONNECT ") {
         return Request::Bad;
@@ -141,9 +159,6 @@ fn read_request(stream: &TcpStream) -> Request {
     let mut auth = None;
     loop {
         line.clear();
-        if started.elapsed() > HEADER_TIMEOUT {
-            return Request::Bad;
-        }
         match reader.read_line(&mut line) {
             Ok(0) | Err(_) => return Request::Bad,
             Ok(_) => {}
@@ -185,14 +200,17 @@ fn serve(listener: TcpListener, expected: String, tls: Tls, done: Arc<AtomicBool
         let winner = winner.clone();
         let self_addr = listener.local_addr().ok();
         thread::spawn(move || {
-            let ok = match read_request(&stream) {
+            // One deadline covers the whole exchange, the 407 and the retry together.
+            let when = Instant::now() + HEADER_TIMEOUT;
+            let _ = stream.set_write_timeout(Some(HEADER_TIMEOUT));
+            let ok = match read_request(&stream, when) {
                 Request::Connect(Some(a)) if same(a.as_bytes(), expected.as_bytes()) => true,
                 Request::Connect(_) => {
                     let _ = (&stream).write_all(
                         b"HTTP/1.1 407 Proxy Authentication Required\r\nProxy-Authenticate: Basic realm=\"linecon\"\r\nContent-Length: 0\r\n\r\n",
                     );
                     // The same connection may carry the retry, so keep reading.
-                    match read_request(&stream) {
+                    match read_request(&stream, when) {
                         Request::Connect(Some(a)) => same(a.as_bytes(), expected.as_bytes()),
                         _ => false,
                     }
@@ -222,65 +240,128 @@ fn serve(listener: TcpListener, expected: String, tls: Tls, done: Arc<AtomicBool
     pump(client, tls);
 }
 
+/// How much is held in each direction before the sender is told to wait.
+const HOLD: usize = 256 * 1024;
+
 /// Carries bytes both ways until either side closes.
+///
+/// One loop drives both directions over non-blocking sockets, so a stalled write in one
+/// direction can never keep the other direction from being read. (Two threads sharing one
+/// locked TLS stream did exactly that: a long upload and a long reply could wedge each
+/// other for good.)
 fn pump(client: TcpStream, tls: Tls) {
-    let Tls { conn, sock, .. } = tls;
-    let stream = Arc::new(Mutex::new(rustls::StreamOwned::new(conn, sock)));
-    let _ = stream
-        .lock()
-        .unwrap()
-        .sock
-        .set_read_timeout(Some(Duration::from_millis(20)));
-    let closed = Arc::new(AtomicBool::new(false));
-    let up = {
-        let (stream, closed) = (stream.clone(), closed.clone());
-        let mut client = client.try_clone().expect("clone loopback socket");
-        thread::spawn(move || {
-            let mut buf = [0u8; 4096];
-            loop {
-                match client.read(&mut buf) {
-                    Ok(0) | Err(_) => break,
-                    Ok(n) => {
-                        let mut s = stream.lock().unwrap();
-                        if s.write_all(&buf[..n]).and_then(|()| s.flush()).is_err() {
-                            break;
-                        }
-                    }
+    let Tls { mut conn, sock, .. } = tls;
+    let (mut client, mut sock) = (client, sock);
+    if client.set_nonblocking(true).is_err() || sock.set_nonblocking(true).is_err() {
+        return;
+    }
+    let _ = client.set_nodelay(true);
+    let _ = sock.set_nodelay(true);
+    conn.set_buffer_limit(Some(HOLD));
+    let mut up: Vec<u8> = Vec::new(); // from the client, not yet taken by TLS
+    let mut down: Vec<u8> = Vec::new(); // from the server, not yet written to the client
+    let mut client_eof = false;
+    let mut server_eof = false;
+    let mut close_sent = false;
+    let mut chunk = [0u8; 16 * 1024];
+    loop {
+        let mut moved = false;
+        // The client's bytes, towards the server.
+        if !client_eof && up.len() < HOLD {
+            match client.read(&mut chunk) {
+                Ok(0) => {
+                    client_eof = true;
+                    moved = true;
                 }
-            }
-            closed.store(true, Ordering::SeqCst);
-            let mut s = stream.lock().unwrap();
-            s.conn.send_close_notify();
-            let _ = s.flush();
-        })
-    };
-    let mut client = client;
-    let mut buf = [0u8; 4096];
-    while !closed.load(Ordering::SeqCst) {
-        let n = {
-            let mut s = stream.lock().unwrap();
-            match s.read(&mut buf) {
-                Ok(0) => break,
-                Ok(n) => n,
-                Err(e)
-                    if matches!(
-                        e.kind(),
-                        std::io::ErrorKind::WouldBlock | std::io::ErrorKind::TimedOut
-                    ) =>
-                {
-                    0
+                Ok(n) => {
+                    up.extend_from_slice(&chunk[..n]);
+                    moved = true;
                 }
+                Err(e) if would_block(&e) => {}
                 Err(_) => break,
             }
-        };
-        if n > 0 && client.write_all(&buf[..n]).is_err() {
+        }
+        if !up.is_empty() {
+            match conn.writer().write(&up) {
+                Ok(n) if n > 0 => {
+                    up.drain(..n);
+                    moved = true;
+                }
+                Ok(_) => {}
+                Err(_) => break,
+            }
+        }
+        if client_eof && up.is_empty() && !close_sent {
+            conn.send_close_notify();
+            close_sent = true;
+        }
+        while conn.wants_write() {
+            match conn.write_tls(&mut sock) {
+                Ok(0) => break,
+                Ok(_) => moved = true,
+                Err(e) if would_block(&e) => break,
+                Err(_) => return finish(&client, &sock),
+            }
+        }
+        if client_eof && up.is_empty() && !conn.wants_write() {
             break;
         }
-        if n == 0 {
-            // Lets the other thread take the lock.
+        // The server's bytes, towards the client.
+        if !server_eof && conn.wants_read() && down.len() < HOLD {
+            match conn.read_tls(&mut sock) {
+                Ok(0) => server_eof = true,
+                Ok(_) => {
+                    moved = true;
+                    if conn.process_new_packets().is_err() {
+                        // Sends the alert, if there is one, and gives up.
+                        let _ = conn.write_tls(&mut sock);
+                        break;
+                    }
+                }
+                Err(e) if would_block(&e) => {}
+                Err(_) => server_eof = true,
+            }
+        }
+        if down.len() < HOLD {
+            match conn.reader().read(&mut chunk) {
+                Ok(0) => server_eof = true,
+                Ok(n) => {
+                    down.extend_from_slice(&chunk[..n]);
+                    moved = true;
+                }
+                Err(e) if would_block(&e) => {}
+                Err(_) => server_eof = true,
+            }
+        }
+        if !down.is_empty() {
+            match client.write(&down) {
+                Ok(n) if n > 0 => {
+                    down.drain(..n);
+                    moved = true;
+                }
+                Ok(_) => {}
+                Err(e) if would_block(&e) => {}
+                Err(_) => break,
+            }
+        }
+        if server_eof && down.is_empty() {
+            break;
+        }
+        if !moved {
             thread::sleep(Duration::from_millis(1));
         }
     }
+    finish(&client, &sock);
+}
+
+fn would_block(e: &std::io::Error) -> bool {
+    matches!(
+        e.kind(),
+        std::io::ErrorKind::WouldBlock | std::io::ErrorKind::TimedOut
+    )
+}
+
+fn finish(client: &TcpStream, sock: &TcpStream) {
     let _ = client.shutdown(Shutdown::Both);
-    let _ = up.join();
+    let _ = sock.shutdown(Shutdown::Both);
 }

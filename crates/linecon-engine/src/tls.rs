@@ -10,7 +10,6 @@
 //! beyond the handshake is sent until they have made it.
 
 use std::fmt::Write as _;
-use std::io::{Read, Write};
 use std::net::{IpAddr, TcpStream, ToSocketAddrs};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
@@ -430,6 +429,3 @@ fn explain(host: &str, port: u16, error: &std::io::Error) -> String {
         format!("the TLS connection to {host}:{port} failed: {text}")
     }
 }
-
-#[allow(dead_code)]
-fn _assert_traits(_: &dyn Read, _: &dyn Write) {}
