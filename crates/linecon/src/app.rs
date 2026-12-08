@@ -370,6 +370,8 @@ impl Tab {
 
 struct PaneEntry {
     pane: Pane,
+    /// When the watched words were last looked up from the settings.
+    watch_checked: Option<Instant>,
     search: Search,
     anchor: Option<Point>,
     broadcast: bool,
@@ -1910,8 +1912,29 @@ impl App {
                 folder,
             },
         };
+        let telnet_login = (settings.get("Protocol") == Some("telnet")
+            && r.telnet_auto_login.value
+            && r.jump_host.value.is_empty())
+        .then(|| {
+            let split = |list: &[String]| -> Vec<String> {
+                list.iter()
+                    .map(|p| p.trim().to_string())
+                    .filter(|p| !p.is_empty())
+                    .collect()
+            };
+            crate::telnet_login::TelnetLogin {
+                user: r
+                    .identity(&self.config)
+                    .map(|i| i.username.clone())
+                    .unwrap_or_default(),
+                user_prompts: split(&r.telnet_user_prompts.value),
+                password_prompts: split(&r.telnet_password_prompts.value),
+                timeout: Duration::from_secs(u64::from(r.telnet_login_timeout_secs.value)),
+            }
+        });
         PaneSpec {
             cert_store: Some(self.cert_store.clone()),
+            telnet_login,
             name: name.to_string(),
             session_id: id,
             settings,
@@ -1954,6 +1977,7 @@ impl App {
         let seen_fed = pane.shared.core.lock().unwrap().fed;
         let entry = PaneEntry {
             pane,
+            watch_checked: None,
             seen_fed,
             search: Search::default(),
             anchor: None,
@@ -1997,7 +2021,8 @@ impl App {
         // A saved password needs the vault open first; asking now beats failing
         // over to a password prompt the user thought they had dealt with.
         // Only a connection that can use the password is worth asking for: serial never
-        // does, and Telnet or Raw only through a jump host.
+        // does, Telnet through a jump host or with its automatic sign-in on, and Raw only
+        // through a jump host.
         // A saved key passphrase likewise, for SSH straight to the device: it is never
         // used through a jump host.
         let (needs_password, needs_key) = self
@@ -2007,9 +2032,10 @@ impl App {
             .map(|(r, s)| {
                 let uses_password = match s.target.protocol {
                     Protocol::Ssh => true,
-                    Protocol::Telnet | Protocol::Telnets | Protocol::Raw => {
-                        !r.jump_host.value.is_empty()
+                    Protocol::Telnet | Protocol::Telnets => {
+                        !r.jump_host.value.is_empty() || r.telnet_auto_login.value
                     }
+                    Protocol::Raw => !r.jump_host.value.is_empty(),
                     Protocol::Serial => false,
                 };
                 let uses_key = s.target.protocol == Protocol::Ssh && r.jump_host.value.is_empty();
