@@ -1,6 +1,7 @@
 # Status
 
 ## Done
+- Telnet sessions can sign in by themselves (#708). Turn on "Sign in automatically" in the session's Connection settings and linecon sends the saved login's user name when a prompt like `login:` or `Username:` ends a line, then its saved password when `Password:` does. The prompt texts are editable, one per line, and the wait for each prompt is 10 seconds by default. The password goes out once per connection and only after its prompt was seen: a repeated prompt after a failed login, a prompt that never comes, or the user typing first leaves the sign-in to the user. When the device asks again after the password went out, linecon takes it as refused and an automatic reconnect does not try again. Off by default; the password comes from the same saved-password store as SSH.
 - Two windows on the same encrypted passwords file no longer drop each other's saved passwords: each save, and a change of passphrase, re-reads the file under a lock and applies only its own change. If the file was given a new passphrase meanwhile, the save is refused and says so (#660).
 - The Edit menu now reads Copy, Paste, Select All, Find… (the old View > Search Scrollback, same shortcut), then the clear items. Select All is also a menu item and not only in the right-click menu (#136).
 
@@ -170,6 +171,7 @@
   runs, cause unknown, and rerunning the job on a fresh machine passed.
 - The New session dialog scrolls in a short window, so Save and Cancel stay on screen.
 - A paste containing Ctrl+Z or Ctrl+O now asks for confirmation, like one with a line ending.
+- A new setting, "Flag a tab when one of my words shows up out of sight", marks the tab and asks for your attention (a taskbar flash or dock bounce, not a pop-up) when one of the words you added to the highlight list appears in a session that is not in front. It is off by default and only watches the words you added, not the built-in list (#706).
 - A new setting, "Pause between pasted lines", sends a confirmed multi-line paste one line at a time with that many milliseconds between lines (0, the default, sends it all at once). A "Pasting: line 2 of 9" box with a Stop button shows the progress. A device that tells the program a paste is coming (bracketed paste) still gets it in one piece (#704).
 - The paste question says "1 line" for one line, and says why it asks: the line ends with Enter, or the text holds Ctrl+Z or Ctrl+O, which the preview shows as ^Z or ^O. The preview numbers each line, keeps a long line on one row (it scrolls sideways) and uses the normal text colour (#201, #202).
 - Dragging to select text starts at the point where the button went down, so a word pressed at its first letter is copied whole.
