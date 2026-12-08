@@ -923,6 +923,15 @@ fn terminal_rows(
         chrome,
         changed
     );
+    number_row!(
+        ui,
+        "Pause between pasted lines (ms, 0 = off)",
+        r.paste_delay_ms,
+        o.paste_delay_ms,
+        linecon_config::PASTE_DELAY_RANGE,
+        chrome,
+        changed
+    );
     toggle_row!(
         ui,
         "Flag a tab when one of my words shows up out of sight",

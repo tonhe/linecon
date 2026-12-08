@@ -1430,9 +1430,10 @@ pub fn search_step(pane: &Pane, search: &mut Search, forward: bool) {
 
 #[cfg(test)]
 mod tests {
+    use super::*;
+
     #[test]
     fn colour_off_gives_every_cell_the_themes_own_colours() {
-        use super::cell_colours;
         use alacritty_terminal::vte::ansi::{Color, NamedColor};
         let red = Color::Named(NamedColor::Red);
         let blue = Color::Indexed(4);
@@ -1445,8 +1446,6 @@ mod tests {
             )
         );
     }
-
-    use super::*;
 
     #[test]
     fn clipboard_keys_in_a_terminal() {
