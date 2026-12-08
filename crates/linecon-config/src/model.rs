@@ -366,6 +366,18 @@ pub struct Overrides {
     pub host_key_order: Option<Vec<String>>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub keepalive_secs: Option<u32>,
+    /// Telnet: answer the device's user name and password prompts from the saved login.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub telnet_auto_login: Option<bool>,
+    /// Text the user name prompt ends with, any one of them.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub telnet_user_prompts: Option<Vec<String>>,
+    /// Text the password prompt ends with, any one of them.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub telnet_password_prompts: Option<Vec<String>>,
+    /// Seconds to wait for each prompt before leaving the sign-in to the user.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub telnet_login_timeout_secs: Option<u32>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub auto_reconnect: Option<bool>,
     #[serde(skip_serializing_if = "Option::is_none")]

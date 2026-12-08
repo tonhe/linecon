@@ -98,6 +98,10 @@ inheritable! {
     kex_order: Vec<String> = Vec::new();
     host_key_order: Vec<String> = Vec::new();
     keepalive_secs: u32 = 30;
+    telnet_auto_login: bool = false;
+    telnet_user_prompts: Vec<String> = DEFAULT_TELNET_USER_PROMPTS.iter().map(|s| s.to_string()).collect();
+    telnet_password_prompts: Vec<String> = DEFAULT_TELNET_PASSWORD_PROMPTS.iter().map(|s| s.to_string()).collect();
+    telnet_login_timeout_secs: u32 = 10;
     auto_reconnect: bool = false;
     serial_baud: u32 = 9600;
     serial_data_bits: u8 = 8;
@@ -109,6 +113,9 @@ inheritable! {
 /// The range the settings window offers for the font size.
 pub const FONT_SIZE_RANGE: std::ops::RangeInclusive<u16> = 8..=40;
 /// The range the settings window offers for the keepalive, in seconds.
+pub const DEFAULT_TELNET_USER_PROMPTS: &[&str] = &["login:", "username:", "user name:"];
+pub const DEFAULT_TELNET_PASSWORD_PROMPTS: &[&str] = &["password:"];
+pub const TELNET_LOGIN_TIMEOUT_RANGE: std::ops::RangeInclusive<u32> = 1..=120;
 pub const KEEPALIVE_RANGE: std::ops::RangeInclusive<u32> = 0..=3600;
 /// The range the settings window offers for the pause between pasted lines, in milliseconds.
 pub const PASTE_DELAY_RANGE: std::ops::RangeInclusive<u32> = 0..=5000;
@@ -126,6 +133,10 @@ impl Resolved {
             .clamp(*FONT_SIZE_RANGE.start(), *FONT_SIZE_RANGE.end());
         self.keepalive_secs.value = self.keepalive_secs.value.min(*KEEPALIVE_RANGE.end());
         self.scrollback_lines.value = self.scrollback_lines.value.min(*SCROLLBACK_RANGE.end());
+        self.telnet_login_timeout_secs.value = self.telnet_login_timeout_secs.value.clamp(
+            *TELNET_LOGIN_TIMEOUT_RANGE.start(),
+            *TELNET_LOGIN_TIMEOUT_RANGE.end(),
+        );
         self.paste_delay_ms.value = self.paste_delay_ms.value.min(*PASTE_DELAY_RANGE.end());
         self
     }
@@ -486,6 +497,32 @@ mod tests {
         let r = t.config.resolve(t.sw).unwrap();
         let s = r.engine_settings(&target(), "admin");
         assert!(!s.get("KEX").unwrap().ends_with(",WARN"));
+    }
+
+    #[test]
+    fn telnet_auto_login_is_off_with_default_prompts_and_saves_nothing_until_changed() {
+        let mut t = tree();
+        let r = t.config.resolve(t.sw).unwrap();
+        assert!(!r.telnet_auto_login.value);
+        assert_eq!(r.telnet_user_prompts.value[0], "login:");
+        assert_eq!(
+            r.telnet_password_prompts.value,
+            vec!["password:".to_string()]
+        );
+        assert_eq!(r.telnet_login_timeout_secs.value, 10);
+        let text = crate::encode(&t.config).unwrap();
+        assert!(!text.contains("telnet_"), "{text}");
+        t.config.overrides_mut(t.sw).unwrap().telnet_auto_login = Some(true);
+        t.config
+            .overrides_mut(t.sw)
+            .unwrap()
+            .telnet_login_timeout_secs = Some(100_000);
+        let r = t.config.resolve(t.sw).unwrap();
+        assert!(r.telnet_auto_login.value);
+        assert_eq!(r.telnet_login_timeout_secs.value, 120);
+        assert!(crate::encode(&t.config)
+            .unwrap()
+            .contains("telnet_auto_login"));
     }
 
     #[test]

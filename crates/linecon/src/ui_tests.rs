@@ -684,6 +684,7 @@ fn saved_password_logs_in_without_asking() {
     let run = |password: &'static str| {
         let spec = PaneSpec {
             key_passphrase: None,
+            telnet_login: None,
             name: "lab".into(),
             session_id: None,
             settings: settings.clone(),
@@ -973,6 +974,7 @@ fn reconnects_when_asked_to(patience: std::time::Duration, engine_held: std::tim
     });
     let spec = PaneSpec {
         key_passphrase: None,
+        telnet_login: None,
         name: "console".into(),
         session_id: None,
         settings: Settings::raw("127.0.0.1", port),
@@ -1090,6 +1092,7 @@ fn legacy_toggle_reaches_an_ssh1_only_device() {
     };
     let spec = PaneSpec {
         key_passphrase: None,
+        telnet_login: None,
         name: "ancient".into(),
         session_id: None,
         settings: resolved.engine_settings(&target, "lab"),
@@ -1132,6 +1135,7 @@ fn search_finds_scrollback_and_steps_between_matches() {
 
     let spec = PaneSpec {
         key_passphrase: None,
+        telnet_login: None,
         name: "s".into(),
         session_id: None,
         settings: linecon_engine::settings::Settings::raw("demo", 1),
@@ -1207,6 +1211,7 @@ fn pane_with_output(lines: &[&str]) -> crate::pane::Pane {
     use std::sync::Arc;
     let spec = PaneSpec {
         key_passphrase: None,
+        telnet_login: None,
         name: "s".into(),
         session_id: None,
         settings: linecon_engine::settings::Settings::raw("demo", 1),
@@ -2826,6 +2831,7 @@ fn real_devices_through_the_window_path() {
         let password = password.to_string();
         let spec = PaneSpec {
             key_passphrase: None,
+            telnet_login: None,
             name: name.into(),
             session_id: None,
             settings: resolved.engine_settings(&target, user),
@@ -5513,6 +5519,7 @@ fn the_trust_setting_only_covers_new_hosts() {
         Pane::new(
             PaneSpec {
                 key_passphrase: None,
+                telnet_login: None,
                 name: "lab".into(),
                 session_id: None,
                 settings,
@@ -8834,6 +8841,7 @@ fn a_key_passphrase_is_never_sent_as_a_password() {
     settings.set("TryAgent", 0);
     let spec = PaneSpec {
         key_passphrase: None,
+        telnet_login: None,
         name: "lab".into(),
         session_id: None,
         settings,
@@ -8990,6 +8998,7 @@ fn a_second_tab_on_the_same_key_does_not_ask_again() {
         let settings = settings_for(key);
         let spec = PaneSpec {
             key_passphrase: None,
+            telnet_login: None,
             name: "lab".into(),
             session_id: None,
             settings,
@@ -9204,6 +9213,7 @@ fn a_saved_key_passphrase_connects_without_asking() {
         settings.set("PublicKeyFile", key.display().to_string());
         settings.set("TryAgent", 0);
         let spec = PaneSpec {
+            telnet_login: None,
             key_passphrase: lookup,
             name: "lab".into(),
             session_id: None,
@@ -9289,6 +9299,7 @@ fn a_drag_selects_from_the_press_point() {
     use std::sync::Arc;
     let spec = PaneSpec {
         key_passphrase: None,
+        telnet_login: None,
         name: "s".into(),
         session_id: None,
         settings: linecon_engine::settings::Settings::raw("demo", 1),
@@ -9364,6 +9375,7 @@ fn dragging_a_selection_above_the_pane_scrolls_and_extends_it() {
     use std::sync::Arc;
     let spec = PaneSpec {
         key_passphrase: None,
+        telnet_login: None,
         name: "s".into(),
         session_id: None,
         settings: linecon_engine::settings::Settings::raw("demo", 1),
@@ -9460,6 +9472,7 @@ fn dragging_a_selection_below_the_pane_scrolls_toward_the_live_end() {
     use std::sync::Arc;
     let spec = PaneSpec {
         key_passphrase: None,
+        telnet_login: None,
         name: "s".into(),
         session_id: None,
         settings: linecon_engine::settings::Settings::raw("demo", 1),
@@ -16204,6 +16217,58 @@ fn a_telnet_session_through_a_jump_host_and_ssh_still_ask_to_unlock() {
 }
 
 #[test]
+fn a_telnet_session_signing_in_by_itself_asks_to_unlock() {
+    let (mut app, _ssh, _serial, telnet, _raw) = locked_app_with_sessions();
+    app.open_saved_for_test(telnet);
+    assert!(
+        !app.unlock_open_for_test(),
+        "asked before the setting was on"
+    );
+    let (mut app, _ssh, _serial, telnet, _raw) = locked_app_with_sessions();
+    app.config.overrides_mut(telnet).unwrap().telnet_auto_login = Some(true);
+    app.open_saved_for_test(telnet);
+    assert!(app.unlock_open_for_test());
+}
+
+#[test]
+fn only_a_telnet_session_offers_to_sign_in_by_itself_and_off_until_asked() {
+    use linecon_config::Protocol::{Raw, Serial, Ssh, Telnet};
+    for (protocol, offered) in [(Telnet, true), (Ssh, false), (Raw, false), (Serial, false)] {
+        let mut s = sample();
+        let id = session_of(&mut s.app, protocol);
+        s.app.inspect(id);
+        let mut h = harness(s.app);
+        h.run_steps(3);
+        assert_eq!(
+            h.query_by_label("Sign in automatically").is_some(),
+            offered,
+            "{protocol:?}"
+        );
+        // Off: the prompt lists and the wait stay out of the way.
+        assert!(
+            h.query_by_label("Password prompts (one per line)")
+                .is_none(),
+            "{protocol:?}"
+        );
+    }
+    let mut s = sample();
+    let id = session_of(&mut s.app, Telnet);
+    s.app.config.overrides_mut(id).unwrap().telnet_auto_login = Some(true);
+    s.app.inspect(id);
+    let mut h = harness(s.app);
+    h.run_steps(3);
+    assert!(h
+        .query_by_label("User name prompts (one per line)")
+        .is_some());
+    assert!(h
+        .query_by_label("Password prompts (one per line)")
+        .is_some());
+    assert!(h
+        .query_by_label("Seconds to wait for each prompt")
+        .is_some());
+}
+
+#[test]
 fn the_unlock_prompt_says_why_it_appeared_and_what_skip_does() {
     let (app, ssh, ..) = locked_app_with_sessions();
     let mut app = app;
@@ -19662,6 +19727,7 @@ fn a_double_click_selects_the_word_when_a_frame_is_slow() {
     use std::time::{Duration, Instant};
     let spec = PaneSpec {
         key_passphrase: None,
+        telnet_login: None,
         name: "s".into(),
         session_id: None,
         settings: linecon_engine::settings::Settings::raw("demo", 1),
@@ -19863,6 +19929,7 @@ fn command_click_opens_a_web_address_from_the_output() {
     use std::sync::Arc;
     let spec = PaneSpec {
         key_passphrase: None,
+        telnet_login: None,
         name: "s".into(),
         session_id: None,
         settings: linecon_engine::settings::Settings::raw("demo", 1),
@@ -19965,6 +20032,7 @@ fn double_click_selects_a_whole_mac_or_ipv6_address() {
     use std::sync::Arc;
     let spec = PaneSpec {
         key_passphrase: None,
+        telnet_login: None,
         name: "s".into(),
         session_id: None,
         settings: linecon_engine::settings::Settings::raw("demo", 1),
@@ -20051,6 +20119,7 @@ fn shift_click_extends_a_selection_from_the_last_click() {
     use std::sync::Arc;
     let spec = PaneSpec {
         key_passphrase: None,
+        telnet_login: None,
         name: "s".into(),
         session_id: None,
         settings: linecon_engine::settings::Settings::raw("demo", 1),
@@ -20205,6 +20274,7 @@ fn the_scrollbar_can_be_dragged_and_clicked_and_jumps_to_the_bottom() {
     use std::sync::Arc;
     let spec = PaneSpec {
         key_passphrase: None,
+        telnet_login: None,
         name: "s".into(),
         session_id: None,
         settings: linecon_engine::settings::Settings::raw("demo", 1),
@@ -21833,4 +21903,165 @@ fn telnet_and_raw_sessions_say_they_are_not_encrypted_and_ssh_and_serial_do_not(
     }
     // The tag takes no terminal rows: every kind has the same screen.
     assert!(sizes.iter().all(|s| *s == sizes[0]), "{sizes:?}");
+}
+
+/// A local stand-in for a telnet device: sends what `script` says, one step at a time, and
+/// keeps what the client sent with the telnet option bytes taken out.
+#[cfg(test)]
+mod telnet_login_tests {
+    use crate::pane::{Pane, PaneSpec};
+    use crate::telnet_login::TelnetLogin;
+    use linecon_engine::algorithms::AlgorithmPolicy;
+    use linecon_engine::settings::Settings;
+    use std::io::{Read, Write};
+    use std::sync::{Arc, Mutex};
+    use std::time::Duration;
+    use zeroize::Zeroizing;
+
+    type Got = Arc<Mutex<Vec<u8>>>;
+
+    /// Starts the device. `speak` writes to the client and may read `got` to wait on it.
+    fn device(speak: impl FnOnce(&mut std::net::TcpStream, &Got) + Send + 'static) -> (u16, Got) {
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let got: Got = Arc::default();
+        let kept = got.clone();
+        std::thread::spawn(move || {
+            let (mut sock, _) = listener.accept().unwrap();
+            let mut reader = sock.try_clone().unwrap();
+            let sink = kept.clone();
+            std::thread::spawn(move || {
+                let mut buf = [0u8; 256];
+                let mut skip = 0;
+                while let Ok(n) = reader.read(&mut buf) {
+                    if n == 0 {
+                        break;
+                    }
+                    let mut out = sink.lock().unwrap();
+                    for &b in &buf[..n] {
+                        // IAC and the two bytes after it are telnet options, not typing.
+                        if skip > 0 {
+                            skip -= 1;
+                        } else if b == 0xff {
+                            skip = 2;
+                        } else {
+                            out.push(b);
+                        }
+                    }
+                }
+            });
+            speak(&mut sock, &kept);
+        });
+        (port, got)
+    }
+
+    fn has(got: &Got, text: &str) -> bool {
+        String::from_utf8_lossy(&got.lock().unwrap()).contains(text)
+    }
+
+    fn wait_until(got: &Got, text: &str) {
+        crate::test_wait::wait_for(
+            Duration::from_secs(20),
+            &|| format!("never received {text:?}, got {:?}", got.lock().unwrap()),
+            &|| has(got, text),
+        );
+    }
+
+    fn pane(
+        port: u16,
+        login: Option<TelnetLogin>,
+        with_password: bool,
+    ) -> (Pane, Arc<std::sync::atomic::AtomicUsize>) {
+        let looked_up = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let counter = looked_up.clone();
+        let spec = PaneSpec {
+            telnet_login: login,
+            encoding: linecon_config::Encoding::Utf8,
+            name: "dev".into(),
+            session_id: None,
+            settings: Settings::telnet("127.0.0.1", port),
+            policy: AlgorithmPolicy::modern(),
+            log: None,
+            log_at_start: false,
+            scrollback: 1000,
+            copy_on_select: true,
+            auto_reconnect: false,
+            accept_weak: false,
+            trust_new_host_keys: false,
+            password: with_password.then(|| -> crate::pane::PasswordLookup {
+                Arc::new(move || {
+                    counter.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+                    Some(Zeroizing::new("s3cret".to_string()))
+                })
+            }),
+            key_passphrase: None,
+        };
+        (Pane::new(spec, Arc::new(|| {})), looked_up)
+    }
+
+    fn login(timeout_ms: u64) -> Option<TelnetLogin> {
+        Some(TelnetLogin {
+            user: "admin".into(),
+            user_prompts: vec!["login:".into()],
+            password_prompts: vec!["password:".into()],
+            timeout: Duration::from_millis(timeout_ms),
+        })
+    }
+
+    #[test]
+    fn a_telnet_login_answers_each_prompt_once() {
+        let (port, got) = device(|sock, got| {
+            sock.write_all(b"Welcome\r\nlogin: ").unwrap();
+            wait_until(got, "admin\r");
+            sock.write_all(b"admin\r\nPassword: ").unwrap();
+            wait_until(got, "s3cret\r");
+            // The device refuses and asks again: nothing more may be sent.
+            sock.write_all(b"\r\nLogin incorrect\r\nlogin: ").unwrap();
+            std::thread::sleep(Duration::from_millis(200));
+            sock.write_all(b"\r\nPassword: ").unwrap();
+            std::thread::sleep(Duration::from_secs(2));
+        });
+        let (_pane, looked_up) = pane(port, login(20_000), true);
+        wait_until(&got, "admin\r");
+        wait_until(&got, "s3cret\r");
+        std::thread::sleep(Duration::from_millis(1200));
+        let text = String::from_utf8_lossy(&got.lock().unwrap()).to_string();
+        assert_eq!(text.matches("s3cret").count(), 1, "got {text:?}");
+        assert_eq!(text.matches("admin").count(), 1, "got {text:?}");
+        assert_eq!(looked_up.load(std::sync::atomic::Ordering::SeqCst), 1);
+    }
+
+    #[test]
+    fn the_password_is_never_sent_when_its_prompt_never_appeared() {
+        let (port, got) = device(|sock, got| {
+            sock.write_all(b"login: ").unwrap();
+            wait_until(got, "admin\r");
+            // No password prompt. A banner that merely mentions one does not count.
+            sock.write_all(b"admin\r\nPassword expires soon\r\n")
+                .unwrap();
+            std::thread::sleep(Duration::from_millis(1500));
+            // Too late: the sign-in has been left to the user.
+            sock.write_all(b"Password: ").unwrap();
+            std::thread::sleep(Duration::from_secs(2));
+        });
+        let (_pane, looked_up) = pane(port, login(600), true);
+        wait_until(&got, "admin\r");
+        std::thread::sleep(Duration::from_millis(2500));
+        assert!(!has(&got, "s3cret"), "got {:?}", got.lock().unwrap());
+        assert_eq!(looked_up.load(std::sync::atomic::Ordering::SeqCst), 0);
+    }
+
+    #[test]
+    fn nothing_is_sent_without_the_setting() {
+        let (port, got) = device(|sock, _| {
+            sock.write_all(b"login: ").unwrap();
+            std::thread::sleep(Duration::from_millis(300));
+            sock.write_all(b"Password: ").unwrap();
+            std::thread::sleep(Duration::from_secs(2));
+        });
+        let (_pane, looked_up) = pane(port, None, true);
+        std::thread::sleep(Duration::from_millis(1500));
+        assert!(!has(&got, "admin") && !has(&got, "s3cret"));
+        assert_eq!(looked_up.load(std::sync::atomic::Ordering::SeqCst), 0);
+    }
 }
