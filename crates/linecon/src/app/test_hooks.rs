@@ -863,6 +863,16 @@ impl App {
         serde_json::to_string(&self.remembered_now()).unwrap_or_default()
     }
 
+    /// True when a pane opened for this saved session would sign in to the device by itself.
+    pub fn would_sign_in_by_itself_for_test(&self, id: Id) -> bool {
+        let Some(target) = self.config.session(id).map(|s| s.target.clone()) else {
+            return false;
+        };
+        self.spec_for("dev", Some(id), &target, "")
+            .telnet_login
+            .is_some()
+    }
+
     pub fn open_saved_for_test(&mut self, id: Id) {
         self.open_saved(id);
     }

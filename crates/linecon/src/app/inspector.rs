@@ -1964,7 +1964,10 @@ impl App {
                     changed |=
                         target_editor(ui, &mut session.name, &mut session.target, name_id, chrome);
                     serial = session.target.protocol == Protocol::Serial;
-                    telnet = session.target.protocol == Protocol::Telnet;
+                    telnet = matches!(
+                        session.target.protocol,
+                        Protocol::Telnet | Protocol::Telnets
+                    );
                 }
                 ui.add_space(6.0);
                 ui.separator();
@@ -2650,7 +2653,9 @@ impl App {
             overridden.is_some(),
             chrome,
         );
-        if protocol == Some(Protocol::Telnet) && resolved.telnet_auto_login.value {
+        if matches!(protocol, Some(Protocol::Telnet | Protocol::Telnets))
+            && resolved.telnet_auto_login.value
+        {
             ui.label(RichText::new(LOGIN_TELNET_AUTO).color(chrome.muted));
         } else if protocol.is_some_and(|p| p != Protocol::Ssh) {
             ui.label(RichText::new(LOGIN_JUMP_ONLY).color(chrome.muted));

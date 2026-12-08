@@ -1955,6 +1955,184 @@ mod tests {
         three.fields.push(three.fields[1].clone());
         assert_eq!(auto_answer_kind(&three, false, false), None);
     }
+
+    /// A telnet-over-TLS device with a throwaway self-signed certificate. Each connection
+    /// that finishes the handshake gets a login and a password prompt, and the bytes it
+    /// sends back are kept. Returns the port, those bytes and a count of handshakes.
+    fn tls_device() -> (
+        u16,
+        Arc<Mutex<Vec<u8>>>,
+        Arc<std::sync::atomic::AtomicUsize>,
+    ) {
+        use std::io::{Read, Write};
+        let key = rcgen::KeyPair::generate().unwrap();
+        let mut params = rcgen::CertificateParams::new(Vec::new()).unwrap();
+        params.subject_alt_names = vec![rcgen::SanType::IpAddress(
+            std::net::Ipv4Addr::LOCALHOST.into(),
+        )];
+        let now = time::OffsetDateTime::now_utc();
+        params.not_before = now - time::Duration::days(1);
+        params.not_after = now + time::Duration::days(30);
+        let cert = params.self_signed(&key).unwrap();
+        let config = Arc::new(
+            rustls::ServerConfig::builder_with_provider(Arc::new(
+                rustls::crypto::ring::default_provider(),
+            ))
+            .with_safe_default_protocol_versions()
+            .unwrap()
+            .with_no_client_auth()
+            .with_single_cert(
+                vec![cert.der().clone()],
+                rustls::pki_types::PrivateKeyDer::try_from(key.serialize_der()).unwrap(),
+            )
+            .unwrap(),
+        );
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let got: Arc<Mutex<Vec<u8>>> = Arc::default();
+        let handshakes = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let (kept, counted) = (got.clone(), handshakes.clone());
+        std::thread::spawn(move || {
+            for sock in listener.incoming() {
+                let Ok(sock) = sock else { continue };
+                let (config, kept, counted) = (config.clone(), kept.clone(), counted.clone());
+                std::thread::spawn(move || {
+                    let Ok(conn) = rustls::ServerConnection::new(config) else {
+                        return;
+                    };
+                    let mut tls = rustls::StreamOwned::new(conn, sock);
+                    // Nothing is written until the client has finished the handshake, so a
+                    // client that walked away from the certificate gets no prompt at all.
+                    let mut say = |text: &[u8]| tls.write_all(text).and_then(|_| tls.flush());
+                    if say(b"login: ").is_err() {
+                        return;
+                    }
+                    counted.fetch_add(1, Ordering::SeqCst);
+                    let mut line = Vec::new();
+                    let mut byte = [0u8; 1];
+                    let mut prompts = vec![&b"\r\nPassword: "[..], &b"\r\nWelcome\r\n"[..]];
+                    prompts.reverse();
+                    loop {
+                        if tls.read(&mut byte).map(|n| n == 0).unwrap_or(true) {
+                            return;
+                        }
+                        kept.lock().unwrap().push(byte[0]);
+                        // Telnet option bytes are not typing; the answers end in a return.
+                        if byte[0] == b'\r' {
+                            line.clear();
+                            match prompts.pop() {
+                                Some(next) => {
+                                    if tls.write_all(next).and_then(|_| tls.flush()).is_err() {
+                                        return;
+                                    }
+                                }
+                                None => return,
+                            }
+                        } else {
+                            line.push(byte[0]);
+                        }
+                    }
+                });
+            }
+        });
+        (port, got, handshakes)
+    }
+
+    /// Ticks the pane until `done` holds, or fails with `why` once the engine has been idle
+    /// for twenty seconds.
+    fn drive(pane: &mut Pane, why: &dyn Fn() -> String, done: &dyn Fn(&Pane) -> bool) {
+        // The engine thread is shared with every other test, so the wait is for twenty idle
+        // seconds, not twenty seconds in all.
+        let mut patience = crate::test_wait::Patience::new(Duration::from_secs(20));
+        loop {
+            pane.tick_reconnect();
+            if done(pane) {
+                return;
+            }
+            assert!(
+                patience.left(),
+                "{} (status {:?}, asking {})",
+                why(),
+                pane.status(),
+                pane.shared.pending.lock().unwrap().is_some()
+            );
+            std::thread::sleep(Duration::from_millis(5));
+        }
+    }
+
+    /// Sign-in over TLS: the user name and password go after their prompts, and only once the
+    /// certificate has been trusted. A second connect over TLS signs in again.
+    #[test]
+    fn auto_sign_in_over_tls_waits_for_trust_and_works_again_on_reconnect() {
+        // Other tests hold the shared engine thread, so PuTTY may not send its header in 5s.
+        linecon_engine::relay::header_timeout_for_test(60);
+        let (port, got, handshakes) = tls_device();
+        let store: Arc<dyn linecon_engine::certs::CertStore> =
+            Arc::new(linecon_engine::certs::MemoryCerts::default());
+        let looked_up = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let counter = looked_up.clone();
+        let spec = PaneSpec {
+            cert_store: Some(store),
+            encoding: linecon_config::Encoding::Utf8,
+            key_passphrase: None,
+            telnet_login: Some(crate::telnet_login::TelnetLogin {
+                user: "admin".into(),
+                user_prompts: vec!["login:".into()],
+                password_prompts: vec!["password:".into()],
+                timeout: Duration::from_secs(20),
+            }),
+            name: "tls".into(),
+            session_id: None,
+            settings: Settings::telnets("127.0.0.1", port),
+            policy: AlgorithmPolicy::modern(),
+            log: None,
+            log_at_start: false,
+            scrollback: 1000,
+            copy_on_select: true,
+            auto_reconnect: false,
+            accept_weak: false,
+            trust_new_host_keys: false,
+            password: Some(Arc::new(move || {
+                counter.fetch_add(1, Ordering::SeqCst);
+                Some(zeroize::Zeroizing::new("s3cret".to_string()))
+            })),
+        };
+        let mut pane = Pane::new(spec, Arc::new(|| {}));
+        let said = |text: &str| String::from_utf8_lossy(&got.lock().unwrap()).contains(text);
+
+        // The certificate is not known: the dial stops and asks, and nothing is sent.
+        drive(
+            &mut pane,
+            &|| "the certificate was never asked about".to_string(),
+            &|pane| matches!(*pane.shared.pending.lock().unwrap(), Some(Pending::Cert(_))),
+        );
+        std::thread::sleep(Duration::from_millis(300));
+        assert!(got.lock().unwrap().is_empty(), "sent before trust");
+        assert_eq!(handshakes.load(Ordering::SeqCst), 0, "a prompt was shown");
+        assert_eq!(looked_up.load(Ordering::SeqCst), 0);
+
+        pane.trust_certificate();
+        drive(
+            &mut pane,
+            &|| format!("never signed in, got {:?}", got.lock().unwrap()),
+            &|_| said("admin\r") && said("s3cret\r"),
+        );
+        assert_eq!(looked_up.load(Ordering::SeqCst), 1);
+
+        // Connecting again: the certificate is remembered now, so it signs in with no question.
+        let first = got.lock().unwrap().len();
+        pane.connect();
+        drive(
+            &mut pane,
+            &|| format!("never signed in again, got {:?}", got.lock().unwrap()),
+            &|_| {
+                let text = String::from_utf8_lossy(&got.lock().unwrap()[first..]).to_string();
+                text.contains("admin\r") && text.contains("s3cret\r")
+            },
+        );
+        assert!(pane.shared.pending.lock().unwrap().is_none());
+        assert_eq!(looked_up.load(Ordering::SeqCst), 2);
+    }
 }
 
 /// The terminal notice for an engine log line that says a port forward did not start, or

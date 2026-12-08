@@ -21,6 +21,23 @@ use crate::tls::Tls;
 
 /// How long a caller may take to send its request line and headers.
 const HEADER_TIMEOUT: Duration = Duration::from_secs(5);
+
+/// Seconds the relay waits for a caller's header; zero means `HEADER_TIMEOUT`. Tests that share
+/// the engine thread with many others raise it, since PuTTY can't answer while it is held.
+static HEADER_TIMEOUT_SECS: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+
+/// Lets the relay wait `secs` seconds for a header. For tests.
+#[doc(hidden)]
+pub fn header_timeout_for_test(secs: u64) {
+    HEADER_TIMEOUT_SECS.store(secs, std::sync::atomic::Ordering::Relaxed);
+}
+
+fn header_timeout() -> Duration {
+    match HEADER_TIMEOUT_SECS.load(std::sync::atomic::Ordering::Relaxed) {
+        0 => HEADER_TIMEOUT,
+        n => Duration::from_secs(n),
+    }
+}
 /// How many unauthenticated connections are looked at at once.
 const MAX_PENDING: usize = 8;
 const MAX_HEADER_BYTES: usize = 8 * 1024;
@@ -231,8 +248,9 @@ fn serve(listener: TcpListener, expected: String, tls: Tls, done: Arc<AtomicBool
         let self_addr = listener.local_addr().ok();
         thread::spawn(move || {
             // One deadline covers the whole exchange, the 407 and the retry together.
-            let when = Instant::now() + HEADER_TIMEOUT;
-            let _ = stream.set_write_timeout(Some(HEADER_TIMEOUT));
+            let limit = header_timeout();
+            let when = Instant::now() + limit;
+            let _ = stream.set_write_timeout(Some(limit));
             let ok = match read_request(&stream, when) {
                 Request::Connect(Some(a)) if same(a.as_bytes(), expected.as_bytes()) => true,
                 Request::Connect(_) => {

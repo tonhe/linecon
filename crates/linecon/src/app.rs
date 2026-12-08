@@ -1912,7 +1912,7 @@ impl App {
                 folder,
             },
         };
-        let telnet_login = (settings.get("Protocol") == Some("telnet")
+        let telnet_login = (matches!(settings.get("Protocol"), Some("telnet" | "telnets"))
             && r.telnet_auto_login.value
             && r.jump_host.value.is_empty())
         .then(|| {
