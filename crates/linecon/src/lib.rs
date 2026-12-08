@@ -28,6 +28,7 @@ mod serial_ports;
 mod session_log;
 mod sftp_pane;
 mod style;
+mod telnet_login;
 mod terminal;
 mod terminal_view;
 #[cfg(test)]
