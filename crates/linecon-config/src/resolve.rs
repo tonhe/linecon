@@ -78,6 +78,7 @@ inheritable! {
     backspace_key: BackspaceKey = BackspaceKey::Delete;
     encoding: Encoding = Encoding::Utf8;
     highlight_keywords: bool = false;
+    paste_delay_ms: u32 = 0;
     plain_colours: bool = false;
     highlight_words: Keywords = Keywords::default();
     jump_host: String = String::new();
@@ -116,6 +117,8 @@ pub const DEFAULT_TELNET_USER_PROMPTS: &[&str] = &["login:", "username:", "user 
 pub const DEFAULT_TELNET_PASSWORD_PROMPTS: &[&str] = &["password:"];
 pub const TELNET_LOGIN_TIMEOUT_RANGE: std::ops::RangeInclusive<u32> = 1..=120;
 pub const KEEPALIVE_RANGE: std::ops::RangeInclusive<u32> = 0..=3600;
+/// The range the settings window offers for the pause between pasted lines, in milliseconds.
+pub const PASTE_DELAY_RANGE: std::ops::RangeInclusive<u32> = 0..=5000;
 /// The range the settings window offers for the scrollback, in lines.
 pub const SCROLLBACK_RANGE: std::ops::RangeInclusive<u32> = 1000..=1_000_000;
 
@@ -134,6 +137,7 @@ impl Resolved {
             *TELNET_LOGIN_TIMEOUT_RANGE.start(),
             *TELNET_LOGIN_TIMEOUT_RANGE.end(),
         );
+        self.paste_delay_ms.value = self.paste_delay_ms.value.min(*PASTE_DELAY_RANGE.end());
         self
     }
 }

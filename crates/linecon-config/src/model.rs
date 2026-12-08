@@ -318,6 +318,9 @@ pub struct Overrides {
     /// Colors link states and addresses in what a device prints.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub highlight_keywords: Option<bool>,
+    /// Milliseconds to wait between the lines of a pasted block. 0 sends it all at once.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub paste_delay_ms: Option<u32>,
     /// Shows the device's output without colour: the theme's own text and background.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub plain_colours: Option<bool>,
