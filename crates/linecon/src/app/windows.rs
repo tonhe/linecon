@@ -280,6 +280,38 @@ impl App {
                 continue;
             };
             let seen = in_front_tab && window == front && front_focused;
+            // The words to watch for, from the settings the pane follows. Looked up twice a
+            // second at most: resolving the settings for every pane on every frame is waste,
+            // and a change in settings reaches the pane well within a second.
+            if watch_lookup_due(entry.watch_checked, now) {
+                entry.watch_checked = Some(now);
+                let resolved = entry
+                    .pane
+                    .spec
+                    .session_id
+                    .and_then(|s| self.config.resolve(s))
+                    .unwrap_or_else(|| self.config.resolve_root());
+                let words = if resolved.notify_words.value {
+                    crate::highlight::watched_words(&resolved.highlight_words.value)
+                } else {
+                    Vec::new()
+                };
+                let mut watch = entry.pane.shared.watch.lock().unwrap();
+                if *watch != words {
+                    *watch = words;
+                }
+            }
+            let hit = entry
+                .pane
+                .shared
+                .watch_hit
+                .swap(false, std::sync::atomic::Ordering::Relaxed);
+            if hit && !seen {
+                entry.bell_unseen = true;
+                if !attention.contains(&window) {
+                    attention.push(window);
+                }
+            }
             if seen {
                 entry.bell_unseen = false;
             }
@@ -1007,5 +1039,25 @@ mod tests {
         assert_eq!(DropTarget::Row { window: 0, slot: 1 }.caption(), None);
         assert_eq!(DropTarget::NewWindow { at: None }.caption(), None);
         assert_eq!(DropTarget::Nothing.caption(), None);
+    }
+}
+
+/// How long a pane's watched words are kept before the settings are read again.
+const WATCH_LOOKUP_EVERY: Duration = Duration::from_millis(500);
+
+fn watch_lookup_due(last: Option<Instant>, now: Instant) -> bool {
+    last.is_none_or(|t| now.saturating_duration_since(t) >= WATCH_LOOKUP_EVERY)
+}
+
+#[cfg(test)]
+mod watch_lookup_tests {
+    use super::*;
+
+    #[test]
+    fn the_watched_words_are_looked_up_at_first_and_then_twice_a_second_at_most() {
+        let t = Instant::now();
+        assert!(watch_lookup_due(None, t));
+        assert!(!watch_lookup_due(Some(t), t + Duration::from_millis(100)));
+        assert!(watch_lookup_due(Some(t), t + Duration::from_millis(500)));
     }
 }
