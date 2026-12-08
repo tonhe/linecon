@@ -444,6 +444,9 @@ pub struct Pane {
     /// unless a test asks for it.
     #[cfg(test)]
     pub plain_tag_off: bool,
+    /// Test only: stands in for a verified, running relay on a pane that has no session.
+    #[cfg(test)]
+    pub tls_live_for_test: bool,
     starting_ssh1_fallback: bool,
     lookup_generation: u64,
     waiting_on_lookup: Option<(u64, Settings)>,
@@ -475,6 +478,8 @@ impl Pane {
             on_ssh1_fallback: false,
             #[cfg(test)]
             plain_tag_off: false,
+            #[cfg(test)]
+            tls_live_for_test: false,
             starting_ssh1_fallback: false,
             lookup_generation: 0,
             waiting_on_lookup: None,
@@ -503,6 +508,8 @@ impl Pane {
             on_ssh1_fallback: false,
             #[cfg(test)]
             plain_tag_off: true,
+            #[cfg(test)]
+            tls_live_for_test: false,
             starting_ssh1_fallback: false,
             lookup_generation: 0,
             waiting_on_lookup: None,
@@ -820,6 +827,19 @@ impl Pane {
             return false;
         }
         matches!(self.spec.settings.get("Protocol"), Some("telnet" | "raw"))
+    }
+
+    /// True when this is a telnets session whose certificate was accepted and whose relay is
+    /// running. A session still negotiating, waiting on a certificate answer, or ended makes
+    /// no claim either way.
+    pub fn is_encrypted_tls(&self) -> bool {
+        #[cfg(test)]
+        if self.tls_live_for_test {
+            return true;
+        }
+        self.spec.settings.get("Protocol") == Some("telnets")
+            && self.session.is_some()
+            && matches!(self.status(), Status::Live)
     }
 
     /// Why this session is not being logged, until logging starts or it is dismissed.

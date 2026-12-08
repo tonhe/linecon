@@ -22024,6 +22024,27 @@ fn telnet_and_raw_sessions_say_they_are_not_encrypted_and_ssh_and_serial_do_not(
     assert!(sizes.iter().all(|s| *s == sizes[0]), "{sizes:?}");
 }
 
+/// A telnets tab claims encryption only once the certificate was checked and the relay is
+/// running. Before that, and after it fails, it says nothing, and it is never "not encrypted".
+#[test]
+fn a_live_telnets_tab_says_encrypted_and_one_that_is_not_live_says_nothing() {
+    for (kind, said) in [("telnets-live", true), ("telnets", false)] {
+        let mut h = harness(App::new(location()));
+        h.run_steps(3);
+        h.state_mut().add_demo_tab_of_kind(kind);
+        h.run_steps(3);
+        assert!(
+            h.query_by_label_contains("Not encrypted").is_none(),
+            "{kind}"
+        );
+        assert_eq!(
+            h.query_by_label_contains("Encrypted (TLS)").is_some(),
+            said,
+            "{kind}"
+        );
+    }
+}
+
 /// A local stand-in for a telnet device: sends what `script` says, one step at a time, and
 /// keeps what the client sent with the telnet option bytes taken out.
 #[cfg(test)]
