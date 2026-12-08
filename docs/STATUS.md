@@ -35,7 +35,7 @@
 - In the session list the telnet, serial or raw tag keeps clear of the "···" settings button, so it can be read on the hovered and selected row.
 - PuTTY shim and engine: SSH, Telnet, serial and raw through one event API.
 - Telnet over TLS, part 1: a `telnets` protocol value (default port 992), the `telnets://` quick-connect form and a `known_certs` file path.
-- Telnet over TLS, part 2: a Telnet over TLS session connects through a local relay in front of PuTTY's Telnet. The first time a server's certificate is seen, a card shows its fingerprints and asks whether to trust it; a certificate that has changed, expired, or does not match the name gets a warning card that defaults to Cancel. Trusted certificates are remembered in `known_certs`. It is offered in the session editor, and it cannot be combined with a jump host.
+- Telnet over TLS, part 2: a Telnet over TLS session connects through a local relay in front of PuTTY's Telnet. The first time a server's certificate is seen, a card shows its fingerprints and asks whether to trust it; a certificate that has changed, expired, or does not match the name gets a warning card that defaults to Cancel. Trusted certificates are remembered in `known_certs`. It is offered in the session editor, and it cannot be combined with a jump host. The `linecon` command line does not open it yet; use a saved session or `telnets://host` in quick connect.
 - CI builds and tests macOS arm64/x64, Linux x64/arm64 and Windows x64.
 - Releases are listed at https://github.com/tonhe/linecon/releases, newest first.
 - Legacy test on both Linux runners against a Docker OpenSSH 6.7: group1-sha1, 3des-cbc,
