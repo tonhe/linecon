@@ -161,6 +161,93 @@ pub(super) fn host_key_buttons(
     answer
 }
 
+/// The question for a server certificate that cannot be trusted unasked. `Some(true)` is
+/// trust it, `Some(false)` is refuse it. Only a first sight of a certificate can be taken
+/// with Enter; anything that contradicts what is remembered or checked has to be clicked.
+pub(super) fn cert_card(
+    ui: &mut Ui,
+    decision: &linecon_engine::tls::CertDecision,
+    who: &str,
+    terminal: egui::Id,
+    chrome: &Chrome,
+) -> Option<bool> {
+    use linecon_engine::tls::Reason;
+    let (heading, color, text) = match decision.reason {
+        Reason::Unknown => (
+            format!("New certificate for {who}"),
+            chrome.warning,
+            "This is the first connection to this server, and no authority vouches for its \
+             certificate. If you can, check the fingerprint with the device.",
+        ),
+        Reason::Changed => (
+            format!("Certificate has CHANGED for {who}"),
+            chrome.danger,
+            "This server offers a different certificate from the one you trusted. Only \
+             continue if you know why: this is also what someone intercepting the \
+             connection would do.",
+        ),
+        Reason::NameMismatch => (
+            format!("Certificate is for a different name: {who}"),
+            chrome.danger,
+            "The certificate is not valid for the name this session connects to.",
+        ),
+        Reason::Expired => (
+            format!("Certificate has expired for {who}"),
+            chrome.danger,
+            "The certificate is out of date.",
+        ),
+        Reason::UntrustedAuthority => (
+            format!("Certificate is not from a trusted authority for {who}"),
+            chrome.warning,
+            "The certificate's issuer is not one this computer trusts.",
+        ),
+    };
+    ui.label(RichText::new(heading).color(color).size(15.0));
+    ui.add_space(4.0);
+    ui.label(text);
+    ui.add_space(4.0);
+    ui.label(RichText::new("Public key (SHA-256)").color(chrome.muted));
+    ui.label(RichText::new(&decision.spki).monospace());
+    ui.label(RichText::new("Certificate (SHA-256)").color(chrome.muted));
+    ui.label(RichText::new(&decision.cert).monospace());
+    if let Some(previous) = &decision.previous {
+        ui.label(RichText::new("Previously trusted public key (SHA-256)").color(chrome.muted));
+        ui.label(RichText::new(previous).monospace());
+    }
+    ui.add_space(8.0);
+    let first_sight = decision.reason == Reason::Unknown;
+    let mut answer = None;
+    ui.horizontal_wrapped(|ui| {
+        let trust = if first_sight {
+            chrome.add_main_button(ui, "Trust and remember")
+        } else {
+            ui.button("Trust and remember")
+        };
+        if trust.clicked() {
+            answer = Some(true);
+        }
+        let cancel = if first_sight {
+            ui.button("Cancel")
+        } else {
+            chrome.add_main_button(ui, "Cancel")
+        };
+        if cancel.clicked() || ui.input(|i| i.key_pressed(Key::Escape)) {
+            answer = Some(false);
+        }
+        let idle = ui
+            .ctx()
+            .memory(|m| m.focused().is_none_or(|f| f == terminal));
+        if idle && answer.is_none() {
+            if first_sight {
+                trust.request_focus();
+            } else {
+                cancel.request_focus();
+            }
+        }
+    });
+    answer
+}
+
 pub(super) fn entry_policy(
     entry: Option<&PaneEntry>,
 ) -> linecon_engine::algorithms::AlgorithmPolicy {
@@ -198,6 +285,10 @@ pub(super) enum CardAction {
     Answer,
     Cancel,
     HostKey(HostKeyVerdict),
+    /// Telnet over TLS: trust the certificate being shown, or refuse it.
+    Cert {
+        trust: bool,
+    },
     Reconnect,
     StopRetrying,
     /// Put what was typed in the quick connect box back, for editing.
@@ -837,6 +928,12 @@ impl App {
                             action = CardAction::HostKey(verdict);
                         }
                     }
+                    (Some(Pending::Cert(decision)), _) => {
+                        let who = entry.pane.spec.name.clone();
+                        if let Some(trust) = cert_card(ui, decision, &who, terminal_id(id), chrome) {
+                            action = CardAction::Cert { trust };
+                        }
+                    }
                     (None, Status::Closed { reason }) => {
                         if let Some(failure) = &failure {
                             action = failure_card(
@@ -938,6 +1035,8 @@ impl App {
                 entry.answers.clear();
             }
             CardAction::HostKey(verdict) => entry.pane.answer_hostkey(verdict),
+            CardAction::Cert { trust: true } => entry.pane.trust_certificate(),
+            CardAction::Cert { trust: false } => entry.pane.refuse_certificate(),
             CardAction::Reconnect => entry.pane.connect(),
             CardAction::StopRetrying => entry.pane.stop_retrying(),
             // Only the bar offers it.
