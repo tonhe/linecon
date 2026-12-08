@@ -22094,6 +22094,7 @@ mod telnet_login_tests {
         let looked_up = Arc::new(std::sync::atomic::AtomicUsize::new(0));
         let counter = looked_up.clone();
         let spec = PaneSpec {
+            cert_store: None,
             telnet_login: login,
             encoding: linecon_config::Encoding::Utf8,
             name: "dev".into(),
