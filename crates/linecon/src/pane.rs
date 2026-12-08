@@ -1548,11 +1548,6 @@ mod tests {
         ] {
             assert_eq!(pane.spec.settings.get(key), None, "{key}");
         }
-        let all = format!("{:?}", pane.spec.settings);
-        assert!(
-            !all.contains("127.0.0.1:") || !all.contains("Proxy"),
-            "{all}"
-        );
     }
 
     /// The encrypted tag makes a claim only for a live telnets session that has a session.

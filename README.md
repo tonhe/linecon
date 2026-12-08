@@ -11,7 +11,7 @@
 [![Protocol engine: PuTTY](https://img.shields.io/badge/protocol%20engine-PuTTY-informational)](https://www.chiark.greenend.org.uk/~sgtatham/putty/)
 [![GitHub stars](https://img.shields.io/github/stars/tonhe/linecon?style=flat)](https://github.com/tonhe/linecon/stargazers)
 
-A portable SSH, Telnet and serial client for network engineers. It uses PuTTY
+A portable SSH, Telnet (plain or over TLS) and serial client for network engineers. It uses PuTTY
 as its protocol engine, so it can still talk to old hardware that needs SSH-1,
 group1-sha1, 3des-cbc, arcfour, ssh-dss or SHA-1 ssh-rsa.
 
