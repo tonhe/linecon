@@ -76,8 +76,10 @@ inheritable! {
     copy_on_select: bool = true;
     right_click: RightClick = RightClick::Paste;
     backspace_key: BackspaceKey = BackspaceKey::Delete;
+    encoding: Encoding = Encoding::Utf8;
     highlight_keywords: bool = false;
     notify_words: bool = false;
+    plain_colours: bool = false;
     highlight_words: Keywords = Keywords::default();
     jump_host: String = String::new();
     port_forwards: Vec<String> = Vec::new();
@@ -227,6 +229,8 @@ impl Resolved {
         let mut s = match target.protocol {
             Protocol::Ssh => Settings::ssh(&target.host, port, username),
             Protocol::Telnet => Settings::telnet(&target.host, port),
+            // Not a PuTTY protocol: the relay (spec 022) rewrites this before the session opens.
+            Protocol::Telnets => Settings::telnets(&target.host, port),
             Protocol::Raw => Settings::raw(&target.host, port),
             Protocol::Serial => {
                 let mut s = Settings::serial(&target.line, self.serial_baud.value);

@@ -14,6 +14,7 @@ fn protocol_name(protocol: Protocol) -> &'static str {
     match protocol {
         Protocol::Ssh => "SSH",
         Protocol::Telnet => "Telnet",
+        Protocol::Telnets => "Telnet over TLS",
         Protocol::Serial => "Serial",
         Protocol::Raw => "Raw",
     }

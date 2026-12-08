@@ -262,6 +262,29 @@ impl TermCore {
         );
     }
 
+    /// A full reset of the terminal state: character sets, modes, colours, cursor, scroll region
+    /// and tab stops go back to the start, and the screen is cleared. The scrollback stays
+    /// (a plain `ESC c` would drop it), and nothing goes to the device.
+    pub fn reset(&mut self) {
+        self.parser.stop_sync(&mut self.term);
+        self.strings = StringLimit::default();
+        let _ = self.feed(
+            // Leave the alternate screen, then: character sets G0 to G3 back to ASCII and shifted
+            // in; attributes; cursor shown, home, default shape; wrap on, origin and insert off,
+            // no scroll region; cursor keys and keypad normal; mouse, paste and focus reporting
+            // off; reverse video off; palette and default colours back; default tab stops.
+            b"\x1b[?1049l\x1b(B\x1b)B\x1b*B\x1b+B\x0f\x1b[0m\x1b[?25h\x1b[0 q\
+              \x1b[?7h\x1b[?6l\x1b[4l\x1b[r\x1b[?1l\x1b>\x1b[?2004l\x1b[?1004l\
+              \x1b[?1000l\x1b[?1002l\x1b[?1003l\x1b[?1005l\x1b[?1006l\x1b[?5l\
+              \x1b]104\x07\x1b]110\x07\x1b]111\x07\x1b]112\x07\x1b[3g\x1b[H\x1b[2J",
+        );
+        // The default tab stops: every eighth column.
+        for col in (8..self.size.cols).step_by(8) {
+            let _ = self.feed(format!("\x1b[1;{}H\x1bH", col + 1).as_bytes());
+        }
+        let _ = self.feed(b"\x1b[H");
+    }
+
     pub fn mode(&self) -> TermMode {
         *self.term.mode()
     }
@@ -343,6 +366,48 @@ mod tests {
         );
         // Asking for more than exists is fine.
         assert!(t.text_with_scrollback(9999).contains("line 0"));
+    }
+
+    /// A device can leave the terminal drawing lines, with the cursor hidden and colours set.
+    /// Reset puts all of that back and keeps the history.
+    #[test]
+    fn reset_clears_the_state_a_device_left_and_keeps_the_scrollback() {
+        let mut t = core();
+        for i in 0..10 {
+            t.feed(format!("line {i}\r\n").as_bytes());
+        }
+        let history = t.history_len();
+        assert!(history > 0);
+        t.feed(b"\x1b(0\x1b[?25l\x1b[31m\x1b[?1000h\x1b[?2004h\x1b[?1h\x1b[?5h");
+        t.feed(b"\x1b[1;3r\x1b]4;1;rgb:00/ff/00\x07");
+        let mode = t.mode();
+        assert!(
+            !mode.contains(TermMode::SHOW_CURSOR) && mode.contains(TermMode::MOUSE_REPORT_CLICK)
+        );
+        t.reset();
+        let mode = t.mode();
+        assert!(mode.contains(TermMode::SHOW_CURSOR), "{mode:?}");
+        assert!(
+            !mode.intersects(
+                TermMode::MOUSE_MODE | TermMode::BRACKETED_PASTE | TermMode::APP_CURSOR
+            ),
+            "{mode:?}"
+        );
+        // Clearing the screen may push its rows into the history; none is lost.
+        assert!(t.history_len() >= history);
+        // Plain text again: no line drawing, no colour, no scroll region.
+        t.feed(b"q\r\n\r\n\r\nz");
+        let text = t.text_with_scrollback(0);
+        assert!(text.contains('q') && !text.contains('\u{2500}'), "{text}");
+        let cell = &t.term.grid()[alacritty_terminal::index::Line(3)]
+            [alacritty_terminal::index::Column(0)];
+        assert_eq!(cell.c, 'z');
+        assert_eq!(
+            cell.fg,
+            alacritty_terminal::vte::ansi::Color::Named(
+                alacritty_terminal::vte::ansi::NamedColor::Foreground
+            )
+        );
     }
 
     #[test]
