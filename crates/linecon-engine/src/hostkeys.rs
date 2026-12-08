@@ -40,7 +40,7 @@ fn types_for(keys: &HashMap<(String, i32, String), String>, host: &str, port: i3
 
 /// A host name as written in the known hosts file: whitespace, control characters and `%`
 /// are written as `%XX`, so any name reads back as itself and cannot add a line.
-fn encode_host(host: &str) -> String {
+pub(crate) fn encode_host(host: &str) -> String {
     let mut out = String::with_capacity(host.len());
     for c in host.chars() {
         if c == '%' || c.is_whitespace() || c.is_control() {
@@ -57,7 +57,7 @@ fn encode_host(host: &str) -> String {
 
 /// Undoes `encode_host`. A `%` not followed by two hex digits is kept, as files written
 /// before names were encoded can hold one, in an IPv6 zone such as `fe80::1%eth0`.
-fn decode_host(text: &str) -> String {
+pub(crate) fn decode_host(text: &str) -> String {
     let bytes = text.as_bytes();
     let mut out = Vec::with_capacity(bytes.len());
     let mut i = 0;
