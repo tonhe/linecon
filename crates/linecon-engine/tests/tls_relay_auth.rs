@@ -133,6 +133,22 @@ fn the_retry_after_a_407_on_the_same_connection_works_and_bytes_flow_both_ways()
 }
 
 #[test]
+fn bytes_sent_in_the_same_segment_as_the_request_are_not_lost() {
+    let relay = relay();
+    let mut s = dial(relay.port);
+    let mut all = connect_request(Some(&format!("{PROXY_USER}:{}", relay.token())));
+    all += "hello";
+    s.write_all(all.as_bytes()).unwrap();
+    let mut buf = [0u8; 512];
+    let mut got = String::new();
+    while !got.contains("HELLO") {
+        let n = s.read(&mut buf).unwrap();
+        assert!(n > 0, "closed early: {got}");
+        got += &String::from_utf8_lossy(&buf[..n]);
+    }
+}
+
+#[test]
 fn a_second_local_client_gets_nothing_once_one_is_served() {
     let relay = relay();
     let mut first = dial(relay.port);

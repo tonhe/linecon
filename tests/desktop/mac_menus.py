@@ -271,6 +271,28 @@ def wait_for(read, wanted, timeout=10):
         time.sleep(0.3)
 
 
+def menu_names(pid, menu):
+    """The names of the items in one menu, for a failure message. Never raises."""
+    try:
+        return osascript(
+            'tell application "System Events" to return name of every menu item of menu 1 of '
+            f'menu bar item "{menu}" of menu bar 1 of (first process whose unix id is {pid})')
+    except (Missing, Unusable, RuntimeError) as error:
+        return f"could not be read ({error})"
+
+
+def window_names(pid):
+    """The windows System Events sees, with whether each is minimized. Never raises."""
+    try:
+        return osascript(
+            'tell application "System Events" to set p to first process whose unix id is '
+            f"{pid}\n"
+            'tell application "System Events" to return (name of every window of p as text) '
+            '& " / minimized: " & (value of attribute "AXMinimized" of every window of p as text)')
+    except (Missing, Unusable, RuntimeError) as error:
+        return f"could not be read ({error})"
+
+
 def click_menu(pid, menu, item, timeout=10):
     """Clicks a menu item the way a person would, through the menu bar. The menu is rebuilt
     after a window changes, so a missing item is waited for; if it never shows, the check fails."""
@@ -282,7 +304,9 @@ def click_menu(pid, menu, item, timeout=10):
             return
         except Missing as gone:
             if time.time() > end:
-                raise Failed(f'FAIL the "{item}" item is not in the {menu} menu: {gone}')
+                raise Failed(f'FAIL the "{item}" item is not in the {menu} menu: {gone}; '
+                             f"{menu} menu now holds: {menu_names(pid, menu)}; "
+                             f"windows: {window_names(pid)}")
             time.sleep(0.3)
 
 
