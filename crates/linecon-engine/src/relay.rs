@@ -8,7 +8,7 @@
 //! password. Once one request has carried the token the listener is closed, so nobody else
 //! can connect afterwards. The token is never logged or saved.
 
-use std::io::{BufRead, BufReader, Read, Write};
+use std::io::{Read, Write};
 use std::net::{Ipv4Addr, Shutdown, SocketAddr, TcpListener, TcpStream};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
@@ -149,9 +149,36 @@ impl Read for Until<'_> {
     }
 }
 
+/// Reads lines without reading past the end of the last one.
+struct Lines<R: Read> {
+    src: R,
+    left: usize,
+}
+
+impl<R: Read> Lines<R> {
+    fn read_line(&mut self, out: &mut String) -> std::io::Result<usize> {
+        let mut bytes = Vec::new();
+        let mut b = [0u8; 1];
+        while self.left > 0 {
+            if self.src.read(&mut b)? == 0 {
+                break;
+            }
+            self.left -= 1;
+            bytes.push(b[0]);
+            if b[0] == b'\n' {
+                break;
+            }
+        }
+        out.push_str(&String::from_utf8_lossy(&bytes));
+        Ok(bytes.len())
+    }
+}
+
 /// Reads one request, finishing before `when` in total.
 fn read_request(stream: &TcpStream, when: Instant) -> Request {
-    let mut reader = BufReader::new(Until { stream, when }.take(MAX_HEADER_BYTES as u64));
+    // One byte at a time, never a BufReader: a buffer would swallow whatever the caller sent
+    // right behind the request (the first bytes for the device) and lose it.
+    let mut reader = Lines { src: Until { stream, when }, left: MAX_HEADER_BYTES };
     let mut line = String::new();
     if reader.read_line(&mut line).is_err() || !line.starts_with("CONNECT ") {
         return Request::Bad;
