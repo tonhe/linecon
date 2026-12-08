@@ -1,0 +1,154 @@
+//! A throwaway TLS server for the telnets tests. It uses the test-only fixtures and sends
+//! a banner once the handshake is done, so a test can tell whether bytes got through.
+#![allow(dead_code)]
+
+use std::io::{Read, Write};
+use std::net::{Ipv4Addr, TcpListener};
+use std::path::PathBuf;
+use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::Arc;
+use std::thread;
+
+use rustls::pki_types::pem::PemObject;
+use rustls::pki_types::{CertificateDer, PrivateKeyDer};
+use rustls::{ServerConfig, ServerConnection, StreamOwned};
+
+pub const BANNER: &str = "BANNER-SECRET\r\n";
+
+fn fixture(name: &str) -> PathBuf {
+    PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+        .join("tests/fixtures/tls")
+        .join(name)
+}
+
+pub fn cert(name: &str) -> CertificateDer<'static> {
+    CertificateDer::from_pem_file(fixture(&format!("test-only-{name}.pem"))).unwrap()
+}
+
+pub fn ca() -> CertificateDer<'static> {
+    CertificateDer::from_pem_file(fixture("test-only-ca.pem")).unwrap()
+}
+
+pub struct Server {
+    pub port: u16,
+    /// Bytes the client sent after the handshake.
+    pub received: Arc<AtomicUsize>,
+}
+
+/// Like `serve`, but sends no banner, and echoes while reading, so a big upload and the
+/// echo of it are in flight together.
+pub fn serve_echo(leaf: &str) -> Server {
+    serve_with(leaf, false, 0, End::Echo)
+}
+
+/// Serves `leaf` (a name such as "good") on a loopback port. Each connection that finishes
+/// the handshake gets the banner, then everything it sends is echoed back in capitals.
+pub fn serve(leaf: &str) -> Server {
+    serve_with(leaf, true, 0, End::Echo)
+}
+
+/// Like `serve_echo`, but it first writes `dump` bytes of 'x' without reading anything, the
+/// way a server printing a long file does while the user pastes into the session.
+pub fn serve_dump_then_echo(leaf: &str, dump: usize) -> Server {
+    serve_with(leaf, false, dump, End::Echo)
+}
+
+/// Writes `dump` bytes of 'x', then drops the connection at once.
+pub fn serve_dump_then_close(leaf: &str, dump: usize) -> Server {
+    serve_with(leaf, false, dump, End::Close)
+}
+
+/// Sends `dump` bytes of output, then resets the connection (a TCP reset, not a clean close).
+pub fn serve_dump_then_reset(leaf: &str, dump: usize) -> Server {
+    serve_with(leaf, false, dump, End::Reset)
+}
+
+#[derive(Clone, Copy)]
+enum End {
+    Echo,
+    Close,
+    Reset,
+}
+
+fn serve_with(leaf: &str, banner: bool, dump: usize, end: End) -> Server {
+    let chain = vec![cert(leaf)];
+    let key = PrivateKeyDer::from_pem_file(fixture(&format!("test-only-{leaf}.key.pem"))).unwrap();
+    let config = Arc::new(
+        ServerConfig::builder_with_provider(Arc::new(rustls::crypto::ring::default_provider()))
+            .with_safe_default_protocol_versions()
+            .unwrap()
+            .with_no_client_auth()
+            .with_single_cert(chain, key)
+            .unwrap(),
+    );
+    let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).unwrap();
+    let port = listener.local_addr().unwrap().port();
+    let received = Arc::new(AtomicUsize::new(0));
+    let counter = received.clone();
+    thread::spawn(move || {
+        for sock in listener.incoming() {
+            let Ok(sock) = sock else { continue };
+            let config = config.clone();
+            let counter = counter.clone();
+            thread::spawn(move || {
+                let Ok(conn) = ServerConnection::new(config) else {
+                    return;
+                };
+                let mut tls = StreamOwned::new(conn, sock);
+                if banner && (tls.write_all(BANNER.as_bytes()).is_err() || tls.flush().is_err()) {
+                    return;
+                }
+                let block = vec![b'x'; 16 * 1024];
+                let mut left = dump;
+                while left > 0 {
+                    let n = left.min(block.len());
+                    if tls.write_all(&block[..n]).is_err() {
+                        return;
+                    }
+                    left -= n;
+                }
+                if tls.flush().is_err() {
+                    return;
+                }
+                match end {
+                    End::Echo => {}
+                    // Dropped with no close_notify, as many telnet servers do.
+                    End::Close => return,
+                    End::Reset => {
+                        #[cfg(unix)]
+                        {
+                            use std::os::fd::AsRawFd;
+                            let linger = libc::linger {
+                                l_onoff: 1,
+                                l_linger: 0,
+                            };
+                            // SAFETY: a valid fd and a correctly sized linger struct.
+                            unsafe {
+                                libc::setsockopt(
+                                    tls.sock.as_raw_fd(),
+                                    libc::SOL_SOCKET,
+                                    libc::SO_LINGER,
+                                    (&linger as *const libc::linger).cast(),
+                                    std::mem::size_of::<libc::linger>() as libc::socklen_t,
+                                );
+                            }
+                        }
+                        return;
+                    }
+                }
+                let mut buf = [0u8; 1024];
+                while let Ok(n) = tls.read(&mut buf) {
+                    if n == 0 {
+                        break;
+                    }
+                    counter.fetch_add(n, Ordering::SeqCst);
+                    let up = buf[..n].to_ascii_uppercase();
+                    if tls.write_all(&up).and_then(|()| tls.flush()).is_err() {
+                        break;
+                    }
+                }
+            });
+        }
+    });
+    Server { port, received }
+}

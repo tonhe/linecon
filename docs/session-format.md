@@ -33,7 +33,7 @@ id = 2
 name = "core-sw1"
 
 [nodes.children.target]
-protocol = "ssh"       # ssh, telnet, serial or raw
+protocol = "ssh"       # ssh, telnet, telnets (telnet over TLS), serial or raw; an older version refuses a file that uses telnets
 host = "10.20.0.2"
 port = 22              # optional
 # line = "/dev/ttyUSB0"  for serial

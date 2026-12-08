@@ -2633,6 +2633,10 @@ version = "0.0.1"
 dependencies = [
  "libc",
  "linecon-putty-sys",
+ "rustls",
+ "rustls-pki-types",
+ "rustls-platform-verifier",
+ "rustls-webpki",
  "sha2 0.11.1",
  "zeroize",
 ]

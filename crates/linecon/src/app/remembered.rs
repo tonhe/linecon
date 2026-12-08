@@ -94,6 +94,7 @@ impl RememberedNode {
         };
         let protocol = match protocol.as_str() {
             "telnet" => Protocol::Telnet,
+            "telnets" => Protocol::Telnets,
             "raw" => Protocol::Raw,
             "serial" => Protocol::Serial,
             _ => Protocol::Ssh,
@@ -267,6 +268,7 @@ impl App {
         let settings = &spec.settings;
         let protocol = match settings.get("Protocol") {
             Some("telnet") => ("telnet", Protocol::Telnet),
+            Some("telnets") => ("telnets", Protocol::Telnets),
             Some("raw") => ("raw", Protocol::Raw),
             Some("serial") => ("serial", Protocol::Serial),
             _ => ("ssh", Protocol::Ssh),

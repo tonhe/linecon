@@ -5,12 +5,15 @@
 //! and receive [`Event`]s on a channel.
 
 pub mod algorithms;
+pub mod certs;
 mod engine;
 pub mod hostkeys;
 pub mod negotiation;
 pub mod private_files;
+pub mod relay;
 pub mod settings;
 pub mod sftp;
+pub mod tls;
 
 pub use linecon_putty_sys::{PUTTY_COMMIT, VERSION};
 
