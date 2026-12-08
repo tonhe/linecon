@@ -17,5 +17,11 @@ rustls-pki-types = "1"
 rustls-webpki = { version = "0.103", default-features = false, features = ["ring", "std"] }
 rustls-platform-verifier = "0.7"
 
+[dev-dependencies]
+# The tests make their own CA and server certificates, short-lived, because macOS refuses
+# the long-lived ones a fixed file would need.
+rcgen = { version = "0.14", default-features = false, features = ["ring", "pem"] }
+time = "0.3"
+
 [target.'cfg(unix)'.dev-dependencies]
 libc = "0.2"

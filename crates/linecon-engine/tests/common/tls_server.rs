@@ -7,8 +7,13 @@ use std::net::{Ipv4Addr, TcpListener};
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::Arc;
+use std::sync::OnceLock;
 use std::thread;
 
+use rcgen::{
+    BasicConstraints, CertificateParams, DnType, ExtendedKeyUsagePurpose, IsCa, Issuer, KeyPair,
+    KeyUsagePurpose, SanType,
+};
 use rustls::pki_types::pem::PemObject;
 use rustls::pki_types::{CertificateDer, PrivateKeyDer};
 use rustls::{ServerConfig, ServerConnection, StreamOwned};
@@ -21,12 +26,86 @@ fn fixture(name: &str) -> PathBuf {
         .join(name)
 }
 
+/// A CA and two server certificates made when the tests start. Apple's verifier turns down
+/// server certificates that live for years, so a file in the repository cannot stand in.
+struct Made {
+    ca: CertificateDer<'static>,
+    leaves: Vec<(
+        &'static str,
+        CertificateDer<'static>,
+        PrivateKeyDer<'static>,
+    )>,
+}
+
+fn made() -> &'static Made {
+    static MADE: OnceLock<Made> = OnceLock::new();
+    MADE.get_or_init(|| {
+        let now = time::OffsetDateTime::now_utc();
+        let window = |params: &mut CertificateParams| {
+            params.not_before = now - time::Duration::days(1);
+            params.not_after = now + time::Duration::days(30);
+        };
+        let ca_key = KeyPair::generate().unwrap();
+        let mut ca_params = CertificateParams::new(Vec::new()).unwrap();
+        ca_params
+            .distinguished_name
+            .push(DnType::CommonName, "linecon test-only CA");
+        ca_params.is_ca = IsCa::Ca(BasicConstraints::Unconstrained);
+        ca_params.key_usages = vec![KeyUsagePurpose::KeyCertSign, KeyUsagePurpose::CrlSign];
+        window(&mut ca_params);
+        let ca = ca_params.self_signed(&ca_key).unwrap();
+        let issuer = Issuer::new(ca_params, ca_key);
+        let leaf = |names: Vec<SanType>, cn: &str, key: KeyPair| {
+            let mut params = CertificateParams::new(Vec::new()).unwrap();
+            params.subject_alt_names = names;
+            params.distinguished_name.push(DnType::CommonName, cn);
+            params.extended_key_usages = vec![ExtendedKeyUsagePurpose::ServerAuth];
+            params.key_usages = vec![KeyUsagePurpose::DigitalSignature];
+            window(&mut params);
+            let cert = params.signed_by(&key, &issuer).unwrap();
+            (
+                cert.der().clone(),
+                PrivateKeyDer::try_from(key.serialize_der()).unwrap(),
+            )
+        };
+        let (good, good_key) = leaf(
+            vec![
+                SanType::DnsName("server.test".try_into().unwrap()),
+                SanType::IpAddress(Ipv4Addr::LOCALHOST.into()),
+            ],
+            "good",
+            // A fixed key, so the tests can pin its known public-key hash.
+            KeyPair::from_pem(&std::fs::read_to_string(fixture("test-only-good.key.pem")).unwrap())
+                .unwrap(),
+        );
+        let (wrong, wrong_key) = leaf(
+            vec![SanType::DnsName("other.test".try_into().unwrap())],
+            "wrongname",
+            KeyPair::generate().unwrap(),
+        );
+        Made {
+            ca: ca.der().clone(),
+            leaves: vec![("good", good, good_key), ("wrongname", wrong, wrong_key)],
+        }
+    })
+}
+
 pub fn cert(name: &str) -> CertificateDer<'static> {
+    if let Some((_, cert, _)) = made().leaves.iter().find(|(n, _, _)| *n == name) {
+        return cert.clone();
+    }
     CertificateDer::from_pem_file(fixture(&format!("test-only-{name}.pem"))).unwrap()
 }
 
+fn key(name: &str) -> PrivateKeyDer<'static> {
+    if let Some((_, _, key)) = made().leaves.iter().find(|(n, _, _)| *n == name) {
+        return key.clone_key();
+    }
+    PrivateKeyDer::from_pem_file(fixture(&format!("test-only-{name}.key.pem"))).unwrap()
+}
+
 pub fn ca() -> CertificateDer<'static> {
-    CertificateDer::from_pem_file(fixture("test-only-ca.pem")).unwrap()
+    made().ca.clone()
 }
 
 pub struct Server {
@@ -72,7 +151,7 @@ enum End {
 
 fn serve_with(leaf: &str, banner: bool, dump: usize, end: End) -> Server {
     let chain = vec![cert(leaf)];
-    let key = PrivateKeyDer::from_pem_file(fixture(&format!("test-only-{leaf}.key.pem"))).unwrap();
+    let key = key(leaf);
     let config = Arc::new(
         ServerConfig::builder_with_provider(Arc::new(rustls::crypto::ring::default_provider()))
             .with_safe_default_protocol_versions()
