@@ -1564,6 +1564,7 @@ mod tests {
             l.local_addr().unwrap().port()
         };
         let spec = PaneSpec {
+            telnet_login: None,
             encoding: linecon_config::Encoding::Utf8,
             cert_store: None,
             key_passphrase: None,
