@@ -370,6 +370,8 @@ impl Tab {
 
 struct PaneEntry {
     pane: Pane,
+    /// When the watched words were last looked up from the settings.
+    watch_checked: Option<Instant>,
     search: Search,
     anchor: Option<Point>,
     broadcast: bool,
@@ -1959,6 +1961,7 @@ impl App {
         let seen_fed = pane.shared.core.lock().unwrap().fed;
         let entry = PaneEntry {
             pane,
+            watch_checked: None,
             seen_fed,
             search: Search::default(),
             anchor: None,
