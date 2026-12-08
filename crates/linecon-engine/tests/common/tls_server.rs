@@ -117,22 +117,39 @@ pub struct Server {
 /// Like `serve`, but sends no banner, and echoes while reading, so a big upload and the
 /// echo of it are in flight together.
 pub fn serve_echo(leaf: &str) -> Server {
-    serve_with(leaf, false, 0)
+    serve_with(leaf, false, 0, End::Echo)
 }
 
 /// Serves `leaf` (a name such as "good") on a loopback port. Each connection that finishes
 /// the handshake gets the banner, then everything it sends is echoed back in capitals.
 pub fn serve(leaf: &str) -> Server {
-    serve_with(leaf, true, 0)
+    serve_with(leaf, true, 0, End::Echo)
 }
 
 /// Like `serve_echo`, but it first writes `dump` bytes of 'x' without reading anything, the
 /// way a server printing a long file does while the user pastes into the session.
 pub fn serve_dump_then_echo(leaf: &str, dump: usize) -> Server {
-    serve_with(leaf, false, dump)
+    serve_with(leaf, false, dump, End::Echo)
 }
 
-fn serve_with(leaf: &str, banner: bool, dump: usize) -> Server {
+/// Writes `dump` bytes of 'x', then drops the connection at once.
+pub fn serve_dump_then_close(leaf: &str, dump: usize) -> Server {
+    serve_with(leaf, false, dump, End::Close)
+}
+
+/// Sends `dump` bytes of output, then resets the connection (a TCP reset, not a clean close).
+pub fn serve_dump_then_reset(leaf: &str, dump: usize) -> Server {
+    serve_with(leaf, false, dump, End::Reset)
+}
+
+#[derive(Clone, Copy)]
+enum End {
+    Echo,
+    Close,
+    Reset,
+}
+
+fn serve_with(leaf: &str, banner: bool, dump: usize, end: End) -> Server {
     let chain = vec![cert(leaf)];
     let key = key(leaf);
     let config = Arc::new(
@@ -171,6 +188,32 @@ fn serve_with(leaf: &str, banner: bool, dump: usize) -> Server {
                 }
                 if tls.flush().is_err() {
                     return;
+                }
+                match end {
+                    End::Echo => {}
+                    // Dropped with no close_notify, as many telnet servers do.
+                    End::Close => return,
+                    End::Reset => {
+                        #[cfg(unix)]
+                        {
+                            use std::os::fd::AsRawFd;
+                            let linger = libc::linger {
+                                l_onoff: 1,
+                                l_linger: 0,
+                            };
+                            // SAFETY: a valid fd and a correctly sized linger struct.
+                            unsafe {
+                                libc::setsockopt(
+                                    tls.sock.as_raw_fd(),
+                                    libc::SOL_SOCKET,
+                                    libc::SO_LINGER,
+                                    (&linger as *const libc::linger).cast(),
+                                    std::mem::size_of::<libc::linger>() as libc::socklen_t,
+                                );
+                            }
+                        }
+                        return;
+                    }
                 }
                 let mut buf = [0u8; 1024];
                 while let Ok(n) = tls.read(&mut buf) {
