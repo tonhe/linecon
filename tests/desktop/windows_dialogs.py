@@ -267,6 +267,11 @@ def ssh_checks(window, device, sshd, user):
     keyboard.send_keys("{ESC}", pause=0.05)
     ended = wait_text(window, "Session ended")
     device.record("cancelling the password prompt ends the session", bool(ended))
+    if not ended:
+        still = [t for t in texts(window) if "password" in t.lower()]
+        print(f"INFO  after Escape: password prompt {'still up' if still else 'gone'}; cursor {cursor()}", flush=True)
+        print("INFO  texts at failure:", texts(window)[:80], flush=True)
+        screenshot("press-password-cancel-no-end.png")
     device.record("cancelling the password prompt logs nothing in", accepted(sshd) == before)
     keyboard.send_keys("^+w", pause=0.05)
     wait_gone(window, "Session ended")
