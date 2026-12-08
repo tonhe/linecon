@@ -178,7 +178,10 @@ impl<R: Read> Lines<R> {
 fn read_request(stream: &TcpStream, when: Instant) -> Request {
     // One byte at a time, never a BufReader: a buffer would swallow whatever the caller sent
     // right behind the request (the first bytes for the device) and lose it.
-    let mut reader = Lines { src: Until { stream, when }, left: MAX_HEADER_BYTES };
+    let mut reader = Lines {
+        src: Until { stream, when },
+        left: MAX_HEADER_BYTES,
+    };
     let mut line = String::new();
     if reader.read_line(&mut line).is_err() || !line.starts_with("CONNECT ") {
         return Request::Bad;
