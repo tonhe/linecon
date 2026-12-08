@@ -287,7 +287,7 @@ pub struct PaneShared {
     /// Words to watch for in the output (lower case), set by the app. Empty when not watching.
     pub watch: Mutex<Vec<String>>,
     /// The unfinished word at the end of the last output, for the watch.
-    watch_carry: Mutex<String>,
+    watch_carry: Mutex<crate::highlight::WatchCarry>,
     /// One of the watched words came up since the app last looked.
     pub watch_hit: AtomicBool,
     /// A log that could not start or stopped on a write error, for the window to show once.
@@ -328,7 +328,7 @@ impl PaneShared {
             out_of_view: AtomicBool::new(false),
             bell: AtomicBool::new(false),
             watch: Mutex::new(Vec::new()),
-            watch_carry: Mutex::new(String::new()),
+            watch_carry: Mutex::new(Default::default()),
             watch_hit: AtomicBool::new(false),
             log_problem: Mutex::new(None),
             log_problem_dismissed: AtomicBool::new(false),
