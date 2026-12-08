@@ -651,6 +651,12 @@ impl Pane {
         self.shared.close_log();
     }
 
+    /// True when everything on this session crosses the network in clear: telnet and raw.
+    /// SSH and serial are not.
+    pub fn is_unencrypted(&self) -> bool {
+        matches!(self.spec.settings.get("Protocol"), Some("telnet" | "raw"))
+    }
+
     /// Why this session is not being logged, until logging starts or it is dismissed.
     pub fn log_problem(&self) -> Option<String> {
         if self.shared.log_problem_dismissed.load(Ordering::SeqCst) {

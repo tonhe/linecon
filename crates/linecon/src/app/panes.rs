@@ -284,6 +284,17 @@ impl App {
             self.log_bar(ui, id, bar, &problem, chrome);
         }
 
+        // Telnet and raw send everything in clear, passwords too: said along the bottom, so it
+        // is plain before anything is typed. It shows a fact and changes no behaviour.
+        if self.panes.get(&id).is_some_and(|e| e.pane.is_unencrypted()) {
+            let bar = Rect::from_min_size(
+                egui::pos2(rect.left(), rect.bottom() - NOT_ENCRYPTED_BAR),
+                vec2(rect.width(), NOT_ENCRYPTED_BAR),
+            );
+            rect.max.y -= NOT_ENCRYPTED_BAR;
+            not_encrypted_bar(ui, id, bar, chrome);
+        }
+
         let entry = self.panes.get_mut(&id).unwrap();
         let output = terminal_view::show(
             ui,
@@ -1532,6 +1543,37 @@ fn drop_slot(places: &[Rect], x: f32) -> Option<usize> {
 
 /// A connection's state as a small mark, by shape as well as colour: a filled dot when
 /// connected, a ring while connecting, a ring with a stroke through it when disconnected.
+/// The height of the strip that says a session is not encrypted.
+const NOT_ENCRYPTED_BAR: f32 = 20.0;
+
+/// The words on that strip.
+pub(super) const NOT_ENCRYPTED_TEXT: &str =
+    "Not encrypted: everything on this session, passwords too, crosses the network in clear";
+
+fn not_encrypted_bar(ui: &mut Ui, id: PaneId, bar: Rect, chrome: &Chrome) {
+    let response = ui.interact(
+        bar,
+        egui::Id::unique(("linecon-not-encrypted", id)),
+        Sense::hover(),
+    );
+    response.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Label, true, NOT_ENCRYPTED_TEXT));
+    let painter = ui.painter_at(bar);
+    painter.rect_filled(bar, CornerRadius::ZERO, chrome.raised);
+    painter.hline(bar.x_range(), bar.top(), Stroke::new(1.0, chrome.warning));
+    let mut job = egui::text::LayoutJob::simple_singleline(
+        NOT_ENCRYPTED_TEXT.to_owned(),
+        FontId::proportional(12.0),
+        chrome.warning,
+    );
+    job.wrap = egui::text::TextWrapping::truncate_at_width((bar.width() - 16.0).max(0.0));
+    let galley = ui.fonts_mut(|f| f.layout_job(job));
+    painter.galley(
+        egui::pos2(bar.left() + 8.0, bar.center().y - galley.size().y / 2.0),
+        galley,
+        chrome.warning,
+    );
+}
+
 pub(super) fn paint_state_dot(
     painter: &egui::Painter,
     center: egui::Pos2,
