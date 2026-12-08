@@ -9,9 +9,10 @@ const LOGIN_JUMP_ONLY: &str = "Used for the jump host only.";
 /// change it, so reaching the host does not mean stepping over every protocol. Screen
 /// readers hear it as a radio group, named by the Protocol label beside it.
 fn protocol_choice(ui: &mut Ui, current: &mut Protocol, label: egui::Id) -> bool {
-    const CHOICES: [(Protocol, &str); 4] = [
+    const CHOICES: [(Protocol, &str); 5] = [
         (Protocol::Ssh, "SSH"),
         (Protocol::Telnet, "Telnet"),
+        (Protocol::Telnets, "Telnet over TLS"),
         (Protocol::Serial, "Serial"),
         (Protocol::Raw, "Raw"),
     ];

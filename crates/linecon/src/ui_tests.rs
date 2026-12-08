@@ -683,6 +683,7 @@ fn saved_password_logs_in_without_asking() {
 
     let run = |password: &'static str| {
         let spec = PaneSpec {
+            cert_store: None,
             key_passphrase: None,
             name: "lab".into(),
             session_id: None,
@@ -708,6 +709,7 @@ fn saved_password_logs_in_without_asking() {
         let pending = pane.shared.pending.lock().unwrap().clone();
         match pending {
             Some(Pending::HostKey(_)) => pane.answer_hostkey(HostKeyVerdict::AcceptOnce),
+            Some(Pending::Cert(_)) => panic!("unexpected certificate prompt"),
             Some(Pending::Prompt(p)) => panic!("asked the user anyway: {p:?}"),
             None => {}
         }
@@ -726,6 +728,7 @@ fn saved_password_logs_in_without_asking() {
         let pending = pane.shared.pending.lock().unwrap().clone();
         match pending {
             Some(Pending::HostKey(_)) => pane.answer_hostkey(HostKeyVerdict::AcceptOnce),
+            Some(Pending::Cert(_)) => panic!("unexpected certificate prompt"),
             Some(Pending::Prompt(p)) => {
                 assert!(p.fields[0].text.contains("password"), "{p:?}");
                 break;
@@ -971,6 +974,7 @@ fn reconnects_when_asked_to(patience: std::time::Duration, engine_held: std::tim
         std::thread::sleep(Duration::from_secs(30));
     });
     let spec = PaneSpec {
+        cert_store: None,
         key_passphrase: None,
         name: "console".into(),
         session_id: None,
@@ -1087,6 +1091,7 @@ fn legacy_toggle_reaches_an_ssh1_only_device() {
         ..Default::default()
     };
     let spec = PaneSpec {
+        cert_store: None,
         key_passphrase: None,
         name: "ancient".into(),
         session_id: None,
@@ -1128,6 +1133,7 @@ fn search_finds_scrollback_and_steps_between_matches() {
     use std::sync::Arc;
 
     let spec = PaneSpec {
+        cert_store: None,
         key_passphrase: None,
         name: "s".into(),
         session_id: None,
@@ -1202,6 +1208,7 @@ fn pane_with_output(lines: &[&str]) -> crate::pane::Pane {
     use crate::pane::{Pane, PaneSpec};
     use std::sync::Arc;
     let spec = PaneSpec {
+        cert_store: None,
         key_passphrase: None,
         name: "s".into(),
         session_id: None,
@@ -2820,6 +2827,7 @@ fn real_devices_through_the_window_path() {
         };
         let password = password.to_string();
         let spec = PaneSpec {
+            cert_store: None,
             key_passphrase: None,
             name: name.into(),
             session_id: None,
@@ -2842,6 +2850,7 @@ fn real_devices_through_the_window_path() {
             let pending = pane.shared.pending.lock().unwrap().clone();
             match pending {
                 Some(Pending::HostKey(_)) => pane.answer_hostkey(HostKeyVerdict::AcceptOnce),
+                Some(Pending::Cert(_)) => panic!("unexpected certificate prompt"),
                 Some(Pending::Prompt(p)) => panic!("{name} asked despite a saved password: {p:?}"),
                 None => {}
             }
@@ -5088,6 +5097,64 @@ fn enter_never_trusts_a_changed_key() {
     }
 }
 
+fn cert_decision(
+    reason: linecon_engine::tls::Reason,
+    previous: Option<&str>,
+) -> linecon_engine::tls::CertDecision {
+    linecon_engine::tls::CertDecision {
+        reason,
+        spki: "ab".repeat(32),
+        cert: "cd".repeat(32),
+        previous: previous.map(str::to_string),
+    }
+}
+
+/// A certificate seen for the first time shows both fingerprints, and Enter trusts it.
+#[test]
+fn a_new_certificate_card_shows_the_fingerprints_and_enter_trusts_it() {
+    use linecon_engine::tls::Reason;
+    let mut s = sample();
+    s.app.add_demo_tab("core-sw1", Some(s.core_sw), b"");
+    s.app
+        .demo_pending(Pending::Cert(cert_decision(Reason::Unknown, None)));
+    let mut h = harness(s.app);
+    h.run_steps(3);
+    assert!(h.query_by_label_contains("New certificate").is_some());
+    assert!(h.query_by_label_contains(&"ab".repeat(32)).is_some());
+    assert!(h.query_by_label_contains(&"cd".repeat(32)).is_some());
+    assert!(has_keyboard(&h, "Trust and remember"));
+    h.key_press(egui::Key::Enter);
+    h.run_steps(3);
+    assert!(h.query_by_label("Trust and remember").is_none());
+}
+
+/// A certificate that is not the remembered one is shown as a warning with the old pin, and
+/// no single keystroke trusts it.
+#[test]
+fn a_changed_certificate_card_warns_and_enter_never_trusts_it() {
+    use linecon_engine::tls::Reason;
+    for reason in [
+        Reason::Changed,
+        Reason::NameMismatch,
+        Reason::Expired,
+        Reason::UntrustedAuthority,
+    ] {
+        let mut s = sample();
+        s.app.add_demo_tab("core-sw1", Some(s.core_sw), b"");
+        let previous = (reason == Reason::Changed).then(|| "ef".repeat(32));
+        s.app
+            .demo_pending(Pending::Cert(cert_decision(reason, previous.as_deref())));
+        let mut h = harness(s.app);
+        h.run_steps(3);
+        if reason == Reason::Changed {
+            assert!(h.query_by_label_contains("CHANGED").is_some());
+            assert!(h.query_by_label_contains(&"ef".repeat(32)).is_some());
+        }
+        assert!(has_keyboard(&h, "Cancel"));
+        assert!(!has_keyboard(&h, "Trust and remember"));
+    }
+}
+
 /// A key made with ssh-keygen, as PuTTY stores it, and the fingerprint ssh-keygen gives it.
 const ED25519_KEY: &str = "0x2ed6c25c3d564cbff378acc2643f961ada289a2477c656ad17bfa9b4614f6a5a,0x20a7667929119282d116f059fa3097e5f44f6bcbfd81fdb8d9fb9d219dc746d1";
 const ED25519_FINGERPRINT: &str = "SHA256:9LDzacnRwJvKZWDJqqrYNKYmVtzR7XQp0mJs+E702vc";
@@ -5506,6 +5573,7 @@ fn the_trust_setting_only_covers_new_hosts() {
         settings.algorithms(&AlgorithmPolicy::legacy());
         Pane::new(
             PaneSpec {
+                cert_store: None,
                 key_passphrase: None,
                 name: "lab".into(),
                 session_id: None,
@@ -8826,6 +8894,7 @@ fn a_key_passphrase_is_never_sent_as_a_password() {
     settings.set("PublicKeyFile", key.display().to_string());
     settings.set("TryAgent", 0);
     let spec = PaneSpec {
+        cert_store: None,
         key_passphrase: None,
         name: "lab".into(),
         session_id: None,
@@ -8854,6 +8923,7 @@ fn a_key_passphrase_is_never_sent_as_a_password() {
         let pending = pane.shared.pending.lock().unwrap().clone();
         match pending {
             Some(Pending::HostKey(_)) => pane.answer_hostkey(HostKeyVerdict::AcceptOnce),
+            Some(Pending::Cert(_)) => panic!("unexpected certificate prompt"),
             Some(Pending::Prompt(p)) if p.fields[0].text == "Passphrase" => {
                 assert!(!converted, "asked for the passphrase twice: {p:?}");
                 converted = true;
@@ -8981,6 +9051,7 @@ fn a_second_tab_on_the_same_key_does_not_ask_again() {
     let open = |key: &std::path::Path| -> (Pane, usize) {
         let settings = settings_for(key);
         let spec = PaneSpec {
+            cert_store: None,
             key_passphrase: None,
             name: "lab".into(),
             session_id: None,
@@ -9015,6 +9086,7 @@ fn a_second_tab_on_the_same_key_does_not_ask_again() {
             let pending = pane.shared.pending.lock().unwrap().clone();
             match pending {
                 Some(Pending::HostKey(_)) => pane.answer_hostkey(HostKeyVerdict::AcceptOnce),
+                Some(Pending::Cert(_)) => panic!("unexpected certificate prompt"),
                 Some(Pending::Prompt(p)) if p.name.as_deref() == Some("SSH key passphrase") => {
                     asked += 1;
                     assert!(asked < 3, "asked for the passphrase again and again: {p:?}");
@@ -9195,6 +9267,7 @@ fn a_saved_key_passphrase_connects_without_asking() {
         settings.set("PublicKeyFile", key.display().to_string());
         settings.set("TryAgent", 0);
         let spec = PaneSpec {
+            cert_store: None,
             key_passphrase: lookup,
             name: "lab".into(),
             session_id: None,
@@ -9230,6 +9303,7 @@ fn a_saved_key_passphrase_connects_without_asking() {
             let pending = pane.shared.pending.lock().unwrap().clone();
             match pending {
                 Some(Pending::HostKey(_)) => pane.answer_hostkey(HostKeyVerdict::AcceptOnce),
+                Some(Pending::Cert(_)) => panic!("unexpected certificate prompt"),
                 Some(Pending::Prompt(p)) if crate::pane::is_key_passphrase_prompt(&p) => {
                     asked += 1;
                     assert!(asked < 3, "asked for the passphrase again and again: {p:?}");
@@ -9278,6 +9352,7 @@ fn a_drag_selects_from_the_press_point() {
     use alacritty_terminal::index::Point;
     use std::sync::Arc;
     let spec = PaneSpec {
+        cert_store: None,
         key_passphrase: None,
         name: "s".into(),
         session_id: None,
@@ -9352,6 +9427,7 @@ fn dragging_a_selection_above_the_pane_scrolls_and_extends_it() {
     use alacritty_terminal::index::Point;
     use std::sync::Arc;
     let spec = PaneSpec {
+        cert_store: None,
         key_passphrase: None,
         name: "s".into(),
         session_id: None,
@@ -9447,6 +9523,7 @@ fn dragging_a_selection_below_the_pane_scrolls_toward_the_live_end() {
     use alacritty_terminal::index::Point;
     use std::sync::Arc;
     let spec = PaneSpec {
+        cert_store: None,
         key_passphrase: None,
         name: "s".into(),
         session_id: None,
@@ -15704,6 +15781,7 @@ fn sheet_protocol_choice_is_a_radio_group() {
         [
             checked("SSH"),
             unchecked("Telnet"),
+            unchecked("Telnet over TLS"),
             unchecked("Serial"),
             unchecked("Raw")
         ]
@@ -19562,6 +19640,7 @@ fn a_double_click_selects_the_word_when_a_frame_is_slow() {
     use std::sync::Arc;
     use std::time::{Duration, Instant};
     let spec = PaneSpec {
+        cert_store: None,
         key_passphrase: None,
         name: "s".into(),
         session_id: None,
@@ -19762,6 +19841,7 @@ fn command_click_opens_a_web_address_from_the_output() {
     use alacritty_terminal::index::Point;
     use std::sync::Arc;
     let spec = PaneSpec {
+        cert_store: None,
         key_passphrase: None,
         name: "s".into(),
         session_id: None,
@@ -19863,6 +19943,7 @@ fn double_click_selects_a_whole_mac_or_ipv6_address() {
     use alacritty_terminal::index::Point;
     use std::sync::Arc;
     let spec = PaneSpec {
+        cert_store: None,
         key_passphrase: None,
         name: "s".into(),
         session_id: None,
@@ -19948,6 +20029,7 @@ fn shift_click_extends_a_selection_from_the_last_click() {
     use alacritty_terminal::index::Point;
     use std::sync::Arc;
     let spec = PaneSpec {
+        cert_store: None,
         key_passphrase: None,
         name: "s".into(),
         session_id: None,
@@ -20101,6 +20183,7 @@ fn the_scrollbar_can_be_dragged_and_clicked_and_jumps_to_the_bottom() {
     use alacritty_terminal::index::Point;
     use std::sync::Arc;
     let spec = PaneSpec {
+        cert_store: None,
         key_passphrase: None,
         name: "s".into(),
         session_id: None,
