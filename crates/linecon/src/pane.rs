@@ -46,6 +46,8 @@ pub struct PaneSpec {
     pub password: Option<PasswordLookup>,
     /// Fetches the login's saved key passphrase, tried once when the key asks for one.
     pub key_passphrase: Option<PasswordLookup>,
+    /// Signs in to a telnet device by answering its prompts, when asked for.
+    pub telnet_login: Option<crate::telnet_login::TelnetLogin>,
 }
 
 pub type PasswordLookup = Arc<dyn Fn() -> Option<Zeroizing<String>> + Send + Sync>;
@@ -240,6 +242,8 @@ pub struct PaneShared {
     /// Everything sent to the device, so tests can check exactly what went out.
     #[cfg(test)]
     pub sent: Mutex<Vec<u8>>,
+    /// The user has typed or pasted into this connection, so no automatic sign-in follows.
+    pub typed: AtomicBool,
     pub stop: AtomicBool,
     /// Has this pane ever had a working connection?
     pub ever_live: AtomicBool,
@@ -293,6 +297,7 @@ impl PaneShared {
             local_echo: AtomicBool::new(false),
             #[cfg(test)]
             sent: Mutex::new(Vec::new()),
+            typed: AtomicBool::new(false),
             stop: AtomicBool::new(false),
             ever_live: AtomicBool::new(false),
             may_retry: AtomicBool::new(false),
@@ -693,6 +698,7 @@ impl Pane {
     }
 
     pub fn send(&self, data: &[u8]) {
+        self.shared.typed.store(true, Ordering::SeqCst);
         #[cfg(test)]
         self.shared.sent.lock().unwrap().extend_from_slice(data);
         if let Some(session) = &self.session {
@@ -917,7 +923,21 @@ fn pump(session: Arc<Session>, shared: Arc<PaneShared>, spec: PaneSpec, repaint:
     let mut tried_known_key = false;
     let mut password_refused = false;
     let mut frames = FrameGate::default();
+    shared.typed.store(false, Ordering::SeqCst);
+    let mut login = spec
+        .telnet_login
+        .clone()
+        .map(crate::telnet_login::Matcher::new);
     while !shared.stop.load(Ordering::SeqCst) {
+        if let Some(m) = login.as_mut() {
+            if shared.typed.load(Ordering::SeqCst) {
+                m.user_took_over();
+            }
+            m.tick(Instant::now());
+            if m.finished() {
+                login = None;
+            }
+        }
         let event = match session.recv_timeout(frames.wait(Instant::now())) {
             Ok(event) => event,
             Err(RecvError::Timeout) => {
@@ -939,8 +959,33 @@ fn pump(session: Arc<Session>, shared: Arc<PaneShared>, spec: PaneSpec, repaint:
                 if bell {
                     repaint();
                 }
+                if let Some(m) = login.as_mut() {
+                    use crate::telnet_login::Step;
+                    match m.feed(&data, Instant::now()) {
+                        Step::Nothing => {}
+                        Step::SendUser => {
+                            let user = spec.telnet_login.as_ref().map(|l| l.user.as_str());
+                            session.send(format!("{}\r", user.unwrap_or_default()).as_bytes());
+                        }
+                        Step::SendPassword => {
+                            // Looked up only now, with its prompt on screen.
+                            if let Some(password) = spec.password.as_ref().and_then(|f| f()) {
+                                let mut line =
+                                    zeroize::Zeroizing::new(Vec::from(password.as_bytes()));
+                                line.push(b'\r');
+                                session.send(&line);
+                            }
+                        }
+                    }
+                    if m.finished() {
+                        login = None;
+                    }
+                }
             }
             Event::Started | Event::SendOk => {
+                if let Some(m) = login.as_mut() {
+                    m.started(Instant::now());
+                }
                 if !sent_started {
                     sent_started = true;
                     shared.ever_live.store(true, Ordering::SeqCst);
@@ -1289,6 +1334,7 @@ mod tests {
         let (watching, drawn) = (watched.clone(), last_drawn.clone());
         let spec = PaneSpec {
             key_passphrase: None,
+            telnet_login: None,
             name: "console".into(),
             session_id: None,
             settings: Settings::raw("127.0.0.1", port),
