@@ -1382,6 +1382,7 @@ mod tests {
         let mut settings = Settings::telnets("192.0.2.1", 992);
         settings.set("ProxyHost", "bastion.example");
         let spec = PaneSpec {
+            encoding: linecon_config::Encoding::Utf8,
             cert_store: None,
             key_passphrase: None,
             name: "tls".into(),
@@ -1413,6 +1414,7 @@ mod tests {
             l.local_addr().unwrap().port()
         };
         let spec = PaneSpec {
+            encoding: linecon_config::Encoding::Utf8,
             cert_store: None,
             key_passphrase: None,
             name: "tls".into(),
