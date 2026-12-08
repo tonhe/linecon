@@ -10789,6 +10789,74 @@ fn paste_confirmation_names_its_target_and_the_broadcast_panes() {
     h.get_by_label_contains(&format!("Paste 3 lines into {name} and 1 other pane?"));
 }
 
+/// With a pause set, a confirmed paste goes a line at a time and Stop drops the rest. With no
+/// pause (the default) it all goes at once.
+#[test]
+fn a_paste_with_a_pause_goes_a_line_at_a_time_and_can_be_stopped() {
+    let sent = |h: &Harness<'_, App>| String::from_utf8(h.state().focused_sent_for_test()).unwrap();
+    // Off: everything goes together.
+    let mut app = App::new(location());
+    app.quick_open("raw://127.0.0.1:1");
+    app.ask_paste_for_test("a\nb\nc");
+    let mut h = harness(app);
+    h.step();
+    h.get_by_label("Paste").click();
+    h.step();
+    assert_eq!(sent(&h), "a\rb\rc", "no pause: one go");
+
+    // On: the first line now, the rest as they fall due.
+    let mut app = App::new(location());
+    app.config_mut_for_test().settings.paste_delay_ms = Some(5000);
+    app.quick_open("raw://127.0.0.1:1");
+    app.ask_paste_for_test("a\nb\nc\nd");
+    let mut h = harness(app);
+    h.step();
+    h.get_by_label("Paste").click();
+    h.step();
+    assert_eq!(sent(&h), "a\r", "the first line goes at once");
+    assert!(h.state().paste_in_progress_for_test());
+    h.step();
+    h.step();
+    h.get_by_label_contains("line 1 of 4");
+    h.state_mut().paste_due_now_for_test();
+    h.step();
+    assert_eq!(sent(&h), "a\rb\r");
+    // Stop leaves the rest unsent.
+    h.get_by_label("Stop").click();
+    h.step();
+    assert!(!h.state().paste_in_progress_for_test());
+    h.state_mut().paste_due_now_for_test();
+    h.step();
+    assert_eq!(sent(&h), "a\rb\r", "stopped: nothing more goes");
+}
+
+/// A paste made while another is still going out waits its turn instead of replacing it.
+#[test]
+fn a_second_paste_waits_behind_the_one_still_going_out() {
+    let mut app = App::new(location());
+    app.config_mut_for_test().settings.paste_delay_ms = Some(5000);
+    app.quick_open("raw://127.0.0.1:1");
+    app.ask_paste_for_test("a\nb\nc\n");
+    let mut h = harness(app);
+    h.step();
+    h.get_by_label("Paste").click();
+    h.step();
+    h.state_mut().ask_paste_for_test("x\ny");
+    h.step();
+    h.get_by_label("Paste").click();
+    h.step();
+    h.step();
+    h.step();
+    h.get_by_label_contains("line 1 of 5");
+    for _ in 0..4 {
+        assert!(h.state_mut().paste_due_now_for_test());
+        h.step();
+    }
+    let sent = String::from_utf8(h.state().focused_sent_for_test()).unwrap();
+    assert_eq!(sent, "a\rb\rc\rx\ry", "every line, in order");
+    assert!(!h.state().paste_in_progress_for_test());
+}
+
 /// One line ending in Enter is counted as one line, and the question says why it asks.
 #[test]
 fn paste_confirmation_of_one_line_says_it_runs_at_once() {
@@ -20548,7 +20616,7 @@ fn edit_puts_the_typed_text_back_in_the_quick_connect_box() {
 }
 
 #[test]
-fn a_saved_session_that_fails_has_no_edit_button() {
+fn a_quick_connect_that_fails_has_no_edit_button() {
     let mut h = Harness::builder()
         .with_size(egui::vec2(1180.0, 720.0))
         .with_pixels_per_point(2.0)

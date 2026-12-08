@@ -305,7 +305,6 @@ impl PaneShared {
             clipboard: Mutex::new(None),
             local_echo: AtomicBool::new(false),
             encoding: Mutex::new(linecon_config::Encoding::Utf8),
-
             #[cfg(test)]
             sent: Mutex::new(Vec::new()),
             stop: AtomicBool::new(false),
