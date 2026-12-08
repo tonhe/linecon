@@ -21643,6 +21643,7 @@ fn the_session_manager_opens_centred_below_the_menus() {
 
 #[test]
 fn telnet_and_raw_sessions_say_they_are_not_encrypted_and_ssh_and_serial_do_not() {
+    let mut sizes = Vec::new();
     for (kind, said) in [
         ("telnet", true),
         ("raw", true),
@@ -21658,5 +21659,8 @@ fn telnet_and_raw_sessions_say_they_are_not_encrypted_and_ssh_and_serial_do_not(
             said,
             "{kind}"
         );
+        sizes.push(h.state().focused_size_for_test());
     }
+    // The tag takes no terminal rows: every kind has the same screen.
+    assert!(sizes.iter().all(|s| *s == sizes[0]), "{sizes:?}");
 }
