@@ -1896,6 +1896,7 @@ impl App {
             log: Some(log),
             log_at_start: r.logging.value,
             scrollback: r.scrollback_lines.value as usize,
+            encoding: r.encoding.value,
             copy_on_select: r.copy_on_select.value,
             auto_reconnect: r.auto_reconnect.value,
             accept_weak: r.legacy_algorithms.value,
