@@ -26,7 +26,9 @@ const HEADER_TIMEOUT: Duration = Duration::from_secs(5);
 /// the engine thread with many others raise it, since PuTTY can't answer while it is held.
 static HEADER_TIMEOUT_SECS: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
 
-/// Lets the relay wait `secs` seconds for a header. For tests.
+/// Lets the relay wait `secs` seconds for a header. Only built with the `test-hooks` feature,
+/// which no release build turns on.
+#[cfg(feature = "test-hooks")]
 #[doc(hidden)]
 pub fn header_timeout_for_test(secs: u64) {
     HEADER_TIMEOUT_SECS.store(secs, std::sync::atomic::Ordering::Relaxed);

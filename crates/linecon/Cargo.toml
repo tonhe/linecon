@@ -34,6 +34,7 @@ time = { version = "0.3", features = ["formatting", "local-offset", "macros"] }
 fontdb = { version = "0.24", default-features = false, features = ["std", "fs", "fontconfig"] }
 
 [dev-dependencies]
+linecon-engine = { path = "../linecon-engine", features = ["test-hooks"] }
 egui_kittest = { version = "0.37", features = ["wgpu", "snapshot"] }
 # A throwaway telnet-over-TLS device for the pane tests, with a certificate made on the spot.
 rcgen = { version = "0.14", default-features = false, features = ["ring", "pem"] }
