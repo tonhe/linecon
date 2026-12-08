@@ -168,6 +168,10 @@ impl Settings {
         Self::base("telnet", host, port)
     }
 
+    pub fn telnets(host: &str, port: u16) -> Self {
+        Self::base("telnets", host, port)
+    }
+
     pub fn raw(host: &str, port: u16) -> Self {
         Self::base("raw", host, port)
     }
@@ -266,6 +270,14 @@ impl Settings {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn the_engine_refuses_a_telnets_session_that_skipped_the_relay() {
+        let err = crate::engine::Session::open(&Settings::telnets("h", 992))
+            .err()
+            .expect("must be refused");
+        assert!(err.to_string().contains("telnet over TLS"), "{err}");
+    }
+
     use super::*;
 
     #[test]

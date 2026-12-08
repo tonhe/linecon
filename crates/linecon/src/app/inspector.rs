@@ -891,6 +891,38 @@ fn terminal_rows(
             }
         }
     });
+    let header = row_header(
+        ui,
+        "Character set",
+        &r.encoding,
+        o.encoding.is_some(),
+        chrome,
+    );
+    if header.clear {
+        o.encoding = None;
+        changed = true;
+    }
+    let encoding = o.encoding.unwrap_or(r.encoding.value);
+    ui.horizontal_wrapped(|ui| {
+        for value in linecon_config::Encoding::ALL {
+            if ui
+                .selectable_label(encoding == value, value.label())
+                .clicked()
+                && o.encoding != Some(value)
+            {
+                o.encoding = Some(value);
+                changed = true;
+            }
+        }
+    });
+    toggle_row!(
+        ui,
+        "Show output without colour",
+        r.plain_colours,
+        o.plain_colours,
+        chrome,
+        changed
+    );
     toggle_row!(
         ui,
         "Highlight states and addresses",

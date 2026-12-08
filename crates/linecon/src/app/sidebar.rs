@@ -367,6 +367,7 @@ pub(super) fn tree_rows(
                 Node::Session(session) => match session.target.protocol {
                     Protocol::Ssh => "",
                     Protocol::Telnet => "telnet",
+                    Protocol::Telnets => "telnets",
                     Protocol::Serial => "serial",
                     Protocol::Raw => "raw",
                 },
