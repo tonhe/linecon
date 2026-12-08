@@ -63,40 +63,57 @@ pub fn watched_words(keywords: &linecon_config::Keywords) -> Vec<String> {
         .collect()
 }
 
+/// Where the escape-sequence stripper stopped at the end of the last read, so a sequence cut
+/// in two by the network does not leak its tail into the text.
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
+enum Esc {
+    #[default]
+    None,
+    /// After ESC.
+    Start,
+    /// Inside a control sequence, which ends at a byte in @ to ~.
+    Csi,
+    /// Inside a string sequence, which ends at a bell or ST.
+    Str,
+    /// After ESC inside a string sequence: the next byte ends it.
+    StrEsc,
+}
+
+/// What the watch keeps between reads.
+#[derive(Debug, Default)]
+pub struct WatchCarry {
+    /// The unfinished word at the end of the last output.
+    word: String,
+    esc: Esc,
+}
+
 /// The text of some device output without its escape sequences, so a coloured word still
 /// reads as one word.
-fn plain_text(data: &[u8]) -> String {
+fn plain_text(data: &[u8], esc: &mut Esc) -> String {
     let text = String::from_utf8_lossy(data);
     let mut out = String::with_capacity(text.len());
-    let mut chars = text.chars().peekable();
-    while let Some(c) = chars.next() {
-        if c != '\x1b' {
-            out.push(c);
-            continue;
-        }
-        match chars.next() {
-            // A control sequence ends at its first byte in @ to ~.
-            Some('[') => {
-                for n in chars.by_ref() {
-                    if ('@'..='~').contains(&n) {
-                        break;
-                    }
-                }
+    for c in text.chars() {
+        *esc = match *esc {
+            Esc::None if c == '\x1b' => Esc::Start,
+            Esc::None => {
+                out.push(c);
+                Esc::None
             }
-            // A string sequence ends at a bell or ST.
-            Some(']' | 'P' | '_' | '^') => {
-                while let Some(n) = chars.next() {
-                    if n == '\x07' {
-                        break;
-                    }
-                    if n == '\x1b' {
-                        chars.next();
-                        break;
-                    }
-                }
-            }
-            _ => {}
-        }
+            Esc::Start => match c {
+                '[' => Esc::Csi,
+                ']' | 'P' | '_' | '^' => Esc::Str,
+                // A two-byte sequence such as ESC c.
+                _ => Esc::None,
+            },
+            Esc::Csi if ('@'..='~').contains(&c) => Esc::None,
+            Esc::Csi => Esc::Csi,
+            Esc::Str => match c {
+                '\x07' => Esc::None,
+                '\x1b' => Esc::StrEsc,
+                _ => Esc::Str,
+            },
+            Esc::StrEsc => Esc::None,
+        };
     }
     out
 }
@@ -104,15 +121,15 @@ fn plain_text(data: &[u8]) -> String {
 /// Whether device output has one of `words` (lower case) as a whole word or phrase. `carry`
 /// holds the unfinished word at the end of the last output, so a word split between two
 /// reads is still found.
-pub fn output_has_word(data: &[u8], words: &[String], carry: &mut String) -> bool {
-    let mut text = std::mem::take(carry);
-    text.push_str(&plain_text(data));
+pub fn output_has_word(data: &[u8], words: &[String], carry: &mut WatchCarry) -> bool {
+    let mut text = std::mem::take(&mut carry.word);
+    text.push_str(&plain_text(data, &mut carry.esc));
     let lower: Vec<char> = text.to_lowercase().chars().collect();
     let start = lower
         .iter()
         .rposition(|c| !in_word(*c))
         .map_or(0, |i| i + 1);
-    *carry = lower[start..].iter().take(64).collect();
+    carry.word = lower[start..].iter().take(64).collect();
     words.iter().any(|word| {
         let w: Vec<char> = word.chars().collect();
         lower.windows(w.len()).enumerate().any(|(i, run)| {
@@ -299,7 +316,7 @@ mod tests {
     #[test]
     fn watching_finds_whole_words_through_colour_and_splits() {
         let words = vec!["panic".to_string(), "link down".to_string()];
-        let mut carry = String::new();
+        let mut carry = WatchCarry::default();
         let mut has = |t: &[u8]| output_has_word(t, &words, &mut carry);
         assert!(has(b"kernel PANIC: oops\r\n"));
         assert!(!has(b"panicked and the panicky\r\n"));
@@ -308,6 +325,20 @@ mod tests {
         // A word split between two reads.
         assert!(!has(b"pan"));
         assert!(has(b"ic now"));
+    }
+
+    #[test]
+    fn an_escape_sequence_cut_between_reads_does_not_leak_into_the_text() {
+        let words = vec!["31m".to_string(), "title".to_string()];
+        let mut carry = WatchCarry::default();
+        let mut has = |t: &[u8]| output_has_word(t, &words, &mut carry);
+        // A colour code split after its bracket: "31m" must not read as a word.
+        assert!(!has(b"ok \x1b["));
+        assert!(!has(b"31m red \x1b[0m"));
+        // A window title cut short, and its tail.
+        assert!(!has(b"\x1b]0;a title"));
+        assert!(!has(b" in a title\x07done"));
+        assert!(has(b" the title"));
     }
 
     /// Highlighted words are the ones meant to stand out, so each tone reaches 4.5 to 1
