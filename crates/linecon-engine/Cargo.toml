@@ -10,6 +10,12 @@ repository.workspace = true
 zeroize = { version = "1", features = ["std"] }
 sha2 = "0.11"
 linecon-putty-sys = { path = "../linecon-putty-sys" }
+# Telnet over TLS. All four are already in the lock through ureq. Default features stay off:
+# rustls's defaults pull in aws-lc-rs, a new crate with a C build.
+rustls = { version = "0.23", default-features = false, features = ["ring", "std", "tls12", "logging"] }
+rustls-pki-types = "1"
+rustls-webpki = { version = "0.103", default-features = false, features = ["ring", "std"] }
+rustls-platform-verifier = "0.7"
 
 [target.'cfg(unix)'.dev-dependencies]
 libc = "0.2"
