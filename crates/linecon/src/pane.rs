@@ -36,6 +36,8 @@ pub struct PaneSpec {
     /// Log from the moment it connects.
     pub log_at_start: bool,
     pub scrollback: usize,
+    /// The character set the device speaks.
+    pub encoding: linecon_config::Encoding,
     pub copy_on_select: bool,
     pub auto_reconnect: bool,
     /// Accept weak algorithms without asking. True when the legacy toggle is on.
@@ -244,6 +246,8 @@ pub struct PaneShared {
     pub title: Mutex<String>,
     pub clipboard: Mutex<Option<String>>,
     pub local_echo: AtomicBool,
+    /// The character set the device speaks; text is converted to and from UTF-8 at the edge.
+    encoding: Mutex<linecon_config::Encoding>,
     /// Everything sent to the device, so tests can check exactly what went out.
     #[cfg(test)]
     pub sent: Mutex<Vec<u8>>,
@@ -300,6 +304,8 @@ impl PaneShared {
             title: Mutex::new(String::new()),
             clipboard: Mutex::new(None),
             local_echo: AtomicBool::new(false),
+            encoding: Mutex::new(linecon_config::Encoding::Utf8),
+
             #[cfg(test)]
             sent: Mutex::new(Vec::new()),
             stop: AtomicBool::new(false),
@@ -352,6 +358,14 @@ impl PaneShared {
     /// Takes what the device sent: logs it, draws it, and keeps any title, clipboard text or
     /// bell for the app. Returns the terminal's answers to send back, and whether it rang.
     pub(crate) fn take_output(&self, data: &[u8]) -> (Vec<u8>, bool) {
+        let encoding = *self.encoding.lock().unwrap();
+        let decoded;
+        let data = if encoding == linecon_config::Encoding::Utf8 {
+            data
+        } else {
+            decoded = encoding.decode(data);
+            &decoded
+        };
         self.log_output(data);
         let out = self.core.lock().unwrap().feed(data);
         if let Some(title) = out.title {
@@ -428,6 +442,7 @@ impl Pane {
     pub fn new(spec: PaneSpec, repaint: Repaint) -> Self {
         let core = TermCore::new(TermSize { cols: 80, rows: 24 }, spec.scrollback);
         let shared = Arc::new(PaneShared::new(core, Status::Connecting, spec.log_at_start));
+        *shared.encoding.lock().unwrap() = spec.encoding;
         let mut pane = Self {
             spec,
             shared,
@@ -457,6 +472,7 @@ impl Pane {
     pub fn offline(spec: PaneSpec, repaint: Repaint) -> Self {
         let core = TermCore::new(TermSize { cols: 80, rows: 24 }, spec.scrollback);
         let shared = Arc::new(PaneShared::new(core, Status::Live, spec.log_at_start));
+        *shared.encoding.lock().unwrap() = spec.encoding;
         Self {
             spec,
             shared,
@@ -845,10 +861,18 @@ impl Pane {
     }
 
     pub fn send(&self, data: &[u8]) {
+        let encoding = *self.shared.encoding.lock().unwrap();
+        let wire;
+        let out = if encoding == linecon_config::Encoding::Utf8 {
+            data
+        } else {
+            wire = encoding.encode(data);
+            &wire
+        };
         #[cfg(test)]
-        self.shared.sent.lock().unwrap().extend_from_slice(data);
+        self.shared.sent.lock().unwrap().extend_from_slice(out);
         if let Some(session) = &self.session {
-            session.send(data);
+            session.send(out);
         }
         if self.shared.local_echo.load(Ordering::Relaxed) {
             self.shared.core.lock().unwrap().feed(data);
@@ -1531,6 +1555,7 @@ mod tests {
             log: None,
             log_at_start: false,
             scrollback: 1000,
+            encoding: linecon_config::Encoding::Utf8,
             copy_on_select: true,
             auto_reconnect: false,
             accept_weak: false,

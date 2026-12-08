@@ -692,6 +692,7 @@ fn saved_password_logs_in_without_asking() {
             log: None,
             log_at_start: false,
             scrollback: 1000,
+            encoding: linecon_config::Encoding::Utf8,
             copy_on_select: true,
             auto_reconnect: false,
             accept_weak: true,
@@ -983,6 +984,7 @@ fn reconnects_when_asked_to(patience: std::time::Duration, engine_held: std::tim
         log: None,
         log_at_start: false,
         scrollback: 1000,
+        encoding: linecon_config::Encoding::Utf8,
         copy_on_select: true,
         auto_reconnect: true,
         accept_weak: false,
@@ -1100,6 +1102,7 @@ fn legacy_toggle_reaches_an_ssh1_only_device() {
         log: None,
         log_at_start: false,
         scrollback: 1000,
+        encoding: linecon_config::Encoding::Utf8,
         copy_on_select: true,
         auto_reconnect: false,
         accept_weak: true,
@@ -1142,6 +1145,7 @@ fn search_finds_scrollback_and_steps_between_matches() {
         log: None,
         log_at_start: false,
         scrollback: 10_000,
+        encoding: linecon_config::Encoding::Utf8,
         copy_on_select: true,
         auto_reconnect: false,
         accept_weak: false,
@@ -1217,6 +1221,7 @@ fn pane_with_output(lines: &[&str]) -> crate::pane::Pane {
         log: None,
         log_at_start: false,
         scrollback: 1000,
+        encoding: linecon_config::Encoding::Utf8,
         copy_on_select: true,
         auto_reconnect: false,
         accept_weak: false,
@@ -2836,6 +2841,7 @@ fn real_devices_through_the_window_path() {
             log: None,
             log_at_start: false,
             scrollback: 1000,
+            encoding: linecon_config::Encoding::Utf8,
             copy_on_select: true,
             auto_reconnect: false,
             accept_weak: resolved.legacy_algorithms.value,
@@ -5582,6 +5588,7 @@ fn the_trust_setting_only_covers_new_hosts() {
                 log: None,
                 log_at_start: false,
                 scrollback: 1000,
+                encoding: linecon_config::Encoding::Utf8,
                 copy_on_select: true,
                 auto_reconnect: false,
                 accept_weak: true,
@@ -8903,6 +8910,7 @@ fn a_key_passphrase_is_never_sent_as_a_password() {
         log: None,
         log_at_start: false,
         scrollback: 1000,
+        encoding: linecon_config::Encoding::Utf8,
         copy_on_select: true,
         auto_reconnect: false,
         accept_weak: true,
@@ -9060,6 +9068,7 @@ fn a_second_tab_on_the_same_key_does_not_ask_again() {
             log: None,
             log_at_start: false,
             scrollback: 1000,
+            encoding: linecon_config::Encoding::Utf8,
             copy_on_select: true,
             auto_reconnect: false,
             accept_weak: true,
@@ -9276,6 +9285,7 @@ fn a_saved_key_passphrase_connects_without_asking() {
             log: None,
             log_at_start: false,
             scrollback: 1000,
+            encoding: linecon_config::Encoding::Utf8,
             copy_on_select: true,
             auto_reconnect: false,
             accept_weak: true,
@@ -9361,6 +9371,7 @@ fn a_drag_selects_from_the_press_point() {
         log: None,
         log_at_start: false,
         scrollback: 100,
+        encoding: linecon_config::Encoding::Utf8,
         copy_on_select: false,
         auto_reconnect: false,
         accept_weak: false,
@@ -9436,6 +9447,7 @@ fn dragging_a_selection_above_the_pane_scrolls_and_extends_it() {
         log: None,
         log_at_start: false,
         scrollback: 1000,
+        encoding: linecon_config::Encoding::Utf8,
         copy_on_select: false,
         auto_reconnect: false,
         accept_weak: false,
@@ -9532,6 +9544,7 @@ fn dragging_a_selection_below_the_pane_scrolls_toward_the_live_end() {
         log: None,
         log_at_start: false,
         scrollback: 1000,
+        encoding: linecon_config::Encoding::Utf8,
         copy_on_select: false,
         auto_reconnect: false,
         accept_weak: false,
@@ -18279,6 +18292,24 @@ fn clear_screen_and_scrollback_empties_the_pane() {
 }
 
 #[test]
+fn reset_terminal_clears_the_screen_and_keeps_the_scrollback() {
+    use crate::app::Command;
+    let mut h = busy_demo();
+    let (_, history) = h.state().focused_text_for_test(10_000);
+    assert!(history > 0);
+    let ctx = h.ctx.clone();
+    h.state_mut()
+        .run_command_for_test(&ctx, Command::ResetTerminal);
+    let (after, now) = h.state().focused_text_for_test(10_000);
+    assert!(now >= history, "{now} < {history}");
+    assert!(after.contains("row 0"), "the scrollback is kept: {after}");
+    let mut app = App::new(location());
+    assert!(!app.menu_enabled_for_test(&Command::ResetTerminal));
+    app.add_demo_tab("lab", None, b"hello");
+    assert!(app.menu_enabled_for_test(&Command::ResetTerminal));
+}
+
+#[test]
 fn clear_commands_are_greyed_with_no_session() {
     use crate::app::Command;
     let mut app = App::new(location());
@@ -19649,6 +19680,7 @@ fn a_double_click_selects_the_word_when_a_frame_is_slow() {
         log: None,
         log_at_start: false,
         scrollback: 100,
+        encoding: linecon_config::Encoding::Utf8,
         copy_on_select: false,
         auto_reconnect: false,
         accept_weak: false,
@@ -19850,6 +19882,7 @@ fn command_click_opens_a_web_address_from_the_output() {
         log: None,
         log_at_start: false,
         scrollback: 100,
+        encoding: linecon_config::Encoding::Utf8,
         copy_on_select: false,
         auto_reconnect: false,
         accept_weak: false,
@@ -19952,6 +19985,7 @@ fn double_click_selects_a_whole_mac_or_ipv6_address() {
         log: None,
         log_at_start: false,
         scrollback: 100,
+        encoding: linecon_config::Encoding::Utf8,
         copy_on_select: false,
         auto_reconnect: false,
         accept_weak: false,
@@ -20038,6 +20072,7 @@ fn shift_click_extends_a_selection_from_the_last_click() {
         log: None,
         log_at_start: false,
         scrollback: 100,
+        encoding: linecon_config::Encoding::Utf8,
         copy_on_select: false,
         auto_reconnect: false,
         accept_weak: false,
@@ -20192,6 +20227,7 @@ fn the_scrollbar_can_be_dragged_and_clicked_and_jumps_to_the_bottom() {
         log: None,
         log_at_start: false,
         scrollback: 1000,
+        encoding: linecon_config::Encoding::Utf8,
         copy_on_select: false,
         auto_reconnect: false,
         accept_weak: false,
@@ -21722,6 +21758,72 @@ fn the_session_manager_opens_centred_below_the_menus() {
     let id = egui::Id::unique(egui::ViewportId::from_hash_of("linecon-session-manager"));
     let rect = h.ctx.memory(|m| m.area_rect(id)).expect("drawn");
     assert_centred_below_menus(&h, rect);
+}
+
+#[test]
+fn showing_output_without_colour_is_a_terminal_setting_that_is_off_by_default() {
+    let s = sample();
+    let core_sw = s.core_sw;
+    let mut app = s.app;
+    app.add_demo_tab(
+        "core-sw1",
+        Some(core_sw),
+        b"\x1b[31mred\x1b[0m \x1b[1mbold\x1b[0m\r\n",
+    );
+    app.inspect(core_sw);
+    let mut h = harness(app);
+    h.run_steps(3);
+    h.get_by_label("Terminal").click();
+    h.run_steps(3);
+    let resolved = |h: &Harness<'static, App>| {
+        h.state()
+            .config_for_test()
+            .resolve(core_sw)
+            .unwrap()
+            .plain_colours
+            .value
+    };
+    assert!(!resolved(&h), "colour stays on unless asked for");
+    h.get_by_label("Show output without colour").scroll_to_me();
+    h.run_steps(3);
+    h.get_by_label("Show output without colour").click();
+    h.run_steps(3);
+    assert!(resolved(&h));
+    assert!(
+        h.state().focused_screen_contains("red bold"),
+        "the text itself is untouched"
+    );
+}
+
+#[test]
+fn a_latin1_session_reads_and_types_accents_and_utf8_is_left_alone() {
+    let mut app = App::new(location());
+    app.add_demo_tab("utf8", None, &[0x63, 0xC3, 0xA9]);
+    assert!(
+        app.focused_screen_contains("c\u{e9}"),
+        "UTF-8 text shows as sent"
+    );
+    app.focused_types_for_test("\u{e9}".as_bytes());
+    assert_eq!(
+        app.focused_sent_for_test(),
+        "\u{e9}".as_bytes(),
+        "UTF-8 is not converted"
+    );
+
+    let mut app = App::new(location());
+    app.config.settings.encoding = Some(linecon_config::Encoding::Latin1);
+    app.add_demo_tab("old", None, b"");
+    app.focused_device_sends_for_test(&[b'c', b'a', b'f', 0xE9]);
+    assert!(
+        app.focused_screen_contains("caf\u{e9}"),
+        "the device's 0xE9 reads as e-acute"
+    );
+    app.focused_types_for_test("\u{e9}".as_bytes());
+    assert_eq!(
+        app.focused_sent_for_test(),
+        [0xE9],
+        "typing e-acute sends the one Latin-1 byte"
+    );
 }
 
 #[test]
