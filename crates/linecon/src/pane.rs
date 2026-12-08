@@ -1488,6 +1488,7 @@ mod tests {
             l.local_addr().unwrap().port()
         };
         let spec = PaneSpec {
+            encoding: linecon_config::Encoding::Utf8,
             cert_store: None,
             key_passphrase: None,
             name: "tls".into(),
