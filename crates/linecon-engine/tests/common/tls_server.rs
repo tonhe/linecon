@@ -38,22 +38,27 @@ pub struct Server {
 /// Like `serve`, but sends no banner, and echoes while reading, so a big upload and the
 /// echo of it are in flight together.
 pub fn serve_echo(leaf: &str) -> Server {
-    serve_with(leaf, false, 0)
+    serve_with(leaf, false, 0, false)
 }
 
 /// Serves `leaf` (a name such as "good") on a loopback port. Each connection that finishes
 /// the handshake gets the banner, then everything it sends is echoed back in capitals.
 pub fn serve(leaf: &str) -> Server {
-    serve_with(leaf, true, 0)
+    serve_with(leaf, true, 0, false)
 }
 
 /// Like `serve_echo`, but it first writes `dump` bytes of 'x' without reading anything, the
 /// way a server printing a long file does while the user pastes into the session.
 pub fn serve_dump_then_echo(leaf: &str, dump: usize) -> Server {
-    serve_with(leaf, false, dump)
+    serve_with(leaf, false, dump, false)
 }
 
-fn serve_with(leaf: &str, banner: bool, dump: usize) -> Server {
+/// Writes `dump` bytes of 'x', then drops the connection at once.
+pub fn serve_dump_then_close(leaf: &str, dump: usize) -> Server {
+    serve_with(leaf, false, dump, true)
+}
+
+fn serve_with(leaf: &str, banner: bool, dump: usize, close: bool) -> Server {
     let chain = vec![cert(leaf)];
     let key = PrivateKeyDer::from_pem_file(fixture(&format!("test-only-{leaf}.key.pem"))).unwrap();
     let config = Arc::new(
@@ -91,6 +96,10 @@ fn serve_with(leaf: &str, banner: bool, dump: usize) -> Server {
                     left -= n;
                 }
                 if tls.flush().is_err() {
+                    return;
+                }
+                if close {
+                    // Dropped with no close_notify, as many telnet servers do.
                     return;
                 }
                 let mut buf = [0u8; 1024];

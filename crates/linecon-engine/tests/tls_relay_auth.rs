@@ -235,6 +235,35 @@ fn a_paste_during_a_long_server_output_does_not_stall_the_relay() {
 }
 
 #[test]
+fn output_sent_just_before_the_server_closes_is_not_lost() {
+    const DUMP: usize = 1024 * 1024;
+    // The race is narrow, so it is tried a number of times.
+    for run in 0..20 {
+        let server = tls_server::serve_dump_then_close("selfsigned-a", DUMP);
+        let relay = relay_to(&server);
+        let mut s = dial(relay.port);
+        s.set_read_timeout(Some(Duration::from_secs(10))).unwrap();
+        s.write_all(connect_request(Some(&format!("{PROXY_USER}:{}", relay.token()))).as_bytes())
+            .unwrap();
+        let mut head = [0u8; 39];
+        s.read_exact(&mut head).unwrap();
+        let mut all = Vec::new();
+        let mut buf = vec![0u8; 8 * 1024];
+        loop {
+            let n = s.read(&mut buf).expect("read");
+            if n == 0 {
+                break;
+            }
+            all.extend_from_slice(&buf[..n]);
+            if run % 2 == 1 {
+                std::thread::sleep(Duration::from_micros(200));
+            }
+        }
+        assert_eq!(all.len(), DUMP, "run {run} lost output at close");
+    }
+}
+
+#[test]
 fn a_caller_that_drips_its_request_is_cut_off_after_the_header_timeout_in_total() {
     let relay = relay();
     let mut s = dial(relay.port);

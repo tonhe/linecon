@@ -261,7 +261,12 @@ fn pump(client: TcpStream, tls: Tls) {
     let mut up: Vec<u8> = Vec::new(); // from the client, not yet taken by TLS
     let mut down: Vec<u8> = Vec::new(); // from the server, not yet written to the client
     let mut client_eof = false;
+    // `tls_ended`: the socket has no more bytes, so stop reading it. `server_eof`: TLS itself
+    // says every decrypted byte has been handed over. Only the second ends the session, so
+    // text still held inside rustls when the socket closes is not cut off.
+    let mut tls_ended = false;
     let mut server_eof = false;
+    let mut idle = Duration::from_millis(1);
     let mut close_sent = false;
     let mut chunk = [0u8; 16 * 1024];
     loop {
@@ -307,9 +312,9 @@ fn pump(client: TcpStream, tls: Tls) {
             break;
         }
         // The server's bytes, towards the client.
-        if !server_eof && conn.wants_read() && down.len() < HOLD {
+        if !tls_ended && conn.wants_read() && down.len() < HOLD {
             match conn.read_tls(&mut sock) {
-                Ok(0) => server_eof = true,
+                Ok(0) => tls_ended = true,
                 Ok(_) => {
                     moved = true;
                     if conn.process_new_packets().is_err() {
@@ -319,10 +324,10 @@ fn pump(client: TcpStream, tls: Tls) {
                     }
                 }
                 Err(e) if would_block(&e) => {}
-                Err(_) => server_eof = true,
+                Err(_) => tls_ended = true,
             }
         }
-        if down.len() < HOLD {
+        if !server_eof && down.len() < HOLD {
             match conn.reader().read(&mut chunk) {
                 Ok(0) => server_eof = true,
                 Ok(n) => {
@@ -347,8 +352,12 @@ fn pump(client: TcpStream, tls: Tls) {
         if server_eof && down.is_empty() {
             break;
         }
-        if !moved {
-            thread::sleep(Duration::from_millis(1));
+        if moved {
+            idle = Duration::from_millis(1);
+        } else {
+            // An idle session backs off so it does not wake a thousand times a second.
+            thread::sleep(idle);
+            idle = (idle * 2).min(Duration::from_millis(20));
         }
     }
     finish(&client, &sock);
