@@ -151,6 +151,9 @@ pub struct Overrides {
     /// Colors link states and addresses in what a device prints.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub highlight_keywords: Option<bool>,
+    /// Milliseconds to wait between the lines of a pasted block. 0 sends it all at once.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub paste_delay_ms: Option<u32>,
     /// Which words and addresses the highlighting colours.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub highlight_words: Option<Keywords>,

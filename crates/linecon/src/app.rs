@@ -832,6 +832,8 @@ pub struct App {
     menu_keys: menus::MenuKeys,
     renaming: Option<(Id, String)>,
     paste_confirm: Option<(PaneId, String)>,
+    /// A confirmed paste being sent a line at a time.
+    paste_job: Option<overlays::PasteJob>,
     /// An import with sessions that are already here, and their positions in it.
     pending_import: std::collections::VecDeque<(linecon_config::import::ImportResult, Vec<usize>)>,
     themes: Vec<Theme>,
@@ -1271,6 +1273,7 @@ impl App {
             menu_keys: Default::default(),
             renaming: None,
             paste_confirm: None,
+            paste_job: None,
             pending_import: std::collections::VecDeque::new(),
             themes,
             theme_preview: None,

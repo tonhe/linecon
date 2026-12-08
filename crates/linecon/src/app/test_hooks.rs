@@ -1001,6 +1001,21 @@ impl App {
         }
     }
 
+    /// Makes the next line of a paste in progress due now, and whether one is in progress.
+    pub fn paste_due_now_for_test(&mut self) -> bool {
+        match &mut self.paste_job {
+            Some(job) => {
+                job.due = std::time::Instant::now();
+                true
+            }
+            None => false,
+        }
+    }
+
+    pub fn paste_in_progress_for_test(&self) -> bool {
+        self.paste_job.is_some()
+    }
+
     pub fn tab_count_for_test(&self) -> usize {
         self.tabs().len()
     }
