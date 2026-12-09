@@ -10,7 +10,15 @@ old program left as it was.
 Nothing is published and no real release, key or secret is used. Only programs built with the
 `update-test-feed` feature read the test feed and key.
 
+The window cases (window-accept, window-skip, window-later) run the old build in its real
+window and have a driver click the update strip: Update, Restart now, Skip this version, Later.
+They run by default on Windows, where the driver is tests/desktop/windows_update.py. Elsewhere
+give a driver with --window-driver. A driver is run as `DRIVER KIND INSTALL PROGRAM PIDS` (KIND is
+accept, skip or later), with the test feed in its environment, prints PASS and FAIL lines, and
+exits 0 when every check passed.
+
 usage: python3 tests/update/self_update.py [--case NAME]... [--keep] [--skip-build OLD NEW]
+                                           [--window-driver SCRIPT]
 
 Prints one summary line, and the failing case's reports on failure. Exits 0 when every case
 passed, 1 otherwise.
@@ -41,8 +49,11 @@ START_WAIT = 180
 EXIT_WAIT = 30
 WINDOWS = sys.platform == "win32"
 MACOS = sys.platform == "darwin"
-ALL_CASES = ["update", "update-pair", "update-window-only", "wrong-key", "bad-hash", "fails-trial"]
+BASE_CASES = ["update", "update-pair", "update-window-only", "wrong-key", "bad-hash", "fails-trial"]
 WINDOWS_ONLY = {"update-pair", "update-window-only"}
+WINDOW_CASES = {"window-accept": "accept", "window-skip": "skip", "window-later": "later"}
+WINDOW_WAIT = 600
+ALL_CASES = BASE_CASES + list(WINDOW_CASES)
 
 
 class Failed(Exception):
@@ -219,9 +230,19 @@ def serve(releases):
     class Handler(BaseHTTPRequestHandler):
         def do_GET(self):
             path = self.path.split("?", 1)[0]
+            parts = path.strip("/").split("/")
+            if len(parts) == 2 and parts[0] == "_count":
+                # How many times a case's release list was asked for, for the window drivers.
+                with releases.lock:
+                    asked = sum(1 for p in releases.requests if p == f"/{parts[1]}/releases")
+                body = str(asked).encode()
+                self.send_response(200)
+                self.send_header("Content-Length", str(len(body)))
+                self.end_headers()
+                self.wfile.write(body)
+                return
             with releases.lock:
                 releases.requests.append(path)
-            parts = path.strip("/").split("/")
             files = releases.cases.get(parts[0]) if parts else None
             body = None
             if files is not None and parts[1:] == ["releases"]:
@@ -325,7 +346,7 @@ class Case:
 
     def reports(self):
         out = []
-        for path in (self.update_report, self.start_report):
+        for path in (self.update_report, self.start_report, self.folder / "window-driver.txt"):
             if path.exists():
                 out.append(f"{path.name}:")
                 out.extend(f"  {line}" for line in path.read_text(errors="replace").splitlines())
@@ -339,6 +360,37 @@ class Case:
         for name in names:
             shutil.copy2(programs / name, self.install / name)
         return {name: sha256(self.install / name) for name in names}
+
+    def run_window(self, kind, driver, program):
+        """The window driver for `kind`, against the old program set up in the install folder."""
+        pids = self.folder / "window-pids.txt"
+        env = dict(os.environ)
+        env.update(
+            LINECON_TEST_UPDATE_FEED=f"http://127.0.0.1:{self.server.server_port}/{self.name}/releases",
+            LINECON_TEST_UPDATE_KEY=self.key_a,
+            LINECON_FEED_COUNT_URL=f"http://127.0.0.1:{self.server.server_port}/_count/{self.name}",
+            NO_PROXY="127.0.0.1",
+            no_proxy="127.0.0.1",
+        )
+        command = [sys.executable, str(driver), kind, str(self.install), program, str(pids)]
+        with open(self.folder / "window-driver.txt", "wb") as output:
+            child = subprocess.Popen(
+                command, cwd=self.folder, env=env, stdin=subprocess.DEVNULL,
+                stdout=output, stderr=subprocess.STDOUT,
+            )
+            self.started.append(child.pid)
+            try:
+                code = child.wait(timeout=WINDOW_WAIT)
+            except subprocess.TimeoutExpired:
+                child.kill()
+                child.wait()
+                code = None
+        if pids.exists():
+            self.started.extend(int(p) for p in pids.read_text().split() if p.isdigit())
+        if code is None:
+            self.fail("window", f"the window driver did not finish within {WINDOW_WAIT} s")
+        if code != 0:
+            self.fail("window", f"the window driver exited {code}")
 
     def run_update(self, program):
         env = dict(os.environ)
@@ -436,6 +488,27 @@ def updates(case, old, new, start, names):
     case.no_strays()
 
 
+def window_install(case, old, program):
+    """The old program in a portable folder that already checks for updates at start."""
+    case.set_up(old, [program])
+    (case.install / "linecon.portable").write_text("")
+    data = case.install / "linecon-data"
+    data.mkdir()
+    (data / "config.toml").write_text("update_checks = true\n")
+
+
+def window_case(case, kind, old, new, driver, program):
+    """`kind` is accept, skip or later: what a driver does with the offer in the real window."""
+    window_install(case, old, program)
+    case.run_window(kind, driver, program)
+    # The files decide: a program the driver watched restart may never have been swapped.
+    want = old if kind == "skip" else new
+    if sha256(case.install / program) != sha256(want / program):
+        case.fail("swap", f"{program} is not the {'old' if kind == 'skip' else 'new'} build")
+    case.no_leftovers([program], "cleanup")
+    case.no_strays()
+
+
 def refused(case, old, guard, line, message):
     """The update must stop with `line` error `message`, and leave the old program as it was.
     Any failure names `guard`, the step that should have refused."""
@@ -461,6 +534,7 @@ def refused(case, old, guard, line, message):
 def main():
     parser = argparse.ArgumentParser(description=__doc__.split("\n\n")[0])
     parser.add_argument("--case", action="append", choices=ALL_CASES, help="run only this case")
+    parser.add_argument("--window-driver", help="the script that clicks the update strip")
     parser.add_argument("--keep", action="store_true", help="keep the scratch folder")
     parser.add_argument("--skip-build", nargs=2, metavar=("OLD", "NEW"), help="use these builds")
     args = parser.parse_args()
@@ -473,7 +547,14 @@ def main():
     passed = 0
     try:
         os_name, arch = platform_name()
-        wanted = [c for c in (args.case or ALL_CASES) if WINDOWS or c not in WINDOWS_ONLY]
+        driver = Path(args.window_driver or ROOT / "tests" / "desktop" / "windows_update.py").resolve()
+        if args.case:
+            wanted = args.case
+        else:
+            wanted = BASE_CASES + (list(WINDOW_CASES) if WINDOWS else [])
+        wanted = [c for c in wanted if WINDOWS or c not in WINDOWS_ONLY]
+        if any(c in WINDOW_CASES for c in wanted) and not driver.is_file():
+            raise Failed("setup", f"the window driver {driver} does not exist")
         if args.skip_build:
             old, new = (Path(p).resolve() for p in args.skip_build)
             check_build(old, OLD)
@@ -511,7 +592,9 @@ def main():
             current = name
             case = Case(name, scratch, server, releases, public_a, started)
             case.folder.mkdir(parents=True)
-            if name == "update":
+            if name in WINDOW_CASES:
+                window_case(case, WINDOW_CASES[name], old, new, driver, program_names()[0] if not WINDOWS else "linecon.exe")
+            elif name == "update":
                 updates(case, old, new, program_names()[0], program_names())
             elif name == "update-pair":
                 updates(case, old, new, "linecon-cli.exe", ["linecon-cli.exe", "linecon.exe"])

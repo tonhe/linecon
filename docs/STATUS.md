@@ -166,7 +166,8 @@
 - CI updates a real built program on Linux, Windows and macOS: an old test build checks, downloads, verifies,
   swaps itself (and on Windows both programs) and restarts as the new one, served from the CI machine with a key made
   for the run. A wrong key, a changed download and a new program that will not start are refused there too, and the
-  old program is left as it was (`tests/update/`, #7).
+  old program is left as it was (`tests/update/`, #7). On Windows the same check also clicks the update strip in the
+  real window: Update then Restart now, Skip this version, and Later (#25).
 - macOS releases are signed and notarized from v0.0.1-alpha.15. Fetching the ticket failed on one CI machine in two
   runs, cause unknown, and rerunning the job on a fresh machine passed.
 - The New session dialog scrolls in a short window, so Save and Cancel stay on screen.
