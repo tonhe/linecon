@@ -13,7 +13,7 @@ KIND, PROGRAM = sys.argv[1], sys.argv[2]
 results = []
 
 
-UPDATE_LEFT_OF_WHATS_NEW = 110
+UPDATE_LEFT_OF_WHATS_NEW = 55
 
 
 def check(name, ok, why=""):
