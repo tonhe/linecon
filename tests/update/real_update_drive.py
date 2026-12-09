@@ -57,21 +57,40 @@ def main():
             drive.wait("is available", 60)
         drive.shot("offer")
         check("the real feed offers an update", True)
-        drive.click("Update", nth=0)
-        drive.wait("Restart now", 180)
+        try:
+            drive.click("Update", nth=0)
+        except AssertionError:
+            # White text on the blue button is lost when the screen is read as text. The
+            # button sits just left of the "What's new" link.
+            _, x, y = drive.locate("What's")
+            drive.click_xy(x - 77, y)
+        # Releases before the Restart now button say the update starts the next time the
+        # program is opened; later ones offer the restart.
+        drive.wait("Restart now|next time", 180)
+        restart_button = "restart now" in drive.screen_text().lower()
         drive.shot("ready")
         check("it downloaded and verified the update", True)
         mid = version()
         check("the program on disk is already the new one before restart", mid != before, mid)
-        drive.click("Restart")
+        if restart_button:
+            drive.click("Restart")
+        else:
+            app.terminate()
+            app.wait(30)
+            time.sleep(1)
+            app = drive.start_app(PROGRAM)
         # The restarted program is a new process, and its window shows the new version.
         end = time.time() + 60
         new = []
         while time.time() < end and not new:
             time.sleep(1)
-            new = [p for p in pids() if p != app.pid]
+            new = [p for p in pids() if p != app.pid] if restart_button else pids()
         drive.shot("restarted")
         check("it restarted as a new process", bool(new), str(new))
+        # The restarted program removes the old file once its window is up.
+        end = time.time() + 35
+        while os.path.exists(PROGRAM + ".old") and time.time() < end:
+            time.sleep(1)
         app = None
     except Exception as e:  # report and carry on to the folder checks
         drive.shot("FAIL")
