@@ -106,12 +106,19 @@ def accept(d):
     old = app.process
     check("the offer is shown in the window", d.offer(window))
     check("it downloads and shows Restart now", d.download(window))
-    wd.press(window, "Restart now", timeout=30, shot="update-press-restart.png")
-    end = time.time() + 120
+    # The card settles into place just after its text shows, and a press that lands on the
+    # old layout does nothing (the card stays, no error). Press again while it is still there.
     new = set()
-    while time.time() < end and not new:
-        time.sleep(1)
-        new = image_pids(d.program) - before - {old}
+    end = time.time() + 120
+    for attempt in range(4):
+        wd.press(window, "Restart now", timeout=30, shot="update-press-restart.png")
+        settle = time.time() + 15
+        while time.time() < settle and not new:
+            time.sleep(1)
+            new = image_pids(d.program) - before - {old}
+        if new or time.time() > end:
+            break
+        print(f"INFO  Restart now pressed {attempt + 1} time(s), nothing started", flush=True)
     if not new:
         # What the window says tells a refused restart (an error card, the unsaved-settings
         # question) from a click that never reached the button.
