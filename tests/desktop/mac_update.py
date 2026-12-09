@@ -188,6 +188,13 @@ def accept(d):
         d.record(pid)
     check("the old program has exited", wait_exit(old, d.path), str(old))
     app.wait()
+    # The restarted program removes the old file once its window is up; stopping it sooner
+    # would leave the file behind for no reason the update is to blame for.
+    leftover = d.path + ".old"
+    end = time.time() + 30
+    while os.path.exists(leftover) and time.time() < end:
+        time.sleep(0.5)
+    check("the restarted program removes the old file", not os.path.exists(leftover), leftover)
     for pid in new:
         kill(pid)
 
