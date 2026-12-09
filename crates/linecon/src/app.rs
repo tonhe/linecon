@@ -407,6 +407,10 @@ struct PaneEntry {
     bell_flash: Option<Instant>,
     /// When the bell last flashed or asked for attention, to hold back a stream of bells.
     bell_last: Option<Instant>,
+    /// When a watched word last sent a system notification, to hold back a stream of them.
+    notify_last: Option<Instant>,
+    /// Whether the settings the pane follows ask for a system notification on a watched word.
+    notify_system: bool,
     /// The bell rang out of sight and the pane has not been seen since.
     bell_unseen: bool,
 }
@@ -898,6 +902,8 @@ pub struct App {
     last_download_dir: Option<std::path::PathBuf>,
     /// How many bells asked for a sound, counted for tests.
     bell_sounds: u32,
+    /// How many system notifications a watched word asked for, counted for tests.
+    word_notices: u32,
     /// A "Download to..." chooser that is open: the pane, row and kind it is for, and its channel.
     download_pick: Option<(
         PaneId,
@@ -1325,6 +1331,7 @@ impl App {
             revealed: None,
             last_download_dir: None,
             bell_sounds: 0,
+            word_notices: 0,
             download_pick: None,
             export_pick: None,
             frame_ctx: None,
@@ -1996,6 +2003,8 @@ impl App {
             pending_key_passphrase: None,
             bell_flash: None,
             bell_last: None,
+            notify_last: None,
+            notify_system: false,
             bell_unseen: false,
         };
         self.panes.insert(id, entry);

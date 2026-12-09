@@ -79,6 +79,7 @@ inheritable! {
     encoding: Encoding = Encoding::Utf8;
     highlight_keywords: bool = false;
     notify_words: bool = false;
+    notify_system: bool = false;
     paste_delay_ms: u32 = 0;
     plain_colours: bool = false;
     highlight_words: Keywords = Keywords::default();

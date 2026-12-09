@@ -17409,6 +17409,71 @@ fn a_watched_word_in_a_background_tab_marks_the_tab_only_when_asked() {
     assert_eq!(watched(false), (false, false), "off by default");
 }
 
+/// Sets up a watched word, the tab flag and the system notification, with the device out of
+/// sight, and returns the harness and the device's pane.
+fn watched_word_setup(
+    flag: bool,
+    system: bool,
+    hidden: bool,
+) -> (Harness<'static, App>, crate::app::PaneId) {
+    let mut h = harness(App::new(location()));
+    h.run_steps(3);
+    let root = &mut h.state_mut().config_mut_for_test().settings;
+    root.notify_words = Some(flag);
+    root.notify_system = Some(system);
+    let mut words = linecon_config::Keywords::default();
+    words.added.push(linecon_config::CustomKeyword {
+        word: "Panic".into(),
+        group: linecon_config::KeywordGroup::Bad,
+    });
+    root.highlight_words = Some(words);
+    let pane = open_bell_device(&mut h);
+    if hidden {
+        h.state_mut().add_demo_tab("in front", None, b"");
+        h.run_steps(3);
+    }
+    (h, pane)
+}
+
+/// A watched word out of sight asks for one system notification, and only when that setting and
+/// the tab flag are both on (#706).
+#[test]
+fn a_watched_word_out_of_sight_sends_a_system_notification_only_when_asked() {
+    let sent = |flag: bool, system: bool| {
+        let (mut h, pane) = watched_word_setup(flag, system, true);
+        h.state_mut()
+            .device_sends_for_test(pane, b"kernel PANIC: oops\r\n");
+        h.run_steps(3);
+        h.state().word_notices_for_test()
+    };
+    assert_eq!(sent(true, true), 1, "on");
+    assert_eq!(sent(true, false), 0, "off by default");
+    assert_eq!(sent(false, true), 0, "needs the tab flag");
+    assert_eq!(sent(false, false), 0, "both off");
+}
+
+/// A word in the tab in front, in the focused window, is already seen, so it does not notify.
+#[test]
+fn a_watched_word_in_sight_sends_no_system_notification() {
+    let (mut h, pane) = watched_word_setup(true, true, false);
+    h.state_mut()
+        .device_sends_for_test(pane, b"kernel PANIC: oops\r\n");
+    h.run_steps(3);
+    assert_eq!(h.state().word_notices_for_test(), 0);
+}
+
+/// A stream of hits sends one notification for a session, not one per line.
+#[test]
+fn a_stream_of_watched_words_sends_one_system_notification() {
+    let (mut h, pane) = watched_word_setup(true, true, true);
+    for _ in 0..3 {
+        h.state_mut()
+            .device_sends_for_test(pane, b"kernel PANIC: oops\r\n");
+        h.run_steps(3);
+    }
+    assert_eq!(h.state().word_notices_for_test(), 1);
+}
+
 #[test]
 fn with_the_bell_off_a_background_tab_is_not_marked() {
     let mut h = harness(App::new(location()));

@@ -320,3 +320,10 @@ Bigger Text, Smaller Text and Reset Text Size use the app modifier with +, - and
 macOS), so Ctrl+Shift+Minus no longer reaches the device on Windows and Linux. The device still gets 0x1F (Ctrl+_,
 undo in emacs) from Ctrl+/ and from Ctrl+Minus, as xterm sends it. The text size changes for one window for this run
 and is never saved.
+
+## 2026-12-09: System notification for a watched word
+
+A watched word can also show a desktop notification, through notify-rust (the pure Rust backend on Linux, the system
+notification centre on macOS and Windows). It is a separate setting from the tab flag, off by default, and only works
+while the tab flag is on. The text names the session and never the device's output. One notification per session
+every 10 seconds. If the system has no notification service, the failure is printed once and nothing else changes.

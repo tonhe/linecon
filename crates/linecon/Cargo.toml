@@ -32,6 +32,7 @@ getrandom = "0.4"
 zeroize = "1"
 time = { version = "0.3", features = ["formatting", "local-offset", "macros"] }
 fontdb = { version = "0.24", default-features = false, features = ["std", "fs", "fontconfig"] }
+notify-rust = { version = "4", default-features = false, features = ["z"] }
 
 [dev-dependencies]
 linecon-engine = { path = "../linecon-engine", features = ["test-hooks"] }

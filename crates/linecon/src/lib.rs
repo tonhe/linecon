@@ -22,6 +22,7 @@ mod key_passphrases;
 mod keys;
 mod mcp;
 mod native_menu;
+mod notify;
 mod openssh_keys;
 mod pane;
 mod serial_ports;
