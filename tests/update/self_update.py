@@ -12,8 +12,8 @@ Nothing is published and no real release, key or secret is used. Only programs b
 
 The window cases (window-accept, window-skip, window-later) run the old build in its real
 window and have a driver click the update strip: Update, Restart now, Skip this version, Later.
-They run by default on Windows, where the driver is tests/desktop/windows_update.py. Elsewhere
-give a driver with --window-driver. A driver is run as `DRIVER KIND INSTALL PROGRAM PIDS` (KIND is
+They run by default on Windows and macOS, where the driver is tests/desktop/windows_update.py or
+tests/desktop/mac_update.py. On Linux give a driver with --window-driver. A driver is run as `DRIVER KIND INSTALL PROGRAM PIDS` (KIND is
 accept, skip or later), with the test feed in its environment, prints PASS and FAIL lines, and
 exits 0 when every check passed.
 
@@ -547,11 +547,12 @@ def main():
     passed = 0
     try:
         os_name, arch = platform_name()
-        driver = Path(args.window_driver or ROOT / "tests" / "desktop" / "windows_update.py").resolve()
+        default_driver = "windows_update.py" if WINDOWS else "mac_update.py"
+        driver = Path(args.window_driver or ROOT / "tests" / "desktop" / default_driver).resolve()
         if args.case:
             wanted = args.case
         else:
-            wanted = BASE_CASES + (list(WINDOW_CASES) if WINDOWS else [])
+            wanted = BASE_CASES + (list(WINDOW_CASES) if WINDOWS or MACOS else [])
         wanted = [c for c in wanted if WINDOWS or c not in WINDOWS_ONLY]
         if any(c in WINDOW_CASES for c in wanted) and not driver.is_file():
             raise Failed("setup", f"the window driver {driver} does not exist")

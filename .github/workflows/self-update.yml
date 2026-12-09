@@ -66,6 +66,12 @@ jobs:
       - name: Window driver packages (Windows)
         if: steps.relevant.outputs.run == 'yes' && runner.os == 'Windows'
         run: python -m pip install --quiet pywinauto==0.6.9 pillow
+      - name: Window driver packages (macOS)
+        if: steps.relevant.outputs.run == 'yes' && runner.os == 'macOS'
+        run: |
+          python3 -m venv "$RUNNER_TEMP/update-venv"
+          "$RUNNER_TEMP/update-venv/bin/pip" install --quiet pyobjc-framework-Quartz==13.1
+          echo "$RUNNER_TEMP/update-venv/bin" >> "$GITHUB_PATH"
       - name: A real update, and the refusals
         if: steps.relevant.outputs.run == 'yes'
         run: |
