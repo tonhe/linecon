@@ -23,7 +23,9 @@ def free_port():
 
 
 def find(name):
-    for d in (r"C:\Windows\System32\OpenSSH", "/usr/sbin", "/usr/bin"):
+    # LINECON_OPENSSH_DIR: a folder with sshd and ssh-keygen (CI unpacks the Win32-OpenSSH zip there)
+    extra = os.environ.get("LINECON_OPENSSH_DIR")
+    for d in ([extra] if extra else []) + [r"C:\Windows\System32\OpenSSH", "/usr/sbin", "/usr/bin"]:
         for ext in ("", ".exe"):
             p = os.path.join(d, name + ext)
             if os.path.exists(p):
