@@ -28,6 +28,7 @@ from pywinauto import Application, keyboard, mouse
 
 from fake_device import FakeDevice
 import local_sshd
+from text_match import hits
 
 SENTINEL = "stale-clipboard-value"
 BLOCK = ["alpha beta gamma", "delta epsilon"]
@@ -125,9 +126,9 @@ def connect(window, url, timeout=15):
 def wait_text(window, needle, timeout=20):
     end = time.time() + timeout
     while time.time() < end:
-        hits = [t for t in texts(window) if needle.lower() in t.lower()]
-        if hits:
-            return hits
+        found = hits(texts(window), needle)
+        if found:
+            return found
         time.sleep(0.5)
     return []
 
@@ -136,7 +137,7 @@ def wait_gone(window, needle, timeout=15):
     """Waits until no element's text contains the needle. False on timeout."""
     end = time.time() + timeout
     while time.time() < end:
-        if not [t for t in texts(window) if needle.lower() in t.lower()]:
+        if not hits(texts(window), needle):
             return True
         time.sleep(0.3)
     return False
@@ -268,7 +269,7 @@ def ssh_checks(window, device, sshd, user):
     ended = wait_text(window, "Session ended")
     device.record("cancelling the password prompt ends the session", bool(ended))
     if not ended:
-        still = [t for t in texts(window) if "password" in t.lower()]
+        still = hits(texts(window), "password")
         print(f"INFO  after Escape: password prompt {'still up' if still else 'gone'}; cursor {cursor()}", flush=True)
         print("INFO  texts at failure:", texts(window)[:80], flush=True)
         screenshot("press-password-cancel-no-end.png")
@@ -295,7 +296,7 @@ def ssh_checks(window, device, sshd, user):
     connect(window, url)
     prompt = wait_text(window, "password")
     device.record("a remembered host key goes straight to the password prompt", bool(prompt), f": {prompt[:1]}")
-    again = [t for t in texts(window) if "new host key" in t.lower()]
+    again = hits(texts(window), "new host key")
     device.record("a remembered host key shows no card", not again)
 
 
