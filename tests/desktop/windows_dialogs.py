@@ -181,29 +181,49 @@ def press(window, title, timeout=20, shot=None):
 
 
 def press_until(window, title, done, settle=8, shot=None):
-    """Presses the button, and if `done()` does not come true, tries again another way in.
+    """Presses the button without the pointer first, and checks `done()` after each way in.
 
-    A pointer press on a card sometimes does nothing: no error, the card stays. So after the
-    mouse, try the button's own accessibility action, then Space, then Enter, until `done()`
-    holds. The INFO lines say which way in worked.
+    The pointer is the unreliable way in here: on the CI desktop a press on a card sometimes
+    does nothing, and once it started the program's restart (the Restart now button next to
+    Later). The button's own accessibility action cannot land on a neighbour, so try that
+    first, then Space, then Enter, and the mouse last. The INFO lines say which one worked.
     """
-    press(window, title, timeout=30, shot=shot)
-    if done(settle):
-        return
     button = window.child_window(title=title, control_type="Button")
-    for way in ("invoke", "space", "enter"):
+    end = time.time() + 30
+    last = None
+    while time.time() < end:
+        try:
+            if button.exists() and button.is_enabled() and button.is_visible():
+                break
+        except Exception as e:
+            last = e
+        time.sleep(0.3)
+    else:
+        screenshot(shot or f"press-{title.replace(' ', '-')}-failed.png")
+        raise RuntimeError(f"button {title!r} never became available ({last})")
+    time.sleep(0.7)
+    for way in ("invoke", "space", "enter", "mouse"):
         try:
             if way == "invoke":
                 button.invoke()
+            elif way == "mouse":
+                rect = button.rectangle()
+                centre = rect.mid_point()
+                print(f"INFO  {title!r}: mouse at {centre.x},{centre.y} of {rect}", flush=True)
+                mouse.move(coords=(centre.x, centre.y))
+                time.sleep(0.3)
+                mouse.click(coords=(centre.x, centre.y))
             else:
                 button.set_focus()
                 button.type_keys("{SPACE}" if way == "space" else "{ENTER}")
-            print(f"INFO  {title!r}: the mouse did nothing, tried {way}", flush=True)
         except Exception as e:
             print(f"INFO  {title!r}: could not {way}: {e}", flush=True)
             continue
         if done(settle):
+            print(f"INFO  {title!r}: {way} worked", flush=True)
             return
+        print(f"INFO  {title!r}: {way} did nothing", flush=True)
+    screenshot(shot or f"press-{title.replace(' ', '-')}-failed.png")
 
 
 def accepted(sshd):
