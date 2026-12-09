@@ -66,9 +66,21 @@ changes to the code was made in turn and the check failed at the step named:
 | The signature is not checked | `verify` in `wrong-key` |
 | The checksum is not checked | `verify` in `bad-hash` |
 
+## A real update from a real release (Linux)
+
+    python3 tests/update/real_update_linux.py v0.0.1-alpha.35 v0.0.1-alpha.36
+
+Downloads the old release's Linux program into a scratch folder, runs it in the `tests/gui` desktop
+container (8 GB cap, empty home, host network), answers the first-run question, takes the update the
+real GitHub feed offers through the real window (offer, download, verify, Restart), and checks that
+the program on disk is byte for byte the new release's file, no `.old` is left and a new process
+started. It needs `gh`, Docker and the network, so CI does not run it: run it once per release,
+after the tag. A release build cannot be pointed at a test feed, so a refused signature on a real
+install is the `wrong-key` case above, run on a test build of the same source.
+
 ## What is still checked by hand
 
 - The macOS app bundle. CI updates the bare program; replacing `linecon0.app` is checked by hand
   before a release.
-- Real GitHub hosting and TLS. The feed here is plain HTTP on this machine.
+- Real GitHub hosting and TLS in CI. The feed here is plain HTTP on this machine. `real_update_linux.py` covers it on Linux by hand.
 - The update prompt clicked by a person: the offer, the progress bar, Restart now.
