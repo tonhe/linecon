@@ -14,6 +14,7 @@ results = []
 
 
 UPDATE_LEFT_OF_WHATS_NEW = 55
+RESTART_LEFT_OF_LATER = 81
 
 
 def check(name, ok, why=""):
@@ -50,10 +51,20 @@ def click_update():
         drive.click_xy(x - UPDATE_LEFT_OF_WHATS_NEW, y)
 
 
+def click_restart():
+    """Restart now is light text on a fill too, so click just left of Later."""
+    try:
+        drive.click("Restart", nth=0, timeout=3)
+    except AssertionError:
+        drive.shot("restart-fallback")
+        _, x, y = drive.locate("Later", nth=-1)
+        drive.click_xy(x - RESTART_LEFT_OF_LATER, y)
+
+
 def download():
     click_update()
     try:
-        drive.wait("Restart now", 240)
+        drive.wait("is ready", 240)
         return True
     except AssertionError:
         return False
@@ -92,10 +103,10 @@ def main():
             time.sleep(2)
             check("the skipped version is not offered again", restart_quiet())
         else:
-            check("it downloads and shows Restart now", download())
+            check("it downloads and shows the ready card", download())
             drive.shot(f"{KIND}-ready")
             if KIND == "accept":
-                drive.click("Restart")
+                click_restart()
                 end = time.time() + 90
                 new = set()
                 while time.time() < end and not new:
