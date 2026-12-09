@@ -118,11 +118,20 @@ jobs:
         if: runner.os == 'Windows'
         shell: bash
         run: python tests/desktop/windows_launch.py target/release/linecon.exe launch-screen.png
-      - name: Install OpenSSH server (for the dialog checks, Windows)
+      - name: Get an OpenSSH server (for the dialog checks, Windows)
         if: runner.os == 'Windows'
         shell: pwsh
         timeout-minutes: 8
-        run: Add-WindowsCapability -Online -Name OpenSSH.Server~~~~0.0.1.0
+        # No Windows Update: use the copy the image ships, or a pinned Win32-OpenSSH zip.
+        run: |
+          if (Test-Path "$env:SystemRoot\System32\OpenSSH\sshd.exe") { Write-Host "image ships sshd"; exit 0 }
+          $url = "https://github.com/PowerShell/Win32-OpenSSH/releases/download/v9.8.3.0p2-Preview/OpenSSH-Win64.zip"
+          $zip = Join-Path $env:RUNNER_TEMP "OpenSSH-Win64.zip"
+          Invoke-WebRequest -Uri $url -OutFile $zip -TimeoutSec 120
+          $sum = (Get-FileHash $zip -Algorithm SHA256).Hash.ToLower()
+          if ($sum -ne "0ca131f3a78f404dc819a6336606caec0db1663a692ccc3af1e90232706ada54") { throw "OpenSSH zip checksum mismatch: $sum" }
+          Expand-Archive $zip -DestinationPath $env:RUNNER_TEMP -Force
+          "LINECON_OPENSSH_DIR=$(Join-Path $env:RUNNER_TEMP 'OpenSSH-Win64')" | Out-File -Append -Encoding utf8 $env:GITHUB_ENV
       - name: Real dialog and mouse checks in the real window (Windows)
         if: runner.os == 'Windows'
         shell: bash
