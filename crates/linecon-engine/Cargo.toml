@@ -6,6 +6,10 @@ edition.workspace = true
 license.workspace = true
 repository.workspace = true
 
+[features]
+# Test builds only: lets a test lengthen the relay's header wait. Only dev-dependencies turn it on.
+test-hooks = []
+
 [dependencies]
 zeroize = { version = "1", features = ["std"] }
 sha2 = "0.11"
