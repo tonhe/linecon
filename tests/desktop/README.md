@@ -51,7 +51,7 @@ neither, and prints where it clicked and the tail of the sshd log.
 | Password prompt: cancel logs nothing in, typed password logs in | automated | automated |
 | Drag select, double-click a word, click elsewhere clears | automated | automated |
 | Paste, multi-line paste warning | yes (Shift+Insert, card answered) | yes (Cmd+V, card answered) |
-| Update offer | by hand (covered by the headless UI tests) | by hand |
+| Update offer, Update, Restart now, Skip, Later | automated (`tests/update/self_update.py`, window cases) | by hand |
 
 Results are judged by exact clipboard contents, screen reader names and the server's own log of
 logins. Screenshots are evidence only. Drag anchors about 6 px late (linecon #92), so the drag
