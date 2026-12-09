@@ -153,8 +153,12 @@ jobs:
       - name: Menu bar and shortcuts in the real window (macOS)
         if: runner.os == 'macOS'
         run: '"$RUNNER_TEMP/dialogs-venv/bin/python" tests/desktop/mac_menus.py target/release/linecon menus-screen.png'
+      # The screenshots are evidence only. A lost connection to the artifact service
+      # (ENOTFOUND on CreateArtifact) must not fail a run whose tests all passed. The
+      # Package upload below stays strict: the release needs those files.
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         if: always()
+        continue-on-error: true
         with:
           name: screen-${{ matrix.name }}
           path: |
