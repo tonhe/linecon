@@ -944,6 +944,14 @@ fn terminal_rows(
     );
     toggle_row!(
         ui,
+        "Also show a system notification for it",
+        r.notify_system,
+        o.notify_system,
+        chrome,
+        changed
+    );
+    toggle_row!(
+        ui,
         "Highlight states and addresses",
         r.highlight_keywords,
         o.highlight_keywords,

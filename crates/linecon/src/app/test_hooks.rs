@@ -1167,6 +1167,11 @@ impl App {
         self.bell_sounds
     }
 
+    /// How many system notifications a watched word asked for.
+    pub fn word_notices_for_test(&self) -> u32 {
+        self.word_notices
+    }
+
     /// Whether the bell has flashed any pane.
     pub fn bell_flashed_for_test(&self) -> bool {
         self.panes.values().any(|e| e.bell_last.is_some())

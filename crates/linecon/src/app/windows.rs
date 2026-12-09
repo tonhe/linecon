@@ -7,6 +7,8 @@ use egui::{Pos2, Vec2};
 const BELL_FLASH: Duration = Duration::from_millis(150);
 /// A stream of bells flashes once in this long.
 const BELL_GAP: Duration = Duration::from_secs(1);
+/// A stream of watched words sends at most one system notification for a session this often.
+const NOTIFY_GAP: Duration = Duration::from_secs(10);
 /// The least width the terminal keeps when the file browser is open.
 const MIN_TERMINAL_WIDTH: f32 = 200.0;
 
@@ -296,6 +298,7 @@ impl App {
                 } else {
                     Vec::new()
                 };
+                entry.notify_system = resolved.notify_words.value && resolved.notify_system.value;
                 let mut watch = entry.pane.shared.watch.lock().unwrap();
                 if *watch != words {
                     *watch = words;
@@ -310,6 +313,16 @@ impl App {
                 entry.bell_unseen = true;
                 if !attention.contains(&window) {
                     attention.push(window);
+                }
+                if entry.notify_system
+                    && entry
+                        .notify_last
+                        .is_none_or(|last| now - last >= NOTIFY_GAP)
+                {
+                    entry.notify_last = Some(now);
+                    self.word_notices += 1;
+                    #[cfg(not(test))]
+                    crate::notify::word_seen(&entry.pane.spec.name);
                 }
             }
             if seen {

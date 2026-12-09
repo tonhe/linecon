@@ -322,6 +322,10 @@ pub struct Overrides {
     /// a session that is out of sight.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub notify_words: Option<bool>,
+    /// Also shows a system notification for a watched word in a session that is out of sight.
+    /// Needs `notify_words`.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub notify_system: Option<bool>,
     /// Milliseconds to wait between the lines of a pasted block. 0 sends it all at once.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub paste_delay_ms: Option<u32>,
@@ -1054,6 +1058,21 @@ mod tests {
         assert!(!c.sort_by_name(None), "already in order");
         assert!(c.move_node(d, None, 0));
         assert_eq!(c.index_in_parent(d), Some(0));
+    }
+
+    /// The system notification for a watched word is off until chosen, and is only written once set.
+    #[test]
+    fn notify_system_setting_round_trips() {
+        let default = crate::encode(&Config::default()).unwrap();
+        assert!(!default.contains("notify_system"), "{default}");
+        let mut on = Config::default();
+        on.settings.notify_system = Some(true);
+        let text = crate::encode(&on).unwrap();
+        assert!(text.contains("notify_system = true"), "{text}");
+        let back: Config = toml::from_str(&text).unwrap();
+        assert_eq!(back.settings.notify_system, Some(true));
+        let old: Config = toml::from_str("next_id = 1").unwrap();
+        assert_eq!(old.settings.notify_system, None);
     }
 
     /// The bell setting is only written once changed, so a file stays the same until then.
