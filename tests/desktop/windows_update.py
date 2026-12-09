@@ -111,7 +111,24 @@ def accept(d):
     new = set()
     end = time.time() + 120
     for attempt in range(4):
-        wd.press(window, "Restart now", timeout=30, shot="update-press-restart.png")
+        if attempt == 0:
+            wd.press(window, "Restart now", timeout=30, shot="update-press-restart.png")
+        else:
+            # The pointer did nothing: try the button's own accessibility action, then the
+            # keyboard, so the log says which way in works.
+            button = window.child_window(title="Restart now", control_type="Button")
+            try:
+                if attempt == 1:
+                    button.invoke()
+                elif attempt == 2:
+                    button.set_focus()
+                    button.type_keys("{SPACE}")
+                else:
+                    button.set_focus()
+                    button.type_keys("{ENTER}")
+                print(f"INFO  attempt {attempt + 1} used {('invoke', 'space', 'enter')[attempt - 1]}", flush=True)
+            except Exception as e:
+                print(f"INFO  attempt {attempt + 1} could not act: {e}", flush=True)
         settle = time.time() + 15
         while time.time() < settle and not new:
             time.sleep(1)
