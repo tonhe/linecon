@@ -2653,7 +2653,7 @@ dependencies = [
  "linecon-config",
  "linecon-engine",
  "muda",
- "objc2 0.5.3",
+ "objc2 0.6.5",
  "plist",
  "pollster",
  "rcgen",
