@@ -34,7 +34,9 @@ screen reader text and clicks it: Update then Restart now (accept), Skip this ve
 Update then Later (later). The script then checks the files: the new build on disk for accept
 and later, the old one for skip, and nothing left behind.
 
-They run by default on Windows, with `tests/desktop/windows_update.py`. On Linux, rehearse the
+They run by default on Windows, with `tests/desktop/windows_update.py`, and on macOS, with
+`tests/desktop/mac_update.py` (System Events; it runs the plain test binary, and swapping the signed
+`.app` bundle stays a hand check because it needs Apple's notarization verdict). On Linux, rehearse the
 same flow in the virtual screen (needs docker):
 
     python3 tests/update/self_update.py --case window-accept --window-driver tests/update/window_linux.py
