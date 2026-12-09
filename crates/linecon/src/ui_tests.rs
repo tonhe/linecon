@@ -6228,7 +6228,15 @@ fn the_window_comes_back_as_it_was_left_without_connecting() {
     let mut h = harness(app);
     h.run();
     h.get_by_label("Open lab-sw1 and lab-sw2 again").click();
-    h.run();
+    // Each of the three connections is reported by the engine thread, and each report wakes
+    // the window for another frame. Every session in the test run shares that one thread, so
+    // while another test holds it the reports arrive spread over more frames than `run` allows.
+    // Run again until the window stops asking for frames, for as long as the engine is busy.
+    let mut patience = crate::test_wait::Patience::new(std::time::Duration::from_secs(10));
+    while h.run_ok().is_none() {
+        assert!(patience.left(), "the window never stopped redrawing");
+        std::thread::sleep(std::time::Duration::from_millis(10));
+    }
     assert_eq!(
         h.state().tab_count_for_test(),
         3,
