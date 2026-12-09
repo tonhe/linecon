@@ -136,6 +136,35 @@ fn opt_out_of_system_window_tabs() {
     }
 }
 
+#[cfg(all(test, target_os = "macos"))]
+mod system_tabs_tests {
+    use objc2::runtime::Bool;
+    use objc2::{class, msg_send};
+
+    fn allowed() -> bool {
+        #[link(name = "AppKit", kind = "framework")]
+        extern "C" {}
+        // SAFETY: a class method on NSWindow that takes nothing and returns a BOOL.
+        let allowed: Bool = unsafe { msg_send![class!(NSWindow), allowsAutomaticWindowTabbing] };
+        allowed.as_bool()
+    }
+
+    #[test]
+    fn opting_out_turns_off_the_system_tab_bar() {
+        // The system default is on; turn it on first so the test fails if the opt-out does nothing.
+        // SAFETY: a class method on NSWindow that takes one BOOL and returns nothing.
+        unsafe {
+            let _: () = msg_send![class!(NSWindow), setAllowsAutomaticWindowTabbing: Bool::YES];
+        }
+        assert!(allowed());
+        super::opt_out_of_system_window_tabs();
+        assert!(
+            !allowed(),
+            "windows would still merge into a system tab bar"
+        );
+    }
+}
+
 fn viewport() -> egui::ViewportBuilder {
     egui::ViewportBuilder::default()
         .with_title("linecon0")
