@@ -180,6 +180,32 @@ def press(window, title, timeout=20, shot=None):
     raise RuntimeError(f"button {title!r} never became available")
 
 
+def press_until(window, title, done, settle=8, shot=None):
+    """Presses the button, and if `done()` does not come true, tries again another way in.
+
+    A pointer press on a card sometimes does nothing: no error, the card stays. So after the
+    mouse, try the button's own accessibility action, then Space, then Enter, until `done()`
+    holds. The INFO lines say which way in worked.
+    """
+    press(window, title, timeout=30, shot=shot)
+    if done(settle):
+        return
+    button = window.child_window(title=title, control_type="Button")
+    for way in ("invoke", "space", "enter"):
+        try:
+            if way == "invoke":
+                button.invoke()
+            else:
+                button.set_focus()
+                button.type_keys("{SPACE}" if way == "space" else "{ENTER}")
+            print(f"INFO  {title!r}: the mouse did nothing, tried {way}", flush=True)
+        except Exception as e:
+            print(f"INFO  {title!r}: could not {way}: {e}", flush=True)
+            continue
+        if done(settle):
+            return
+
+
 def accepted(sshd):
     return sshd.output().count("Accepted password")
 

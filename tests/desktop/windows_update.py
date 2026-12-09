@@ -163,7 +163,7 @@ def wait_exit(pid, program, seconds=60):
 def skip(d):
     app, window = d.start()
     check("the offer is shown in the window", d.offer(window))
-    wd.press(window, "Skip this version", timeout=30, shot="update-press-skip.png")
+    wd.press_until(window, "Skip this version", lambda t: wd.wait_gone(window, OFFER, t), shot="update-press-skip.png")
     check("the offer goes away", wd.wait_gone(window, OFFER, 15))
     time.sleep(2)
     d.stop(app)
@@ -179,7 +179,7 @@ def later(d):
     check("the offer is shown in the window", d.offer(window))
     check("it downloads and shows Restart now", d.download(window))
     print(f"INFO  before Later: started {app.process}, running {sorted(image_pids(d.program))}", flush=True)
-    wd.press(window, "Later", timeout=30, shot="update-press-later.png")
+    wd.press_until(window, "Later", lambda t: wd.wait_gone(window, "Restart now", t), shot="update-press-later.png")
     print(f"INFO  after Later: running {sorted(image_pids(d.program))}", flush=True)
     check("the ready card goes away", wd.wait_gone(window, "Restart now", 15))
     time.sleep(2)
