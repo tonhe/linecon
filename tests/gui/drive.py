@@ -428,13 +428,16 @@ def finder():
 
 @step("the menu row opens About and shows the version")
 def menus():
-    click("File", 0)
-    wait("Global settings")
-    shot("menu-file")
-    click("About", 0)
-    wait("MIT licensed")
-    shot("about")
-    key("Escape")
+    try:
+        click("Help", 0)
+        wait("About")
+        shot("menu-help")
+        click("About", 0)
+        wait("MIT licensed")
+        shot("about")
+    finally:
+        # A step that fails with a menu open must not eat the first key of the next one.
+        key("Escape")
     gone("MIT licensed")
 
 
