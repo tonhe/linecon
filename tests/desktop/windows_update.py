@@ -196,6 +196,14 @@ def main():
     try:
         {"accept": accept, "skip": skip, "later": later}[kind](d)
     except Exception as e:
+        # Whether the program is still running and what windows the desktop has tells a closed
+        # or crashed program from one whose window changed its title.
+        try:
+            from pywinauto import Desktop
+            titles = [w.window_text() for w in Desktop(backend="uia").windows()]
+            print(f"INFO  {program} running: {sorted(image_pids(program))}; windows: {titles[:30]}", flush=True)
+        except Exception as e2:
+            print(f"INFO  could not list windows: {e2}", flush=True)
         wd.screenshot(f"update-{kind}-failed.png")
         check(f"the {kind} case ran", False, f"{type(e).__name__}: {e}"[:500])
     return 0 if all(results) else 1
