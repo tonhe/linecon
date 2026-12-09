@@ -6228,7 +6228,15 @@ fn the_window_comes_back_as_it_was_left_without_connecting() {
     let mut h = harness(app);
     h.run();
     h.get_by_label("Open lab-sw1 and lab-sw2 again").click();
-    h.run();
+    // Each of the three connections is reported by the engine thread, and each report wakes
+    // the window for another frame. Every session in the test run shares that one thread, so
+    // while another test holds it the reports arrive spread over more frames than `run` allows.
+    // Run again until the window stops asking for frames, for as long as the engine is busy.
+    let mut patience = crate::test_wait::Patience::new(std::time::Duration::from_secs(10));
+    while h.run_ok().is_none() {
+        assert!(patience.left(), "the window never stopped redrawing");
+        std::thread::sleep(std::time::Duration::from_millis(10));
+    }
     assert_eq!(
         h.state().tab_count_for_test(),
         3,
@@ -14594,6 +14602,52 @@ fn sheet_gives_the_keyboard_back() {
     h.event(egui::Event::Text("b".into()));
     h.run_steps(2);
     assert_eq!(received_until(&mut h, &rx, 2), b"ab");
+}
+
+#[test]
+fn sheet_gives_every_key_back_after_a_name_was_typed() {
+    use egui::accesskit::Role;
+    let (mut h, id, rx) = open_recorded_session();
+    // A second session is open and in front. The sheet is for the first one, from its row.
+    let (port2, rx2) = recording_peer();
+    let other = h
+        .state_mut()
+        .config
+        .add_session(
+            None,
+            "second",
+            Target {
+                protocol: Protocol::Raw,
+                host: "127.0.0.1".into(),
+                port: Some(port2),
+                line: String::new(),
+            },
+        )
+        .unwrap();
+    h.run_steps(3);
+    h.state_mut().open_saved_for_test(other);
+    for _ in 0..30 {
+        h.step();
+        std::thread::sleep(std::time::Duration::from_millis(20));
+    }
+    off_tab_row(&h, egui_kittest::kittest::By::new().label("bench")).click_secondary();
+    h.run_steps(3);
+    h.get_by_label("Session Settings").click();
+    h.run_steps(4);
+    assert_eq!(h.state().settings_open_for_test(), Some(Some(id)));
+    row_control(&h, Role::TextInput, "Name").click();
+    h.run_steps(2);
+    row_control(&h, Role::TextInput, "Name").type_text("core-router");
+    h.run_steps(3);
+    h.key_press(egui::Key::Escape);
+    // Only the frames the program asks for: a person types after an idle gap, so the first key
+    // meets whatever the last asked-for frame left behind.
+    h.run();
+    assert_eq!(h.state().settings_open_for_test(), None);
+    h.event(egui::Event::Text("show".into()));
+    h.step();
+    drop(rx);
+    assert_eq!(received_until(&mut h, &rx2, 4), b"show", "a key was lost");
 }
 
 #[test]
