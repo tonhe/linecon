@@ -153,7 +153,9 @@ run = {}
 def osascript(source):
     done = subprocess.run(["osascript", "-e", source], capture_output=True, text=True)
     if done.returncode != 0:
-        if "-1719" in done.stderr:
+        # -1719: no such menu or window. -1728: "Can't get" it by name, which is also what
+        # System Events says while a window is mid-minimize. Both mean "not there (yet)".
+        if "-1719" in done.stderr or "-1728" in done.stderr:
             raise Missing(done.stderr.strip()[:300])
         if "assistive" in done.stderr or "-25211" in done.stderr:
             raise Unusable("this shell has no Accessibility access, so it cannot read the menus")
@@ -259,7 +261,7 @@ def wait_for(read, wanted, timeout=10):
             seen = read()
             gone = None
         except Missing as error:
-            # The menu or window is not there yet (error -1719): keep looking until time is up.
+            # The menu or window is not there yet (error -1719 or -1728): keep looking until time is up.
             seen, gone = None, error
         if gone is None and seen == wanted:
             return seen
