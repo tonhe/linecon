@@ -161,6 +161,11 @@ def press(window, title, timeout=20, shot=None):
         try:
             if button.exists() and button.is_enabled() and button.is_visible():
                 rect = button.rectangle()
+                # A card settles into place after it shows, and its buttons move: Later and
+                # Restart now sit side by side. Press only once the button has held still.
+                time.sleep(0.7)
+                if button.rectangle() != rect:
+                    continue
                 centre = rect.mid_point()
                 mouse.move(coords=(centre.x, centre.y))
                 time.sleep(0.3)
