@@ -104,8 +104,8 @@ def locate(text, nth=-1, timeout=12):
     raise AssertionError(f"could not find {text!r} to click; screen: {screen_text()[:300]}")
 
 
-def click(text, nth=-1, button=1, repeat=1):
-    _, x, y = locate(text, nth)
+def click(text, nth=-1, button=1, repeat=1, timeout=12):
+    _, x, y = locate(text, nth, timeout)
     click_xy(x, y, button, repeat)
 
 

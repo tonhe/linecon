@@ -161,6 +161,11 @@ def press(window, title, timeout=20, shot=None):
         try:
             if button.exists() and button.is_enabled() and button.is_visible():
                 rect = button.rectangle()
+                # A card settles into place after it shows, and its buttons move: Later and
+                # Restart now sit side by side. Press only once the button has held still.
+                time.sleep(0.7)
+                if button.rectangle() != rect:
+                    continue
                 centre = rect.mid_point()
                 mouse.move(coords=(centre.x, centre.y))
                 time.sleep(0.3)
@@ -173,6 +178,52 @@ def press(window, title, timeout=20, shot=None):
     print(f"INFO  no button {title!r} after {timeout}s ({last}); elements: {names[:80]}", flush=True)
     screenshot(shot or f"press-{title.replace(' ', '-')}-failed.png")
     raise RuntimeError(f"button {title!r} never became available")
+
+
+def press_until(window, title, done, settle=8, shot=None):
+    """Presses the button without the pointer first, and checks `done()` after each way in.
+
+    The pointer is the unreliable way in here: on the CI desktop a press on a card sometimes
+    does nothing, and once it started the program's restart (the Restart now button next to
+    Later). The button's own accessibility action cannot land on a neighbour, so try that
+    first, then Space, then Enter, and the mouse last. The INFO lines say which one worked.
+    """
+    button = window.child_window(title=title, control_type="Button")
+    end = time.time() + 30
+    last = None
+    while time.time() < end:
+        try:
+            if button.exists() and button.is_enabled() and button.is_visible():
+                break
+        except Exception as e:
+            last = e
+        time.sleep(0.3)
+    else:
+        screenshot(shot or f"press-{title.replace(' ', '-')}-failed.png")
+        raise RuntimeError(f"button {title!r} never became available ({last})")
+    time.sleep(0.7)
+    for way in ("invoke", "space", "enter", "mouse"):
+        try:
+            if way == "invoke":
+                button.invoke()
+            elif way == "mouse":
+                rect = button.rectangle()
+                centre = rect.mid_point()
+                print(f"INFO  {title!r}: mouse at {centre.x},{centre.y} of {rect}", flush=True)
+                mouse.move(coords=(centre.x, centre.y))
+                time.sleep(0.3)
+                mouse.click(coords=(centre.x, centre.y))
+            else:
+                button.set_focus()
+                button.type_keys("{SPACE}" if way == "space" else "{ENTER}")
+        except Exception as e:
+            print(f"INFO  {title!r}: could not {way}: {e}", flush=True)
+            continue
+        if done(settle):
+            print(f"INFO  {title!r}: {way} worked", flush=True)
+            return
+        print(f"INFO  {title!r}: {way} did nothing", flush=True)
+    screenshot(shot or f"press-{title.replace(' ', '-')}-failed.png")
 
 
 def accepted(sshd):

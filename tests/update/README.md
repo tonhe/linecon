@@ -26,6 +26,19 @@ and exits 1.
 - `--skip-build OLD NEW` uses two folders that already hold test builds of 0.0.1-alpha.1 and
   0.0.1-alpha.2, instead of building them (two release builds take a few minutes).
 
+## The window cases
+
+`window-accept`, `window-skip` and `window-later` run the old build in its real window, set to
+check for updates at start, against the same local feed. A driver finds the update strip by its
+screen reader text and clicks it: Update then Restart now (accept), Skip this version (skip), or
+Update then Later (later). The script then checks the files: the new build on disk for accept
+and later, the old one for skip, and nothing left behind.
+
+They run by default on Windows, with `tests/desktop/windows_update.py`. On Linux, rehearse the
+same flow in the virtual screen (needs docker):
+
+    python3 tests/update/self_update.py --case window-accept --window-driver tests/update/window_linux.py
+
 ## How it works
 
 1. It builds the program twice with `--features update-test-feed`, as 0.0.1-alpha.1 (old) and
