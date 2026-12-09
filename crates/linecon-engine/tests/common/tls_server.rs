@@ -110,6 +110,10 @@ pub fn ca() -> CertificateDer<'static> {
 
 pub struct Server {
     pub port: u16,
+    addr: std::net::SocketAddr,
+    /// How many connections the accept loop has taken.
+    accepted: Arc<AtomicUsize>,
+    accept_thread: thread::JoinHandle<()>,
     /// Bytes the client sent after the handshake.
     pub received: Arc<AtomicUsize>,
 }
@@ -164,9 +168,13 @@ fn serve_with(leaf: &str, banner: bool, dump: usize, end: End) -> Server {
     let port = listener.local_addr().unwrap().port();
     let received = Arc::new(AtomicUsize::new(0));
     let counter = received.clone();
-    thread::spawn(move || {
+    let accepted = Arc::new(AtomicUsize::new(0));
+    let accepts = accepted.clone();
+    let addr = listener.local_addr().unwrap();
+    let accept_thread = thread::spawn(move || {
         for sock in listener.incoming() {
             let Ok(sock) = sock else { continue };
+            accepts.fetch_add(1, Ordering::SeqCst);
             let config = config.clone();
             let counter = counter.clone();
             thread::spawn(move || {
@@ -229,5 +237,42 @@ fn serve_with(leaf: &str, banner: bool, dump: usize, end: End) -> Server {
             });
         }
     });
-    Server { port, received }
+    Server {
+        port,
+        addr,
+        accepted,
+        accept_thread,
+        received,
+    }
+}
+
+impl Server {
+    /// What to print to stderr when a connect to this server fails: whether the accept loop
+    /// is alive, whether it ever took a connection, and where the listener is. On macOS it
+    /// adds the port's lines from `netstat`, to tell a dropped connect from a busy machine.
+    pub fn report_connect_failure(&self, error: &str) {
+        eprintln!(
+            "connect to the test TLS server failed: {error}\n  listener: {}\n  accept thread alive: {}\n  connections accepted so far: {}",
+            self.addr,
+            !self.accept_thread.is_finished(),
+            self.accepted.load(Ordering::SeqCst),
+        );
+        #[cfg(target_os = "macos")]
+        if let Ok(out) = std::process::Command::new("netstat")
+            .args(["-an", "-p", "tcp"])
+            .output()
+        {
+            let port = format!(".{}", self.port);
+            let lines: Vec<_> = String::from_utf8_lossy(&out.stdout)
+                .lines()
+                .filter(|l| l.contains(&port))
+                .map(str::to_owned)
+                .collect();
+            eprintln!(
+                "  netstat lines for port {}:\n{}",
+                self.port,
+                lines.join("\n")
+            );
+        }
+    }
 }
