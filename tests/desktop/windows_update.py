@@ -112,6 +112,13 @@ def accept(d):
     while time.time() < end and not new:
         time.sleep(1)
         new = image_pids(d.program) - before - {old}
+    if not new:
+        # What the window says tells a refused restart (an error card, the unsaved-settings
+        # question) from a click that never reached the button.
+        try:
+            print(f"INFO  window texts after Restart now: {wd.texts(window)[:60]}", flush=True)
+        except Exception as e:
+            print(f"INFO  window gone after Restart now: {e}", flush=True)
     check("a new program starts after Restart now", new, str(new))
     for pid in new:
         d.record(pid)
