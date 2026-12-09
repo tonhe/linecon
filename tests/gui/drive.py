@@ -126,10 +126,10 @@ def read_config():
         return ""
 
 
-def start_app():
+def start_app(program="/bin/linecon"):
     env = dict(os.environ, HOME=HOME, XDG_CONFIG_HOME=f"{HOME}/c")
     log = open(f"{OUT}/app.log", "a")
-    app = subprocess.Popen(["/bin/linecon"], env=env, stdout=log, stderr=log)
+    app = subprocess.Popen([program], env=env, stdout=log, stderr=log)
     time.sleep(4)
     return app
 
@@ -751,4 +751,5 @@ def main():
     sys.exit(1 if failed else 0)
 
 
-main()
+if __name__ == "__main__":
+    main()
