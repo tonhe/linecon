@@ -16308,10 +16308,37 @@ fn a_telnet_session_signing_in_by_itself_asks_to_unlock() {
     assert!(app.unlock_open_for_test());
 }
 
+/// Telnet over TLS signs in the same way: the setting turns it on, and the pane gets the
+/// prompts to watch for. Raw and SSH sessions never do.
+#[test]
+fn telnet_and_telnets_sessions_sign_in_by_themselves_once_asked_and_others_never() {
+    use linecon_config::Protocol::{Raw, Ssh, Telnet, Telnets};
+    for (protocol, signs_in) in [(Telnet, true), (Telnets, true), (Ssh, false), (Raw, false)] {
+        let mut app = App::new(location());
+        let id = session_of(&mut app, protocol);
+        assert!(
+            !app.would_sign_in_by_itself_for_test(id),
+            "{protocol:?} off"
+        );
+        app.config.overrides_mut(id).unwrap().telnet_auto_login = Some(true);
+        assert_eq!(
+            app.would_sign_in_by_itself_for_test(id),
+            signs_in,
+            "{protocol:?}"
+        );
+    }
+}
+
 #[test]
 fn only_a_telnet_session_offers_to_sign_in_by_itself_and_off_until_asked() {
-    use linecon_config::Protocol::{Raw, Serial, Ssh, Telnet};
-    for (protocol, offered) in [(Telnet, true), (Ssh, false), (Raw, false), (Serial, false)] {
+    use linecon_config::Protocol::{Raw, Serial, Ssh, Telnet, Telnets};
+    for (protocol, offered) in [
+        (Telnet, true),
+        (Telnets, true),
+        (Ssh, false),
+        (Raw, false),
+        (Serial, false),
+    ] {
         let mut s = sample();
         let id = session_of(&mut s.app, protocol);
         s.app.inspect(id);
