@@ -26,7 +26,10 @@ fn relay() -> Relay {
             timeout: Duration::from_secs(5),
         },
     )
-    .map_err(|e| e.to_string())
+    .map_err(|e| {
+        server.report_connect_failure(&e.to_string());
+        e.to_string()
+    })
     .unwrap();
     Relay::start(tls).unwrap()
 }
@@ -204,7 +207,10 @@ fn relay_to(server: &tls_server::Server) -> Relay {
             timeout: Duration::from_secs(5),
         },
     )
-    .map_err(|e| e.to_string())
+    .map_err(|e| {
+        server.report_connect_failure(&e.to_string());
+        e.to_string()
+    })
     .unwrap();
     Relay::start(tls).unwrap()
 }
