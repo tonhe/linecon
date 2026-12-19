@@ -22352,3 +22352,46 @@ mod telnet_login_tests {
         assert_eq!(looked_up.load(std::sync::atomic::Ordering::SeqCst), 0);
     }
 }
+
+/// The pointer the terminal shows while the mouse is over it, read at the end of the frame.
+fn pointer_over_terminal(light: bool) -> egui::CursorIcon {
+    let theme = crate::themes::builtin()
+        .into_iter()
+        .find(|t| t.light == light)
+        .expect("a theme of that kind");
+    let mut app = App::new(location());
+    app.config.settings.theme = Some(theme.name);
+    app.add_demo_tab("demo", None, b"hello\r\n");
+    let seen = std::sync::Arc::new(std::sync::Mutex::new(egui::CursorIcon::Default));
+    let write = seen.clone();
+    let mut h = Harness::builder()
+        .with_size(egui::vec2(1180.0, 720.0))
+        .with_pixels_per_point(2.0)
+        .with_max_steps(8)
+        .build_ui_state(
+            move |ui, app: &mut App| {
+                app.show(ui);
+                *write.lock().unwrap() = ui.ctx().output(|o| o.cursor_icon);
+            },
+            app,
+        );
+    h.run_steps(3);
+    h.input_mut()
+        .events
+        .push(egui::Event::PointerMoved(egui::pos2(900.0, 300.0)));
+    h.run_steps(3);
+    let icon = *seen.lock().unwrap();
+    icon
+}
+
+/// The system I-beam can be drawn in a colour that matches a light terminal, so the pointer
+/// vanishes (#760). Over a light theme the app hides it and draws its own.
+#[test]
+fn the_pointer_over_a_light_terminal_is_drawn_by_the_app() {
+    assert_eq!(pointer_over_terminal(true), egui::CursorIcon::None);
+}
+
+#[test]
+fn the_pointer_over_a_dark_terminal_is_the_system_text_cursor() {
+    assert_eq!(pointer_over_terminal(false), egui::CursorIcon::Text);
+}

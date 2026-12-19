@@ -238,6 +238,7 @@
 - A saved login answers a prompt that asks for the username and the password together, once per connection. A prompt with any other question still goes to the person (#374).
 - A serial session no longer shows a Login it can never use, in its settings or in New session. Telnet and Raw sessions say the login is for the jump host only (#360).
 - A bell from the device flashes the pane. A bell in a tab out of sight also puts "bell" on that tab until it is looked at, and asks the system for attention (taskbar, dock or urgency hint). A stream of bells flashes at most once a second. Settings, Terminal bell turns it off. "Also play the system alert sound" adds the system sound (also at most once a second, and it works with the flash off).
+- Over a light terminal theme the mouse pointer is drawn by linecon in the text colour, so it no longer vanishes on desktops whose I-beam is light (#760).
 
 ## In progress
 - Fixes from real use on macOS.

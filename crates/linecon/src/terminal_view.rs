@@ -269,6 +269,36 @@ pub struct Prefs {
     pub in_split: bool,
 }
 
+/// The pointer over text. The system I-beam is drawn to suit the desktop, and over a light
+/// terminal it can come out the colour of the background (#760), so a light theme gets one
+/// drawn in the terminal's own text colour.
+fn text_pointer(ui: &Ui, rect: Rect, theme: &Theme, height: f32) {
+    if !theme.light {
+        ui.ctx().set_cursor_icon(CursorIcon::Text);
+        return;
+    }
+    ui.ctx().set_cursor_icon(CursorIcon::None);
+    let Some(at) = ui.ctx().pointer_latest_pos().filter(|p| rect.contains(*p)) else {
+        return;
+    };
+    let painter = egui::Painter::new(
+        ui.ctx().clone(),
+        egui::LayerId::new(egui::Order::Tooltip, egui::Id::new("terminal-pointer")),
+        rect,
+    );
+    let half = (height * 0.5).clamp(6.0, 14.0);
+    let serif = 3.0;
+    let ink = to_color32(theme.foreground);
+    let halo = to_color32(theme.background);
+    // A halo under the stroke keeps it visible over dark text and selections too.
+    for (width, colour) in [(3.0, halo), (1.0, ink)] {
+        let stroke = egui::Stroke::new(width, colour);
+        painter.line_segment([at - vec2(0.0, half), at + vec2(0.0, half)], stroke);
+        painter.line_segment([at + vec2(-serif, -half), at + vec2(serif, -half)], stroke);
+        painter.line_segment([at + vec2(-serif, half), at + vec2(serif, half)], stroke);
+    }
+}
+
 /// Draws one pane and handles its input if it has focus.
 #[allow(clippy::too_many_arguments)]
 pub fn show(
@@ -286,9 +316,6 @@ pub fn show(
 ) -> ViewOutput {
     let mut output = ViewOutput::default();
     let response = ui.interact(rect, id, Sense::click_and_drag());
-    if response.hovered() {
-        ui.ctx().set_cursor_icon(CursorIcon::Text);
-    }
     if response.clicked()
         || response.drag_started()
         || response.clicked_by(PointerButton::Secondary)
@@ -326,6 +353,9 @@ pub fn show(
     }
     let link = hovered_link(ui, rect, origin, cell, pane);
     let mut opened = false;
+    if link.is_none() && response.hovered() {
+        text_pointer(ui, rect, theme, cell.y);
+    }
     if let Some((_, _, _, url)) = &link {
         ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
         if response.clicked_by(PointerButton::Primary) {
