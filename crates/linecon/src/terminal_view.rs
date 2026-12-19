@@ -283,7 +283,10 @@ fn text_pointer(ui: &Ui, rect: Rect, theme: &Theme, height: f32) {
     };
     let painter = egui::Painter::new(
         ui.ctx().clone(),
-        egui::LayerId::new(egui::Order::Tooltip, egui::Id::new("terminal-pointer")),
+        egui::LayerId::new(
+            egui::Order::Tooltip,
+            egui::Id::unique("linecon-terminal-pointer"),
+        ),
         rect,
     );
     let half = (height * 0.5).clamp(6.0, 14.0);
