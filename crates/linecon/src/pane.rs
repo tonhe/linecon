@@ -1499,15 +1499,26 @@ mod tests {
         assert!(pane.shared.dial_done.lock().unwrap().is_none());
     }
 
+    /// A port whose dials end at once. Freeing a port and dialling it leaves a gap in which
+    /// another test's fake server can take the number, and then the dial succeeds or hangs
+    /// instead of ending. This one stays ours: it takes each connection and drops it.
+    fn a_port_that_ends_every_dial() -> u16 {
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let port = listener.local_addr().unwrap().port();
+        std::thread::spawn(move || {
+            for stream in listener.incoming() {
+                drop(stream);
+            }
+        });
+        port
+    }
+
     /// The relay's proxy keys and token live only in the copy of the settings used to open
     /// the session. What a pane keeps, and so what could ever be saved or shown, has neither.
     #[test]
     fn a_telnets_pane_never_keeps_the_relay_keys() {
-        // A port nothing listens on, so the dial ends quickly.
-        let port = {
-            let l = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
-            l.local_addr().unwrap().port()
-        };
+        // A port that ends every dial at once.
+        let port = a_port_that_ends_every_dial();
         let spec = PaneSpec {
             telnet_login: None,
             encoding: linecon_config::Encoding::Utf8,
@@ -1559,10 +1570,7 @@ mod tests {
     /// A pane that is Live with no session yet, or one that has ended, claims nothing.
     #[test]
     fn a_telnets_pane_claims_encryption_only_while_live_with_a_session() {
-        let port = {
-            let l = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
-            l.local_addr().unwrap().port()
-        };
+        let port = a_port_that_ends_every_dial();
         let spec = PaneSpec {
             telnet_login: None,
             encoding: linecon_config::Encoding::Utf8,
