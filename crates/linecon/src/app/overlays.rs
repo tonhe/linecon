@@ -910,13 +910,6 @@ impl App {
         if backdrop.inner.clicked() {
             close = true;
         }
-        let measure = |ctx: &egui::Context, text: &str, font: &FontId| -> f32 {
-            ctx.fonts_mut(|f| {
-                f.layout_no_wrap(text.to_string(), font.clone(), Color32::WHITE)
-                    .size()
-                    .x
-            })
-        };
         let mut typed_into = false;
         let mut held_enter_now = false;
         // In a small window the palette narrows, moves up (staying below the menu bar)
@@ -1001,8 +994,8 @@ impl App {
                                     let (name, place) = palette_row_text(
                                         item,
                                         room,
-                                        &|t| measure(ctx, t, &name_font),
-                                        &|t| measure(ctx, t, &place_font),
+                                        &|t| text_width(ctx, t, &name_font),
+                                        &|t| text_width(ctx, t, &place_font),
                                     );
                                     let clip = ui.painter().with_clip_rect(rect);
                                     if let Some(swatch) = item.swatch {
@@ -1968,9 +1961,18 @@ pub(crate) fn fit_place_for_test(
     fit_place(path, host, max, measure)
 }
 
+/// How wide `text` is on one line in `font`.
+pub(super) fn text_width(ctx: &egui::Context, text: &str, font: &FontId) -> f32 {
+    ctx.fonts_mut(|f| {
+        f.layout_no_wrap(text.to_string(), font.clone(), Color32::WHITE)
+            .size()
+            .x
+    })
+}
+
 /// What a palette row shows in the room it has: the name, kept whole while it can be, and
 /// the hint or place, cut with an ellipsis when it does not fit beside it.
-fn palette_row_text(
+pub(super) fn palette_row_text(
     item: &PaletteItem,
     room: f32,
     name_width: &dyn Fn(&str) -> f32,

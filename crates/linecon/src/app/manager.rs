@@ -1,6 +1,7 @@
 //! The session manager: a window of its own for browsing and changing sessions. It works over
 //! the same tree and settings sheet as the sidebar, so the two cannot drift apart.
 
+use super::overlays::{palette_row_text, text_width};
 use super::*;
 
 /// The search box, which has the keyboard when the window opens.
@@ -337,16 +338,47 @@ impl App {
             .auto_shrink([false, false])
             .show(ui, |ui| {
                 for (index, item) in matches.into_iter().enumerate() {
-                    ui.horizontal(|ui| {
-                        let row = ui.selectable_label(index == pick, &item.label);
-                        if index == pick {
-                            row.scroll_to_me(None);
-                        }
-                        if row.clicked() {
-                            chosen = Some(item.command.clone());
-                        }
-                        ui.label(RichText::new(&item.hint).color(chrome.muted).small());
+                    let (rect, row) =
+                        ui.allocate_exact_size(vec2(ui.available_width(), 26.0), Sense::click());
+                    if index == pick {
+                        ui.painter().rect_filled(rect, 6, chrome.selected);
+                        row.scroll_to_me(None);
+                    } else if row.hovered() {
+                        ui.painter().rect_filled(rect, 6, chrome.hover);
+                    }
+                    let name_font = FontId::proportional(13.5);
+                    let detail_font = FontId::proportional(12.5);
+                    let (name, detail) = palette_row_text(
+                        item,
+                        rect.width() - 16.0,
+                        &|t| text_width(ui.ctx(), t, &name_font),
+                        &|t| text_width(ui.ctx(), t, &detail_font),
+                    );
+                    let painter = ui.painter().with_clip_rect(rect);
+                    let named = painter.text(
+                        rect.left_center() + vec2(8.0, 0.0),
+                        Align2::LEFT_CENTER,
+                        &name,
+                        name_font,
+                        chrome.text,
+                    );
+                    painter.text(
+                        pos2(named.right() + 12.0, rect.center().y),
+                        Align2::LEFT_CENTER,
+                        &detail,
+                        detail_font,
+                        chrome.muted,
+                    );
+                    row.widget_info(|| {
+                        egui::WidgetInfo::labeled(egui::Role::Button, true, &item.label)
                     });
+                    if name != item.label || detail != item.hint {
+                        row.clone()
+                            .on_hover_text(format!("{}\n{}", item.label, item.hint));
+                    }
+                    if row.clicked() {
+                        chosen = Some(item.command.clone());
+                    }
                 }
             });
         if let Some(command) = chosen {
