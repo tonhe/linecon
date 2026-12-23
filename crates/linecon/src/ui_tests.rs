@@ -4918,6 +4918,60 @@ fn the_session_manager_lists_searches_and_edits() {
     assert!(!h.state().manager_open_for_test());
 }
 
+/// The size each piece of painted text containing `part` was laid out at.
+fn painted_sizes(h: &Harness<'static, App>, part: &str) -> Vec<f32> {
+    fn walk(shape: &egui::Shape, part: &str, out: &mut Vec<f32>) {
+        match shape {
+            egui::Shape::Vec(shapes) => shapes.iter().for_each(|s| walk(s, part, out)),
+            egui::Shape::Text(text) if text.galley.text().contains(part) => {
+                out.push(text.galley.job.sections[0].format.font_id.size);
+            }
+            _ => {}
+        }
+    }
+    let mut out = Vec::new();
+    for clipped in &h.output().shapes {
+        walk(&clipped.shape, part, &mut out);
+    }
+    out
+}
+
+/// A search result in the manager is one row: the whole width picks it, and where it is
+/// reads nearly as large as its name (#768).
+#[test]
+fn a_manager_search_result_is_one_full_width_row() {
+    let mut s = sample();
+    let folder = s.app.config.add_folder(None, "Datacenter").unwrap();
+    s.app
+        .config
+        .add_session(Some(folder), "edge-fw", target("172.16.9.9"))
+        .unwrap();
+    let mut h = harness(s.app);
+    h.run_steps(2);
+    h.key_press_modifiers(app_shortcut(), egui::Key::O);
+    h.run_steps(3);
+    h.get_by_label("Search sessions").type_text("edge");
+    h.run_steps(3);
+    screenshot(&mut h, "manager-search");
+    let search = h.get_by_label("Search sessions").rect();
+    // The sidebar lists the session too; the result is the one in the window.
+    let row = h
+        .get_all_by_label("edge-fw")
+        .max_by(|a, b| a.rect().min.x.total_cmp(&b.rect().min.x))
+        .unwrap()
+        .rect();
+    assert!(
+        row.max.x >= search.max.x - 1.0,
+        "the row stops short: {row:?} against {search:?}"
+    );
+    let detail = painted_sizes(&h, "172.16.9.9");
+    let [detail] = detail[..] else {
+        panic!("the folder and address are painted once: {detail:?}");
+    };
+    let name = painted_sizes(&h, "edge-fw").into_iter().fold(0.0, f32::max);
+    assert!(name - detail <= 1.0, "name {name}, detail {detail}");
+}
+
 /// Hovering a session row says where it connects, in the sidebar and in the manager.
 #[test]
 fn hovering_a_session_row_shows_its_address() {
