@@ -104,6 +104,7 @@
 
 - The legacy toggle now reaches SSH-1-only devices by itself. Auto-reconnect retries real drops only.
 - While a session counts down to reconnect, "Stop retrying" on the card ends the countdown and leaves the tab and its scrollback open. Reconnect turns retrying back on for that tab.
+- Enter in a disconnected pane, or one that failed to connect, does what its Reconnect or Try again button does, and the pane says so. A connected session gets Enter as before. A disconnected pane that is broadcasting to connected ones leaves Enter to them (#770).
 - After "Stop retrying" the card says auto reconnect stopped for the tab, and its buttons wrap onto a second row in a narrow pane (#267, #268).
 - While the window is minimized or covered, sessions still reconnect, agent input still reaches its pane, changes are still saved and update checks still finish (#601).
 - Edit has "Reset Terminal" (also in the palette and the terminal menu, Cmd+Option+R on a Mac, Ctrl+Shift+Alt+R elsewhere). It puts character sets, modes, colours, the cursor and tab stops back to the start and clears the screen, keeps the scrollback and sends nothing to the device (#702).
