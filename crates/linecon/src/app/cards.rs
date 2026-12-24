@@ -598,6 +598,7 @@ fn serial_open_card(
     ui: &mut Ui,
     open: &crate::serial_ports::OpenFailure,
     system_text: &str,
+    enter_tries: bool,
     chrome: &Chrome,
 ) -> CardAction {
     use crate::serial_ports::OpenProblem;
@@ -625,6 +626,13 @@ fn serial_open_card(
             action = CardAction::Close;
         }
     });
+    if enter_tries {
+        ui.label(
+            RichText::new("Press Enter to try again")
+                .color(chrome.muted)
+                .size(12.0),
+        );
+    }
     action
 }
 
@@ -734,6 +742,11 @@ impl App {
             text.push_str(". Auto reconnect stopped");
         }
         let retrying = entry.pane.reconnect_at.is_some();
+        let hint = self.enter_reconnects(id).then_some(if never_live {
+            "Press Enter to try again"
+        } else {
+            "Press Enter to reconnect"
+        });
         // Anchored to the bottom and growing upward, so a narrow pane wraps the buttons onto a
         // second row instead of pushing them out of view.
         let mut child = ui.new_child(
@@ -762,6 +775,9 @@ impl App {
                     }
                     if ui.button("Close").clicked() {
                         action = CardAction::Close;
+                    }
+                    if let Some(hint) = hint {
+                        ui.label(RichText::new(hint).color(chrome.muted));
                     }
                 });
             });
@@ -832,6 +848,7 @@ impl App {
             .and_then(|s| self.config.resolve(s))
             .and_then(|r| r.identity(&self.config).map(|i| !i.key_file.is_empty()))
             .unwrap_or(false);
+        let enter_reconnects = self.enter_reconnects(id);
         let Some(entry) = self.panes.get_mut(&id) else {
             return;
         };
@@ -952,6 +969,7 @@ impl App {
                                 ui,
                                 &open,
                                 reason.as_deref().unwrap_or(""),
+                                enter_reconnects,
                                 chrome,
                             );
                         } else {
