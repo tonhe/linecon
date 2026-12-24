@@ -80,6 +80,20 @@ impl App {
         focused.is_some_and(|id| !self.panes.keys().any(|p| terminal_id(*p) == id))
     }
 
+    /// Whether Enter in this pane reconnects it: its session is down with no question open.
+    /// A failure over algorithms is left to its own buttons, which say what retrying would
+    /// allow. A pane broadcasting to sessions that are up keeps Enter for them.
+    pub(super) fn enter_reconnects(&self, id: PaneId) -> bool {
+        let Some(entry) = self.panes.get(&id) else {
+            return false;
+        };
+        let down = |e: &PaneEntry| matches!(e.pane.status(), crate::pane::Status::Closed { .. });
+        down(entry)
+            && entry.pane.shared.pending.lock().unwrap().is_none()
+            && entry.pane.shared.failure.lock().unwrap().is_none()
+            && !(entry.broadcast && self.broadcast_peers(id).any(|peer| !down(peer)))
+    }
+
     pub(super) fn draw_layout(
         &mut self,
         ui: &mut Ui,
@@ -287,6 +301,14 @@ impl App {
             let bar = Rect::from_min_size(rect.min, vec2(rect.width(), 30.0));
             rect.min.y += 30.0;
             self.log_bar(ui, id, bar, &problem, chrome);
+        }
+
+        // Enter on a session that is down reconnects it, as the button does (#770). It is
+        // taken before the terminal reads the keys.
+        if focused && self.enter_reconnects(id) && ctx.input_mut(take_plain_enter) {
+            if let Some(entry) = self.panes.get_mut(&id) {
+                entry.pane.connect();
+            }
         }
 
         let entry = self.panes.get_mut(&id).unwrap();
@@ -1635,6 +1657,24 @@ pub(super) fn state_words(status: &Status, ever_live: bool) -> String {
         Status::Closed { reason: Some(r) } if !r.is_empty() => format!("Disconnected: {r}"),
         Status::Closed { .. } => "Disconnected".to_string(),
     }
+}
+
+/// Takes this frame's Enter, if it was pressed on its own. A held key does not repeat it.
+fn take_plain_enter(input: &mut egui::InputState) -> bool {
+    let before = input.events.len();
+    input.events.retain(|event| {
+        !matches!(
+            event,
+            egui::Event::Key {
+                key: Key::Enter,
+                pressed: true,
+                repeat: false,
+                modifiers,
+                ..
+            } if modifiers.is_none()
+        )
+    });
+    input.events.len() < before
 }
 
 #[cfg(test)]

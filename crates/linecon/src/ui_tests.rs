@@ -22449,3 +22449,114 @@ fn the_pointer_over_a_light_terminal_is_drawn_by_the_app() {
 fn the_pointer_over_a_dark_terminal_is_the_system_text_cursor() {
     assert_eq!(pointer_over_terminal(false), egui::CursorIcon::Text);
 }
+
+/// Accepts connections on a loopback port, says each one on the channel, and drops the
+/// first after a greeting. What later ones send is passed back too.
+fn dropping_then_listening(drop_first: bool) -> (u16, std::sync::mpsc::Receiver<Option<Vec<u8>>>) {
+    use std::io::{Read, Write};
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let port = listener.local_addr().unwrap().port();
+    let (tx, rx) = std::sync::mpsc::channel();
+    std::thread::spawn(move || {
+        let mut first = drop_first;
+        while let Ok((mut stream, _)) = listener.accept() {
+            let _ = tx.send(None);
+            let _ = stream.write_all(b"hello\r\n");
+            if std::mem::take(&mut first) {
+                std::thread::sleep(std::time::Duration::from_millis(200));
+                continue;
+            }
+            let tx = tx.clone();
+            std::thread::spawn(move || {
+                let mut buf = [0u8; 64];
+                while let Ok(n @ 1..) = stream.read(&mut buf) {
+                    let _ = tx.send(Some(buf[..n].to_vec()));
+                }
+            });
+        }
+    });
+    (port, rx)
+}
+
+fn step_until(
+    h: &mut Harness<'static, App>,
+    what: &str,
+    mut done: impl FnMut(&Harness<'static, App>) -> bool,
+) {
+    let mut patience = crate::test_wait::Patience::new(std::time::Duration::from_secs(20));
+    while !done(h) {
+        assert!(patience.left(), "{what}");
+        h.step();
+        std::thread::sleep(std::time::Duration::from_millis(20));
+    }
+}
+
+/// #770: Enter does what the Reconnect button does.
+#[test]
+fn enter_reconnects_a_disconnected_pane() {
+    let (port, rx) = dropping_then_listening(true);
+    let mut h = harness(App::new(location()));
+    h.run_steps(3);
+    h.state_mut().quick_open(&format!("raw://127.0.0.1:{port}"));
+    step_until(&mut h, "never disconnected", |h| {
+        h.query_by_label("Reconnect").is_some()
+    });
+    assert!(rx.try_recv().is_ok());
+    let hint = h.query_by_label("Press Enter to reconnect").is_some();
+    press(&mut h, egui::Key::Enter);
+    step_until(&mut h, "Enter did not reconnect", |_| rx.try_recv().is_ok());
+    assert!(hint, "the pane did not say so");
+}
+
+/// #770: while the session is up, Enter is the host's.
+#[test]
+fn enter_on_a_live_pane_goes_to_the_host() {
+    let (port, rx) = dropping_then_listening(false);
+    let mut h = harness(App::new(location()));
+    h.run_steps(3);
+    h.state_mut().quick_open(&format!("raw://127.0.0.1:{port}"));
+    step_until(&mut h, "never connected", |h| {
+        h.state().focused_screen_contains("hello")
+    });
+    assert!(rx.try_recv().is_ok());
+    assert!(h.query_by_label("Press Enter to reconnect").is_none());
+    press(&mut h, egui::Key::Enter);
+    step_until(
+        &mut h,
+        "the host never got Enter",
+        |_| matches!(rx.try_recv(), Ok(Some(bytes)) if bytes.contains(&b'\r')),
+    );
+}
+
+/// #770: a disconnected pane that is broadcasting to live ones keeps typing Enter at them.
+#[test]
+fn enter_is_left_to_broadcast_peers() {
+    let mut app = App::new(location());
+    app.add_demo_tab("core-sw1", None, b"");
+    app.split_demo(b"");
+    app.set_all_live_for_test();
+    app.set_focused_live_for_test(false);
+    let mut h = harness(app);
+    h.run_steps(3);
+    h.state_mut()
+        .run_command_for_test(&egui::Context::default(), crate::app::Command::BroadcastAll);
+    h.run_steps(3);
+    assert!(h.query_by_label_contains("Press Enter").is_none());
+    press(&mut h, egui::Key::Enter);
+    assert!(
+        h.query_by_label("Try again").is_some(),
+        "Enter reconnected the dead pane"
+    );
+}
+
+/// #770: a serial port that would not open is retried the same way, and its card says so.
+#[test]
+fn a_serial_port_that_would_not_open_offers_enter() {
+    let mut h = harness(App::new(location()));
+    h.run_steps(3);
+    h.state_mut().quick_open("/dev/ttyUSB7");
+    step_until(&mut h, "no card", |h| {
+        h.query_by_label("Try again").is_some()
+    });
+    assert!(h.query_by_label("Press Enter to try again").is_some());
+}
