@@ -386,12 +386,12 @@ pub fn check(
     Ok(None)
 }
 
-/// The link comes from an unsigned listing, so it only stands if it is really ours.
 /// The release notes of one version.
 pub fn notes_page(version: &str) -> String {
-    format!("{RELEASES_PAGE}/tag/v{version}")
+    format!("https://github.com/tonhe/linecon/releases/tag/v{version}")
 }
 
+/// The link comes from an unsigned listing, so it only stands if it is really ours.
 fn release_page(url: Option<&str>) -> String {
     url.filter(|u| u.starts_with("https://github.com/tonhe/linecon/releases/"))
         .unwrap_or(RELEASES_PAGE)
@@ -1235,6 +1235,14 @@ pub(crate) mod tests {
             assert_eq!(release_page(Some(bad)), RELEASES_PAGE);
         }
         assert_eq!(release_page(None), RELEASES_PAGE);
+    }
+
+    #[test]
+    fn whats_new_opens_the_notes_of_that_version() {
+        assert_eq!(
+            notes_page("0.0.1-alpha.40"),
+            "https://github.com/tonhe/linecon/releases/tag/v0.0.1-alpha.40"
+        );
     }
 
     #[test]
