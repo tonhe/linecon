@@ -893,6 +893,24 @@ pub(crate) mod tests {
         }
     }
 
+    /// Releases are signed by `openssl`, not by the library that verifies them. A signature it
+    /// made once, with a throwaway key, checked on every platform.
+    #[test]
+    fn a_signature_made_by_openssl_is_accepted() {
+        const KEY: &str = "49c968bcc156be7033d29f64496db862eea5a2244bfd8dbeeccbd25af2cd0f10";
+        const SIGNATURE: &str = concat!(
+            "3b8abaafdd9f9b45bc6d663c728770c7ea438007ff8135ebdb635ceef3e2b28b",
+            "3b2205b8e66c50c9daa520f8e36b699a38acffa0ab748f882e9c988fb7e9e308",
+        );
+        let signature: Vec<u8> = (0..SIGNATURE.len())
+            .step_by(2)
+            .map(|i| u8::from_str_radix(&SIGNATURE[i..i + 2], 16).unwrap())
+            .collect();
+        let text = b"linecon-update-1\nversion v9.9.9\nnotarized no\n";
+        let accepted = verified_manifest(text, &signature, &parse_key(KEY).unwrap()).unwrap();
+        assert_eq!(accepted.version, "v9.9.9");
+    }
+
     fn sign(text: &str) -> Vec<u8> {
         SigningKey::from_bytes(&SECRET)
             .sign(text.as_bytes())
