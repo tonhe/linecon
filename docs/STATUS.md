@@ -252,9 +252,10 @@
 - Windows signing: the SignPath Foundation declined for now, wanting more public visibility. See #5.
 
 ## Known gaps
-- The self-update check in CI covers the bare program. Replacing the macOS app bundle, a real GitHub download over
-  TLS and the update prompt clicked by a person are still checked by hand (`tests/update/README.md`).
-- On Windows, CI drives the host-key card, the password prompt, a refused connection, drag select, double-click and clearing a selection with real input (`tests/desktop/windows_dialogs.py`). On macOS the same checks run, plus the multi-line paste warning (`tests/desktop/mac_dialogs.py`, against a throwaway local account and sshd). The update offer is not automated on either. Drag anchors about 6 px late (#92).
+- The self-update check in CI covers the bare program, and on Windows and macOS it clicks the update offer in the real
+  window. Replacing the macOS app bundle is still checked by hand. So is a real GitHub download over TLS: on Linux with
+  `tests/update/real_update_linux.py`, once per release (`tests/update/README.md`).
+- On Windows, CI drives the host-key card, the password prompt, a refused connection, drag select, double-click and clearing a selection with real input (`tests/desktop/windows_dialogs.py`). On macOS the same checks run, plus the multi-line paste warning (`tests/desktop/mac_dialogs.py`, against a throwaway local account and sshd). Drag anchors about 6 px late (#92).
 - Dragging a selection above or below the pane scrolls the view and extends the selection, faster the further out the pointer is (#205).
 - OpenSSH private keys are converted once for PuTTY, kept beside the settings. Keys PuTTY cannot import, such as hardware-backed
   ones, still need an agent.
