@@ -71,8 +71,8 @@ refuses the test build too.
 | `bad-hash` | A download that does not match its signed checksum is refused. The program is unchanged, and nothing restarts. |
 | `fails-trial` | A new program that does not start properly is put back. The old program is left as it was. |
 
-Each case fails on purpose if a step is skipped. Before this check was added, each of these
-changes to the code was made in turn and the check failed at the step named:
+Skipping a step makes the check fail. Each of these changes to the code was made in turn, and
+the check failed at the step named:
 
 | Change | Fails at |
 |---|---|
@@ -81,6 +81,7 @@ changes to the code was made in turn and the check failed at the step named:
 | The new program does not tidy up | `cleanup` in `update` |
 | The signature is not checked | `verify` in `wrong-key` |
 | The checksum is not checked | `verify` in `bad-hash` |
+| The new program's version is not checked | `swap` in `fails-trial` |
 
 ## A real update from a real release (Linux)
 
