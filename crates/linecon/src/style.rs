@@ -80,6 +80,33 @@ pub(crate) fn readable(
     target
 }
 
+/// The scrollback thumb. `active` is while the terminal is scrolled back or the pointer is
+/// on the scrollbar. A light theme's selection colour is too pale to find the thumb by.
+pub fn scroll_thumb(theme: &Theme, active: bool) -> Color32 {
+    if theme.light {
+        let ratio = if active { 4.5 } else { 3.0 };
+        return readable(
+            color(theme.selection),
+            &[color(theme.background)],
+            ratio,
+            true,
+        );
+    }
+    let faint = if active { 255 } else { 110 };
+    color(theme.selection).gamma_multiply(faint as f32 / 255.0)
+}
+
+/// The fill behind the current search match. Its text is drawn in the theme's background, so
+/// a light theme's yellow is darkened until that reads.
+pub fn current_match(theme: &Theme) -> Color32 {
+    let yellow = color(theme.ansi[3]);
+    if theme.light {
+        readable(yellow, &[color(theme.background)], 4.5, true)
+    } else {
+        yellow
+    }
+}
+
 impl Chrome {
     pub fn from_theme(theme: &Theme) -> Self {
         let (bg, fg) = (theme.background, theme.foreground);
@@ -91,6 +118,8 @@ impl Chrome {
         let plain = [color(bg), sidebar, raised, hover];
         let every = [color(bg), sidebar, raised, hover, control, selected];
         let aa = |c: Color32, on: &[Color32]| readable(c, on, 4.5, theme.light);
+        // A light theme's tinted text also has to read on controls and on the selected row.
+        let tinted: &[Color32] = if theme.light { &every } else { &plain };
         Self {
             sidebar,
             raised,
@@ -99,11 +128,11 @@ impl Chrome {
             control,
             border: mix(bg, fg, 0.20),
             text: aa(mix(bg, fg, 0.92), &every),
-            muted: aa(mix(bg, fg, 0.60), &plain),
-            accent: aa(color(theme.ansi[4]), &plain),
-            danger: aa(color(theme.ansi[1]), &plain),
-            success: aa(color(theme.ansi[2]), &plain),
-            warning: aa(color(theme.ansi[3]), &plain),
+            muted: aa(mix(bg, fg, 0.60), tinted),
+            accent: aa(color(theme.ansi[4]), tinted),
+            danger: aa(color(theme.ansi[1]), tinted),
+            success: aa(color(theme.ansi[2]), tinted),
+            warning: aa(color(theme.ansi[3]), tinted),
         }
     }
 }
@@ -286,5 +315,71 @@ mod main_button_tests {
             let ratio = contrast(chrome.on_accent(), chrome.accent);
             assert!(ratio >= 4.5, "{}: {ratio:.2}", theme.name);
         }
+    }
+
+    /// What `top`, which may be see-through, looks like painted over `under`.
+    fn over(top: Color32, under: Color32) -> Color32 {
+        let keep = 1.0 - f32::from(top.a()) / 255.0;
+        let channel = |t: u8, u: u8| (f32::from(t) + f32::from(u) * keep).round() as u8;
+        Color32::from_rgb(
+            channel(top.r(), under.r()),
+            channel(top.g(), under.g()),
+            channel(top.b(), under.b()),
+        )
+    }
+
+    #[test]
+    fn our_own_colours_have_enough_contrast_in_light_themes() {
+        let mut low = Vec::new();
+        for theme in crate::themes::builtin().into_iter().filter(|t| t.light) {
+            let chrome = Chrome::from_theme(&theme);
+            let bg = color(theme.background);
+            let mut need = |what: String, top: Color32, under: Color32, ratio: f32| {
+                let got = contrast(over(top, under), under);
+                if got < ratio {
+                    low.push(format!("{}: {what} is {got:.2}, needs {ratio}", theme.name));
+                }
+            };
+            let backgrounds = [
+                ("background", bg),
+                ("sidebar", chrome.sidebar),
+                ("raised", chrome.raised),
+                ("hover", chrome.hover),
+                ("control", chrome.control),
+                ("selected", chrome.selected),
+            ];
+            for (under_name, under) in backgrounds {
+                for (name, top) in [
+                    ("text", chrome.text),
+                    ("muted", chrome.muted),
+                    ("accent", chrome.accent),
+                    ("danger", chrome.danger),
+                    ("success", chrome.success),
+                    ("warning", chrome.warning),
+                ] {
+                    need(format!("{name} on {under_name}"), top, under, 4.5);
+                }
+            }
+            need(
+                "the idle scroll thumb".into(),
+                scroll_thumb(&theme, false),
+                bg,
+                3.0,
+            );
+            need(
+                "the active scroll thumb".into(),
+                scroll_thumb(&theme, true),
+                bg,
+                3.0,
+            );
+            need("the current match".into(), current_match(&theme), bg, 3.0);
+            need(
+                "text on the current match".into(),
+                bg,
+                current_match(&theme),
+                4.5,
+            );
+        }
+        assert!(low.is_empty(), "too faint:\n{}", low.join("\n"));
     }
 }

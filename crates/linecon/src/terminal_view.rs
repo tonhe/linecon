@@ -470,7 +470,7 @@ pub fn show(
         let is_default_bg =
             cell_bg == Color::Named(NamedColor::Background) && !c.flags.contains(Flags::INVERSE);
         if in_match {
-            painter.rect_filled(cell_rect, CornerRadius::ZERO, to_color32(theme.ansi[3]));
+            painter.rect_filled(cell_rect, CornerRadius::ZERO, style::current_match(theme));
             fg = theme.background;
         } else if selected {
             painter.rect_filled(cell_rect, CornerRadius::ZERO, to_color32(theme.selection));
@@ -583,15 +583,11 @@ pub fn show(
             pos2(rect.right() - SCROLLBAR_WIDTH + 3.0, rect.top() + top),
             vec2(SCROLLBAR_WIDTH - 6.0, height),
         );
-        let faint = if display_offset > 0 || hovered {
-            255
-        } else {
-            110
-        };
+        let active = display_offset > 0 || hovered;
         painter.rect_filled(
             bar,
             CornerRadius::same(3),
-            to_color32(theme.selection).gamma_multiply(faint as f32 / 255.0),
+            style::scroll_thumb(theme, active),
         );
     }
     drop(core);
