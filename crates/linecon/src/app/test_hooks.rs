@@ -426,6 +426,15 @@ impl App {
         self.panes[&id].pane.shared.sent.lock().unwrap().clone()
     }
 
+    pub fn set_pane_live_for_test(&self, id: PaneId) {
+        *self.panes[&id].pane.shared.status.lock().unwrap() = Status::Live;
+    }
+
+    /// Connects the pane again, as an automatic reconnect does.
+    pub fn reconnect_pane_for_test(&mut self, id: PaneId) {
+        self.panes.get_mut(&id).unwrap().pane.connect();
+    }
+
     pub fn set_pane_connecting_for_test(&self, id: PaneId) {
         *self.panes[&id].pane.shared.status.lock().unwrap() = Status::Connecting;
     }

@@ -22578,6 +22578,79 @@ fn broadcast_leaves_a_connecting_pane_out() {
     assert_eq!(sent(&h, connecting), "");
 }
 
+/// A snippet goes to the panes typing would go to.
+#[test]
+fn a_broadcast_snippet_leaves_out_panes_that_are_not_taking_it() {
+    let mut app = App::new(location());
+    app.add_demo_tab("core-sw1", None, b"");
+    for _ in 0..3 {
+        app.split_demo(b"");
+    }
+    let (panes, focused) = app.window_panes_for_test(0)[0].clone();
+    let others: Vec<_> = panes.into_iter().filter(|id| *id != focused).collect();
+    let [live, connecting, asking] = others[..] else {
+        panic!("three other panes");
+    };
+    app.set_pane_connecting_for_test(connecting);
+    app.demo_pending_on(
+        asking,
+        Pending::Prompt(Prompt {
+            name: None,
+            instruction: None,
+            from_server: false,
+            error: None,
+            fields: vec![PromptField {
+                text: "admin@sw1's password: ".into(),
+                echo: false,
+                hover: None,
+            }],
+        }),
+    );
+    let mut h = harness(app);
+    h.run_steps(3);
+    let ctx = egui::Context::default();
+    h.state_mut()
+        .run_command_for_test(&ctx, crate::app::Command::BroadcastAll);
+    h.state_mut()
+        .run_command_for_test(&ctx, crate::app::Command::RunSnippet("reload".into()));
+    let sent = |id| h.state().pane_sent_for_test(id);
+    assert_eq!(sent(focused), b"reload\r");
+    assert_eq!(sent(live), b"reload\r");
+    assert_eq!(sent(connecting), b"");
+    assert_eq!(sent(asking), b"");
+}
+
+/// The rest of a paced paste is not carried over to a pane's next connection.
+#[test]
+fn a_paced_paste_drops_a_pane_that_reconnects_partway() {
+    let mut app = App::new(location());
+    app.config_mut_for_test().settings.paste_delay_ms = Some(5000);
+    app.quick_open("raw://127.0.0.1:1");
+    app.split_demo(b"");
+    let (panes, focused) = app.window_panes_for_test(0)[0].clone();
+    let peer = panes.into_iter().find(|id| *id != focused).unwrap();
+    app.set_pane_live_for_test(focused);
+    let mut h = harness(app);
+    h.run_steps(3);
+    h.state_mut()
+        .run_command_for_test(&egui::Context::default(), crate::app::Command::BroadcastAll);
+    h.state_mut().set_pane_live_for_test(peer);
+    h.state_mut().ask_paste_for_test("a\nb\nc");
+    h.run_steps(3);
+    h.get_by_label("Paste").click();
+    h.step();
+    assert_eq!(h.state().pane_sent_for_test(peer), b"a\r");
+    // The session drops, comes back and logs in between two lines.
+    h.state_mut().reconnect_pane_for_test(peer);
+    h.state_mut().set_pane_live_for_test(peer);
+    for _ in 0..2 {
+        assert!(h.state_mut().paste_due_now_for_test());
+        h.step();
+    }
+    assert_eq!(h.state().pane_sent_for_test(focused), b"a\rb\rc");
+    assert_eq!(h.state().pane_sent_for_test(peer), b"a\r");
+}
+
 /// #770: a serial port that would not open is retried the same way, and its card says so.
 #[test]
 fn a_serial_port_that_would_not_open_offers_enter() {
