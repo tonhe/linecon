@@ -1591,6 +1591,10 @@ impl App {
         self.panes[&self.focused_pane().unwrap()].sftp.as_ref()
     }
 
+    pub fn window_viewport_for_test(&self, window: usize) -> egui::ViewportId {
+        self.windows[window].viewport()
+    }
+
     pub fn front_window_for_test(&self) -> usize {
         self.front()
     }

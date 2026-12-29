@@ -17516,6 +17516,37 @@ fn a_watched_word_in_sight_sends_no_system_notification() {
     assert_eq!(h.state().word_notices_for_test(), 0);
 }
 
+/// With everything minimized, a torn-off window in front gets no more input of its own, so what
+/// it last said (in front) is stale. A watched word there still notifies.
+#[test]
+fn a_watched_word_in_a_minimized_torn_off_window_notifies() {
+    let (mut h, pane) = watched_word_setup(true, true, true);
+    let ctx = h.ctx.clone();
+    // Back to the device's tab, and out to its own window.
+    h.state_mut()
+        .run_command_for_test(&ctx, crate::app::Command::PreviousTab);
+    h.run_steps(2);
+    h.state_mut()
+        .run_command_for_test(&ctx, crate::app::Command::MoveTabToNewWindow);
+    h.run_steps(3);
+    assert_eq!(h.state().front_window_for_test(), 1);
+    assert_eq!(h.state().window_panes_for_test(1)[0].1, pane);
+    let child = h.state().window_viewport_for_test(1);
+    // As eframe does when every window is hidden: only the main window's input is refreshed.
+    let mut input = egui::RawInput::default();
+    for id in [egui::ViewportId::ROOT, child] {
+        let info = input.viewports.entry(id).or_default();
+        info.minimized = Some(true);
+        info.focused = Some(false);
+    }
+    input.focused = false;
+    h.state_mut()
+        .device_sends_for_test(pane, b"kernel PANIC: oops\r\n");
+    let app = h.state_mut();
+    let _ = ctx.run_logic(&input, |ctx| app.tick_while_hidden(ctx));
+    assert_eq!(app.word_notices_for_test(), 1);
+}
+
 /// A stream of hits sends one notification for a session, not one per line.
 #[test]
 fn a_stream_of_watched_words_sends_one_system_notification() {
@@ -22727,10 +22758,15 @@ fn assert_unanswered(h: &Harness<'static, App>, context: &str) {
 fn a_key_held_through_a_reconnect_answers_no_question() {
     for key in [egui::Key::Enter, egui::Key::Space] {
         for (what, question) in answerable_questions() {
-            let mut s = sample();
-            s.app.add_demo_tab("core-sw1", Some(s.core_sw), b"");
-            s.app.demo_closed_reason("Connection timed out");
-            let mut h = harness(s.app);
+            // The held key reconnects for real, so it dials something that stays quiet: a
+            // connection that fails takes the question down with it.
+            let mut app = App::new(location());
+            let mut quiet = target("127.0.0.1");
+            quiet.port = Some(silent_device());
+            let id = app.config.add_session(None, "edge-fw", quiet).unwrap();
+            app.open_saved_for_test(id);
+            app.demo_closed_reason("Connection timed out");
+            let mut h = harness(app);
             h.run_steps(3);
             h.key_down(key);
             h.run_steps(1);
@@ -22909,4 +22945,143 @@ fn a_new_question_takes_no_enter_from_the_terminal_beside_it() {
     h.run_steps(2);
     assert_eq!(h.state().focused_sent_for_test(), b"\r");
     assert!(!h.state().pane_pending_is_none_for_test(asking));
+}
+
+thread_local! {
+    /// What the next frame of a window other than the main one is told was typed.
+    static OTHER_WINDOW_EVENTS: std::cell::RefCell<Vec<egui::Event>> = Default::default();
+}
+
+/// Draws the other windows as viewports of their own, as the desktop app does. The harness
+/// otherwise draws them inside the main one, where every window shares one keyboard focus.
+fn draw_other_windows_apart(ctx: &egui::Context) {
+    ctx.set_embed_viewports(false);
+    egui::Context::set_immediate_viewport_renderer(|ctx, mut viewport| {
+        let events = OTHER_WINDOW_EVENTS.with(|e| std::mem::take(&mut *e.borrow_mut()));
+        let mut input = egui::RawInput {
+            viewport_id: viewport.ids.this,
+            screen_rect: Some(egui::Rect::from_min_size(
+                egui::Pos2::ZERO,
+                egui::vec2(900.0, 600.0),
+            )),
+            focused: true,
+            events,
+            ..Default::default()
+        };
+        input.viewports.insert(
+            viewport.ids.this,
+            egui::ViewportInfo {
+                focused: Some(true),
+                ..Default::default()
+            },
+        );
+        let mut output = ctx.run_ui(input, |ui| (viewport.viewport_ui_cb)(ui));
+        // Nothing here paints.
+        output.textures_delta.clear();
+    });
+}
+
+/// Enter typed in a torn-off window reaches its session while the main window still has a
+/// terminal of its own.
+#[test]
+fn enter_in_a_torn_off_window_reaches_its_session() {
+    use std::io::{Read, Write};
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let port = listener.local_addr().unwrap().port();
+    let (tx, rx) = std::sync::mpsc::channel();
+    std::thread::spawn(move || {
+        let (mut stream, _) = listener.accept().unwrap();
+        stream.write_all(b"ready\r\n").unwrap();
+        let mut buf = [0u8; 256];
+        while let Ok(n) = stream.read(&mut buf) {
+            if n == 0 {
+                break;
+            }
+            tx.send(buf[..n].to_vec()).unwrap();
+        }
+    });
+
+    let mut app = App::new(location());
+    app.add_demo_tab("alpha", None, b"AAAA");
+    app.quick_open(&format!("raw://127.0.0.1:{port}"));
+    let mut h = harness(app);
+    wait_for_screen(&mut h, "ready", std::time::Duration::from_secs(20));
+    draw_other_windows_apart(&h.ctx);
+    let ctx = h.ctx.clone();
+    h.state_mut()
+        .run_command_for_test(&ctx, crate::app::Command::MoveTabToNewWindow);
+    h.run_steps(5);
+    assert_eq!(h.state().front_window_for_test(), 1);
+    // The user looks at the main window, where its terminal takes the keyboard, and goes back.
+    h.state_mut().bring_to_front_for_test(0);
+    h.run_steps(3);
+    h.state_mut().bring_to_front_for_test(1);
+    h.run_steps(3);
+
+    let key = |key| egui::Event::Key {
+        key,
+        physical_key: Some(key),
+        pressed: true,
+        repeat: false,
+        modifiers: egui::Modifiers::NONE,
+    };
+    OTHER_WINDOW_EVENTS.with(|e| *e.borrow_mut() = vec![egui::Event::Text("ls".into())]);
+    h.run_steps(3);
+    for typed in [egui::Key::Tab, egui::Key::Enter] {
+        OTHER_WINDOW_EVENTS.with(|e| *e.borrow_mut() = vec![key(typed)]);
+        h.run_steps(3);
+    }
+    let mut seen = Vec::new();
+    while !seen.ends_with(b"\r") {
+        seen.extend(
+            rx.recv_timeout(std::time::Duration::from_secs(20))
+                .unwrap_or_else(|_| panic!("Enter never arrived, the peer got {seen:?}")),
+        );
+    }
+    assert_eq!(seen, b"ls\t\r");
+}
+
+/// A bell rung while the window is minimized is answered then, not when it is opened again.
+#[test]
+fn a_bell_rung_while_the_window_is_minimized_still_sounds() {
+    let mut h = harness(App::new(location()));
+    h.run_steps(3);
+    h.state_mut().config.bell_sound = true;
+    let pane = open_bell_device(&mut h);
+    let viewport = h
+        .input_mut()
+        .viewports
+        .entry(egui::ViewportId::ROOT)
+        .or_default();
+    viewport.minimized = Some(true);
+    viewport.focused = Some(false);
+    h.run_steps(2);
+    // Minimized, eframe runs only the app's logic, so that is all that runs here.
+    h.state_mut().device_sends_for_test(pane, b"\x07rung\r\n");
+    let ctx = h.ctx.clone();
+    h.state_mut().tick_while_hidden(&ctx);
+    assert_eq!(h.state().bell_sounds_for_test(), 1);
+}
+
+/// A zoomed pane hides the rest of its split, so their bells mark the tab like any other
+/// pane out of sight.
+#[test]
+fn a_bell_from_a_pane_behind_a_zoomed_one_marks_the_tab() {
+    let mut h = harness(App::new(location()));
+    h.run_steps(3);
+    let zoomed = open_bell_device(&mut h);
+    h.state_mut().split_demo(b"covered\r\n");
+    h.run_steps(2);
+    let pane = h.state().window_panes_for_test(0)[0].0[1];
+    assert_ne!(pane, zoomed);
+    let ctx = h.ctx.clone();
+    h.state_mut()
+        .run_command_for_test(&ctx, crate::app::Command::ZoomPane);
+    h.run_steps(3);
+    assert!(h.query_by_label("bell").is_none());
+    ring(&mut h, pane);
+    assert!(
+        h.query_by_label("bell").is_some(),
+        "no sign of the bell from the hidden pane"
+    );
 }
