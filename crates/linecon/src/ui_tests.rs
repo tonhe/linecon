@@ -18793,6 +18793,40 @@ fn editing_a_login_does_not_wait_for_its_key_file() {
     let _ = std::fs::remove_dir_all(&dir);
 }
 
+/// The answer about a key file comes while the form is in use, so it must not move the buttons
+/// below it out from under the pointer.
+#[cfg(unix)]
+#[test]
+fn what_is_said_about_a_key_file_does_not_move_the_form() {
+    use std::io::Write;
+
+    let dir = std::env::temp_dir().join(format!("linecon-keycheck-still-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    // A pipe, so there is no answer until the test writes one.
+    let slow = dir.join("id");
+    let made = std::process::Command::new("mkfifo").arg(&slow).status();
+    assert!(made.unwrap().success());
+
+    let mut h = key_file_form(&slow.to_string_lossy());
+    let top = |h: &Harness<'static, App>| h.get_by_label("Delete login").rect().top();
+    assert!(h.query_by_label_contains("look like").is_none());
+    let before = top(&h);
+    std::fs::OpenOptions::new()
+        .write(true)
+        .open(&slow)
+        .unwrap()
+        .write_all(b"just some text\n")
+        .unwrap();
+    wait_for_line(
+        &mut h,
+        "This doesn't look like a .ppk or OpenSSH private key.",
+    );
+    h.run_steps(2);
+    assert_eq!(top(&h), before, "the form moved when the answer came");
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
 #[test]
 fn a_key_file_that_is_missing_or_not_a_key_is_flagged_under_the_field() {
     let dir = std::env::temp_dir().join(format!("linecon-keycheck-{}", std::process::id()));

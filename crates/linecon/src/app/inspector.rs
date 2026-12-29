@@ -2976,8 +2976,11 @@ impl App {
                     self.ask_key_file(id, &edited.key_file);
                 }
             });
-            if let Some(problem) = self.key_checks.problem(&edited.key_file, ui.ctx()) {
-                ui.label(RichText::new(problem).color(chrome.warning));
+            if !edited.key_file.trim().is_empty() {
+                // The answer comes later, so its line is kept free. Otherwise the buttons below
+                // would move as somebody goes to click one.
+                let problem = self.key_checks.problem(&edited.key_file, ui.ctx());
+                ui.label(RichText::new(problem.unwrap_or_default()).color(chrome.warning));
             }
             let mut forget_key = false;
             if identity.has_key_passphrase {
