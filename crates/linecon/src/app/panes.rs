@@ -91,7 +91,7 @@ impl App {
         down(entry)
             && entry.pane.shared.pending.lock().unwrap().is_none()
             && entry.pane.shared.failure.lock().unwrap().is_none()
-            && !(entry.broadcast && self.broadcast_peers(id).any(|peer| !down(peer)))
+            && !(entry.broadcast && self.broadcast_peers(id).next().is_some())
     }
 
     pub(super) fn draw_layout(

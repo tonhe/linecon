@@ -10874,7 +10874,8 @@ fn a_paste_with_a_pause_goes_a_line_at_a_time_and_can_be_stopped() {
     let sent = |h: &Harness<'_, App>| String::from_utf8(h.state().focused_sent_for_test()).unwrap();
     // Off: everything goes together.
     let mut app = App::new(location());
-    app.quick_open("raw://127.0.0.1:1");
+    app.add_demo_tab("core-sw1", None, b"");
+    app.set_all_live_for_test();
     app.ask_paste_for_test("a\nb\nc");
     let mut h = harness(app);
     h.step();
@@ -10885,7 +10886,8 @@ fn a_paste_with_a_pause_goes_a_line_at_a_time_and_can_be_stopped() {
     // On: the first line now, the rest as they fall due.
     let mut app = App::new(location());
     app.config_mut_for_test().settings.paste_delay_ms = Some(5000);
-    app.quick_open("raw://127.0.0.1:1");
+    app.add_demo_tab("core-sw1", None, b"");
+    app.set_all_live_for_test();
     app.ask_paste_for_test("a\nb\nc\nd");
     let mut h = harness(app);
     h.step();
@@ -10913,7 +10915,8 @@ fn a_paste_with_a_pause_goes_a_line_at_a_time_and_can_be_stopped() {
 fn a_second_paste_waits_behind_the_one_still_going_out() {
     let mut app = App::new(location());
     app.config_mut_for_test().settings.paste_delay_ms = Some(5000);
-    app.quick_open("raw://127.0.0.1:1");
+    app.add_demo_tab("core-sw1", None, b"");
+    app.set_all_live_for_test();
     app.ask_paste_for_test("a\nb\nc\n");
     let mut h = harness(app);
     h.step();
@@ -10939,7 +10942,8 @@ fn a_second_paste_waits_behind_the_one_still_going_out() {
 #[test]
 fn paste_confirmation_of_one_line_says_it_runs_at_once() {
     let mut app = App::new(location());
-    app.quick_open("raw://127.0.0.1:1");
+    app.add_demo_tab("core-sw1", None, b"");
+    app.set_all_live_for_test();
     let name = app.tab_title_for_test().unwrap();
     app.ask_paste_for_test("show version\n");
     let mut h = harness(app);
@@ -10952,7 +10956,8 @@ fn paste_confirmation_of_one_line_says_it_runs_at_once() {
 #[test]
 fn paste_confirmation_names_ctrl_z_and_shows_it() {
     let mut app = App::new(location());
-    app.quick_open("raw://127.0.0.1:1");
+    app.add_demo_tab("core-sw1", None, b"");
+    app.set_all_live_for_test();
     app.ask_paste_for_test("no ip route 0.0.0.0 0.0.0.0\x1a");
     let mut h = harness(app);
     h.step();
@@ -10964,7 +10969,8 @@ fn paste_confirmation_names_ctrl_z_and_shows_it() {
 #[test]
 fn paste_preview_keeps_a_long_line_on_one_row() {
     let mut app = App::new(location());
-    app.quick_open("raw://127.0.0.1:1");
+    app.add_demo_tab("core-sw1", None, b"");
+    app.set_all_live_for_test();
     let long = format!(
         "access-list 101 permit tcp {}",
         "10.1.1.0 0.0.0.255 ".repeat(9)
@@ -22628,7 +22634,9 @@ fn a_broadcast_snippet_leaves_out_panes_that_are_not_taking_it() {
 fn a_paced_paste_drops_a_pane_that_reconnects_partway() {
     let mut app = App::new(location());
     app.config_mut_for_test().settings.paste_delay_ms = Some(5000);
-    app.quick_open("raw://127.0.0.1:1");
+    // A device that answers, so the reconnected pane stays up and only the new connection can
+    // keep the rest of the paste from it.
+    app.quick_open(&format!("raw://127.0.0.1:{}", silent_device()));
     app.split_demo(b"");
     let (panes, focused) = app.window_panes_for_test(0)[0].clone();
     let peer = panes.into_iter().find(|id| *id != focused).unwrap();
@@ -22652,6 +22660,96 @@ fn a_paced_paste_drops_a_pane_that_reconnects_partway() {
     }
     assert_eq!(h.state().pane_sent_for_test(focused), b"a\rb\rc");
     assert_eq!(h.state().pane_sent_for_test(peer), b"a\r");
+}
+
+/// Two live panes side by side with broadcast on, and the ids of the focused one and its peer.
+fn broadcasting_pair() -> (
+    Harness<'static, App>,
+    crate::app::PaneId,
+    crate::app::PaneId,
+) {
+    let mut app = App::new(location());
+    app.add_demo_tab("core-sw1", None, b"");
+    app.split_demo_named("core-sw2", b"");
+    app.set_all_live_for_test();
+    let (panes, focused) = app.window_panes_for_test(0)[0].clone();
+    let peer = panes.into_iter().find(|id| *id != focused).unwrap();
+    let mut h = harness(app);
+    h.run_steps(3);
+    h.state_mut()
+        .run_command_for_test(&egui::Context::default(), crate::app::Command::BroadcastAll);
+    h.run_steps(3);
+    (h, focused, peer)
+}
+
+/// A disconnected pane takes nothing, so a paste neither counts nor names it.
+#[test]
+fn a_disconnected_pane_is_not_counted_or_sent_a_paste() {
+    let (mut h, focused, peer) = broadcasting_pair();
+    let name = h.state().tab_title_for_test().unwrap();
+    h.state().set_pane_closed_for_test(peer);
+    h.state_mut().ask_paste_for_test("a\nb\nc");
+    h.run_steps(3);
+    h.get_by_label(&format!("Paste 3 lines into {name}?"));
+    h.get_by_label("Paste").click();
+    h.run_steps(2);
+    assert_eq!(h.state().pane_sent_for_test(focused), b"a\rb\rc");
+    assert_eq!(h.state().pane_sent_for_test(peer), b"");
+}
+
+#[test]
+fn a_paste_from_a_disconnected_pane_says_it_goes_to_the_others() {
+    let (mut h, focused, peer) = broadcasting_pair();
+    let (down, up) = ("core-sw1", "core-sw2");
+    h.state().set_pane_closed_for_test(focused);
+    h.state_mut().ask_paste_for_test("a\nb\nc");
+    h.run_steps(3);
+    h.get_by_label(&format!(
+        "{down} is disconnected. Paste 3 lines into 1 other pane?"
+    ));
+    h.get_by_label(up);
+    h.get_by_label("Paste").click();
+    h.run_steps(2);
+    assert_eq!(h.state().pane_sent_for_test(focused), b"");
+    assert_eq!(h.state().pane_sent_for_test(peer), b"a\rb\rc");
+}
+
+#[test]
+fn a_paste_into_a_disconnected_pane_says_it_goes_nowhere() {
+    let (mut h, focused, peer) = broadcasting_pair();
+    let name = h.state().tab_title_for_test().unwrap();
+    h.state().set_pane_closed_for_test(focused);
+    h.state().set_pane_closed_for_test(peer);
+    // One line, which a live pane would take without asking.
+    h.event(egui::Event::Paste("reload".into()));
+    h.run_steps(3);
+    h.get_by_label(&format!("{name} is disconnected. This paste goes nowhere."));
+    assert!(h.query_by_label("Paste").is_none(), "nothing to confirm");
+    h.get_by_label("OK").click();
+    h.run_steps(2);
+    assert_eq!(h.state().pane_sent_for_test(focused), b"");
+    assert_eq!(h.state().pane_sent_for_test(peer), b"");
+}
+
+/// The lines left of a paced paste are not shown as going to a pane that has dropped.
+#[test]
+fn a_paced_paste_stops_when_nothing_is_left_to_take_it() {
+    let mut app = App::new(location());
+    app.config_mut_for_test().settings.paste_delay_ms = Some(5000);
+    app.add_demo_tab("core-sw1", None, b"");
+    app.set_all_live_for_test();
+    let id = app.window_panes_for_test(0)[0].1;
+    app.ask_paste_for_test("a\nb\nc");
+    let mut h = harness(app);
+    h.run_steps(3);
+    h.get_by_label("Paste").click();
+    h.step();
+    assert!(h.state().paste_in_progress_for_test());
+    h.state().set_pane_closed_for_test(id);
+    assert!(h.state_mut().paste_due_now_for_test());
+    h.step();
+    assert!(!h.state().paste_in_progress_for_test());
+    assert_eq!(h.state().pane_sent_for_test(id), b"a\r");
 }
 
 /// #770: a serial port that would not open is retried the same way, and its card says so.
