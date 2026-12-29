@@ -315,7 +315,7 @@
 - A login made with "New login" in the settings is dropped when the settings close, or when another is made, if nothing was entered into it, and the keyboard goes to its Username field (#280).
 - The login form says what each field is for: "Name in linecon" (hint: shown in the login list) comes first, then "Username" (hint: sent to the device). The button that makes a login reads "Add login", so it is not mistaken for the selected "New login". The key file has a Browse… button that opens the system chooser in `~/.ssh` (#133 #134 #135).
 - "All logins" rows read like `ops · netops · password saved · used by 14 sessions`, so two logins can be told apart and an unused one found without opening each (#281).
-- A key file path that does not exist, or is not a .ppk or OpenSSH key, gets a warning under the field. The path is still saved as typed (#282).
+- A key file path that does not exist, or is not a .ppk or OpenSSH key, gets a warning under the field. The path is still saved as typed (#282). The file is looked at on its own thread, so a share that has stopped answering does not freeze the window; the form says it is still waiting for the file (#830).
 - A typed password in a login says "Not saved yet" beside a highlighted "Save password" until it is saved (#283).
 - Session > Disconnect (and the palette) ends the connection and keeps the tab and its text, without the automatic reconnect (#247).
 - Closing the settings sheet with a typed, unsaved password asks "Save the password for ...?" with Save, Don't save and Cancel (#283).

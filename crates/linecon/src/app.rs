@@ -40,6 +40,7 @@ mod closed_tabs;
 pub(crate) mod files;
 mod imported_passwords;
 mod inspector;
+mod key_check;
 mod keyword_list;
 mod logins;
 mod manager;
@@ -693,9 +694,8 @@ pub struct App {
     /// Logins made from the settings sheet this visit. A blank one is dropped when the sheet
     /// closes or another is made, so stray "New login" entries do not pile up.
     fresh_logins: Vec<Id>,
-    /// What the last look at each key file path found, and when, so the login form does not
-    /// read the file every frame.
-    key_checks: std::collections::HashMap<String, (std::time::Instant, Option<&'static str>)>,
+    /// What the last look at each key file path found, for the login form.
+    key_checks: key_check::KeyChecks,
     /// A key file chooser that is open, and the login it will fill in.
     key_pick: Option<(Id, std::sync::mpsc::Receiver<std::path::PathBuf>)>,
     /// A key file the chooser picked, waiting for its login form to take it.
@@ -1369,7 +1369,7 @@ impl App {
             host_key_search: String::new(),
             forget_key_ask: None,
             fresh_logins: Vec::new(),
-            key_checks: std::collections::HashMap::new(),
+            key_checks: key_check::KeyChecks::default(),
             key_pick: None,
             key_picked: None,
             #[cfg(test)]

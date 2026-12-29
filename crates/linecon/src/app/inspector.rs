@@ -2812,20 +2812,6 @@ impl App {
         }
     }
 
-    /// What is wrong with a key file path, looked up at most every couple of seconds.
-    fn key_file_check(&mut self, path: &str) -> Option<&'static str> {
-        const FRESH: std::time::Duration = std::time::Duration::from_secs(2);
-        if let Some((when, found)) = self.key_checks.get(path) {
-            if when.elapsed() < FRESH {
-                return *found;
-            }
-        }
-        let found = super::logins::key_file_problem(path);
-        self.key_checks
-            .insert(path.to_string(), (std::time::Instant::now(), found));
-        found
-    }
-
     /// Opens the system file chooser for a login's key file, starting in `~/.ssh`.
     fn ask_key_file(&mut self, id: Id, current: &str) {
         if self.key_pick.is_some() {
@@ -2840,16 +2826,18 @@ impl App {
         {
             let (tx, rx) = std::sync::mpsc::channel();
             let ctx = self.frame_ctx.clone();
-            let start = std::path::Path::new(current)
-                .parent()
-                .filter(|p| !current.is_empty() && p.is_dir())
-                .map(|p| p.to_path_buf())
-                .or_else(|| {
-                    directories::BaseDirs::new()
-                        .map(|d| d.home_dir().join(".ssh"))
-                        .filter(|p| p.is_dir())
-                });
+            let current = current.to_string();
             std::thread::spawn(move || {
+                // Looked up here, since the folder may be on a share that does not answer.
+                let start = std::path::Path::new(&current)
+                    .parent()
+                    .filter(|p| !current.is_empty() && p.is_dir())
+                    .map(|p| p.to_path_buf())
+                    .or_else(|| {
+                        directories::BaseDirs::new()
+                            .map(|d| d.home_dir().join(".ssh"))
+                            .filter(|p| p.is_dir())
+                    });
                 let mut dialog = rfd::FileDialog::new().set_title("Key file");
                 if let Some(start) = start {
                     dialog = dialog.set_directory(&start);
@@ -2988,7 +2976,7 @@ impl App {
                     self.ask_key_file(id, &edited.key_file);
                 }
             });
-            if let Some(problem) = self.key_file_check(&edited.key_file) {
+            if let Some(problem) = self.key_checks.problem(&edited.key_file, ui.ctx()) {
                 ui.label(RichText::new(problem).color(chrome.warning));
             }
             let mut forget_key = false;

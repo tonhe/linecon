@@ -18718,6 +18718,81 @@ fn stopping_the_retries_says_so_on_the_card() {
     );
 }
 
+/// Runs frames until a line holding `text` is there. A key file is read off the window's
+/// thread, so what it says under the field takes a moment.
+fn wait_for_line(h: &mut Harness<'static, App>, text: &str) {
+    let started = std::time::Instant::now();
+    while h.query_by_label_contains(text).is_none() {
+        assert!(
+            started.elapsed() < std::time::Duration::from_secs(20),
+            "{text:?} never showed"
+        );
+        std::thread::sleep(std::time::Duration::from_millis(5));
+        h.run_steps(1);
+    }
+}
+
+/// A key file on a share that has stopped answering holds up its own check, not the window.
+#[cfg(unix)]
+#[test]
+fn editing_a_login_does_not_wait_for_its_key_file() {
+    use std::io::Write;
+    use std::sync::atomic::{AtomicBool, Ordering};
+    use std::time::Duration;
+
+    let dir = std::env::temp_dir().join(format!("linecon-keycheck-stuck-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    // A pipe: whoever opens it to read waits for somebody to write.
+    let stuck = dir.join("id");
+    let made = std::process::Command::new("mkfifo").arg(&stuck).status();
+    assert!(made.unwrap().success());
+    // The file arrives when the test says so. If the window is waiting for it, the test can't,
+    // so it arrives by itself in the end and that is what fails.
+    let (arrive, told) = std::sync::mpsc::channel::<()>();
+    let gave_up = std::sync::Arc::new(AtomicBool::new(false));
+    let writer = std::thread::spawn({
+        let (stuck, gave_up) = (stuck.clone(), gave_up.clone());
+        move || {
+            if told.recv_timeout(Duration::from_secs(30)).is_err() {
+                gave_up.store(true, Ordering::SeqCst);
+            }
+            let mut file = std::fs::OpenOptions::new().write(true).open(stuck).unwrap();
+            let _ = file.write_all(b"just some text\n");
+        }
+    });
+
+    let mut h = key_file_form(&stuck.to_string_lossy());
+    assert!(
+        !gave_up.load(Ordering::SeqCst),
+        "the window waited for the key file"
+    );
+    assert!(h.query_by_label_contains("look like").is_none());
+    wait_for_line(&mut h, "Still waiting for this file.");
+
+    // Another path is looked at meanwhile.
+    let login = h.state().config.identities[0].id;
+    let point_at = |h: &mut Harness<'static, App>, path: &std::path::Path| {
+        h.state_mut().config.identity_mut(login).unwrap().key_file =
+            path.to_string_lossy().into_owned();
+        h.run_steps(2);
+    };
+    point_at(&mut h, &dir.join("does-not-exist.ppk"));
+    wait_for_line(&mut h, "No file at this path.");
+
+    // And what the slow one says shows once it has arrived.
+    point_at(&mut h, &stuck);
+    assert!(h.query_by_label_contains("No file at this path.").is_none());
+    assert!(!gave_up.load(Ordering::SeqCst), "the test took too long");
+    arrive.send(()).unwrap();
+    writer.join().unwrap();
+    wait_for_line(
+        &mut h,
+        "This doesn't look like a .ppk or OpenSSH private key.",
+    );
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
 #[test]
 fn a_key_file_that_is_missing_or_not_a_key_is_flagged_under_the_field() {
     let dir = std::env::temp_dir().join(format!("linecon-keycheck-{}", std::process::id()));
@@ -18732,11 +18807,26 @@ fn a_key_file_that_is_missing_or_not_a_key_is_flagged_under_the_field() {
     )
     .unwrap();
 
-    let h = key_file_form(&missing.to_string_lossy());
-    h.get_by_label_contains("No file at this path.");
-    let h = key_file_form(&junk.to_string_lossy());
-    h.get_by_label_contains("This doesn't look like a .ppk or OpenSSH private key.");
-    let h = key_file_form(&good.to_string_lossy());
+    let mut h = key_file_form(&missing.to_string_lossy());
+    wait_for_line(&mut h, "No file at this path.");
+    let mut h = key_file_form(&junk.to_string_lossy());
+    wait_for_line(
+        &mut h,
+        "This doesn't look like a .ppk or OpenSSH private key.",
+    );
+    let mut h = key_file_form(&good.to_string_lossy());
+    let started = std::time::Instant::now();
+    while !h
+        .state()
+        .key_file_looked_at_for_test(&good.to_string_lossy())
+    {
+        assert!(
+            started.elapsed() < std::time::Duration::from_secs(20),
+            "the key file was never looked at"
+        );
+        std::thread::sleep(std::time::Duration::from_millis(5));
+        h.run_steps(1);
+    }
     assert!(h.query_by_label_contains("No file at this path.").is_none());
     assert!(h.query_by_label_contains("look like").is_none());
     let h = key_file_form("");
