@@ -2576,6 +2576,14 @@ impl App {
             .replace("\r\n", "\r")
             .replace('\n', "\r");
         bytes.push('\r');
+        if let Some(entry) = self.panes.get(&focused) {
+            if matches!(entry.pane.status(), crate::pane::Status::Closed { .. }) {
+                self.info = Some(format!(
+                    "{} is disconnected. The snippet was not sent to it.",
+                    entry.pane.spec.name
+                ));
+            }
+        }
         let broadcasting = self.panes.get(&focused).is_some_and(|e| e.broadcast);
         for (id, entry) in &self.panes {
             if *id == focused || (broadcasting && overlays::takes_broadcast(focused, *id, entry)) {

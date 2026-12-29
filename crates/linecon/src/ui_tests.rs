@@ -22763,3 +22763,24 @@ fn a_serial_port_that_would_not_open_offers_enter() {
     });
     assert!(h.query_by_label("Press Enter to try again").is_some());
 }
+
+/// A disconnected pane takes nothing, so running a snippet in one says it went nowhere.
+#[test]
+fn a_snippet_run_in_a_disconnected_pane_says_it_was_not_sent() {
+    let mut app = App::new(location());
+    app.add_demo_tab("core-sw1", None, b"");
+    app.set_all_live_for_test();
+    let focused = app.window_panes_for_test(0)[0].1;
+    app.set_pane_closed_for_test(focused);
+    let mut h = harness(app);
+    h.run_steps(3);
+    let run = crate::app::Command::RunSnippet("show version".into());
+    h.state_mut()
+        .run_command_for_test(&egui::Context::default(), run);
+    h.run_steps(2);
+    assert_eq!(
+        h.state().info_for_test(),
+        Some("core-sw1 is disconnected. The snippet was not sent to it.")
+    );
+    h.get_by_label("core-sw1 is disconnected. The snippet was not sent to it.");
+}
