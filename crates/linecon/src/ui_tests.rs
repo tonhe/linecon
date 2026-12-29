@@ -21623,6 +21623,60 @@ fn a_new_snippet_takes_the_keyboard_in_its_name_box() {
     assert_eq!(h.state().config.snippets[0].name, "a");
 }
 
+/// Enter held in a snippet's command keeps adding lines: the sheet asks nothing, so a
+/// repeated key is only typing there.
+#[test]
+fn a_held_enter_keeps_adding_lines_to_a_snippet() {
+    let mut h = snippets_harness(&["a"]);
+    h.get_by_role(egui::accesskit::Role::MultilineTextInput)
+        .focus();
+    h.run_steps(3);
+    let lines = |h: &Harness<'static, App>| h.state().config.snippets[0].text.matches('\n').count();
+    assert_eq!(lines(&h), 0);
+    let held = egui::Event::Key {
+        key: egui::Key::Enter,
+        physical_key: None,
+        pressed: true,
+        repeat: false,
+        modifiers: egui::Modifiers::NONE,
+    };
+    // Pressed once, then three repeats from the key staying down.
+    for _ in 0..4 {
+        h.event(held.clone());
+        h.run_steps(2);
+    }
+    assert_eq!(lines(&h), 4);
+}
+
+/// Enter held since before the settings opened presses nothing in them.
+#[test]
+fn a_held_enter_does_nothing_in_a_sheet_that_just_opened() {
+    let app = sample().app;
+    let session = session_named(&app, "core-sw1").unwrap();
+    let held = egui::Event::Key {
+        key: egui::Key::Enter,
+        physical_key: None,
+        pressed: true,
+        repeat: false,
+        modifiers: egui::Modifiers::NONE,
+    };
+    let mut h = harness(app);
+    h.run_steps(3);
+    h.event(held.clone());
+    h.run_steps(2);
+    h.state_mut().inspect(session);
+    h.run_steps(4);
+    for _ in 0..3 {
+        h.event(held.clone());
+        h.run_steps(2);
+    }
+    assert!(
+        h.state().sheet_open_for_test(),
+        "a held key closed the sheet"
+    );
+    assert_eq!(h.state().pane_count(), 0, "a held key connected");
+}
+
 const LONG_NAME: &str = "dist-sw-north-bldg14-fl3-rack2-uplink";
 
 /// A sample with a long session name three folders deep, shown in the sidebar.

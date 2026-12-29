@@ -173,7 +173,7 @@ impl App {
             .fill(chrome.sidebar)
             .inner_margin(Margin::same(16));
         let margin = frame.total_margin().sum();
-        let modal = super::overlays::window_dialog(ctx, egui::Id::unique(SHEET_ID))
+        let modal = super::overlays::window_sheet(ctx, egui::Id::unique(SHEET_ID))
             .frame(frame)
             .show(ctx, |ui| {
                 // A screen reader hears a dialog named after what it edits (FR-018).

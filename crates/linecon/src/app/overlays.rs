@@ -134,10 +134,8 @@ pub(super) fn below_menus(ctx: &egui::Context) -> egui::Rect {
     )
 }
 
-/// A dialog for the whole window: centred in what is below the menu bar, never over it, with
-/// the window dimmed behind it.
+/// A dialog that asks something. A key held down since before it opened must not answer it.
 pub(super) fn window_dialog(ctx: &egui::Context, id: egui::Id) -> egui::Modal {
-    // A key held down since before the dialog opened must not answer it.
     ctx.input_mut(|i| {
         i.events.retain(|event| {
             !matches!(
@@ -151,6 +149,13 @@ pub(super) fn window_dialog(ctx: &egui::Context, id: egui::Id) -> egui::Modal {
             )
         });
     });
+    window_sheet(ctx, id)
+}
+
+/// A dialog for the whole window: centred in what is below the menu bar, never over it, with
+/// the window dimmed behind it. Held keys repeat in it, as they must where text is typed, so
+/// use `window_dialog` for one that asks something.
+pub(super) fn window_sheet(ctx: &egui::Context, id: egui::Id) -> egui::Modal {
     // An anchored area is placed within the rectangle it is kept to.
     let area = egui::Modal::default_area(id)
         .anchor(egui::Align2::CENTER_CENTER, vec2(0.0, 0.0))
