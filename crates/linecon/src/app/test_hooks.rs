@@ -97,6 +97,10 @@ impl App {
         self.theme_preview.as_deref()
     }
 
+    pub fn host_key_search_for_test(&mut self, needle: &str) {
+        self.host_key_search = needle.to_string();
+    }
+
     pub fn inspect_root_for_test(&mut self) {
         self.inspector = Some(InspectTarget::Root);
     }

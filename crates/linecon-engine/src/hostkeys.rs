@@ -152,15 +152,18 @@ impl RememberedKey {
     }
 }
 
-/// The key type as `ssh-keygen -l` writes it, for showing to a person. Takes PuTTY's names
-/// and SSH's. A type it does not know is returned as it is.
+/// The key type for showing to a person, named as `ssh-keygen -l` names it, except that ECDSA
+/// carries its size here: each curve is a separate key type. Takes PuTTY's names and SSH's.
+/// A type it does not know is returned as it is.
 pub fn type_label(key_type: &str) -> &str {
     match key_type {
         "rsa2" | "ssh-rsa" => "RSA",
         "dss" | "ssh-dss" => "DSA",
         "ssh-ed25519" => "ED25519",
         "ssh-ed448" => "ED448",
-        other if other.starts_with("ecdsa-sha2-") => "ECDSA",
+        "ecdsa-sha2-nistp256" => "ECDSA 256",
+        "ecdsa-sha2-nistp384" => "ECDSA 384",
+        "ecdsa-sha2-nistp521" => "ECDSA 521",
         other => other,
     }
 }

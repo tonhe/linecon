@@ -5134,18 +5134,80 @@ fn host_key_prompt(known_types: Vec<String>, changed: bool) -> HostKeyPrompt {
     }
 }
 
-/// Key types are named the way `ssh-keygen -l` names them, not by PuTTY's names.
+/// Key types are named as `ssh-keygen -l` names them, not by PuTTY's names, and ECDSA keeps
+/// its size, so two curves do not read as one type.
 #[test]
 fn a_different_key_type_is_named_as_ssh_keygen_names_it() {
-    let mut s = sample();
-    s.app.add_demo_tab("core-sw1", Some(s.core_sw), b"");
-    let mut prompt = host_key_prompt(vec!["rsa2".into(), "dss".into()], false);
-    prompt.key_type = "ecdsa-sha2-nistp256".into();
-    s.app.demo_pending(Pending::HostKey(prompt));
-    let mut h = harness(s.app);
+    for (known, offered, warning, label) in [
+        (
+            vec!["rsa2".to_string(), "dss".to_string()],
+            "ssh-ed25519",
+            "trusted its RSA, DSA key before, and it is now offering ED25519.",
+            "ED25519",
+        ),
+        (
+            vec!["ecdsa-sha2-nistp256".to_string()],
+            "ecdsa-sha2-nistp384",
+            "trusted its ECDSA 256 key before, and it is now offering ECDSA 384.",
+            "ECDSA 384",
+        ),
+        (
+            vec!["ssh-ed25519".to_string()],
+            "ecdsa-sha2-nistp521",
+            "trusted its ED25519 key before, and it is now offering ECDSA 521.",
+            "ECDSA 521",
+        ),
+    ] {
+        let mut s = sample();
+        s.app.add_demo_tab("core-sw1", Some(s.core_sw), b"");
+        let mut prompt = host_key_prompt(known, false);
+        prompt.key_type = offered.into();
+        s.app.demo_pending(Pending::HostKey(prompt));
+        let mut h = harness(s.app);
+        h.run_steps(3);
+        h.get_by_label_contains(warning);
+        h.get_by_label(label);
+    }
+}
+
+/// The remembered keys in Settings go by the same names as the host key question, and the
+/// search finds a key by that name or by SSH's.
+#[test]
+fn remembered_host_keys_are_named_and_searched_by_type() {
+    let app = App::new(location());
+    remember_keys(
+        &app,
+        &format!(
+            "sw-rsa 22 rsa2 0x10001,0xabc\nsw-ed 22 ssh-ed25519 {ED25519_KEY}\n\
+             sw-ec 22 ecdsa-sha2-nistp384 nistp384,0x1,0x2\n"
+        ),
+    );
+    let mut app = app;
+    app.inspect_root_for_test();
+    let mut h = harness(app);
     h.run_steps(3);
-    h.get_by_label_contains("trusted its RSA, DSA key before, and it is now offering ECDSA.");
-    h.get_by_label("ECDSA");
+    h.get_by_label("SSH").click();
+    h.run_steps(3);
+    h.get_by_label_contains("RSA SHA256:");
+    h.get_by_label_contains("ED25519 SHA256:");
+    h.get_by_label_contains("ECDSA 384 ");
+    assert!(h.query_by_label_contains("ssh-ed25519 SHA256:").is_none());
+
+    h.get_by_label("Search host keys").focus();
+    h.run_steps(1);
+    for (needle, host) in [
+        ("ssh-rsa", "sw-rsa:22"),
+        ("RSA", "sw-rsa:22"),
+        ("ssh-ed25519", "sw-ed:22"),
+        ("ed25519", "sw-ed:22"),
+        ("ecdsa 384", "sw-ec:22"),
+        ("nistp384", "sw-ec:22"),
+    ] {
+        h.state_mut().host_key_search_for_test(needle);
+        h.run_steps(3);
+        h.get_by_label(host);
+        assert_eq!(h.get_all_by_label("Forget").count(), 1, "{needle}");
+    }
 }
 
 /// Enter takes a key the first time a host is seen, and nothing has to be clicked.
