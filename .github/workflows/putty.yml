@@ -1,7 +1,7 @@
-name: PuTTY is unmodified
+name: PuTTY is upstream plus our patches
 
-# Proves vendor/putty is exactly upstream's commit. It talks to PuTTY's server, so it runs on
-# its own: a release never waits for that server.
+# Proves vendor/putty is exactly upstream's commit plus the patches in vendor/patches. It talks
+# to PuTTY's server, so it runs on its own: a release never waits for that server.
 on:
   push:
     branches: [main]

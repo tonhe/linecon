@@ -1,9 +1,10 @@
 #!/bin/bash
-# PuTTY lives in vendor/putty as published, unmodified, at the commit in vendor/PUTTY_COMMIT.
+# PuTTY lives in vendor/putty: upstream at the commit in vendor/PUTTY_COMMIT, plus the patches
+# in vendor/patches, applied in name order.
 #
-#   packaging/putty.sh check            the files are exactly upstream's at that commit
+#   packaging/putty.sh check            the files are exactly that commit plus those patches
 #   packaging/putty.sh status           upstream's newest release, and whether we have it
-#   packaging/putty.sh update <commit>  replace them with another upstream commit
+#   packaging/putty.sh update <commit>  replace them with another commit plus the same patches
 #
 # Only these touch PuTTY's server. Building never does, so its being down cannot stop a release.
 set -euo pipefail
@@ -24,6 +25,19 @@ fetch() {
   git -C "$work/upstream" cat-file -e "$1^{commit}"
 }
 
+# Git's hash of what vendor/putty should hold: the commit with each patch applied. A patch that
+# no longer applies fails here, before anything is replaced.
+wanted_tree() {
+  local index="$work/wanted-index" patch
+  GIT_INDEX_FILE="$index" git -C "$work/upstream" read-tree "$1"
+  for patch in "$PWD"/vendor/patches/*.patch; do
+    [ -e "$patch" ] || continue
+    echo "with ${patch##*/}" >&2
+    GIT_INDEX_FILE="$index" git -C "$work/upstream" apply --cached "$patch"
+  done
+  GIT_INDEX_FILE="$index" git -C "$work/upstream" write-tree
+}
+
 # Git's own hash of the directory, so file contents, names and modes all count.
 tree_of_vendor() {
   local index="$work/index"
@@ -36,15 +50,15 @@ case "${1:-}" in
   check)
     commit=$(cat vendor/PUTTY_COMMIT)
     fetch "$commit"
-    want=$(git -C "$work/upstream" rev-parse "$commit^{tree}")
+    want=$(wanted_tree "$commit")
     have=$(tree_of_vendor)
     if [ "$want" != "$have" ]; then
-      echo "vendor/putty differs from upstream $commit"
-      git -C "$work/upstream" archive "$commit" | tar -x -C "$work" --one-top-level=theirs
+      echo "vendor/putty differs from upstream $commit plus vendor/patches"
+      git -C "$work/upstream" archive "$want" | tar -x -C "$work" --one-top-level=theirs
       diff -rq "$work/theirs" vendor/putty | head -20 || true
       exit 1
     fi
-    echo "vendor/putty is upstream $commit, unmodified"
+    echo "vendor/putty is upstream $commit plus vendor/patches, and nothing else"
     ;;
   status)
     # Releases are tagged like 0.83. Security fixes arrive in them first, so a release that
@@ -67,14 +81,15 @@ case "${1:-}" in
     commit=${2:?usage: packaging/putty.sh update <commit>}
     fetch "$commit"
     commit=$(git -C "$work/upstream" rev-parse "$commit^{commit}")
+    tree=$(wanted_tree "$commit")
     rm -rf vendor/putty
     mkdir -p vendor/putty
-    git -C "$work/upstream" archive "$commit" | tar -x -C vendor/putty
+    git -C "$work/upstream" archive "$tree" | tar -x -C vendor/putty
     echo "$commit" > vendor/PUTTY_COMMIT
-    echo "vendor/putty is now upstream $commit. Run the tests and the lab before committing."
+    echo "vendor/putty is now upstream $commit plus vendor/patches. Run the tests and the lab before committing."
     ;;
   *)
-    sed -n '2,8p' "$0"
+    sed -n '2,9p' "$0"
     exit 2
     ;;
 esac
