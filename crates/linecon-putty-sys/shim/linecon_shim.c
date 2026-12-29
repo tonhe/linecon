@@ -14,6 +14,9 @@
 #include "putty.h"
 #include "ssh.h"
 #include "storage.h"
+#include "ssh/bpp.h"
+#include "ssh/ppl.h"
+#include "ssh/transport2.h"
 
 #ifndef _WIN32
 #include <errno.h>
@@ -717,6 +720,34 @@ void lc_session_close(lc_session *s)
     sfree(s);
 }
 
+/*
+ * A server that hangs up while a host key or weak algorithm question is open.
+ * PuTTY notes the end of the input but reports it only once every packet that
+ * came before has been dealt with. The packets wait for the answer, and nothing
+ * looks again after it, so the session would stay open for good. No answer can
+ * save the connection, so it ends here, with PuTTY's own words for it.
+ *
+ * Only SSH-2 needs this. In SSH-1 the end of the input is reported at once.
+ */
+static void end_question_if_hung_up(lc_session *s)
+{
+    if (s->dialog_cb != ssh2_transport_dialog_callback)
+        return;
+    /* The layer that asked may be gone already, as when an answer arrives. */
+    settle(s);
+    if (s->dialog_cb != ssh2_transport_dialog_callback)
+        return;
+    struct ssh2_transport_state *transport = s->dialog_ctx;
+    BinaryPacketProtocol *bpp = transport->ppl.bpp;
+    if (!bpp->input_eof)
+        return;
+    /* A jump host's failure reaches this session later, and this frees the
+     * layer now. */
+    s->dialog_cb = NULL;
+    ssh_remote_error(bpp->ssh, "Remote side unexpectedly closed network "
+                     "connection");
+}
+
 /* Runs each time round the loop: report sendok and closure transitions. */
 static void scan_sessions(void)
 {
@@ -725,6 +756,7 @@ static void scan_sessions(void)
         next = s->next;
         if (!s->backend)
             continue;
+        end_question_if_hung_up(s);
         if (!s->sendok_seen && backend_sendok(s->backend)) {
             s->sendok_seen = true;
             emit_text(s, LC_EV_SENDOK, 0, NULL);
