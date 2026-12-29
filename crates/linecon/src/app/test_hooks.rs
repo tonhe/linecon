@@ -524,6 +524,13 @@ impl App {
         *self.panes[&id].pane.shared.pending.lock().unwrap() = Some(pending);
     }
 
+    /// The answers the focused pane's host key questions have been given.
+    #[cfg(test)]
+    pub fn focused_verdicts_for_test(&self) -> Vec<linecon_engine::HostKeyVerdict> {
+        let id = self.focused_pane().unwrap();
+        self.panes[&id].pane.shared.verdicts.lock().unwrap().clone()
+    }
+
     /// Puts a pending question on pane `id`.
     pub fn demo_pending_on(&mut self, id: PaneId, pending: Pending) {
         *self.panes[&id].pane.shared.pending.lock().unwrap() = Some(pending);
