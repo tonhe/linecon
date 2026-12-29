@@ -258,7 +258,7 @@ impl App {
         let front = self.front();
         // Unknown counts as in front: a window drawn inside the main one is never told.
         let front_focused = ctx.input_for(self.windows[front].viewport(), |i| {
-            i.viewport().focused != Some(false)
+            i.viewport().focused != Some(false) && i.viewport().visible() != Some(false)
         });
         // Each pane's window, and whether it is in that window's tab in front.
         let mut places = HashMap::new();
