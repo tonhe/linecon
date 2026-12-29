@@ -5542,6 +5542,88 @@ fn down_from_the_empty_manager_search_moves_into_the_tree_and_up_comes_back() {
     );
 }
 
+/// The tree, with the box to name the folder in, is not on screen during a search, so the
+/// search is cleared to show it.
+#[test]
+fn a_new_folder_made_during_a_manager_search_can_be_named() {
+    let mut h = manager_over_a_session();
+    h.event(egui::Event::Text("core".into()));
+    h.run_steps(3);
+    h.get_by_label("New folder").click();
+    h.run_steps(3);
+    assert_eq!(h.state().manager_search_for_test(), "");
+    assert!(
+        h.get_all_by_label("Name").count() > 0,
+        "no box to name it in"
+    );
+}
+
+#[test]
+fn enter_on_a_manager_search_with_no_match_keeps_the_keyboard_there() {
+    let mut h = manager_over_a_session();
+    h.event(egui::Event::Text("zzz".into()));
+    h.run_steps(3);
+    h.key_press(egui::Key::Enter);
+    h.run_steps(3);
+    assert_eq!(
+        h.ctx.memory(|m| m.focused()),
+        Some(egui::Id::unique("linecon-manager-search"))
+    );
+}
+
+#[test]
+fn the_managers_close_button_drops_the_search_and_returns_the_keyboard() {
+    let mut h = manager_over_a_session();
+    h.event(egui::Event::Text("core".into()));
+    h.run_steps(3);
+    h.get_by_label("Close").click();
+    h.run_steps(4);
+    assert!(!h.state().manager_open_for_test(), "still open");
+    assert_eq!(h.state().manager_search_for_test(), "");
+    assert!(h.state().keyboard_on_terminal_for_test(&h.ctx));
+}
+
+#[test]
+fn the_wheel_scrolls_the_manager_search_results() {
+    let mut s = sample();
+    for n in 0..60 {
+        s.app
+            .config
+            .add_session(None, &format!("lab-{n:02}"), target("192.0.2.1"))
+            .unwrap();
+    }
+    let mut h = harness(s.app);
+    h.run_steps(3);
+    h.key_press_modifiers(app_shortcut(), egui::Key::O);
+    h.run_steps(3);
+    h.get_by_label("Search sessions").type_text("lab-");
+    h.run_steps(3);
+    // The sidebar lists them too; the result is the one further right.
+    let first = |h: &Harness<'static, App>| {
+        h.get_all_by_label("lab-00")
+            .map(|n| n.rect())
+            .max_by(|a, b| a.min.x.total_cmp(&b.min.x))
+            .unwrap()
+    };
+    let before = first(&h);
+    h.event(egui::Event::PointerMoved(
+        before.center() + egui::vec2(0.0, 60.0),
+    ));
+    h.event(egui::Event::MouseWheel {
+        unit: egui::MouseWheelUnit::Point,
+        delta: egui::vec2(0.0, -300.0),
+        phase: egui::TouchPhase::Move,
+        modifiers: egui::Modifiers::NONE,
+        source: egui::MouseWheelSource::Unknown,
+    });
+    h.run_steps(30);
+    let after = first(&h);
+    assert!(
+        after.min.y < before.min.y - 100.0,
+        "snapped back: {before:?} to {after:?}"
+    );
+}
+
 #[test]
 fn enter_in_the_empty_manager_search_keeps_the_keyboard_there() {
     let mut h = manager_over_a_session();
