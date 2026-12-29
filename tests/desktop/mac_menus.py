@@ -618,12 +618,16 @@ def window_menu(pid, steps):
     seen = wait_for(lambda: menu_items(pid).get(title, ("",))[0], "Window")
     steps.check("the Window menu lists the Session Manager window", seen == "Window",
                 f"'{title}' in Window", f"in {seen or 'no menu'}")
-    chord("m", "command down")
-    seen = wait_for(lambda: minimized(pid, title), True)
-    steps.check("Command+M minimizes the window in front", seen, "minimized", "still showing")
-    click_menu(pid, "Window", title)
-    seen = wait_for(lambda: minimized(pid, title), False)
-    steps.check("choosing it from the Window menu brings it back", not seen, "showing", "minimized")
+    for turn in range(int(os.environ.get("LINECON_DESKTOP_MINIMIZE") or 1)):
+        print(f"minimize {turn + 1}", flush=True)
+        check_running()
+        chord("m", "command down")
+        seen = wait_for(lambda: minimized(pid, title), True)
+        steps.check("Command+M minimizes the window in front", seen, "minimized", "still showing")
+        click_menu(pid, "Window", title)
+        seen = wait_for(lambda: minimized(pid, title), False)
+        steps.check("choosing it from the Window menu brings it back", not seen, "showing", "minimized")
+        time.sleep(1)
 
 
 def sidebar_marks(pid, steps):
