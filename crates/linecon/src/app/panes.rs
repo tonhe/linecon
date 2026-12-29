@@ -230,6 +230,7 @@ impl App {
             || self.pending_connect_all.is_some()
             || !self.pending_import.is_empty()
             || self.close_ask.is_some()
+            || self.unsaved.is_some()
             || prompt_wanted(&self.imported_passwords);
         let has_pending = entry.pane.shared.pending.lock().unwrap().is_some();
         // A field that had the keyboard last frame may have just given it up on this very key,

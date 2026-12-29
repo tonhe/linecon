@@ -2670,6 +2670,7 @@ impl App {
             || self.pending_connect_all.is_some()
             || !self.pending_import.is_empty()
             || self.close_ask.is_some()
+            || self.unsaved.is_some()
         {
             return;
         }
