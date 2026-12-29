@@ -275,45 +275,57 @@ fn row_with<T>(
     // In a narrow column the name wraps and the tag goes under it; side by side, the
     // name is cut off at the edge.
     let narrow = ui.available_width() < 300.0;
-    let mut left = Some(left);
-    let mut row = |ui: &mut Ui| {
-        let Some(left) = left.take() else { return };
-        label_id = left(ui).id;
-        let size = vec2(ui.available_width(), ui.spacing().interact_size.y);
-        let tag = UiLayout::right_to_left(Align::Center);
-        ui.allocate_ui_with_layout(size, tag, |ui| {
-            if untagged {
-                // A changed global value can still go back to linecon's own default.
-                if is_own
-                    && ui
-                        .small_button("×")
-                        .on_hover_text("Go back to the default")
-                        .clicked()
-                {
-                    clear = true;
-                }
-            } else if is_own {
-                if ui
-                    .small_button("×")
-                    .on_hover_text("Stop overriding, inherit instead")
-                    .clicked()
-                {
-                    clear = true;
-                }
-                ui.label(RichText::new("set here").size(11.0).color(chrome.accent));
-            } else {
-                let text = match &inherited.source {
-                    Source::Own => "set here".to_string(),
-                    other => other.describe(),
-                };
-                ui.label(RichText::new(text).size(11.0).color(chrome.muted));
+    let tag = if !untagged {
+        Some(if is_own {
+            RichText::new("set here").color(chrome.accent)
+        } else {
+            let text = match &inherited.source {
+                Source::Own => "set here".to_string(),
+                other => other.describe(),
+            };
+            RichText::new(text).color(chrome.muted)
+        })
+    } else {
+        None
+    };
+    // A changed global value can still go back to linecon's own default.
+    let hover = if untagged {
+        "Go back to the default"
+    } else {
+        "Stop overriding, inherit instead"
+    };
+    let mut source = |ui: &mut Ui| {
+        let mut cross = |ui: &mut Ui| {
+            if is_own && ui.small_button("×").on_hover_text(hover).clicked() {
+                clear = true;
             }
-        });
+        };
+        // The "×" is last to the eye in both directions.
+        if !narrow {
+            cross(ui);
+        }
+        if let Some(tag) = &tag {
+            ui.label(tag.clone().size(11.0));
+        }
+        if narrow {
+            cross(ui);
+        }
     };
     if narrow {
-        ui.vertical(&mut row);
+        ui.vertical(|ui| {
+            label_id = left(ui).id;
+            // No line at all when there is nothing to put on it.
+            if tag.is_some() || is_own {
+                ui.horizontal(&mut source);
+            }
+        });
     } else {
-        ui.horizontal(&mut row);
+        ui.horizontal(|ui| {
+            label_id = left(ui).id;
+            let size = vec2(ui.available_width(), ui.spacing().interact_size.y);
+            let layout = UiLayout::right_to_left(Align::Center);
+            ui.allocate_ui_with_layout(size, layout, &mut source);
+        });
     }
     RowHeader {
         clear,
@@ -1214,14 +1226,16 @@ fn logging_rows(
         .size(12.0)
         .color(chrome.muted),
     );
+    // One field and its meaning to a row where two do not fit side by side.
+    let per_row = if ui.available_width() < 300.0 { 1 } else { 2 };
     egui::Grid::new("linecon-log-tokens")
-        .num_columns(4)
+        .num_columns(per_row * 2)
         .spacing([12.0, 2.0])
         .show(ui, |ui| {
             for (n, (token, meaning)) in crate::session_log::FIELDS.iter().enumerate() {
                 ui.label(RichText::new(*token).monospace().size(11.0));
                 ui.label(RichText::new(*meaning).size(11.0).color(chrome.muted));
-                if n % 2 == 1 {
+                if (n + 1) % per_row == 0 {
                     ui.end_row();
                 }
             }

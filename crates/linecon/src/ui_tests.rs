@@ -65,6 +65,7 @@ fn target(host: &str) -> Target {
 struct Sample {
     app: App,
     core_sw: Id,
+    bench: Id,
 }
 
 fn sample() -> Sample {
@@ -96,17 +97,22 @@ fn sample() -> Sample {
         },
     )
     .unwrap();
-    c.add_session(
-        None,
-        "Bench console",
-        Target {
-            protocol: Protocol::Serial,
-            line: "/dev/ttyUSB0".into(),
-            ..Default::default()
-        },
-    )
-    .unwrap();
-    Sample { app, core_sw }
+    let bench = c
+        .add_session(
+            None,
+            "Bench console",
+            Target {
+                protocol: Protocol::Serial,
+                line: "/dev/ttyUSB0".into(),
+                ..Default::default()
+            },
+        )
+        .unwrap();
+    Sample {
+        app,
+        core_sw,
+        bench,
+    }
 }
 
 /// Toggled and disabled state of the one menu item whose label starts with
@@ -23101,7 +23107,7 @@ fn past_the_settings_edge(h: &Harness<'static, App>, title: &str) -> Vec<String>
         .query_all(By::new().predicate(|_| true))
         .filter(|n| {
             let node = n.accesskit_node();
-            !matches!(node.role(), Role::TextRun | Role::ScrollBar | Role::Unknown)
+            !matches!(node.role(), Role::TextRun | Role::Unknown)
                 && node.bounding_box().is_some()
                 && !matches!(node.role(), Role::GenericContainer)
         })
@@ -23120,18 +23126,19 @@ fn past_the_settings_edge(h: &Harness<'static, App>, title: &str) -> Vec<String>
 #[test]
 fn settings_fit_across_the_smallest_window() {
     let mut off = Vec::new();
-    for root in [true, false] {
+    // Global settings, an SSH session, and a serial one for its device field.
+    for (target, title) in ["global", "core-sw1", "Bench console"].into_iter().zip([
+        "Global settings",
+        "core-sw1 settings",
+        "Bench console settings",
+    ]) {
+        let root = target == "global";
         let mut s = sample();
-        if root {
-            s.app.inspect_root_for_test();
-        } else {
-            s.app.inspect(s.core_sw);
+        match target {
+            "global" => s.app.inspect_root_for_test(),
+            "core-sw1" => s.app.inspect(s.core_sw),
+            _ => s.app.inspect(s.bench),
         }
-        let title = if root {
-            "Global settings"
-        } else {
-            "core-sw1 settings"
-        };
         let mut h = Harness::builder()
             .with_size(egui::vec2(420.0, 260.0))
             .with_pixels_per_point(2.0)
@@ -23157,14 +23164,14 @@ fn settings_fit_across_the_smallest_window() {
             )
             .click_accesskit();
             h.run_steps(6);
-            screenshot(&mut h, &format!("fit-{root}-{section}"));
+            screenshot(&mut h, &format!("fit-{target}-{section}"));
             for line in past_the_settings_edge(&h, title) {
                 off.push(format!("{title}, {section}: {line}"));
             }
-            if section == "Connection" {
+            if section == "Connection" && target != "Bench console" {
                 h.get_by_label("Add login").click_accesskit();
                 h.run_steps(6);
-                screenshot(&mut h, &format!("fit-{root}-new-login"));
+                screenshot(&mut h, &format!("fit-{target}-new-login"));
                 for line in past_the_settings_edge(&h, title) {
                     off.push(format!("{title}, new login: {line}"));
                 }
