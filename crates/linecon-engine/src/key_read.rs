@@ -1,11 +1,13 @@
 //! Reads key files and certificates away from the engine thread and the caller's.
 //!
 //! A file can sit on a drive that never answers, and nothing can interrupt a read of it. So the
-//! number of threads is fixed, and one file can only ever hold up a few of them. Nobody waits
+//! number of threads is fixed, and one file or folder can only ever hold up some of them. A
+//! drive that is gone can still take them all through files in several folders. Nobody waits
 //! for a thread: whoever asked gives up after a while, and what the read still brings is wiped.
 
 use std::collections::VecDeque;
 use std::ffi::{CStr, CString};
+use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::mpsc::{channel, Sender};
 use std::sync::{Mutex, MutexGuard};
@@ -16,6 +18,8 @@ use linecon_putty_sys as sys;
 const THREADS: usize = 16;
 /// How many of them can be busy with one file.
 const PER_FILE: usize = 4;
+/// How many of them can be busy with the files of one folder, which is most likely one drive.
+const PER_FOLDER: usize = 8;
 /// The same as for a login, in `key_load.c`.
 const LIMIT: Duration = Duration::from_secs(30);
 
@@ -76,13 +80,23 @@ struct Pool {
 }
 
 impl Pool {
-    /// The first job whose file does not already have its share of the threads.
+    /// The first job whose file and folder do not already have their share of the threads.
     fn next(&mut self) -> Option<Job> {
         let busy = &self.busy;
-        let free = |job: &Job| busy.iter().filter(|p| **p == job.path).count() < PER_FILE;
+        let free = |job: &Job| {
+            let folder = folder(&job.path);
+            busy.iter().filter(|p| **p == job.path).count() < PER_FILE
+                && busy.iter().filter(|p| self::folder(p) == folder).count() < PER_FOLDER
+        };
         let at = self.queue.iter().position(free)?;
         self.queue.remove(at)
     }
+}
+
+/// The folder as the path spells it. Asking the drive about it could take as long as the read.
+fn folder(path: &CStr) -> Option<PathBuf> {
+    let path = Path::new(path.to_str().ok()?);
+    path.parent().map(Path::to_path_buf)
 }
 
 static POOL: Mutex<Pool> = Mutex::new(Pool {
@@ -119,8 +133,8 @@ fn cancel(asker: Asker) {
     drop(dropped);
 }
 
-/// Ends once there is nothing it may read. A job left waiting for its file's share is picked up
-/// by one of the threads that hold it.
+/// Ends once there is nothing it may read. A job left waiting for its file's or folder's
+/// share is picked up by one of the threads that hold it.
 fn work() {
     loop {
         let job = {

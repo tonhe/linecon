@@ -352,8 +352,10 @@ checks the built objects as it does for the lookups. The shim holds the login la
 memory, and PuTTY then parses them from there. What it says about a bad file is the same as before.
 
 Nothing can interrupt a read of a dead share, so a login gives up on a file after 30 seconds and goes on as if it could
-not be opened. At most 16 threads read key files, and at most 4 of them the same file, so one dead share does not use
-them all up. PuTTY's own size limit for a key file still holds. A file is read again for every connection, since it
-may have changed, and is wiped when the login ends. A read that comes back after that is wiped on arrival.
+not be opened. At most 16 threads read key files: at most 4 of them the same file, and at most 8 of them files in the
+same folder. So one dead file or folder does not use them all up, though a dead share can if logins use keys from
+several of its folders. PuTTY's own size limit for a key file still holds. A file is read again for every connection,
+since it may have changed, and is wiped when the login ends. A read that comes back after that is wiped on arrival.
 
-The window gets a key ready on a thread of its own too, before it connects.
+The window gets a key ready on a thread of its own too, before it connects. That has the same limit, and the login
+then tries the file again, so a tab whose key never arrives takes about 60 seconds to go on without it.

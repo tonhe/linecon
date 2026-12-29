@@ -33,16 +33,19 @@ impl SlowFile {
         self.path.to_str().unwrap().into()
     }
 
+    /// Refused for as long as there is no reader.
+    pub fn writer(&self) -> std::io::Result<std::fs::File> {
+        std::fs::OpenOptions::new()
+            .write(true)
+            .custom_flags(libc::O_NONBLOCK)
+            .open(&self.path)
+    }
+
     /// Waits until something reads the file, which then waits for this writer.
     pub fn reader(&self) -> std::fs::File {
         let start = Instant::now();
         loop {
-            // Refused for as long as there is no reader.
-            let writer = std::fs::OpenOptions::new()
-                .write(true)
-                .custom_flags(libc::O_NONBLOCK)
-                .open(&self.path);
-            match writer {
+            match self.writer() {
                 Ok(writer) => return writer,
                 Err(e) => assert!(start.elapsed() < TIMEOUT, "nothing read the file: {e}"),
             }

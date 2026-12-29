@@ -41,6 +41,17 @@ fn wait_until_wiped(when: &str) {
     }
 }
 
+/// Waits until this many reads have been asked for, and have a thread or a place in the queue.
+fn wait_until_asked(count: usize) {
+    let start = Instant::now();
+    while key_reads_held() < count {
+        assert!(start.elapsed() < TIMEOUT, "they never all asked");
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    // They are counted just before they join the queue, and nothing shows when they have.
+    std::thread::sleep(Duration::from_millis(300));
+}
+
 #[test]
 fn a_login_goes_on_without_a_key_file_that_never_arrives() {
     let _turn = turn(Some(Duration::from_secs(1)));
@@ -80,11 +91,7 @@ fn a_file_that_never_arrives_does_not_use_up_the_reading_of_others() {
         })
         .collect();
     let writer = file.reader();
-    let start = Instant::now();
-    while key_reads_held() < 40 {
-        assert!(start.elapsed() < TIMEOUT, "they never all asked");
-        std::thread::sleep(Duration::from_millis(5));
-    }
+    wait_until_asked(40);
     assert_eq!(
         key_format(&server.path("id")),
         KeyFormat::OpenSsh { encrypted: false },
@@ -98,6 +105,45 @@ fn a_file_that_never_arrives_does_not_use_up_the_reading_of_others() {
         assert_eq!(one.join().unwrap(), KeyFormat::Usable);
     }
     file.finish(writer, server.read("id"));
+    wait_until_wiped("after the late reads");
+}
+
+#[test]
+fn a_folder_that_never_answers_does_not_use_up_the_reading_of_others() {
+    let _turn = turn(Some(Duration::from_secs(3)));
+    let Some(server) = server("folder") else {
+        return;
+    };
+    std::fs::create_dir(server.dir.join("share")).unwrap();
+    // Enough different files for all the threads.
+    let files: Vec<_> = (0..20)
+        .map(|n| SlowFile::new(&server, &format!("share/slow{n}")))
+        .collect();
+    let waiting: Vec<_> = files
+        .iter()
+        .map(|file| {
+            let name = file.name();
+            std::thread::spawn(move || key_format(&name))
+        })
+        .collect();
+    wait_until_asked(files.len());
+    assert_eq!(
+        key_format(&server.path("id")),
+        KeyFormat::OpenSsh { encrypted: false },
+        "the key in the other folder was not read"
+    );
+    for one in waiting {
+        assert_eq!(one.join().unwrap(), KeyFormat::Usable);
+    }
+    // The rest gave up before their turn came.
+    let mut reading = 0;
+    for file in &files {
+        if let Ok(writer) = file.writer() {
+            reading += 1;
+            file.finish(writer, server.read("id"));
+        }
+    }
+    assert_ne!(reading, 0, "nothing was reading the folder");
     wait_until_wiped("after the late reads");
 }
 
