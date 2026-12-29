@@ -542,7 +542,7 @@ def run_once(binary, steps):
 
 def trace(pid):
     """Temporary (#699): a debugger logs every change to a view's subviews."""
-    commands = ["settings set target.x86-display-flavor att"]
+    commands = []
     for selector in ("addSubview:", "addSubview:positioned:relativeTo:", "_removeSubview:",
                      "removeFromSuperview", "setSubviews:", "replaceSubview:with:",
                      "sortSubviewsUsingFunction:context:"):
