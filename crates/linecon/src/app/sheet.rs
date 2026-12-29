@@ -9,6 +9,8 @@ pub(super) const SHEET_ID: &str = "linecon-settings-sheet";
 
 /// The width of the section list down the sheet's left side.
 const SECTION_LIST_WIDTH: f32 = 150.0;
+/// The list in a sheet too narrow to give it that much: its names still fit.
+const SECTION_LIST_NARROW: f32 = 100.0;
 
 fn protocol_name(protocol: Protocol) -> &'static str {
     match protocol {
@@ -230,8 +232,12 @@ impl App {
                     Sense::hover(),
                 );
                 let gap = ui.spacing().item_spacing.x;
-                let list_rect =
-                    Rect::from_min_size(body.min, vec2(SECTION_LIST_WIDTH, body.height()));
+                let list_width = if body.width() < 460.0 {
+                    SECTION_LIST_NARROW
+                } else {
+                    SECTION_LIST_WIDTH
+                };
+                let list_rect = Rect::from_min_size(body.min, vec2(list_width, body.height()));
                 let line_x = list_rect.right() + gap;
                 let settings_rect = Rect::from_min_max(pos2(line_x + gap, body.top()), body.max);
                 let mut list = ui.new_child(

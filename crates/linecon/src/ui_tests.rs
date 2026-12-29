@@ -22665,14 +22665,20 @@ fn answerable_questions() -> Vec<(&'static str, Pending)> {
 }
 
 /// In the smallest window the app allows, the card's text scrolls and every answer stays on
-/// screen, with Details open too.
+/// screen, with Details open too. A long session name wraps the heading onto more lines.
 #[test]
 fn card_answers_stay_on_screen_in_the_smallest_window() {
     let mut off = Vec::new();
+    let long = "distribution-switch-building-42-floor-3-closet-b";
     for (name, ask, answers) in answer_cards() {
-        for details in [false, true] {
+        for (tab, details) in [
+            ("core-sw1", false),
+            ("core-sw1", true),
+            (long, false),
+            (long, true),
+        ] {
             let mut s = sample();
-            s.app.add_demo_tab("core-sw1", Some(s.core_sw), b"");
+            s.app.add_demo_tab(tab, Some(s.core_sw), b"");
             ask(&mut s.app);
             let size = egui::vec2(420.0, 260.0);
             let mut h = Harness::builder()
@@ -22690,14 +22696,14 @@ fn card_answers_stay_on_screen_in_the_smallest_window() {
             }
             screenshot(
                 &mut h,
-                &format!("small-{}-{details}", name.replace(' ', "-")),
+                &format!("small-{}-{details}-{}", name.replace(' ', "-"), tab.len()),
             );
             let window = egui::Rect::from_min_size(egui::Pos2::ZERO, size);
             for answer in &answers {
                 let rect = h.get_by_label(answer).rect();
                 if !window.contains_rect(rect) {
                     off.push(format!(
-                        "{name}, details {details}: {answer} ends at y {}",
+                        "{name}, {tab}, details {details}: {answer} ends at y {}",
                         rect.max.y
                     ));
                 }
@@ -23084,4 +23090,86 @@ fn a_bell_from_a_pane_behind_a_zoomed_one_marks_the_tab() {
         h.query_by_label("bell").is_some(),
         "no sign of the bell from the hidden pane"
     );
+}
+
+/// What runs past the settings dialog's right edge, a line each.
+fn past_the_settings_edge(h: &Harness<'static, App>, title: &str) -> Vec<String> {
+    use egui::accesskit::Role;
+    use egui_kittest::kittest::{By, NodeT};
+    let right = h.get_by_label("Done").rect().right();
+    h.get(By::new().role(Role::Dialog).label(title))
+        .query_all(By::new().predicate(|_| true))
+        .filter(|n| {
+            let node = n.accesskit_node();
+            !matches!(node.role(), Role::TextRun | Role::ScrollBar | Role::Unknown)
+                && node.bounding_box().is_some()
+                && !matches!(node.role(), Role::GenericContainer)
+        })
+        .filter_map(|n| {
+            let rect = n.rect();
+            let node = n.accesskit_node();
+            let name = node.label().or_else(|| node.value()).unwrap_or_default();
+            (rect.right() > right + 1.0)
+                .then(|| format!("{:?} {name:?} ends at x {}", node.role(), rect.right()))
+        })
+        .collect()
+}
+
+/// In the smallest window the app allows, no setting or login field runs off the side of the
+/// settings dialog, where it could not be read or clicked.
+#[test]
+fn settings_fit_across_the_smallest_window() {
+    let mut off = Vec::new();
+    for root in [true, false] {
+        let mut s = sample();
+        if root {
+            s.app.inspect_root_for_test();
+        } else {
+            s.app.inspect(s.core_sw);
+        }
+        let title = if root {
+            "Global settings"
+        } else {
+            "core-sw1 settings"
+        };
+        let mut h = Harness::builder()
+            .with_size(egui::vec2(420.0, 260.0))
+            .with_pixels_per_point(2.0)
+            .with_max_steps(8)
+            .build_ui_state(|ui, app: &mut App| app.show(ui), s.app);
+        h.run_steps(6);
+        // Every list item: `section_names` leaves out the ones scrolled out of sight.
+        let sections: Vec<String> = {
+            use egui::accesskit::Role;
+            use egui_kittest::kittest::{By, NodeT};
+            h.get(By::new().role(Role::Dialog).label(title))
+                .query_all(By::new().role(Role::ListItem))
+                .filter_map(|n| n.accesskit_node().label())
+                .collect()
+        };
+        let expected = if root { 7 } else { 4 };
+        assert_eq!(sections.len(), expected, "{sections:?}");
+        for section in sections {
+            h.get(
+                egui_kittest::kittest::By::new()
+                    .label(&section)
+                    .role(egui::accesskit::Role::ListItem),
+            )
+            .click_accesskit();
+            h.run_steps(6);
+            screenshot(&mut h, &format!("fit-{root}-{section}"));
+            for line in past_the_settings_edge(&h, title) {
+                off.push(format!("{title}, {section}: {line}"));
+            }
+            if section == "Connection" {
+                h.get_by_label("Add login").click_accesskit();
+                h.run_steps(6);
+                screenshot(&mut h, &format!("fit-{root}-new-login"));
+                for line in past_the_settings_edge(&h, title) {
+                    off.push(format!("{title}, new login: {line}"));
+                }
+            }
+        }
+    }
+    assert!(off.is_empty(), "off the side:\n{}", off.join("\n"));
 }
