@@ -406,9 +406,7 @@ mod main_button_tests {
             let idle = scroll_thumb(&theme, false);
             let active = scroll_thumb(&theme, true);
             need("the idle scroll thumb".into(), idle, bg, 3.0);
-            // Scrolling back or pointing at the bar must not make the thumb harder to see.
-            let idle = contrast(over(idle, bg), bg);
-            need("the active scroll thumb".into(), active, bg, idle);
+            need("the active scroll thumb".into(), active, bg, 4.5);
         }
         assert!(low.is_empty(), "too faint:\n{}", low.join("\n"));
     }
