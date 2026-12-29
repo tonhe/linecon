@@ -216,6 +216,7 @@
 - The host key question fits a small window: the fingerprint comes first, the text scrolls, and the three buttons wrap instead of running off the card.
 - The host key question names the session and host ("New host key for core-sw1 (10.20.0.2)"), shows the key type and fingerprint on their own lines with a Copy fingerprint button, and keeps the engine's full text under Details for a new host. A changed key still shows its warning in full (#117).
 - In a small window or pane the host key, certificate and older-algorithm cards scroll their text and keep the buttons in view, and Tab from a card's last button goes back to its first.
+- Prompts ignore a key that was already held down when they appeared.
 - When a device only offers older algorithms, the card says so in plain words and lists the ones it wants, with the full lists behind Details. The button reads "Allow for this session and retry" and says underneath whether that turns on Legacy algorithms in the saved session or applies to this connection only (#118).
 - The login prompt card stays inside the window: a long banner scrolls, many fields scroll, and Continue and Cancel stay in view.
 - A port forward that fails to start (a port already in use, or a remote forward the server refuses) shows a notice in the terminal. Other engine log lines stay out.
@@ -269,8 +270,9 @@
   container runtime. They run the loopback tests, and the protocol code is shared.
 - On Windows, Ctrl+V with an empty clipboard reaches the device: egui-winit drops the press, so the release of V stands in for it (only caught while Ctrl is still held).
 - The system clipboard on macOS awaits confirmation on a build that has the clipboard fix.
-- OS secret stores are only automatically tested on Windows. Keychain is confirmed by hand on a real Mac: a saved
-  login appears under the service `linecon0` in the login keychain. secret-service needs a logged-in desktop session.
+- OS secret stores are automatically tested on Windows, and on Linux against GNOME Keyring in a container
+  (`tests/secret-service/run.sh`). KWallet, and the desktop's own unlock prompt, are not covered. Keychain is confirmed
+  by hand on a real Mac: a saved login appears under the service `linecon0` in the login keychain.
 - Pageant and the 1Password agent are untested.
 - Importers are tested against samples written from the formats, not exports from real installs.
 - MCP is tested with its own client code and has not been run against a real MCP client.
