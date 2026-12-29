@@ -1305,6 +1305,59 @@ fn the_search_bar_keeps_its_buttons_inside_whatever_it_says() {
     assert!(bar.max.x <= 1180.0, "the bar runs off the window: {bar:?}");
 }
 
+/// The disconnected bar's buttons are the way on from a dropped session, so however long
+/// the reason is and however small the window, all of them stay inside it.
+#[test]
+fn the_disconnected_bar_keeps_its_buttons_in_the_window_whatever_the_reason() {
+    let long = "Network error: Software caused connection abort while reading from \
+                very-long-hostname.distribution.building4.example.internal port 22; the \
+                remote end may have closed the connection or a firewall dropped it";
+    let lines = "Unable to open connection:\n".to_string() + &"Host does not exist\n".repeat(30);
+    let reasons = [
+        "Unable to open connection:\nHost does not exist",
+        long,
+        lines.as_str(),
+    ];
+    for (width, height) in [(1180.0, 720.0), (420.0, 260.0)] {
+        for scale in [1.0, 2.0] {
+            for split in [false, true] {
+                for reason in reasons {
+                    let mut s = sample();
+                    s.app.add_demo_tab("core-sw1", Some(s.core_sw), b"");
+                    if split {
+                        s.app.split_demo(b"");
+                    }
+                    s.app.demo_closed_reason(reason);
+                    let mut h = Harness::builder()
+                        .with_size(egui::vec2(width, height))
+                        .with_pixels_per_point(scale)
+                        .with_max_steps(8)
+                        .build_ui_state(|ui, app: &mut App| app.show(ui), s.app);
+                    h.run_steps(6);
+                    let window = egui::Rect::from_min_size(egui::Pos2::ZERO, h.ctx.content_rect().size());
+                    for name in ["Reconnect", "Try again", "Edit…", "Stop retrying", "Close"] {
+                        for button in h.query_all_by_role_and_label(egui::accesskit::Role::Button, name) {
+                            assert!(
+                                window.contains_rect(button.rect()),
+                                "{name} {:?} is outside {window:?} (scale {scale}, split {split}, \
+                                 reason of {} bytes)",
+                                button.rect(),
+                                reason.len()
+                            );
+                        }
+                    }
+                    assert!(
+                        h.query_all_by_role_and_label(egui::accesskit::Role::Button, "Close")
+                            .next()
+                            .is_some(),
+                        "no Close button (scale {scale}, split {split})"
+                    );
+                }
+            }
+        }
+    }
+}
+
 #[test]
 fn every_match_on_screen_is_marked_not_only_the_current_one() {
     let mut h = harness(App::new(location()));
