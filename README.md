@@ -197,7 +197,7 @@ Point your MCP client at the command `linecon mcp`.
     git clone --recursive https://github.com/tonhe/linecon
     cargo build --release -p linecon
 
-Needs Rust, CMake and a C compiler. Tests use Docker for the legacy SSH server where available.
+Needs Rust, CMake 3.19 or newer and a C compiler. Tests use Docker for the legacy SSH server where available.
 
 ## License
 

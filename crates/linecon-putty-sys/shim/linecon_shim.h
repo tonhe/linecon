@@ -68,8 +68,19 @@ typedef struct {
                          const char *keytype, const char *key);
     void (*hostkey_store)(void *ctx, const char *host, int port,
                           const char *keytype, const char *key);
+    /* Look a host name up without holding up the engine thread: call lc_lookup_run on another
+     * thread, then lc_lookup_done on this one. Returns 0 if there is no room for it. */
+    int (*lookup_start)(void *ctx, uint64_t id, const char *host, int family);
+    /* The answer is no longer wanted. It may still be delivered. */
+    void (*lookup_cancel)(void *ctx, uint64_t id);
     void *ctx;
 } lc_callbacks;
+
+typedef struct lc_lookup lc_lookup;
+/* Any thread. Blocks for as long as the system's resolver does. */
+lc_lookup *lc_lookup_run(const char *host, int family);
+/* Engine thread only. Takes the lookup, whether or not anything still waits for it. */
+void lc_lookup_done(uint64_t id, lc_lookup *lookup);
 
 typedef struct {
     const char *key;

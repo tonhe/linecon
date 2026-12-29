@@ -327,3 +327,18 @@ A watched word can also show a desktop notification, through notify-rust (the pu
 notification centre on macOS and Windows). It is a separate setting from the tab flag, off by default, and only works
 while the tab flag is on. The text names the session and never the device's output. One notification per session
 every 10 seconds. If the system has no notification service, the failure is printed once and nothing else changes.
+
+## 2026-12-29: A remote forward's name is looked up off the engine thread
+
+PuTTY looks up a remote forward's destination on the thread that runs every session, so a slow name server stopped
+them all. The vendored sources stay unmodified. `shim/forward_lookup.cmake`, which PuTTY's own CMake project includes,
+renames the lookup and connect calls in `ssh/portfwd.c`, the lookup in `proxy/proxy.c` and, on Windows, the error text
+call in `windows/network.c`. The shim answers with a socket that keeps what is written until the name is known.
+PuTTY still decides whether a proxy looks the name up instead.
+
+`build.rs` checks the built objects and fails if a call was not renamed, so a PuTTY update cannot quietly bring the
+stall back. This needs CMake 3.19 or newer. The server decides how many connections a forward opens, so all sessions
+share 4 lookup threads and a queue of 64, and a connection beyond that is refused.
+
+PuTTY has to accept the connection before the name is known. When the lookup fails, the server now sees the
+connection open and then close, where it used to be refused.

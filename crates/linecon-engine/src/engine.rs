@@ -307,6 +307,19 @@ unsafe extern "C" fn hostkey_store(
     store.store(&host, port, &keytype, &key);
 }
 
+unsafe extern "C" fn lookup_start(
+    _ctx: *mut c_void,
+    id: u64,
+    host: *const c_char,
+    family: c_int,
+) -> c_int {
+    crate::lookup::start(id, CStr::from_ptr(host).to_owned(), family) as c_int
+}
+
+unsafe extern "C" fn lookup_cancel(_ctx: *mut c_void, id: u64) {
+    crate::lookup::cancel(id);
+}
+
 fn engine() -> &'static Arc<EngineShared> {
     ENGINE.get_or_init(|| {
         let shared = Arc::new(EngineShared {
@@ -323,6 +336,8 @@ fn engine() -> &'static Arc<EngineShared> {
                     on_drain,
                     hostkey_check,
                     hostkey_store,
+                    lookup_start,
+                    lookup_cancel,
                     ctx: state as *mut c_void,
                 };
                 let status = unsafe { sys::lc_engine_init(&callbacks) };
@@ -334,6 +349,11 @@ fn engine() -> &'static Arc<EngineShared> {
         ready_rx.recv().expect("engine thread died during startup");
         shared
     })
+}
+
+/// Runs something on the engine thread that needs none of its state.
+pub(crate) fn run_on_engine(task: impl FnOnce() + Send + 'static) {
+    post(Box::new(move |_| task()));
 }
 
 fn post(cmd: Command) {
