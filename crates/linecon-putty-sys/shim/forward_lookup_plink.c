@@ -37,5 +37,6 @@ agent_pending_query *linecon_agent_forward_query(
 void linecon_agent_cancel(agent_pending_query *q) { agent_cancel_query(q); }
 
 #ifdef _WIN32
+Socket *linecon_agent_connect(Plug *plug) { return agent_connect(plug); }
 const char *linecon_win_error_text(int error) { return win_strerror(error); }
 #endif

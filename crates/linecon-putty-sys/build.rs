@@ -139,6 +139,9 @@ fn main() {
         );
     }
     if windows {
+        for stem in ["connection1-client", "connection2-client"] {
+            check_renamed(&build, stem, &[("agent_connect", "linecon_agent_connect")]);
+        }
         for stem in ["network", "named-pipe-client"] {
             check_renamed(&build, stem, &[("win_strerror", "linecon_win_error_text")]);
         }

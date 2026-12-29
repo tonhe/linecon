@@ -116,6 +116,7 @@ extern "C" {
         ctx: *mut c_void,
     ) -> *mut c_void;
     fn linecon_agent_cancel(query: *mut c_void);
+    fn linecon_agent_connect(plug: *mut c_void) -> *mut c_void;
     fn agent_named_pipe_name() -> *mut c_char;
     fn strbuf_new_for_agent_query() -> *mut c_void;
     fn strbuf_append(buf: *mut c_void, len: usize) -> *mut c_void;
@@ -496,4 +497,64 @@ fn giving_up_on_a_pipe_nobody_reads_lets_go_of_it() {
             assert!(start.elapsed() < PATIENCE);
         }
     }
+}
+
+#[test]
+fn joining_a_forwarded_channel_to_a_busy_pipe_holds_nobody_up() {
+    let _turn = turn();
+    let pipe = Pipe::new(1, STUCK);
+    let query = ask();
+    std::thread::sleep(Duration::from_millis(200));
+    let held = on_engine(|| unsafe {
+        let start = Instant::now();
+        // Left allocated. PuTTY sees that it failed, and asks one request at a time.
+        assert!(!linecon_agent_connect(null_mut()).is_null());
+        start.elapsed()
+    });
+    assert!(held < HELD, "held up for {held:?}");
+    pipe.answer();
+    assert_eq!(query.reply().as_deref(), Some(&ANSWER[..]));
+}
+
+/// Puts the usual time limits back.
+struct Limits;
+
+impl Limits {
+    fn to_take_a_request(limit: Duration) -> Limits {
+        let ticks = limit.as_millis() as c_int;
+        on_engine(move || unsafe { sys::lc_agent_limits(ticks, 0, 0) });
+        Limits
+    }
+}
+
+impl Drop for Limits {
+    fn drop(&mut self) {
+        on_engine(|| unsafe { sys::lc_agent_limits(0, 0, 0) });
+    }
+}
+
+#[test]
+fn the_oldest_waiting_query_gets_the_next_free_thread() {
+    let _turn = turn();
+    let _limits = Limits::to_take_a_request(STUCK);
+    // Only the first gets the pipe. The others wait for it, longer than this test looks.
+    let pipe = Pipe::new(1, 4 * STUCK);
+    let first = ask();
+    std::thread::sleep(Duration::from_millis(200));
+    // The rest of the threads.
+    let stuck: Vec<Query> = (1..16).map(|_| ask()).collect();
+    let older = ask();
+    let newer = ask();
+    first.cancel();
+    // The one still without a thread runs out of time.
+    assert_eq!(newer.reply(), None);
+    assert!(
+        older.answer.try_recv().is_err(),
+        "the newer query went first"
+    );
+    older.cancel();
+    for query in stuck {
+        query.cancel();
+    }
+    unsafe { CloseHandle(pipe.0) };
 }

@@ -351,9 +351,17 @@ session. An agent that was busy or hung stopped them all. The same CMake file no
 `shim/agent_query.c`. This change adds no patch to the vendored sources, and `build.rs` checks the renames.
 
 On Linux and macOS the agent's socket no longer blocks. On Windows each request has a thread, because sending a window
-message to Pageant cannot be cut short. At most 16 run at once and the rest wait.
+message to Pageant cannot be cut short. At most 16 run at once and the rest wait, oldest first.
 
 An agent gets 20 seconds to take a request. It then has 60 seconds to list its keys and 120 for anything else, since a
 signature may wait for somebody to touch a token or approve it. After that the login goes on to its next method, and
-the event log says why. All sessions share a limit of 32 forwarded requests. One beyond that, or one too short to be
-a request, is answered with a failure.
+the event log says why. On Windows the 20 seconds cover only the wait for one of the 16 threads. Handing the request
+over then counts towards the 60 or 120, because the thread cannot say when Pageant has taken it.
+
+linecon has no setting for agent forwarding yet, and PuTTY's default is off, but the engine side is ready for one. On
+Linux and macOS PuTTY joins a forwarded channel straight to the agent's socket, which never waits. That stays, because
+some agents tie a key to one connection. On Windows the same step waits for as long as Pageant's pipe is busy, so
+`agent_connect` is renamed there in `ssh/connection1-client.c` and `ssh/connection2-client.c`, and each request is sent
+on its own instead. Requests sent that way, which on Linux and macOS happens only when the agent's socket does not take
+the connection, share a limit of 32 for all sessions. One beyond that, or one too short to be a request, is answered
+with a failure.

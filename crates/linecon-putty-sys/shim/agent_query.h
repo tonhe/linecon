@@ -25,7 +25,11 @@ void lc_agent_sent(agent_pending_query *q);
 /* It answered, and `reply` is snewn'd, or it failed and that is NULL. Frees the query. */
 void lc_agent_done(agent_pending_query *q, void *reply, int len);
 
-/* The first query that `test` accepts. */
+/* Whether a timer's context is still a query. Cancelling a timer leaves it queued, and it fires
+ * if anything else has a timer at the same address by then, so ask this before using it. */
+bool lc_agent_waiting(const void *ctx);
+
+/* The oldest query that `test` accepts. */
 agent_pending_query *lc_agent_find(bool (*test)(agent_pending_query *q, const void *what),
                                    const void *what);
 

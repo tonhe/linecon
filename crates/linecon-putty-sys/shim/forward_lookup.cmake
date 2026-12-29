@@ -26,6 +26,10 @@ function(linecon_forward_lookup)
   linecon_rename_calls(sshclient ssh/agentf.c
     agent_query=linecon_agent_forward_query agent_cancel_query=linecon_agent_cancel)
   if(WIN32)
+    foreach(connection connection1-client connection2-client)
+      linecon_rename_calls(sshclient ssh/${connection}.c
+        agent_connect=linecon_agent_connect)
+    endforeach()
     linecon_rename_calls(network windows/network.c
       win_strerror=linecon_win_error_text)
     linecon_rename_calls(network windows/named-pipe-client.c

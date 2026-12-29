@@ -121,6 +121,8 @@ static bool try_connect(agent_pending_query *q)
 
 static void try_again(void *ctx, unsigned long now)
 {
+    if (!lc_agent_waiting(ctx))
+        return;
     agent_pending_query *q = (agent_pending_query *)ctx;
     /* As in out_of_time, this may be left from an earlier query. */
     if (now != q->io->retry)

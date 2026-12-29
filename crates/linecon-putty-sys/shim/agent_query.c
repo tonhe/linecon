@@ -20,6 +20,7 @@ static int send_limit = SEND_LIMIT, list_limit = LIST_LIMIT, answer_limit = ANSW
 /* A server can ask as often as it likes, so there is an end to how many wait at once. */
 #define MAX_FORWARDED 32
 
+/* Oldest first. */
 static agent_pending_query *queries;
 
 void lc_agent_limits(int send, int list, int answer)
@@ -36,6 +37,14 @@ agent_pending_query *lc_agent_find(bool (*test)(agent_pending_query *q, const vo
     while (q && !test(q, what))
         q = q->next;
     return q;
+}
+
+bool lc_agent_waiting(const void *ctx)
+{
+    const agent_pending_query *q = queries;
+    while (q && q != ctx)
+        q = q->next;
+    return q != NULL;
 }
 
 static void query_free(agent_pending_query *q)
@@ -61,6 +70,8 @@ void lc_agent_done(agent_pending_query *q, void *reply, int len)
 
 static void out_of_time(void *ctx, unsigned long now)
 {
+    if (!lc_agent_waiting(ctx))
+        return;
     agent_pending_query *q = (agent_pending_query *)ctx;
     /* An earlier deadline, or one of an earlier query at the same address, still comes by. */
     if (now == q->deadline) {
@@ -105,8 +116,10 @@ static agent_pending_query *query_start(
     q->forwarded = forwarded;
     q->callback = callback;
     q->callback_ctx = callback_ctx;
-    q->next = queries;
-    queries = q;
+    agent_pending_query **end = &queries;
+    while (*end)
+        end = &(*end)->next;
+    *end = q;
     q->deadline = schedule_timer(send_limit, out_of_time, q);
     if (!lc_agent_io_start(q)) {
         query_free(q);

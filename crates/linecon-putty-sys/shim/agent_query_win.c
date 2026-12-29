@@ -186,6 +186,15 @@ bool lc_agent_io_start(agent_pending_query *q)
     return threads >= MAX_THREADS || start_thread(io);
 }
 
+/* For a forwarded agent, PuTTY first tries to join the channel straight to Pageant's pipe, and
+ * waits on the engine thread for as long as the pipe is busy. Failing here makes it send each
+ * request through linecon_agent_forward_query instead. The Unix version never waits, and keeps
+ * its direct connection, which agents that tie a key to a connection need. */
+Socket *linecon_agent_connect(Plug *plug)
+{
+    return new_error_socket_consume_string(plug, dupstr("asked one request at a time"));
+}
+
 void lc_agent_io_stop(agent_pending_query *q)
 {
     struct lc_agent_io *io = q->io;
