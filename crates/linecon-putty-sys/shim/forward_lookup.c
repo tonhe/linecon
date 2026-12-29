@@ -228,7 +228,7 @@ Socket *linecon_pf_connect(SockAddr *addr, const char *hostname, int port, bool 
 
 #ifdef _WIN32
 /* win_strerror keeps the texts it has fetched in a table with no lock, so a lookup's own
- * thread only notes the code. */
+ * thread only notes the code. A thread that asks the agent does the same. */
 static THREADLOCAL bool on_lookup_thread;
 static THREADLOCAL int lookup_error;
 
@@ -239,6 +239,8 @@ const char *linecon_win_error_text(int error)
     lookup_error = error;
     return "Host lookup failed";
 }
+
+void lc_win_errors_quiet(void) { on_lookup_thread = true; }
 #endif
 
 lc_lookup *lc_lookup_run(const char *host, int family)

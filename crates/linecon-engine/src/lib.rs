@@ -19,7 +19,7 @@ pub mod tls;
 pub use linecon_putty_sys::{PUTTY_COMMIT, VERSION};
 
 pub use engine::{
-    convert_key, key_format, random_pool_live, set_hostkey_store, stall_for_test, Event,
-    HostKeyPrompt, HostKeyVerdict, KeyConvertError, KeyFormat, OpenError, Prompt, PromptField,
-    RecvError, Session, Special,
+    agent_limits_for_test, convert_key, key_format, random_pool_live, set_hostkey_store,
+    stall_for_test, Event, HostKeyPrompt, HostKeyVerdict, KeyConvertError, KeyFormat, OpenError,
+    Prompt, PromptField, RecvError, Session, Special,
 };
