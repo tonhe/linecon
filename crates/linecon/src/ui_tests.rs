@@ -22649,10 +22649,15 @@ fn assert_unanswered(h: &Harness<'static, App>, context: &str) {
 fn a_key_held_through_a_reconnect_answers_no_question() {
     for key in [egui::Key::Enter, egui::Key::Space] {
         for (what, question) in answerable_questions() {
-            let mut s = sample();
-            s.app.add_demo_tab("core-sw1", Some(s.core_sw), b"");
-            s.app.demo_closed_reason("Connection timed out");
-            let mut h = harness(s.app);
+            // The held key reconnects for real, so it dials something that stays quiet: a
+            // connection that fails takes the question down with it.
+            let mut app = App::new(location());
+            let mut quiet = target("127.0.0.1");
+            quiet.port = Some(silent_device());
+            let id = app.config.add_session(None, "edge-fw", quiet).unwrap();
+            app.open_saved_for_test(id);
+            app.demo_closed_reason("Connection timed out");
+            let mut h = harness(app);
             h.run_steps(3);
             h.key_down(key);
             h.run_steps(1);
