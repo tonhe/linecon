@@ -22613,3 +22613,26 @@ fn a_bell_rung_while_the_window_is_minimized_still_sounds() {
     h.state_mut().tick_while_hidden(&ctx);
     assert_eq!(h.state().bell_sounds_for_test(), 1);
 }
+
+/// A zoomed pane hides the rest of its split, so their bells mark the tab like any other
+/// pane out of sight.
+#[test]
+fn a_bell_from_a_pane_behind_a_zoomed_one_marks_the_tab() {
+    let mut h = harness(App::new(location()));
+    h.run_steps(3);
+    let zoomed = open_bell_device(&mut h);
+    h.state_mut().split_demo(b"covered\r\n");
+    h.run_steps(2);
+    let pane = h.state().window_panes_for_test(0)[0].0[1];
+    assert_ne!(pane, zoomed);
+    let ctx = h.ctx.clone();
+    h.state_mut()
+        .run_command_for_test(&ctx, crate::app::Command::ZoomPane);
+    h.run_steps(3);
+    assert!(h.query_by_label("bell").is_none());
+    ring(&mut h, pane);
+    assert!(
+        h.query_by_label("bell").is_some(),
+        "no sign of the bell from the hidden pane"
+    );
+}
