@@ -351,11 +351,28 @@ impl OsStore {
         Ok(store)
     }
 
+    #[cfg(not(target_os = "linux"))]
     fn entry(key: &str) -> Result<keyring::Entry, SecretError> {
         keyring::Entry::new(OS_SERVICE, key).map_err(|e| SecretError::Unavailable(e.to_string()))
     }
 }
 
+#[cfg(target_os = "linux")]
+impl SecretStore for OsStore {
+    fn get(&self, key: &str) -> Result<Option<Zeroizing<String>>, SecretError> {
+        crate::secret_service::get(OS_SERVICE, key)
+    }
+
+    fn set(&mut self, key: &str, value: &str) -> Result<(), SecretError> {
+        crate::secret_service::set(OS_SERVICE, key, value)
+    }
+
+    fn remove(&mut self, key: &str) -> Result<(), SecretError> {
+        crate::secret_service::remove(OS_SERVICE, key)
+    }
+}
+
+#[cfg(not(target_os = "linux"))]
 impl SecretStore for OsStore {
     fn get(&self, key: &str) -> Result<Option<Zeroizing<String>>, SecretError> {
         match Self::entry(key)?.get_password() {
@@ -598,8 +615,8 @@ mod tests {
         assert_eq!(fs::read(&first).unwrap(), before);
     }
 
-    /// The Windows store works on a hosted runner. The others need a logged-in
-    /// desktop session, so they are exercised by hand.
+    /// The Windows store works on a hosted runner. Linux has `tests/secret_service.rs`,
+    /// and the macOS Keychain is exercised by hand.
     #[cfg(windows)]
     #[test]
     fn os_store_round_trips() {

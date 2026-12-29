@@ -75,6 +75,9 @@ jobs:
           # An empty variable still counts as set for the skip check.
           if [ -z "$LINECON_REQUIRE_DOCKER" ]; then unset LINECON_REQUIRE_DOCKER; fi
           cargo test --workspace --locked
+      - name: Saved passwords in a real Secret Service
+        if: runner.os == 'Linux'
+        run: tests/secret-service/run.sh
       - name: Build release binary
         run: cargo build --release --locked -p linecon
       - name: Smoke test release binary
