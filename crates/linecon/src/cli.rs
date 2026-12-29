@@ -605,8 +605,12 @@ fn connect(settings: &Settings, policy: &AlgorithmPolicy) -> i32 {
                         "WARNING: this host is known with a different key ({}), and is now \
                          offering {}. This is also what someone intercepting the connection \
                          would do.\n",
-                        key.known_types.join(", "),
-                        key.key_type
+                        key.known_types
+                            .iter()
+                            .map(|t| linecon_engine::hostkeys::type_label(t))
+                            .collect::<Vec<_>>()
+                            .join(", "),
+                        linecon_engine::hostkeys::type_label(&key.key_type)
                     ));
                 }
                 say(&format!("{}\n", key.description));

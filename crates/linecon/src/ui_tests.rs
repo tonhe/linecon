@@ -404,7 +404,8 @@ fn a_host_key_question_names_the_session_and_shows_the_fingerprint() {
     s.app.add_demo_tab("core-sw1", Some(s.core_sw), b"");
     s.app.demo_pending(Pending::HostKey(HostKeyPrompt {
         host: "10.20.0.2".into(),
-        key_type: "ssh-rsa".into(),
+        // PuTTY's own name for it, as the engine hands it over.
+        key_type: "rsa2".into(),
         key: "0x10001,0xabc".into(),
         port: 22,
         description: "The host key is not cached for this server:\n  10.20.0.2 (port 22)\n\
@@ -419,7 +420,7 @@ fn a_host_key_question_names_the_session_and_shows_the_fingerprint() {
     h.run_steps(3);
     h.get_by_label("New host key for core-sw1 (10.20.0.2)");
     h.get_by_label_contains("first connection to this host");
-    h.get_by_label("ssh-rsa");
+    h.get_by_label("RSA");
     h.get_by_label("SHA256:Qm1t9V0mB2Xk7eQe1n3Y");
     // The engine's own text is kept, folded away.
     assert!(h.query_by_label_contains("no guarantee").is_none());
@@ -5131,6 +5132,20 @@ fn host_key_prompt(known_types: Vec<String>, changed: bool) -> HostKeyPrompt {
         changed,
         forgotten: false,
     }
+}
+
+/// Key types are named the way `ssh-keygen -l` names them, not by PuTTY's names.
+#[test]
+fn a_different_key_type_is_named_as_ssh_keygen_names_it() {
+    let mut s = sample();
+    s.app.add_demo_tab("core-sw1", Some(s.core_sw), b"");
+    let mut prompt = host_key_prompt(vec!["rsa2".into(), "dss".into()], false);
+    prompt.key_type = "ecdsa-sha2-nistp256".into();
+    s.app.demo_pending(Pending::HostKey(prompt));
+    let mut h = harness(s.app);
+    h.run_steps(3);
+    h.get_by_label_contains("trusted its RSA, DSA key before, and it is now offering ECDSA.");
+    h.get_by_label("ECDSA");
 }
 
 /// Enter takes a key the first time a host is seen, and nothing has to be clicked.
