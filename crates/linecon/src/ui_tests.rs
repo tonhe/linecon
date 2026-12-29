@@ -22549,6 +22549,35 @@ fn enter_is_left_to_broadcast_peers() {
     );
 }
 
+/// A session holds what it is given while it connects and runs it after login, so
+/// broadcast leaves a connecting pane out.
+#[test]
+fn broadcast_leaves_a_connecting_pane_out() {
+    let mut app = App::new(location());
+    app.add_demo_tab("core-sw1", None, b"");
+    app.split_demo(b"");
+    app.split_demo(b"");
+    let (panes, focused) = app.window_panes_for_test(0)[0].clone();
+    let mut others = panes.into_iter().filter(|id| *id != focused);
+    let (live, connecting) = (others.next().unwrap(), others.next().unwrap());
+    app.set_pane_connecting_for_test(connecting);
+    let mut h = harness(app);
+    h.run_steps(3);
+    h.state_mut()
+        .run_command_for_test(&egui::Context::default(), crate::app::Command::BroadcastAll);
+    h.run_steps(3);
+    h.event(egui::Event::Text("reload".into()));
+    h.run_steps(2);
+    press(&mut h, egui::Key::Enter);
+    h.event(egui::Event::Paste("write erase".into()));
+    h.run_steps(3);
+    let sent = |h: &Harness<'static, App>, id| {
+        String::from_utf8_lossy(&h.state().pane_sent_for_test(id)).into_owned()
+    };
+    assert_eq!(sent(&h, live), "reload\rwrite erase");
+    assert_eq!(sent(&h, connecting), "");
+}
+
 /// #770: a serial port that would not open is retried the same way, and its card says so.
 #[test]
 fn a_serial_port_that_would_not_open_offers_enter() {

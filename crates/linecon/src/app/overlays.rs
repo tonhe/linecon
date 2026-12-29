@@ -189,6 +189,16 @@ pub(super) fn confirm_buttons(
     .inner
 }
 
+/// A pane at a login or other question is left out, or a command would be typed into a
+/// password prompt. One still connecting would hold
+/// what it is given and run it after login, long after it was typed.
+fn takes_broadcast(source: PaneId, id: PaneId, peer: &PaneEntry) -> bool {
+    peer.broadcast
+        && id != source
+        && peer.pane.shared.pending.lock().unwrap().is_none()
+        && *peer.pane.shared.status.lock().unwrap() != Status::Connecting
+}
+
 impl App {
     /// Removes a login's saved password or key passphrase. The vault must be open.
     pub(super) fn forget_secret(&mut self, what: ThenForget) {
@@ -1439,26 +1449,18 @@ impl App {
         }
     }
 
-    /// Other panes in the broadcast group, leaving out any at a login or other question,
-    /// where a command would be typed into a password prompt.
+    /// Other panes in the broadcast group that would take what is typed now.
     pub(super) fn broadcast_peers(&self, source: PaneId) -> impl Iterator<Item = &PaneEntry> {
-        self.panes.iter().filter_map(move |(id, peer)| {
-            let ready = peer.broadcast
-                && *id != source
-                && peer.pane.shared.pending.lock().unwrap().is_none();
-            ready.then_some(peer)
-        })
+        self.panes
+            .iter()
+            .filter_map(move |(id, peer)| takes_broadcast(source, *id, peer).then_some(peer))
     }
 
     /// The panes a broadcast from `source` also reaches.
     fn broadcast_peer_ids(&self, source: PaneId) -> Vec<PaneId> {
         self.panes
             .iter()
-            .filter(|(id, peer)| {
-                peer.broadcast
-                    && **id != source
-                    && peer.pane.shared.pending.lock().unwrap().is_none()
-            })
+            .filter(|(id, peer)| takes_broadcast(source, **id, peer))
             .map(|(id, _)| *id)
             .collect()
     }
