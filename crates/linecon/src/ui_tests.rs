@@ -10848,9 +10848,12 @@ fn the_prompt_card_keeps_its_buttons_with_a_banner_in_a_small_window() {
 /// The paste question says which session gets the text, and how many more with broadcast on.
 #[test]
 fn paste_confirmation_names_its_target_and_the_broadcast_panes() {
+    // Panes that are live without dialling: a connecting one is left out of the count, so the
+    // result would depend on how fast a dial fails.
     let mut app = App::new(location());
-    app.quick_open("raw://127.0.0.1:1");
-    app.quick_open("raw://127.0.0.2:1");
+    app.add_demo_tab("core-sw1", None, b"");
+    app.add_demo_tab("core-sw2", None, b"");
+    app.set_all_live_for_test();
     let name = app.tab_title_for_test().unwrap();
     app.ask_paste_for_test("a\nb\nc");
     let mut h = harness(app);
