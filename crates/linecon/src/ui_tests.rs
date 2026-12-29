@@ -3420,8 +3420,6 @@ fn an_install_shows_its_progress() {
     h.get_by_label_contains("Verifying");
 }
 
-/// Cancel stops the install and closes the card, with no error, and Hide puts the card
-/// away until the install is done (#158).
 #[test]
 fn checking_for_updates_brings_a_hidden_install_card_back() {
     use crate::update::Progress;
@@ -3443,6 +3441,8 @@ fn checking_for_updates_brings_a_hidden_install_card_back() {
     assert!(h.query_all_by_label_contains("Installing").count() > 0);
 }
 
+/// Cancel stops the install and closes the card, with no error, and Hide puts the card
+/// away until the install is done (#158).
 #[test]
 fn an_install_can_be_cancelled_or_hidden() {
     use crate::update::Progress;

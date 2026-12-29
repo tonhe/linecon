@@ -747,7 +747,8 @@ fn replace(new: &Path, exe: &Path) -> io::Result<PathBuf> {
     let old = old_paths(exe)
         .find(|old| {
             let _ = fs::remove_file(old);
-            !old.exists()
+            // A failed check is not a free name: the file may be held or half deleted.
+            matches!(old.try_exists(), Ok(false))
         })
         .unwrap_or_else(|| old_path(exe));
     fs::rename(exe, &old)?;
@@ -1282,6 +1283,40 @@ pub(crate) mod tests {
         assert!(check(&api, &key(), "0.0.1-dev", fake_exe())
             .unwrap_err()
             .contains("development"));
+    }
+
+    /// A copy started before the last update is still running from `linecon.exe.old`.
+    #[cfg(windows)]
+    #[test]
+    fn a_running_old_copy_does_not_stop_the_update() {
+        use std::process::{Command, Stdio};
+        let dir = std::env::temp_dir().join(format!("linecon-held-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(&dir).unwrap();
+        let exe = dir.join("linecon.exe");
+        let new = dir.join("linecon.exe.new");
+        fs::write(&exe, b"installed").unwrap();
+        fs::write(&new, b"update").unwrap();
+        // The command prompt stands in for that copy. It waits for input until it is killed.
+        let held = old_path(&exe);
+        fs::copy(std::env::var_os("ComSpec").unwrap(), &held).unwrap();
+        let mut running = Command::new(&held)
+            .args(["/d", "/q", "/k"])
+            .stdin(Stdio::piped())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .spawn()
+            .unwrap();
+
+        let result = replace(&new, &exe);
+        let still_running = running.try_wait().unwrap().is_none();
+        let _ = running.kill();
+        let _ = running.wait();
+
+        assert!(still_running);
+        assert_ne!(result.unwrap(), held);
+        assert_eq!(fs::read(&exe).unwrap(), b"update");
+        let _ = fs::remove_dir_all(&dir);
     }
 
     #[cfg(unix)]
