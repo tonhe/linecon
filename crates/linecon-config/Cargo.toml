@@ -23,7 +23,8 @@ zeroize = "1"
 
 # Pure Rust on Linux: linking libdbus would break the portable binary.
 [target.'cfg(target_os = "linux")'.dependencies]
-keyring = { version = "3", default-features = false, features = ["async-secret-service", "tokio", "crypto-rust"] }
+# async-io, not tokio: accesskit shares this zbus and connects outside a tokio runtime.
+secret-service = { version = "5", features = ["rt-async-io-crypto-rust"] }
 
 [target.'cfg(target_os = "macos")'.dependencies]
 keyring = { version = "3", default-features = false, features = ["apple-native"] }

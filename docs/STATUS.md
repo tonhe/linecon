@@ -268,8 +268,9 @@
   container runtime. They run the loopback tests, and the protocol code is shared.
 - On Windows, Ctrl+V with an empty clipboard reaches the device: egui-winit drops the press, so the release of V stands in for it (only caught while Ctrl is still held).
 - The system clipboard on macOS awaits confirmation on a build that has the clipboard fix.
-- OS secret stores are only automatically tested on Windows. Keychain is confirmed by hand on a real Mac: a saved
-  login appears under the service `linecon0` in the login keychain. secret-service needs a logged-in desktop session.
+- OS secret stores are automatically tested on Windows, and on Linux against GNOME Keyring in a container
+  (`tests/secret-service/run.sh`). KWallet, and the desktop's own unlock prompt, are not covered. Keychain is confirmed
+  by hand on a real Mac: a saved login appears under the service `linecon0` in the login keychain.
 - Pageant and the 1Password agent are untested.
 - Importers are tested against samples written from the formats, not exports from real installs.
 - MCP is tested with its own client code and has not been run against a real MCP client.
