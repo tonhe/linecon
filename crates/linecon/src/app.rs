@@ -2847,8 +2847,8 @@ impl App {
 
     /// The work `show_frame` does that is not drawing, for when there is no ui pass because
     /// the window is hidden. Sessions reconnect, agent input reaches its pane, changes are
-    /// saved, bells are answered and update checks finish. Each of these is safe to run twice in one frame, which
-    /// happens when another window keeps the ui pass running.
+    /// saved, bells are answered and update checks finish. Each of these is safe to run twice in
+    /// one frame, which happens when another window keeps the ui pass running.
     pub(crate) fn tick_while_hidden(&mut self, ctx: &egui::Context) {
         if self.repaint.is_none() {
             let repaint_ctx = ctx.clone();

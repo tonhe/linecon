@@ -17516,6 +17516,37 @@ fn a_watched_word_in_sight_sends_no_system_notification() {
     assert_eq!(h.state().word_notices_for_test(), 0);
 }
 
+/// With everything minimized, a torn-off window in front gets no more input of its own, so what
+/// it last said (in front) is stale. A watched word there still notifies.
+#[test]
+fn a_watched_word_in_a_minimized_torn_off_window_notifies() {
+    let (mut h, pane) = watched_word_setup(true, true, true);
+    let ctx = h.ctx.clone();
+    // Back to the device's tab, and out to its own window.
+    h.state_mut()
+        .run_command_for_test(&ctx, crate::app::Command::PreviousTab);
+    h.run_steps(2);
+    h.state_mut()
+        .run_command_for_test(&ctx, crate::app::Command::MoveTabToNewWindow);
+    h.run_steps(3);
+    assert_eq!(h.state().front_window_for_test(), 1);
+    assert_eq!(h.state().window_panes_for_test(1)[0].1, pane);
+    let child = h.state().window_viewport_for_test(1);
+    // As eframe does when every window is hidden: only the main window's input is refreshed.
+    let mut input = egui::RawInput::default();
+    for id in [egui::ViewportId::ROOT, child] {
+        let info = input.viewports.entry(id).or_default();
+        info.minimized = Some(true);
+        info.focused = Some(false);
+    }
+    input.focused = false;
+    h.state_mut()
+        .device_sends_for_test(pane, b"kernel PANIC: oops\r\n");
+    let app = h.state_mut();
+    let _ = ctx.run_logic(&input, |ctx| app.tick_while_hidden(ctx));
+    assert_eq!(app.word_notices_for_test(), 1);
+}
+
 /// A stream of hits sends one notification for a session, not one per line.
 #[test]
 fn a_stream_of_watched_words_sends_one_system_notification() {
