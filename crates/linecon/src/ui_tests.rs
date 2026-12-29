@@ -17516,6 +17516,37 @@ fn a_watched_word_in_sight_sends_no_system_notification() {
     assert_eq!(h.state().word_notices_for_test(), 0);
 }
 
+/// With everything minimized, a torn-off window in front gets no more input of its own, so what
+/// it last said (in front) is stale. A watched word there still notifies.
+#[test]
+fn a_watched_word_in_a_minimized_torn_off_window_notifies() {
+    let (mut h, pane) = watched_word_setup(true, true, true);
+    let ctx = h.ctx.clone();
+    // Back to the device's tab, and out to its own window.
+    h.state_mut()
+        .run_command_for_test(&ctx, crate::app::Command::PreviousTab);
+    h.run_steps(2);
+    h.state_mut()
+        .run_command_for_test(&ctx, crate::app::Command::MoveTabToNewWindow);
+    h.run_steps(3);
+    assert_eq!(h.state().front_window_for_test(), 1);
+    assert_eq!(h.state().window_panes_for_test(1)[0].1, pane);
+    let child = h.state().window_viewport_for_test(1);
+    // As eframe does when every window is hidden: only the main window's input is refreshed.
+    let mut input = egui::RawInput::default();
+    for id in [egui::ViewportId::ROOT, child] {
+        let info = input.viewports.entry(id).or_default();
+        info.minimized = Some(true);
+        info.focused = Some(false);
+    }
+    input.focused = false;
+    h.state_mut()
+        .device_sends_for_test(pane, b"kernel PANIC: oops\r\n");
+    let app = h.state_mut();
+    let _ = ctx.run_logic(&input, |ctx| app.tick_while_hidden(ctx));
+    assert_eq!(app.word_notices_for_test(), 1);
+}
+
 /// A stream of hits sends one notification for a session, not one per line.
 #[test]
 fn a_stream_of_watched_words_sends_one_system_notification() {
@@ -22894,4 +22925,49 @@ fn enter_in_a_torn_off_window_reaches_its_session() {
         );
     }
     assert_eq!(seen, b"ls\t\r");
+}
+
+/// A bell rung while the window is minimized is answered then, not when it is opened again.
+#[test]
+fn a_bell_rung_while_the_window_is_minimized_still_sounds() {
+    let mut h = harness(App::new(location()));
+    h.run_steps(3);
+    h.state_mut().config.bell_sound = true;
+    let pane = open_bell_device(&mut h);
+    let viewport = h
+        .input_mut()
+        .viewports
+        .entry(egui::ViewportId::ROOT)
+        .or_default();
+    viewport.minimized = Some(true);
+    viewport.focused = Some(false);
+    h.run_steps(2);
+    // Minimized, eframe runs only the app's logic, so that is all that runs here.
+    h.state_mut().device_sends_for_test(pane, b"\x07rung\r\n");
+    let ctx = h.ctx.clone();
+    h.state_mut().tick_while_hidden(&ctx);
+    assert_eq!(h.state().bell_sounds_for_test(), 1);
+}
+
+/// A zoomed pane hides the rest of its split, so their bells mark the tab like any other
+/// pane out of sight.
+#[test]
+fn a_bell_from_a_pane_behind_a_zoomed_one_marks_the_tab() {
+    let mut h = harness(App::new(location()));
+    h.run_steps(3);
+    let zoomed = open_bell_device(&mut h);
+    h.state_mut().split_demo(b"covered\r\n");
+    h.run_steps(2);
+    let pane = h.state().window_panes_for_test(0)[0].0[1];
+    assert_ne!(pane, zoomed);
+    let ctx = h.ctx.clone();
+    h.state_mut()
+        .run_command_for_test(&ctx, crate::app::Command::ZoomPane);
+    h.run_steps(3);
+    assert!(h.query_by_label("bell").is_none());
+    ring(&mut h, pane);
+    assert!(
+        h.query_by_label("bell").is_some(),
+        "no sign of the bell from the hidden pane"
+    );
 }
