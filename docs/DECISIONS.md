@@ -327,3 +327,11 @@ A watched word can also show a desktop notification, through notify-rust (the pu
 notification centre on macOS and Windows). It is a separate setting from the tab flag, off by default, and only works
 while the tab flag is on. The text names the session and never the device's output. One notification per session
 every 10 seconds. If the system has no notification service, the failure is printed once and nothing else changes.
+
+## 2026-12-29: Linux talks to the Secret Service without the keyring crate
+
+keyring 3 needs zbus 4 on Linux, which has a published advisory and no fixed release. Linux now uses the
+secret-service crate directly, still pure Rust. macOS and Windows keep keyring 3, so nothing changes there.
+
+Saved passwords keep the collection, attributes and content type that keyring gave them, so v0.0.1-alpha.40 and
+later versions read each other's. `tests/secret-service/run.sh` checks that against GNOME Keyring in a container.
