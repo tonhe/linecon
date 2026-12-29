@@ -61,11 +61,19 @@ pub struct lc_callbacks {
     /// Looks a host name up on another thread with `lc_lookup_run`. 0 if there is no room.
     pub lookup_start: unsafe extern "C" fn(*mut c_void, u64, *const c_char, c_int) -> c_int,
     pub lookup_cancel: unsafe extern "C" fn(*mut c_void, u64),
+    /// Takes the read, which is to be run on another thread and handed to `lc_key_read_done`.
+    pub key_read_start: unsafe extern "C" fn(*mut c_void, u64, *const c_char, *mut lc_key_read),
+    pub key_read_cancel: unsafe extern "C" fn(*mut c_void, u64),
     pub ctx: *mut c_void,
 }
 
 #[repr(C)]
 pub struct lc_lookup {
+    _private: [u8; 0],
+}
+
+#[repr(C)]
+pub struct lc_key_read {
     _private: [u8; 0],
 }
 
@@ -85,11 +93,23 @@ extern "C" {
     pub fn lc_lookup_run(host: *const c_char, family: c_int) -> *mut lc_lookup;
     /// Engine thread only. Takes the lookup, whether or not anything still waits for it.
     pub fn lc_lookup_done(id: u64, lookup: *mut lc_lookup);
-    pub fn lc_key_openssh_status(path: *const c_char) -> c_int;
+    /// Any thread.
+    pub fn lc_key_read_new(path: *const c_char) -> *mut lc_key_read;
+    /// Any thread. Blocks for as long as the file does.
+    pub fn lc_key_read_run(read: *mut lc_key_read);
+    /// Any thread. Wipes what was read.
+    pub fn lc_key_read_free(read: *mut lc_key_read);
+    /// Engine thread only. Takes the read, whether or not anything still waits for it.
+    pub fn lc_key_read_done(id: u64, read: *mut lc_key_read);
+    /// For tests, on any thread: how many reads are not wiped and freed yet.
+    pub fn lc_key_reads_held() -> c_int;
+    /// For tests, on the engine thread: how long a login waits, in ms. 0 for the usual.
+    pub fn lc_key_read_limit(limit: c_int);
+    pub fn lc_key_openssh_status(read: *mut lc_key_read) -> c_int;
     /// Fills `LC_KEY_SALT_LEN` bytes.
     pub fn lc_key_convert_prepare(salt: *mut u8);
     pub fn lc_key_convert(
-        path: *const c_char,
+        read: *mut lc_key_read,
         passphrase: *const c_char,
         out: *const c_char,
         salt: *const u8,

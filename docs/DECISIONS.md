@@ -342,3 +342,18 @@ share 4 lookup threads and a queue of 64, and a connection beyond that is refuse
 
 PuTTY has to accept the connection before the name is known. When the lookup fails, the server now sees the
 connection open and then close, where it used to be refused.
+
+## 2026-12-29: Key files are read off the engine thread
+
+PuTTY reads a login's key file and certificate on the thread that runs every session, so a file on a share that had
+stopped answering stopped them all. This change adds no patch to the vendored sources. `shim/forward_lookup.cmake`
+renames the calls that make and load them in `ssh/ssh.c`, `ssh/userauth2-client.c` and `ssh/login1.c`, and `build.rs`
+checks the built objects as it does for the lookups. The shim holds the login layer back until the files are in
+memory, and PuTTY then parses them from there. What it says about a bad file is the same as before.
+
+Nothing can interrupt a read of a dead share, so a login gives up on a file after 30 seconds and goes on as if it could
+not be opened. At most 16 threads read key files, and at most 4 of them the same file, so one dead share does not use
+them all up. PuTTY's own size limit for a key file still holds. A file is read again for every connection, since it
+may have changed, and is wiped when the login ends. A read that comes back after that is wiped on arrival.
+
+The window gets a key ready on a thread of its own too, before it connects.

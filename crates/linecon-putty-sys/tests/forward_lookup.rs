@@ -199,6 +199,17 @@ unsafe extern "C" fn lookup_cancel(_: *mut c_void, id: u64) {
     CANCELLED.lock().unwrap().push(id);
 }
 
+unsafe extern "C" fn key_read_start(
+    _: *mut c_void,
+    _: u64,
+    _: *const c_char,
+    read: *mut sys::lc_key_read,
+) {
+    sys::lc_key_read_free(read);
+}
+
+unsafe extern "C" fn key_read_cancel(_: *mut c_void, _: u64) {}
+
 /// Runs something on the engine thread, which every test shares, and waits for it.
 fn on_engine<T: Send + 'static>(task: impl FnOnce() -> T + Send + 'static) -> T {
     static ENGINE: OnceLock<()> = OnceLock::new();
@@ -212,6 +223,8 @@ fn on_engine<T: Send + 'static>(task: impl FnOnce() -> T + Send + 'static) -> T 
                 hostkey_store,
                 lookup_start,
                 lookup_cancel,
+                key_read_start,
+                key_read_cancel,
                 ctx: null_mut(),
             };
             assert_eq!(sys::lc_engine_init(&callbacks), 0);

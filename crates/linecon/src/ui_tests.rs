@@ -4233,6 +4233,14 @@ fn an_encrypted_openssh_key_asks_before_connecting() {
         .set("PublicKeyFile", key.display().to_string());
     let mut pane = Pane::new(spec, std::sync::Arc::new(|| {}));
     pane.connect();
+    // The key file is read off the window's thread, so each answer takes a moment.
+    let settle = |pane: &mut Pane, done: &dyn Fn(&Pane) -> bool| {
+        let mut patience = crate::test_wait::Patience::new(std::time::Duration::from_secs(20));
+        while !done(pane) && patience.left() {
+            pane.tick_reconnect();
+            std::thread::sleep(std::time::Duration::from_millis(5));
+        }
+    };
     let question = |pane: &Pane| match &*pane.shared.pending.lock().unwrap() {
         Some(Pending::Prompt(p)) => Some(format!(
             "{} {}",
@@ -4241,18 +4249,147 @@ fn an_encrypted_openssh_key_asks_before_connecting() {
         )),
         _ => None,
     };
+    settle(&mut pane, &|pane| question(pane).is_some());
     assert!(question(&pane).expect("a question").contains("protected"));
     assert_eq!(pane.status(), Status::Connecting);
 
     pane.answer_prompt(&["wrong"]);
-    pane.tick_reconnect();
+    settle(&mut pane, &|pane| question(pane).is_some());
     assert!(question(&pane)
         .expect("asks again")
         .contains("does not open"));
 
     pane.answer_prompt(&["sesame"]);
-    pane.tick_reconnect();
+    // Nothing listens on that port, so getting as far as failing to connect shows the key opened.
+    settle(&mut pane, &|pane| {
+        question(pane).is_some() || pane.status() != Status::Connecting
+    });
     assert!(question(&pane).is_none());
+    assert!(
+        matches!(pane.status(), Status::Closed { .. }),
+        "{:?}",
+        pane.status()
+    );
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// A key file on a share that has stopped answering holds up its own tab, not the window. The
+/// tab can be closed meanwhile, and what the file says later is for a connection that is gone.
+#[cfg(unix)]
+#[test]
+fn a_key_file_that_does_not_arrive_does_not_hold_up_the_window() {
+    use crate::pane::{Pane, Pending, Status};
+    use std::io::Write;
+    use std::os::unix::fs::OpenOptionsExt;
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    use std::time::{Duration, Instant};
+
+    let dir = std::env::temp_dir().join(format!("linecon-key-stuck-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    let real = dir.join("real");
+    let made = std::process::Command::new("ssh-keygen")
+        .args(["-q", "-t", "ed25519", "-N", "sesame", "-f"])
+        .arg(&real)
+        .status();
+    if !made.is_ok_and(|s| s.success()) {
+        eprintln!("SKIPPED: no ssh-keygen");
+        return;
+    }
+    let content = std::fs::read(&real).unwrap();
+    // A pipe: whoever opens it to read waits for somebody to write.
+    let key = dir.join("id");
+    let made = std::process::Command::new("mkfifo").arg(&key).status();
+    assert!(made.unwrap().success());
+    let reader = || {
+        let started = Instant::now();
+        loop {
+            let writer = std::fs::OpenOptions::new()
+                .write(true)
+                .custom_flags(libc::O_NONBLOCK)
+                .open(&key);
+            match writer {
+                Ok(writer) => return writer,
+                Err(e) => assert!(
+                    started.elapsed() < Duration::from_secs(20),
+                    "nothing read the file: {e}"
+                ),
+            }
+            std::thread::sleep(Duration::from_millis(5));
+        }
+    };
+
+    share_key_cache();
+    let app = App::new(location());
+    let target = Target {
+        host: "127.0.0.1".to_string(),
+        port: Some(1),
+        ..Default::default()
+    };
+    let mut spec = app.spec_for_test("sw", &target);
+    spec.settings
+        .set("PublicKeyFile", key.display().to_string());
+    let repaints = std::sync::Arc::new(AtomicUsize::new(0));
+    let count = repaints.clone();
+    let repaint = std::sync::Arc::new(move || {
+        count.fetch_add(1, Ordering::SeqCst);
+    });
+    let quickly = |what: &str, started: Instant| {
+        let took = started.elapsed();
+        assert!(
+            took < Duration::from_secs(2),
+            "{what} waited for the key file: {took:?}"
+        );
+    };
+
+    let started = Instant::now();
+    let mut pane = Pane::new(spec.clone(), repaint.clone());
+    quickly("opening", started);
+    let mut writer = reader();
+    let started = Instant::now();
+    pane.tick_reconnect();
+    assert_eq!(pane.status(), Status::Connecting);
+    pane.disconnect();
+    quickly("disconnecting", started);
+    let ended = pane.status();
+    assert!(matches!(ended, Status::Closed { .. }), "{ended:?}");
+
+    // The file arrives after all. The connection that asked for it is gone.
+    let before = repaints.load(Ordering::SeqCst);
+    writer.write_all(&content).unwrap();
+    drop(writer);
+    let mut patience = crate::test_wait::Patience::new(Duration::from_secs(20));
+    while repaints.load(Ordering::SeqCst) == before {
+        assert!(patience.left(), "the read never came back");
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    pane.tick_reconnect();
+    assert_eq!(pane.status(), ended);
+    assert!(pane.shared.pending.lock().unwrap().is_none());
+
+    // Connecting again reads the file again, and this time its question is asked.
+    pane.connect();
+    let mut writer = reader();
+    writer.write_all(&content).unwrap();
+    drop(writer);
+    let mut patience = crate::test_wait::Patience::new(Duration::from_secs(20));
+    while pane.shared.pending.lock().unwrap().is_none() {
+        assert!(patience.left(), "no question: {:?}", pane.status());
+        pane.tick_reconnect();
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    assert!(matches!(
+        &*pane.shared.pending.lock().unwrap(),
+        Some(Pending::Prompt(p)) if p.name.as_deref() == Some("SSH key passphrase")
+    ));
+
+    // Closing the tab in the middle of a read does not wait either.
+    let other = Pane::new(spec, repaint);
+    let writer = reader();
+    let started = Instant::now();
+    drop(other);
+    quickly("closing", started);
+    drop(writer);
     let _ = std::fs::remove_dir_all(&dir);
 }
 

@@ -48,16 +48,32 @@ typedef struct {
     const unsigned char *prompt_echo;
 } lc_event;
 
+/* A key file or certificate, read into memory. Reading can take for ever, so it never happens
+ * on the engine thread. */
+typedef struct lc_key_read lc_key_read;
+/* Any thread. */
+lc_key_read *lc_key_read_new(const char *path);
+/* Any thread. Blocks for as long as the file does. Call it once. */
+void lc_key_read_run(lc_key_read *read);
+/* Any thread. Wipes what was read. */
+void lc_key_read_free(lc_key_read *read);
+/* Engine thread only. Takes the read, whether or not anything still waits for it. */
+void lc_key_read_done(uint64_t id, lc_key_read *read);
+/* For tests. Any thread: how many reads are not wiped and freed yet. */
+int lc_key_reads_held(void);
+/* For tests. Engine thread only: how long a login waits for its files, in ms. 0 for the usual. */
+void lc_key_read_limit(int limit);
+
 /* OpenSSH private keys, which PuTTY only reads once converted. */
 /* Engine thread only. */
-int lc_key_openssh_status(const char *path); /* 0 other, 1 plain, 2 encrypted */
+int lc_key_openssh_status(lc_key_read *read); /* 0 other, 1 plain, 2 encrypted */
 #define LC_KEY_SALT_LEN 16
 /* Engine thread only. Draws the salt and builds the shared tables a conversion reads. */
 void lc_key_convert_prepare(unsigned char salt[LC_KEY_SALT_LEN]);
 /* Engine thread only, after lc_key_convert_prepare: the curve code shares scratch
  * space with the sessions there.
  * 0 done, 1 wrong passphrase, 2 failed with *error_out set (free with lc_string_free). */
-int lc_key_convert(const char *path, const char *passphrase, const char *out,
+int lc_key_convert(lc_key_read *read, const char *passphrase, const char *out,
                    const unsigned char salt[LC_KEY_SALT_LEN], char **error_out);
 
 /* Host key store. check returns 0 match, 1 unknown, 2 changed. */
@@ -73,6 +89,11 @@ typedef struct {
     int (*lookup_start)(void *ctx, uint64_t id, const char *host, int family);
     /* The answer is no longer wanted. It may still be delivered. */
     void (*lookup_cancel)(void *ctx, uint64_t id);
+    /* Takes `read`: call lc_key_read_run on another thread, then lc_key_read_done on this one,
+     * or lc_key_read_free once it has been cancelled. */
+    void (*key_read_start)(void *ctx, uint64_t id, const char *path, lc_key_read *read);
+    /* The file is no longer wanted. It may still be delivered. */
+    void (*key_read_cancel)(void *ctx, uint64_t id);
     void *ctx;
 } lc_callbacks;
 
