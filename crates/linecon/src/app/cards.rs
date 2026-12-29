@@ -811,7 +811,8 @@ impl App {
         let height = shown.response.rect.height();
         if (height - before).abs() > 0.5 {
             ui.ctx().data_mut(|d| d.insert_temp(height_id, height));
-            ui.ctx().request_discard("the disconnected bar changed height");
+            ui.ctx()
+                .request_discard("the disconnected bar changed height");
         }
         match action {
             CardAction::Reconnect => {

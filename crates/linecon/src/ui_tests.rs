@@ -1334,9 +1334,12 @@ fn the_disconnected_bar_keeps_its_buttons_in_the_window_whatever_the_reason() {
                         .with_max_steps(8)
                         .build_ui_state(|ui, app: &mut App| app.show(ui), s.app);
                     h.run_steps(6);
-                    let window = egui::Rect::from_min_size(egui::Pos2::ZERO, h.ctx.content_rect().size());
+                    let window =
+                        egui::Rect::from_min_size(egui::Pos2::ZERO, h.ctx.content_rect().size());
                     for name in ["Reconnect", "Try again", "Edit…", "Stop retrying", "Close"] {
-                        for button in h.query_all_by_role_and_label(egui::accesskit::Role::Button, name) {
+                        for button in
+                            h.query_all_by_role_and_label(egui::accesskit::Role::Button, name)
+                        {
                             assert!(
                                 window.contains_rect(button.rect()),
                                 "{name} {:?} is outside {window:?} (scale {scale}, split {split}, \
