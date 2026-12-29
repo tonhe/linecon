@@ -2620,6 +2620,7 @@ version = "0.0.1"
 dependencies = [
  "accesskit_winit",
  "alacritty_terminal",
+ "block2 0.6.2",
  "crossterm",
  "directories",
  "ed25519-dalek",
