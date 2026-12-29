@@ -5314,6 +5314,7 @@ fn remembered_host_keys_are_listed_searched_and_forgotten() {
     h.get_by_label("Forget").click();
     h.run_steps(3);
     h.get_by_label("Forget key").click();
+    wait_for_forget(&mut h, "Forgot the host key for 10.20.0.2:22.");
     h.run_steps(3);
     let store = reopened(&path);
     assert_eq!(
@@ -5351,6 +5352,7 @@ fn a_session_can_forget_its_own_host_key() {
     h.get_by_label("Forget host key").click();
     h.run_steps(3);
     h.get_by_label("Forget key").click();
+    wait_for_forget(&mut h, "Forgot the host key for 10.20.0.2:22.");
     h.run_steps(3);
     h.get_by_label_contains("No host key is remembered for 10.20.0.2:22");
     let store = reopened(&path);
@@ -5359,6 +5361,80 @@ fn a_session_can_forget_its_own_host_key() {
         store.check("10.20.0.3", 22, "ssh-ed25519", "0x1,0x2"),
         linecon_engine::hostkeys::HostKeyLookup::Match
     );
+}
+
+/// Forgetting a key waits for the lock other copies of linecon share. The window must not.
+#[test]
+fn the_window_keeps_drawing_while_a_forget_waits_for_the_lock() {
+    use linecon_engine::hostkeys::HostKeyStore;
+    let mut s = sample();
+    let path = remember_keys(&s.app, &format!("10.20.0.2 22 ssh-ed25519 {ED25519_KEY}\n"));
+    s.app.inspect(s.core_sw);
+    let mut h = harness(s.app);
+    h.run_steps(3);
+    h.get_all_by_label("SSH").next().unwrap().click();
+    h.run_steps(3);
+    h.get_by_label("Forget host key").scroll_to_me();
+    h.run();
+    h.get_by_label("Forget host key").click();
+    h.run_steps(3);
+
+    let lock = std::fs::File::create(path.with_extension("lock")).unwrap();
+    lock.lock().unwrap();
+    let (release, released) = std::sync::mpsc::channel::<()>();
+    let holder = std::thread::spawn(move || {
+        let told = released
+            .recv_timeout(std::time::Duration::from_secs(5))
+            .is_ok();
+        drop(lock);
+        told
+    });
+    h.get_by_label("Forget key").click();
+    h.run_steps(3);
+    let _ = release.send(());
+    assert!(holder.join().unwrap(), "the window waited for the lock");
+
+    wait_for_forget(&mut h, "Forgot the host key for 10.20.0.2:22.");
+    assert!(reopened(&path).forgotten("10.20.0.2", 22));
+}
+
+/// Quitting straight after a forget still forgets the key.
+#[test]
+fn a_forget_under_way_is_finished_before_linecon_quits() {
+    use linecon_engine::hostkeys::HostKeyStore;
+    let mut s = sample();
+    let path = remember_keys(&s.app, &format!("10.20.0.2 22 ssh-ed25519 {ED25519_KEY}\n"));
+    s.app.inspect(s.core_sw);
+    let mut h = harness(s.app);
+    h.run_steps(3);
+    h.get_all_by_label("SSH").next().unwrap().click();
+    h.run_steps(3);
+    h.get_by_label("Forget host key").scroll_to_me();
+    h.run();
+    h.get_by_label("Forget host key").click();
+    h.run_steps(3);
+
+    let lock = std::fs::File::create(path.with_extension("lock")).unwrap();
+    lock.lock().unwrap();
+    h.get_by_label("Forget key").click();
+    h.run_steps(2);
+    let holder = std::thread::spawn(move || {
+        std::thread::sleep(std::time::Duration::from_millis(300));
+        drop(lock);
+    });
+    h.state_mut().save_before_exit();
+    assert!(reopened(&path).forgotten("10.20.0.2", 22));
+    holder.join().unwrap();
+}
+
+/// Steps the window until it says what became of a forget.
+fn wait_for_forget(h: &mut Harness<'_, App>, message: &str) {
+    let end = std::time::Instant::now() + std::time::Duration::from_secs(10);
+    while h.query_by_label_contains(message).is_none() {
+        assert!(std::time::Instant::now() < end, "never said {message:?}");
+        std::thread::sleep(std::time::Duration::from_millis(5));
+        h.run_steps(1);
+    }
 }
 
 /// After a forget, the question says why it is asked, and Enter does not trust the key.

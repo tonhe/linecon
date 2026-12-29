@@ -50,10 +50,8 @@ struct lc_session {
     void (*dialog_cb)(void *ctx, SeatPromptResult result);
     void *dialog_ctx;
     bool dialog_is_hostkey;
-    char *hk_host;
-    int hk_port;
-    char *hk_type;
-    char *hk_key;
+    int hk_question; /* counts the host key questions asked */
+    bool hk_saving;  /* accepted, and waiting for the key to be saved */
 };
 
 static lc_callbacks g_cb;
@@ -221,13 +219,8 @@ static SeatPromptResult shim_confirm_ssh_host_key(
     s->dialog_cb = callback;
     s->dialog_ctx = ctx;
     s->dialog_is_hostkey = true;
-    sfree(s->hk_host);
-    sfree(s->hk_type);
-    sfree(s->hk_key);
-    s->hk_host = dupstr(host);
-    s->hk_port = port;
-    s->hk_type = dupstr(keytype);
-    s->hk_key = dupstr(keystr);
+    s->hk_question++;
+    s->hk_saving = false;
 
     char *flat = dialog_text_flatten(text);
     lc_event ev;
@@ -239,6 +232,7 @@ static SeatPromptResult shim_confirm_ssh_host_key(
     ev.str2 = keystr;
     ev.host = host;
     ev.arg = port;
+    ev.question = s->hk_question;
     emit(&ev);
     sfree(flat);
     return SPR_INCOMPLETE;
@@ -647,17 +641,37 @@ void lc_session_cancel_prompt(lc_session *s)
     finish_prompt(s, SPR_USER_ABORT);
 }
 
-void lc_session_answer_hostkey(lc_session *s, int verdict)
+static bool hostkey_question_open(lc_session *s, int question)
 {
     settle(s);
+    return s->dialog_cb && s->dialog_is_hostkey && s->hk_question == question;
+}
+
+static void finish_hostkey(lc_session *s, SeatPromptResult spr)
+{
     void (*cb)(void *, SeatPromptResult) = s->dialog_cb;
-    if (!cb || !s->dialog_is_hostkey)
-        return;
     s->dialog_cb = NULL;
-    if (verdict == 2)
-        store_host_key(&s->seat, s->hk_host, s->hk_port, s->hk_type,
-                       s->hk_key);
-    cb(s->dialog_ctx, verdict ? SPR_OK : SPR_USER_ABORT);
+    s->hk_saving = false;
+    cb(s->dialog_ctx, spr);
+}
+
+int lc_session_answer_hostkey(lc_session *s, int question, int verdict)
+{
+    if (!hostkey_question_open(s, question))
+        return 0;
+    if (verdict == 2) {
+        bool first = !s->hk_saving;
+        s->hk_saving = true;
+        return first;
+    }
+    finish_hostkey(s, verdict ? SPR_OK : SPR_USER_ABORT);
+    return 0;
+}
+
+void lc_session_hostkey_saved(lc_session *s, int question)
+{
+    if (hostkey_question_open(s, question) && s->hk_saving)
+        finish_hostkey(s, SPR_OK);
 }
 
 void lc_session_answer_weak(lc_session *s, int accept)
@@ -700,9 +714,6 @@ void lc_session_close(lc_session *s)
     bufchain_clear(&s->pending_input);
     conf_free(s->conf);
     sfree(s->fatal_message);
-    sfree(s->hk_host);
-    sfree(s->hk_type);
-    sfree(s->hk_key);
     sfree(s);
 }
 
