@@ -27,12 +27,32 @@ jobs:
         env:
           LINECON_DESKTOP_MINIMIZE: "150"
         run: '"$RUNNER_TEMP/venv/bin/python" tests/desktop/mac_menus.py target/release/linecon menus-screen.png'
+      - name: What the system logged about the crash (minimize)
+        if: ${{ !cancelled() }}
+        run: |
+          log show --last 35m --info --style compact \
+            --predicate 'process == "linecon" AND (eventMessage CONTAINS[c] "exception" OR eventMessage CONTAINS "*** " OR eventMessage CONTAINS[c] "assert" OR messageType == fault OR messageType == error)' \
+            > "$RUNNER_TEMP/linecon.log" || true
+          wc -l "$RUNNER_TEMP/linecon.log"
+          grep -n -i -A60 -E 'uncaught|terminating|crashOnException|\*\*\* |exception' "$RUNNER_TEMP/linecon.log" | head -250
+          echo --- last lines
+          tail -60 "$RUNNER_TEMP/linecon.log"
       - name: The whole menu check 10 times
         if: ${{ !cancelled() }}
         timeout-minutes: 30
         env:
           LINECON_DESKTOP_REPEAT: "10"
         run: '"$RUNNER_TEMP/venv/bin/python" tests/desktop/mac_menus.py target/release/linecon menus-screen.png'
+      - name: What the system logged about the crash (menus)
+        if: ${{ !cancelled() }}
+        run: |
+          log show --last 35m --info --style compact \
+            --predicate 'process == "linecon" AND (eventMessage CONTAINS[c] "exception" OR eventMessage CONTAINS "*** " OR eventMessage CONTAINS[c] "assert" OR messageType == fault OR messageType == error)' \
+            > "$RUNNER_TEMP/linecon.log" || true
+          wc -l "$RUNNER_TEMP/linecon.log"
+          grep -n -i -A60 -E 'uncaught|terminating|crashOnException|\*\*\* |exception' "$RUNNER_TEMP/linecon.log" | head -250
+          echo --- last lines
+          tail -60 "$RUNNER_TEMP/linecon.log"
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         if: always()
         with:
