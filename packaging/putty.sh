@@ -26,23 +26,25 @@ fetch() {
 }
 
 # Git's hash of what vendor/putty should hold: the commit with each patch applied. A patch that
-# no longer applies fails here, before anything is replaced.
+# no longer applies fails here, before anything is replaced. Each step returns its own failure,
+# because bash ignores "set -e" inside "$(...)".
 wanted_tree() {
   local index="$work/wanted-index" patch
-  GIT_INDEX_FILE="$index" git -C "$work/upstream" read-tree "$1"
+  GIT_INDEX_FILE="$index" git -C "$work/upstream" read-tree "$1" || return 1
   for patch in "$PWD"/vendor/patches/*.patch; do
     [ -e "$patch" ] || continue
     echo "with ${patch##*/}" >&2
-    GIT_INDEX_FILE="$index" git -C "$work/upstream" apply --cached "$patch"
+    GIT_INDEX_FILE="$index" git -C "$work/upstream" apply --cached "$patch" || return 1
   done
   GIT_INDEX_FILE="$index" git -C "$work/upstream" write-tree
 }
 
-# Git's own hash of the directory, so file contents, names and modes all count.
+# Git's own hash of the directory, so file contents, names and modes all count. It runs inside
+# "$(...)" too.
 tree_of_vendor() {
   local index="$work/index"
-  GIT_INDEX_FILE="$index" git read-tree --empty
-  GIT_INDEX_FILE="$index" git add -f vendor/putty
+  GIT_INDEX_FILE="$index" git read-tree --empty || return 1
+  GIT_INDEX_FILE="$index" git add -f vendor/putty || return 1
   GIT_INDEX_FILE="$index" git write-tree --prefix=vendor/putty/
 }
 
