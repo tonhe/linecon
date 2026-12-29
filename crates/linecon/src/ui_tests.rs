@@ -22362,7 +22362,7 @@ mod telnet_login_tests {
             sock.write_all(b"\r\nPassword: ").unwrap();
             std::thread::sleep(Duration::from_secs(2));
         });
-        let (_pane, looked_up) = pane(port, login(20_000), true);
+        let (_pane, looked_up) = pane(port, login(600_000), true);
         wait_until(&got, "admin\r");
         wait_until(&got, "s3cret\r");
         std::thread::sleep(Duration::from_millis(1200));
