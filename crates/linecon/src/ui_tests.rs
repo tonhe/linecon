@@ -5624,6 +5624,86 @@ fn the_wheel_scrolls_the_manager_search_results() {
     );
 }
 
+/// Sixty matches, searched for and then wheeled away from the picked first one.
+fn manager_search_scrolled_away() -> (Harness<'static, App>, egui::Rect) {
+    let mut s = sample();
+    for n in 0..60 {
+        s.app
+            .config
+            .add_session(None, &format!("lab-{n:02}"), target("192.0.2.1"))
+            .unwrap();
+    }
+    let mut h = harness(s.app);
+    h.run_steps(3);
+    h.key_press_modifiers(app_shortcut(), egui::Key::O);
+    h.run_steps(3);
+    h.get_by_label("Search sessions").type_text("lab-");
+    h.run_steps(3);
+    let first = first_manager_result(&h);
+    h.event(egui::Event::PointerMoved(
+        first.center() + egui::vec2(0.0, 60.0),
+    ));
+    h.event(egui::Event::MouseWheel {
+        unit: egui::MouseWheelUnit::Point,
+        delta: egui::vec2(0.0, -300.0),
+        phase: egui::TouchPhase::Move,
+        modifiers: egui::Modifiers::NONE,
+        source: egui::MouseWheelSource::Unknown,
+    });
+    h.run_steps(30);
+    assert!(first_manager_result(&h).min.y < first.min.y - 100.0);
+    (h, first)
+}
+
+/// Where the manager lists `lab-00`. The sidebar lists it too, further left.
+fn first_manager_result(h: &Harness<'static, App>) -> egui::Rect {
+    h.get_all_by_label("lab-00")
+        .map(|n| n.rect())
+        .max_by(|a, b| a.min.x.total_cmp(&b.min.x))
+        .unwrap()
+}
+
+#[test]
+fn the_same_manager_search_made_again_shows_its_pick() {
+    let (mut h, first) = manager_search_scrolled_away();
+    h.key_press_modifiers(egui::Modifiers::COMMAND, egui::Key::A);
+    h.key_press(egui::Key::Backspace);
+    h.run_steps(3);
+    h.get_by_label("Search sessions").type_text("lab-");
+    h.run_steps(30);
+    let again = first_manager_result(&h);
+    assert!(
+        (again.min.y - first.min.y).abs() < 1.0,
+        "{first:?} {again:?}"
+    );
+
+    let (mut h, first) = manager_search_scrolled_away();
+    h.get_by_label("Close").click();
+    h.run_steps(4);
+    assert!(!h.state().manager_open_for_test());
+    h.key_press_modifiers(app_shortcut(), egui::Key::O);
+    h.run_steps(3);
+    h.get_by_label("Search sessions").type_text("lab-");
+    h.run_steps(30);
+    let again = first_manager_result(&h);
+    assert!(
+        (again.min.y - first.min.y).abs() < 1.0,
+        "{first:?} {again:?}"
+    );
+}
+
+#[test]
+fn an_arrow_in_the_manager_search_shows_the_pick_even_when_it_cannot_move() {
+    let (mut h, first) = manager_search_scrolled_away();
+    h.key_press(egui::Key::ArrowUp);
+    h.run_steps(30);
+    let again = first_manager_result(&h);
+    assert!(
+        (again.min.y - first.min.y).abs() < 1.0,
+        "{first:?} {again:?}"
+    );
+}
+
 #[test]
 fn enter_in_the_empty_manager_search_keeps_the_keyboard_there() {
     let mut h = manager_over_a_session();

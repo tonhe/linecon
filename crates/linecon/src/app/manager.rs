@@ -9,6 +9,11 @@ pub(super) fn search_id() -> egui::Id {
     egui::Id::unique("linecon-manager-search")
 }
 
+/// Where the search results remember which query and pick they last scrolled to.
+fn shown_id() -> egui::Id {
+    egui::Id::unique("linecon-manager-shown")
+}
+
 impl App {
     /// Closes the window and gives the keyboard back to the terminal in front.
     pub(super) fn close_manager(&mut self, ctx: &egui::Context) {
@@ -196,6 +201,12 @@ impl App {
                 ui.horizontal(|ui| {
                     let searching = !self.manager_search.trim().is_empty();
                     let in_search = ui.memory(|m| m.has_focus(search_id()));
+                    // Forgetting what was last shown scrolls the results to the pick again.
+                    let show_pick =
+                        |ui: &Ui| ui.data_mut(|d| d.remove::<(String, usize)>(shown_id()));
+                    if !searching {
+                        show_pick(ui);
+                    }
                     if searching {
                         // Up and Down pick a result, wherever the keyboard is.
                         let (down, up) = ui.input_mut(|i| {
@@ -204,6 +215,10 @@ impl App {
                                 i.consume_key(Modifiers::NONE, Key::ArrowUp),
                             )
                         });
+                        // An arrow shows the pick even at either end, where it stays put.
+                        if up || down {
+                            show_pick(ui);
+                        }
                         self.manager_pick = if up {
                             self.manager_pick.saturating_sub(1)
                         } else {
@@ -342,7 +357,7 @@ impl App {
         // scrolled to.
         let shown = (query.to_owned(), pick);
         let moved = ui.data_mut(|d| {
-            let id = egui::Id::unique("linecon-manager-shown");
+            let id = shown_id();
             let moved = d.get_temp::<(String, usize)>(id).as_ref() != Some(&shown);
             d.insert_temp(id, shown);
             moved
