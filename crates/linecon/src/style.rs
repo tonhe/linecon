@@ -370,7 +370,7 @@ mod main_button_tests {
                 "the active scroll thumb".into(),
                 scroll_thumb(&theme, true),
                 bg,
-                3.0,
+                4.5,
             );
             need("the current match".into(), current_match(&theme), bg, 3.0);
             need(
