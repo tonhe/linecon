@@ -5,6 +5,8 @@ pub mod import;
 mod model;
 mod paths;
 mod resolve;
+#[cfg(target_os = "linux")]
+mod secret_service;
 pub mod secrets;
 pub mod securecrt_crypto;
 mod store;
