@@ -809,6 +809,7 @@ impl App {
                     self.front_overlays_a(&ctx, chrome);
                     self.front_overlays_b(&ctx, chrome);
                 }
+                self.note_focus(ui.ctx());
             });
             index += 1;
         }
