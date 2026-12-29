@@ -9,7 +9,7 @@ permissions:
   contents: read
 
 jobs:
-  repeat:
+  who:
     runs-on: macos-15-intel
     timeout-minutes: 75
     steps:
@@ -22,40 +22,56 @@ jobs:
       - run: |
           python3 -m venv "$RUNNER_TEMP/venv"
           "$RUNNER_TEMP/venv/bin/pip" install --quiet pillow pyobjc-framework-Quartz
-      - name: Minimize and restore 150 times in one run
-        timeout-minutes: 25
+      - name: Minimize and restore 150 times
+        timeout-minutes: 50
         env:
           LINECON_DESKTOP_MINIMIZE: "150"
+          LINECON_DESKTOP_LLDB: "1"
         run: '"$RUNNER_TEMP/venv/bin/python" tests/desktop/mac_menus.py target/release/linecon menus-screen.png'
-      - name: What the system logged about the crash (minimize)
+      - name: Who changed the subviews
         if: ${{ !cancelled() }}
         run: |
-          log show --last 35m --info --style compact \
-            --predicate 'process == "linecon" AND (eventMessage CONTAINS[c] "exception" OR eventMessage CONTAINS "*** " OR eventMessage CONTAINS[c] "assert" OR messageType == fault OR messageType == error)' \
-            > "$RUNNER_TEMP/linecon.log" || true
-          wc -l "$RUNNER_TEMP/linecon.log"
-          grep -n -i -A60 -E 'uncaught|terminating|crashOnException|\*\*\* |exception' "$RUNNER_TEMP/linecon.log" | head -250
-          echo --- last lines
-          tail -60 "$RUNNER_TEMP/linecon.log"
-      - name: The whole menu check 10 times
-        if: ${{ !cancelled() }}
-        timeout-minutes: 30
-        env:
-          LINECON_DESKTOP_REPEAT: "10"
-        run: '"$RUNNER_TEMP/venv/bin/python" tests/desktop/mac_menus.py target/release/linecon menus-screen.png'
-      - name: What the system logged about the crash (menus)
-        if: ${{ !cancelled() }}
-        run: |
-          log show --last 35m --info --style compact \
-            --predicate 'process == "linecon" AND (eventMessage CONTAINS[c] "exception" OR eventMessage CONTAINS "*** " OR eventMessage CONTAINS[c] "assert" OR messageType == fault OR messageType == error)' \
-            > "$RUNNER_TEMP/linecon.log" || true
-          wc -l "$RUNNER_TEMP/linecon.log"
-          grep -n -i -A60 -E 'uncaught|terminating|crashOnException|\*\*\* |exception' "$RUNNER_TEMP/linecon.log" | head -250
-          echo --- last lines
-          tail -60 "$RUNNER_TEMP/linecon.log"
+          f="$RUNNER_TEMP/lldb.log"
+          wc -l "$f"
+          grep -c 'stop reason\|^ *frame #0' "$f" || true
+          grep -n -A40 'Breakpoint [0-9]*: where' "$f" | head -40 || true
+          grep -n 'mutated while being enumerated' "$f" || true
+          n=$(grep -n 'mutated while being enumerated' "$f" | head -1 | cut -d: -f1)
+          if [ -n "$n" ]; then sed -n "$((n > 250 ? n - 250 : 1)),$((n + 80))p" "$f"; else tail -80 "$f"; fi
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         if: always()
         with:
-          name: screen
-          path: menus-screen.png
+          name: who
+          path: |
+            menus-screen.png
+            ${{ runner.temp }}/lldb.log
           if-no-files-found: ignore
+
+  noax:
+    runs-on: macos-15-intel
+    timeout-minutes: 75
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: dtolnay/rust-toolchain@ff7f6a3374ce205788da40198ec918bd5d67aea7 # 1.99.0
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
+      - run: cargo build --release --locked -p linecon
+        env:
+          MACOSX_DEPLOYMENT_TARGET: "11.0"
+      - run: |
+          python3 -m venv "$RUNNER_TEMP/venv"
+          "$RUNNER_TEMP/venv/bin/pip" install --quiet pillow pyobjc-framework-Quartz
+      - name: Minimize and restore 150 times
+        timeout-minutes: 50
+        env:
+          LINECON_DESKTOP_MINIMIZE: "150"
+          LINECON_DESKTOP_NO_AX_READ: "1"
+        run: '"$RUNNER_TEMP/venv/bin/python" tests/desktop/mac_menus.py target/release/linecon menus-screen.png'
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: always()
+        with:
+          name: noax
+          path: |
+            menus-screen.png
+            ${{ runner.temp }}/lldb.log
+          if-no-files-found: ignore
+

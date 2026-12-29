@@ -540,6 +540,26 @@ def run_once(binary, steps):
         shutil.rmtree(home, ignore_errors=True)
 
 
+def trace(pid):
+    """Temporary (#699): a debugger logs every change to a view's subviews."""
+    commands = ["settings set target.x86-display-flavor att"]
+    for selector in ("addSubview:", "addSubview:positioned:relativeTo:", "_removeSubview:",
+                     "removeFromSuperview", "setSubviews:", "replaceSubview:with:",
+                     "sortSubviewsUsingFunction:context:"):
+        commands.append(f'breakpoint set -n "-[NSView {selector}]" -G true '
+                        f'-C "expr -l objc -- (char *)object_getClassName((id)$rdi)" '
+                        f'-C "register read rdi rdx" -C "bt 24"')
+    commands.append('breakpoint set -n objc_exception_throw -G true -C "po (id)$rdi" -C "bt 60"')
+    commands += ["breakpoint list -b", "continue"]
+    path = os.path.join(os.environ["RUNNER_TEMP"], "lldb.cmds")
+    with open(path, "w", encoding="utf-8") as out:
+        out.write("\n".join(commands) + "\n")
+    with open(os.path.join(os.environ["RUNNER_TEMP"], "lldb.log"), "a", encoding="utf-8") as log:
+        subprocess.Popen(["sudo", "lldb", "--batch", "-p", str(pid), "-s", path],
+                         stdin=subprocess.DEVNULL, stdout=log, stderr=log)
+    time.sleep(60)
+
+
 def start(exe, steps):
     """Starts the copy and brings it to the front."""
     run["started"] = time.time()
@@ -547,6 +567,8 @@ def start(exe, steps):
         app = subprocess.Popen([exe], stderr=errors)
     run["app"] = app
     time.sleep(8)
+    if os.environ.get("LINECON_DESKTOP_LLDB"):
+        trace(app.pid)
     if app.poll() is not None:
         diagnose(app, steps)
     steps.check("the window opens", app.poll() is None, "the program running", f"it exited with {app.returncode}")
@@ -606,7 +628,22 @@ def stock_items(items, steps):
                 "Settings… only", "a Global settings… item")
 
 
+def on_screen(pid):
+    """Temporary (#699): the ordinary windows on screen, asked of the window server, so
+    nothing is read from linecon through Accessibility."""
+    import Quartz
+    windows = Quartz.CGWindowListCopyWindowInfo(Quartz.kCGWindowListOptionOnScreenOnly,
+                                                Quartz.kCGNullWindowID)
+    return sum(1 for w in windows
+               if w["kCGWindowOwnerPID"] == pid and w["kCGWindowLayer"] == 0
+               and w["kCGWindowBounds"]["Height"] > 100)
+
+
 def minimized(pid, title):
+    if os.environ.get("LINECON_DESKTOP_NO_AX_READ"):
+        count = on_screen(pid)
+        print(f"on screen: {count}", flush=True)
+        return count < 2
     return osascript(f'tell application "System Events" to return value of attribute "AXMinimized" '
                      f'of window "{title}" of (first process whose unix id is {pid})') == "true"
 
