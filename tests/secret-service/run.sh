@@ -6,7 +6,7 @@
 set -eu
 cd "$(dirname "$0")/../.."
 
-test_binary=$(cargo test --locked -p linecon-config --test secret_service --no-run 2>&1 |
+test_binary=$(cargo test --color never --locked -p linecon-config --test secret_service --no-run 2>&1 |
     tee /dev/stderr | sed -n 's/^ *Executable.*(\(.*\))$/\1/p')
 [ -x "$test_binary" ] || { echo "no test binary was built" >&2; exit 1; }
 
