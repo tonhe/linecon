@@ -3423,6 +3423,27 @@ fn an_install_shows_its_progress() {
 /// Cancel stops the install and closes the card, with no error, and Hide puts the card
 /// away until the install is done (#158).
 #[test]
+fn checking_for_updates_brings_a_hidden_install_card_back() {
+    use crate::update::Progress;
+    let mut h = harness(app_with_updates(Some(false)));
+    h.state_mut()
+        .report_install_progress_for_test(Progress::Downloading {
+            done: 1_000_000,
+            total: Some(31_000_000),
+        });
+    h.run_steps(3);
+    h.get_by_label("Hide").click();
+    h.run_steps(3);
+    assert!(h.query_by_label_contains("Installing").is_none());
+
+    let ctx = h.ctx.clone();
+    h.state_mut()
+        .run_command_for_test(&ctx, crate::app::Command::CheckForUpdates);
+    h.run_steps(3);
+    assert!(h.query_all_by_label_contains("Installing").count() > 0);
+}
+
+#[test]
 fn an_install_can_be_cancelled_or_hidden() {
     use crate::update::Progress;
     let progress = Progress::Downloading {
