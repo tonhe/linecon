@@ -339,3 +339,11 @@ The first patch gives each Montgomery multiplication its own scratch space. PuTT
 for a program with one thread, but it means only one thread at a time can work on a curve. linecon wants to convert keys
 away from the thread the sessions share. The cost is up to a tenth more time on a small curve's multiplication, about
 0.1 ms a login. Keep patches few and small: each one has to be carried through every PuTTY update.
+
+## 2026-12-29: Linux talks to the Secret Service without the keyring crate
+
+keyring 3 needs zbus 4 on Linux, which has a published advisory and no fixed release. Linux now uses the
+secret-service crate directly, still pure Rust. macOS and Windows keep keyring 3, so nothing changes there.
+
+Saved passwords keep the collection, attributes and content type that keyring gave them, so v0.0.1-alpha.40 and
+later versions read each other's. `tests/secret-service/run.sh` checks that against GNOME Keyring in a container.
