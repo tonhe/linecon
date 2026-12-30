@@ -69,6 +69,18 @@ impl App {
         tab.layout.split(focused, new, false);
     }
 
+    /// The same, with the new pane below the focused one.
+    pub fn split_demo_below(&mut self, name: &str, output: &[u8]) {
+        let focused = self.focused_pane().unwrap();
+        let mut spec = self.panes[&focused].pane.spec.clone();
+        spec.name = name.to_string();
+        let pane = Pane::offline(spec, Arc::new(|| {}));
+        pane.shared.core.lock().unwrap().feed(output);
+        let new = self.add_pane(pane);
+        let tab = self.current_tab_mut().expect("a tab in front");
+        tab.layout.split(focused, new, true);
+    }
+
     /// Where pane `pane` drew its terminal last frame.
     pub fn terminal_rect_for_test(&self, ctx: &egui::Context, pane: PaneId) -> Option<egui::Rect> {
         ctx.read_response(super::terminal_id(pane)).map(|r| r.rect)
@@ -155,7 +167,7 @@ impl App {
 
     pub fn imported_passwords_busy(&self) -> bool {
         let state = &self.imported_passwords;
-        state.running > 0 || !state.ready.is_empty()
+        state.running > 0 || state.saving > 0 || !state.ready.is_empty()
     }
 
     /// Leaves `n` imported passwords waiting for a passphrase, as if read from `file`.
@@ -452,6 +464,19 @@ impl App {
         *self.panes[&id].pane.shared.status.lock().unwrap() = Status::Connecting;
     }
 
+    #[cfg(not(target_os = "macos"))]
+    pub fn focused_is_live_for_test(&self) -> bool {
+        let id = self.focused_pane().expect("a focused pane");
+        self.panes[&id].pane.status() == Status::Live
+    }
+
+    /// The ids of the menu row's titles and of the menus they open, in order.
+    #[cfg(not(target_os = "macos"))]
+    pub fn menu_popups_for_test(&self) -> Vec<(egui::Id, egui::Id)> {
+        let keys = &self.menu_keys;
+        std::iter::zip(keys.titles.clone(), keys.popups.clone()).collect()
+    }
+
     /// Everything the focused pane has sent to its device.
     pub fn focused_sent_for_test(&self) -> Vec<u8> {
         let id = self.focused_pane().expect("a focused pane");
@@ -688,6 +713,15 @@ impl App {
 
     pub fn folder_pick_asked_for_test(&self) -> bool {
         self.folder_pick_asked
+    }
+
+    /// As if a log folder chooser for every session were open. What is sent is its answer.
+    pub fn open_log_folder_chooser_for_test(
+        &mut self,
+    ) -> std::sync::mpsc::Sender<std::path::PathBuf> {
+        let (tx, rx) = std::sync::mpsc::channel();
+        self.folder_pick = Some((InspectTarget::Root, rx));
+        tx
     }
 
     pub fn set_root_log_dir_for_test(&mut self, dir: &str) {
@@ -1185,10 +1219,20 @@ impl App {
         self.unsaved.is_some()
     }
 
+    /// Whether the program still waits for changes to be saved before it stops.
+    pub fn leaving_for_test(&self) -> bool {
+        self.leaving.is_some()
+    }
+
+    /// Whether that wait has gone on for long enough to have its dialog.
+    pub fn leaving_shown_for_test(&self) -> bool {
+        self.leaving_shown()
+    }
+
     pub fn set_unsaved_copy_path_for_test(&mut self, path: &std::path::Path) {
-        if let Some(ask) = &mut self.unsaved {
-            ask.copy_path = path.display().to_string();
-        }
+        // Without the question the copy would go to the home folder.
+        let ask = self.unsaved.as_mut().expect("the question is open");
+        ask.copy_path = path.display().to_string();
     }
 
     pub fn config_has_folder_for_test(&self, name: &str) -> bool {
@@ -1197,6 +1241,11 @@ impl App {
 
     pub fn can_save_for_test(&self) -> bool {
         self.can_save()
+    }
+
+    /// Hands the change to the saver at once, without waiting for it.
+    pub fn save_now_or_retry_for_test(&mut self) {
+        self.save_now_or_retry();
     }
 
     /// The save made when the program stops or restarts.
@@ -1338,7 +1387,60 @@ impl App {
         self.vault = Arc::new(Mutex::new(Vault::with_store(store)));
     }
 
+    /// Reads the settings file again, as "Try again" does.
+    pub fn retry_config_for_test(&mut self) {
+        self.retry_config();
+    }
+
+    /// Stops a test's frames from waiting for the store, as the program's never do.
+    pub fn save_secrets_in_background(&mut self) {
+        self.secrets.in_background = true;
+    }
+
+    /// How a session under this login would look up its password.
+    pub fn password_lookup_for_test(&self, user: &str) -> crate::pane::PasswordLookup {
+        let target = Target {
+            host: "somewhere".to_string(),
+            ..Default::default()
+        };
+        let spec = self.spec_for("somewhere", None, &target, user);
+        spec.password.expect("the login should have a password")
+    }
+
+    pub fn key_passphrase_lookup_for_test(&self, user: &str) -> crate::pane::PasswordLookup {
+        let target = Target {
+            host: "somewhere".to_string(),
+            ..Default::default()
+        };
+        let spec = self.spec_for("somewhere", None, &target, user);
+        spec.key_passphrase
+            .expect("the login should have a key passphrase")
+    }
+
+    pub fn secrets_busy_for_test(&self) -> bool {
+        self.secrets.busy()
+    }
+
+    pub fn save_password_for_test(&mut self, login: Id, password: &str) {
+        self.save_password(login, Zeroizing::new(password.to_string()), None);
+    }
+
+    pub fn save_key_passphrase_for_test(&mut self, login: Id, passphrase: &str) {
+        self.save_key_passphrase(login, Zeroizing::new(passphrase.to_string()), None);
+    }
+
+    pub fn delete_login_for_test(&mut self, login: Id) {
+        self.delete_login(login);
+    }
+
+    /// Leaves an imported password decrypted and ready to be stored.
+    pub fn import_password_for_test(&mut self, login: Id, password: &str) {
+        let password = Zeroizing::new(password.to_string());
+        self.imported_passwords.ready.push((login, password));
+    }
+
     pub fn vault_get(&self, key: &str) -> Option<String> {
+        self.secrets.wait_for_test();
         self.vault.lock().unwrap().get(key).map(|v| v.to_string())
     }
 
@@ -1492,7 +1594,7 @@ impl App {
         match self.add_bundle(text) {
             Ok(notice) => {
                 self.error = None;
-                self.info = Some(notice);
+                self.info = notice;
             }
             Err(e) => self.error = Some(format!("Could not import: {e}")),
         }

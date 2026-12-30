@@ -1,6 +1,7 @@
 //! Tabs, splits and the panes in them.
 
 use super::*;
+use crate::style::{room_below, scrolling_menu};
 use egui::{TextStyle, TextWrapMode, WidgetText};
 
 /// The search box of a pane. It has to be the same id every frame, or nothing can ask for
@@ -56,6 +57,31 @@ pub(super) fn tab_labels(titles: &[String], max: usize) -> Vec<String> {
             format!("{start}…{end}")
         })
         .collect()
+}
+
+/// Scrolls the row to the open tab when it `changed`, and again when marks or titles move it
+/// out of a view it was in. A row the user has scrolled elsewhere stays where it is.
+fn keep_in_view(ui: &mut Ui, window: u64, tab: Rect, changed: bool) {
+    let id = egui::Id::unique("linecon-tab-bar-place").with(window);
+    // Where the tab is in the row, which scrolling does not change.
+    let place = tab.translate(-ui.min_rect().min.to_vec2()).x_range();
+    let view = ui.clip_rect().x_range().expand(4.0);
+    let in_view = view.min <= tab.min.x && tab.max.x <= view.max;
+    let by_hand = ui.rect_contains_pointer(ui.clip_rect())
+        && ui.input(|i| i.smooth_scroll_delta() != egui::Vec2::ZERO);
+    // Where the tab was, whether it is followed, and whether a scroll to it is still under way.
+    let seen = ui.data_mut(|d| d.get_temp::<(egui::Rangef, bool, bool)>(id));
+    let moved = seen.is_some_and(|(was, followed, _)| {
+        followed && ((was.min - place.min).abs() > 0.5 || (was.max - place.max).abs() > 0.5)
+    });
+    let ask = changed || (moved && !in_view);
+    if ask {
+        ui.scroll_to_rect(tab, None);
+    }
+    // The scroll takes several frames, and the tab stays followed until it gets there.
+    let coming = !by_hand && !in_view && (ask || seen.is_some_and(|(.., coming)| coming));
+    let followed = !by_hand && (in_view || coming);
+    ui.data_mut(|d| d.insert_temp(id, (place, followed, coming)));
 }
 
 /// An entry in a tab's right-click menu.
@@ -115,7 +141,19 @@ impl App {
                 b,
             } => {
                 const GAP: f32 = 1.0;
-                let mut ratio = *ratio;
+                // A stacked pane keeps its name strip and a line of terminal: typing still
+                // goes to it. A window too small for that keeps the plain shares.
+                let floor = |id| self.pane_floor(ui, id);
+                let lo = a.least_height(&floor, GAP) + GAP / 2.0;
+                let hi = rect.height() - b.least_height(&floor, GAP) - GAP / 2.0;
+                let floored = |ratio: f32| {
+                    if *vertical && lo <= hi {
+                        (rect.height() * ratio).clamp(lo, hi) / rect.height()
+                    } else {
+                        ratio
+                    }
+                };
+                let mut ratio = floored(*ratio);
                 let (first, second, handle) = if *vertical {
                     let y = rect.top() + rect.height() * ratio;
                     (
@@ -164,6 +202,7 @@ impl App {
                         (pos.x - rect.left()) / rect.width()
                     }
                     .clamp(0.1, 0.9);
+                    ratio = floored(ratio);
                 }
                 let color = if response.hovered() {
                     chrome.accent
@@ -192,6 +231,28 @@ impl App {
         }
     }
 
+    fn pane_settings(&self, pane: &Pane) -> linecon_config::Resolved {
+        pane.spec
+            .session_id
+            .and_then(|s| self.config.resolve(s))
+            .unwrap_or_else(|| self.config.resolve_root())
+    }
+
+    /// The text size a pane is drawn at in this window.
+    fn text_size(&self, resolved: &linecon_config::Resolved) -> f32 {
+        let delta = self.windows.get(self.current).map_or(0, |w| w.text_delta);
+        (resolved.font_size.value as f32 + f32::from(delta)).clamp(MIN_TEXT, MAX_TEXT)
+    }
+
+    /// The least height of a stacked pane at its own text size.
+    fn pane_floor(&self, ui: &Ui, id: PaneId) -> f32 {
+        let Some(entry) = self.panes.get(&id) else {
+            return PANE_FLOOR;
+        };
+        let size = self.text_size(&self.pane_settings(&entry.pane));
+        PANE_FLOOR.max(PANE_STRIP + terminal_view::line_height(ui, size))
+    }
+
     pub(super) fn draw_pane(&mut self, ui: &mut Ui, id: PaneId, rect: Rect, chrome: &Chrome) {
         let ctx = ui.ctx().clone();
         let Some(entry) = self.panes.get(&id) else {
@@ -199,15 +260,8 @@ impl App {
         };
         let theme = self.pane_theme(&entry.pane);
         // Followed live, so a change in settings shows at once.
-        let resolved = entry
-            .pane
-            .spec
-            .session_id
-            .and_then(|s| self.config.resolve(s))
-            .unwrap_or_else(|| self.config.resolve_root());
-        let delta = self.windows.get(self.current).map_or(0, |w| w.text_delta);
-        let font_size =
-            (resolved.font_size.value as f32 + f32::from(delta)).clamp(MIN_TEXT, MAX_TEXT);
+        let resolved = self.pane_settings(&entry.pane);
+        let font_size = self.text_size(&resolved);
         // Highlighting is colour too, so it waits while colour is off.
         let highlight = (resolved.highlight_keywords.value && !resolved.plain_colours.value)
             .then(|| crate::highlight::Matcher::new(&resolved.highlight_words.value));
@@ -399,14 +453,8 @@ impl App {
                 Stroke::new(2.0, chrome.danger),
                 StrokeKind::Inside,
             );
-            // Colour alone is not enough: say it, and keep the keyboard pane marked.
-            ui.painter().text(
-                rect.left_bottom() + vec2(10.0, -8.0),
-                Align2::LEFT_BOTTOM,
-                "broadcast",
-                FontId::proportional(12.0),
-                chrome.danger,
-            );
+            // The words are on the pane's strip and its tab, so nothing covers the terminal
+            // text. The keyboard pane stays marked inside the broadcast edge.
             if multiple && is_focused_pane {
                 ui.painter().rect_stroke(
                     rect.shrink(2.0),
@@ -448,6 +496,7 @@ impl App {
         focused: bool,
         chrome: &Chrome,
     ) -> bool {
+        let broadcasting = self.panes.get(&id).is_some_and(|e| e.broadcast);
         let response = ui
             .interact(
                 strip,
@@ -456,8 +505,10 @@ impl App {
             )
             .on_hover_cursor(egui::CursorIcon::Default);
         // Named apart from the tab, which shows the same name.
+        // The painted word is not read out, so the strip's name says it too.
+        let said = if broadcasting { ", broadcast" } else { "" };
         response.widget_info(|| {
-            egui::WidgetInfo::labeled(egui::Role::Button, true, format!("{name} pane"))
+            egui::WidgetInfo::labeled(egui::Role::Button, true, format!("{name} pane{said}"))
         });
         let painter = ui.painter_at(strip);
         painter.rect_filled(strip, CornerRadius::ZERO, chrome.sidebar);
@@ -467,8 +518,23 @@ impl App {
             (chrome.muted, Stroke::new(1.0, chrome.border))
         };
         painter.hline(strip.x_range(), strip.bottom() - line.width / 2.0, line);
-        // The name stops short of the drag handle in the middle.
-        let room = (strip.center().x - 30.0 - strip.left() - 8.0).max(0.0);
+        // The name has the whole strip, less the words at its end: "Zoomed", which the
+        // window paints, and "broadcast" to the left of it, since colour alone is not enough
+        // to say a pane is broadcasting. The drag handle is drawn above the letters. In a
+        // pane too narrow for both, the name is cut and the words stay.
+        let zoomed = self.current_tab().is_some_and(|t| t.zoom() == Some(id));
+        let mut name_end = strip.right() - 8.0 - if zoomed { 48.0 } else { 0.0 };
+        if broadcasting {
+            let word = painter.text(
+                egui::pos2(name_end, strip.center().y),
+                Align2::RIGHT_CENTER,
+                "broadcast",
+                FontId::proportional(12.0),
+                chrome.danger,
+            );
+            name_end = word.left() - 8.0;
+        }
+        let room = (name_end - strip.left() - 8.0).max(0.0);
         let mut job = egui::text::LayoutJob::simple_singleline(
             name.to_owned(),
             FontId::proportional(12.0),
@@ -507,7 +573,10 @@ impl App {
                 chrome.muted
             };
             ui.painter().rect_filled(
-                Rect::from_center_size(place.center(), vec2(32.0, 4.0)),
+                Rect::from_center_size(
+                    egui::pos2(place.center().x, rect.top() + 2.5),
+                    vec2(32.0, 3.0),
+                ),
                 CornerRadius::same(2),
                 color,
             );
@@ -733,7 +802,7 @@ impl App {
             self.tab_drag = None;
         }
         // What each tab shows, read once so the row and the list agree.
-        let tabs: Vec<(String, Status, bool)> = (0..self.tabs().len())
+        let tabs: Vec<(String, Status, String)> = (0..self.tabs().len())
             .map(|index| {
                 let focused = self.tabs()[index].focused;
                 match self.panes.get(&focused) {
@@ -744,25 +813,29 @@ impl App {
                         } else {
                             title
                         };
-                        let ever_live = entry
-                            .pane
-                            .shared
-                            .ever_live
-                            .load(std::sync::atomic::Ordering::SeqCst);
-                        (title, super::cards::plain_status(&entry.pane), ever_live)
+                        let (status, words) = pane_state(&entry.pane);
+                        (title, status, words)
                     }
-                    None => (String::new(), Status::Connecting, false),
+                    None => (
+                        String::new(),
+                        Status::Connecting,
+                        state_words(&Status::Connecting, false),
+                    ),
                 }
             })
             .collect();
         // The open tab takes its terminal's background, so it reads as the top of what shows below.
-        let open_fill = self
+        // What is written on it takes that theme's colours too: the window may be set to Light
+        // or Dark while the terminal is the other.
+        let open_theme = self
             .tabs()
             .get(self.active_tab())
             .and_then(|tab| self.panes.get(&tab.focused))
-            .map_or(chrome.raised, |entry| {
-                crate::style::color(self.pane_theme(&entry.pane).background)
-            });
+            .map(|entry| self.pane_theme(&entry.pane));
+        let open_fill = open_theme
+            .as_ref()
+            .map_or(chrome.raised, |t| crate::style::color(t.background));
+        let open_chrome = open_theme.as_ref().map(Chrome::from_theme);
         // Tabs behind the front one that have printed since they were last shown.
         let tab_news: Vec<bool> = (0..self.tabs().len())
             .map(|index| index != self.active_tab() && self.tab_has_new_output(&self.tabs()[index]))
@@ -820,9 +893,11 @@ impl App {
                     .any(|p| self.panes.get(p).is_some_and(|e| e.bell_unseen))
             })
             .collect();
+        // A row this narrow has no room for one whole tab beside the buttons.
+        let narrow = ui.available_width() < 450.0;
         // Tabs give up characters before the row has to scroll.
         let per_tab = (ui.available_width() - 90.0) / tabs.len().max(1) as f32;
-        let max_chars = (((per_tab - 70.0) / 7.0) as usize).clamp(14, 24);
+        let max_chars = (((per_tab - 70.0) / 7.0) as usize).clamp(if narrow { 10 } else { 14 }, 24);
         let titles: Vec<String> = tabs.iter().map(|(title, ..)| title.clone()).collect();
         let labels = tab_labels(&titles, max_chars);
         let active_tab = self.active_tab();
@@ -836,6 +911,7 @@ impl App {
             seen.is_none_or(|(tab, was)| tab != active_tab || (was - room).abs() > 0.5)
         };
         let picking_new_tab = self.picking_new_tab();
+        let current_key = self.window().key;
         ui.horizontal_centered(|ui| {
             // The new-tab and all-tabs buttons stay put at the right; the tabs scroll beside them.
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
@@ -881,7 +957,6 @@ impl App {
                     list.widget_info(|| {
                         egui::WidgetInfo::labeled(egui::Role::Button, true, "All tabs")
                     });
-                    let screen_height = ui.ctx().content_rect().height();
                     // The list opens at the open tab, once, so it can still be scrolled.
                     let opened_id = list.id.with("list-pass");
                     let pass = ui.ctx().cumulative_pass_nr();
@@ -890,9 +965,12 @@ impl App {
                     ui.data_mut(|d| d.remove::<u64>(opened_id));
                     egui::Popup::menu(&list).show(|ui| {
                         ui.data_mut(|d| d.insert_temp(opened_id, pass));
-                        // Taller than the window would put rows out of reach.
+                        // Taller than the space below would put rows out of reach, or over the
+                        // button.
+                        let room = room_below(ui, list.interact_rect);
                         egui::ScrollArea::vertical()
-                            .max_height((screen_height - 80.0).max(120.0))
+                            .max_height(room)
+                            .min_scrolled_height(room)
                             .show(ui, |ui| {
                                 for (index, (title, status, _)) in tabs.iter().enumerate() {
                                     ui.horizontal(|ui| {
@@ -941,14 +1019,23 @@ impl App {
                 let broadcasting = self.panes.values().filter(|e| e.broadcast).count();
                 if broadcasting > 0 {
                     let word = if broadcasting == 1 { "pane" } else { "panes" };
-                    if ui
+                    let full = format!("Broadcasting to {broadcasting} {word}");
+                    // A narrow row gets the short words, so the open tab and its "×" still fit.
+                    let shown = if narrow {
+                        format!("Broadcast {broadcasting}")
+                    } else {
+                        full.clone()
+                    };
+                    let button = ui
                         .add(egui::Button::new(
-                            RichText::new(format!("Broadcasting to {broadcasting} {word}"))
-                                .color(chrome.danger),
+                            RichText::new(shown).color(chrome.danger),
                         ))
-                        .on_hover_text("Click to turn broadcast off everywhere")
-                        .clicked()
-                    {
+                        .on_hover_text(format!("{full}. Click to turn broadcast off everywhere"));
+                    // Screen readers and tests get the whole sentence at any width.
+                    button.widget_info(|| {
+                        egui::WidgetInfo::labeled(egui::Role::Button, true, &full)
+                    });
+                    if button.clicked() {
                         for entry in self.panes.values_mut() {
                             entry.broadcast = false;
                         }
@@ -964,11 +1051,15 @@ impl App {
                                 // goes between tabs instead.
                                 let gap = ui.spacing().item_spacing.x;
                                 ui.spacing_mut().item_spacing.x = 0.0;
-                                for (index, (title, status, ever_live)) in tabs.iter().enumerate() {
+                                for (index, (title, status, words)) in tabs.iter().enumerate() {
                                     if index > 0 {
                                         ui.add_space(gap);
                                     }
                                     let selected = index == active_tab && !picking_new_tab;
+                                    let chrome = match &open_chrome {
+                                        Some(open) if selected => open,
+                                        _ => chrome,
+                                    };
                                     let short = labels[index].clone();
                                     let cut = short != *title;
                                     let short = if self.tabs()[index].zoom().is_some() {
@@ -1000,7 +1091,7 @@ impl App {
                                                     chrome,
                                                 );
                                                 dot_response
-                                                    .on_hover_text(state_words(status, *ever_live));
+                                                    .on_hover_text(words);
                                                 let color = if selected {
                                                     chrome.text
                                                 } else {
@@ -1104,7 +1195,7 @@ impl App {
                                         .interact(Sense::click_and_drag());
                                     // The state is part of the tab's name, not only its colour.
                                     let tab_name =
-                                        format!("{title}, {}", state_words(status, *ever_live));
+                                        format!("{title}, {words}");
                                     response.widget_info(|| {
                                         egui::WidgetInfo::labeled(
                                             egui::Role::Tab,
@@ -1122,6 +1213,7 @@ impl App {
                                         response
                                     };
                                     response.context_menu(|ui| {
+scrolling_menu(ui, |ui| {
                                         let mut pick = |ui: &mut Ui, label: &str, on: bool, a| {
                                             if ui
                                                 .add_enabled(on, egui::Button::new(label))
@@ -1190,7 +1282,8 @@ impl App {
                                                 }
                                             });
                                         }
-                                    });
+                                    })
+});
                                     if response.drag_started() {
                                         let grab = ui
                                             .input(|i| i.pointer.press_origin())
@@ -1242,14 +1335,20 @@ impl App {
                                         );
                                     }
                                     // The title and its close button come into view together.
-                                    if index == active_tab && active_changed {
-                                        ui.scroll_to_rect(whole, None);
+                                    if index == active_tab {
+                                        keep_in_view(ui, current_key, whole, active_changed);
                                     }
                                     places.push(whole);
                                     // Always on the open tab, and on the others under the pointer.
+                                    let cross = RichText::new("×");
+                                    let cross = if selected {
+                                        cross.color(chrome.text)
+                                    } else {
+                                        cross
+                                    };
                                     if (selected || hovered)
                                         && ui
-                                            .put(slot, egui::Button::new("×").frame(false))
+                                            .put(slot, egui::Button::new(cross).frame(false))
                                             .on_hover_text("Close this tab")
                                             .clicked()
                                     {
@@ -1699,9 +1798,23 @@ pub(super) const NOT_ENCRYPTED_TEXT: &str =
 pub(super) const ENCRYPTED_TLS_TEXT: &str =
     "Encrypted (TLS): the server's certificate was accepted and this session is protected on the network";
 
+/// How a pane's connection is doing, for its mark and in words. A session held up by its key
+/// file says so, since that wait is not the device's.
+pub(super) fn pane_state(pane: &crate::pane::Pane) -> (Status, String) {
+    let status = super::cards::plain_status(pane);
+    let words = pane.slow_key().unwrap_or_else(|| {
+        let ever_live = pane
+            .shared
+            .ever_live
+            .load(std::sync::atomic::Ordering::SeqCst);
+        state_words(&status, ever_live)
+    });
+    (status, words)
+}
+
 /// The state in words, for a hover and for the tab's accessible name. A session that never
 /// connected was not disconnected, so it says it couldn't connect, as its card does.
-pub(super) fn state_words(status: &Status, ever_live: bool) -> String {
+fn state_words(status: &Status, ever_live: bool) -> String {
     match status {
         Status::Live => "Connected".to_string(),
         Status::Connecting => "Connecting\u{2026}".to_string(),
