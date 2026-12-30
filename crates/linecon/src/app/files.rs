@@ -32,6 +32,67 @@ fn focus_form_field(
 
 /// A short plain sentence for the failures people meet most, so the panel says what to
 /// do about it. The server's own words stay in the hover text.
+/// True when Esc is pressed with the keyboard on one of these buttons.
+fn escape_on(ui: &mut Ui, buttons: [&egui::Response; 2]) -> bool {
+    let Some(button) = buttons.into_iter().find(|b| b.has_focus()) else {
+        return false;
+    };
+    // Without this, egui drops the focus on Esc before the form sees it.
+    ui.memory_mut(|m| {
+        m.set_focus_lock_filter(
+            button.id,
+            egui::EventFilter {
+                escape: true,
+                ..Default::default()
+            },
+        );
+    });
+    ui.input_mut(|i| i.consume_key(egui::Modifiers::NONE, Key::Escape))
+}
+
+/// A New folder or Rename form is done with: the list has the keyboard again, and does
+/// not act on the key that closed the form.
+fn leave_form(ui: &mut Ui, sftp: &mut SftpPane) {
+    ui.input_mut(|i| {
+        i.consume_key(egui::Modifiers::NONE, Key::Enter);
+        i.consume_key(egui::Modifiers::NONE, Key::Escape);
+    });
+    sftp.focus_list = true;
+}
+
+/// The buttons of one of the file browser's questions. The harmless answer takes the
+/// keyboard when the question first appears, so Enter keeps, and Esc on either button
+/// keeps too. `Some(true)` is the answer that changes something.
+fn question_buttons(ui: &mut Ui, asked: egui::Id, answer: &str, keep: &str) -> Option<bool> {
+    let first = ui.data_mut(|d| !std::mem::replace(d.get_temp_mut_or_default::<bool>(asked), true));
+    let chosen = ui
+        .horizontal_wrapped(|ui| {
+            let answer = ui.button(answer);
+            let keep = ui.button(keep);
+            if first {
+                keep.request_focus();
+            }
+            let escaped = escape_on(ui, [&answer, &keep]);
+            // The list takes the keyboard back this same frame and must not act on the key
+            // that answered.
+            if answer.clicked() || keep.clicked() {
+                ui.input_mut(|i| i.consume_key(egui::Modifiers::NONE, Key::Enter));
+            }
+            if answer.clicked() {
+                Some(true)
+            } else if keep.clicked() || escaped {
+                Some(false)
+            } else {
+                None
+            }
+        })
+        .inner;
+    if chosen.is_some() {
+        ui.data_mut(|d| d.remove::<bool>(asked));
+    }
+    chosen
+}
+
 fn friendly_error(error: &str) -> Option<&'static str> {
     let lower = error.to_lowercase();
     if lower.contains("subsystem") {
@@ -206,16 +267,10 @@ pub(super) fn files_body(ui: &mut Ui, pane: super::PaneId, sftp: &mut SftpPane, 
         ui.data_mut(|d| d.remove::<bool>(rename_key));
     }
     let keys = (new_folder_key, rename_key);
-    // In a short window there is not room for both, so a question has the panel to itself.
-    let short = ui.available_height() < SHORT_PANEL;
-    if short && any_form {
-        egui::ScrollArea::vertical()
-            .id_salt("linecon-files-short-form")
-            .show(ui, |ui| {
-                files_forms(ui, sftp, chrome, new_folder_key, rename_key)
-            });
-        return;
+    if !sftp.question_pending() {
+        ui.data_mut(|d| d.remove::<bool>(rename_key.with("question")));
     }
+    let short = ui.available_height() < SHORT_PANEL;
     let listing = Listing {
         path,
         entries,
@@ -235,16 +290,26 @@ pub(super) fn files_body(ui: &mut Ui, pane: super::PaneId, sftp: &mut SftpPane, 
     if let Some(progress) = &listing.progress {
         transfer_progress(ui, sftp, progress);
     }
-    // The rest keeps a usable height, and scrolls.
+    // The rest scrolls as one, a question or form first. The list is always there, so it
+    // can keep or take back the keyboard, and the terminal does not get it by default.
     egui::ScrollArea::vertical()
         .id_salt("linecon-files-short")
         .auto_shrink([false, false])
         .show(ui, |ui| {
-            let size = vec2(ui.available_width(), SHORT_PANEL);
-            ui.allocate_ui(size, |ui| {
-                ui.set_min_height(SHORT_PANEL);
-                files_listing(ui, sftp, chrome, listing);
-            });
+            let shown = egui::Id::unique(("linecon-files-short-form", pane));
+            if listing.any_form {
+                // A form that has just opened is brought into view.
+                if !ui
+                    .data_mut(|d| std::mem::replace(d.get_temp_mut_or_default::<bool>(shown), true))
+                {
+                    ui.scroll_to_cursor(Some(Align::TOP));
+                }
+                files_forms(ui, sftp, chrome, new_folder_key, rename_key);
+                ui.separator();
+            } else {
+                ui.data_mut(|d| d.remove::<bool>(shown));
+            }
+            files_listing(ui, sftp, chrome, listing);
         });
 }
 
@@ -378,7 +443,7 @@ fn files_listing(ui: &mut Ui, sftp: &mut SftpPane, chrome: &Chrome, listing: Lis
         transfer_progress(ui, sftp, progress);
     }
 
-    if any_form {
+    if any_form && !short {
         egui::Panel::bottom("linecon-files-forms")
             .resizable(false)
             .frame(egui::Frame::new())
@@ -404,16 +469,24 @@ fn files_listing(ui: &mut Ui, sftp: &mut SftpPane, chrome: &Chrome, listing: Lis
         Sense::focusable_noninteractive(),
     );
     list.widget_info(|| egui::WidgetInfo::labeled(egui::Role::List, true, "File list"));
+    let mut scroll_to_selected = false;
     if std::mem::take(&mut sftp.focus_list) {
         list.request_focus();
+        // The keyboard is no use on a list that is scrolled out of sight.
+        if sftp.selected.is_some() {
+            scroll_to_selected = true;
+        } else if short {
+            ui.scroll_to_cursor(Some(Align::TOP));
+        }
     }
-    let mut scroll_to_selected = false;
     if list.has_focus() {
         ui.memory_mut(|m| {
             m.set_focus_lock_filter(
                 list_id,
                 egui::EventFilter {
                     vertical_arrows: true,
+                    // With a question open Esc answers it, and the keyboard stays here.
+                    escape: sftp.question_pending() || sftp.confirm_close,
                     ..Default::default()
                 },
             );
@@ -426,7 +499,13 @@ fn files_listing(ui: &mut Ui, sftp: &mut SftpPane, chrome: &Chrome, listing: Lis
             .and_then(|name| entries.iter().position(|e| e.name == *name));
         let press = |key: Key| ui.input_mut(|i| i.consume_key(egui::Modifiers::NONE, key));
         if press(Key::Escape) {
-            ui.memory_mut(|m| m.surrender_focus(list_id));
+            if sftp.question_pending() || sftp.confirm_close {
+                sftp.confirm_delete = None;
+                sftp.confirm_overwrite = None;
+                sftp.confirm_close = false;
+            } else {
+                ui.memory_mut(|m| m.surrender_focus(list_id));
+            }
         } else if no_form && !entries.is_empty() {
             let last = entries.len() - 1;
             let moved = if press(Key::ArrowDown) {
@@ -496,147 +575,152 @@ fn files_listing(ui: &mut Ui, sftp: &mut SftpPane, chrome: &Chrome, listing: Lis
             );
         }
     }
-    egui::ScrollArea::vertical()
-        .auto_shrink([false, false])
-        .show(ui, |ui| {
-            for entry in &entries {
-                let is_dir = entry.attrs.is_dir();
-                let (rect, row) =
-                    ui.allocate_exact_size(vec2(ui.available_width(), 24.0), Sense::click());
-                // The row a menu, the Rename form or the Delete question is about.
-                let marked = row.context_menu_opened()
-                    || sftp
-                        .renaming
-                        .as_ref()
-                        .is_some_and(|(from, _)| *from == entry.name)
-                    || sftp
-                        .confirm_delete
-                        .as_ref()
-                        .is_some_and(|(name, _)| *name == entry.name);
-                row.widget_info(|| {
-                    egui::WidgetInfo::selected(egui::Role::Button, true, marked, &entry.name)
-                });
-                let on_row = sftp.selected.as_deref() == Some(entry.name.as_str());
-                if row.clicked() || row.secondary_clicked() {
-                    sftp.selected = Some(entry.name.clone());
-                }
-                if on_row && scroll_to_selected {
-                    ui.scroll_to_rect(rect, None);
-                }
-                if marked || (on_row && list_focused) {
-                    ui.painter().rect_filled(rect, 5, chrome.selected);
-                } else if row.hovered() {
-                    ui.painter().rect_filled(rect, 5, chrome.hover);
-                }
-                let color = if is_dir { chrome.accent } else { chrome.text };
-                let name_font = FontId::proportional(13.0);
-                let mut name_room = rect.width() - 12.0;
-                let mut right_edge = rect.right() - 6.0;
-                if let (true, Some(secs)) = (with_date, entry.attrs.modified) {
-                    let galley = ui.painter().layout_no_wrap(
-                        crate::sftp_pane::shown_date(secs),
-                        FontId::proportional(11.0),
-                        chrome.muted,
-                    );
-                    ui.painter().galley(
-                        egui::pos2(
-                            right_edge - galley.size().x,
-                            rect.center().y - galley.size().y / 2.0,
-                        ),
-                        galley,
-                        chrome.muted,
-                    );
-                }
-                right_edge -= date_room;
-                name_room -= date_room;
-                if let (false, Some(size)) = (is_dir, entry.attrs.size) {
-                    let size_galley = ui.painter().layout_no_wrap(
-                        human_size(size),
-                        FontId::proportional(11.0),
-                        chrome.muted,
-                    );
-                    name_room -= size_galley.size().x + 8.0;
-                    ui.painter().galley(
-                        egui::pos2(
-                            right_edge - size_galley.size().x,
-                            rect.center().y - size_galley.size().y / 2.0,
-                        ),
-                        size_galley,
-                        chrome.muted,
-                    );
-                }
-                let full = crate::sftp_pane::shown_name(entry);
-                let shown = fit_name(ui, &full, &name_font, name_room);
-                let cut = shown != full;
-                ui.painter().text(
-                    rect.left_center() + vec2(6.0, 0.0),
-                    Align2::LEFT_CENTER,
-                    &shown,
-                    name_font,
-                    color,
-                );
-                let row = if cut {
-                    row.on_hover_text(&entry.name)
-                } else {
-                    row
-                };
-                if row.double_clicked() {
-                    if is_dir {
-                        sftp.list(&linecon_engine::sftp::join(&path, &entry.name));
-                    } else {
-                        sftp.download(&entry.name, &downloads_dir());
-                    }
-                }
-                // A menu asked for from the keyboard opens beside the row, not at the pointer.
-                let mut popup = egui::Popup::context_menu(&row);
-                let mut just_asked = false;
-                if on_row && std::mem::take(&mut sftp.menu_request) {
-                    just_asked = true;
-                    let at = rect.left_center() + vec2(24.0, 0.0);
-                    sftp.menu_at = Some((entry.name.clone(), at));
-                    popup = popup.open_memory(egui::SetOpenCommand::Bool(true));
-                }
-                if let Some((name, at)) = sftp.menu_at.clone() {
-                    if name == entry.name {
-                        if just_asked || popup.is_open() {
-                            popup = popup.at_position(at);
-                        } else {
-                            sftp.menu_at = None;
-                        }
-                    }
-                }
-                popup.show(|ui| {
-                    if is_dir {
-                        if ui.button("Open").clicked() {
-                            sftp.list(&linecon_engine::sftp::join(&path, &entry.name));
-                            ui.close();
-                        }
-                        if ui.button("Download").clicked() {
-                            sftp.download_folder(&entry.name, &downloads_dir());
-                            ui.close();
-                        }
-                    } else if ui.button("Download").clicked() {
-                        sftp.download(&entry.name, &downloads_dir());
-                        ui.close();
-                    }
-                    if ui.button("Download to...").clicked() {
-                        sftp.pick_folder = Some((entry.name.clone(), is_dir));
-                        ui.close();
-                    }
-                    if ui.button("Rename").clicked() {
-                        sftp.open_rename(&entry.name);
-                        ui.close();
-                    }
-                    if ui
-                        .button(RichText::new("Delete").color(chrome.danger))
-                        .clicked()
-                    {
-                        sftp.ask_delete(&entry.name, is_dir);
-                        ui.close();
-                    }
-                });
+    let mut rows = |ui: &mut Ui| {
+        for entry in &entries {
+            let is_dir = entry.attrs.is_dir();
+            let (rect, row) =
+                ui.allocate_exact_size(vec2(ui.available_width(), 24.0), Sense::click());
+            // The row a menu, the Rename form or the Delete question is about.
+            let marked = row.context_menu_opened()
+                || sftp
+                    .renaming
+                    .as_ref()
+                    .is_some_and(|(from, _)| *from == entry.name)
+                || sftp
+                    .confirm_delete
+                    .as_ref()
+                    .is_some_and(|(name, _)| *name == entry.name);
+            row.widget_info(|| {
+                egui::WidgetInfo::selected(egui::Role::Button, true, marked, &entry.name)
+            });
+            let on_row = sftp.selected.as_deref() == Some(entry.name.as_str());
+            if row.clicked() || row.secondary_clicked() {
+                sftp.selected = Some(entry.name.clone());
             }
-        });
+            if on_row && scroll_to_selected {
+                ui.scroll_to_rect(rect, None);
+            }
+            if marked || (on_row && list_focused) {
+                ui.painter().rect_filled(rect, 5, chrome.selected);
+            } else if row.hovered() {
+                ui.painter().rect_filled(rect, 5, chrome.hover);
+            }
+            let color = if is_dir { chrome.accent } else { chrome.text };
+            let name_font = FontId::proportional(13.0);
+            let mut name_room = rect.width() - 12.0;
+            let mut right_edge = rect.right() - 6.0;
+            if let (true, Some(secs)) = (with_date, entry.attrs.modified) {
+                let galley = ui.painter().layout_no_wrap(
+                    crate::sftp_pane::shown_date(secs),
+                    FontId::proportional(11.0),
+                    chrome.muted,
+                );
+                ui.painter().galley(
+                    egui::pos2(
+                        right_edge - galley.size().x,
+                        rect.center().y - galley.size().y / 2.0,
+                    ),
+                    galley,
+                    chrome.muted,
+                );
+            }
+            right_edge -= date_room;
+            name_room -= date_room;
+            if let (false, Some(size)) = (is_dir, entry.attrs.size) {
+                let size_galley = ui.painter().layout_no_wrap(
+                    human_size(size),
+                    FontId::proportional(11.0),
+                    chrome.muted,
+                );
+                name_room -= size_galley.size().x + 8.0;
+                ui.painter().galley(
+                    egui::pos2(
+                        right_edge - size_galley.size().x,
+                        rect.center().y - size_galley.size().y / 2.0,
+                    ),
+                    size_galley,
+                    chrome.muted,
+                );
+            }
+            let full = crate::sftp_pane::shown_name(entry);
+            let shown = fit_name(ui, &full, &name_font, name_room);
+            let cut = shown != full;
+            ui.painter().text(
+                rect.left_center() + vec2(6.0, 0.0),
+                Align2::LEFT_CENTER,
+                &shown,
+                name_font,
+                color,
+            );
+            let row = if cut {
+                row.on_hover_text(&entry.name)
+            } else {
+                row
+            };
+            if row.double_clicked() {
+                if is_dir {
+                    sftp.list(&linecon_engine::sftp::join(&path, &entry.name));
+                } else {
+                    sftp.download(&entry.name, &downloads_dir());
+                }
+            }
+            // A menu asked for from the keyboard opens beside the row, not at the pointer.
+            let mut popup = egui::Popup::context_menu(&row);
+            let mut just_asked = false;
+            if on_row && std::mem::take(&mut sftp.menu_request) {
+                just_asked = true;
+                let at = rect.left_center() + vec2(24.0, 0.0);
+                sftp.menu_at = Some((entry.name.clone(), at));
+                popup = popup.open_memory(egui::SetOpenCommand::Bool(true));
+            }
+            if let Some((name, at)) = sftp.menu_at.clone() {
+                if name == entry.name {
+                    if just_asked || popup.is_open() {
+                        popup = popup.at_position(at);
+                    } else {
+                        sftp.menu_at = None;
+                    }
+                }
+            }
+            popup.show(|ui| {
+                if is_dir {
+                    if ui.button("Open").clicked() {
+                        sftp.list(&linecon_engine::sftp::join(&path, &entry.name));
+                        ui.close();
+                    }
+                    if ui.button("Download").clicked() {
+                        sftp.download_folder(&entry.name, &downloads_dir());
+                        ui.close();
+                    }
+                } else if ui.button("Download").clicked() {
+                    sftp.download(&entry.name, &downloads_dir());
+                    ui.close();
+                }
+                if ui.button("Download to...").clicked() {
+                    sftp.pick_folder = Some((entry.name.clone(), is_dir));
+                    ui.close();
+                }
+                if ui.button("Rename").clicked() {
+                    sftp.open_rename(&entry.name);
+                    ui.close();
+                }
+                if ui
+                    .button(RichText::new("Delete").color(chrome.danger))
+                    .clicked()
+                {
+                    sftp.ask_delete(&entry.name, is_dir);
+                    ui.close();
+                }
+            });
+        }
+    };
+    if short {
+        rows(ui);
+    } else {
+        egui::ScrollArea::vertical()
+            .auto_shrink([false, false])
+            .show(ui, rows);
+    }
 }
 
 /// New folder, Rename, Delete and Replace, each only while it is open.
@@ -657,28 +741,44 @@ fn files_forms(
         focus_form_field(ui, &response, new_folder_key, None);
         let submit = response.lost_focus() && ui.input(|i| i.key_pressed(Key::Enter));
         let escaped = response.lost_focus() && ui.input(|i| i.key_pressed(Key::Escape));
+        // Enter with nothing typed keeps the keyboard in the field.
+        if submit && name.is_empty() {
+            response.request_focus();
+        }
         let mut create = None;
         let mut dismiss = escaped;
         ui.horizontal_wrapped(|ui| {
-            if (ui.button("Create").clicked() || submit) && !name.is_empty() {
+            let ok = ui.button("Create");
+            let cancel = ui.button("Cancel");
+            if (ok.clicked() || submit) && !name.is_empty() {
                 create = Some(name.clone());
             }
-            dismiss |= ui.button("Cancel").clicked();
+            dismiss |= cancel.clicked() || escape_on(ui, [&ok, &cancel]);
         });
+        let done = create.is_some() || dismiss;
         if let Some(name) = create {
             sftp.mkdir(&name);
+        }
+        if done {
             sftp.new_folder = None;
-        } else if dismiss {
-            sftp.new_folder = None;
+            leave_form(ui, sftp);
         }
     } else {
         ui.data_mut(|d| d.remove::<bool>(new_folder_key));
     }
     if let Some((from, to)) = sftp.renaming.as_mut() {
+        // One line, so a long name does not push the buttons out of a short window. The
+        // field below holds the whole name.
+        let font = FontId::proportional(12.0);
+        let room = ui.available_width()
+            - ui.painter()
+                .layout_no_wrap("Rename ".into(), font.clone(), chrome.muted)
+                .size()
+                .x;
         let label = ui
             .label(
-                RichText::new(format!("Rename {from}"))
-                    .size(12.0)
+                RichText::new(format!("Rename {}", fit_name(ui, from, &font, room)))
+                    .font(font)
                     .color(chrome.muted),
             )
             .id;
@@ -690,17 +790,24 @@ fn files_forms(
         focus_form_field(ui, &response, rename_key, Some(select));
         let submit = response.lost_focus() && ui.input(|i| i.key_pressed(Key::Enter));
         let escaped = response.lost_focus() && ui.input(|i| i.key_pressed(Key::Escape));
+        // Enter with nothing typed keeps the keyboard in the field.
+        if submit && to.is_empty() {
+            response.request_focus();
+        }
         let (from, to) = (from.clone(), to.clone());
         let mut close = escaped;
         ui.horizontal_wrapped(|ui| {
-            if (ui.button("Rename").clicked() || submit) && !to.is_empty() {
+            let ok = ui.button("Rename");
+            let cancel = ui.button("Cancel");
+            if (ok.clicked() || submit) && !to.is_empty() {
                 sftp.rename(&from, &to);
                 close = true;
             }
-            close |= ui.button("Cancel").clicked();
+            close |= cancel.clicked() || escape_on(ui, [&ok, &cancel]);
         });
         if close {
             sftp.renaming = None;
+            leave_form(ui, sftp);
         }
     } else {
         ui.data_mut(|d| d.remove::<bool>(rename_key));
@@ -719,15 +826,14 @@ fn files_forms(
             )
         };
         ui.label(RichText::new(what).color(chrome.danger));
-        ui.horizontal_wrapped(|ui| {
-            if ui.button("Delete").clicked() {
+        let asked = rename_key.with("question");
+        if let Some(delete) = question_buttons(ui, asked, "Delete", "Keep") {
+            if delete {
                 sftp.delete(&name, is_dir);
-                sftp.confirm_delete = None;
             }
-            if ui.button("Keep").clicked() {
-                sftp.confirm_delete = None;
-            }
-        });
+            sftp.confirm_delete = None;
+            sftp.focus_list = true;
+        }
     }
     if let Some(local) = sftp.confirm_overwrite.clone() {
         let name = local
@@ -735,15 +841,14 @@ fn files_forms(
             .and_then(|n| n.to_str())
             .unwrap_or("this file");
         ui.label(RichText::new(format!("Replace {name} on the device?")).color(chrome.warning));
-        ui.horizontal_wrapped(|ui| {
-            if ui.button("Replace").clicked() {
+        let asked = rename_key.with("question");
+        if let Some(replace) = question_buttons(ui, asked, "Replace", "Keep") {
+            if replace {
                 sftp.upload(&local);
-                sftp.confirm_overwrite = None;
             }
-            if ui.button("Keep").clicked() {
-                sftp.confirm_overwrite = None;
-            }
-        });
+            sftp.confirm_overwrite = None;
+            sftp.focus_list = true;
+        }
     }
 }
 
@@ -811,19 +916,20 @@ impl App {
         }
         let mut stop = false;
         if let Some(sftp) = self.panes.get_mut(&id).and_then(|e| e.sftp.as_mut()) {
+            let asked = egui::Id::unique(("linecon-files-stop", id));
             if sftp.confirm_close && !sftp.transferring() {
                 sftp.confirm_close = false;
+                sftp.focus_list = true;
             }
             if sftp.confirm_close {
                 ui.label("A transfer is still running. Stop it and close?");
-                ui.horizontal_wrapped(|ui| {
-                    if ui.button("Stop and close").clicked() {
-                        stop = true;
-                    }
-                    if ui.button("Keep going").clicked() {
-                        sftp.confirm_close = false;
-                    }
-                });
+                if let Some(close) = question_buttons(ui, asked, "Stop and close", "Keep going") {
+                    stop = close;
+                    sftp.confirm_close = false;
+                    sftp.focus_list = true;
+                }
+            } else {
+                ui.data_mut(|d| d.remove::<bool>(asked));
             }
         }
         if stop {
