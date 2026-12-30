@@ -24986,3 +24986,31 @@ fn every_tab_stop_in_the_sidebar_is_a_control_with_a_name() {
         assert!(reached_the_end, "{what}: Tab did not get past the sidebar");
     }
 }
+
+/// Closing the pane with the keyboard hands it to the pane that takes over the space, not to
+/// whichever pane is first in the tab (#912).
+#[test]
+fn closing_a_pane_gives_the_keyboard_to_the_pane_that_takes_its_space() {
+    let mut s = sample();
+    s.app.add_demo_tab("left", None, b"");
+    let left = s.app.focused_pane_for_test().unwrap();
+    let mut h = harness(s.app);
+    h.run_steps(3);
+    let ctx = h.ctx.clone();
+    let run = |h: &mut Harness<'static, App>, command| {
+        h.state_mut().run_command_for_test(&ctx, command);
+        h.run_steps(3);
+    };
+    h.state_mut().split_demo_named("middle", b"");
+    run(&mut h, crate::app::Command::NextPane);
+    let middle = h.state().focused_pane_for_test().unwrap();
+    h.state_mut().split_demo_named("right", b"");
+    run(&mut h, crate::app::Command::NextPane);
+    let right = h.state().focused_pane_for_test().unwrap();
+    assert!(left != middle && middle != right);
+    // A session that is down closes without the question.
+    h.state().set_pane_closed_for_test(right);
+    run(&mut h, crate::app::Command::ClosePane);
+    assert_eq!(h.state().pane_count(), 2);
+    assert_eq!(h.state().focused_pane_for_test(), Some(middle));
+}
