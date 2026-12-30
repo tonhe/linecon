@@ -233,6 +233,8 @@ fn create_window_for_viewport(
         }
     };
     egui_winit::apply_viewport_builder_to_window(egui_ctx, &window, builder);
+    #[cfg(target_os = "macos")]
+    super::macos::allow_full_screen(&window);
 
     let mut viewport_info = ViewportInfo::default();
     egui_winit::update_viewport_info(&mut viewport_info, egui_ctx, &window, true);
