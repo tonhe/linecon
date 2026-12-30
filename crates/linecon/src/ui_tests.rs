@@ -9390,6 +9390,109 @@ fn the_highlight_word_list_can_be_changed_and_reset() {
     screenshot(&mut h, "highlight-words");
 }
 
+/// The word list of core-sw1 open in the settings panel, beside its live terminal.
+fn word_list_open() -> (Harness<'static, App>, linecon_config::Id) {
+    let s = sample();
+    let core_sw = s.core_sw;
+    let mut app = s.app;
+    app.add_demo_tab("core-sw1", Some(core_sw), b"");
+    app.set_all_live_for_test();
+    app.inspect(core_sw);
+    let mut h = harness(app);
+    h.run_steps(3);
+    h.get_by_label("Terminal").click();
+    h.run_steps(3);
+    h.get_by_label("Customize\u{2026}").focus();
+    h.run_steps(3);
+    press_with(&mut h, egui::Modifiers::NONE, egui::Key::Enter);
+    (h, core_sw)
+}
+
+fn added_words(h: &Harness<'static, App>, session: linecon_config::Id) -> Vec<String> {
+    let words = h.state().config_for_test().resolve(session).unwrap();
+    let added = words.highlight_words.value.added;
+    added.into_iter().map(|k| k.word).collect()
+}
+
+/// Adding a word with Enter leaves the keyboard in the field, so the next word can be typed
+/// straight away.
+#[test]
+fn words_typed_one_after_another_all_go_in_the_list() {
+    let (mut h, core_sw) = word_list_open();
+    h.get_by_label("Word or phrase to add").focus();
+    h.run_steps(3);
+    for word in ["flapping", "reload"] {
+        h.event(egui::Event::Text(word.into()));
+        h.run_steps(2);
+        press_with(&mut h, egui::Modifiers::NONE, egui::Key::Enter);
+    }
+    assert_eq!(h.state().focused_sent_for_test(), b"", "sent to the device");
+    assert_eq!(added_words(&h, core_sw), ["flapping", "reload"]);
+    assert_eq!(focused_name(&h), "Word or phrase to add");
+}
+
+/// The Add word button greys out once it has added the word, so the keyboard goes back to
+/// the field.
+#[test]
+fn add_word_from_the_keyboard_goes_back_to_the_field() {
+    let (mut h, core_sw) = word_list_open();
+    h.get_by_label("Word or phrase to add").focus();
+    h.run_steps(3);
+    h.event(egui::Event::Text("flapping".into()));
+    h.run_steps(2);
+    h.get_by_label("Add word").focus();
+    h.run_steps(3);
+    press_with(&mut h, egui::Modifiers::NONE, egui::Key::Space);
+    assert_eq!(added_words(&h, core_sw), ["flapping"]);
+    assert_eq!(focused_name(&h), "Word or phrase to add");
+    assert_eq!(h.state().focused_sent_for_test(), b"");
+}
+
+/// Removing a word from the keyboard moves on to the next one, and to the field after the
+/// last.
+#[test]
+fn removing_words_from_the_keyboard_keeps_it_in_the_list() {
+    let (mut h, core_sw) = word_list_open();
+    h.get_by_label("Word or phrase to add").focus();
+    h.run_steps(3);
+    // "up" stands in for the built-in word, whose box comes back when it goes.
+    for word in ["up", "flapping", "reload"] {
+        h.event(egui::Event::Text(word.into()));
+        h.run_steps(2);
+        press_with(&mut h, egui::Modifiers::NONE, egui::Key::Enter);
+        h.get_by_label("Word or phrase to add").focus();
+        h.run_steps(3);
+    }
+    assert_eq!(added_words(&h, core_sw), ["up", "flapping", "reload"]);
+    h.get_by_label("Remove up").focus();
+    h.run_steps(3);
+    let mut then = Vec::new();
+    for _ in 0..3 {
+        press_with(&mut h, egui::Modifiers::NONE, egui::Key::Space);
+        then.push(focused_name(&h));
+    }
+    assert_eq!(added_words(&h, core_sw), Vec::<String>::new());
+    assert_eq!(
+        then,
+        ["Remove flapping", "Remove reload", "Word or phrase to add"]
+    );
+    assert_eq!(h.state().focused_sent_for_test(), b"");
+}
+
+/// Reset to defaults greys out once pressed, so the keyboard goes to the field.
+#[test]
+fn reset_to_defaults_from_the_keyboard_keeps_it_in_the_list() {
+    let (mut h, _) = word_list_open();
+    h.get_by_label("MAC addresses").focus();
+    h.run_steps(3);
+    press_with(&mut h, egui::Modifiers::NONE, egui::Key::Space);
+    h.get_by_label("Reset to defaults").focus();
+    h.run_steps(3);
+    press_with(&mut h, egui::Modifiers::NONE, egui::Key::Space);
+    assert_eq!(focused_name(&h), "Word or phrase to add");
+    assert_eq!(h.state().focused_sent_for_test(), b"");
+}
+
 /// Right-clicks the middle of the first pane of the first window.
 fn right_click_terminal(h: &mut Harness<'static, App>) {
     right_click_terminal_with(h, egui::Modifiers::NONE);
