@@ -18,7 +18,8 @@ use linecon_engine::{
 
 use zeroize::Zeroizing;
 
-use crate::session_log::{LogOptions, SessionLog};
+use crate::log_writer::LogWriter;
+use crate::session_log::LogOptions;
 use crate::terminal::{TermCore, TermSize};
 
 pub type Repaint = Arc<dyn Fn() + Send + Sync>;
@@ -263,6 +264,9 @@ pub struct PaneShared {
     /// Everything sent to the device, so tests can check exactly what went out.
     #[cfg(test)]
     pub sent: Mutex<Vec<u8>>,
+    /// The answers given to host key questions, so tests can tell refusing from trusting.
+    #[cfg(test)]
+    pub verdicts: Mutex<Vec<HostKeyVerdict>>,
     /// The user has typed or pasted into this connection, so no automatic sign-in follows.
     pub typed: AtomicBool,
     pub stop: AtomicBool,
@@ -294,12 +298,10 @@ pub struct PaneShared {
     dial_done: Mutex<Option<(u64, DialResult)>>,
     /// The device only speaks SSH-1, and the legacy toggle allows it.
     pub wants_ssh1: AtomicBool,
-    /// The log being written, shared so it can be started and stopped from the menu.
-    log: Mutex<Option<SessionLog>>,
+    /// The session's logs, shared so they can be started and stopped from the menu.
+    log: LogWriter,
     /// Logging is on: a reconnect starts a new log.
     log_wanted: AtomicBool,
-    /// The file written to most recently, still there after the log stops.
-    last_log: Mutex<Option<PathBuf>>,
     /// Not on screen in the window in front, so its output is drawn less often. Set by the
     /// app each frame.
     pub out_of_view: AtomicBool,
@@ -311,13 +313,10 @@ pub struct PaneShared {
     watch_carry: Mutex<crate::highlight::WatchCarry>,
     /// One of the watched words came up since the app last looked.
     pub watch_hit: AtomicBool,
-    /// A log that could not start or stopped on a write error, for the window to show once.
-    log_problem: Mutex<Option<String>>,
-    log_problem_dismissed: AtomicBool,
 }
 
 impl PaneShared {
-    fn new(core: TermCore, status: Status, log_wanted: bool) -> Self {
+    fn new(core: TermCore, status: Status, log_wanted: bool, repaint: Repaint) -> Self {
         Self {
             core: Mutex::new(core),
             status: Mutex::new(status),
@@ -329,6 +328,8 @@ impl PaneShared {
             encoding: Mutex::new(linecon_config::Encoding::Utf8),
             #[cfg(test)]
             sent: Mutex::new(Vec::new()),
+            #[cfg(test)]
+            verdicts: Mutex::new(Vec::new()),
             typed: AtomicBool::new(false),
             stop: AtomicBool::new(false),
             ever_live: AtomicBool::new(false),
@@ -345,40 +346,25 @@ impl PaneShared {
             lookup_done: Mutex::new(None),
             dial_done: Mutex::new(None),
             wants_ssh1: AtomicBool::new(false),
-            log: Mutex::new(None),
+            log: LogWriter::new(repaint),
             log_wanted: AtomicBool::new(log_wanted),
-            last_log: Mutex::new(None),
             out_of_view: AtomicBool::new(false),
             bell: AtomicBool::new(false),
             watch: Mutex::new(Vec::new()),
             watch_carry: Mutex::new(Default::default()),
             watch_hit: AtomicBool::new(false),
-            log_problem: Mutex::new(None),
-            log_problem_dismissed: AtomicBool::new(false),
         }
     }
 
-    /// Opens a log if logging is on and none is open.
-    fn open_log(&self, options: Option<&LogOptions>) -> Result<(), String> {
+    /// Starts a log if logging is on and there is none. `asked` when it was started by hand.
+    fn open_log(&self, options: Option<&LogOptions>, asked: bool) -> Result<(), String> {
         let Some(options) = options else {
             return Err("this session has nowhere to log to".to_string());
         };
-        let mut log = self.log.lock().unwrap();
-        if log.is_some() || !self.log_wanted.load(Ordering::SeqCst) {
+        if !self.log_wanted.load(Ordering::SeqCst) {
             return Ok(());
         }
-        let opened =
-            SessionLog::create(options.clone()).map_err(|e| plain_log_error(&e, &options.dir))?;
-        *self.last_log.lock().unwrap() = Some(opened.path().to_path_buf());
-        *log = Some(opened);
-        // Logging works now, so whatever was said about it no longer holds.
-        *self.log_problem.lock().unwrap() = None;
-        Ok(())
-    }
-
-    fn set_log_problem(&self, text: String) {
-        self.log_problem_dismissed.store(false, Ordering::SeqCst);
-        *self.log_problem.lock().unwrap() = Some(text);
+        self.log.open(options, asked).map_err(|e| e.to_string())
     }
 
     /// Takes what the device sent: logs it, draws it, and keeps any title, clipboard text or
@@ -392,7 +378,7 @@ impl PaneShared {
             decoded = encoding.decode(data);
             &decoded
         };
-        self.log_output(data);
+        self.log.write(data, &self.stop);
         let out = self.core.lock().unwrap().feed(data);
         if let Some(title) = out.title {
             *self.title.lock().unwrap() = title;
@@ -414,30 +400,6 @@ impl PaneShared {
             self.watch_hit.store(true, Ordering::Relaxed);
         }
         (out.replies, out.bell)
-    }
-
-    fn log_output(&self, data: &[u8]) {
-        let mut log = self.log.lock().unwrap();
-        let Some(open) = log.as_mut() else { return };
-        if let Err(e) = open.write(data) {
-            eprintln!("session log stopped: {e}");
-            self.set_log_problem(format!(
-                "Logging stopped and nothing more is being saved ({}). {}.",
-                open.path().display(),
-                capitalise(&plain_reason(&e))
-            ));
-            *log = None;
-            return;
-        }
-        *self.last_log.lock().unwrap() = Some(open.path().to_path_buf());
-    }
-
-    fn close_log(&self) {
-        if let Some(log) = self.log.lock().unwrap().take() {
-            if let Err(e) = log.finish() {
-                eprintln!("could not finish the session log: {e}");
-            }
-        }
     }
 }
 
@@ -479,7 +441,12 @@ fn reconnect_delay(attempts: u32) -> Duration {
 impl Pane {
     pub fn new(spec: PaneSpec, repaint: Repaint) -> Self {
         let core = TermCore::new(TermSize { cols: 80, rows: 24 }, spec.scrollback);
-        let shared = Arc::new(PaneShared::new(core, Status::Connecting, spec.log_at_start));
+        let shared = Arc::new(PaneShared::new(
+            core,
+            Status::Connecting,
+            spec.log_at_start,
+            repaint.clone(),
+        ));
         *shared.encoding.lock().unwrap() = spec.encoding;
         let mut pane = Self {
             spec,
@@ -510,7 +477,12 @@ impl Pane {
     #[cfg(test)]
     pub fn offline(spec: PaneSpec, repaint: Repaint) -> Self {
         let core = TermCore::new(TermSize { cols: 80, rows: 24 }, spec.scrollback);
-        let shared = Arc::new(PaneShared::new(core, Status::Live, spec.log_at_start));
+        let shared = Arc::new(PaneShared::new(
+            core,
+            Status::Live,
+            spec.log_at_start,
+            repaint.clone(),
+        ));
         *shared.encoding.lock().unwrap() = spec.encoding;
         Self {
             spec,
@@ -852,18 +824,31 @@ impl Pane {
         }
     }
 
-    /// Starts logging now, and after each reconnect. Returns where it is going.
-    pub fn start_log(&self) -> Result<PathBuf, String> {
+    /// Starts logging now, and after each reconnect. `take_log_started` says how it went.
+    pub fn start_log(&self) -> Result<(), String> {
         self.shared.log_wanted.store(true, Ordering::SeqCst);
-        self.shared.open_log(self.spec.log.as_ref())?;
-        self.log_file()
-            .ok_or_else(|| "the log did not start".to_string())
+        self.shared.open_log(self.spec.log.as_ref(), true)
+    }
+
+    /// How a log started by hand went and where it is going, once that is known.
+    pub fn take_log_started(&self) -> Option<Result<PathBuf, String>> {
+        self.shared.log.take_started()
+    }
+
+    /// The session's logs, which can outlive the pane.
+    pub(crate) fn log_writer(&self) -> &LogWriter {
+        &self.shared.log
+    }
+
+    /// Tells the session to end, ahead of dropping the pane, so many can end at once.
+    pub fn begin_close(&self) {
+        self.shared.stop.store(true, Ordering::SeqCst);
     }
 
     /// Stops logging, until it is started again.
     pub fn stop_log(&self) {
         self.shared.log_wanted.store(false, Ordering::SeqCst);
-        self.shared.close_log();
+        self.shared.log.close();
     }
 
     /// True when everything on this session crosses the network in clear: telnet and raw.
@@ -889,28 +874,30 @@ impl Pane {
             && matches!(self.status(), Status::Live)
     }
 
-    /// Why this session is not being logged, until logging starts or it is dismissed.
+    /// What is wrong with this session's log, until that is over or it is dismissed.
     pub fn log_problem(&self) -> Option<String> {
-        if self.shared.log_problem_dismissed.load(Ordering::SeqCst) {
-            return None;
-        }
-        self.shared.log_problem.lock().unwrap().clone()
+        self.shared.log.problem()
     }
 
     /// Hides the warning. A new problem brings it back.
     pub fn dismiss_log_problem(&self) {
-        self.shared
-            .log_problem_dismissed
-            .store(true, Ordering::SeqCst);
+        self.shared.log.dismiss_problem();
     }
 
+    /// The log's file is open and output goes to it.
+    #[cfg(test)]
     pub fn is_logging(&self) -> bool {
-        self.shared.log.lock().unwrap().is_some()
+        self.shared.log.is_on()
+    }
+
+    /// Logging, or waiting for the file to open.
+    pub fn is_log_active(&self) -> bool {
+        self.shared.log.is_active()
     }
 
     /// The log being written, or the last one written.
     pub fn log_file(&self) -> Option<PathBuf> {
-        self.shared.last_log.lock().unwrap().clone()
+        self.shared.log.file()
     }
 
     pub fn status(&self) -> Status {
@@ -928,6 +915,11 @@ impl Pane {
     /// The saved key passphrase was sent and the key asked again.
     pub fn saved_key_failed(&self) -> bool {
         self.shared.saved_key_failed.load(Ordering::SeqCst)
+    }
+
+    /// Changes each time the pane connects again or is disconnected.
+    pub fn connection(&self) -> u64 {
+        self.lookup_generation
     }
 
     pub fn send(&self, data: &[u8]) {
@@ -1006,6 +998,8 @@ impl Pane {
     }
 
     pub fn answer_hostkey(&self, verdict: HostKeyVerdict) {
+        #[cfg(test)]
+        self.shared.verdicts.lock().unwrap().push(verdict);
         *self.shared.pending.lock().unwrap() = None;
         if let Some(session) = &self.session {
             session.answer_hostkey(verdict);
@@ -1097,44 +1091,11 @@ pub fn may_retry(
 
 impl Drop for Pane {
     fn drop(&mut self) {
+        self.shared.log.pane_closed();
         self.stop_pump();
+        // Without a connection there is no pump to end the log.
+        self.shared.log.close();
     }
-}
-
-/// The usual reasons a log cannot be written, in plain words. The system's own text is the
-/// fallback.
-fn plain_reason(e: &std::io::Error) -> String {
-    use std::io::ErrorKind;
-    match e.kind() {
-        ErrorKind::NotADirectory => "not a folder".to_string(),
-        ErrorKind::PermissionDenied => "no permission".to_string(),
-        ErrorKind::StorageFull => "the disk is full".to_string(),
-        ErrorKind::ReadOnlyFilesystem => "the disk is read-only".to_string(),
-        _ => e.to_string(),
-    }
-}
-
-fn capitalise(text: &str) -> String {
-    let mut chars = text.chars();
-    chars
-        .next()
-        .map(|c| c.to_uppercase().collect::<String>() + chars.as_str())
-        .unwrap_or_default()
-}
-
-/// A plain file somewhere along the log folder's path. Windows reports that as "already
-/// exists" rather than "not a directory", so the error kind alone cannot say it.
-fn file_in_the_way(dir: &std::path::Path) -> bool {
-    dir.ancestors().any(|p| p.is_file())
-}
-
-fn plain_log_error(e: &std::io::Error, dir: &std::path::Path) -> String {
-    let reason = if file_in_the_way(dir) {
-        "not a folder".to_string()
-    } else {
-        plain_reason(e)
-    };
-    format!("Could not write to {} ({reason})", dir.display())
 }
 
 /// Marks the pane closed if its pump panics, rather than leaving it looking connected.
@@ -1174,9 +1135,9 @@ fn answer_login(session: &Session, spec: &PaneSpec, step: crate::telnet_login::S
 fn pump(session: Arc<Session>, shared: Arc<PaneShared>, spec: PaneSpec, repaint: Repaint) {
     let _guard = PumpGuard(shared.clone());
     if spec.log.is_some() {
-        if let Err(e) = shared.open_log(spec.log.as_ref()) {
+        if let Err(e) = shared.open_log(spec.log.as_ref(), false) {
             eprintln!("could not start the session log: {e}");
-            shared.set_log_problem(format!("Not logging this session. {e}."));
+            shared.log.say_not_logging(&e);
             repaint();
         }
     }
@@ -1401,7 +1362,7 @@ fn pump(session: Arc<Session>, shared: Arc<PaneShared>, spec: PaneSpec, repaint:
         }
     }
     // Disconnected or closed: the disconnect line, and the file is let go.
-    shared.close_log();
+    shared.log.close();
 }
 
 /// How often a pane out of view asks for a frame, about 20 a second. Every frame draws every
@@ -1908,7 +1869,7 @@ mod tests {
         let file = base.join("not-a-folder");
         std::fs::write(&file, b"").unwrap();
         let already = std::io::Error::from(std::io::ErrorKind::AlreadyExists);
-        let text = plain_log_error(&already, &file.join("logs"));
+        let text = crate::log_writer::plain_log_error(&already, &file.join("logs"));
         let _ = std::fs::remove_dir_all(&base);
         assert!(text.contains("not a folder"), "{text}");
     }

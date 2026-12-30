@@ -33,7 +33,7 @@ pub(crate) struct KeyRead(*mut sys::lc_key_read);
 unsafe impl Send for KeyRead {}
 
 impl KeyRead {
-    /// For the C functions that look at it, on the engine thread.
+    /// For the C functions that look at it, one at a time.
     pub(crate) fn as_ptr(&self) -> *mut sys::lc_key_read {
         self.0
     }
