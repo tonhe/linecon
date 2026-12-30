@@ -197,13 +197,15 @@ pub fn apply(ctx: &egui::Context, theme: &Theme) {
     // its label.
     let backgrounds = [visuals.panel_fill, visuals.window_fill, chrome.sidebar];
     let usual = (visuals.weak_text_alpha * 100.0).round() as u8;
-    visuals.weak_text_color = (usual..=100)
+    let readable_faint = (usual..=100)
         .map(|percent| chrome.text.gamma_multiply(f32::from(percent) / 100.0))
         .find(|faint| {
             backgrounds
                 .iter()
                 .all(|b| contrast(b.blend(*faint), *b) >= 4.5)
         });
+    // On a mid-grey background even the full text can fall short. It is still the best there is.
+    visuals.weak_text_color = Some(readable_faint.unwrap_or(chrome.text));
     visuals.selection.bg_fill = chrome.selected;
     visuals.selection.stroke = Stroke::new(1.0, chrome.accent);
     visuals.hyperlink_color = chrome.accent;
@@ -466,6 +468,34 @@ mod main_button_tests {
             }
         }
         assert!(low.is_empty(), "fainter:\n{}", low.join("\n"));
+    }
+
+    /// On a mid-grey background even white or black text can stay under the mark, so nothing may
+    /// be taken off it.
+    #[test]
+    fn faint_text_that_cannot_be_readable_gets_the_full_text_colour() {
+        let mut faint = Vec::new();
+        for (light, grey, text) in [(false, 128, 255), (true, 110, 0)] {
+            let mut theme = crate::themes::builtin()
+                .into_iter()
+                .find(|t| t.light == light)
+                .expect("a theme of each kind");
+            theme.background = Rgb8(grey, grey, grey);
+            theme.foreground = Rgb8(text, text, text);
+            let ctx = egui::Context::default();
+            apply(&ctx, &theme);
+            let visuals = ctx.global_style().visuals.clone();
+            let full = visuals.text_color();
+            assert!(contrast(full, visuals.panel_fill) < 4.5, "light {light}");
+            if visuals.weak_text_color() != full {
+                faint.push(format!("light {light}: {:?}", visuals.weak_text_color()));
+            }
+        }
+        assert!(
+            faint.is_empty(),
+            "weaker than the text:\n{}",
+            faint.join("\n")
+        );
     }
 
     /// A theme whose faint text already reads well keeps it as it is.
