@@ -26040,6 +26040,28 @@ fn a_snippet_run_in_a_disconnected_pane_says_it_was_not_sent() {
     h.get_by_label("core-sw1 is disconnected. The snippet was not sent to it.");
 }
 
+/// A snippet with no command yet would send a bare Enter, which can answer a waiting prompt.
+#[test]
+fn the_palette_does_not_offer_a_snippet_with_no_command() {
+    let mut app = App::new(location());
+    app.config_mut_for_test().snippets = vec![
+        linecon_config::Snippet {
+            name: "New snippet".to_string(),
+            text: String::new(),
+        },
+        linecon_config::Snippet {
+            name: "uptime".to_string(),
+            text: "show uptime".to_string(),
+        },
+    ];
+    let mut h = harness(app);
+    h.run_steps(3);
+    h.state_mut().open_palette("run:");
+    h.run_steps(3);
+    h.get_by_label("Run: uptime");
+    assert!(h.query_by_label("Run: New snippet").is_none());
+}
+
 /// A bell rung while the window is minimized is answered then, not when it is opened again.
 #[test]
 fn a_bell_rung_while_the_window_is_minimized_still_sounds() {

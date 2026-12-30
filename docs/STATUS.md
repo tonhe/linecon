@@ -141,6 +141,7 @@
 - Closing a split pane, or moving it to its own tab, gives the keyboard to the pane that takes its space, not to the first pane in the tab. (#912)
 - The word "broadcast" is no longer painted over the bottom of a pane, where it covered the prompt. In a split it is on each broadcasting pane's strip; the tab and the Broadcasting button say it as before.
 - In a narrow window the broadcast button says "Broadcast N" and tab titles cut further, so the open tab's close button is not hidden under it. (#911)
+- The command palette leaves out a snippet that has no command yet, which would have sent a bare Enter.
 - After "Stop retrying" the card says auto reconnect stopped for the tab, and its buttons wrap onto a second row in a narrow pane (#267, #268).
 - While the window is minimized or covered, sessions still reconnect, agent input still reaches its pane, changes are still saved and update checks still finish (#601).
 - Closing a minimized or covered window, from the taskbar for example, asks about connected sessions and unsaved settings like the window's own close button. The window opens again to show the question, or the dialog about a save that is taking long. (#1040)
