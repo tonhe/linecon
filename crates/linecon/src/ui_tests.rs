@@ -24549,6 +24549,7 @@ fn remembered_host_keys_are_named_and_searched_by_type() {
     h.run_steps(3);
     h.get_by_label("SSH").click();
     h.run_steps(3);
+    wait_for_label(&mut h, "RSA SHA256:");
     h.get_by_label_contains("RSA SHA256:");
     h.get_by_label_contains("ED25519 SHA256:");
     h.get_by_label_contains("ECDSA 384 ");
@@ -24722,6 +24723,7 @@ fn tab_goes_round_the_forget_host_key_question() {
     h.run_steps(3);
     h.get_all_by_label("SSH").next().unwrap().click();
     h.run_steps(3);
+    wait_for_label(&mut h, "Forget host key");
     h.get_by_label("Forget host key").scroll_to_me();
     h.run();
     h.get_by_label("Forget host key").click();
