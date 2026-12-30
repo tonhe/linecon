@@ -643,7 +643,15 @@ impl App {
     fn add_found(&mut self, found: Found, path: &std::path::Path) {
         let name = short_name(path);
         match found {
-            Found::Theme(theme) => {
+            Found::Theme(mut theme, seen) => {
+                let Some(now) = self.file_jobs.themes_folder.name_now(&theme.name, seen) else {
+                    self.error = Some(format!(
+                        "{name} was not imported because the theme \"{}\" was removed meanwhile.",
+                        theme.name
+                    ));
+                    return;
+                };
+                theme.name = now;
                 let (theme, replaced) = self.add_theme(theme);
                 let verb = if replaced { "Updated" } else { "Added" };
                 self.info = Some(format!(
@@ -747,9 +755,13 @@ impl App {
             return;
         }
         let dir = self.location.themes_dir();
+        let folder = self.file_jobs.themes_folder.clone();
         let (old, new) = (old.to_string(), new.to_string());
         self.start_theme_change(&old.clone(), ThemeChange::Rename, move || {
             let result = change_files(|| themes::rename_in_dir(&dir, &old, &new));
+            if result.is_ok() {
+                folder.changed(&old, Some(&new));
+            }
             Done::ThemeRenamed { old, new, result }
         });
     }
@@ -785,9 +797,13 @@ impl App {
         }
         self.pending_theme_removal = None;
         let dir = self.location.themes_dir();
+        let folder = self.file_jobs.themes_folder.clone();
         let gone = name.to_string();
         self.start_theme_change(name, ThemeChange::Remove, move || {
             let result = change_files(|| themes::remove_from_dir(&dir, &gone));
+            if result.is_ok() {
+                folder.changed(&gone, None);
+            }
             Done::ThemeRemoved { name: gone, result }
         });
     }

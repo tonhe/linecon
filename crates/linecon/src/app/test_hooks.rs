@@ -746,7 +746,7 @@ impl App {
 
     /// True while a thread is changing the files in the themes folder.
     pub fn themes_folder_busy_for_test(&self) -> bool {
-        self.file_jobs.themes_folder.try_lock().is_err()
+        self.file_jobs.themes_folder.held.try_lock().is_err()
     }
 
     pub fn rename_theme_for_test(&mut self, old: &str, new: &str) {

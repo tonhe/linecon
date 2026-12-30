@@ -24147,6 +24147,78 @@ fn a_scheme_imported_during_a_rename_keeps_its_name() {
     let _ = std::fs::remove_dir_all(&dir);
 }
 
+/// The settings with Campbell imported, and an import that has copied it again and now waits
+/// for its second file.
+#[cfg(unix)]
+fn importing_campbell_again(tag: &str) -> (Harness<'static, App>, Id, StuckFile) {
+    let (mut h, id, dir) = settings_with_imported_scheme(tag);
+    let _ = std::fs::remove_dir_all(&dir);
+    h.state_mut().files_in_background_for_test();
+    let dir = drop_dir(&format!("{tag}-again"));
+    let again = dir.join("Again.json");
+    std::fs::write(&again, CAMPBELL_SCHEME).unwrap();
+    let stuck = StuckFile::new(dir.join("slow.json"), Some(SLOW_SCHEME));
+    drop_files(&mut h, &[&again, &dir.join("slow.json")]);
+    let copy = h.state().themes_dir_for_test().join("Again.json");
+    step_until(&mut h, "never copied", |_| copy.exists());
+    // The copy exists a moment before it is written and the folder is let go.
+    step_until(&mut h, "never let go of the folder", |h| {
+        std::fs::read_to_string(&copy).is_ok_and(|text| text == CAMPBELL_SCHEME)
+            && !h.state().themes_folder_busy_for_test()
+    });
+    (h, id, stuck)
+}
+
+#[cfg(unix)]
+fn finish_import(h: &mut Harness<'static, App>, stuck: StuckFile) {
+    stuck.answer();
+    step_until(h, "never finished", |h| h.state().file_jobs_idle_for_test());
+    h.run_steps(2);
+}
+
+#[cfg(unix)]
+fn global_themes(h: &Harness<'static, App>) -> Vec<String> {
+    let labels = h.state().palette_labels_for_test();
+    let global = labels.iter().filter(|l| l.starts_with("Global theme: "));
+    global.cloned().collect()
+}
+
+/// #872: an import that ends after its scheme was removed must not bring the scheme back.
+#[cfg(unix)]
+#[test]
+fn a_scheme_removed_during_its_import_stays_removed() {
+    let (mut h, _, stuck) = importing_campbell_again("import-remove");
+    click_in_sheet(&mut h, "Remove");
+    click_in_sheet(&mut h, "Remove scheme");
+    step_until(&mut h, "never removed", |h| {
+        info_has(h, "Removed the theme \"Campbell\"")
+    });
+    finish_import(&mut h, stuck);
+    let themes = global_themes(&h);
+    assert!(themes.iter().any(|l| l.contains("Slow")), "{themes:?}");
+    assert!(!themes.iter().any(|l| l.contains("Campbell")), "{themes:?}");
+    assert_eq!(h.state().config.settings.theme.as_deref(), Some("Slow"));
+    let error = h.state().error_for_test().unwrap_or_default().to_string();
+    assert!(error.contains("Again.json"), "{error}");
+}
+
+/// The imported file has the new name by then, so the import goes by it too.
+#[cfg(unix)]
+#[test]
+fn a_scheme_renamed_during_its_import_keeps_the_new_name() {
+    let (mut h, _, stuck) = importing_campbell_again("import-rename");
+    rename_campbell_to_console(&mut h);
+    step_until(&mut h, "never renamed", |h| {
+        info_has(h, "Renamed the theme")
+    });
+    finish_import(&mut h, stuck);
+    let themes = global_themes(&h);
+    assert!(!themes.iter().any(|l| l.contains("Campbell")), "{themes:?}");
+    let console = themes.iter().filter(|l| l.contains("Console")).count();
+    assert_eq!(console, 1, "{themes:?}");
+    assert!(info_has(&h, "Updated the theme \"Console\""));
+}
+
 /// A drop on a file browser whose tab has closed since is neither uploaded nor imported.
 #[test]
 fn a_drop_on_a_closed_file_browser_does_nothing() {

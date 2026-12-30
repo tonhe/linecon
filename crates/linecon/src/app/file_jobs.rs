@@ -3,6 +3,7 @@
 //! must not wait for it. Each action has its own thread, so one stuck file holds up no other.
 
 use std::collections::HashMap;
+use std::panic::AssertUnwindSafe;
 use std::path::{Path, PathBuf};
 use std::sync::mpsc;
 use std::sync::{Arc, Condvar, Mutex};
@@ -20,7 +21,8 @@ type Repaint = Arc<dyn Fn() + Send + Sync>;
 
 /// What a file brought in turned out to hold.
 pub(super) enum Found {
-    Theme(Theme),
+    /// A colour scheme, and how many changes the themes folder had seen when it was saved there.
+    Theme(Theme, usize),
     /// The text of a linecon0 sessions export.
     Bundle(String),
     Snippets(Vec<Snippet>),
@@ -81,6 +83,35 @@ pub(super) enum Done {
     Held(Vec<(PathBuf, bool)>),
 }
 
+/// The folder imported colour schemes are kept in.
+#[derive(Clone, Default)]
+pub(super) struct ThemesFolder {
+    /// Held while the files change, so one change can't meet another.
+    pub(super) held: Arc<Mutex<()>>,
+    /// Every scheme renamed or removed so far, with its new name if it has one. An import can
+    /// end long after its scheme was saved, and goes by what happened since.
+    changes: Arc<Mutex<Vec<(String, Option<String>)>>>,
+}
+
+impl ThemesFolder {
+    /// Notes a change just made. The folder is still held.
+    pub(super) fn changed(&self, name: &str, new: Option<&str>) {
+        let change = (name.to_string(), new.map(str::to_string));
+        self.changes.lock().unwrap().push(change);
+    }
+
+    /// What a scheme saved after `seen` changes is called now. Nothing if it was removed.
+    pub(super) fn name_now(&self, name: &str, seen: usize) -> Option<String> {
+        let mut name = name.to_string();
+        for (old, new) in &self.changes.lock().unwrap()[seen..] {
+            if *old == name {
+                name = new.clone()?;
+            }
+        }
+        Some(name)
+    }
+}
+
 /// An export or a change to the themes folder, counted as unfinished until this is dropped, even when its thread panics.
 struct Writing(Arc<(Mutex<usize>, Condvar)>);
 
@@ -105,8 +136,7 @@ pub(super) struct FileJobs {
     exports: HashMap<PathBuf, JoinHandle<()>>,
     /// How many exports and changes to the themes folder are not finished yet.
     writing: Arc<(Mutex<usize>, Condvar)>,
-    /// Held while the files in the themes folder change, so one change can't meet another.
-    pub(super) themes_folder: Arc<Mutex<()>>,
+    pub(super) themes_folder: ThemesFolder,
     /// Files held over the window: whether each is a folder, once the disk has said.
     pub(super) held: HashMap<PathBuf, Option<bool>>,
     /// Tests look right after they act, so jobs run at once unless a test turns this on.
@@ -126,7 +156,7 @@ impl Default for FileJobs {
             results: mpsc::channel(),
             exports: HashMap::new(),
             writing: Arc::default(),
-            themes_folder: Arc::default(),
+            themes_folder: ThemesFolder::default(),
             held: HashMap::new(),
             #[cfg(test)]
             in_background: false,
@@ -212,7 +242,7 @@ impl FileJobs {
         self.spawn(
             repaint,
             Some(writing),
-            Some(self.themes_folder.clone()),
+            Some(self.themes_folder.held.clone()),
             work,
         );
     }
@@ -259,20 +289,25 @@ impl FileJobs {
 
 /// Reads one file or folder to import. A colour scheme is also copied into `themes_dir`.
 /// `folder` is held while it is.
-pub(super) fn read_import(path: PathBuf, themes_dir: &Path, folder: &Mutex<()>) -> Read {
+pub(super) fn read_import(path: PathBuf, themes_dir: &Path, folder: &ThemesFolder) -> Read {
     // A file that breaks a reader is reported like any other that can't be read.
     let found =
-        std::panic::catch_unwind(|| read_found(&path, themes_dir, folder)).unwrap_or_else(|_| {
-            let name = short_name(&path);
-            Err((
-                format!("Can't import {name}: the file could not be read"),
-                false,
-            ))
-        });
+        std::panic::catch_unwind(AssertUnwindSafe(|| read_found(&path, themes_dir, folder)))
+            .unwrap_or_else(|_| {
+                let name = short_name(&path);
+                Err((
+                    format!("Can't import {name}: the file could not be read"),
+                    false,
+                ))
+            });
     Read { path, found }
 }
 
-fn read_found(path: &Path, themes_dir: &Path, folder: &Mutex<()>) -> Result<Found, (String, bool)> {
+fn read_found(
+    path: &Path,
+    themes_dir: &Path,
+    folder: &ThemesFolder,
+) -> Result<Found, (String, bool)> {
     let name = short_name(path);
     let extension = path
         .extension()
@@ -280,7 +315,7 @@ fn read_found(path: &Path, themes_dir: &Path, folder: &Mutex<()>) -> Result<Foun
         .map(str::to_ascii_lowercase);
     if matches!(extension.as_deref(), Some("itermcolors" | "json")) {
         return read_theme(path, themes_dir, folder)
-            .map(Found::Theme)
+            .map(|(theme, seen)| Found::Theme(theme, seen))
             .map_err(|e| {
                 let message = format!("{name} is not a colour scheme linecon0 can read ({e}).");
                 (message, false)
@@ -306,13 +341,20 @@ fn read_found(path: &Path, themes_dir: &Path, folder: &Mutex<()>) -> Result<Foun
     }
 }
 
-/// Reads a colour scheme and keeps a copy of its file with the other imported ones.
-fn read_theme(path: &Path, themes_dir: &Path, folder: &Mutex<()>) -> Result<Theme, String> {
+/// Reads a colour scheme and keeps a copy of its file with the other imported ones. Also gives
+/// how many changes the folder had seen by then.
+fn read_theme(
+    path: &Path,
+    themes_dir: &Path,
+    folder: &ThemesFolder,
+) -> Result<(Theme, usize), String> {
     // Read once, and before the folder is held: the drive it is on may not answer.
     let data = std::fs::read(path).map_err(|e| e.to_string())?;
     let theme = themes::parse_file(path, &data)?;
-    themes::save_to_dir(path, &data, themes_dir, folder)?;
-    Ok(theme)
+    let _held = folder.held.lock().unwrap_or_else(|e| e.into_inner());
+    themes::save_to_dir(path, &data, themes_dir)?;
+    let seen = folder.changes.lock().unwrap().len();
+    Ok((theme, seen))
 }
 
 /// Reads the SSH config file at `path`.
