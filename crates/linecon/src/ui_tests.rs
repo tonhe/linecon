@@ -24986,3 +24986,47 @@ fn every_tab_stop_in_the_sidebar_is_a_control_with_a_name() {
         assert!(reached_the_end, "{what}: Tab did not get past the sidebar");
     }
 }
+
+#[test]
+fn keys_pressed_with_a_menu_open_do_not_reach_the_session() {
+    for menu in ["terminal", "tab list", "add"] {
+        let s = sample();
+        let core_sw = s.core_sw;
+        let mut app = s.app;
+        app.config.overrides_mut(core_sw).unwrap().right_click =
+            Some(linecon_config::RightClick::Menu);
+        for _ in 0..12 {
+            app.add_demo_tab("core-sw1", Some(core_sw), b"hello\r\n");
+        }
+        app.set_all_live_for_test();
+        let mut h = harness(app);
+        h.run_steps(3);
+        // The session takes keys before the menu opens.
+        h.key_press(egui::Key::ArrowDown);
+        h.step();
+        let before = h.state().focused_sent_for_test();
+        assert!(!before.is_empty(), "{menu}: the terminal has the keyboard");
+        match menu {
+            "terminal" => right_click_terminal(&mut h),
+            "tab list" => h.get_by_label("All tabs").click(),
+            _ => h.get_by_label("+").click(),
+        }
+        h.run_steps(3);
+        assert!(egui::Popup::is_any_open(&h.ctx), "{menu}: opened");
+        h.key_press(egui::Key::ArrowDown);
+        h.step();
+        h.key_press(egui::Key::Escape);
+        h.step();
+        h.run_steps(3);
+        assert!(!egui::Popup::is_any_open(&h.ctx), "{menu}: Esc closes it");
+        let sent = h.state().focused_sent_for_test();
+        assert_eq!(sent, before, "{menu}: keys went to the device");
+        // With the menu gone the session has the keyboard again.
+        h.key_press(egui::Key::ArrowDown);
+        h.run_steps(2);
+        assert!(
+            h.state().focused_sent_for_test().len() > before.len(),
+            "{menu}: the keyboard is back on the terminal"
+        );
+    }
+}
