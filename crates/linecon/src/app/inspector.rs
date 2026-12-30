@@ -1430,35 +1430,42 @@ fn ssh_rows(
     if field.has_focus() {
         open = true;
     }
+    // Shown or not, the list takes one id from the sheet. Without that the ids after it
+    // change when it goes, and a control Tab has just reached loses the keyboard.
     if open {
-        let typed = jump.trim().to_lowercase();
-        let mut picked = None;
-        let mut on_suggestion = false;
-        for (label, value) in jump_choices
-            .iter()
-            .filter(|(label, value)| {
-                *value != jump.trim() && (typed.is_empty() || label.to_lowercase().contains(&typed))
-            })
-            .take(6)
-        {
-            let r = ui.selectable_label(false, label);
-            on_suggestion |= r.has_focus();
-            if r.clicked() {
-                picked = Some(value.clone());
+        ui.scope(|ui| {
+            let typed = jump.trim().to_lowercase();
+            let mut picked = None;
+            let mut on_suggestion = false;
+            for (label, value) in jump_choices
+                .iter()
+                .filter(|(label, value)| {
+                    *value != jump.trim()
+                        && (typed.is_empty() || label.to_lowercase().contains(&typed))
+                })
+                .take(6)
+            {
+                let r = ui.selectable_label(false, label);
+                on_suggestion |= r.has_focus();
+                if r.clicked() {
+                    picked = Some(value.clone());
+                }
             }
-        }
-        if let Some(value) = picked {
-            jump = value;
-            o.jump_host = Some(jump.clone());
-            changed = true;
-            // The picked row goes away: the keyboard goes back to the field.
-            if on_suggestion {
-                field.request_focus();
+            if let Some(value) = picked {
+                jump = value;
+                o.jump_host = Some(jump.clone());
+                changed = true;
+                // The picked row goes away: the keyboard goes back to the field.
+                if on_suggestion {
+                    field.request_focus();
+                }
             }
-        }
-        if !field.has_focus() && !on_suggestion && !ui.input(|i| i.pointer.any_down()) {
-            open = false;
-        }
+            if !field.has_focus() && !on_suggestion && !ui.input(|i| i.pointer.any_down()) {
+                open = false;
+            }
+        });
+    } else {
+        ui.skip_ahead_auto_ids(1);
     }
     ui.data_mut(|d| d.insert_temp(open_id, open));
     if let Err(e) = linecon_engine::settings::JumpHost::parse(&jump)

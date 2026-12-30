@@ -25030,3 +25030,51 @@ fn tab_walks_the_jump_host_suggestions_and_goes_on_to_done() {
         "Done is not reached: {walk:?}"
     );
 }
+
+/// Tab and Shift+Tab walk two jump host suggestions and the field with the list up all the
+/// way, and Tab past the last one goes on to Port forwards.
+#[test]
+fn tab_walks_two_jump_host_suggestions_both_ways() {
+    let mut s = sample();
+    let id = s.core_sw;
+    for name in ["bastion", "bastion-two"] {
+        s.app
+            .config
+            .add_session(None, name, target(&format!("{name}.example")))
+            .unwrap();
+    }
+    s.app.inspect(id);
+    let mut h = harness(s.app);
+    h.run_steps(3);
+    h.get_all_by_label("SSH").next().unwrap().click();
+    h.run_steps(3);
+    h.get_by_label("Jump host").click();
+    h.run_steps(2);
+    h.get_by_label("Jump host").type_text("bas");
+    h.run_steps(3);
+    let both = |h: &Harness<'static, App>, at: &str| {
+        for name in ["bastion (", "bastion-two ("] {
+            assert!(
+                h.query_all_by_label_contains(name).next().is_some(),
+                "no {name} suggestion with the keyboard on {at}"
+            );
+        }
+    };
+    for (back, expected) in [
+        (false, "bastion ("),
+        (false, "bastion-two ("),
+        (true, "bastion ("),
+        (true, "Jump host"),
+        (false, "bastion ("),
+        (false, "bastion-two ("),
+    ] {
+        let at = tab_through(&mut h, back, 1).remove(0);
+        assert!(
+            at.starts_with(expected),
+            "back={back}: {at:?}, not {expected:?}"
+        );
+        both(&h, &at);
+    }
+    let next = tab_through(&mut h, false, 1).remove(0);
+    assert!(next.starts_with("Port forwards"), "past the last: {next:?}");
+}
