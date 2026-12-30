@@ -1353,13 +1353,10 @@ impl App {
             });
             let unlocked = !self.vault.lock().unwrap().is_locked();
             if unlocked {
-                for key in std::mem::take(&mut self.stale_key_passphrases) {
-                    self.drop_secret(key);
-                }
+                self.remove_leftover_secrets();
                 if let Some(what) = unlock.then_forget.take() {
                     self.forget_secret(what);
                 }
-                self.remove_unused_key_passphrases();
             }
             match unlock.then_save.take() {
                 Some(ThenSave::Password(identity, password, pane)) => {

@@ -297,9 +297,18 @@ impl App {
         self.remove_secret(key, After::Forgot(what));
     }
 
+    /// Removes what could not be removed while locked. Every way of opening saved passwords
+    /// does this, before anything new is saved under the same names.
+    pub(super) fn remove_leftover_secrets(&mut self) {
+        for key in std::mem::take(&mut self.stale_key_passphrases) {
+            self.drop_secret(key);
+        }
+        self.remove_unused_key_passphrases();
+    }
+
     /// A key passphrase stays in the vault only while its login still uses it. One can be
     /// left behind when the key file changed while locked and the app quit before an unlock.
-    pub(super) fn remove_unused_key_passphrases(&mut self) {
+    fn remove_unused_key_passphrases(&mut self) {
         let Some(store) = self.vault.lock().unwrap().opened() else {
             return;
         };
@@ -435,12 +444,15 @@ impl App {
     }
 
     fn passphrase_changed(&mut self, result: Result<Option<EncryptedFile>, String>) {
+        let result = result.map(|opened| {
+            if let Some(opened) = opened {
+                self.vault.lock().unwrap().unlock_with(opened);
+                self.remove_leftover_secrets();
+            }
+        });
         let dialog = self.change_passphrase.as_mut().filter(|c| c.applying);
         match result {
-            Ok(opened) => {
-                if let Some(opened) = opened {
-                    self.vault.lock().unwrap().unlock_with(opened);
-                }
+            Ok(()) => {
                 if let Some(change) = dialog {
                     change.applying = false;
                     change.done = true;

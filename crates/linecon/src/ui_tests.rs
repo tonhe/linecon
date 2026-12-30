@@ -10170,6 +10170,39 @@ fn with_no_passphrase_yet_there_is_nothing_to_change() {
         .is_some_and(|i| i.contains("no passphrase yet")));
 }
 
+/// Types into the Change passphrase dialog: the current one, the new one, and the new one again.
+fn fill_change_passphrase(h: &mut Harness<'static, App>, texts: [&str; 3]) {
+    let labels = [
+        "Current passphrase",
+        "New passphrase",
+        "New passphrase again",
+    ];
+    for (label, text) in labels.into_iter().zip(texts) {
+        let field = h.get_by_role_and_label(egui::accesskit::Role::PasswordInput, label);
+        field.click();
+        h.run_steps(1);
+        let field = h.get_by_role_and_label(egui::accesskit::Role::PasswordInput, label);
+        field.type_text(text);
+        h.run_steps(1);
+    }
+}
+
+fn press_change_and_wait(h: &mut Harness<'static, App>) {
+    h.get_by_label("Change").click();
+    h.step();
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(30);
+    while h.state().change_passphrase_open_for_test() {
+        assert!(std::time::Instant::now() < deadline, "never finished");
+        assert!(
+            h.state().change_passphrase_error_for_test().is_none(),
+            "{:?}",
+            h.state().change_passphrase_error_for_test()
+        );
+        h.step();
+        std::thread::sleep(std::time::Duration::from_millis(20));
+    }
+}
+
 #[test]
 fn changing_the_passphrase_keeps_saved_passwords() {
     let place = location();
@@ -10186,23 +10219,7 @@ fn changing_the_passphrase_keeps_saved_passwords() {
     h.state_mut()
         .run_command_for_test(&ctx, crate::app::Command::ChangePassphrase);
     h.run_steps(2);
-    let fill = |h: &mut Harness<'static, App>, texts: [&str; 3]| {
-        for (label, text) in [
-            "Current passphrase",
-            "New passphrase",
-            "New passphrase again",
-        ]
-        .into_iter()
-        .zip(texts)
-        {
-            let field = h.get_by_role_and_label(egui::accesskit::Role::PasswordInput, label);
-            field.click();
-            h.run_steps(1);
-            let field = h.get_by_role_and_label(egui::accesskit::Role::PasswordInput, label);
-            field.type_text(text);
-            h.run_steps(1);
-        }
-    };
+    let fill = fill_change_passphrase;
 
     // The two new ones must match, and nothing is written until they do.
     let before = std::fs::read(&file).unwrap();
@@ -10220,19 +10237,7 @@ fn changing_the_passphrase_keeps_saved_passwords() {
     h.get_by_role_and_label(egui::accesskit::Role::PasswordInput, "New passphrase again")
         .type_text("new");
     h.run_steps(1);
-    h.get_by_label("Change").click();
-    h.step();
-    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(30);
-    while h.state().change_passphrase_open_for_test() {
-        assert!(std::time::Instant::now() < deadline, "never finished");
-        assert!(
-            h.state().change_passphrase_error_for_test().is_none(),
-            "{:?}",
-            h.state().change_passphrase_error_for_test()
-        );
-        h.step();
-        std::thread::sleep(std::time::Duration::from_millis(20));
-    }
+    press_change_and_wait(&mut h);
     assert!(h
         .state()
         .info_for_test()
@@ -16822,6 +16827,43 @@ fn changing_the_key_file_while_locked_removes_the_passphrase_after_unlock() {
         .state()
         .vault_get(&login.key_passphrase_secret_key())
         .is_none());
+}
+
+/// Changing the passphrase opens saved passwords too, so what was left to remove goes then. Left
+/// until the next unlock, it would take a key passphrase saved since (#865).
+#[test]
+fn a_key_passphrase_saved_after_changing_the_passphrase_outlives_the_next_unlock() {
+    let (mut h, ops) = login_form_harness(true, true, true);
+    h.get_by_label("Key file (.ppk or OpenSSH)").click();
+    h.run_steps(2);
+    h.get_by_label("Key file (.ppk or OpenSSH)").type_text("2");
+    h.run_steps(3);
+    let ctx = h.ctx.clone();
+    h.state_mut()
+        .run_command_for_test(&ctx, crate::app::Command::ChangePassphrase);
+    h.run_steps(2);
+    fill_change_passphrase(&mut h, ["right", "right", "right"]);
+    press_change_and_wait(&mut h);
+    assert!(!h.state().vault_locked_for_test(), "the vault did not open");
+    let key = ops_login(&h, ops).key_passphrase_secret_key();
+    let old_one_gone = h.state().vault_get(&key).is_none();
+
+    h.state_mut().save_key_passphrase_for_test(ops, "new kp");
+    h.run_steps(2);
+    assert!(ops_login(&h, ops).has_key_passphrase);
+    h.state_mut()
+        .run_command_for_test(&ctx, crate::app::Command::LockPasswords);
+    h.state_mut().open_unlock_for_test();
+    h.run_steps(2);
+    unlock_with_right(&mut h);
+    h.run_steps(2);
+    assert!(ops_login(&h, ops).has_key_passphrase);
+    assert_eq!(
+        h.state().vault_get(&key).as_deref(),
+        Some("new kp"),
+        "the saved key passphrase was removed"
+    );
+    assert!(old_one_gone, "the old key file's passphrase was kept");
 }
 
 #[test]
