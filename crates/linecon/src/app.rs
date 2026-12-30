@@ -854,6 +854,11 @@ pub struct App {
     sheet_open: bool,
     /// Where the keyboard goes back to when the sheet closes. None gives it to the terminal.
     sheet_return_focus: Option<egui::Id>,
+    /// What had the keyboard in the sheet before a question opened over it. None when nothing
+    /// had it.
+    sheet_focus: Option<egui::Id>,
+    /// A question is open over the sheet.
+    sheet_covered: bool,
     /// Keyboard access to the menu row.
     menu_keys: menus::MenuKeys,
     renaming: Option<(Id, String)>,
@@ -1311,6 +1316,8 @@ impl App {
             inspector: None,
             sheet_open: false,
             sheet_return_focus: None,
+            sheet_focus: None,
+            sheet_covered: false,
             menu_keys: Default::default(),
             renaming: None,
             paste_confirm: None,
