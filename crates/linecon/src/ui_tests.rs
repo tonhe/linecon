@@ -19654,6 +19654,31 @@ fn the_file_list_keys_rename_and_give_the_keyboard_back() {
     assert!(h.state().files_pane_renaming(), "F2 did not start a rename");
 }
 
+/// A click picks a file and hands the list the keyboard. The terminal used to keep it, so
+/// Enter or Delete pressed next went to the device.
+#[test]
+fn a_clicked_file_takes_the_keyboard_from_the_terminal() {
+    for button in [egui::PointerButton::Primary, egui::PointerButton::Secondary] {
+        let mut h = files_harness();
+        match button {
+            egui::PointerButton::Primary => h.get_by_label("running-config.txt").click(),
+            _ => h.get_by_label("running-config.txt").click_secondary(),
+        }
+        h.run_steps(3);
+        // The right click opens the row's menu, which Esc closes.
+        if button == egui::PointerButton::Secondary {
+            h.key_press(egui::Key::Escape);
+            h.run_steps(3);
+        }
+        h.key_press(egui::Key::Delete);
+        h.run_steps(3);
+        assert!(
+            h.query_by_label("Keep").is_some(),
+            "{button:?}: Delete did not ask about the clicked file"
+        );
+    }
+}
+
 /// A folder dropped on the file browser is not an upload, and is never taken for sessions.
 #[test]
 fn a_dropped_folder_on_the_file_browser_says_it_cannot_be_uploaded() {
