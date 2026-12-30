@@ -548,12 +548,27 @@ def run_once(binary, steps):
 def trace(pid):
     """Temporary (#699): a debugger logs every change to a view's subviews."""
     commands = []
-    for selector in ("addSubview:", "addSubview:positioned:relativeTo:", "_removeSubview:",
-                     "removeFromSuperview", "setSubviews:", "replaceSubview:with:",
-                     "sortSubviewsUsingFunction:context:"):
-        commands.append(f'breakpoint set -n "-[NSView {selector}]" -G true '
-                        f'-C "expr -l objc -- (char *)object_getClassName((id)$rdi)" '
-                        f'-C "register read rdi rdx" -C "bt 24"')
+    # What AppKit works the collection behaviour out from, once, before anything runs.
+    commands.append("image lookup -rn 'ollectionBehavior' AppKit")
+    for name in ("-[NSWindow _effectiveCollectionBehavior]",
+                 "-[NSWindow _cacheAndSetPropertiesForCollectionBehavior:]",
+                 "-[NSWindow(NSFullScreen) canEnterFullScreenMode]",
+                 "-[NSWindow showsFullScreenButton]",
+                 "-[NSThemeFrame _updateButtons]"):
+        commands.append(f'disassemble -n "{name}"')
+    window = ('expr -l objc -O -- (id)[NSString stringWithFormat:@"window %p [%@] behaviour %lx style %lx '
+              'level %ld visible %d mini %d main %d key %d space %d parent %p min %@ max %@ frame %@", '
+              '(id)$rdi, (id)[(id)$rdi title], (long)[(id)$rdi collectionBehavior], (long)[(id)$rdi styleMask], '
+              '(long)[(id)$rdi level], (int)(BOOL)[(id)$rdi isVisible], (int)(BOOL)[(id)$rdi isMiniaturized], '
+              '(int)(BOOL)[(id)$rdi isMainWindow], (int)(BOOL)[(id)$rdi isKeyWindow], '
+              '(int)(BOOL)[(id)$rdi isOnActiveSpace], (id)[(id)$rdi parentWindow], '
+              '(id)[(id)$rdi valueForKey:@"contentMinSize"], (id)[(id)$rdi valueForKey:@"contentMaxSize"], '
+              '(id)[(id)$rdi valueForKey:@"frame"]]')
+    for selector, frames in (("_cacheAndSetPropertiesForCollectionBehavior:", 30), ("setStyleMask:", 12),
+                             ("setLevel:", 12), ("setCollectionBehavior:", 12), ("setContentMinSize:", 12),
+                             ("setContentMaxSize:", 12), ("miniaturize:", 12), ("deminiaturize:", 12)):
+        commands.append(f'breakpoint set -n "-[NSWindow {selector}]" -G true -C "register read rdi rdx" '
+                        f"-C '{window}' -C \"bt {frames}\"")
     tree = 'expr -l objc -O -- [[NSApp windows] valueForKeyPath:@"contentView.superview._subtreeDescription"]'
     commands.append('breakpoint set -n objc_exception_throw -G true -C "po (id)$rdi" -C "bt 60" '
                     f"-C '{tree}'")

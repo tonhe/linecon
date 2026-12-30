@@ -3,7 +3,7 @@ name: CI
 # Temporary branch: repeats minimize and restore on an Intel Mac (#699). Not for merging.
 on:
   push:
-    branches: [ci/699-mac-repeat]
+    branches: [ci/699-behaviour]
 
 permissions:
   contents: read
