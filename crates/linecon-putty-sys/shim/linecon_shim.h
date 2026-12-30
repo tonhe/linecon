@@ -46,6 +46,8 @@ typedef struct {
     size_t n_prompts;
     const char *const *prompt_text;
     const unsigned char *prompt_echo;
+    /* LC_EV_HOSTKEY: which question this is, for the answer to name. */
+    int question;
 } lc_event;
 
 /* A key file or certificate, read into memory. Reading can take for ever, so it never happens
@@ -125,8 +127,11 @@ void lc_session_unthrottle(lc_session *s, size_t backlog);
 void lc_session_answer_prompt(lc_session *s, const char *const *answers,
                               size_t n);
 void lc_session_cancel_prompt(lc_session *s);
-/* verdict: 0 reject, 1 accept once, 2 accept and store. */
-void lc_session_answer_hostkey(lc_session *s, int verdict);
+/* verdict: 0 reject, 1 accept once, 2 accept once the key is saved. An answer to any
+ * question but the one now open does nothing. Returns 1 when the caller has to save the key
+ * and then call lc_session_hostkey_saved. */
+int lc_session_answer_hostkey(lc_session *s, int question, int verdict);
+void lc_session_hostkey_saved(lc_session *s, int question);
 void lc_session_answer_weak(lc_session *s, int accept);
 void lc_session_close(lc_session *s);
 
