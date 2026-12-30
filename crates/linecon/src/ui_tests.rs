@@ -25028,3 +25028,72 @@ fn the_palette_list_still_follows_the_arrow_keys() {
         "the list did not follow the highlight down"
     );
 }
+
+fn wheel_the_palette_list_down(h: &mut Harness<'_, App>) {
+    // Over the middle of the list.
+    h.event(egui::Event::PointerMoved(egui::pos2(590.0, 300.0)));
+    h.run_steps(3);
+    // The pointer arriving highlights the row under it. Put the highlight back on the
+    // first row, so it is where a newly opened list has it.
+    for _ in 0..12 {
+        h.key_press(egui::Key::ArrowUp);
+        h.run_steps(1);
+    }
+    h.run_steps(8);
+    h.event(egui::Event::MouseWheel {
+        unit: egui::MouseWheelUnit::Point,
+        delta: egui::vec2(0.0, -600.0),
+        modifiers: egui::Modifiers::NONE,
+        phase: egui::TouchPhase::Move,
+        source: egui::MouseWheelSource::Unknown,
+    });
+    h.run_steps(8);
+}
+
+#[test]
+fn a_reopened_palette_shows_its_highlighted_row() {
+    let mut app = sample().app;
+    app.open_palette("");
+    let mut h = harness(app);
+    h.run_steps(3);
+    let before = h.get_by_label("Split down").rect().top();
+    wheel_the_palette_list_down(&mut h);
+    assert!(h.get_by_label("Split down").rect().top() < before - 100.0);
+    // Its own shortcut closes it, and opens it again.
+    h.key_press_modifiers(app_shortcut(), egui::Key::P);
+    h.run_steps(3);
+    assert!(!h.state().palette_open_for_test());
+    h.key_press_modifiers(app_shortcut(), egui::Key::P);
+    h.run_steps(8);
+    let after = h.get_by_label("Split down").rect().top();
+    assert!(
+        (after - before).abs() < 20.0,
+        "the list opened scrolled away from the highlight: {before} then {after}"
+    );
+}
+
+#[test]
+fn a_palette_swapped_in_for_find_or_connect_shows_its_highlighted_row() {
+    let mut s = sample();
+    for n in 0..40 {
+        s.app
+            .config
+            .add_session(None, &format!("spare-{n:02}"), target("10.0.0.1"))
+            .unwrap();
+    }
+    s.app.open_palette("");
+    let mut h = harness(s.app);
+    h.run_steps(3);
+    let before = h.get_by_label("Split down").rect().top();
+    h.key_press_modifiers(app_shortcut(), egui::Key::K);
+    h.run_steps(3);
+    wheel_the_palette_list_down(&mut h);
+    // The palette's shortcut puts it in place of Find or Connect.
+    h.key_press_modifiers(app_shortcut(), egui::Key::P);
+    h.run_steps(8);
+    let after = h.get_by_label("Split down").rect().top();
+    assert!(
+        (after - before).abs() < 20.0,
+        "the list opened scrolled away from the highlight: {before} then {after}"
+    );
+}
