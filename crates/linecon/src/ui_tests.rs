@@ -24987,6 +24987,410 @@ fn every_tab_stop_in_the_sidebar_is_a_control_with_a_name() {
     }
 }
 
+/// Closing the pane with the keyboard hands it to the pane that takes over the space, not to
+/// whichever pane is first in the tab (#912).
+#[test]
+fn closing_a_pane_gives_the_keyboard_to_the_pane_that_takes_its_space() {
+    let mut s = sample();
+    s.app.add_demo_tab("left", None, b"");
+    let left = s.app.focused_pane_for_test().unwrap();
+    let mut h = harness(s.app);
+    h.run_steps(3);
+    let ctx = h.ctx.clone();
+    let run = |h: &mut Harness<'static, App>, command| {
+        h.state_mut().run_command_for_test(&ctx, command);
+        h.run_steps(3);
+    };
+    h.state_mut().split_demo_named("middle", b"");
+    run(&mut h, crate::app::Command::NextPane);
+    let middle = h.state().focused_pane_for_test().unwrap();
+    h.state_mut().split_demo_named("right", b"");
+    run(&mut h, crate::app::Command::NextPane);
+    let right = h.state().focused_pane_for_test().unwrap();
+    assert!(left != middle && middle != right);
+    // A session that is down closes without the question.
+    h.state().set_pane_closed_for_test(right);
+    run(&mut h, crate::app::Command::ClosePane);
+    assert_eq!(h.state().pane_count(), 2);
+    assert_eq!(h.state().focused_pane_for_test(), Some(middle));
+}
+
+/// Marks that appear on a tab to the left widen it and push the rest of the row along. The open
+/// tab stays in view through that, unless the row had been scrolled away from it.
+#[test]
+fn the_open_tab_stays_in_view_when_another_tab_gains_marks() {
+    let mut app = App::new(location());
+    app.add_demo_tab("device", None, b"ready\r\n");
+    let pane = app.focused_pane_for_test().unwrap();
+    app.add_demo_tab("core-switch-07", None, b"");
+    let mut h = harness(app);
+    h.set_size(egui::vec2(420.0, 260.0));
+    h.run_steps(6);
+    let in_view = |h: &Harness<'static, App>| {
+        let list = h.get_by_label("All tabs").rect();
+        let closes = tab_close_buttons(h);
+        assert_eq!(closes.len(), 1, "{closes:?}");
+        assert!(
+            closes[0].right() <= list.left(),
+            "the open tab's close button {:?} is past the end of the row at {}",
+            closes[0],
+            list.left()
+        );
+    };
+    in_view(&h);
+    ring(&mut h, pane);
+    h.run_steps(6);
+    assert!(
+        h.query_by_label("bell").is_some(),
+        "no mark to make room for"
+    );
+    in_view(&h);
+}
+
+/// Scrolling the row away from the open tab is not undone by a mark arriving.
+#[test]
+fn a_row_scrolled_away_from_the_open_tab_stays_there() {
+    let mut app = App::new(location());
+    app.add_demo_tab("device", None, b"ready\r\n");
+    let pane = app.focused_pane_for_test().unwrap();
+    for n in 0..6 {
+        app.add_demo_tab(&format!("core-switch-{n:02}"), None, b"");
+    }
+    let mut h = harness(app);
+    h.set_size(egui::vec2(420.0, 260.0));
+    h.run_steps(8);
+    let list = h.get_by_label("All tabs").rect().center();
+    h.event(egui::Event::PointerMoved(list - egui::vec2(100.0, 0.0)));
+    h.event(egui::Event::MouseWheel {
+        unit: egui::MouseWheelUnit::Point,
+        delta: egui::vec2(4000.0, 0.0),
+        phase: egui::TouchPhase::Move,
+        source: egui::MouseWheelSource::Unknown,
+        modifiers: egui::Modifiers::NONE,
+    });
+    h.run_steps(30);
+    let first = |h: &Harness<'static, App>| h.get_by_label_contains("device, ").rect().left();
+    let before = first(&h);
+    assert!(
+        before > 0.0,
+        "the row did not scroll to its start: {before}"
+    );
+    ring(&mut h, pane);
+    h.run_steps(20);
+    assert!(h.query_by_label("bell").is_some(), "no mark arrived");
+    assert_eq!(first(&h), before, "the row jumped back to the open tab");
+}
+
+/// A tab row in the smallest window, stepped finely enough that a scroll takes several frames.
+fn narrow_row_in_slow_motion(app: App) -> Harness<'static, App> {
+    let mut h = Harness::builder()
+        .with_size(egui::vec2(420.0, 260.0))
+        .with_pixels_per_point(2.0)
+        .with_max_steps(8)
+        .with_step_dt(0.02)
+        .build_ui_state(|ui, app: &mut App| app.show(ui), app);
+    h.run_steps(30);
+    h
+}
+
+/// A second mark can arrive while the row is still scrolling to make up for the first.
+#[test]
+fn the_open_tab_stays_in_view_when_a_second_mark_lands_mid_scroll() {
+    let mut app = App::new(location());
+    app.add_demo_tab("device", None, b"ready\r\n");
+    let first = app.focused_pane_for_test().unwrap();
+    app.add_demo_tab("router", None, b"ready\r\n");
+    let second = app.focused_pane_for_test().unwrap();
+    app.add_demo_tab("core-switch-07", None, b"");
+    let mut h = narrow_row_in_slow_motion(app);
+    h.state_mut().device_sends_for_test(first, b"\x07rung\r\n");
+    h.run_steps(3);
+    h.state_mut().device_sends_for_test(second, b"\x07rung\r\n");
+    h.run_steps(40);
+    assert_eq!(h.query_all_by_label("bell").count(), 2, "no marks arrived");
+    let list = h.get_by_label("All tabs").rect();
+    let closes = tab_close_buttons(&h);
+    assert_eq!(closes.len(), 1, "{closes:?}");
+    assert!(
+        closes[0].right() <= list.left(),
+        "the open tab's close button {:?} is past the end of the row at {}",
+        closes[0],
+        list.left()
+    );
+}
+
+/// Scrolling by hand while the row is still following the open tab wins.
+#[test]
+fn a_hand_scroll_during_the_follow_wins() {
+    let mut app = App::new(location());
+    app.add_demo_tab("device", None, b"ready\r\n");
+    let first = app.focused_pane_for_test().unwrap();
+    app.add_demo_tab("router", None, b"ready\r\n");
+    let second = app.focused_pane_for_test().unwrap();
+    for n in 0..6 {
+        app.add_demo_tab(&format!("core-switch-{n:02}"), None, b"");
+    }
+    let mut h = narrow_row_in_slow_motion(app);
+    h.state_mut().device_sends_for_test(first, b"\x07rung\r\n");
+    h.run_steps(3);
+    let list = h.get_by_label("All tabs").rect().center();
+    h.event(egui::Event::PointerMoved(list - egui::vec2(100.0, 0.0)));
+    h.event(egui::Event::MouseWheel {
+        unit: egui::MouseWheelUnit::Point,
+        delta: egui::vec2(4000.0, 0.0),
+        phase: egui::TouchPhase::Move,
+        source: egui::MouseWheelSource::Unknown,
+        modifiers: egui::Modifiers::NONE,
+    });
+    h.run_steps(60);
+    let start = |h: &Harness<'static, App>| h.get_by_label_contains("device, ").rect().left();
+    let before = start(&h);
+    assert!(before > 0.0, "the hand scroll did not win: {before}");
+    h.state_mut().device_sends_for_test(second, b"\x07rung\r\n");
+    h.run_steps(40);
+    assert_eq!(h.query_all_by_label("bell").count(), 2, "no marks arrived");
+    assert_eq!(start(&h), before, "the row jumped back to the open tab");
+}
+
+/// Two panes side by side in the smallest window: each says which device it is in full, and
+/// the drag handle on the pane under the pointer does not cross out the letters.
+#[test]
+fn a_narrow_pane_names_its_device_in_full() {
+    fn flat<'a>(shape: &'a egui::Shape, out: &mut Vec<&'a egui::Shape>) {
+        match shape {
+            egui::Shape::Vec(v) => v.iter().for_each(|s| flat(s, out)),
+            other => out.push(other),
+        }
+    }
+    let mut s = sample();
+    s.app
+        .add_demo_tab("edge-router-01", Some(s.core_sw), SHOW_VERSION);
+    let mut h = harness(s.app);
+    h.state_mut().split_demo_named("core-switch-02", b"02>");
+    h.set_size(egui::vec2(420.0, 260.0));
+    h.run_steps(3);
+    // Over the first pane, so that its handle shows.
+    let strip = h.get_by_label("edge-router-01 pane").rect();
+    h.hover_at(egui::pos2(strip.center().x - 40.0, strip.bottom() + 60.0));
+    h.run_steps(3);
+
+    let mut shapes = Vec::new();
+    for clipped in &h.output().shapes {
+        flat(&clipped.shape, &mut shapes);
+    }
+    // The handle is the one small bar 32 wide in that pane's strip.
+    let handle = shapes
+        .iter()
+        .find_map(|s| match s {
+            egui::Shape::Rect(r)
+                if (r.rect.width() - 32.0).abs() < 0.5 && strip.contains(r.rect.center()) =>
+            {
+                Some(r.rect)
+            }
+            _ => None,
+        })
+        .expect("the handle shows");
+    for name in ["edge-router-01", "core-switch-02"] {
+        let strip = h.get_by_label(&format!("{name} pane")).rect();
+        let text = shapes
+            .iter()
+            .find_map(|s| match s {
+                egui::Shape::Text(t)
+                    if t.galley.text() == name && strip.contains(t.pos + egui::vec2(1.0, 1.0)) =>
+                {
+                    Some(t)
+                }
+                _ => None,
+            })
+            .expect("the name is in the strip");
+        assert!(!text.galley.elided, "{name} is cut short");
+        let letters = text.galley.mesh_bounds.translate(text.pos.to_vec2());
+        assert!(
+            !letters.intersects(handle),
+            "the handle {handle:?} crosses {name} at {letters:?}"
+        );
+    }
+}
+
+/// Stacked panes in the smallest window: a divider pushed to the end, by key or by mouse,
+/// still leaves each pane a line of its terminal, since typing goes on reaching it.
+#[test]
+fn a_stacked_divider_at_the_edge_leaves_each_pane_a_line() {
+    stacked_divider_at_the_edge(0, 24.0);
+}
+
+/// The same with the text made much larger: the line kept is one of that size.
+#[test]
+fn a_stacked_divider_at_the_edge_leaves_a_line_of_large_text() {
+    // A line of text this size, and the space around it, is well over 40 points.
+    stacked_divider_at_the_edge(20, 40.0);
+}
+
+fn stacked_divider_at_the_edge(larger: usize, line: f32) {
+    use crate::app::{Command, Direction};
+    let mut s = sample();
+    s.app
+        .add_demo_tab("edge-router-01", Some(s.core_sw), SHOW_VERSION);
+    let mut h = harness(s.app);
+    let ctx = h.ctx.clone();
+    let top = h.state().focused_pane_for_test().unwrap();
+    h.state_mut().split_demo_below("core-switch-02", b"02>");
+    h.run_steps(2);
+    h.state_mut().run_command_for_test(&ctx, Command::NextPane);
+    let bottom = h.state().focused_pane_for_test().unwrap();
+    assert_ne!(top, bottom);
+    for _ in 0..larger {
+        h.state_mut()
+            .run_command_for_test(&ctx, Command::BiggerText);
+    }
+    h.set_size(egui::vec2(420.0, 260.0));
+    h.run_steps(3);
+
+    let check = |h: &Harness<'static, App>, how: &str| {
+        for pane in [top, bottom] {
+            let rect = h.state().terminal_rect_for_test(&h.ctx, pane).unwrap();
+            assert!(
+                rect.height() >= line && rect.bottom() <= 261.0,
+                "{how}: a terminal is {rect:?}"
+            );
+        }
+    };
+    for direction in [Direction::Up, Direction::Down] {
+        for _ in 0..20 {
+            h.state_mut()
+                .run_command_for_test(&ctx, Command::MoveDivider(direction));
+            h.run_steps(1);
+        }
+        check(&h, "by key");
+    }
+    for edge in [0.0, 259.0] {
+        let strip = h.get_by_label("core-switch-02 pane").rect();
+        let divider = egui::pos2(strip.left() + 40.0, strip.top() - 0.5);
+        h.drag_at(divider);
+        h.run_steps(1);
+        h.hover_at(egui::pos2(divider.x, edge));
+        h.run_steps(1);
+        h.drop_at(egui::pos2(divider.x, edge));
+        h.run_steps(3);
+        check(&h, "by mouse");
+    }
+}
+
+/// A checkbox with long words wraps them in a narrow settings sheet instead of running
+/// past its edge, for the global settings and for one session's.
+#[test]
+fn settings_checkboxes_wrap_in_a_narrow_sheet() {
+    use egui_kittest::kittest::NodeT;
+    let mut cut = Vec::new();
+    for session in [false, true] {
+        let s = sample();
+        let core_sw = s.core_sw;
+        let mut h = small_harness(s.app);
+        h.run_steps(3);
+        if session {
+            h.state_mut().inspect(core_sw);
+        } else {
+            h.state_mut().inspect_root_for_test();
+        }
+        h.run_steps(4);
+        for section in ["Connection", "Terminal", "Logging", "SSH"] {
+            h.get_by_label(section).click();
+            h.run_steps(4);
+            let ctx = h.ctx.clone();
+            let sheet = h
+                .state()
+                .settings_sheet_rect_for_test(&ctx)
+                .expect("no sheet");
+            for node in h.query_all_by_role(egui::accesskit::Role::CheckBox) {
+                let rect = node.rect();
+                if rect.right() > sheet.right() - 16.0 {
+                    let name = node.accesskit_node().label().unwrap_or_default();
+                    cut.push(format!("session={session} {section}: {name} {rect:?}"));
+                }
+            }
+        }
+    }
+    assert!(cut.is_empty(), "cut off at the right:\n{}", cut.join("\n"));
+}
+
+/// The source tag and "×" beside a checkbox never lie over it or pass the sheet's edge, at
+/// any window width, for a value inherited from a folder with a long name and for one set
+/// on the session.
+#[test]
+fn settings_tags_stay_clear_of_their_checkboxes_at_every_width() {
+    use egui_kittest::kittest::NodeT;
+    let mut wrong = Vec::new();
+    for own in [false, true] {
+        for width in (420..=900).step_by(10) {
+            let mut app = App::new(location());
+            let c = &mut app.config;
+            let folder = c
+                .add_folder(None, "Core switches in building four, west")
+                .unwrap();
+            let id = c
+                .add_session(Some(folder), "core-sw1", target("10.20.0.2"))
+                .unwrap();
+            let o = c.overrides_mut(if own { id } else { folder }).unwrap();
+            o.copy_on_select = Some(true);
+            o.plain_colours = Some(true);
+            o.notify_words = Some(true);
+            o.notify_system = Some(true);
+            o.highlight_keywords = Some(true);
+            o.logging = Some(true);
+            o.log_append = Some(true);
+            o.log_raw = Some(true);
+            o.legacy_algorithms = Some(true);
+            o.auto_reconnect = Some(true);
+            app.inspect(id);
+            let mut h = Harness::builder()
+                .with_size(egui::vec2(width as f32, 720.0))
+                .with_max_steps(8)
+                .build_ui_state(|ui, app: &mut App| app.show(ui), app);
+            h.run_steps(4);
+            for section in ["Connection", "Terminal", "Logging", "SSH"] {
+                h.get_by_label(section).click();
+                h.run_steps(4);
+                let ctx = h.ctx.clone();
+                let sheet = h
+                    .state()
+                    .settings_sheet_rect_for_test(&ctx)
+                    .expect("no sheet");
+                let boxes: Vec<_> = h
+                    .query_all_by_role(egui::accesskit::Role::CheckBox)
+                    .map(|n| (n.accesskit_node().label().unwrap_or_default(), n.rect()))
+                    .collect();
+                let tags = h
+                    .query_all_by_label_contains("from ")
+                    .chain(h.query_all_by_label("set here"))
+                    .chain(h.query_all_by_label("×"));
+                for node in tags {
+                    let rect = node.rect();
+                    let tag = node
+                        .accesskit_node()
+                        .label()
+                        .or_else(|| node.accesskit_node().value())
+                        .unwrap_or_default();
+                    let at = format!("own={own} width={width} {section}: {tag} {rect:?}");
+                    if rect.right() > sheet.right() - 16.0 {
+                        wrong.push(format!("past the edge: {at}"));
+                    }
+                    for (name, b) in &boxes {
+                        if rect.shrink(1.0).intersects(*b) {
+                            wrong.push(format!("over {name:?} {b:?}: {at}"));
+                        }
+                    }
+                }
+            }
+        }
+    }
+    assert!(
+        wrong.is_empty(),
+        "{} wrong, first ones:\n{}",
+        wrong.len(),
+        wrong[..wrong.len().min(20)].join("\n")
+    );
+}
+
 /// Tab from the jump host field goes into its suggestions, Enter picks one, and Tab goes on
 /// through the rest of the sheet to Done.
 #[test]
