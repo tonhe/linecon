@@ -73,7 +73,9 @@ connects only where you tell it to, plus GitHub if you agree to update checks.
 
 Run `linecon` with no arguments for the window, or with arguments for a command-line
 client (`linecon --help` lists them). On Windows the command line is `linecon-cli`. A file named `linecon.portable` next to the binary
-keeps config, known hosts and logs in a `linecon-data` folder beside it.
+keeps config, known hosts and logs in a `linecon-data` folder beside it. A copy installed with winget
+does not use it, because an upgrade replaces the program's folder: its files are in your user folder, and
+`winget upgrade tonhe.linecon0` updates it.
 
 Sessions can be browsed in the sidebar or in the session manager window. The View menu has "Sessions in Sidebar" and "Sessions in Separate Window" (the one in use is marked), and the palette
 can switch too. The session manager removes the sidebar altogether, and the sidebar items in the View menu are greyed out then. Items that need a session (Reconnect, Send Break, Split and so on) are greyed out until one is open, and File Browser until the session is SSH.
@@ -163,6 +165,7 @@ inherited settings come along, usernames and key paths only if you ask, and pass
 Only one window can save the settings. A second window shows a notice across the top, can still open saved sessions, and
 checks every few seconds (or on "Try again") whether the first has closed. When it takes over, it reads the settings
 file again. If it has changes made while it could not save, it waits for "Reload settings" before dropping them.
+Until then it can use saved passwords but not save, change or remove them.
 
 If the settings file has a mistake in it, linecon0 says so across the top instead of showing an empty first-run window.
 The file name, line and column are shown with the parser's message. The sessions are still in the file, and nothing is
@@ -184,7 +187,7 @@ instruct the agent, so everything is opt-in:
 - Each pane starts with no access, and you grant it one pane at a time from the palette. No mode is ever saved, and
   agents have no way to change one.
 - Read lets an agent see the pane. Ask also lets it propose input, and you approve, edit or deny each proposal with the
-  mouse. The box shows the line and byte count, and Approve stays off until the end of a long text has been scrolled into view. While editing, the count follows the edited text, Send edited follows the same rule, and opening the editor after reading to the end keeps the end in view. When one proposal takes the place of another, Approve stays off for half a second so a click meant for the first cannot approve the second. Proposals expire after five minutes or on disconnect. The text area fills the card width, so its scroll bar stays at the card edge.
+  mouse. The box shows the line and byte count, and Approve stays off until the end of a long text has been scrolled into view. Edit text puts the keyboard in the text, at its end once you have read that far and at its start before that. While editing, the count follows the edited text, Send edited follows the same rule, and opening the editor after reading to the end keeps the end in view. When one proposal takes the place of another, Approve stays off for half a second so a click meant for the first cannot approve the second. Proposals expire after five minutes or on disconnect. The text area fills the card width, so its scroll bar stays at the card edge.
 - Every agent call, reads and refused calls included, is added to `agent-log.jsonl` in the settings folder, one JSON object per line. Each entry carries the time. Text sent at a password prompt is not kept, and the log starts over at 10 MiB.
   It records what was proposed, sent and decided, and that a screen was read, never what was on it.
   Values after words such as `password`, `secret`, `key-string` and `community` are written as `<redacted>`.

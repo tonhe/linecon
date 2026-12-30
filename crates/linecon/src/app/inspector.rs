@@ -153,7 +153,9 @@ pub(super) fn target_editor(
             );
         } else {
             ui.horizontal_wrapped(|ui| {
+                let mut slots = Slots::default();
                 for port in &ports {
+                    slots.take(ui, Slots::named(&port.name));
                     if ui
                         .selectable_label(target.line == port.name, &port.label)
                         .clicked()
@@ -172,6 +174,9 @@ pub(super) fn target_editor(
                     .size(12.0)
                     .color(chrome.muted),
             );
+        } else {
+            // What comes after keeps its id, and the keyboard, when the line shows.
+            ui.skip_ahead_auto_ids(1);
         }
         changed |= ui
             .add(
@@ -1295,8 +1300,13 @@ fn log_folder_row(
     // The whole path, wrapped, so a long one is never cut off by the field.
     ui.add(egui::Label::new(RichText::new(shown).size(12.0).weak()).wrap());
     let id = egui::Id::unique("linecon-log-folder-problem");
-    if let Some(problem) = cached_log_folder_problem(ui.ctx(), id, shown, log_folder_problem) {
-        ui.label(RichText::new(problem).size(12.0).color(chrome.danger));
+    // The answer comes and goes on its own. Without it the line's id is still taken, so the
+    // rows below keep theirs, and the keyboard with them.
+    match cached_log_folder_problem(ui.ctx(), id, shown, log_folder_problem) {
+        Some(problem) => {
+            ui.label(RichText::new(problem).size(12.0).color(chrome.danger));
+        }
+        None => ui.skip_ahead_auto_ids(1),
     }
     changed
 }
@@ -2051,6 +2061,78 @@ enum NewSessionOutcome {
     Cancel,
 }
 
+/// What gets the keyboard next in the list of imported colour schemes.
+#[derive(PartialEq)]
+pub(super) enum SchemeFocus {
+    /// "Open themes folder", above the list.
+    Folder,
+    /// The field for a new name.
+    Name,
+    /// "Rename" on this scheme's row.
+    Rename(String),
+    /// "Remove" on this scheme's row.
+    Remove(String),
+    /// "Keep", in the question about a scheme that is in use.
+    Keep,
+}
+
+/// The line of a saved secret in a login's form.
+#[derive(PartialEq)]
+pub(super) enum SecretLine {
+    Password,
+    KeyPassphrase,
+}
+
+/// Adds a control that takes over the keyboard from one that is gone, and gives it the keyboard
+/// if `wanted`. The Enter that made the other one go is not for this one, so for as long as it
+/// keeps the keyboard it was given, a held key and a quick second press do nothing to it.
+/// `place` tells the control from others that can be given the keyboard.
+fn add_with_focus(
+    ui: &mut Ui,
+    place: impl std::hash::Hash + std::fmt::Debug,
+    wanted: bool,
+    add: impl FnOnce(&mut Ui) -> egui::Response,
+) -> egui::Response {
+    let state = egui::Id::unique(("linecon-given-keyboard", place));
+    let given: Option<egui::Id> = ui.data(|d| d.get_temp(state));
+    let held = given.and_then(|id| {
+        if ui.memory(|m| m.has_focus(id)) {
+            Some(super::cards::hold_back_answer_keys(ui.ctx(), state, ""))
+        } else {
+            ui.data_mut(|d| d.remove::<egui::Id>(state));
+            None
+        }
+    });
+    let response = add(ui);
+    drop(held);
+    if wanted {
+        response.request_focus();
+        response.scroll_to_me(None);
+        ui.data_mut(|d| d.insert_temp(state, response.id));
+    }
+    response
+}
+
+/// Remembers that a saved secret's control has the keyboard, and whether the secret was saved.
+fn note_secret_keyboard(ui: &Ui, place: (&'static str, Id), saved: bool, control: &egui::Response) {
+    if control.has_focus() {
+        let state = egui::Id::unique(("linecon-secret-keyboard", place));
+        ui.data_mut(|d| d.insert_temp(state, (control.id, saved)));
+    }
+}
+
+/// Whether the control that has the keyboard is gone because the secret has been saved or
+/// forgotten since. That can come a while after the button was pressed.
+fn secret_changed_under_keyboard(ui: &Ui, place: (&'static str, Id), saved: bool) -> bool {
+    let state = egui::Id::unique(("linecon-secret-keyboard", place));
+    let last = ui.data_mut(|d| {
+        let last = d.get_temp::<(egui::Id, bool)>(state);
+        d.remove::<(egui::Id, bool)>(state);
+        last
+    });
+    last.is_some_and(|(id, was)| was != saved && ui.memory(|m| m.has_focus(id)))
+}
+
 impl App {
     /// The sections the sheet offers for this target, in order: a session has SSH only
     /// when it is an SSH session and Serial only when it is a serial session (#299).
@@ -2410,11 +2492,18 @@ impl App {
             .map(|t| t.name.clone())
             .filter(|n| !built_in.contains(n))
             .collect();
+        // A button pressed from the keyboard is gone in the next frame, so what takes its place
+        // is given the keyboard then.
+        let focus = self.scheme_focus.take();
         ui.add_space(8.0);
         ui.separator();
         flow_row(ui, |ui| {
             ui.label(RichText::new("Imported colour schemes").strong());
-            if ui.button("Open themes folder").clicked() {
+            let wanted = focus == Some(SchemeFocus::Folder);
+            let open = add_with_focus(ui, "themes folder", wanted, |ui| {
+                ui.button("Open themes folder")
+            });
+            if open.clicked() {
                 let dir = self.location.themes_dir();
                 let _ = std::fs::create_dir_all(&dir);
                 self.reveal(&dir);
@@ -2443,11 +2532,20 @@ impl App {
                 used.join(", ")
             ));
             ui.horizontal(|ui| {
-                if ui.button("Remove scheme").clicked() {
+                let yes = ui.button("Remove scheme");
+                if yes.clicked() {
                     self.remove_imported_theme(&name);
+                    if yes.has_focus() {
+                        self.scheme_focus = Some(self.focus_after_removing(&name));
+                    }
                 }
-                if ui.button("Keep").clicked() {
+                let wanted = focus == Some(SchemeFocus::Keep);
+                let keep = add_with_focus(ui, "keep scheme", wanted, |ui| ui.button("Keep"));
+                if keep.clicked() {
                     self.pending_theme_removal = None;
+                    if keep.has_focus() {
+                        self.scheme_focus = Some(SchemeFocus::Remove(name.clone()));
+                    }
                 }
             });
         }
@@ -2463,11 +2561,14 @@ impl App {
                 if editing {
                     let mut cancel = false;
                     if let Some((_, typed)) = self.renaming_theme.as_mut() {
-                        let field = ui.add(
-                            TextEdit::singleline(typed)
-                                .desired_width(180.0)
-                                .hint_text("New name"),
-                        );
+                        let wanted = focus == Some(SchemeFocus::Name);
+                        let field = add_with_focus(ui, "scheme name", wanted, |ui| {
+                            ui.add(
+                                TextEdit::singleline(typed)
+                                    .desired_width(180.0)
+                                    .hint_text("New name"),
+                            )
+                        });
                         field.widget_info(|| {
                             egui::WidgetInfo::labeled(
                                 egui::Role::TextInput,
@@ -2476,39 +2577,80 @@ impl App {
                             )
                         });
                         let enter = field.lost_focus() && ui.input(|i| i.key_pressed(Key::Enter));
-                        if ui.button("Save name").clicked() || enter {
-                            save = Some((name.clone(), typed.clone()));
+                        let save_name = ui.button("Save name");
+                        if save_name.clicked() || enter {
+                            let keyboard = enter || save_name.has_focus();
+                            save = Some((name.clone(), typed.clone(), keyboard));
                         }
-                        cancel = ui.button("Cancel").clicked();
+                        let button = ui.button("Cancel");
+                        cancel = button.clicked();
+                        if cancel && button.has_focus() {
+                            self.scheme_focus = Some(SchemeFocus::Rename(name.clone()));
+                        }
                     }
                     if cancel {
                         self.renaming_theme = None;
                     }
                 } else {
                     ui.label(name);
-                    if ui.button("Rename").clicked() {
-                        rename = Some(name.clone());
+                    let wanted = matches!(&focus, Some(SchemeFocus::Rename(n)) if n == name);
+                    let button = add_with_focus(ui, ("rename scheme", name), wanted, |ui| {
+                        ui.button("Rename")
+                    });
+                    if button.clicked() {
+                        rename = Some((name.clone(), button.has_focus()));
                     }
-                    if ui.button("Remove").clicked() {
-                        remove = Some(name.clone());
+                    let wanted = matches!(&focus, Some(SchemeFocus::Remove(n)) if n == name);
+                    let button = add_with_focus(ui, ("remove scheme", name), wanted, |ui| {
+                        ui.button("Remove")
+                    });
+                    if button.clicked() {
+                        remove = Some((name.clone(), button.has_focus()));
                     }
                 }
             });
         }
-        if let Some(name) = rename {
+        if let Some((name, keyboard)) = rename {
             self.renaming_theme = Some((name.clone(), name));
-        }
-        if let Some((old, new)) = save {
-            self.rename_imported_theme(&old, &new);
-        }
-        if let Some(name) = remove {
-            if self.theme_users(&name) == (0, 0, false) {
-                self.remove_imported_theme(&name);
-            } else {
-                self.pending_theme_removal = Some(name);
+            if keyboard {
+                self.scheme_focus = Some(SchemeFocus::Name);
             }
         }
+        if let Some((old, new, keyboard)) = save {
+            self.rename_imported_theme(&old, &new);
+            if keyboard {
+                // A name that was refused leaves the scheme under its old one.
+                let kept = self.themes.iter().any(|t| t.name == old);
+                let name = if kept { old } else { new.trim().to_string() };
+                self.scheme_focus = Some(SchemeFocus::Rename(name));
+            }
+        }
+        if let Some((name, keyboard)) = remove {
+            let focus = if self.theme_users(&name) == (0, 0, false) {
+                self.remove_imported_theme(&name);
+                self.focus_after_removing(&name)
+            } else {
+                self.pending_theme_removal = Some(name);
+                SchemeFocus::Keep
+            };
+            if keyboard {
+                self.scheme_focus = Some(focus);
+            }
+        }
+        if self.scheme_focus.is_some() {
+            ui.ctx().request_repaint();
+        }
         false
+    }
+
+    /// Where the keyboard goes once the scheme `name` was asked to go. Its row is still there
+    /// if the file could not be removed.
+    fn focus_after_removing(&self, name: &str) -> SchemeFocus {
+        if self.themes.iter().any(|t| t.name == name) {
+            SchemeFocus::Remove(name.to_string())
+        } else {
+            SchemeFocus::Folder
+        }
     }
 
     /// Asks for a new session. Nothing exists until it is saved.
@@ -2521,14 +2663,19 @@ impl App {
         let name_id = egui::Id::unique("linecon-new-session-name");
         let folders = folder_choices(&self.config.nodes);
         let mut outcome = None;
+        // While the question about a typed password is over the dialog, keys are its.
+        let asking = matches!(
+            self.unsaved_password_ask,
+            Some((_, AfterPasswordAnswer::SaveNewSession { .. }))
+        );
         // Read first: the modal takes Escape for itself. A list that is open gets it instead.
         let list_open = egui::Popup::is_any_open(ctx);
-        let cancel_key = !list_open && ctx.input(|i| i.key_pressed(Key::Escape));
+        let cancel_key = !asking && !list_open && ctx.input(|i| i.key_pressed(Key::Escape));
         // Enter on a button means that button, and in an open list means its choice.
         let in_a_field = ctx
             .memory(|m| m.focused())
             .is_some_and(|id| TextEdit::load_state(ctx, id).is_some());
-        let enter = in_a_field && !list_open && ctx.input(|i| i.key_pressed(Key::Enter));
+        let enter = !asking && in_a_field && !list_open && ctx.input(|i| i.key_pressed(Key::Enter));
         let screen_height = ctx.content_rect().height();
         super::overlays::window_dialog(ctx, egui::Id::unique("linecon-new-session")).show(
             ctx,
@@ -2630,38 +2777,70 @@ impl App {
                 }
             }
             Some(choice) => {
-                // Logins made here and then not chosen are not wanted either.
-                for id in &draft.made_logins {
-                    if draft.login != Some(*id) {
-                        self.forget_login(*id);
+                let connect = matches!(choice, NewSessionOutcome::SaveAndConnect);
+                // Only a login made here has a password box in this dialog, and a serial
+                // session signs in to nothing.
+                let unsaved = draft.login.filter(|id| {
+                    draft.target.protocol != Protocol::Serial
+                        && draft.made_logins.contains(id)
+                        && self.password_drafts.get(id).is_some_and(|p| !p.is_empty())
+                });
+                self.new_session = Some(draft);
+                match unsaved {
+                    Some(id) => {
+                        let then = AfterPasswordAnswer::SaveNewSession { connect };
+                        self.unsaved_password_ask = Some((id, then));
+                        ctx.request_repaint();
                     }
+                    None => self.save_new_session(connect),
                 }
-                let name = draft.name.trim();
-                let name = if !name.is_empty() {
-                    name.to_string()
-                } else if draft.target.protocol == Protocol::Serial {
-                    draft.target.line.clone()
-                } else {
-                    draft.target.host.clone()
-                };
-                if let Some(id) = self.config.add_session(draft.parent, &name, draft.target) {
-                    if let Some(o) = self.config.overrides_mut(id) {
-                        o.identity = draft.login;
-                    }
-                    self.reveal_in_tree(id);
-                    self.dirty = true;
-                    self.save_if_needed();
-                    if self.save_error.is_none() && self.can_save() {
-                        let place = draft
-                            .parent
-                            .and_then(|id| folders.iter().find(|(f, _)| *f == id))
-                            .map_or("the top level", |(_, path)| path.as_str());
-                        self.info = Some(format!("Saved {name} to {place}."));
-                    }
-                    if matches!(choice, NewSessionOutcome::SaveAndConnect) {
-                        self.open_saved(id);
-                    }
-                }
+            }
+        }
+        if asking {
+            self.unsaved_password_overlay(ctx, chrome);
+        }
+    }
+
+    /// Adds the session the New session dialog holds, and closes the dialog.
+    fn save_new_session(&mut self, connect: bool) {
+        let Some(draft) = self.new_session.take() else {
+            return;
+        };
+        // A serial line logs in to nothing, whatever was picked before the protocol.
+        let login = draft
+            .login
+            .filter(|_| draft.target.protocol != Protocol::Serial);
+        // Logins made here and then not chosen are not wanted either.
+        for id in &draft.made_logins {
+            if login != Some(*id) {
+                self.forget_login(*id);
+            }
+        }
+        let folders = folder_choices(&self.config.nodes);
+        let name = draft.name.trim();
+        let name = if !name.is_empty() {
+            name.to_string()
+        } else if draft.target.protocol == Protocol::Serial {
+            draft.target.line.clone()
+        } else {
+            draft.target.host.clone()
+        };
+        if let Some(id) = self.config.add_session(draft.parent, &name, draft.target) {
+            if let Some(o) = self.config.overrides_mut(id) {
+                o.identity = login;
+            }
+            self.reveal_in_tree(id);
+            self.dirty = true;
+            self.save_if_needed();
+            if self.save_error.is_none() && self.can_save() {
+                let place = draft
+                    .parent
+                    .and_then(|id| folders.iter().find(|(f, _)| *f == id))
+                    .map_or("the top level", |(_, path)| path.as_str());
+                self.info = Some(format!("Saved {name} to {place}."));
+            }
+            if connect {
+                self.open_saved(id);
             }
         }
     }
@@ -2744,13 +2923,17 @@ impl App {
                 if undo {
                     if let Some(gone) = self.removed_snippet.take() {
                         list.insert(gone.index.min(list.len()), gone.snippet);
+                        self.snippet_moves += 1;
                         changed = true;
                     }
                 }
             }
         }
         let mut remove = None;
+        let moves = self.snippet_moves;
         for (index, snippet) in list.iter_mut().enumerate() {
+            // Not from the layout: the "Deleted" line comes and goes above these boxes.
+            let id = |part| egui::Id::unique(("snippet box", target, moves, index, part));
             ui.push_id(("snippet", index), |ui| {
                 if index > 0 {
                     ui.add_space(4.0);
@@ -2774,7 +2957,11 @@ impl App {
                         remove = Some(index);
                     }
                     let response = ui
-                        .add(TextEdit::singleline(&mut snippet.name).desired_width(f32::INFINITY))
+                        .add(
+                            TextEdit::singleline(&mut snippet.name)
+                                .id(id("name"))
+                                .desired_width(f32::INFINITY),
+                        )
                         .labelled_by(label);
                     changed |= response.changed();
                     if added == Some(index) {
@@ -2797,6 +2984,7 @@ impl App {
                 changed |= ui
                     .add(
                         TextEdit::multiline(&mut snippet.text)
+                            .id(id("command"))
                             .font(egui::TextStyle::Monospace)
                             .hint_text("show version")
                             .desired_rows(1)
@@ -2808,6 +2996,7 @@ impl App {
         }
         if let Some(index) = remove {
             let snippet = list.remove(index);
+            self.snippet_moves += 1;
             self.removed_snippet = Some(RemovedSnippet {
                 target,
                 index,
@@ -2988,6 +3177,7 @@ impl App {
                 let id = self.config.add_identity("New login", "");
                 draft.made_logins.push(id);
                 draft.login = Some(id);
+                self.focus_new_login = Some(id);
                 self.dirty = true;
             }
         });
@@ -3074,7 +3264,10 @@ impl App {
     pub(super) fn prune_blank_logins(&mut self, keep: Option<Id>) {
         let made = std::mem::take(&mut self.fresh_logins);
         for id in made {
-            let blank = self.config.identity(id).is_some_and(|i| i.is_blank());
+            let blank = self
+                .config
+                .identity(id)
+                .is_some_and(|i| i.is_blank() && !self.secrets.saving(&i.secret_key()));
             if Some(id) == keep {
                 self.fresh_logins.push(id);
             } else if blank {
@@ -3085,18 +3278,17 @@ impl App {
         }
     }
 
-    /// Removes a login and any password or key passphrase saved for it.
+    /// Removes a login and any password or key passphrase saved for it. Where saved passwords
+    /// must stay as they are, only the login itself goes.
     fn forget_login(&mut self, id: Id) {
         if let Some(identity) = self.config.identity(id).cloned() {
-            if identity.has_password {
-                let _ = self.vault.lock().unwrap().remove(&identity.secret_key());
+            let (password, passphrase) =
+                (identity.secret_key(), identity.key_passphrase_secret_key());
+            if identity.has_password || self.secrets.saving(&password) {
+                self.drop_secret(password);
             }
-            if identity.has_key_passphrase {
-                let _ = self
-                    .vault
-                    .lock()
-                    .unwrap()
-                    .remove(&identity.key_passphrase_secret_key());
+            if identity.has_key_passphrase || self.secrets.saving(&passphrase) {
+                self.drop_secret(passphrase);
                 crate::key_passphrases::forget(&identity.key_file);
             }
         }
@@ -3111,6 +3303,7 @@ impl App {
         };
         ui.push_id(("identity-form", id), |ui| {
             let mut edited = identity.clone();
+            let read_only = self.passwords_read_only().is_some();
             let field = |ui: &mut Ui, label: &str, value: &mut String, hint: &str| {
                 let label = ui
                     .label(RichText::new(label).size(12.0).color(chrome.muted))
@@ -3169,7 +3362,25 @@ impl App {
                 // would move as somebody goes to click one.
                 let problem = self.key_checks.problem(&edited.key_file, ui.ctx());
                 ui.label(RichText::new(problem.unwrap_or_default()).color(chrome.warning));
+            } else {
+                // Without the line its id is still taken, so the rows below keep theirs,
+                // and the keyboard with them.
+                ui.skip_ahead_auto_ids(1);
             }
+            // A saved secret's line changes once it is saved or forgotten, so what is there by then
+            // gets the keyboard. A question about the vault's passphrase comes first.
+            let focus = if self.unlock.is_none() {
+                self.secret_focus.take_if(|(login, _)| *login == id)
+            } else {
+                None
+            };
+            let focus = focus.map(|(_, line)| line);
+            let key_place = ("passphrase", id);
+            let key_gone =
+                secret_changed_under_keyboard(ui, key_place, identity.has_key_passphrase);
+            let password_place = ("password", id);
+            let password_changed =
+                secret_changed_under_keyboard(ui, password_place, identity.has_password);
             let mut forget_key = false;
             if identity.has_key_passphrase {
                 ui.horizontal(|ui| {
@@ -3178,12 +3389,26 @@ impl App {
                         RichText::new(format!("Key passphrase saved in {location}"))
                             .color(chrome.success),
                     );
-                    forget_key = ui.button("Forget passphrase").clicked();
+                    let wanted = focus == Some(SecretLine::KeyPassphrase);
+                    let button = add_with_focus(ui, ("forget passphrase", id), wanted, |ui| {
+                        ui.button("Forget passphrase")
+                    });
+                    note_secret_keyboard(ui, key_place, true, &button);
+                    forget_key = button.clicked();
+                    if forget_key && button.has_focus() {
+                        self.secret_focus = Some((id, SecretLine::KeyPassphrase));
+                    }
                 });
+            } else {
+                ui.skip_ahead_auto_ids(1);
             }
-            changed |= ui
-                .checkbox(&mut edited.use_agent, "Use SSH agent")
-                .changed();
+            // The passphrase's line goes with it, and this is the next thing below.
+            let wanted = (key_gone || focus == Some(SecretLine::KeyPassphrase))
+                && !identity.has_key_passphrase;
+            let agent = add_with_focus(ui, ("agent", id), wanted, |ui| {
+                ui.checkbox(&mut edited.use_agent, "Use SSH agent")
+            });
+            changed |= agent.changed();
             let label = ui
                 .label(RichText::new("Password").size(12.0).color(chrome.muted))
                 .id;
@@ -3192,18 +3417,29 @@ impl App {
                 ui.horizontal(|ui| {
                     let location = self.vault.lock().unwrap().location();
                     ui.label(RichText::new(format!("Saved in {location}")).color(chrome.success));
-                    forget = ui.button("Forget").clicked();
+                    let wanted = password_changed || focus == Some(SecretLine::Password);
+                    let button = add_with_focus(ui, ("forget password", id), wanted, |ui| {
+                        ui.button("Forget")
+                    });
+                    note_secret_keyboard(ui, password_place, true, &button);
+                    forget = button.clicked();
+                    if forget && button.has_focus() {
+                        self.secret_focus = Some((id, SecretLine::Password));
+                    }
                 });
             } else {
                 let draft = self.password_drafts.entry(id).or_default();
-                let response = ui
-                    .add(
+                let wanted = password_changed || focus == Some(SecretLine::Password);
+                let response = add_with_focus(ui, ("password", id), wanted, |ui| {
+                    ui.add(
                         TextEdit::singleline(&mut **draft)
                             .password(true)
                             .hint_text("Not saved: ask each time")
                             .desired_width(f32::INFINITY),
                     )
-                    .labelled_by(label);
+                })
+                .labelled_by(label);
+                note_secret_keyboard(ui, password_place, false, &response);
                 let enter = response.lost_focus() && ui.input(|i| i.key_pressed(Key::Enter));
                 let can_save = !draft.is_empty();
                 let mut save = egui::Button::new("Save password");
@@ -3211,19 +3447,32 @@ impl App {
                     save = save.fill(chrome.accent);
                 }
                 let pressed = ui.horizontal(|ui| {
-                    let pressed = ui.add_enabled(can_save, save).clicked();
+                    let button = ui.add_enabled(can_save, save);
+                    let pressed = button.clicked();
+                    if pressed && button.has_focus() {
+                        self.secret_focus = Some((id, SecretLine::Password));
+                    }
                     if can_save {
                         ui.label(RichText::new("Not saved yet").color(chrome.warning));
                     }
                     pressed
                 });
+                if enter && can_save {
+                    self.secret_focus = Some((id, SecretLine::Password));
+                }
                 if pressed.inner || (enter && can_save) {
                     if let Some(password) = self.password_drafts.remove(&id) {
                         self.save_password(id, password, None);
                     }
                 }
             }
-            if forget {
+            // The unlock question asks for a frame itself when it closes.
+            if self.unlock.is_none() && self.secret_focus.as_ref().is_some_and(|(l, _)| *l == id) {
+                ui.ctx().request_repaint();
+            }
+            if forget && read_only {
+                self.forget_secret(ThenForget::Password(id));
+            } else if forget {
                 if self.vault.lock().unwrap().is_locked() {
                     self.unlock = Some(Unlock {
                         then_forget: Some(ThenForget::Password(id)),
@@ -3233,12 +3482,14 @@ impl App {
                         )
                     });
                 } else {
-                    let _ = self.vault.lock().unwrap().remove(&identity.secret_key());
+                    self.drop_secret(identity.secret_key());
                     edited.has_password = false;
                     changed = true;
                 }
             }
-            if forget_key {
+            if forget_key && read_only {
+                self.forget_secret(ThenForget::KeyPassphrase(id));
+            } else if forget_key {
                 // The copy in memory needs no unlock to go.
                 crate::key_passphrases::forget(&identity.key_file);
                 if self.vault.lock().unwrap().is_locked() {
@@ -3250,11 +3501,7 @@ impl App {
                         )
                     });
                 } else {
-                    let _ = self
-                        .vault
-                        .lock()
-                        .unwrap()
-                        .remove(&identity.key_passphrase_secret_key());
+                    self.drop_secret(identity.key_passphrase_secret_key());
                     crate::key_passphrases::forget(&identity.key_file);
                     edited.has_key_passphrase = false;
                     changed = true;
@@ -3263,14 +3510,7 @@ impl App {
             // A saved passphrase belongs to the key file it opened, so a new key file
             // drops it. While locked it is removed once saved passwords are unlocked.
             if edited.key_file != identity.key_file && identity.has_key_passphrase {
-                let key = identity.key_passphrase_secret_key();
-                if self.vault.lock().unwrap().is_locked() {
-                    if !self.stale_key_passphrases.contains(&key) {
-                        self.stale_key_passphrases.push(key);
-                    }
-                } else {
-                    let _ = self.vault.lock().unwrap().remove(&key);
-                }
+                self.drop_secret(identity.key_passphrase_secret_key());
                 edited.has_key_passphrase = false;
             }
             if changed {
@@ -3367,11 +3607,14 @@ impl App {
     }
 
     /// Removes a login and its saved password, once the vault is open to remove it from.
-    fn delete_login(&mut self, id: Id) {
+    pub(super) fn delete_login(&mut self, id: Id) {
         let Some(identity) = self.config.identity(id).cloned() else {
             return;
         };
-        if (identity.has_password || identity.has_key_passphrase)
+        let saving = self.secrets.saving(&identity.secret_key())
+            || self.secrets.saving(&identity.key_passphrase_secret_key());
+        if (identity.has_password || identity.has_key_passphrase || saving)
+            && self.passwords_read_only().is_none()
             && self.vault.lock().unwrap().is_locked()
         {
             self.error =
@@ -3575,6 +3818,9 @@ impl App {
         );
         if confirmed {
             self.forget_key_ask = None;
+            // The button that asked goes away once the key is forgotten, so the keyboard goes
+            // to the section list, as it does for any control that is no longer there.
+            self.sheet_focus = self.sheet_focus.map(|_| egui::Id::NULL);
             let Some(store) = self.known_hosts.clone() else {
                 return;
             };
@@ -3753,10 +3999,10 @@ impl App {
 }
 
 impl App {
-    /// The question before the settings sheet closes with a typed password that was never
-    /// saved. Save stores it, Don't save drops it, Cancel keeps the sheet open.
+    /// The question before the settings sheet closes, or New session saves, with a typed
+    /// password that was never saved. Save stores it, Don't save drops it, Cancel goes back.
     pub(super) fn unsaved_password_overlay(&mut self, ctx: &egui::Context, chrome: &Chrome) {
-        let Some((id, connect)) = self.unsaved_password_ask else {
+        let Some((id, then)) = self.unsaved_password_ask else {
             return;
         };
         let Some(identity) = self.config.identity(id).cloned() else {
@@ -3766,32 +4012,30 @@ impl App {
         let mut save = false;
         let mut drop_it = false;
         let mut cancel = ctx.input(|i| i.key_pressed(egui::Key::Escape));
-        super::overlays::window_dialog(ctx, egui::Id::unique("linecon-unsaved-password")).show(
-            ctx,
-            |ui| {
-                ui.set_width(360.0);
-                ui.label(
-                    RichText::new(format!("Save the password for \"{}\"?", identity.name))
-                        .size(15.0),
-                );
-                ui.add_space(4.0);
-                ui.label(
-                    RichText::new("You typed it but did not press Save password.")
-                        .color(chrome.muted),
-                );
-                ui.add_space(10.0);
-                ui.horizontal(|ui| {
-                    let go = egui::Button::new("Save").fill(chrome.accent);
-                    let go = ui.add(go);
-                    if ui.memory(|m| m.focused().is_none()) {
-                        go.request_focus();
-                    }
-                    save = go.clicked();
-                    drop_it = ui.button("Don't save").clicked();
-                    cancel |= ui.button("Cancel").clicked();
-                });
-            },
-        );
+        let dialog = egui::Id::unique("linecon-unsaved-password");
+        // The Enter that brought the question up, or a held or doubled one, is no answer.
+        let _held_back = super::cards::hold_back_answer_keys(ctx, dialog, &format!("{id:?}"));
+        super::overlays::window_dialog(ctx, dialog).show(ctx, |ui| {
+            ui.set_width(360.0);
+            ui.label(
+                RichText::new(format!("Save the password for \"{}\"?", identity.name)).size(15.0),
+            );
+            ui.add_space(4.0);
+            ui.label(
+                RichText::new("You typed it but did not press Save password.").color(chrome.muted),
+            );
+            ui.add_space(10.0);
+            ui.horizontal(|ui| {
+                let go = egui::Button::new("Save").fill(chrome.accent);
+                let go = ui.add(go);
+                if ui.memory(|m| m.focused().is_none()) {
+                    go.request_focus();
+                }
+                save = go.clicked();
+                drop_it = ui.button("Don't save").clicked();
+                cancel |= ui.button("Cancel").clicked();
+            });
+        });
         if save || drop_it {
             self.unsaved_password_ask = None;
             if let Some(password) = self.password_drafts.remove(&id) {
@@ -3799,8 +4043,11 @@ impl App {
                     self.save_password(id, password, None);
                 }
             }
-            // Asks again if another login has a typed password, else closes.
-            self.request_close_sheet(ctx, connect);
+            match then {
+                // Asks again if another login has a typed password, else closes.
+                AfterPasswordAnswer::CloseSheet(connect) => self.request_close_sheet(ctx, connect),
+                AfterPasswordAnswer::SaveNewSession { connect } => self.save_new_session(connect),
+            }
         } else if cancel {
             self.unsaved_password_ask = None;
         }

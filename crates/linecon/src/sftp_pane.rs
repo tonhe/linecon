@@ -169,6 +169,15 @@ pub struct State {
     /// How the last transfer ended, `true` for done, until its tab is looked at.
     pub transfer_result: Option<bool>,
     pub question: Option<Question>,
+    /// Uploads held back because the device already has the file. Asked about one by one.
+    pub would_replace: Vec<Replacement>,
+}
+
+/// An upload that would replace a file on the device.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Replacement {
+    pub local: PathBuf,
+    pub remote: String,
 }
 
 enum Command {
@@ -187,6 +196,8 @@ enum Command {
     Upload {
         local: PathBuf,
         remote: String,
+        /// The person agreed to replace what is there.
+        replace: bool,
     },
     Mkdir(String),
     Rename(String, String),
@@ -212,7 +223,7 @@ pub struct SftpPane {
     pub host: String,
     /// The session's name, for questions that say which device they are about.
     pub device: String,
-    pub confirm_overwrite: Option<PathBuf>,
+    pub confirm_overwrite: Option<Replacement>,
     /// Closing was asked for while a transfer runs; waiting for the answer.
     pub confirm_close: bool,
     /// What the path box holds while it is being typed in.
@@ -559,18 +570,36 @@ impl SftpPane {
         }
     }
 
+    /// Where a local file goes in the folder being shown.
+    fn remote_for(&self, local: &Path) -> Option<String> {
+        let name = local.file_name()?.to_str()?;
+        Some(sftp::join(&self.current_path(), name))
+    }
+
+    /// Uploads into the folder being shown. A file already there is left alone, and the
+    /// panel asks about it.
     pub fn upload(&self, local: &Path) {
-        let Some(name) = local.file_name().and_then(|n| n.to_str()) else {
+        let Some(remote) = self.remote_for(local) else {
             return;
         };
-        let remote = sftp::join(&self.current_path(), name);
         self.send(Command::Upload {
             local: local.to_path_buf(),
             remote,
+            replace: false,
         });
     }
 
-    /// True if uploading this would replace a file already listed.
+    /// Uploads over the file the person agreed to replace.
+    pub fn replace(&self, replacement: Replacement) {
+        self.send(Command::Upload {
+            local: replacement.local,
+            remote: replacement.remote,
+            replace: true,
+        });
+    }
+
+    /// True if uploading this would replace a file already listed. The list can be old, so
+    /// the upload looks again.
     pub fn would_overwrite(&self, local: &Path) -> bool {
         let Some(name) = local.file_name().and_then(|n| n.to_str()) else {
             return false;
@@ -636,10 +665,30 @@ impl SftpPane {
         }
     }
 
-    pub fn ask_overwrite(&mut self, path: PathBuf) {
+    pub fn ask_overwrite(&mut self, local: PathBuf) {
+        if let Some(remote) = self.remote_for(&local) {
+            self.ask_replace(Replacement { local, remote });
+        }
+    }
+
+    fn ask_replace(&mut self, replacement: Replacement) {
         if !self.question_pending() {
             self.clear_light_forms();
-            self.confirm_overwrite = Some(path);
+            self.confirm_overwrite = Some(replacement);
+        }
+    }
+
+    /// Asks about the next upload that was held back, once no other question is open.
+    pub fn ask_about_held_uploads(&mut self) {
+        if self.question_pending() {
+            return;
+        }
+        let next = {
+            let mut s = self.state.lock().unwrap();
+            (!s.would_replace.is_empty()).then(|| s.would_replace.remove(0))
+        };
+        if let Some(replacement) = next {
+            self.ask_replace(replacement);
         }
     }
 
@@ -699,6 +748,7 @@ fn worker(
     state.lock().unwrap().connected = true;
     if let Err(e) = refresh(&mut sftp, &state, &home) {
         fail(e.to_string());
+        note_lost(&sftp, &state);
     }
     finish(&state, &repaint);
 
@@ -727,12 +777,25 @@ fn worker(
                 state.lock().unwrap().saved_dir = Some(local.clone());
                 Some(saved_folder_notice(&local, count))
             }),
-            Command::Upload { local, remote } => {
-                upload(&mut sftp, &local, &remote, &state, &cancel, &repaint).and_then(|size| {
-                    refresh(&mut sftp, &state, &current)?;
-                    Ok(Some(uploaded_notice(&remote, size)))
-                })
-            }
+            Command::Upload {
+                local,
+                remote,
+                replace,
+            } => match (!replace).then(|| on_device(&mut sftp, &remote)) {
+                Some(Err(e)) => Err(e),
+                Some(Ok(true)) => {
+                    let held = Replacement { local, remote };
+                    state.lock().unwrap().would_replace.push(held);
+                    // The list being shown is older than the file, so read it again.
+                    refresh(&mut sftp, &state, &current).map(|()| None)
+                }
+                None | Some(Ok(false)) => {
+                    upload(&mut sftp, &local, &remote, &state, &cancel, &repaint).and_then(|size| {
+                        refresh(&mut sftp, &state, &current)?;
+                        Ok(Some(uploaded_notice(&remote, size)))
+                    })
+                }
+            },
             Command::Mkdir(path) => sftp
                 .mkdir(&path)
                 .and_then(|()| refresh(&mut sftp, &state, &current))
@@ -773,7 +836,18 @@ fn worker(
                 }
             }
         }
+        note_lost(&sftp, &state);
         finish(&state, &repaint);
+    }
+}
+
+/// A dead connection is not one to keep using: say so, and let the panel offer to
+/// connect again.
+fn note_lost(sftp: &Sftp, state: &Mutex<State>) {
+    if let Some(reason) = sftp.lost() {
+        let mut s = state.lock().unwrap();
+        s.connected = false;
+        s.error = Some(format!("The connection was lost: {reason}"));
     }
 }
 
@@ -1036,6 +1110,20 @@ fn numbered_unless_taken(name: &str, taken: &mut std::collections::HashSet<Strin
         .expect("an unused name exists");
     taken.insert(chosen.to_lowercase());
     chosen
+}
+
+/// Whether the device has something by this name. A server that refuses to say counts as
+/// yes: the cost of asking for no reason is one press.
+fn on_device(sftp: &mut Sftp, remote: &str) -> io::Result<bool> {
+    match sftp.stat(remote) {
+        Err(e) => match e.kind() {
+            io::ErrorKind::NotFound => Ok(false),
+            io::ErrorKind::PermissionDenied | io::ErrorKind::Other => Ok(true),
+            // The connection is gone or no longer makes sense.
+            _ => Err(e),
+        },
+        Ok(_) => Ok(true),
+    }
 }
 
 fn upload(

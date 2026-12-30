@@ -329,6 +329,7 @@ impl App {
             && !overlay_open
             && !has_pending
             && !(keyboard_was_elsewhere && leaving_key)
+            && !self.menu_has_keys(&ctx)
             && !self.other_widget_has_focus(&ctx);
 
         // In a split each pane names its session along its top, above the terminal.
@@ -376,6 +377,7 @@ impl App {
         }
 
         let entry = self.panes.get_mut(&id).unwrap();
+        terminal_view::follow_match(&entry.pane, &mut entry.search);
         let output = terminal_view::show(
             ui,
             rect,
@@ -688,8 +690,15 @@ impl App {
                 } else if entry.search.no_match {
                     Some(RichText::new("No matches").color(chrome.danger).small())
                 } else {
-                    let found = entry.search.position;
-                    found.map(|(index, total)| RichText::new(format!("{index} of {total}")).small())
+                    let more = if entry.search.uncounted { "+" } else { "" };
+                    match entry.search.position {
+                        Some((index, total)) => Some(format!("{index} of {total}{more}")),
+                        None => entry
+                            .search
+                            .uncounted
+                            .then(|| format!("{}+ matches", terminal_view::MAX_COUNTED)),
+                    }
+                    .map(|text| RichText::new(text).small())
                 };
                 let texts = ["Aa", ".*", "↑", "↓", "×"];
                 let widths =
@@ -753,8 +762,8 @@ impl App {
                     held |= response.has_focus() || response.lost_focus();
                     response.clicked()
                 };
-                let up = named(ui, up_at, "↑", "Previous match (Shift+Enter)");
-                let down = named(ui, down_at, "↓", "Next match (Enter)");
+                let up = named(ui, up_at, "↑", "Previous match (Enter)");
+                let down = named(ui, down_at, "↓", "Next match (Shift+Enter)");
                 let close = named(ui, close_at, "×", "Close search (Esc)");
 
                 let enter = field.lost_focus() && ui.input(|i| i.key_pressed(Key::Enter));
@@ -776,6 +785,10 @@ impl App {
                 if close || (escape && held) {
                     entry.search.open = false;
                     entry.search.current = None;
+                    // What was counted belongs to the match that is no longer marked.
+                    entry.search.position = None;
+                    entry.search.uncounted = false;
+                    entry.search.no_match = false;
                 }
             });
     }
