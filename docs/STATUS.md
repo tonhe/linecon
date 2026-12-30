@@ -8,7 +8,8 @@
 - Global settings has a gear button beside "+" in the sidebar (tooltip with the shortcut), and is no longer in the "+" menu, which now opens beside the button so it does not cover the quick connect field. The File menu item is named Global settings… like the button, palette and panel; macOS keeps Settings… (#139).
 
 - Keyword highlighting reaches 4.5 to 1 against the terminal background on every bundled theme: a colour that is too faint is darkened (light themes) or lightened (dark themes), keeping its hue. The device's own colours are untouched (#142).
-- In light themes our own text colours reach 4.5 to 1 on buttons and on the selected row, and the scrollback thumb and the current search match stand out from the terminal. The themes' own terminal colours are unchanged, and so are dark themes. (#812)
+- In light themes our own text colours reach 4.5 to 1 on buttons and on the selected row, and the scrollback thumb and the current search match stand out from the terminal. The themes' own terminal colours are unchanged. (#812)
+- In dark themes muted text reaches 4.5 to 1 on buttons and on the selected row, and the scrollback thumb stands out from the terminal (3 to 1, or 4.5 while scrolled back). (#816)
 - The Snippets tab says what a snippet is and how to run one when it is empty, and how commands are sent once there are some. Entries are separated, Delete is a quiet × on the name row with an Undo for a few seconds, and New puts the keyboard in the new snippet's name with its text selected (#143, #144).
 
 - The sidebar right-click menu shows F2 on Rename and Del on Delete, says "Copy session" / "Copy folder" and "Paste session" / "Paste here", puts an ellipsis on the two export items, and reads "Session Settings" or "Folder Settings" like the View menu (#137).

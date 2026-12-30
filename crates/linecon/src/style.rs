@@ -81,19 +81,16 @@ pub(crate) fn readable(
 }
 
 /// The scrollback thumb. `active` is while the terminal is scrolled back or the pointer is
-/// on the scrollbar. A light theme's selection colour is too pale to find the thumb by.
+/// on the scrollbar. Themes' selection colours are too close to the background to find the
+/// thumb by, so it is moved away until it reads.
 pub fn scroll_thumb(theme: &Theme, active: bool) -> Color32 {
-    if theme.light {
-        let ratio = if active { 4.5 } else { 3.0 };
-        return readable(
-            color(theme.selection),
-            &[color(theme.background)],
-            ratio,
-            true,
-        );
-    }
-    let faint = if active { 255 } else { 110 };
-    color(theme.selection).gamma_multiply(faint as f32 / 255.0)
+    let ratio = if active { 4.5 } else { 3.0 };
+    readable(
+        color(theme.selection),
+        &[color(theme.background)],
+        ratio,
+        theme.light,
+    )
 }
 
 /// The fill behind the current search match. Its text is drawn in the theme's background, so
@@ -118,7 +115,8 @@ impl Chrome {
         let plain = [color(bg), sidebar, raised, hover];
         let every = [color(bg), sidebar, raised, hover, control, selected];
         let aa = |c: Color32, on: &[Color32]| readable(c, on, 4.5, theme.light);
-        // A light theme's tinted text also has to read on controls and on the selected row.
+        // Muted text also sits on controls and on the selected row, and so does a light
+        // theme's tinted text.
         let tinted: &[Color32] = if theme.light { &every } else { &plain };
         Self {
             sidebar,
@@ -128,7 +126,7 @@ impl Chrome {
             control,
             border: mix(bg, fg, 0.20),
             text: aa(mix(bg, fg, 0.92), &every),
-            muted: aa(mix(bg, fg, 0.60), tinted),
+            muted: aa(mix(bg, fg, 0.60), &every),
             accent: aa(color(theme.ansi[4]), tinted),
             danger: aa(color(theme.ansi[1]), tinted),
             success: aa(color(theme.ansi[2]), tinted),
@@ -379,6 +377,36 @@ mod main_button_tests {
                 current_match(&theme),
                 4.5,
             );
+        }
+        assert!(low.is_empty(), "too faint:\n{}", low.join("\n"));
+    }
+
+    #[test]
+    fn muted_text_and_the_idle_thumb_are_readable_in_dark_themes() {
+        let mut low = Vec::new();
+        for theme in crate::themes::builtin().into_iter().filter(|t| !t.light) {
+            let chrome = Chrome::from_theme(&theme);
+            let bg = color(theme.background);
+            let mut need = |what: String, top: Color32, under: Color32, ratio: f32| {
+                let got = contrast(over(top, under), under);
+                if got < ratio {
+                    low.push(format!("{}: {what} is {got:.2}, needs {ratio}", theme.name));
+                }
+            };
+            for (under_name, under) in [
+                ("background", bg),
+                ("sidebar", chrome.sidebar),
+                ("raised", chrome.raised),
+                ("hover", chrome.hover),
+                ("control", chrome.control),
+                ("selected", chrome.selected),
+            ] {
+                need(format!("muted on {under_name}"), chrome.muted, under, 4.5);
+            }
+            let idle = scroll_thumb(&theme, false);
+            let active = scroll_thumb(&theme, true);
+            need("the idle scroll thumb".into(), idle, bg, 3.0);
+            need("the active scroll thumb".into(), active, bg, 4.5);
         }
         assert!(low.is_empty(), "too faint:\n{}", low.join("\n"));
     }
