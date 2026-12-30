@@ -117,7 +117,7 @@ impl App {
         if just_opened {
             self.sheet_open = true;
             // Where the keyboard was before whatever opened the sheet took it.
-            self.sheet_return_focus = self.focus_last_frame;
+            self.sheet_return_focus = self.focus_last_frame(ctx);
         }
         // The last section shown, when this target has it (FR-010). A session that stops
         // being serial while the sheet is open loses Serial here too.
