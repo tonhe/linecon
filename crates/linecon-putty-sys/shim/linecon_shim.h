@@ -56,8 +56,7 @@ int lc_key_openssh_status(const char *path); /* 0 other, 1 plain, 2 encrypted */
 #define LC_KEY_SALT_LEN 16
 /* Engine thread only. Draws the salt and builds the shared tables a conversion reads. */
 void lc_key_convert_prepare(unsigned char salt[LC_KEY_SALT_LEN]);
-/* Engine thread only, after lc_key_convert_prepare: the curve code shares scratch
- * space with the sessions there.
+/* Any thread, once lc_key_convert_prepare has returned and its salt was handed over.
  * 0 done, 1 wrong passphrase, 2 failed with *error_out set (free with lc_string_free). */
 int lc_key_convert(const char *path, const char *passphrase, const char *out,
                    const unsigned char salt[LC_KEY_SALT_LEN], char **error_out);
@@ -109,6 +108,10 @@ void lc_session_unthrottle(lc_session *s, size_t backlog);
 void lc_session_answer_prompt(lc_session *s, const char *const *answers,
                               size_t n);
 void lc_session_cancel_prompt(lc_session *s);
+/* What became of looking up the key LC_EV_HOSTKEY told of. The connection goes on if the key is
+ * known. Returns 1 when the user has to be asked, and 0 when it is known or the question is no
+ * longer open. */
+int lc_session_hostkey_checked(lc_session *s, int question, int known);
 /* verdict: 0 reject, 1 accept once, 2 accept once the key is saved. An answer to any
  * question but the one now open does nothing. Returns 1 when the caller has to save the key
  * and then call lc_session_hostkey_saved. */
