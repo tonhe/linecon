@@ -114,6 +114,7 @@ pub(super) fn target_editor(
     name: &mut String,
     target: &mut Target,
     name_id: egui::Id,
+    of: Option<Id>,
     chrome: &Chrome,
 ) -> bool {
     let mut changed = false;
@@ -188,34 +189,67 @@ pub(super) fn target_editor(
             .labelled_by(host_label)
             .changed();
         let port_label = label(ui, "Port");
-        let mut port = target.port.map(|p| p.to_string()).unwrap_or_default();
-        // Empty means the protocol's default; the hint says so, so it doesn't look unset.
-        let default_port = format!("{} (default)", target.protocol.default_port());
-        let port_id = name_id.with("port");
-        // The cursor and selection from before this frame's keys, to go back to if one is
-        // not taken.
-        let before = TextEdit::load_state(ui.ctx(), port_id);
-        if ui
-            .add(
-                TextEdit::singleline(&mut port)
-                    .id(port_id)
-                    .hint_text(default_port)
-                    .desired_width(110.0),
+        changed |= port_box(ui, target, name_id.with(("port", of)), port_label);
+    }
+    changed
+}
+
+/// The Port box. While it has the keyboard it holds the text as typed, leading zeros
+/// included, and the target takes the number only when the text is one.
+fn port_box(ui: &mut Ui, target: &mut Target, id: egui::Id, label: egui::Id) -> bool {
+    // What was typed, and the port it left on the target: if something else has changed
+    // the port since, the text is out of date.
+    let typed_before = ui
+        .data(|d| d.get_temp::<(Option<u16>, String)>(id))
+        .filter(|(port, _)| *port == target.port && ui.memory(|m| m.has_focus(id)));
+    let mut text = typed_before.map_or_else(
+        || target.port.map(|p| p.to_string()).unwrap_or_default(),
+        |(_, text)| text,
+    );
+    // Empty means the protocol's default; the hint says so, so it doesn't look unset.
+    let default_port = format!("{} (default)", target.protocol.default_port());
+    // The cursor and selection from before this frame's keys, to go back to if one is
+    // not taken.
+    let cursor_before = TextEdit::load_state(ui.ctx(), id);
+    let text_before = text.clone();
+    let inserted = ui.input(|i| {
+        i.events.iter().any(|e| {
+            matches!(
+                e,
+                egui::Event::Text(_) | egui::Event::Paste(_) | egui::Event::Ime(_)
             )
-            .labelled_by(port_label)
-            .changed()
-        {
-            // A key that does not leave a port number is not taken: an empty box would
-            // quietly mean the default port.
-            let typed = port.trim();
-            let parsed = typed.parse().ok().filter(|&p| p != 0);
-            if typed.is_empty() || parsed.is_some() {
-                target.port = parsed;
-                changed = true;
-            } else if let Some(before) = before {
-                before.store(ui.ctx(), port_id);
+        })
+    });
+    let response = ui
+        .add(
+            TextEdit::singleline(&mut text)
+                .id(id)
+                .hint_text(default_port)
+                .desired_width(110.0),
+        )
+        .labelled_by(label);
+    let mut changed = false;
+    if response.changed() {
+        let typed = text.trim();
+        let parsed = typed.parse().ok().filter(|&p| p != 0);
+        // A typed or pasted key that leaves no port number is not taken. A deletion
+        // always is, or Backspace would seem broken.
+        let deletion = !inserted && typed.bytes().all(|b| b.is_ascii_digit());
+        if typed.is_empty() || parsed.is_some() {
+            // Empty means the default port.
+            changed = target.port != parsed;
+            target.port = parsed;
+        } else if !deletion {
+            text = text_before;
+            if let Some(cursor) = cursor_before {
+                cursor.store(ui.ctx(), id);
             }
         }
+    }
+    if response.has_focus() {
+        ui.data_mut(|d| d.insert_temp(id, (target.port, text)));
+    } else {
+        ui.data_mut(|d| d.remove_temp::<(Option<u16>, String)>(id));
     }
     changed
 }
@@ -2021,8 +2055,14 @@ impl App {
             let mut telnet = false;
             if let (InspectTarget::Node(id), true) = (target, is_session) {
                 if let Some(Node::Session(session)) = self.config.find_mut(id) {
-                    changed |=
-                        target_editor(ui, &mut session.name, &mut session.target, name_id, chrome);
+                    changed |= target_editor(
+                        ui,
+                        &mut session.name,
+                        &mut session.target,
+                        name_id,
+                        Some(id),
+                        chrome,
+                    );
                     serial = session.target.protocol == Protocol::Serial;
                     telnet = matches!(
                         session.target.protocol,
@@ -2415,7 +2455,14 @@ impl App {
                     .max_height(form_height)
                     .auto_shrink([false, true])
                     .show(ui, |ui| {
-                        target_editor(ui, &mut draft.name, &mut draft.target, name_id, chrome);
+                        target_editor(
+                            ui,
+                            &mut draft.name,
+                            &mut draft.target,
+                            name_id,
+                            None,
+                            chrome,
+                        );
                         let saved_in = draft
                             .parent
                             .and_then(|id| folders.iter().find(|(f, _)| *f == id))
