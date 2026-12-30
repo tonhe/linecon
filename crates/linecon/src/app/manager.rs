@@ -9,6 +9,11 @@ pub(super) fn search_id() -> egui::Id {
     egui::Id::unique("linecon-manager-search")
 }
 
+/// Where the search results remember which query and pick they last scrolled to.
+fn shown_id() -> egui::Id {
+    egui::Id::unique("linecon-manager-shown")
+}
+
 impl App {
     /// Closes the window and gives the keyboard back to the terminal in front.
     pub(super) fn close_manager(&mut self, ctx: &egui::Context) {
@@ -132,7 +137,7 @@ impl App {
                 self.new_session_dialog(&ctx, chrome);
             }
             if ui.input(|i| i.viewport().close_requested()) {
-                self.manager_open = false;
+                self.close_manager(&ctx);
             }
         });
         // Opened during this frame: the next one closes the window.
@@ -179,6 +184,8 @@ impl App {
                         self.start_new_session(self.selected_folder(), true);
                     }
                     if ui.button("New folder").clicked() {
+                        // The tree, where its name is typed, is not shown during a search.
+                        self.manager_search.clear();
                         self.add_folder_in_selection();
                     }
                     if ui.button("Global settings").clicked() {
@@ -186,7 +193,7 @@ impl App {
                     }
                     ui.with_layout(UiLayout::right_to_left(Align::Center), |ui| {
                         if ui.button("Close").clicked() {
-                            self.manager_open = false;
+                            self.close_manager(ui.ctx());
                         }
                     });
                 });
@@ -194,6 +201,12 @@ impl App {
                 ui.horizontal(|ui| {
                     let searching = !self.manager_search.trim().is_empty();
                     let in_search = ui.memory(|m| m.has_focus(search_id()));
+                    // Forgetting what was last shown scrolls the results to the pick again.
+                    let show_pick =
+                        |ui: &Ui| ui.data_mut(|d| d.remove::<(String, usize)>(shown_id()));
+                    if !searching {
+                        show_pick(ui);
+                    }
                     if searching {
                         // Up and Down pick a result, wherever the keyboard is.
                         let (down, up) = ui.input_mut(|i| {
@@ -202,6 +215,10 @@ impl App {
                                 i.consume_key(Modifiers::NONE, Key::ArrowUp),
                             )
                         });
+                        // An arrow shows the pick even at either end, where it stays put.
+                        if up || down {
+                            show_pick(ui);
+                        }
                         self.manager_pick = if up {
                             self.manager_pick.saturating_sub(1)
                         } else {
@@ -327,11 +344,24 @@ impl App {
             })
             .collect();
         if matches.is_empty() {
+            // Enter had nothing to open, so the keyboard stays in the search.
+            if std::mem::take(&mut self.manager_enter) {
+                ui.memory_mut(|m| m.request_focus(search_id()));
+            }
             ui.label(RichText::new("Nothing matches.").color(chrome.muted));
             return;
         }
         let pick = self.manager_pick.min(matches.len() - 1);
         self.manager_pick = pick;
+        // The list follows the pick when it moves, and is otherwise left where it was
+        // scrolled to.
+        let shown = (query.to_owned(), pick);
+        let moved = ui.data_mut(|d| {
+            let id = shown_id();
+            let moved = d.get_temp::<(String, usize)>(id).as_ref() != Some(&shown);
+            d.insert_temp(id, shown);
+            moved
+        });
         let mut chosen =
             std::mem::take(&mut self.manager_enter).then(|| matches[pick].command.clone());
         egui::ScrollArea::vertical()
@@ -342,7 +372,9 @@ impl App {
                         ui.allocate_exact_size(vec2(ui.available_width(), 26.0), Sense::click());
                     if index == pick {
                         ui.painter().rect_filled(rect, 6, chrome.selected);
-                        row.scroll_to_me(None);
+                        if moved {
+                            row.scroll_to_me(None);
+                        }
                     } else if row.hovered() {
                         ui.painter().rect_filled(rect, 6, chrome.hover);
                     }
