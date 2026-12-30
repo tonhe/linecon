@@ -337,6 +337,9 @@ static char *serial_init(const BackendVtable *vt, Seat *seat,
 static void serial_close(Serial *serial)
 {
     if (serial->fd >= 0) {
+        /* Before fd changes, because the tree is sorted by it. */
+        if (serial_by_fd)
+            del234(serial_by_fd, serial);
         uxsel_del(serial->fd);
         close(serial->fd);
         serial->fd = -1;
@@ -368,12 +371,28 @@ static void serial_reconfig(Backend *be, Conf *conf)
     }
 }
 
+/*
+ * The device has gone away. The same steps as windows/serial.c.
+ */
+static void serial_lost(Serial *serial, const char *error_msg)
+{
+    serial_close(serial);
+    bufchain_clear(&serial->output_data);
+
+    serial->finished = true;
+
+    seat_notify_remote_exit(serial->seat);
+
+    logevent(serial->logctx, error_msg);
+
+    seat_connection_fatal(serial->seat, "%s", error_msg);
+}
+
 static void serial_select_result(int fd, int event)
 {
     Serial *serial;
     char buf[4096];
     int ret;
-    bool finished = false;
 
     serial = find234(serial_by_fd, &fd, serial_find_by_fd);
 
@@ -389,7 +408,7 @@ static void serial_select_result(int fd, int event)
              * to the idea that there might be two-way devices we
              * can treat _like_ serial ports which can return EOF.
              */
-            finished = true;
+            serial_lost(serial, "End of file reading from serial device");
         } else if (ret < 0) {
 #ifdef EAGAIN
             if (errno == EAGAIN)
@@ -399,8 +418,7 @@ static void serial_select_result(int fd, int event)
             if (errno == EWOULDBLOCK)
                 return;        /* spurious */
 #endif
-            perror("read serial port");
-            exit(1);
+            serial_lost(serial, "Error reading from serial device");
         } else if (ret > 0) {
             serial->inbufsize = seat_stdout(serial->seat, buf, ret);
             serial_uxsel_setup(serial); /* might acquire backlog and freeze */
@@ -410,14 +428,6 @@ static void serial_select_result(int fd, int event)
          * Attempt to send data down the pty.
          */
         serial_try_write(serial);
-    }
-
-    if (finished) {
-        serial_close(serial);
-
-        serial->finished = true;
-
-        seat_notify_remote_exit(serial->seat);
     }
 }
 
@@ -449,8 +459,8 @@ static void serial_try_write(Serial *serial)
             break;
         }
         if (ret < 0) {
-            perror("write serial port");
-            exit(1);
+            serial_lost(serial, "Error writing to serial device");
+            return;
         }
         bufchain_consume(&serial->output_data, ret);
     }

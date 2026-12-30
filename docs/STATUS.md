@@ -160,6 +160,7 @@
 
 - Serial port discovery and console presets. The device list says what each adapter is (maker and model on Linux, the Device Manager name on Windows), and the field says when no adapter is found or the saved one is not plugged in. A serial port that will not open (missing, no access, in use) says so in plain words and offers the other ports. Algorithm order chosen by the user is what PuTTY negotiates.
 - In a small window or pane, the card for a serial port that would not open scrolls its text and keeps its buttons in view.
+- When a serial port goes away, its session says it is disconnected and why, and can be reconnected. The other sessions carry on. Closing one serial session no longer stops another from receiving. Tried on Linux with simulated ports, not yet with a real adapter or by hand on a Mac.
 - Serial ports are looked up away from the window, which used to stop every few seconds for it while a serial session's settings were open. The settings say "Looking for serial adapters…" until the first answer.
 
 - SFTP file browser on request (Ctrl+Shift+S): list, Open and Download on folders (whole folder, links skipped), download, upload by drop, mkdir, rename, delete. Closing it during a transfer asks first. Long file names are cut in the middle before the size column; hover shows the full name.
