@@ -1,6 +1,7 @@
 //! App chrome derived from the active terminal theme, so the window reads as one
 //! surface rather than a terminal inside a toolbox.
 
+use egui::epaint::text::VariationCoords;
 use egui::{Color32, CornerRadius, FontData, FontDefinitions, FontFamily, Stroke, Visuals};
 
 use crate::themes::{Rgb8, Theme};
@@ -292,6 +293,9 @@ pub fn install_fonts(ctx: &egui::Context, term: Option<&crate::fonts::TermFaces>
             let name = format!("term-{family}");
             let mut data = FontData::from_owned(faces[i].bytes.clone());
             data.index = faces[i].index;
+            if let Some(weight) = faces[i].weight {
+                data.tweak.coords = VariationCoords::new([(b"wght", f32::from(weight))]);
+            }
             fonts.font_data.insert(name.clone(), data.into());
             list.push(name);
         }
