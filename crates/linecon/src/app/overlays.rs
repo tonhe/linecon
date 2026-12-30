@@ -1,5 +1,6 @@
 //! The palette and the questions that sit above everything else.
 
+use super::transfer::PendingImport;
 use super::*;
 
 /// What the palette says beside a theme: whether it is light or dark.
@@ -748,6 +749,10 @@ impl App {
             );
         }
         for snippet in self.config.snippets_for(scope) {
+            // A new snippet has no command yet, and running it would send a bare Enter.
+            if snippet.text.is_empty() {
+                continue;
+            }
             items.push(PaletteItem {
                 label: format!("Run: {}", snippet.name),
                 hint: snippet
@@ -862,7 +867,11 @@ impl App {
     }
 
     pub(super) fn palette_overlay(&mut self, ctx: &egui::Context, chrome: &Chrome) {
+        // What the list last scrolled to show. It is forgotten while the palette is closed,
+        // however it was closed, so the next opening starts at its highlight.
+        let followed = egui::Id::unique("linecon-palette-followed");
         let Some((mut query, mut selected)) = self.palette.take() else {
+            ctx.data_mut(|d| d.remove::<(bool, String, usize)>(followed));
             self.palette_enter_pending = false;
             return;
         };
@@ -977,6 +986,10 @@ impl App {
                                 .iter()
                                 .any(|e| matches!(e, egui::Event::PointerMoved(_)))
                         });
+                        // The list follows the highlight only when the highlight, the text
+                        // or the kind of list changes, so the wheel can scroll it in between.
+                        let now = (connections_only, query.clone(), selected);
+                        let follow = ui.data(|d| d.get_temp(followed)) != Some(now);
                         egui::ScrollArea::vertical()
                             .max_height(list_height)
                             // Otherwise it starts at the size the last, shorter list left it.
@@ -1052,11 +1065,14 @@ impl App {
                                     if row.clicked() {
                                         chosen = Some(item.command.clone());
                                     }
-                                    if is_selected {
+                                    if is_selected && follow {
                                         row.scroll_to_me(None);
                                     }
                                 }
                             });
+                        ui.data_mut(|d| {
+                            d.insert_temp(followed, (connections_only, query.clone(), selected))
+                        });
                     });
             });
         // Any edit to the text puts the highlight back on the first match.
@@ -1153,7 +1169,6 @@ impl App {
         }
         let working = change.working.is_some() || change.applying;
         let mut submit = false;
-        let first = egui::Id::unique("linecon-passphrase-current");
         window_dialog(ctx, egui::Id::unique("linecon-change-passphrase"))
             .frame(Frame::NONE)
             .show(ctx, |ui| {
@@ -1176,8 +1191,22 @@ impl App {
                             .desired_width(f32::INFINITY);
                         ui.add_enabled(!working, edit).labelled_by(label);
                     }
-                    if !change.focused {
-                        ui.memory_mut(|m| m.request_focus(first));
+                    // The keyboard goes to the field to fill in next, on opening and after a
+                    // mistake, and comes back to it from nowhere. Tab leaves nothing focused
+                    // for a moment on its way to the next one.
+                    let nowhere = ui.memory(|m| m.focused().is_none())
+                        && !ui.input(|i| i.key_pressed(Key::Tab));
+                    if !working && (!change.focused || nowhere) {
+                        let next = if change.current.is_empty() {
+                            "linecon-passphrase-current"
+                        } else if change.new.is_empty() {
+                            "linecon-passphrase-new"
+                        } else if change.repeat.is_empty() {
+                            "linecon-passphrase-repeat"
+                        } else {
+                            "linecon-passphrase-current"
+                        };
+                        ui.memory_mut(|m| m.request_focus(egui::Id::unique(next)));
                         change.focused = true;
                     }
                     if let Some(error) = &change.error {
@@ -1198,6 +1227,7 @@ impl App {
                 });
             });
         if submit && !working && !close {
+            change.focused = false;
             if change.current.is_empty() {
                 change.error = Some("Type the current passphrase.".to_string());
             } else if change.new.is_empty() {
@@ -1222,6 +1252,8 @@ impl App {
                 });
                 change.working = Some(rx);
                 change.error = None;
+                // Whoever moves to Cancel meanwhile stays there when the answer comes.
+                change.focused = true;
             }
         }
         if close {
@@ -1462,7 +1494,12 @@ impl App {
                     ui.label(RichText::new(skip_note).color(chrome.muted));
                 });
             });
-        if reset && self.secrets.busy() {
+        let read_only = self.passwords_read_only().filter(|_| reset);
+        if let Some(why) = read_only {
+            // The file holds the passwords of logins this window may not know about.
+            unlock.confirm_reset = false;
+            unlock.error = Some(format!("Saved passwords were not removed, because {why}."));
+        } else if reset && self.secrets.busy() {
             // Done now, it could leave the password in a new file.
             unlock.confirm_reset = false;
             unlock.error = Some("A password is still being saved. Try again shortly.".to_string());
@@ -1489,6 +1526,9 @@ impl App {
                 m.surrender_focus(egui::Id::unique("linecon-unlock-input"));
                 m.surrender_focus(egui::Id::unique("linecon-unlock-repeat"));
             });
+            if self.secret_focus.is_some() {
+                ctx.request_repaint();
+            }
             let unlocked = !self.vault.lock().unwrap().is_locked();
             if unlocked {
                 self.remove_leftover_secrets();
@@ -1543,13 +1583,14 @@ impl App {
 
     /// Asks what to do with sessions an earlier import of the same file already added.
     pub(super) fn import_again_overlay(&mut self, ctx: &egui::Context, chrome: &Chrome) {
-        let Some((result, existing)) = self.pending_import.front() else {
-            return;
+        let names: Vec<&str> = match self.pending_import.front() {
+            Some(PendingImport::Found(result, existing)) => existing
+                .iter()
+                .map(|&i| result.sessions[i].name.as_str())
+                .collect(),
+            Some(PendingImport::Export { here, .. }) => here.iter().map(String::as_str).collect(),
+            None => return,
         };
-        let names: Vec<&str> = existing
-            .iter()
-            .map(|&i| result.sessions[i].name.as_str())
-            .collect();
         let list = match names.as_slice() {
             [one] => format!("{one} is"),
             [a, b] => format!("{a} and {b} are"),
@@ -1590,8 +1631,25 @@ impl App {
         let Some(skip_existing) = decision else {
             return;
         };
-        let Some((mut result, existing)) = self.pending_import.pop_front() else {
-            return;
+        // What the files picked with this one did, and why one failed, stay up after the answer.
+        let earlier = self.error.take();
+        let done = self.info.take();
+        self.answer_pending_import(skip_existing);
+        let notices: Vec<String> = done.into_iter().chain(self.info.take()).collect();
+        self.info = transfer::join_notices(&notices);
+        if self.error.is_none() {
+            self.error = earlier;
+        }
+    }
+
+    fn answer_pending_import(&mut self, skip_existing: bool) {
+        let (mut result, existing) = match self.pending_import.pop_front() {
+            Some(PendingImport::Found(result, existing)) => (result, existing),
+            Some(PendingImport::Export { text, .. }) => {
+                self.answer_bundle(&text, skip_existing);
+                return;
+            }
+            None => return,
         };
         if skip_existing {
             let n = existing.len();
