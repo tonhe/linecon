@@ -365,8 +365,12 @@ macro_rules! number_row {
         let mut value = $over.unwrap_or($resolved.value);
         // Typed text is applied when the box is left, not at each key: 14 would pass
         // through 1, and an emptied box would keep whatever it passed through last.
+        // egui steps a whole number by 0.25 for each point dragged, and by the same for an
+        // arrow key, which then rounds back to where it was. Keys get a step of one.
+        let dragged = $ui.ctx().is_being_dragged($ui.next_auto_id());
         let drag = egui::DragValue::new(&mut value)
             .range($range)
+            .speed(if dragged { 0.25 } else { 1.0 })
             .update_while_editing(false);
         let response = $ui.add(drag).labelled_by(header.label);
         if response.has_focus() {
