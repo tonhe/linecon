@@ -34,11 +34,15 @@ jobs:
         run: |
           f="$RUNNER_TEMP/lldb.log"
           wc -l "$f"
+          grep -n 'FLIP' "$f" || true
+          echo "::group::what AppKit checks"
+          awk '/^\(lldb\) disassemble/ { on = /_currentlyAllows|_implicitlyTileable|_implicitlyDisallow/ } on' "$f" | cut -c1-170 | head -900
+          echo "::endgroup::"
           grep -c 'stop reason\|^ *frame #0' "$f" || true
           grep -n -A40 'Breakpoint [0-9]*: where' "$f" | head -40 || true
           grep -n 'mutated while being enumerated' "$f" || true
           n=$(grep -n 'mutated while being enumerated' "$f" | head -1 | cut -d: -f1)
-          if [ -n "$n" ]; then sed -n "$((n > 250 ? n - 250 : 1)),$((n + 80))p" "$f"; else tail -80 "$f"; fi
+          if [ -n "$n" ]; then sed -n "$((n > 250 ? n - 250 : 1)),$((n + 80))p" "$f"; else tail -300 "$f"; fi
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         if: always()
         with:

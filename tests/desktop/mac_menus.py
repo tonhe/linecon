@@ -564,9 +564,15 @@ def trace(pid):
     # Only where the value differs from the last one: 53 bytes in, past the "same as before" return.
     # rbx is the window, rax the old value, r14 the new one.
     commands.append('breakpoint set -n "-[NSWindow _cacheAndSetPropertiesForCollectionBehavior:]" -K false -R 53 '
-                    '-G true -C "register read rbx rax r14" -C "bt 45" -C "po (id)[(id)$rbx title]" '
-                    '-C "p/x (unsigned long)[(id)$rbx styleMask]" -C "p (long)[(id)$rbx level]" '
-                    '-C "p (BOOL)[(id)$rbx isMiniaturized]" -C "p (BOOL)[(id)$rbx isVisible]"')
+                    '-G true -C "register read rbx rax r14" -C "bt 45" '
+                    '-C "expr -l objc -O -- [NSString stringWithFormat:@\\"FLIP %@ style=%lx level=%ld mini=%d '
+                    'visible=%d space=%d allows=%d tile=%d resizable=%d behavior=%lx screen=%@ sheet=%@ parent=%@\\", '
+                    '(id)[(id)$rbx title], (unsigned long)[(id)$rbx styleMask], (long)[(id)$rbx level], '
+                    '(int)(BOOL)[(id)$rbx isMiniaturized], (int)(BOOL)[(id)$rbx isVisible], '
+                    '(int)(BOOL)[(id)$rbx isOnActiveSpace], (int)(BOOL)[(id)$rbx _currentlyAllowsFullScreenMode], '
+                    '(int)(BOOL)[(id)$rbx _implicitlyTileable], (int)(BOOL)[(id)$rbx isResizable], '
+                    '(unsigned long)[(id)$rbx collectionBehavior], (id)[(id)$rbx screen], '
+                    '(id)[(id)$rbx attachedSheet], (id)[(id)$rbx parentWindow]]"')
     tree = 'expr -l objc -O -- [[NSApp windows] valueForKeyPath:@"contentView.superview._subtreeDescription"]'
     commands.append('breakpoint set -n objc_exception_throw -G true -C "po (id)$rdi" -C "bt 60" '
                     f"-C '{tree}'")
@@ -709,6 +715,10 @@ def window_menu(pid, steps):
         steps.check("Command+M minimizes the window in front", seen, "minimized", "still showing")
         click_menu(pid, "Window", title)
         seen = wait_for(lambda: minimized(pid, title), False)
+        if seen and "lldb" in run:
+            # A stop in the debugger holds the program up for a while.
+            time.sleep(90)
+            seen = minimized(pid, title)
         steps.check("choosing it from the Window menu brings it back", not seen, "showing", "minimized")
         time.sleep(1)
 
