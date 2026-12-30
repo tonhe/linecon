@@ -4,7 +4,8 @@
 downloads it, verifies it, swaps its files, restarts as the new version, and tidies up after
 itself. It also proves that a real built program refuses a bad update and keeps running as it
 was. CI runs it on Linux, Windows and macOS (`.github/workflows/self-update.yml`) whenever a
-change touches the updater, packaging, the build or this folder, and on every push to main.
+change touches the updater, packaging, the build, this folder or `tests/desktop` (the window
+drivers), and on every push to main.
 
 Nothing is published. No real release, signing key or secret is used.
 
@@ -70,8 +71,8 @@ refuses the test build too.
 | `bad-hash` | A download that does not match its signed checksum is refused. The program is unchanged, and nothing restarts. |
 | `fails-trial` | A new program that does not start properly is put back. The old program is left as it was. |
 
-Each case fails on purpose if a step is skipped. Before this check was added, each of these
-changes to the code was made in turn and the check failed at the step named:
+Skipping a step makes the check fail. Each of these changes to the code was made in turn, and
+the check failed at the step named:
 
 | Change | Fails at |
 |---|---|
@@ -80,6 +81,7 @@ changes to the code was made in turn and the check failed at the step named:
 | The new program does not tidy up | `cleanup` in `update` |
 | The signature is not checked | `verify` in `wrong-key` |
 | The checksum is not checked | `verify` in `bad-hash` |
+| The new program's version is not checked | `swap` in `fails-trial` |
 
 ## A real update from a real release (Linux)
 
