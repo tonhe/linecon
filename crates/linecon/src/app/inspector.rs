@@ -135,8 +135,16 @@ pub(super) fn target_editor(
     changed |= protocol_choice(ui, &mut target.protocol, protocol_label);
     if target.protocol == Protocol::Serial {
         let line_label = label(ui, "Serial device");
-        let ports = crate::serial_ports::list_ports();
-        if ports.is_empty() {
+        let found = crate::serial_ports::list_ports(ui.ctx());
+        let looking = found.is_none();
+        let ports = found.unwrap_or_default();
+        if looking {
+            ui.label(
+                RichText::new("Looking for serial adapters…")
+                    .size(12.0)
+                    .color(chrome.muted),
+            );
+        } else if ports.is_empty() {
             ui.label(
                 RichText::new("No serial adapters found. Plug one in, or type the device name.")
                     .size(12.0)
@@ -157,7 +165,7 @@ pub(super) fn target_editor(
             });
         }
         let saved = target.line.trim();
-        if !saved.is_empty() && !ports.iter().any(|p| p.name == saved) {
+        if !looking && !saved.is_empty() && !ports.iter().any(|p| p.name == saved) {
             ui.label(
                 RichText::new(format!("{saved} is not plugged in."))
                     .size(12.0)
