@@ -71,6 +71,9 @@ jobs:
       # A signed build starts from clean, with nothing carried over from another run.
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
         if: github.ref_type != 'tag'
+      - name: Install the Wayland client library for the clipboard tests
+        if: runner.os == 'Linux'
+        run: sudo apt-get update && sudo apt-get install -y --no-install-recommends libwayland-client0
       - name: Test
         shell: bash
         run: |
