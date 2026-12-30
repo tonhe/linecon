@@ -25,6 +25,7 @@ mod native_menu;
 mod notify;
 mod openssh_keys;
 mod pane;
+mod replace_file;
 mod serial_ports;
 mod session_log;
 mod sftp_pane;
