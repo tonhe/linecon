@@ -893,6 +893,14 @@ pub struct App {
     tree_row_focused: bool,
     last_focused_session: Option<Id>,
     pending_delete: Option<Id>,
+    /// The tree's open question was asked from the keyboard, so its answer leaves the keyboard
+    /// in the tree.
+    tree_asked_by_key: bool,
+    /// The row that gets the keyboard once the tree's question is answered, with the id its tree
+    /// is made under. The rows can't hold it while the dialog is up, nor in the frame after, so
+    /// it moves to `tree_row_due` for the tree's next draw.
+    tree_row_next: Option<(egui::Id, Id)>,
+    tree_row_due: Option<(egui::Id, Id)>,
     /// An imported colour scheme the owner asked to remove while sessions or folders use it.
     pending_theme_removal: Option<String>,
     /// The snippet just deleted from the settings, kept a few seconds for Undo.
@@ -1335,6 +1343,9 @@ impl App {
             tree_row_focused: false,
             last_focused_session: None,
             pending_delete: None,
+            tree_asked_by_key: false,
+            tree_row_next: None,
+            tree_row_due: None,
             pending_theme_removal: None,
             removed_snippet: None,
             renaming_theme: None,
@@ -2871,6 +2882,7 @@ impl App {
         self.theme_preview = ui
             .ctx()
             .data_mut(|d| d.remove_temp::<String>(inspector::theme_preview_id()));
+        self.tree_row_due = self.tree_row_next.take();
         let started = Instant::now();
         self.show_frame(ui);
         self.frame_stats.building += started.elapsed();

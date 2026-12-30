@@ -986,6 +986,10 @@ impl App {
         self.renaming = name.map(|n| (id, n));
     }
 
+    pub fn add_folder_in_selection_for_test(&mut self) {
+        self.add_folder_in_selection();
+    }
+
     pub fn renaming_for_test(&self) -> bool {
         self.renaming.is_some()
     }
