@@ -2517,9 +2517,13 @@ impl App {
         let Some(draft) = self.new_session.take() else {
             return;
         };
+        // A serial line logs in to nothing, whatever was picked before the protocol.
+        let login = draft
+            .login
+            .filter(|_| draft.target.protocol != Protocol::Serial);
         // Logins made here and then not chosen are not wanted either.
         for id in &draft.made_logins {
-            if draft.login != Some(*id) {
+            if login != Some(*id) {
                 self.forget_login(*id);
             }
         }
@@ -2534,7 +2538,7 @@ impl App {
         };
         if let Some(id) = self.config.add_session(draft.parent, &name, draft.target) {
             if let Some(o) = self.config.overrides_mut(id) {
-                o.identity = draft.login;
+                o.identity = login;
             }
             self.reveal_in_tree(id);
             self.dirty = true;
@@ -3655,32 +3659,27 @@ impl App {
         let dialog = egui::Id::unique("linecon-unsaved-password");
         // The Enter that brought the question up, or a held or doubled one, is no answer.
         let _held_back = super::cards::hold_back_answer_keys(ctx, dialog, &format!("{id:?}"));
-        super::overlays::window_dialog(ctx, dialog).show(
-            ctx,
-            |ui| {
-                ui.set_width(360.0);
-                ui.label(
-                    RichText::new(format!("Save the password for \"{}\"?", identity.name))
-                        .size(15.0),
-                );
-                ui.add_space(4.0);
-                ui.label(
-                    RichText::new("You typed it but did not press Save password.")
-                        .color(chrome.muted),
-                );
-                ui.add_space(10.0);
-                ui.horizontal(|ui| {
-                    let go = egui::Button::new("Save").fill(chrome.accent);
-                    let go = ui.add(go);
-                    if ui.memory(|m| m.focused().is_none()) {
-                        go.request_focus();
-                    }
-                    save = go.clicked();
-                    drop_it = ui.button("Don't save").clicked();
-                    cancel |= ui.button("Cancel").clicked();
-                });
-            },
-        );
+        super::overlays::window_dialog(ctx, dialog).show(ctx, |ui| {
+            ui.set_width(360.0);
+            ui.label(
+                RichText::new(format!("Save the password for \"{}\"?", identity.name)).size(15.0),
+            );
+            ui.add_space(4.0);
+            ui.label(
+                RichText::new("You typed it but did not press Save password.").color(chrome.muted),
+            );
+            ui.add_space(10.0);
+            ui.horizontal(|ui| {
+                let go = egui::Button::new("Save").fill(chrome.accent);
+                let go = ui.add(go);
+                if ui.memory(|m| m.focused().is_none()) {
+                    go.request_focus();
+                }
+                save = go.clicked();
+                drop_it = ui.button("Don't save").clicked();
+                cancel |= ui.button("Cancel").clicked();
+            });
+        });
         if save || drop_it {
             self.unsaved_password_ask = None;
             if let Some(password) = self.password_drafts.remove(&id) {

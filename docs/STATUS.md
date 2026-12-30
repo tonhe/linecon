@@ -54,7 +54,7 @@
   window. Up to 16 MB per session is kept until the drive answers. Past that, output is left out of the log, and
   the tab and the log both say how much is missing. Quitting waits up to 10 seconds for logs to finish.
 - Session tree with inheritance and provenance, config persistence, portable mode. Rows copy, paste and duplicate
-  (Ctrl+C / Ctrl+V or right-click). New sessions go beside the selected one and can pick or make their login.
+  (Ctrl+C / Ctrl+V or right-click). New sessions go beside the selected one and can pick or make their login. A serial session saved there keeps none, even if one was picked before Serial was.
   Deleting a login that sessions use, or that has a saved password, asks first and says how many are affected.
 - Terminal window: sidebar, tabs (drag or Ctrl+Shift+PageUp/PageDown to reorder), splits, palette, settings sheet, cards, themes and import, session
   logs, broadcast, search, auto-reconnect. Quit, close tab and close pane ask while a session is connected. Tested headlessly only.
