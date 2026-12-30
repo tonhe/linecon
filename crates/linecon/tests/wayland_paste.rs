@@ -49,25 +49,30 @@ const STUCK: Duration = Duration::from_secs(15);
 #[derive(Default)]
 struct Owner {
     answer: Option<Vec<u8>>,
-    unanswered: Vec<File>,
+    /// Which of the ways to paste each pipe came by, and the pipe.
+    unanswered: Vec<(&'static str, File)>,
 }
+
+/// The ways to paste: the clipboard and the middle click selection as a window with the keyboard
+/// gets them, and the clipboard as a clipboard manager does.
+const CLIPBOARD: &str = "clipboard";
+const MIDDLE_CLICK: &str = "middle click";
+const MANAGER: &str = "clipboard manager";
 
 struct Compositor {
     mime: &'static str,
     owner: Arc<Mutex<Owner>>,
     /// Each client's surface, which its keyboard focus goes to.
     surfaces: HashMap<wayland_server::backend::ClientId, wl_surface::WlSurface>,
-    /// Set once the window's connection has been told what is on the clipboard.
-    ready: Arc<AtomicBool>,
 }
 
 impl Compositor {
-    fn asked(&self, pipe: OwnedFd) {
+    fn asked(&self, by: &'static str, pipe: OwnedFd) {
         let mut owner = self.owner.lock().unwrap();
         let mut pipe = File::from(pipe);
         match &owner.answer {
             Some(answer) => pipe.write_all(answer).unwrap(),
-            None => owner.unanswered.push(pipe),
+            None => owner.unanswered.push((by, pipe)),
         }
     }
 }
@@ -197,7 +202,6 @@ requests!(
             device.data_offer(&offer);
             offer.offer(state.mime.into());
             device.selection(Some(&offer));
-            state.ready.store(true, Ordering::SeqCst);
         }
         _ => {}
     }
@@ -214,7 +218,7 @@ requests!(
     wl_data_offer::WlDataOffer,
     |state, client, resource, request, handle, init| {
         if let wl_data_offer::Request::Receive { fd, .. } = request {
-            state.asked(fd);
+            state.asked(CLIPBOARD, fd);
         }
     }
 );
@@ -253,7 +257,7 @@ requests!(
     primary_offer::ZwpPrimarySelectionOfferV1,
     |state, client, resource, request, handle, init| {
         if let primary_offer::Request::Receive { fd, .. } = request {
-            state.asked(fd);
+            state.asked(MIDDLE_CLICK, fd);
         }
     }
 );
@@ -295,7 +299,7 @@ requests!(
     control_offer::ZwlrDataControlOfferV1,
     |state, client, resource, request, handle, init| {
         if let control_offer::Request::Receive { fd, .. } = request {
-            state.asked(fd);
+            state.asked(MANAGER, fd);
         }
     }
 );
@@ -346,13 +350,11 @@ impl Desktop {
         std::env::set_var("XDG_RUNTIME_DIR", &folder);
 
         let owner = Arc::new(Mutex::new(Owner::default()));
-        let ready = Arc::new(AtomicBool::new(false));
         let stop = Arc::new(AtomicBool::new(false));
         let mut state = Compositor {
             mime,
             owner: owner.clone(),
             surfaces: HashMap::new(),
-            ready: ready.clone(),
         };
         let stopping = stop.clone();
         let compositor = std::thread::spawn(move || {
@@ -402,14 +404,6 @@ impl Desktop {
             drop(connection);
         });
 
-        let started = Instant::now();
-        while !ready.load(Ordering::SeqCst) {
-            assert!(started.elapsed() < STUCK, "the clipboard never connected");
-            std::thread::sleep(Duration::from_millis(5));
-        }
-        // What the compositor sent has to reach the clipboard's own thread.
-        std::thread::sleep(Duration::from_millis(300));
-
         Self {
             owner,
             window: Some(window),
@@ -419,6 +413,21 @@ impl Desktop {
             folder,
             _one_at_a_time: one_at_a_time,
         }
+    }
+
+    /// A desktop with text on the clipboard, whose owner hangs once the window can paste from it.
+    /// The clipboard's own thread refuses a paste until it has the keyboard focus and both offers.
+    /// The middle click offer is the last of those to come.
+    fn with_text() -> Self {
+        let desktop = Self::new(TEXT);
+        desktop.owner.lock().unwrap().answer = Some(b"ready".to_vec());
+        let started = Instant::now();
+        while desktop.ask(Clipboard::get_primary_text).as_deref() != Some("ready") {
+            assert!(started.elapsed() < STUCK, "the clipboard never got ready");
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        desktop.owner.lock().unwrap().answer = None;
+        desktop
     }
 
     /// Asks the clipboard on the window's thread, and fails if that thread doesn't come back.
@@ -436,15 +445,16 @@ impl Desktop {
             .expect("the window's thread is still waiting for the program that owns the clipboard")
     }
 
-    fn asked_and_unanswered(&self) -> usize {
-        self.owner.lock().unwrap().unanswered.len()
+    fn asked_and_unanswered(&self) -> Vec<&'static str> {
+        let owner = self.owner.lock().unwrap();
+        owner.unanswered.iter().map(|(by, _)| *by).collect()
     }
 
     /// The hung program carries on: it answers everything it was asked with `late`, and from
     /// now on answers at once with `now`.
     fn carry_on(&self, late: &[u8], now: &[u8]) {
         let mut owner = self.owner.lock().unwrap();
-        for mut pipe in owner.unanswered.drain(..) {
+        for (_, mut pipe) in owner.unanswered.drain(..) {
             // Nobody may be reading any more.
             let _ = pipe.write_all(late);
         }
@@ -475,11 +485,11 @@ fn nothing(text: Option<String>) -> bool {
 
 #[test]
 fn a_paste_gives_up_on_a_hung_clipboard_owner_and_never_uses_its_late_answer() {
-    let desktop = Desktop::new(TEXT);
+    let desktop = Desktop::with_text();
     let pasted = desktop.ask(Clipboard::get);
     assert_eq!(
         desktop.asked_and_unanswered(),
-        1,
+        [CLIPBOARD],
         "the paste asked the owner once"
     );
     assert!(nothing(pasted));
@@ -491,11 +501,11 @@ fn a_paste_gives_up_on_a_hung_clipboard_owner_and_never_uses_its_late_answer() {
 
 #[test]
 fn a_middle_click_paste_gives_up_on_a_hung_owner_and_never_uses_its_late_answer() {
-    let desktop = Desktop::new(TEXT);
+    let desktop = Desktop::with_text();
     let pasted = desktop.ask(Clipboard::get_primary_text);
     assert_eq!(
         desktop.asked_and_unanswered(),
-        1,
+        [MIDDLE_CLICK],
         "the paste asked the owner once"
     );
     assert!(nothing(pasted));
@@ -516,7 +526,7 @@ fn pasting_a_picture_gives_up_on_a_hung_clipboard_owner() {
     let pasted = desktop.ask(Clipboard::get_image);
     assert_eq!(
         desktop.asked_and_unanswered(),
-        1,
+        [MANAGER],
         "the paste asked the owner once"
     );
     assert!(pasted.is_none());
