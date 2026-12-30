@@ -346,7 +346,12 @@ impl Sftp {
                 }) => self.framer.feed(&data),
                 Ok(Event::Closed { reason, .. }) => {
                     let reason = reason.unwrap_or_else(|| {
-                        "the server closed the connection; it may not offer SFTP".to_string()
+                        // Before the first request, a server without SFTP is the likely cause.
+                        if self.next_id == 1 {
+                            "the server closed the connection; it may not offer SFTP".to_string()
+                        } else {
+                            "the server closed the connection".to_string()
+                        }
                     });
                     return Err(io::Error::new(io::ErrorKind::ConnectionAborted, reason));
                 }
@@ -378,8 +383,14 @@ impl Sftp {
         self.send_packet(kind, &body);
         let (reply, body) = self.read_packet()?;
         let mut reader = Reader(&body);
-        if reader.u32()? != id {
-            let e = bad("reply to the wrong request");
+        let answered = reader.u32().and_then(|got| {
+            if got == id {
+                Ok(())
+            } else {
+                Err(bad("reply to the wrong request"))
+            }
+        });
+        if let Err(e) = answered {
             self.lost = Some(e.to_string());
             return Err(e);
         }
