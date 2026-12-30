@@ -990,11 +990,8 @@ impl App {
             CardAction::EditTyped => {
                 // The attempt is replaced by the corrected one, so the dead tab goes.
                 if let Some(typed) = self.panes.get_mut(&id).and_then(|e| e.typed.take()) {
-                    self.quick_connect = typed;
-                    self.quick_connect_error = None;
-                    self.sidebar_open = true;
-                    self.focus_sidebar = true;
                     self.closing.push(id);
+                    self.edit_quick_connect(ui.ctx(), typed);
                 }
             }
             CardAction::Close => self.closing.push(id),
