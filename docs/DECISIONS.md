@@ -311,7 +311,7 @@ window other than the main one starts hidden, gets its AccessKit adapter, and is
 painted. AccessKit refuses to attach to a window that is already showing, so the order matters.
 
 Drop the patch, the `[patch.crates-io]` entry and `vendor/eframe` when linecon moves to an eframe release that
-includes that change. Showing the Session Manager inside the main window was the other choice, and was not taken:
+includes that change and the one from 2026-12-30 below. Showing the Session Manager inside the main window was the other choice, and was not taken:
 it keeps a separate window where the platform can open one.
 
 ## 2026-12-06: Ctrl+Shift+Minus is Smaller Text off macOS
@@ -402,3 +402,14 @@ some agents tie a key to one connection. On Windows the same step waits for as l
 on its own instead. Requests sent that way, which on Linux and macOS happens only when the agent's socket does not take
 the connection, share a limit of 32 for all sessions. One beyond that, or one too short to be a request, is answered
 with a failure.
+
+## 2026-12-30: A second eframe patch, for saving the window's place
+
+eframe saves the window's place on a thread of its own, but each save waited on the UI thread for the one before it,
+and closing waited with no limit. A settings folder on a network drive that stopped answering froze every window.
+The copy in `vendor/eframe` now skips a save while the last one is still running and writes the newest place at the
+next autosave. Closing waits two seconds at most. If the drive is still stuck by then, the last place is lost and the
+window opens where it was saved before, or at the default place if the save was cut off part way.
+
+Turning off eframe's own saving and writing the place from linecon was the other choice. It would mean copying
+eframe's code for reading and restoring the place too.

@@ -11,11 +11,9 @@ Enter Full Screen in View.
 
 Usage: python3 mac_menus.py path/to/linecon [screenshot.png]
 """
-import glob
 import os
 import re
 import shutil
-import signal
 import subprocess
 import sys
 import tempfile
@@ -23,9 +21,10 @@ import time
 
 import steps as steps_module
 from fake_device import FakeDevice
-from mac_dialogs import (USER_SETTINGS, Missing, Window, chord, code, connect, events, get_clipboard,
-                         set_clipboard)
-from steps import Failed, Unusable, screenshot
+from mac_app import (USER_SETTINGS, Missing, check_running, chord, code, connect, diagnose, events, focused,
+                     osascript, run, start, wait_for, window_count, window_names)
+from mac_dialogs import Window, get_clipboard, set_clipboard
+from steps import Failed, Unusable
 
 ESCAPE = 53
 
@@ -112,31 +111,6 @@ tell application "System Events"
 end tell
 """
 
-FOCUSED = """
-set US to ASCII character 31
-tell application "System Events"
-  try
-    set f to value of attribute "AXFocusedUIElement" of (first process whose unix id is %d)
-  on error
-    return ""
-  end try
-  set r to ""
-  set d to ""
-  set v to ""
-  try
-    set r to role of f
-  end try
-  try
-    set t to value of attribute "AXTitle" of f
-    if t is not missing value then set d to t as text
-  end try
-  try
-    set v to value of f as text
-  end try
-  return r & US & d & US & v
-end tell
-"""
-
 FOCUSED_WINDOW = """
 tell application "System Events"
   try
@@ -146,23 +120,6 @@ tell application "System Events"
   end try
 end tell
 """
-
-FRONT = 'tell application "System Events" to return name of first process whose frontmost is true'
-
-run = {}
-
-
-def osascript(source):
-    done = subprocess.run(["osascript", "-e", source], capture_output=True, text=True)
-    if done.returncode != 0:
-        # -1719: no such menu or window. -1728: "Can't get" it by name, which is also what
-        # System Events says while a window is mid-minimize. Both mean "not there (yet)".
-        if "-1719" in done.stderr or "-1728" in done.stderr:
-            raise Missing(done.stderr.strip()[:300])
-        if "assistive" in done.stderr or "-25211" in done.stderr:
-            raise Unusable("this shell has no Accessibility access, so it cannot read the menus")
-        raise RuntimeError(f"System Events refused a script: {done.stderr.strip()[:300]}")
-    return done.stdout.rstrip("\n")
 
 
 def read_menus():
@@ -250,102 +207,13 @@ def click_submenu(pid, menu, item, entry):
            f'"{menu}" of menu bar 1 of (first process whose unix id is {pid})')
 
 
-def window_count(pid):
-    return int(osascript(f'tell application "System Events" to return count of windows of '
-                         f'(first process whose unix id is {pid})') or 0)
-
-
-def check_running():
-    """Fails at once when linecon has exited: nothing will show up in a program that is gone."""
-    app = run.get("app")
-    if app is not None and app.poll() is not None:
-        raise Failed(f"FAIL linecon exited: {how_it_ended(app.returncode)}")
-
-
-def how_it_ended(code):
-    if code >= 0:
-        return f"exit code {code}"
-    try:
-        return f"signal {signal.Signals(-code).name}"
-    except ValueError:
-        return f"signal {-code}"
-
-
-def tail(path, lines=60):
-    try:
-        with open(path, encoding="utf-8", errors="replace") as f:
-            return "".join(f.readlines()[-lines:]).rstrip()
-    except OSError:
-        return ""
-
-
-def crash_reports(since):
-    found = glob.glob(os.path.expanduser("~/Library/Logs/DiagnosticReports/linecon*"))
-    return sorted(path for path in found if os.path.getmtime(path) >= since)
-
-
-def diagnose(app, steps):
-    """What a failed step says about the program, printed while it is still as the step
-    left it: whether it runs, what it wrote, any crash report, and the screen."""
-    code = app.poll()
-    print(f"linecon (pid {app.pid}) " + ("is still running" if code is None
-                                         else f"exited: {how_it_ended(code)}"), flush=True)
-    screenshot(steps.shot)
-    steps.shot = None
-    for name, path in (("stderr", run["stderr"]), ("linecon-error.log", run["error_log"])):
-        print(f"--- {name}:\n{tail(path) or '(nothing)'}", flush=True)
-    reports = crash_reports(run["started"])
-    # macOS writes a crash report a few seconds after the process is gone.
-    end = time.time() + 30
-    while not reports and code is not None and code < 0 and time.time() < end:
-        time.sleep(1)
-        reports = crash_reports(run["started"])
-    if not reports:
-        print("--- no crash report", flush=True)
-    for path in reports:
-        print(f"--- {path}:\n{tail(path, 400)}", flush=True)
-
-
-def wait_for(read, wanted, timeout=10):
-    """Reads until it gives `wanted` or the time is up, and returns the last reading."""
-    end = time.time() + timeout
-    while True:
-        try:
-            seen = read()
-            gone = None
-        except Missing as error:
-            # The menu or window is not there yet (error -1719 or -1728): keep looking until time is up.
-            check_running()
-            seen, gone = None, error
-        if gone is None and seen == wanted:
-            return seen
-        if time.time() > end:
-            if gone is not None:
-                # Never hand back an empty reading: a check on a falsy `wanted` would pass.
-                raise Failed(f"FAIL still not there after {timeout} s, waiting for {wanted!r}: {gone}")
-            return seen
-        time.sleep(0.3)
-
-
 def menu_names(pid, menu):
     """The names of the items in one menu, for a failure message. Never raises."""
     try:
         return osascript(
             'tell application "System Events" to return name of every menu item of menu 1 of '
             f'menu bar item "{menu}" of menu bar 1 of (first process whose unix id is {pid})')
-    except (Missing, Unusable, RuntimeError) as error:
-        return f"could not be read ({error})"
-
-
-def window_names(pid):
-    """The windows System Events sees, with whether each is minimized. Never raises."""
-    try:
-        return osascript(
-            'tell application "System Events" to set p to first process whose unix id is '
-            f"{pid}\n"
-            'tell application "System Events" to return (name of every window of p as text) '
-            '& " / minimized: " & (value of attribute "AXMinimized" of every window of p as text)')
-    except (Missing, Unusable, RuntimeError) as error:
+    except (Missing, Failed, Unusable, RuntimeError) as error:
         return f"could not be read ({error})"
 
 
@@ -365,16 +233,6 @@ def click_menu(pid, menu, item, timeout=10):
                              f"{menu} menu now holds: {menu_names(pid, menu)}; "
                              f"windows: {window_names(pid)}")
             time.sleep(0.3)
-
-
-def focused(pid):
-    """The element holding the keyboard: (role, name, value).
-
-    The name is AXTitle, where accesskit puts a node's label. System Events' "description"
-    is AXDescription, which falls back to the role's own words ("text field") when unset.
-    """
-    fields = osascript(FOCUSED % pid).split("\x1f")
-    return tuple(fields) if len(fields) == 3 else ("", "", "")
 
 
 def wanted(kind, key, command):
@@ -428,9 +286,7 @@ def run_once(binary, steps):
     exe = os.path.join(home, "linecon")
     shutil.copy(binary, exe)
     open(os.path.join(home, "linecon.portable"), "w").close()
-    run.update(home=home, settings_before=os.path.exists(USER_SETTINGS),
-               stderr=os.path.join(home, "stderr.txt"),
-               error_log=os.path.join(home, "linecon-error.log"))
+    run.update(home=home, settings_before=os.path.exists(USER_SETTINGS))
     expected = read_menus()
 
     app = start(exe, steps)
@@ -538,25 +394,6 @@ def run_once(binary, steps):
         app.kill()
         app.wait(10)
         shutil.rmtree(home, ignore_errors=True)
-
-
-def start(exe, steps):
-    """Starts the copy and brings it to the front."""
-    run["started"] = time.time()
-    with open(run["stderr"], "w", encoding="utf-8") as errors:
-        app = subprocess.Popen([exe], stderr=errors)
-    run["app"] = app
-    time.sleep(8)
-    if app.poll() is not None:
-        diagnose(app, steps)
-    steps.check("the window opens", app.poll() is None, "the program running", f"it exited with {app.returncode}")
-    events(f"set frontmost of (first process whose unix id is {app.pid}) to true")
-    time.sleep(1)
-    front = osascript(FRONT)
-    if front != "linecon":
-        app.kill()
-        raise Unusable(f"{front!r} stays in front of the app, so keys would go to it")
-    return app
 
 
 def state(pid, label):
@@ -670,7 +507,7 @@ def sidebar_marks(pid, steps):
 def with_sessions(pid, devices, steps):
     """Scenarios 1.5 and 1.7, with two raw sessions open in two tabs."""
     for number, device in enumerate(devices, 1):
-        connect(f"raw://127.0.0.1:{device.port}")
+        connect(f"raw://127.0.0.1:{device.port}", steps)
         steps.check(f"raw session {number} connects", device.connected.wait(20),
                     "a connection within 20 s", "none")
         time.sleep(1.5)

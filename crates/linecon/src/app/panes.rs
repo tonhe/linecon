@@ -1,6 +1,7 @@
 //! Tabs, splits and the panes in them.
 
 use super::*;
+use crate::style::{room_below, scrolling_menu};
 use egui::{TextStyle, TextWrapMode, WidgetText};
 
 /// The search box of a pane. It has to be the same id every frame, or nothing can ask for
@@ -880,7 +881,6 @@ impl App {
                     list.widget_info(|| {
                         egui::WidgetInfo::labeled(egui::Role::Button, true, "All tabs")
                     });
-                    let screen_height = ui.ctx().content_rect().height();
                     // The list opens at the open tab, once, so it can still be scrolled.
                     let opened_id = list.id.with("list-pass");
                     let pass = ui.ctx().cumulative_pass_nr();
@@ -889,9 +889,12 @@ impl App {
                     ui.data_mut(|d| d.remove::<u64>(opened_id));
                     egui::Popup::menu(&list).show(|ui| {
                         ui.data_mut(|d| d.insert_temp(opened_id, pass));
-                        // Taller than the window would put rows out of reach.
+                        // Taller than the space below would put rows out of reach, or over the
+                        // button.
+                        let room = room_below(ui, list.interact_rect);
                         egui::ScrollArea::vertical()
-                            .max_height((screen_height - 80.0).max(120.0))
+                            .max_height(room)
+                            .min_scrolled_height(room)
                             .show(ui, |ui| {
                                 for (index, (title, status, _)) in tabs.iter().enumerate() {
                                     ui.horizontal(|ui| {
@@ -1121,6 +1124,7 @@ impl App {
                                         response
                                     };
                                     response.context_menu(|ui| {
+scrolling_menu(ui, |ui| {
                                         let mut pick = |ui: &mut Ui, label: &str, on: bool, a| {
                                             if ui
                                                 .add_enabled(on, egui::Button::new(label))
@@ -1189,7 +1193,8 @@ impl App {
                                                 }
                                             });
                                         }
-                                    });
+                                    })
+});
                                     if response.drag_started() {
                                         let grab = ui
                                             .input(|i| i.pointer.press_origin())

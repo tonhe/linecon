@@ -885,7 +885,13 @@ impl App {
             self.sheet_prompts.push((id, card_rect));
             return;
         }
-        let mut child = ui.new_child(UiBuilder::new().max_rect(card_rect));
+        // An id of its own: a strip appearing above the panes adds widgets before this one,
+        // and ids counted from them would move the keyboard from one answer to another.
+        let mut child = ui.new_child(
+            UiBuilder::new()
+                .max_rect(card_rect)
+                .scope_id(egui::Id::unique("linecon-card").with(id)),
+        );
         child.set_max_width(wide);
         self.card_contents(&mut child, id, wide, chrome);
     }
@@ -945,10 +951,12 @@ impl App {
             .data(|d| d.get_temp(height_id))
             .unwrap_or_else(|| ui.spacing().interact_size.y + 8.0);
         let top = (rect.bottom() - before).max(rect.top());
+        // Its own id, as for the cards.
         let mut child = ui.new_child(
             UiBuilder::new()
                 .max_rect(Rect::from_min_max(pos2(rect.left(), top), rect.max))
-                .layout(egui::Layout::top_down(Align::Min)),
+                .layout(egui::Layout::top_down(Align::Min))
+                .scope_id(height_id.with("ui")),
         );
         // A reason of more than one row gets rows of its own above the buttons, and scrolls
         // if it is taller than the pane has room for.
