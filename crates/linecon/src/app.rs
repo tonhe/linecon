@@ -788,6 +788,8 @@ pub struct App {
     update_key: Option<[u8; 32]>,
     /// Where the keyboard was when the last frame ended.
     focus_last_frame: HashMap<egui::ViewportId, egui::Id>,
+    /// What lay over each window when its last frame ended: a menu, and the top dialog.
+    covered_last_frame: HashMap<egui::ViewportId, (bool, Option<egui::LayerId>)>,
     /// A session was just opened: the keyboard goes to its terminal as soon as no prompt wants it.
     claim_keyboard: Option<PaneId>,
     /// The claim was made this frame or since the last pane draw, so a press seen now is the
@@ -1305,6 +1307,7 @@ impl App {
                 !cfg!(test) && update::Version::parse(linecon_engine::VERSION).is_some()
             }),
             focus_last_frame: HashMap::new(),
+            covered_last_frame: HashMap::new(),
             claim_keyboard: None,
             claim_fresh: false,
             imported_passwords: ImportedPasswords::default(),
@@ -3339,6 +3342,19 @@ impl App {
             Some(id) => self.focus_last_frame.insert(window, id),
             None => self.focus_last_frame.remove(&window),
         };
+        let over = (
+            egui::Popup::is_any_open(ctx),
+            ctx.memory(|m| m.top_modal_layer()),
+        );
+        self.covered_last_frame.insert(window, over);
+    }
+
+    /// Whether a menu or a dialog lay over `layer` when this window's last frame ended.
+    /// Escape pressed then is for what is on top.
+    pub(super) fn covered_last_frame(&self, ctx: &egui::Context, layer: egui::LayerId) -> bool {
+        self.covered_last_frame
+            .get(&ctx.viewport_id())
+            .is_some_and(|(menu, dialog)| *menu || dialog.is_some_and(|d| d != layer))
     }
 
     /// The widget that had the keyboard in this window when its last frame ended.

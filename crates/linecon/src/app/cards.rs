@@ -267,12 +267,15 @@ pub(super) struct AskingPane {
     terminal: egui::Id,
     /// The keyboard was on that terminal, or nowhere with that pane focused.
     had_keyboard: bool,
+    /// A menu or a dialog lay over the window, and takes Escape itself.
+    covered: bool,
 }
 
 /// Whether Escape was pressed for a question: with the keyboard on its pane, or on one of
-/// its own `widgets`. Escape in another pane or field is left to them.
+/// its own `widgets`. Escape in another pane or field, or for something on top, is left to them.
 fn escaped(ui: &Ui, pane: Option<AskingPane>, widgets: &[&egui::Response]) -> bool {
-    ui.input(|i| i.key_pressed(Key::Escape))
+    !pane.is_some_and(|p| p.covered)
+        && ui.input(|i| i.key_pressed(Key::Escape))
         && (pane.is_some_and(|p| p.had_keyboard) || widgets.iter().any(|w| w.lost_focus()))
 }
 
@@ -1114,6 +1117,7 @@ impl App {
             terminal: terminal_id(id),
             had_keyboard: held == Some(terminal_id(id))
                 || held.is_none() && self.focused_pane() == Some(id),
+            covered: self.covered_last_frame(ui.ctx(), ui.layer_id()),
         };
         let Some(entry) = self.panes.get_mut(&id) else {
             return;
