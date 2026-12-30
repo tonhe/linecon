@@ -24986,3 +24986,40 @@ fn every_tab_stop_in_the_sidebar_is_a_control_with_a_name() {
         assert!(reached_the_end, "{what}: Tab did not get past the sidebar");
     }
 }
+
+/// A checkbox with long words wraps them in a narrow settings sheet instead of running
+/// past its edge, for the global settings and for one session's.
+#[test]
+fn settings_checkboxes_wrap_in_a_narrow_sheet() {
+    use egui_kittest::kittest::NodeT;
+    let mut cut = Vec::new();
+    for session in [false, true] {
+        let s = sample();
+        let core_sw = s.core_sw;
+        let mut h = small_harness(s.app);
+        h.run_steps(3);
+        if session {
+            h.state_mut().inspect(core_sw);
+        } else {
+            h.state_mut().inspect_root_for_test();
+        }
+        h.run_steps(4);
+        for section in ["Connection", "Terminal", "Logging", "SSH"] {
+            h.get_by_label(section).click();
+            h.run_steps(4);
+            let ctx = h.ctx.clone();
+            let sheet = h
+                .state()
+                .settings_sheet_rect_for_test(&ctx)
+                .expect("no sheet");
+            for node in h.query_all_by_role(egui::accesskit::Role::CheckBox) {
+                let rect = node.rect();
+                if rect.right() > sheet.right() - 16.0 {
+                    let name = node.accesskit_node().label().unwrap_or_default();
+                    cut.push(format!("session={session} {section}: {name} {rect:?}"));
+                }
+            }
+        }
+    }
+    assert!(cut.is_empty(), "cut off at the right:\n{}", cut.join("\n"));
+}

@@ -236,7 +236,7 @@ pub(super) fn row_header<T>(
     is_own: bool,
     chrome: &Chrome,
 ) -> RowHeader {
-    row_with(ui, inherited, is_own, chrome, |ui| {
+    row_with(ui, inherited, is_own, chrome, 0.0, |ui| {
         ui.label(RichText::new(label).size(13.0))
     })
 }
@@ -253,8 +253,17 @@ pub(super) fn toggle_header<T>(
     chrome: &Chrome,
 ) -> (bool, bool) {
     let mut toggled = false;
-    let header = row_with(ui, inherited, is_own, chrome, |ui| {
-        let r = ui.checkbox(value, RichText::new(label).size(13.0));
+    let text = RichText::new(label).size(13.0);
+    // The box and all its words on one line: a column narrower than that wraps them.
+    let words = egui::WidgetText::from(text.clone()).into_galley(
+        ui,
+        Some(egui::TextWrapMode::Extend),
+        f32::INFINITY,
+        egui::TextStyle::Button,
+    );
+    let needed = ui.spacing().icon_width + ui.spacing().icon_spacing + words.size().x;
+    let header = row_with(ui, inherited, is_own, chrome, needed, |ui| {
+        let r = ui.checkbox(value, text);
         toggled = r.changed();
         r
     });
@@ -267,6 +276,7 @@ fn row_with<T>(
     inherited: &Inherited<T>,
     is_own: bool,
     chrome: &Chrome,
+    needed: f32,
     left: impl FnOnce(&mut Ui) -> egui::Response,
 ) -> RowHeader {
     let mut clear = false;
@@ -275,7 +285,7 @@ fn row_with<T>(
     ui.add_space(4.0);
     // In a narrow column the name wraps and the tag goes under it; side by side, the
     // name is cut off at the edge.
-    let narrow = ui.available_width() < 300.0;
+    let narrow = ui.available_width() < needed.max(300.0);
     let tag = if !untagged {
         Some(if is_own {
             RichText::new("set here").color(chrome.accent)
