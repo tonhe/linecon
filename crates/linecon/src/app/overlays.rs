@@ -1706,44 +1706,7 @@ impl App {
     }
 }
 
-/// What the program was about to do when the settings turned out not to be saved.
-#[derive(Clone, Copy, PartialEq, Eq, Debug)]
-pub(super) enum Leave {
-    Quit,
-    Restart,
-}
-
-/// The question shown when leaving would lose changes that could not be written.
-pub(super) struct UnsavedAsk {
-    leave: Leave,
-    pub(super) copy_path: String,
-    note: Option<String>,
-}
-
 impl App {
-    /// Whether the settings are safe on disk. Tries once more first. When they are not, asks
-    /// what to do and returns false, and the caller stops.
-    pub(super) fn can_leave(&mut self, leave: Leave) -> bool {
-        self.save_now();
-        if !self.dirty {
-            return true;
-        }
-        if self.unsaved.is_none() {
-            let copy_path = directories::UserDirs::new()
-                .map(|d| d.home_dir().to_path_buf())
-                .unwrap_or_default()
-                .join("linecon0-settings.toml")
-                .display()
-                .to_string();
-            self.unsaved = Some(UnsavedAsk {
-                leave,
-                copy_path,
-                note: None,
-            });
-        }
-        false
-    }
-
     pub(super) fn restart_after_update(&mut self, ctx: &egui::Context) {
         let started = update::program_path().and_then(|exe| update::restart(&exe));
         match started {
@@ -1758,17 +1721,6 @@ impl App {
                      and open it again to finish."
                 ))
             }
-        }
-    }
-
-    fn finish_leaving(&mut self, ctx: &egui::Context, leave: Leave) {
-        match leave {
-            Leave::Quit => {
-                self.quitting = true;
-                // The main window, even when asked from another one: closing it quits.
-                ctx.send_viewport_cmd_to(egui::ViewportId::ROOT, egui::ViewportCommand::Close);
-            }
-            Leave::Restart => self.restart_after_update(ctx),
         }
     }
 
@@ -1790,6 +1742,7 @@ impl App {
                 .unwrap_or("the settings file could not be written")
                 .to_string()
         };
+        ask.check_copy();
         // Read first: the modal takes Escape for itself.
         let stay_key = ctx.input(|i| i.key_pressed(egui::Key::Escape));
         let mut keep_open = true;
@@ -1818,8 +1771,10 @@ impl App {
                     again.request_focus();
                 }
                 try_again = again.clicked();
-                save_copy = ui.button("Save a copy").clicked();
-                let quit = egui::Button::new(RichText::new("Quit anyway").color(chrome.danger));
+                let copy = egui::Button::new("Save a copy");
+                save_copy = ui.add_enabled(!ask.is_copying(), copy).clicked();
+                let quit =
+                    egui::Button::new(RichText::new(ask.leave.anyway()).color(chrome.danger));
                 quit_anyway = ui.add(quit).clicked();
                 if ui.button("Cancel").clicked() || stay_key {
                     keep_open = false;
@@ -1827,23 +1782,15 @@ impl App {
             });
         });
         if save_copy {
-            let path = std::path::PathBuf::from(ask.copy_path.trim());
-            ask.note = Some(match linecon_config::save(&path, &self.config) {
-                Ok(()) => format!("Saved a copy to {}.", path.display()),
-                Err(e) => format!("Could not save the copy: {e}."),
-            });
+            let repaint = self.repaint.clone().unwrap_or_else(|| Arc::new(|| {}));
+            ask.save_copy(&self.config, repaint);
         }
         if try_again {
-            self.last_failed_save = None;
-            self.save_now();
-            if !self.dirty {
-                self.finish_leaving(ctx, ask.leave);
-                return;
-            }
-            ask.note = Some("Still could not save.".to_string());
+            self.try_leaving_again(ask);
+            return;
         }
         if quit_anyway {
-            self.finish_leaving(ctx, ask.leave);
+            self.leave_anyway(ctx, ask.leave);
             return;
         }
         if keep_open {

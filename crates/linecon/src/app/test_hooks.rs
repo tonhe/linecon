@@ -1147,10 +1147,15 @@ impl App {
         self.unsaved.is_some()
     }
 
+    /// Whether the program still waits for changes to be saved before it stops.
+    pub fn leaving_for_test(&self) -> bool {
+        self.leaving.is_some()
+    }
+
     pub fn set_unsaved_copy_path_for_test(&mut self, path: &std::path::Path) {
-        if let Some(ask) = &mut self.unsaved {
-            ask.copy_path = path.display().to_string();
-        }
+        // Without the question the copy would go to the home folder.
+        let ask = self.unsaved.as_mut().expect("the question is open");
+        ask.copy_path = path.display().to_string();
     }
 
     pub fn config_has_folder_for_test(&self, name: &str) -> bool {
@@ -1159,6 +1164,11 @@ impl App {
 
     pub fn can_save_for_test(&self) -> bool {
         self.can_save()
+    }
+
+    /// Hands the change to the saver at once, without waiting for it.
+    pub fn save_now_or_retry_for_test(&mut self) {
+        self.save_now_or_retry();
     }
 
     /// The save made when the program stops or restarts.

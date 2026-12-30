@@ -42,6 +42,7 @@ pub(crate) mod files;
 mod imported_passwords;
 mod inspector;
 mod keyword_list;
+mod leaving;
 mod logins;
 mod manager;
 mod menus;
@@ -71,6 +72,7 @@ use cards::*;
 #[cfg(not(test))]
 use files::*;
 use imported_passwords::*;
+use leaving::*;
 use logins::*;
 use overlays::*;
 use secret_field::*;
@@ -556,6 +558,12 @@ pub(crate) enum Command {
 const SAVE_RETRY: Duration = Duration::from_secs(5);
 /// How long quitting waits for the disk, for the settings and the session logs together.
 const EXIT_WAIT: Duration = Duration::from_secs(10);
+/// What the settings get when something else used up the whole wait.
+const LAST_MOMENT: Duration = Duration::from_secs(2);
+
+fn with_a_moment(deadline: Instant) -> Instant {
+    deadline.max(Instant::now() + LAST_MOMENT)
+}
 /// How often a window that could not take the settings asks again.
 const LOCK_RECHECK: Duration = Duration::from_secs(3);
 /// A taken lock is asked for this many times, this far apart, before another window is believed to hold it.
@@ -656,7 +664,11 @@ pub struct App {
     config_error: Option<ConfigProblem>,
     save_error: Option<String>,
     /// Set while the settings could not be saved and the program is about to stop.
-    unsaved: Option<overlays::UnsavedAsk>,
+    unsaved: Option<UnsavedAsk>,
+    /// Set while the program waits for the last changes to be saved before it stops.
+    leaving: Option<Leaving>,
+    /// Set when the person chose to stop without the changes that are not saved.
+    leave_unsaved: bool,
     last_failed_save: Option<Instant>,
     /// The clock time of the first save that failed since one worked, as `14:02`.
     unsaved_since: Option<String>,
@@ -1224,6 +1236,8 @@ impl App {
             config_error,
             save_error: None,
             unsaved: None,
+            leaving: None,
+            leave_unsaved: false,
             last_failed_save: None,
             unsaved_since: None,
             saver: saver::Saver::default(),
@@ -1571,27 +1585,35 @@ impl App {
         });
     }
 
-    /// Saves and waits for the disk, for when the program is about to stop or restart.
+    /// Saves and waits for the disk.
+    #[cfg(test)]
     fn save_now(&mut self) {
         self.save_by(Instant::now() + EXIT_WAIT);
     }
 
+    /// Saves and waits for the disk, for when the program is about to stop. A drive that does
+    /// not answer does not keep it from stopping.
     fn save_by(&mut self, deadline: Instant) {
         // First, since the settings say which logins have a saved password.
         self.finish_secrets(deadline);
-        let limit = deadline.saturating_duration_since(Instant::now());
-        if let Some(Err(e)) = self.saver.wait(limit) {
-            self.save_failed(e);
-        }
-        if !self.dirty || !self.can_save() {
-            return;
-        }
-        match linecon_config::save(&self.location.config_file(), &self.config) {
-            Ok(()) => {
-                self.dirty = false;
-                self.save_recovered();
+        let deadline = with_a_moment(deadline);
+        // A save under way can still fail, and is then tried once more.
+        for _ in 0..2 {
+            if self.dirty {
+                self.save_now_or_retry();
             }
-            Err(e) => self.save_failed(e.to_string()),
+            let left = deadline.saturating_duration_since(Instant::now());
+            match self.saver.wait(left) {
+                Some(Ok(())) => self.save_recovered(),
+                Some(Err(e)) => self.save_failed(e),
+                None => {}
+            }
+            if !self.dirty {
+                break;
+            }
+        }
+        if self.saver.in_flight() {
+            eprintln!("linecon: quit before the settings were saved");
         }
     }
 
@@ -2816,8 +2838,13 @@ impl App {
 
     /// Saves everything the program would lose by stopping.
     fn save_all_by(&mut self, deadline: Instant) {
-        self.save_by(deadline);
-        self.save_remembered();
+        let save_by = if self.leave_unsaved {
+            deadline.min(Instant::now() + LAST_MOMENT)
+        } else {
+            deadline
+        };
+        self.save_by(save_by);
+        self.save_remembered(with_a_moment(save_by));
         self.finish_forgets(deadline);
     }
 
@@ -2925,6 +2952,7 @@ impl App {
             self.open_on_start(&what);
         }
         self.check_saved();
+        self.continue_leaving(ctx);
         self.check_logs();
         self.continue_reopening();
         for entry in self.panes.values_mut() {
@@ -3144,6 +3172,7 @@ impl App {
             ctx.request_repaint();
         }
         self.poll_imported_passwords();
+        self.continue_leaving(&ctx);
         self.window_close_request(&ctx);
         if self.current == 0 {
             self.front_overlays_b(&ctx, &chrome);
@@ -3237,6 +3266,7 @@ impl App {
         self.forget_key_overlay(ctx, chrome);
         self.close_ask_overlay(ctx, chrome);
         self.unsaved_overlay(ctx, chrome);
+        self.leaving_overlay(ctx, chrome);
         self.about_overlay(ctx, chrome);
         if self
             .new_session

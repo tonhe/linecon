@@ -4218,12 +4218,21 @@ fn ask_to_close_window(h: &mut Harness<'_, App>) {
     h.run_steps(3);
 }
 
+fn wait_for_the_unsaved_question(h: &mut Harness<'static, App>) {
+    step_until(h, "it asks about the unsaved settings", |h| {
+        h.state().unsaved_ask_pending_for_test()
+    });
+    // Drawn from the next frame on.
+    h.run_steps(2);
+}
+
 #[test]
 fn closing_the_window_asks_when_the_settings_could_not_be_saved() {
     let (app, _place) = app_that_cannot_save();
     let mut h = harness(app);
     h.run_steps(2);
     ask_to_close_window(&mut h);
+    wait_for_the_unsaved_question(&mut h);
     assert!(h.state().unsaved_ask_pending_for_test());
     assert!(!h.state().quitting_for_test());
     h.get_by_label_contains("could not be saved");
@@ -4240,6 +4249,9 @@ fn closing_the_window_does_not_ask_when_the_settings_are_saved() {
     let mut h = harness(app);
     h.run_steps(2);
     ask_to_close_window(&mut h);
+    step_until(&mut h, "it quits or asks", |h| {
+        !h.state().leaving_for_test()
+    });
     assert!(!h.state().unsaved_ask_pending_for_test());
 }
 
@@ -4254,6 +4266,7 @@ fn closing_the_window_asks_when_the_settings_file_could_not_be_read() {
     let mut h = harness(app);
     h.run_steps(2);
     ask_to_close_window(&mut h);
+    wait_for_the_unsaved_question(&mut h);
     assert!(h.state().unsaved_ask_pending_for_test());
     assert!(!h.state().quitting_for_test());
     h.get_by_label_contains("nothing from this run is saved");
@@ -4265,21 +4278,268 @@ fn the_unsaved_question_can_save_a_copy_and_try_again() {
     let mut h = harness(app);
     h.run_steps(2);
     ask_to_close_window(&mut h);
+    wait_for_the_unsaved_question(&mut h);
     assert!(h.state().unsaved_ask_pending_for_test());
     let copy = place.dir.join("copy.toml");
     h.state_mut().set_unsaved_copy_path_for_test(&copy);
     h.run_steps(2);
     h.get_by_label("Save a copy").click();
-    h.run_steps(3);
+    step_until(&mut h, "the copy is saved", |h| {
+        h.query_by_label_contains("Saved a copy to").is_some()
+    });
     assert!(std::fs::read_to_string(&copy).unwrap().contains("lab-sw9"));
     // The folder in the way is cleared, and trying again saves and leaves.
     std::fs::remove_dir_all(place.config_file()).unwrap();
     h.get_by_label("Try again").click();
-    h.run_steps(3);
-    assert!(h.state().quitting_for_test());
+    step_until(&mut h, "it quits once saved", |h| {
+        h.state().quitting_for_test()
+    });
     assert!(std::fs::read_to_string(place.config_file())
         .unwrap()
         .contains("lab-sw9"));
+}
+
+/// An app with a change waiting to be saved, whose settings file is on a drive that stopped
+/// answering.
+fn app_on_a_stalled_drive() -> (App, ConfigLocation, crate::session_log::gate::Gate) {
+    use crate::session_log::gate;
+    let place = location();
+    let mut app = App::new(place.clone());
+    app.config.add_folder(None, "lab-sw9");
+    app.mark_dirty_for_test();
+    let gate = gate::stall(&place.config_file(), gate::Step::Write);
+    (app, place, gate)
+}
+
+/// Runs something the window does, which must not wait for the drive.
+fn without_a_freeze(h: &mut Harness<'_, App>, act: impl FnOnce(&mut Harness<'_, App>)) {
+    let started = std::time::Instant::now();
+    act(h);
+    let took = started.elapsed();
+    assert!(
+        took < std::time::Duration::from_secs(5),
+        "froze for {took:?}"
+    );
+}
+
+fn saved_settings(place: &ConfigLocation) -> String {
+    std::fs::read_to_string(place.config_file()).unwrap_or_default()
+}
+
+#[test]
+fn quitting_keeps_the_window_drawing_while_the_settings_drive_does_not_answer() {
+    let (app, place, gate) = app_on_a_stalled_drive();
+    let mut h = harness(app);
+    without_a_freeze(&mut h, ask_to_close_window);
+    assert!(gate.holds_someone());
+    assert!(!h.state().quitting_for_test());
+    step_until(&mut h, "it says what it waits for", |h| {
+        h.query_by_label("Saving your changes").is_some()
+    });
+    h.get_by_label_contains("settings");
+    drop(gate);
+    step_until(&mut h, "it quits once saved", |h| {
+        h.state().quitting_for_test()
+    });
+    assert!(saved_settings(&place).contains("lab-sw9"));
+}
+
+#[test]
+fn a_quit_waiting_for_the_settings_drive_can_be_cancelled() {
+    let (app, place, gate) = app_on_a_stalled_drive();
+    let mut h = harness(app);
+    without_a_freeze(&mut h, ask_to_close_window);
+    step_until(&mut h, "the wait is shown", |h| {
+        h.query_by_label("Cancel").is_some()
+    });
+    h.get_by_label("Cancel").click();
+    h.run_steps(3);
+    assert!(h.query_by_label("Saving your changes").is_none());
+    drop(gate);
+    step_until(&mut h, "the change is saved", |_| {
+        saved_settings(&place).contains("lab-sw9")
+    });
+    h.run_steps(5);
+    assert!(!h.state().quitting_for_test(), "the quit was cancelled");
+}
+
+#[test]
+fn escape_cancels_a_quit_waiting_for_the_settings_drive() {
+    let (app, _place, gate) = app_on_a_stalled_drive();
+    let mut h = harness(app);
+    without_a_freeze(&mut h, ask_to_close_window);
+    step_until(&mut h, "the wait is shown", |h| {
+        h.query_by_label("Saving your changes").is_some()
+    });
+    h.key_press(egui::Key::Escape);
+    h.run_steps(3);
+    assert!(h.query_by_label("Saving your changes").is_none());
+    drop(gate);
+    h.run_steps(5);
+    assert!(!h.state().quitting_for_test());
+}
+
+#[test]
+fn quit_anyway_leaves_without_the_settings_drive() {
+    let (app, _place, gate) = app_on_a_stalled_drive();
+    let mut h = harness(app);
+    without_a_freeze(&mut h, ask_to_close_window);
+    step_until(&mut h, "the wait is shown", |h| {
+        h.query_by_label("Quit anyway").is_some()
+    });
+    h.get_by_label("Quit anyway").click();
+    h.run_steps(3);
+    assert!(h.state().quitting_for_test());
+    without_a_freeze(&mut h, |h| h.state_mut().finish_before_exit());
+    assert!(gate.holds_someone(), "the drive never answered");
+}
+
+/// The change is in a save that has not come back, so nothing is marked as unsaved.
+#[test]
+fn a_save_under_way_when_the_quit_starts_is_not_lost() {
+    let (mut app, place, gate) = app_on_a_stalled_drive();
+    app.save_now_or_retry_for_test();
+    assert!(gate.holds_someone());
+    let mut h = harness(app);
+    h.state_mut().quit_for_test();
+    h.run_steps(3);
+    assert!(
+        !h.state().quitting_for_test(),
+        "quit with a change that is not saved"
+    );
+    drop(gate);
+    step_until(&mut h, "it quits once saved", |h| {
+        h.state().quitting_for_test()
+    });
+    assert!(saved_settings(&place).contains("lab-sw9"));
+}
+
+/// A change made while the first save is under way is saved too before the quit.
+#[test]
+fn a_change_made_while_the_quit_waits_is_saved_as_well() {
+    let (app, place, gate) = app_on_a_stalled_drive();
+    let mut h = harness(app);
+    without_a_freeze(&mut h, ask_to_close_window);
+    assert!(gate.holds_someone());
+    h.state_mut().config.add_folder(None, "lab-sw10");
+    h.state_mut().mark_dirty_for_test();
+    h.run_steps(2);
+    drop(gate);
+    step_until(&mut h, "it quits once saved", |h| {
+        h.state().quitting_for_test()
+    });
+    assert!(saved_settings(&place).contains("lab-sw10"));
+}
+
+#[test]
+fn trying_again_and_saving_a_copy_do_not_wait_for_the_drive() {
+    use crate::session_log::gate;
+    let (app, place) = app_that_cannot_save();
+    let mut h = harness(app);
+    h.run_steps(2);
+    ask_to_close_window(&mut h);
+    wait_for_the_unsaved_question(&mut h);
+    let copy = place.dir.join("copy.toml");
+    h.state_mut().set_unsaved_copy_path_for_test(&copy);
+    h.run_steps(2);
+    let stalled = gate::stall(&copy, gate::Step::Write);
+    without_a_freeze(&mut h, |h| {
+        h.get_by_label("Save a copy").click();
+        h.run_steps(3);
+    });
+    assert!(stalled.holds_someone());
+    h.get_by_label_contains("Saving a copy to");
+    drop(stalled);
+    step_until(&mut h, "the copy is saved", |h| {
+        h.query_by_label_contains("Saved a copy to").is_some()
+    });
+    assert!(std::fs::read_to_string(&copy).unwrap().contains("lab-sw9"));
+
+    std::fs::remove_dir_all(place.config_file()).unwrap();
+    let stalled = gate::stall(&place.config_file(), gate::Step::Write);
+    without_a_freeze(&mut h, |h| {
+        h.get_by_label("Try again").click();
+        h.run_steps(3);
+    });
+    assert!(stalled.holds_someone());
+    assert!(!h.state().quitting_for_test());
+    drop(stalled);
+    step_until(&mut h, "it quits once saved", |h| {
+        h.state().quitting_for_test()
+    });
+    assert!(saved_settings(&place).contains("lab-sw9"));
+}
+
+#[test]
+fn a_quit_waiting_for_saved_passwords_says_so() {
+    let mut app = App::new(location());
+    let login = app.config.add_identity("ops", "netops");
+    let store = StallStore::default();
+    store.shut("set", "");
+    app.use_vault(Box::new(store.clone()));
+    app.save_secrets_in_background();
+    app.save_password_for_test(login, "newer");
+    store.wait_until_stuck();
+    let mut h = harness(app);
+    without_a_freeze(&mut h, ask_to_close_window);
+    step_until(&mut h, "it says what it waits for", |h| {
+        h.query_by_label("Saving your changes").is_some()
+    });
+    h.get_by_label_contains("saved passwords");
+    store.assert_still_stuck();
+    store.open();
+    step_until(&mut h, "it quits once saved", |h| {
+        h.state().quitting_for_test()
+    });
+    let saved = linecon_config::load(&h.state().config_file_for_test()).unwrap();
+    assert!(saved.identity(login).unwrap().has_password);
+}
+
+/// However the program is stopped, a drive that does not answer cannot hold it for ever.
+#[test]
+fn the_save_at_exit_gives_up_on_a_drive_that_does_not_answer() {
+    let (app, _place, gate) = app_on_a_stalled_drive();
+    let mut h = harness(app);
+    let limit = std::time::Duration::from_millis(500);
+    without_a_freeze(&mut h, |h| h.state_mut().quit_within_for_test(limit));
+    assert!(gate.holds_someone());
+}
+
+#[test]
+fn the_window_state_saved_at_exit_gives_up_on_a_drive_that_does_not_answer() {
+    use crate::session_log::gate;
+    let place = location();
+    let mut h = harness(App::new(place.clone()));
+    let state = place.dir.join("window-state.json");
+    let gate = gate::stall(&state, gate::Step::Write);
+    let limit = std::time::Duration::from_millis(500);
+    without_a_freeze(&mut h, |h| h.state_mut().quit_within_for_test(limit));
+    assert!(gate.holds_someone());
+}
+
+/// A store that never answers uses up the time to quit, and the settings are still saved.
+#[test]
+fn a_store_that_never_answers_does_not_cost_the_settings_their_save() {
+    let place = location();
+    let mut app = App::new(place.clone());
+    let login = app.config.add_identity("ops", "netops");
+    let store = StallStore::default();
+    store.shut("set", "");
+    app.use_vault(Box::new(store.clone()));
+    app.save_secrets_in_background();
+    app.save_password_for_test(login, "newer");
+    store.wait_until_stuck();
+    let slow = std::time::Duration::from_millis(300);
+    let _slow = crate::session_log::gate::slow(
+        &place.config_file(),
+        crate::session_log::gate::Step::Write,
+        slow,
+    );
+    app.config.add_folder(None, "lab-sw9");
+    app.mark_dirty_for_test();
+    app.quit_within_for_test(std::time::Duration::from_millis(200));
+    store.assert_still_stuck();
+    assert!(saved_settings(&place).contains("lab-sw9"));
 }
 
 /// An OpenSSH key asks for its passphrase through the same card as any other question.
@@ -7033,6 +7293,7 @@ fn quitting_asks_about_sessions_first_and_then_about_unsaved_settings() {
     assert!(!h.state().unsaved_ask_pending_for_test());
     h.get_by_label("Quit").click();
     h.run_steps(3);
+    wait_for_the_unsaved_question(&mut h);
     assert!(!h.state().close_ask_pending_for_test());
     assert!(h.state().unsaved_ask_pending_for_test());
     assert!(!h.state().quitting_for_test());

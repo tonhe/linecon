@@ -1,7 +1,7 @@
 //! Writes the config on its own thread. A save waits for the disk, which on a slow or
 //! network drive can take long enough to stall the window.
 
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::mpsc;
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
@@ -13,6 +13,16 @@ struct Job {
     path: PathBuf,
     text: String,
     repaint: Repaint,
+}
+
+/// Writes encoded settings, waiting until they are on disk.
+pub(super) fn write(path: &Path, text: &str) -> Result<(), String> {
+    #[cfg(test)]
+    {
+        use crate::session_log::gate;
+        gate::pass(path, gate::Step::Write).map_err(|e| e.to_string())?;
+    }
+    linecon_config::write(path, text).map_err(|e| e.to_string())
 }
 
 /// How a save went, and which one it was.
@@ -40,8 +50,7 @@ impl Saver {
                         while let Ok(newer) = rx.try_recv() {
                             job = newer;
                         }
-                        let result =
-                            linecon_config::write(&job.path, &job.text).map_err(|e| e.to_string());
+                        let result = write(&job.path, &job.text);
                         *finished.lock().unwrap() = Some((job.number, result));
                         (job.repaint)();
                     }

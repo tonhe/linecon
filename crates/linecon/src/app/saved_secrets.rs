@@ -188,6 +188,11 @@ impl SavedSecrets {
         self.shared.state.lock().unwrap().waiting > 0
     }
 
+    /// Whether something is still being saved that has not been given up on.
+    pub(super) fn pending(&self) -> bool {
+        self.sent > self.gave_up && self.busy()
+    }
+
     /// Waits for every write asked for so far. False when time ran out.
     fn wait(&self, deadline: Instant) -> bool {
         let state = self.shared.state.lock().unwrap();

@@ -91,8 +91,11 @@
   Forget pressed while saved passwords are locked asks for the passphrase and then removes the password or key
   passphrase. A key passphrase that no login uses any more is removed the next time saved passwords are unlocked.
 - The window keeps drawing, and other sessions carry on, while the keychain or the encrypted passwords file is slow to
-  answer. Passwords are saved and removed in the background, in the order asked for. Quitting waits up to 10 seconds
-  for that to finish (#852).
+  answer. Passwords are saved and removed in the background, in the order asked for (#852).
+- Quitting, and restarting after an update, wait until the settings and saved passwords are stored. The window keeps
+  drawing meanwhile. After half a second a dialog says what linecon0 is waiting for and offers Cancel and Quit anyway.
+  Once linecon0 is stopping, it gives the disk and the password store about 10 seconds. Try again and Save a copy in
+  the "could not be saved" question run in the background too (#871).
 
 - Jump hosts through PuTTY's SSH proxy, with each hop's legacy settings, port forwards (local, remote,
   dynamic) and ssh-agent login, tested against the Docker server. Changed host keys block. New hosts can be trusted
