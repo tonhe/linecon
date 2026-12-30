@@ -398,8 +398,9 @@ pub struct SessionLog {
     /// The last name the pattern gave. The file has a number after it if the name was used up.
     named: PathBuf,
     out: BufWriter<File>,
-    /// Keeps other logs in the program from emptying the file.
-    in_use: InUse,
+    /// Keeps other logs in the program from emptying this log's files: the one being written and
+    /// the earlier ones it moved on from, until the whole log ends.
+    in_use: Vec<InUse>,
     opened: OffsetDateTime,
     size: u64,
     at_line_start: bool,
@@ -421,7 +422,7 @@ impl SessionLog {
             named,
             path: file.path,
             out: file.out,
-            in_use: file.in_use,
+            in_use: vec![file.in_use],
             opened: at,
             size: file.size,
             at_line_start: true,
@@ -490,7 +491,7 @@ impl SessionLog {
         };
         self.path = file.path;
         self.out = file.out;
-        self.in_use = file.in_use;
+        self.in_use.push(file.in_use);
         self.size = file.size;
         self.opened = at;
         Ok(())
@@ -1041,6 +1042,40 @@ mod tests {
         );
         assert_eq!(fs::read_to_string(first).unwrap(), "first\n");
         assert_eq!(fs::read_to_string(second).unwrap(), "second 1\nsecond 2\n");
+        fs::remove_dir_all(dir).unwrap();
+    }
+
+    /// A log's earlier files are part of it, so they are kept until the whole log ends.
+    #[test]
+    fn a_new_log_never_empties_the_earlier_file_of_one_still_being_written() {
+        let dir = temp("two-moved-on");
+        let mut o = options(&dir);
+        o.name = "fixed".into();
+        o.line_prefix = String::new();
+        o.append = false;
+        o.max_mb = 1;
+        let mut line = vec![b'x'; 1023];
+        line.push(b'\n');
+        let mut first = SessionLog::create(o.clone()).unwrap();
+        first.write(b"start\n").unwrap();
+        // Twice past the limit, so there are two earlier files.
+        for _ in 0..2100 {
+            first.write(&line).unwrap();
+        }
+        first.flush().unwrap();
+        let earlier = [dir.join("fixed.log"), dir.join("fixed-2.log")];
+        let before = earlier.clone().map(|p| fs::read(p).unwrap());
+        assert!(before[0].starts_with(b"start\n"));
+
+        let second = SessionLog::create(o.clone()).unwrap().finish().unwrap();
+        assert!(!earlier.contains(&second), "took {}", second.display());
+        assert!(before == earlier.clone().map(|p| fs::read(p).unwrap()));
+
+        // The whole log has ended, so the name is free and its file is replaced.
+        assert_eq!(first.finish().unwrap(), dir.join("fixed-3.log"));
+        let path = SessionLog::create(o).unwrap().finish().unwrap();
+        assert_eq!(path, earlier[0]);
+        assert_eq!(fs::read(path).unwrap(), b"");
         fs::remove_dir_all(dir).unwrap();
     }
 
