@@ -7759,6 +7759,26 @@ fn several_sessions_move_and_delete_together() {
     assert!(config.find(sw2).is_some(), "outside the range");
 }
 
+/// A folder marked with a row inside it goes as a whole, so the question has to name the
+/// folder, whichever of the two Delete was pressed on.
+#[test]
+fn the_delete_question_names_the_folder_a_marked_row_goes_with() {
+    let s = sample();
+    let mut h = harness(s.app);
+    h.run_steps(3);
+    // Twice, so the folder is selected and still open.
+    for _ in 0..2 {
+        h.get_by_label("Core switches").click();
+        h.run_steps(30);
+    }
+    h.get_by_label("core-sw1")
+        .click_modifiers(egui::Modifiers::SHIFT);
+    h.run_steps(2);
+    h.key_press(egui::Key::Delete);
+    h.run_steps(3);
+    h.get_by_label("Delete Core switches and the 2 sessions in it?");
+}
+
 #[test]
 fn a_proposal_can_be_changed_before_it_is_sent_and_every_call_is_logged() {
     use serde_json::json;
@@ -18597,6 +18617,20 @@ fn settings_with_imported_scheme(tag: &str) -> (Harness<'static, App>, Id, PathB
     (h, id, dir)
 }
 
+/// The file in the themes folder can be imported like any other, and stays as it was (#873).
+#[test]
+fn importing_a_scheme_from_the_themes_folder_keeps_its_file() {
+    let (mut h, _, dir) = settings_with_imported_scheme("own-file");
+    let own = h.state().themes_dir_for_test().join("Campbell.json");
+    h.input_mut()
+        .dropped_files
+        .push(std::sync::Arc::new(Dropped(own.clone())));
+    h.run_steps(3);
+    assert_eq!(std::fs::read_to_string(&own).unwrap(), CAMPBELL_SCHEME);
+    assert_eq!(h.state().error_for_test(), None);
+    let _ = std::fs::remove_dir_all(dir);
+}
+
 /// An imported scheme nobody uses is removed with one click, and its file goes too (#287).
 #[test]
 fn an_unused_imported_scheme_can_be_removed_from_the_global_settings() {
@@ -23893,6 +23927,122 @@ fn a_bell_rung_while_the_window_is_minimized_still_sounds() {
     assert_eq!(h.state().bell_sounds_for_test(), 1);
 }
 
+/// Runs what eframe runs while the main window is minimized, which is the app's logic and no
+/// ui. Returns what that asked of the main window.
+fn tick_minimized(
+    h: &mut Harness<'_, App>,
+    events: Vec<egui::ViewportEvent>,
+) -> Vec<egui::ViewportCommand> {
+    let mut input = egui::RawInput::default();
+    let info = input.viewports.entry(egui::ViewportId::ROOT).or_default();
+    info.minimized = Some(true);
+    info.focused = Some(false);
+    info.events = events;
+    input.focused = false;
+    let ctx = h.ctx.clone();
+    let app = h.state_mut();
+    let mut output = ctx.run_logic(&input, |ctx| app.tick_while_hidden(ctx));
+    output
+        .viewport_commands
+        .remove(&egui::ViewportId::ROOT)
+        .unwrap_or_default()
+}
+
+/// Close on the taskbar reaches a minimized window. It asks about connected sessions as the
+/// window's own close button does, and the window opens again to show the question.
+#[test]
+fn closing_a_minimized_window_asks_about_connected_sessions() {
+    let mut h = harness(App::new(location()));
+    h.run_steps(3);
+    h.state_mut().add_demo_tab("core-sw1", None, b"ready\r\n");
+    h.state_mut().set_all_live_for_test();
+    h.run_steps(2);
+    let asked = tick_minimized(&mut h, vec![egui::ViewportEvent::Close]);
+    assert!(
+        asked.contains(&egui::ViewportCommand::CancelClose),
+        "{asked:?}"
+    );
+    assert!(h.state().close_ask_pending_for_test());
+    assert!(
+        asked.contains(&egui::ViewportCommand::Minimized(false)),
+        "{asked:?}"
+    );
+}
+
+#[test]
+fn closing_a_minimized_window_asks_when_the_settings_could_not_be_saved() {
+    let (app, _place) = app_that_cannot_save();
+    let mut h = harness(app);
+    h.run_steps(2);
+    let asked = tick_minimized(&mut h, vec![egui::ViewportEvent::Close]);
+    assert!(
+        asked.contains(&egui::ViewportCommand::CancelClose),
+        "{asked:?}"
+    );
+    assert!(h.state().unsaved_ask_pending_for_test());
+    assert!(
+        asked.contains(&egui::ViewportCommand::Minimized(false)),
+        "{asked:?}"
+    );
+}
+
+/// With nothing to lose there is no question, so the window stays down and the app closes.
+#[test]
+fn closing_a_minimized_window_with_nothing_connected_just_closes() {
+    let mut h = harness(App::new(location()));
+    h.run_steps(3);
+    let asked = tick_minimized(&mut h, vec![egui::ViewportEvent::Close]);
+    assert!(asked.is_empty(), "{asked:?}");
+    assert!(!h.state().close_ask_pending_for_test());
+}
+
+/// The macOS menu bar still works while the window is minimized.
+#[test]
+fn quit_from_the_menu_bar_works_while_the_window_is_minimized() {
+    let mut h = harness(App::new(location()));
+    h.run_steps(3);
+    crate::native_menu::choose_for_test(crate::app::Command::Quit);
+    let asked = tick_minimized(&mut h, Vec::new());
+    assert!(h.state().quitting_for_test());
+    assert_eq!(asked, [egui::ViewportCommand::Close]);
+}
+
+#[test]
+fn quit_from_the_menu_bar_opens_a_minimized_window_to_ask() {
+    let mut h = harness(App::new(location()));
+    h.run_steps(3);
+    h.state_mut().add_demo_tab("core-sw1", None, b"ready\r\n");
+    h.state_mut().set_all_live_for_test();
+    h.run_steps(2);
+    crate::native_menu::choose_for_test(crate::app::Command::Quit);
+    let asked = tick_minimized(&mut h, Vec::new());
+    assert!(!h.state().quitting_for_test());
+    assert!(h.state().close_ask_pending_for_test());
+    assert!(
+        asked.contains(&egui::ViewportCommand::Minimized(false)),
+        "{asked:?}"
+    );
+}
+
+/// Every other command shows its result in the window, so the window opens and the command
+/// runs once, in the first frame drawn.
+#[test]
+fn a_menu_bar_command_opens_a_minimized_window_and_runs_once() {
+    let mut h = harness(App::new(location()));
+    h.run_steps(3);
+    crate::native_menu::choose_for_test(crate::app::Command::About);
+    let asked = tick_minimized(&mut h, Vec::new());
+    assert!(
+        asked.contains(&egui::ViewportCommand::Minimized(false)),
+        "{asked:?}"
+    );
+    assert!(tick_minimized(&mut h, Vec::new()).is_empty());
+    h.run_steps(3);
+    h.get_by_label("Close").click();
+    h.run_steps(3);
+    assert!(h.query_by_label("Close").is_none());
+}
+
 /// A zoomed pane hides the rest of its split, so their bells mark the tab like any other
 /// pane out of sight.
 #[test]
@@ -24643,6 +24793,7 @@ fn remembered_host_keys_are_named_and_searched_by_type() {
     h.run_steps(3);
     h.get_by_label("SSH").click();
     h.run_steps(3);
+    wait_for_label(&mut h, "RSA SHA256:");
     h.get_by_label_contains("RSA SHA256:");
     h.get_by_label_contains("ED25519 SHA256:");
     h.get_by_label_contains("ECDSA 384 ");
@@ -24816,6 +24967,7 @@ fn tab_goes_round_the_forget_host_key_question() {
     h.run_steps(3);
     h.get_all_by_label("SSH").next().unwrap().click();
     h.run_steps(3);
+    wait_for_label(&mut h, "Forget host key");
     h.get_by_label("Forget host key").scroll_to_me();
     h.run();
     h.get_by_label("Forget host key").click();
@@ -25079,4 +25231,123 @@ fn every_tab_stop_in_the_sidebar_is_a_control_with_a_name() {
         }
         assert!(reached_the_end, "{what}: Tab did not get past the sidebar");
     }
+}
+
+/// A tab with the update notice ready to come and go, and `setup` done to it before the
+/// first frame.
+fn notice_harness(setup: impl FnOnce(&mut App)) -> Harness<'static, App> {
+    let mut app = app_with_updates(Some(true));
+    app.add_demo_tab("core-sw1", None, b"");
+    setup(&mut app);
+    let mut h = harness(app);
+    h.run_steps(3);
+    h
+}
+
+/// The update notice pushes the panes down as it appears and lets them up as it goes.
+/// Neither may move the keyboard on a question: the next Enter would give another answer
+/// from the one chosen.
+#[test]
+fn the_update_notice_leaves_the_keyboard_where_it_was() {
+    use crate::sftp_pane::{Question, SftpPane};
+    use linecon_engine::tls::Reason;
+    type Setup = Box<dyn Fn(&mut App)>;
+    let asked =
+        |pending: fn() -> Pending| -> Setup { Box::new(move |a| a.demo_pending(pending())) };
+    let cases: Vec<(&str, &str, Setup)> = vec![
+        (
+            "new host key",
+            "Cancel",
+            asked(|| Pending::HostKey(host_key_prompt(Vec::new(), false))),
+        ),
+        (
+            "changed host key",
+            "Connect once",
+            asked(|| Pending::HostKey(host_key_prompt(vec!["ssh-ed25519".into()], true))),
+        ),
+        (
+            "new certificate",
+            "Cancel",
+            asked(|| Pending::Cert(cert_decision(Reason::Unknown, None))),
+        ),
+        (
+            "changed certificate",
+            "Trust and remember",
+            asked(|| Pending::Cert(cert_decision(Reason::Changed, Some("ef")))),
+        ),
+        (
+            "sign-in",
+            "Cancel",
+            asked(|| {
+                Pending::Prompt(Prompt {
+                    name: None,
+                    instruction: None,
+                    from_server: false,
+                    error: None,
+                    fields: vec![linecon_engine::PromptField {
+                        text: "Password: ".into(),
+                        echo: false,
+                        hover: None,
+                    }],
+                })
+            }),
+        ),
+        (
+            "old algorithms",
+            "Close",
+            Box::new(|a| a.demo_failure(failure())),
+        ),
+        (
+            "serial port",
+            "Close",
+            Box::new(|a| a.demo_closed_reason("Opening '/dev/ttyUSB9': No such file or directory")),
+        ),
+        (
+            "disconnected bar",
+            "Close",
+            Box::new(|a| a.demo_closed_reason("Connection reset by peer")),
+        ),
+        (
+            "file browser host key",
+            "Cancel",
+            Box::new(|a| {
+                let pane = SftpPane::demo("/home/netops", Vec::new());
+                pane.state.lock().unwrap().question =
+                    Some(Question::HostKey(host_key_prompt(Vec::new(), false)));
+                a.demo_files(pane);
+            }),
+        ),
+    ];
+    let notice = "linecon0 0.0.9 is available";
+    let region = egui::accesskit::Role::Label;
+    let mut moved = Vec::new();
+    for (case, answer, setup) in &cases {
+        for appearing in [true, false] {
+            let mut h = notice_harness(|a| {
+                if !appearing {
+                    a.offer_update("0.0.9", true);
+                }
+                setup(a);
+            });
+            off_tab_row(&h, egui_kittest::kittest::By::new().label(answer)).focus();
+            h.run_steps(3);
+            assert!(has_keyboard(&h, answer), "{case}: {answer} not focused");
+            if appearing {
+                h.state_mut().offer_update("0.0.9", true);
+            } else {
+                h.get_by_role_and_label(region, notice);
+                h.state_mut().finish_update_check_for_test(false, Ok(None));
+            }
+            h.run_steps(5);
+            assert_eq!(
+                h.query_by_role_and_label(region, notice).is_some(),
+                appearing,
+                "{case}"
+            );
+            if !has_keyboard(&h, answer) {
+                moved.push((*case, appearing));
+            }
+        }
+    }
+    assert!(moved.is_empty(), "(question, notice appearing): {moved:?}");
 }

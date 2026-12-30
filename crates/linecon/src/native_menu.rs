@@ -298,4 +298,27 @@ mod platform {
     }
 }
 
-pub use platform::{install, take_chosen};
+pub use platform::install;
+
+/// What was chosen from the menu bar since the last call.
+pub fn take_chosen() -> Vec<Command> {
+    let chosen = platform::take_chosen();
+    #[cfg(test)]
+    let chosen = chosen
+        .into_iter()
+        .chain(CHOSEN_IN_TEST.with(|chosen| chosen.take()))
+        .collect();
+    chosen
+}
+
+#[cfg(test)]
+thread_local! {
+    static CHOSEN_IN_TEST: std::cell::RefCell<Vec<Command>> =
+        const { std::cell::RefCell::new(Vec::new()) };
+}
+
+/// As if `command` were chosen from the menu bar.
+#[cfg(test)]
+pub(crate) fn choose_for_test(command: Command) {
+    CHOSEN_IN_TEST.with(|chosen| chosen.borrow_mut().push(command));
+}
