@@ -322,15 +322,6 @@ pub(super) fn tree_rows(
                 }
             }
         }
-        if let Some(t) = &transfer {
-            ui.painter().text(
-                pos2(rect.right() - 8.0, y),
-                egui::Align2::RIGHT_CENTER,
-                t,
-                egui::FontId::proportional(11.0),
-                chrome.accent,
-            );
-        }
         let text_x = x + 14.0;
         let is_renaming = renaming.as_ref().is_some_and(|(r, _)| *r == id);
         if is_renaming {
@@ -378,8 +369,20 @@ pub(super) fn tree_rows(
                 FontId::proportional(11.0),
                 chrome.muted,
             );
-            let tag_right = tag_anchor(rect).x;
-            // The name stops before the protocol tag and the settings button.
+            let mut tag_right = tag_anchor(rect).x;
+            // A transfer mark stands where the tag would, clear of the settings button, and
+            // the tag moves over for it.
+            if let Some(t) = &transfer {
+                let mark = ui.painter().layout_no_wrap(
+                    t.clone(),
+                    FontId::proportional(11.0),
+                    chrome.accent,
+                );
+                let at = pos2(tag_right - mark.size().x, y - mark.size().y / 2.0);
+                tag_right = at.x - 8.0;
+                ui.painter().galley(at, mark, chrome.accent);
+            }
+            // The name stops before the mark, the protocol tag and the settings button.
             let name_limit = if tag.is_empty() {
                 tag_right - 4.0
             } else {
