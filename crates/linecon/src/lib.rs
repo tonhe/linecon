@@ -381,19 +381,6 @@ fn check_full_screen_setting(behaviors: &[usize]) -> Result<(), String> {
     }
 }
 
-#[cfg(test)]
-mod full_screen_setting_tests {
-    use super::check_full_screen_setting;
-
-    #[test]
-    fn every_resizable_window_has_to_say_it_can_go_full_screen() {
-        assert!(check_full_screen_setting(&[0x80]).is_ok());
-        assert!(check_full_screen_setting(&[0x80, 0x180]).is_ok());
-        assert!(check_full_screen_setting(&[0x80, 0]).is_err());
-        assert!(check_full_screen_setting(&[]).is_err());
-    }
-}
-
 /// `--smoke-test <file>`: opens the real window, draws a few frames, says how it
 /// went in the file and exits. CI uses this to prove the window opens at all.
 struct SmokeTest {
@@ -532,3 +519,16 @@ fn hide_own_console() {
 
 #[cfg(not(windows))]
 fn hide_own_console() {}
+
+#[cfg(test)]
+mod full_screen_setting_tests {
+    use super::check_full_screen_setting;
+
+    #[test]
+    fn every_resizable_window_has_to_say_it_can_go_full_screen() {
+        assert!(check_full_screen_setting(&[0x80]).is_ok());
+        assert!(check_full_screen_setting(&[0x80, 0x180]).is_ok());
+        assert!(check_full_screen_setting(&[0x80, 0]).is_err());
+        assert!(check_full_screen_setting(&[]).is_err());
+    }
+}
