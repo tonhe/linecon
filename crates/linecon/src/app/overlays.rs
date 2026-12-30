@@ -40,6 +40,8 @@ pub(super) struct Unlock {
     pub(super) then_open: Option<Id>,
     /// Asking whether to start again with no saved passwords.
     pub(super) confirm_reset: bool,
+    /// Whether the passphrase field has been given the keyboard.
+    pub(super) shown: bool,
     /// A secret waiting to be stored once the vault is open.
     pub(super) then_save: Option<ThenSave>,
     /// A saved secret waiting to be removed once the vault is open.
@@ -1319,10 +1321,19 @@ impl App {
                         )
                         .labelled_by(label)
                     });
-                    // Keep the keyboard in the dialog, but let the second field have it.
-                    let repeat_focused = repeat.is_some_and(|r| r.has_focus());
-                    if !working && !repeat_focused {
+                    // Enter in a field answers. On a button or the link it does only what
+                    // that says.
+                    let in_field = [Some(&response), repeat.as_ref()]
+                        .into_iter()
+                        .flatten()
+                        .any(|r| r.has_focus() || r.lost_focus());
+                    // The keyboard starts in the field, and comes back to it from nowhere.
+                    // Tab leaves nothing focused for a moment on its way to the next one.
+                    let nowhere = ui.memory(|m| m.focused().is_none())
+                        && !ui.input(|i| i.key_pressed(Key::Tab));
+                    if !working && (!unlock.shown || nowhere) {
                         response.request_focus();
+                        unlock.shown = true;
                     }
                     let differ = is_new && *unlock.passphrase != *unlock.repeat;
                     if differ && !unlock.repeat.is_empty() {
@@ -1352,7 +1363,7 @@ impl App {
                             let unlock_button = ui.add_enabled(ready, chrome.main_button(name));
                             crate::style::mark_main(ui, &unlock_button);
                             submit = unlock_button.clicked()
-                                || (ready && ui.input(|i| i.key_pressed(Key::Enter)));
+                                || (ready && in_field && ui.input(|i| i.key_pressed(Key::Enter)));
                         }
                         cancel = cancel
                             || ui.button("Skip").clicked()
