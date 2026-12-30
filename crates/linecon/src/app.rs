@@ -690,6 +690,11 @@ pub struct App {
     host_key_search: String,
     /// The remembered key a Forget is waiting on an answer for.
     forget_key_ask: Option<linecon_engine::hostkeys::RememberedKey>,
+    /// Remembered keys being forgotten, and where each result arrives.
+    forgetting: Vec<(
+        linecon_engine::hostkeys::RememberedKey,
+        std::sync::mpsc::Receiver<std::io::Result<bool>>,
+    )>,
     /// Logins made from the settings sheet this visit. A blank one is dropped when the sheet
     /// closes or another is made, so stray "New login" entries do not pile up.
     fresh_logins: Vec<Id>,
@@ -1368,6 +1373,7 @@ impl App {
             host_key_list: None,
             host_key_search: String::new(),
             forget_key_ask: None,
+            forgetting: Vec::new(),
             fresh_logins: Vec::new(),
             key_checks: std::collections::HashMap::new(),
             key_pick: None,
@@ -2781,6 +2787,7 @@ impl App {
     pub fn save_before_exit(&mut self) {
         self.save_now();
         self.save_remembered();
+        self.finish_forgets();
     }
 
     /// Draws everything. Separate from the eframe trait so tests can drive it.
@@ -2876,6 +2883,7 @@ impl App {
         self.sync_agent_server(ctx);
         self.poll_imported_passwords();
         self.poll_updates();
+        self.poll_forgets(ctx);
         self.save_after_pause(ctx);
     }
 
@@ -3081,6 +3089,7 @@ impl App {
         self.session_manager(&ctx, &chrome);
         self.poll_native_menu(&ctx);
         self.poll_updates();
+        self.poll_forgets(&ctx);
         self.save_after_pause(&ctx);
         self.refresh_native_menu();
     }

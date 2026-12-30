@@ -1,2 +1,3 @@
 vendor/putty/** -text
+vendor/patches/** -text
 crates/linecon-config/tests/fixtures/*.toml text eol=lf
