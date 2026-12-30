@@ -1812,6 +1812,43 @@ fn try_again_keeps_the_incomplete_upload_warning() {
     assert!(h.query_by_label(warning).is_none());
 }
 
+/// The connection can fail while Dismiss is held down, and its message comes above the
+/// warning. The click still dismisses.
+#[test]
+fn dismiss_works_when_the_connection_fails_under_the_press() {
+    let mut h = files_harness();
+    let warning = "fw.bin on the device is now incomplete";
+    let pane = crate::sftp_pane::SftpPane::demo("/home/netops", Vec::new());
+    let state = pane.state.clone();
+    {
+        let mut s = state.lock().unwrap();
+        s.connected = false;
+        s.busy = true;
+        s.incomplete = vec![("/home/netops/fw.bin".to_string(), warning.to_string())];
+    }
+    h.state_mut().demo_files(pane);
+    h.run_steps(3);
+    let at = h.get_by_label("Dismiss").rect().center();
+    let button = |pressed| egui::Event::PointerButton {
+        pos: at,
+        button: egui::PointerButton::Primary,
+        pressed,
+        modifiers: egui::Modifiers::NONE,
+    };
+    h.event(egui::Event::PointerMoved(at));
+    h.event(button(true));
+    h.run_steps(1);
+    {
+        let mut s = state.lock().unwrap();
+        s.busy = false;
+        s.error = Some("The connection was lost: gone".to_string());
+    }
+    h.run_steps(1);
+    h.event(button(false));
+    h.run_steps(3);
+    assert!(h.query_by_label(warning).is_none());
+}
+
 /// Access set in the window is what the agent server enforces, and it is off
 /// until granted.
 #[test]

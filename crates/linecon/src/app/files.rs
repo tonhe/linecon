@@ -227,6 +227,22 @@ pub(super) fn files_body(ui: &mut Ui, pane: super::PaneId, sftp: &mut SftpPane, 
         None => {}
     }
 
+    // The warnings come above the error line: an error that appears under a press on
+    // Dismiss would move the button away and lose the click.
+    for (path, warning) in &incomplete {
+        ui.label(RichText::new(warning).color(chrome.danger).size(12.0))
+            .on_hover_text(path);
+        let id = egui::Id::unique(("linecon-files-dismiss", path));
+        let dismiss = ui
+            .scope_builder(egui::UiBuilder::new().scope_id(id), |ui| {
+                ui.small_button("Dismiss")
+            })
+            .inner;
+        if dismiss.clicked() {
+            let mut s = sftp.state.lock().unwrap();
+            s.incomplete.retain(|(p, _)| p != path);
+        }
+    }
     if let Some(error) = &error {
         match friendly_error(error).filter(|_| !connected) {
             Some(plain) => {
@@ -236,14 +252,6 @@ pub(super) fn files_body(ui: &mut Ui, pane: super::PaneId, sftp: &mut SftpPane, 
             None => {
                 ui.label(RichText::new(error).color(chrome.danger).size(12.0));
             }
-        }
-    }
-    for (path, warning) in &incomplete {
-        ui.label(RichText::new(warning).color(chrome.danger).size(12.0))
-            .on_hover_text(path);
-        if ui.small_button("Dismiss").clicked() {
-            let mut s = sftp.state.lock().unwrap();
-            s.incomplete.retain(|(p, _)| p != path);
         }
     }
     if !connected {
