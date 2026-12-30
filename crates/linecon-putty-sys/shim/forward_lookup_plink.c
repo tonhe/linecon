@@ -20,6 +20,23 @@ SockAddr *linecon_lookup_hook(const char *host, char **canonicalname, int addres
     return sk_namelookup(host, canonicalname, address_family);
 }
 
+agent_pending_query *linecon_agent_login_query(
+    strbuf *query, void **out, int *outlen,
+    void (*callback)(void *, void *, int), void *callback_ctx)
+{
+    return agent_query(query, out, outlen, callback, callback_ctx);
+}
+
+agent_pending_query *linecon_agent_forward_query(
+    strbuf *query, void **out, int *outlen,
+    void (*callback)(void *, void *, int), void *callback_ctx)
+{
+    return agent_query(query, out, outlen, callback, callback_ctx);
+}
+
+void linecon_agent_cancel(agent_pending_query *q) { agent_cancel_query(q); }
+
 #ifdef _WIN32
+Socket *linecon_agent_connect(Plug *plug) { return agent_connect(plug); }
 const char *linecon_win_error_text(int error) { return win_strerror(error); }
 #endif
