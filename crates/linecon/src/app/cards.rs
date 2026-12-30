@@ -116,6 +116,73 @@ pub(super) fn host_key_details(
     }
 }
 
+/// How long a question must have been on screen before Enter or Space can answer it.
+const ANSWER_KEYS_SETTLE: f64 = 0.5;
+
+/// Enter and Space, out of the input while a question draws its buttons. Dropping this puts
+/// them back for whatever is drawn afterwards, such as a terminal in the other half of a split.
+pub(super) struct HeldBackKeys {
+    ctx: egui::Context,
+    events: Vec<egui::Event>,
+}
+
+impl Drop for HeldBackKeys {
+    fn drop(&mut self) {
+        let events = std::mem::take(&mut self.events);
+        self.ctx.input_mut(|i| i.events = events);
+    }
+}
+
+/// The one rule for every question a key can answer (host key, certificate, password and
+/// the rest): a key answers only when it is pressed after the question appeared. The repeats
+/// of a key already down never count, and neither does a press in the first moment, which was
+/// meant for whatever had the keyboard before. `id` is where the question is asked and
+/// `question` tells one question there from the next.
+pub(super) fn hold_back_answer_keys(
+    ctx: &egui::Context,
+    id: egui::Id,
+    question: &str,
+) -> HeldBackKeys {
+    let pass = ctx.cumulative_pass_nr();
+    let (now, returned) = ctx.input(|i| {
+        let returned = i
+            .events
+            .iter()
+            .any(|e| matches!(e, egui::Event::WindowFocused(true)));
+        (i.time, returned)
+    });
+    let state = id.with(("linecon-answer-keys", question));
+    let since = ctx.data_mut(|d| {
+        let since = match d.get_temp::<(f64, u64)>(state) {
+            // Still on screen since the last pass.
+            Some((since, last)) if pass <= last + 1 && !returned => since,
+            _ => now,
+        };
+        d.insert_temp(state, (since, pass));
+        since
+    });
+    let settling = now - since < ANSWER_KEYS_SETTLE;
+    let events = ctx.input_mut(|i| {
+        let events = i.events.clone();
+        i.events.retain(|event| {
+            !matches!(
+                event,
+                egui::Event::Key {
+                    key: Key::Enter | Key::Space,
+                    pressed: true,
+                    repeat,
+                    ..
+                } if *repeat || settling
+            )
+        });
+        events
+    });
+    HeldBackKeys {
+        ctx: ctx.clone(),
+        events,
+    }
+}
+
 /// The three answers. Enter takes the highlighted one: trusting a host never seen before, or
 /// backing out of a key that contradicts what is remembered. That one takes a deliberate click.
 /// `terminal` may be typing when the question arrives; any other field keeps the keyboard.
@@ -892,6 +959,12 @@ impl App {
 
         let mut action = CardAction::None;
         let shadow = ui.visuals().popup_shadow;
+        let held_back = match (&pending, &failure) {
+            (Some(question), _) => Some(format!("{question:?}")),
+            (None, Some(failure)) => Some(failure.reason.clone()),
+            (None, None) => None,
+        }
+        .map(|question| hold_back_answer_keys(ui.ctx(), terminal_id(id), &question));
         Frame::new()
             .fill(chrome.raised)
             .stroke(Stroke::new(1.0, chrome.border))
@@ -1046,6 +1119,8 @@ impl App {
                     _ => {}
                 }
             });
+
+        drop(held_back);
 
         let session_id = entry.pane.spec.session_id;
         match action {

@@ -334,6 +334,8 @@ def ssh_checks(window, device, sshd, user):
         print("INFO  texts at failure:", texts(window)[:80], flush=True)
         screenshot("press-prompt-missing.png")
         return
+    # A question takes no Enter in its first half second, and this types the password faster.
+    time.sleep(1)
     keyboard.send_keys(sshd.password + "{ENTER}", pause=0.03)
     end = time.time() + 20
     while time.time() < end and accepted(sshd) == before:

@@ -9,7 +9,7 @@ use egui_kittest::Harness;
 use linecon_config::{ConfigLocation, Id, Mode, Protocol, Target};
 use linecon_engine::algorithms::AlgorithmPolicy;
 use linecon_engine::negotiation::{NegotiationFailure, ServerOffer};
-use linecon_engine::{HostKeyPrompt, Prompt, PromptField};
+use linecon_engine::{HostKeyPrompt, HostKeyVerdict, Prompt, PromptField};
 
 use crate::app::App;
 use crate::pane::Pending;
@@ -2608,6 +2608,53 @@ fn enter_answers_the_password_prompt() {
     assert!(
         h.state().focused_pending_is_none(),
         "Enter did not answer the prompt"
+    );
+}
+
+/// An Enter that arrives with the question is held back; the next one answers (#800).
+#[test]
+fn an_enter_pressed_as_the_password_prompt_appears_keeps_what_was_typed() {
+    let mut s = sample();
+    s.app.add_demo_tab("core-sw1", Some(s.core_sw), b"");
+    // Each queued event takes a step, so short steps keep the typing inside the first moment.
+    let mut h = Harness::builder()
+        .with_size(egui::vec2(1180.0, 720.0))
+        .with_step_dt(0.05)
+        .build_ui_state(|ui, app: &mut App| app.show(ui), s.app);
+    h.run_steps(3);
+    h.state_mut().demo_pending(Pending::Prompt(Prompt {
+        name: None,
+        instruction: None,
+        from_server: false,
+        error: None,
+        fields: vec![PromptField {
+            text: "admin@sw1's password: ".into(),
+            echo: false,
+            hover: None,
+        }],
+    }));
+    h.run_steps(1);
+    let typed = |h: &Harness<'_, App>| {
+        h.get_by_role(egui::accesskit::Role::PasswordInput)
+            .value()
+            .map_or(0, |value| value.chars().count())
+    };
+    h.event(egui::Event::Text("secret".into()));
+    h.key_press(egui::Key::Enter);
+    h.run_steps(1);
+    assert!(
+        !h.state().focused_pending_is_none(),
+        "an Enter in the first moment answered the prompt"
+    );
+    assert_eq!(typed(&h), 6, "the typed password left the field");
+
+    h.run_steps(12);
+    assert!(!h.state().focused_pending_is_none());
+    h.key_press(egui::Key::Enter);
+    h.run_steps(2);
+    assert!(
+        h.state().focused_pending_is_none(),
+        "a later Enter did not answer the prompt"
     );
 }
 
@@ -22907,49 +22954,250 @@ fn a_serial_port_that_would_not_open_offers_enter() {
     assert!(h.query_by_label("Press Enter to try again").is_some());
 }
 
-/// A bell rung while the window is minimized is answered then, not when it is opened again.
-#[test]
-fn a_bell_rung_while_the_window_is_minimized_still_sounds() {
-    let mut h = harness(App::new(location()));
-    h.run_steps(3);
-    h.state_mut().config.bell_sound = true;
-    let pane = open_bell_device(&mut h);
-    let viewport = h
-        .input_mut()
-        .viewports
-        .entry(egui::ViewportId::ROOT)
-        .or_default();
-    viewport.minimized = Some(true);
-    viewport.focused = Some(false);
-    h.run_steps(2);
-    // Minimized, eframe runs only the app's logic, so that is all that runs here.
-    h.state_mut().device_sends_for_test(pane, b"\x07rung\r\n");
-    let ctx = h.ctx.clone();
-    h.state_mut().tick_while_hidden(&ctx);
-    assert_eq!(h.state().bell_sounds_for_test(), 1);
+/// The questions a key press can answer. Each is put on the focused pane.
+fn answerable_questions() -> Vec<(&'static str, Pending)> {
+    let field = |text: &str| PromptField {
+        text: text.into(),
+        echo: false,
+        hover: None,
+    };
+    let prompt = |fields| {
+        Pending::Prompt(Prompt {
+            name: None,
+            instruction: None,
+            from_server: false,
+            error: None,
+            fields,
+        })
+    };
+    vec![
+        (
+            "new host key",
+            Pending::HostKey(host_key_prompt(Vec::new(), false)),
+        ),
+        (
+            "changed host key",
+            Pending::HostKey(host_key_prompt(Vec::new(), true)),
+        ),
+        (
+            "new certificate",
+            Pending::Cert(cert_decision(linecon_engine::tls::Reason::Unknown, None)),
+        ),
+        ("password", prompt(vec![field("admin@sw1's password: ")])),
+        (
+            "keyboard-interactive",
+            prompt(vec![field("Passcode: "), field("Token: ")]),
+        ),
+    ]
 }
 
-/// A zoomed pane hides the rest of its split, so their bells mark the tab like any other
-/// pane out of sight.
-#[test]
-fn a_bell_from_a_pane_behind_a_zoomed_one_marks_the_tab() {
-    let mut h = harness(App::new(location()));
-    h.run_steps(3);
-    let zoomed = open_bell_device(&mut h);
-    h.state_mut().split_demo(b"covered\r\n");
-    h.run_steps(2);
-    let pane = h.state().window_panes_for_test(0)[0].0[1];
-    assert_ne!(pane, zoomed);
-    let ctx = h.ctx.clone();
-    h.state_mut()
-        .run_command_for_test(&ctx, crate::app::Command::ZoomPane);
-    h.run_steps(3);
-    assert!(h.query_by_label("bell").is_none());
-    ring(&mut h, pane);
+/// A key still down sends more presses. Two seconds of them, past any settling time.
+fn keep_holding(h: &mut Harness<'static, App>, key: egui::Key) {
+    for _ in 0..8 {
+        h.key_down(key);
+        h.run_steps(1);
+    }
+}
+
+fn assert_unanswered(h: &Harness<'static, App>, context: &str) {
     assert!(
-        h.query_by_label("bell").is_some(),
-        "no sign of the bell from the hidden pane"
+        !h.state().focused_pending_is_none(),
+        "{context}: the question was answered"
     );
+    assert_eq!(h.state().focused_verdicts_for_test(), [], "{context}");
+}
+
+#[test]
+fn a_key_held_through_a_reconnect_answers_no_question() {
+    for key in [egui::Key::Enter, egui::Key::Space] {
+        for (what, question) in answerable_questions() {
+            // The held key reconnects for real, so it dials something that stays quiet: a
+            // connection that fails takes the question down with it.
+            let mut app = App::new(location());
+            let mut quiet = target("127.0.0.1");
+            quiet.port = Some(silent_device());
+            let id = app.config.add_session(None, "edge-fw", quiet).unwrap();
+            app.open_saved_for_test(id);
+            app.demo_closed_reason("Connection timed out");
+            let mut h = harness(app);
+            h.run_steps(3);
+            h.key_down(key);
+            h.run_steps(1);
+            h.state_mut().demo_pending(question);
+            keep_holding(&mut h, key);
+            assert_unanswered(&h, &format!("{what}, {key:?}"));
+        }
+    }
+}
+
+/// The same from each place where Enter opens a session.
+#[test]
+fn the_enter_that_opens_a_session_answers_no_question() {
+    let held = |mut h: Harness<'static, App>, from: &str, question: Pending| {
+        h.key_down(egui::Key::Enter);
+        h.run_steps(2);
+        assert_eq!(h.state().tab_count_for_test(), 1, "{from}: nothing opened");
+        h.state_mut().demo_pending(question);
+        keep_holding(&mut h, egui::Key::Enter);
+        assert_unanswered(&h, from);
+    };
+    for (what, question) in answerable_questions() {
+        // The connection finder.
+        let mut s = sample();
+        s.app
+            .config
+            .add_session(None, "edge-fw", target("127.0.0.1"))
+            .unwrap();
+        s.app.open_connection_finder_with("edge-fw");
+        let mut h = harness(s.app);
+        h.run_steps(3);
+        held(h, &format!("finder, {what}"), question.clone());
+
+        // Quick connect.
+        let mut h = harness(App::new(location()));
+        h.run_steps(3);
+        h.get_by_role(egui::accesskit::Role::TextInput).focus();
+        h.run_steps(2);
+        h.get_by_role(egui::accesskit::Role::TextInput)
+            .type_text(&format!("raw://127.0.0.1:{}", silent_device()));
+        h.run_steps(1);
+        held(h, &format!("quick connect, {what}"), question.clone());
+
+        // The session manager.
+        let mut h = harness(sample().app);
+        h.run_steps(2);
+        h.key_press_modifiers(app_shortcut(), egui::Key::O);
+        h.run_steps(3);
+        h.event(egui::Event::Text("core-sw".into()));
+        h.run_steps(3);
+        h.key_press(egui::Key::ArrowDown);
+        h.run_steps(3);
+        held(h, &format!("session manager, {what}"), question.clone());
+
+        // The sidebar.
+        let (app, _, name) = open_focus_app();
+        let mut h = harness(app);
+        h.run();
+        h.get_by_label(name).click();
+        h.run();
+        held(h, &format!("sidebar, {what}"), question);
+    }
+}
+
+/// Someone typing at the terminal as a question appears did not mean it for the question.
+/// Once the card has been up a moment, a new press answers as before.
+#[test]
+fn a_question_takes_keys_only_once_it_has_been_up_a_moment() {
+    for (what, question) in answerable_questions() {
+        let mut s = sample();
+        s.app.add_demo_tab("core-sw1", Some(s.core_sw), b"");
+        let mut h = harness(s.app);
+        h.run_steps(3);
+        h.state_mut().demo_pending(question);
+        h.run_steps(1);
+        h.key_press(egui::Key::Enter);
+        h.run_steps(1);
+        assert_unanswered(&h, what);
+
+        h.run_steps(3);
+        assert_unanswered(&h, what);
+        if what.ends_with("host key") || what == "new certificate" {
+            h.key_press(egui::Key::Enter);
+            h.run_steps(2);
+            assert!(h.state().focused_pending_is_none(), "{what}: not answered");
+            let expected = match what {
+                "new host key" => vec![HostKeyVerdict::AcceptAndStore],
+                "changed host key" => vec![HostKeyVerdict::Reject],
+                _ => Vec::new(),
+            };
+            assert_eq!(h.state().focused_verdicts_for_test(), expected, "{what}");
+        }
+    }
+}
+
+/// The weak-algorithm card has no default button, so a held key finds nothing to press.
+#[test]
+fn a_held_key_does_not_allow_older_algorithms() {
+    for key in [egui::Key::Enter, egui::Key::Space] {
+        let mut s = sample();
+        s.app.add_demo_tab("core-sw1", Some(s.core_sw), b"");
+        s.app.demo_closed_reason("Connection timed out");
+        let mut h = harness(s.app);
+        h.run_steps(3);
+        h.key_down(key);
+        h.run_steps(1);
+        h.state_mut().demo_failure(NegotiationFailure {
+            reason: "Couldn't agree on a key exchange algorithm".into(),
+            offer: None,
+            allowed_kex: Vec::new(),
+            allowed_ciphers: Vec::new(),
+            allowed_macs: Vec::new(),
+            allowed_host_keys: Vec::new(),
+        });
+        keep_holding(&mut h, key);
+        assert!(
+            h.query_by_label("Allow for this session and retry")
+                .is_some(),
+            "{key:?}"
+        );
+    }
+}
+
+/// The file panel asks the same questions, and follows the same rule. Its card takes the
+/// keyboard only when nothing else has it, as after a click on an empty part of the panel.
+#[test]
+fn a_held_key_does_not_answer_the_file_browsers_host_key_question() {
+    use crate::sftp_pane::{Question, SftpPane};
+    for key in [egui::Key::Enter, egui::Key::Space] {
+        let mut h = files_harness();
+        h.key_down(key);
+        h.run_steps(1);
+        let pane = SftpPane::demo("/home/netops", Vec::new());
+        let state = pane.state.clone();
+        state.lock().unwrap().question =
+            Some(Question::HostKey(host_key_prompt(Vec::new(), false)));
+        h.state_mut().demo_files(pane);
+        let focused = h.ctx.memory(|m| m.focused());
+        if let Some(focused) = focused {
+            h.ctx.memory_mut(|m| m.surrender_focus(focused));
+        }
+        keep_holding(&mut h, key);
+        assert!(state.lock().unwrap().question.is_some(), "{key:?}");
+        assert!(has_keyboard(&h, "Trust and remember"), "{key:?}");
+
+        // Let go and press again, and it answers as before.
+        h.key_up(key);
+        h.run_steps(1);
+        h.key_press(key);
+        h.run_steps(2);
+        assert!(state.lock().unwrap().question.is_none(), "{key:?}");
+    }
+}
+
+/// Holding the keys back from a question takes nothing from the terminal beside it.
+#[test]
+fn a_new_question_takes_no_enter_from_the_terminal_beside_it() {
+    let mut s = sample();
+    s.app.add_demo_tab("core-sw1", Some(s.core_sw), b"");
+    let asking = s.app.focused_pane_for_test().unwrap();
+    s.app.split_demo(b"");
+    let mut h = harness(s.app);
+    h.run_steps(3);
+    // The right half, which is drawn after the pane that asks.
+    let pos = egui::pos2(1000.0, 400.0);
+    h.hover_at(pos);
+    h.drag_at(pos);
+    h.drop_at(pos);
+    h.run_steps(3);
+    let typing = h.state().focused_pane_for_test().unwrap();
+    assert_ne!(asking, typing);
+    h.state_mut()
+        .demo_pending_on(asking, Pending::HostKey(host_key_prompt(Vec::new(), false)));
+    h.run_steps(1);
+    h.key_press(egui::Key::Enter);
+    h.run_steps(2);
+    assert_eq!(h.state().focused_sent_for_test(), b"\r");
+    assert!(!h.state().pane_pending_is_none_for_test(asking));
 }
 
 thread_local! {
@@ -23044,4 +23292,49 @@ fn enter_in_a_torn_off_window_reaches_its_session() {
         );
     }
     assert_eq!(seen, b"ls\t\r");
+}
+
+/// A bell rung while the window is minimized is answered then, not when it is opened again.
+#[test]
+fn a_bell_rung_while_the_window_is_minimized_still_sounds() {
+    let mut h = harness(App::new(location()));
+    h.run_steps(3);
+    h.state_mut().config.bell_sound = true;
+    let pane = open_bell_device(&mut h);
+    let viewport = h
+        .input_mut()
+        .viewports
+        .entry(egui::ViewportId::ROOT)
+        .or_default();
+    viewport.minimized = Some(true);
+    viewport.focused = Some(false);
+    h.run_steps(2);
+    // Minimized, eframe runs only the app's logic, so that is all that runs here.
+    h.state_mut().device_sends_for_test(pane, b"\x07rung\r\n");
+    let ctx = h.ctx.clone();
+    h.state_mut().tick_while_hidden(&ctx);
+    assert_eq!(h.state().bell_sounds_for_test(), 1);
+}
+
+/// A zoomed pane hides the rest of its split, so their bells mark the tab like any other
+/// pane out of sight.
+#[test]
+fn a_bell_from_a_pane_behind_a_zoomed_one_marks_the_tab() {
+    let mut h = harness(App::new(location()));
+    h.run_steps(3);
+    let zoomed = open_bell_device(&mut h);
+    h.state_mut().split_demo(b"covered\r\n");
+    h.run_steps(2);
+    let pane = h.state().window_panes_for_test(0)[0].0[1];
+    assert_ne!(pane, zoomed);
+    let ctx = h.ctx.clone();
+    h.state_mut()
+        .run_command_for_test(&ctx, crate::app::Command::ZoomPane);
+    h.run_steps(3);
+    assert!(h.query_by_label("bell").is_none());
+    ring(&mut h, pane);
+    assert!(
+        h.query_by_label("bell").is_some(),
+        "no sign of the bell from the hidden pane"
+    );
 }
