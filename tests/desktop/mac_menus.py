@@ -556,7 +556,7 @@ def trace(pid):
                  "-[NSWindow(NSFullScreen) canEnterFullScreenMode]",
                  "-[NSWindow showsFullScreenButton]",
                  "-[NSWindow _currentlyAllowsFullScreenMode]",
-                 "-[NSWindow _implicitlyAllowsFullScreenPrimary]",
+                 "-[NSWindow(NSFullScreen) _implicitlyAllowsFullScreenPrimary]",
                  "-[NSWindow _implicitlyTileable]",
                  "-[NSWindow _implicitlyDisallowTiling]",
                  "-[NSWindow _defaultCollectionBehavior]",
@@ -566,16 +566,12 @@ def trace(pid):
     # rbx is the window, rax the old value, r14 the new one.
     commands.append('breakpoint set -n "-[NSWindow _cacheAndSetPropertiesForCollectionBehavior:]" -K false -R 53 '
                     '-G true -C "register read rbx rax r14" -C "bt 45" '
-                    '-C "expr -t 5000000 -l objc -O -- [NSString stringWithFormat:@\\"FLIP %@ style=%lx level=%ld mini=%d '
-                    'visible=%d space=%d resizable=%d behavior=%lx screen=%@ sheet=%@ parent=%@\\", '
-                    '(id)[(id)$rbx title], (unsigned long)[(id)$rbx styleMask], (long)[(id)$rbx level], '
-                    '(int)(BOOL)[(id)$rbx isMiniaturized], (int)(BOOL)[(id)$rbx isVisible], '
-                    '(int)(BOOL)[(id)$rbx isOnActiveSpace], (int)(BOOL)[(id)$rbx isResizable], '
-                    '(unsigned long)[(id)$rbx collectionBehavior], (id)[(id)$rbx screen], '
-                    '(id)[(id)$rbx attachedSheet], (id)[(id)$rbx parentWindow]]" '
-                    # Apart from the rest, so that one of these getting stuck loses only itself.
-                    '-C "expr -t 5000000 -l objc -- (int)(BOOL)[(id)$rbx _currentlyAllowsFullScreenMode]" '
-                    '-C "expr -t 5000000 -l objc -- (int)(BOOL)[(id)$rbx _implicitlyTileable]"')
+                    # One value each: lldb can't call a method that takes a list of values.
+                    + " ".join(f'-C "expr -t 5000000 -l objc -- {ask}"' for ask in (
+                        "(unsigned long)[(id)$rbx styleMask]", "(unsigned long)[(id)$rbx collectionBehavior]",
+                        "(unsigned long)[[(id)$rbx sheets] count]", "(int)(char)[(id)$rbx isMiniaturized]",
+                        "(int)(char)[(id)$rbx isVisible]", "(long)[(id)$rbx level]",
+                        "(int)(char)[(id)$rbx _implicitlyAllowsFullScreenPrimary]")))
     tree = 'expr -l objc -O -- [[NSApp windows] valueForKeyPath:@"contentView.superview._subtreeDescription"]'
     commands.append('breakpoint set -n objc_exception_throw -G true -C "po (id)$rdi" -C "bt 60" '
                     f"-C '{tree}'")
@@ -588,12 +584,6 @@ def trace(pid):
                                         "-k", "thread backtrace all", "-k", "quit"],
                                        stdin=subprocess.DEVNULL, stdout=log, stderr=log)
     time.sleep(60)
-
-
-def flips():
-    """How many changes the debugger has written down, leaving out the commands it repeats."""
-    with open(os.path.join(os.environ["RUNNER_TEMP"], "lldb.log"), encoding="utf-8", errors="replace") as log:
-        return len(re.findall(r"FLIP (?!%)", log.read()))
 
 
 def alive(pid):
@@ -717,9 +707,6 @@ def window_menu(pid, steps):
     if attach_trace:
         attach_trace()
     for turn in range(int(os.environ.get("LINECON_DESKTOP_MINIMIZE") or 1)):
-        if "lldb" in run and flips() >= 6:
-            print("six changes seen, which is enough", flush=True)
-            break
         print(f"minimize {turn + 1}", flush=True)
         check_running()
         chord("m", "command down")

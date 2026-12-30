@@ -52,9 +52,10 @@ jobs:
         run: |
           f="$RUNNER_TEMP/lldb.log"
           wc -l "$f"
-          grep -n -A6 'FLIP [^%]' "$f" || true
+          echo "changes: $(grep -c 'frame #0: .*_cacheAndSetPropertiesForCollectionBehavior:' "$f")"
+          grep -nE '^ *(rbx|rax|r14) = |^\((unsigned long|long|int)\) |^error:|frame #0: .*_cacheAndSet|frame #[0-9]+: .*(displayIfNeeded|drawRect|_enumerateSubviews|CommitLayer|commit_transaction|makeKeyAndOrderFront)' "$f" | cut -c1-170 | head -1500 || true
           echo "::group::what AppKit checks"
-          awk '/^\(lldb\) disassemble/ { on = /_currentlyAllows|_implicitlyTileable|_implicitlyDisallow/ } on' "$f" | cut -c1-170 | head -900
+          awk '/^\(lldb\) disassemble/ { on = /_implicitlyAllows|_currentlyAllows|_implicitlyTileable|_implicitlyDisallow/ } on' "$f" | cut -c1-170 | head -900
           echo "::endgroup::"
           grep -c 'stop reason\|^ *frame #0' "$f" || true
           grep -n -A40 'Breakpoint [0-9]*: where' "$f" | head -40 || true
