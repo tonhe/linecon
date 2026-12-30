@@ -25781,6 +25781,70 @@ fn a_narrow_pane_names_its_device_in_full() {
     }
 }
 
+/// Stacked panes in the smallest window: a divider pushed to the end, by key or by mouse,
+/// still leaves each pane a line of its terminal, since typing goes on reaching it.
+#[test]
+fn a_stacked_divider_at_the_edge_leaves_each_pane_a_line() {
+    stacked_divider_at_the_edge(0, 24.0);
+}
+
+/// The same with the text made much larger: the line kept is one of that size.
+#[test]
+fn a_stacked_divider_at_the_edge_leaves_a_line_of_large_text() {
+    // A line of text this size, and the space around it, is well over 40 points.
+    stacked_divider_at_the_edge(20, 40.0);
+}
+
+fn stacked_divider_at_the_edge(larger: usize, line: f32) {
+    use crate::app::{Command, Direction};
+    let mut s = sample();
+    s.app
+        .add_demo_tab("edge-router-01", Some(s.core_sw), SHOW_VERSION);
+    let mut h = harness(s.app);
+    let ctx = h.ctx.clone();
+    let top = h.state().focused_pane_for_test().unwrap();
+    h.state_mut().split_demo_below("core-switch-02", b"02>");
+    h.run_steps(2);
+    h.state_mut().run_command_for_test(&ctx, Command::NextPane);
+    let bottom = h.state().focused_pane_for_test().unwrap();
+    assert_ne!(top, bottom);
+    for _ in 0..larger {
+        h.state_mut()
+            .run_command_for_test(&ctx, Command::BiggerText);
+    }
+    h.set_size(egui::vec2(420.0, 260.0));
+    h.run_steps(3);
+
+    let check = |h: &Harness<'static, App>, how: &str| {
+        for pane in [top, bottom] {
+            let rect = h.state().terminal_rect_for_test(&h.ctx, pane).unwrap();
+            assert!(
+                rect.height() >= line && rect.bottom() <= 261.0,
+                "{how}: a terminal is {rect:?}"
+            );
+        }
+    };
+    for direction in [Direction::Up, Direction::Down] {
+        for _ in 0..20 {
+            h.state_mut()
+                .run_command_for_test(&ctx, Command::MoveDivider(direction));
+            h.run_steps(1);
+        }
+        check(&h, "by key");
+    }
+    for edge in [0.0, 259.0] {
+        let strip = h.get_by_label("core-switch-02 pane").rect();
+        let divider = egui::pos2(strip.left() + 40.0, strip.top() - 0.5);
+        h.drag_at(divider);
+        h.run_steps(1);
+        h.hover_at(egui::pos2(divider.x, edge));
+        h.run_steps(1);
+        h.drop_at(egui::pos2(divider.x, edge));
+        h.run_steps(3);
+        check(&h, "by mouse");
+    }
+}
+
 /// The words on the open tab, each with its colour and the fill painted behind it.
 fn open_tab_words(h: &Harness<'static, App>, title: &str) -> Vec<(String, f32)> {
     fn flat<'a>(shape: &'a egui::Shape, out: &mut Vec<&'a egui::Shape>) {
