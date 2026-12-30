@@ -179,7 +179,9 @@ pub(super) fn menu_columns(updates: bool, passphrase: bool) -> Vec<MenuColumn> {
     if updates {
         app.push(item("Check for Updates…", None, Command::CheckForUpdates));
     }
-    app.push(None);
+    if !app.is_empty() {
+        app.push(None);
+    }
     // Current Macs call this item Settings; elsewhere it is named like the sidebar button and the palette entry.
     app.push(if cfg!(target_os = "macos") {
         item(
@@ -552,11 +554,16 @@ impl App {
         let mut enter = self.menu_keys.enter;
         let mut titles = Vec::new();
         let mut popups = Vec::new();
+        let keyboard_only =
+            self.menu_keys.active.is_some() && ctx.input(|i| i.pointer.delta() == egui::Vec2::ZERO);
         // egui's menu bar draws plain titles: no border or fill until hovered or open.
         for (row_number, row) in rows.iter().enumerate() {
             egui::MenuBar::new().ui(ui, |ui| {
                 for &index in row {
                     let (title, entries) = &columns[index];
+                    if keyboard_only {
+                        forget_open_menu(ui);
+                    }
                     let shown = ui.menu_button(*title, |ui| {
                         // Wide enough that a shortcut is pushed to the right edge, clear of its label.
                         ui.set_min_width(260.0);
@@ -863,11 +870,31 @@ impl MenuKeys {
                 egui::Event::PointerMoved(_)
                 | egui::Event::MouseMoved(_)
                 | egui::Event::PointerGone => {}
+                // Alt itself also arrives as a key, next to the change of modifiers.
+                egui::Event::Key {
+                    key: Key::AltLeft | Key::AltRight,
+                    ..
+                } => {}
+                // Leaving the window reports Alt as released first. That was Alt+Tab.
+                egui::Event::WindowFocused(false) => {
+                    self.alt_armed = false;
+                    tapped = false;
+                }
                 _ => self.alt_armed = false,
             }
         }
         tapped
     }
+}
+
+/// Makes egui forget which menu of this bar is open, until that menu is drawn again. While
+/// one is open, egui opens any other title under the pointer, even when the pointer only
+/// rests there and the menu was opened from the keyboard. The name is egui's own.
+fn forget_open_menu(ui: &Ui) {
+    let open = egui::containers::menu::find_menu_root(ui)
+        .unique_id
+        .with("egui_menu_bar_open_menu");
+    ui.data_mut(|d| d.remove::<egui::Id>(open));
 }
 
 /// Takes a press of `key` with no modifier at all. egui's `consume_key` would also take it
@@ -956,6 +983,25 @@ mod tests {
             .flatten()
             .filter_map(|e| e.shortcut.map(|chord| (e.label, chord)))
             .collect()
+    }
+
+    #[test]
+    fn no_menu_starts_or_ends_with_a_separator_or_has_two_together() {
+        for (updates, passphrase) in [(false, false), (false, true), (true, false), (true, true)] {
+            for (title, entries) in menu_columns(updates, passphrase) {
+                let edges = [entries.first(), entries.last()];
+                assert!(
+                    edges.iter().flatten().all(|entry| entry.is_some()),
+                    "{title} with updates {updates}"
+                );
+                assert!(
+                    !entries
+                        .windows(2)
+                        .any(|pair| pair[0].is_none() && pair[1].is_none()),
+                    "{title} with updates {updates}"
+                );
+            }
+        }
     }
 
     #[test]
