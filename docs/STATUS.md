@@ -115,6 +115,7 @@
 - Enter in a disconnected pane, or one that failed to connect, does what its Reconnect or Try again button does, and the pane says so. A connected session gets Enter as before. A disconnected pane that is broadcasting to connected ones leaves Enter to them (#770).
 - Broadcast leaves out a session that is still connecting, so typing, pastes and snippets are not held and run on it after login. Snippets also leave out a session at a password or host key question. A paste with a line delay stops for a session that reconnects partway.
 - A disconnected session is no longer counted or named in a broadcast paste. A paste made into a disconnected pane says so: it names how many other panes get it, or that it goes nowhere. A snippet run in a disconnected pane says it was not sent to it. (#818)
+- In a narrow window the broadcast button says "Broadcast N" and tab titles cut further, so the open tab's close button is not hidden under it. (#911)
 - After "Stop retrying" the card says auto reconnect stopped for the tab, and its buttons wrap onto a second row in a narrow pane (#267, #268).
 - While the window is minimized or covered, sessions still reconnect, agent input still reaches its pane, changes are still saved and update checks still finish (#601).
 - Edit has "Reset Terminal" (also in the palette and the terminal menu, Cmd+Option+R on a Mac, Ctrl+Shift+Alt+R elsewhere). It puts character sets, modes, colours, the cursor and tab stops back to the start and clears the screen, keeps the scrollback and sends nothing to the device (#702).
