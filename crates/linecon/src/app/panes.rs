@@ -59,6 +59,31 @@ pub(super) fn tab_labels(titles: &[String], max: usize) -> Vec<String> {
         .collect()
 }
 
+/// Scrolls the row to the open tab when it `changed`, and again when marks or titles move it
+/// out of a view it was in. A row the user has scrolled elsewhere stays where it is.
+fn keep_in_view(ui: &mut Ui, window: u64, tab: Rect, changed: bool) {
+    let id = egui::Id::unique("linecon-tab-bar-place").with(window);
+    // Where the tab is in the row, which scrolling does not change.
+    let place = tab.translate(-ui.min_rect().min.to_vec2()).x_range();
+    let view = ui.clip_rect().x_range().expand(4.0);
+    let in_view = view.min <= tab.min.x && tab.max.x <= view.max;
+    let by_hand = ui.rect_contains_pointer(ui.clip_rect())
+        && ui.input(|i| i.smooth_scroll_delta() != egui::Vec2::ZERO);
+    // Where the tab was, whether it is followed, and whether a scroll to it is still under way.
+    let seen = ui.data_mut(|d| d.get_temp::<(egui::Rangef, bool, bool)>(id));
+    let moved = seen.is_some_and(|(was, followed, _)| {
+        followed && ((was.min - place.min).abs() > 0.5 || (was.max - place.max).abs() > 0.5)
+    });
+    let ask = changed || (moved && !in_view);
+    if ask {
+        ui.scroll_to_rect(tab, None);
+    }
+    // The scroll takes several frames, and the tab stays followed until it gets there.
+    let coming = !by_hand && !in_view && (ask || seen.is_some_and(|(.., coming)| coming));
+    let followed = !by_hand && (in_view || coming);
+    ui.data_mut(|d| d.insert_temp(id, (place, followed, coming)));
+}
+
 /// An entry in a tab's right-click menu.
 #[derive(Clone, Copy)]
 enum TabAction {
@@ -840,6 +865,7 @@ impl App {
             seen.is_none_or(|(tab, was)| tab != active_tab || (was - room).abs() > 0.5)
         };
         let picking_new_tab = self.picking_new_tab();
+        let current_key = self.window().key;
         ui.horizontal_centered(|ui| {
             // The new-tab and all-tabs buttons stay put at the right; the tabs scroll beside them.
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
@@ -1254,8 +1280,8 @@ scrolling_menu(ui, |ui| {
                                         );
                                     }
                                     // The title and its close button come into view together.
-                                    if index == active_tab && active_changed {
-                                        ui.scroll_to_rect(whole, None);
+                                    if index == active_tab {
+                                        keep_in_view(ui, current_key, whole, active_changed);
                                     }
                                     places.push(whole);
                                     // Always on the open tab, and on the others under the pointer.
