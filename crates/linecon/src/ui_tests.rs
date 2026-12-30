@@ -25351,3 +25351,141 @@ fn the_update_notice_leaves_the_keyboard_where_it_was() {
     }
     assert!(moved.is_empty(), "(question, notice appearing): {moved:?}");
 }
+
+/// One store seen by several windows, as the system's password store is.
+#[derive(Clone, Default)]
+struct SharedStore(std::sync::Arc<std::sync::Mutex<MemoryStore>>);
+
+impl linecon_config::secrets::SecretStore for SharedStore {
+    fn get(
+        &self,
+        key: &str,
+    ) -> Result<Option<zeroize::Zeroizing<String>>, linecon_config::secrets::SecretError> {
+        self.0.lock().unwrap().get(key)
+    }
+    fn set(&mut self, key: &str, value: &str) -> Result<(), linecon_config::secrets::SecretError> {
+        self.0.lock().unwrap().set(key, value)
+    }
+    fn remove(&mut self, key: &str) -> Result<(), linecon_config::secrets::SecretError> {
+        self.0.lock().unwrap().remove(key)
+    }
+}
+
+/// Connects somewhere new and has the login remembered.
+fn remember_new_login(app: App, host: &str, password: &str) -> Harness<'static, App> {
+    let mut h = harness(app);
+    h.state_mut().add_demo_tab(host, None, b"");
+    h.state_mut()
+        .demo_set_settings(linecon_engine::settings::Settings::ssh(host, 22, "admin"));
+    h.state_mut().demo_remember(Some("admin"), Some(password));
+    h.run_steps(3);
+    h
+}
+
+/// A window that cannot save its logins numbers new ones as the other window does, so what
+/// it stored would replace the password of an unrelated login.
+#[test]
+fn a_second_window_leaves_the_first_windows_passwords_alone() {
+    let shared = location();
+    let store = SharedStore::default();
+    let mut first = App::new(shared.clone());
+    first.use_vault(Box::new(store.clone()));
+    let mut second = App::new(shared);
+    second.use_vault(Box::new(store));
+    assert!(!second.can_save_for_test());
+
+    let first = remember_new_login(first, "one.example", "for-one");
+    let login = first.state().config.identities[0].clone();
+    assert!(login.has_password);
+    let second = remember_new_login(second, "two.example", "for-two");
+    assert_eq!(
+        first.state().vault_get(&login.secret_key()).as_deref(),
+        Some("for-one")
+    );
+    assert!(!second
+        .state()
+        .config
+        .identities
+        .iter()
+        .any(|i| i.has_password));
+}
+
+/// The same for a settings file that could not be read: numbering starts again from the
+/// beginning, over the logins still in the file.
+#[test]
+fn a_damaged_settings_file_leaves_saved_passwords_alone() {
+    let place = location();
+    let store = SharedStore::default();
+    let mut app = App::new(place.clone());
+    app.use_vault(Box::new(store.clone()));
+    let mut h = remember_new_login(app, "one.example", "for-one");
+    let login = h.state().config.identities[0].clone();
+    h.state_mut().save_now_for_test();
+    h.state_mut().wait_for_save_for_test();
+    drop(h);
+    let good = std::fs::read_to_string(place.config_file()).unwrap();
+    std::fs::write(place.config_file(), DAMAGED).unwrap();
+
+    let mut app = App::new(place.clone());
+    app.use_vault(Box::new(store));
+    let mut h = remember_new_login(app, "two.example", "for-two");
+    assert_eq!(
+        h.state().vault_get(&login.secret_key()).as_deref(),
+        Some("for-one")
+    );
+    std::fs::write(place.config_file(), good).unwrap();
+    h.state_mut().retry_config_for_test();
+    h.run_steps(3);
+    // The tab went to a host the file knows nothing about, so it is no saved session now.
+    assert_eq!(h.state().focused_session(), None);
+}
+
+/// A login made in a window that cannot save shares its number with the other window's login.
+/// Forgetting or deleting it must not remove what the other window saved.
+#[test]
+fn removing_a_login_in_a_second_window_leaves_the_first_windows_passwords_alone() {
+    for press in ["Forget", "Forget passphrase", "Delete login"] {
+        let shared = location();
+        let store = SharedStore::default();
+        let _first = App::new(shared.clone());
+        let mut second = App::new(shared);
+        second.use_vault(Box::new(store.clone()));
+        let ops = second.config.add_identity("ops", "netops");
+        let login = second.config.identity_mut(ops).unwrap();
+        login.key_file = "id_ops".into();
+        login.has_password = true;
+        login.has_key_passphrase = true;
+        let login = login.clone();
+        {
+            use linecon_config::secrets::SecretStore;
+            let mut store = store.0.lock().unwrap();
+            store.set(&login.secret_key(), "pw").unwrap();
+            store.set(&login.key_passphrase_secret_key(), "kp").unwrap();
+        }
+        second.inspect_root_for_test();
+        let mut h = harness(second);
+        h.run_steps(3);
+        choose_section(&mut h, "Logins");
+        h.get_by_label_contains("ops \u{b7} ").click();
+        h.run_steps(3);
+        h.get_by_label(press).click();
+        h.run_steps(3);
+        if press == "Delete login" {
+            h.get_by_label("Delete").click();
+            h.run_steps(3);
+            assert!(h.state().config.identity(ops).is_none());
+        }
+        assert_eq!(
+            h.state().vault_get(&login.secret_key()).as_deref(),
+            Some("pw"),
+            "{press}"
+        );
+        assert_eq!(
+            h.state()
+                .vault_get(&login.key_passphrase_secret_key())
+                .as_deref(),
+            Some("kp"),
+            "{press}"
+        );
+    }
+}

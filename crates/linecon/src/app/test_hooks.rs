@@ -1319,6 +1319,11 @@ impl App {
         self.vault = Arc::new(Mutex::new(Vault::with_store(store)));
     }
 
+    /// Reads the settings file again, as "Try again" does.
+    pub fn retry_config_for_test(&mut self) {
+        self.retry_config();
+    }
+
     pub fn vault_get(&self, key: &str) -> Option<String> {
         self.vault.lock().unwrap().get(key).map(|v| v.to_string())
     }

@@ -233,6 +233,10 @@ impl App {
         let Some(identity) = self.config.identity(id).cloned() else {
             return;
         };
+        if let Some(why) = self.passwords_read_only() {
+            self.error = Some(format!("The saved secret was not removed, because {why}."));
+            return;
+        }
         let secret = match what {
             ThenForget::Password(_) => identity.secret_key(),
             ThenForget::KeyPassphrase(_) => {
@@ -256,6 +260,9 @@ impl App {
     /// A key passphrase stays in the vault only while its login still uses it. One can be
     /// left behind when the key file changed while locked and the app quit before an unlock.
     fn remove_unused_key_passphrases(&mut self) {
+        if self.passwords_read_only().is_some() {
+            return;
+        }
         let unused: Vec<String> = self
             .config
             .identities

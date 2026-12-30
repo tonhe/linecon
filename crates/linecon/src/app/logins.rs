@@ -248,6 +248,22 @@ impl App {
         }
     }
 
+    /// Why saved passwords must be left as they are, or `None` when they can change. A
+    /// password is stored under its login's number. A window that cannot save its settings
+    /// gives out numbers that the settings file can already use for another login, so what it
+    /// stored or removed could be that login's password.
+    pub(super) fn passwords_read_only(&self) -> Option<&'static str> {
+        if self.reload_waiting {
+            Some("this window has to read the settings again first")
+        } else if self.held_elsewhere {
+            Some("another linecon0 window has the settings open")
+        } else if self.config_error.is_some() {
+            Some("the settings file could not be read")
+        } else {
+            None
+        }
+    }
+
     /// Stores a password, asking for the vault's passphrase first if it is locked.
     pub(super) fn save_password(
         &mut self,
@@ -255,6 +271,10 @@ impl App {
         password: Zeroizing<String>,
         pane: Option<PaneId>,
     ) {
+        if let Some(why) = self.passwords_read_only() {
+            self.error = Some(format!("The password was not saved, because {why}."));
+            return;
+        }
         if self.vault.lock().unwrap().is_locked() {
             self.unlock = Some(Unlock {
                 then_save: Some(ThenSave::Password(identity, password, pane)),
@@ -295,6 +315,10 @@ impl App {
         passphrase: Zeroizing<String>,
         pane: Option<PaneId>,
     ) {
+        if let Some(why) = self.passwords_read_only() {
+            self.error = Some(format!("The key passphrase was not saved, because {why}."));
+            return;
+        }
         if self.vault.lock().unwrap().is_locked() {
             self.unlock = Some(Unlock {
                 then_save: Some(ThenSave::KeyPassphrase(identity, passphrase, pane)),

@@ -162,6 +162,7 @@ inherited settings come along, usernames and key paths only if you ask, and pass
 Only one window can save the settings. A second window shows a notice across the top, can still open saved sessions, and
 checks every few seconds (or on "Try again") whether the first has closed. When it takes over, it reads the settings
 file again. If it has changes made while it could not save, it waits for "Reload settings" before dropping them.
+Until then it can use saved passwords but not save, change or remove them.
 
 If the settings file has a mistake in it, linecon0 says so across the top instead of showing an empty first-run window.
 The file name, line and column are shown with the parser's message. The sessions are still in the file, and nothing is

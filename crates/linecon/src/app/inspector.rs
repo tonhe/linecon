@@ -2940,7 +2940,9 @@ impl App {
 
     /// Removes a login and any password or key passphrase saved for it.
     fn forget_login(&mut self, id: Id) {
-        if let Some(identity) = self.config.identity(id).cloned() {
+        // Where saved passwords must stay as they are, only the login itself goes.
+        let removable = self.passwords_read_only().is_none();
+        if let Some(identity) = self.config.identity(id).cloned().filter(|_| removable) {
             if identity.has_password {
                 let _ = self.vault.lock().unwrap().remove(&identity.secret_key());
             }
@@ -2964,6 +2966,7 @@ impl App {
         };
         ui.push_id(("identity-form", id), |ui| {
             let mut edited = identity.clone();
+            let read_only = self.passwords_read_only().is_some();
             let field = |ui: &mut Ui, label: &str, value: &mut String, hint: &str| {
                 let label = ui
                     .label(RichText::new(label).size(12.0).color(chrome.muted))
@@ -3076,7 +3079,9 @@ impl App {
                     }
                 }
             }
-            if forget {
+            if forget && read_only {
+                self.forget_secret(ThenForget::Password(id));
+            } else if forget {
                 if self.vault.lock().unwrap().is_locked() {
                     self.unlock = Some(Unlock {
                         then_forget: Some(ThenForget::Password(id)),
@@ -3091,7 +3096,9 @@ impl App {
                     changed = true;
                 }
             }
-            if forget_key {
+            if forget_key && read_only {
+                self.forget_secret(ThenForget::KeyPassphrase(id));
+            } else if forget_key {
                 // The copy in memory needs no unlock to go.
                 crate::key_passphrases::forget(&identity.key_file);
                 if self.vault.lock().unwrap().is_locked() {
@@ -3117,7 +3124,9 @@ impl App {
             // drops it. While locked it is removed once saved passwords are unlocked.
             if edited.key_file != identity.key_file && identity.has_key_passphrase {
                 let key = identity.key_passphrase_secret_key();
-                if self.vault.lock().unwrap().is_locked() {
+                if read_only {
+                    // Kept: the other window's login can still be using it.
+                } else if self.vault.lock().unwrap().is_locked() {
                     if !self.stale_key_passphrases.contains(&key) {
                         self.stale_key_passphrases.push(key);
                     }
@@ -3225,6 +3234,7 @@ impl App {
             return;
         };
         if (identity.has_password || identity.has_key_passphrase)
+            && self.passwords_read_only().is_none()
             && self.vault.lock().unwrap().is_locked()
         {
             self.error =
