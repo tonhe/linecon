@@ -1158,7 +1158,6 @@ impl App {
         }
         let working = change.working.is_some();
         let mut submit = false;
-        let first = egui::Id::unique("linecon-passphrase-current");
         window_dialog(ctx, egui::Id::unique("linecon-change-passphrase"))
             .frame(Frame::NONE)
             .show(ctx, |ui| {
@@ -1181,8 +1180,22 @@ impl App {
                             .desired_width(f32::INFINITY);
                         ui.add_enabled(!working, edit).labelled_by(label);
                     }
-                    if !change.focused {
-                        ui.memory_mut(|m| m.request_focus(first));
+                    // The keyboard goes to the field to fill in next, on opening and after a
+                    // mistake, and comes back to it from nowhere. Tab leaves nothing focused
+                    // for a moment on its way to the next one.
+                    let nowhere = ui.memory(|m| m.focused().is_none())
+                        && !ui.input(|i| i.key_pressed(Key::Tab));
+                    if !working && (!change.focused || nowhere) {
+                        let next = if change.current.is_empty() {
+                            "linecon-passphrase-current"
+                        } else if change.new.is_empty() {
+                            "linecon-passphrase-new"
+                        } else if change.repeat.is_empty() {
+                            "linecon-passphrase-repeat"
+                        } else {
+                            "linecon-passphrase-current"
+                        };
+                        ui.memory_mut(|m| m.request_focus(egui::Id::unique(next)));
                         change.focused = true;
                     }
                     if let Some(error) = &change.error {
@@ -1203,6 +1216,7 @@ impl App {
                 });
             });
         if submit && !working && !close {
+            change.focused = false;
             if change.current.is_empty() {
                 change.error = Some("Type the current passphrase.".to_string());
             } else if change.new.is_empty() {
@@ -1227,6 +1241,8 @@ impl App {
                 });
                 change.working = Some(rx);
                 change.error = None;
+                // Whoever moves to Cancel meanwhile stays there when the answer comes.
+                change.focused = true;
             }
         }
         if close {
