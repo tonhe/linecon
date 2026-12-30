@@ -22560,3 +22560,32 @@ fn a_serial_port_that_would_not_open_offers_enter() {
     });
     assert!(h.query_by_label("Press Enter to try again").is_some());
 }
+
+#[test]
+fn every_tab_stop_in_the_sidebar_is_a_control_with_a_name() {
+    use egui_kittest::kittest::NodeT;
+    for (what, app) in [
+        ("with sessions", sample().app),
+        ("with none", App::new(location())),
+    ] {
+        let mut h = harness(app);
+        h.run_steps(3);
+        let mut reached_the_end = false;
+        // Forwards from the menu bar to the handle on the sidebar's edge.
+        for _ in 0..40 {
+            h.key_press(egui::Key::Tab);
+            h.run_steps(4);
+            let name = h
+                .query_all(egui_kittest::kittest::By::new().predicate(|n| n.is_focused()))
+                .next()
+                .and_then(|n| n.accesskit_node().label())
+                .unwrap_or_default();
+            assert!(!name.is_empty(), "{what}: Tab stopped on nothing");
+            if name == "Resize panel" {
+                reached_the_end = true;
+                break;
+            }
+        }
+        assert!(reached_the_end, "{what}: Tab did not get past the sidebar");
+    }
+}
