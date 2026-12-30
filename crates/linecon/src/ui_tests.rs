@@ -18790,6 +18790,59 @@ fn cancelling_the_unlock_goes_back_to_the_forget_button() {
     }
 }
 
+/// A password can turn out saved or forgotten a while after the button was pressed. The line
+/// changes then, and the keyboard stays on it.
+#[test]
+fn a_password_saved_or_forgotten_late_keeps_the_keyboard_on_its_line() {
+    for (saved, before, after) in [(false, "Password", "Forget"), (true, "Forget", "Password")] {
+        let (mut h, ops) = login_form_harness(saved, false, false);
+        if saved {
+            h.get_by_label("Forget").scroll_to_me();
+            h.run_steps(3);
+            h.get_by_label("Forget").focus();
+        } else {
+            h.get_by_role(egui::accesskit::Role::PasswordInput)
+                .scroll_to_me();
+            h.run_steps(3);
+            h.get_by_role(egui::accesskit::Role::PasswordInput).focus();
+        }
+        h.run_steps(8);
+        assert_eq!(focused_name(&h), before);
+        let config = h.state_mut().config_mut_for_test();
+        config.identity_mut(ops).unwrap().has_password = !saved;
+        h.run_steps(4);
+        assert_eq!(focused_name(&h), after);
+    }
+}
+
+/// The same for a key passphrase, whose line goes away.
+#[test]
+fn a_key_passphrase_forgotten_late_moves_the_keyboard_to_the_agent_box() {
+    let (mut h, ops) = login_form_harness(false, true, false);
+    h.get_by_label("Forget passphrase").focus();
+    h.run_steps(8);
+    assert_eq!(focused_name(&h), "Forget passphrase");
+    let config = h.state_mut().config_mut_for_test();
+    config.identity_mut(ops).unwrap().has_key_passphrase = false;
+    h.run_steps(4);
+    assert_eq!(focused_name(&h), "Use SSH agent");
+}
+
+/// A line that changes while the keyboard is somewhere else leaves it there.
+#[test]
+fn a_password_saved_late_does_not_take_the_keyboard_from_another_control() {
+    let (mut h, ops) = login_form_harness(false, false, false);
+    h.get_by_role(egui::accesskit::Role::PasswordInput).focus();
+    h.run_steps(4);
+    h.get_by_label("Use SSH agent").focus();
+    h.run_steps(4);
+    let config = h.state_mut().config_mut_for_test();
+    config.identity_mut(ops).unwrap().has_password = true;
+    h.run_steps(4);
+    assert!(h.query_by_label("Forget").is_some());
+    assert_eq!(focused_name(&h), "Use SSH agent");
+}
+
 /// One Enter event. A key that is already down makes a repeat, as holding it does.
 fn enter_event(h: &mut Harness<'static, App>, pressed: bool) {
     h.input_mut().events.push(egui::Event::Key {

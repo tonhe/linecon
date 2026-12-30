@@ -1968,6 +1968,26 @@ fn add_with_focus(
     response
 }
 
+/// Remembers that a saved secret's control has the keyboard, and whether the secret was saved.
+fn note_secret_keyboard(ui: &Ui, place: (&'static str, Id), saved: bool, control: &egui::Response) {
+    if control.has_focus() {
+        let state = egui::Id::unique(("linecon-secret-keyboard", place));
+        ui.data_mut(|d| d.insert_temp(state, (control.id, saved)));
+    }
+}
+
+/// Whether the control that has the keyboard is gone because the secret has been saved or
+/// forgotten since. That can come a while after the button was pressed.
+fn secret_changed_under_keyboard(ui: &Ui, place: (&'static str, Id), saved: bool) -> bool {
+    let state = egui::Id::unique(("linecon-secret-keyboard", place));
+    let last = ui.data_mut(|d| {
+        let last = d.get_temp::<(egui::Id, bool)>(state);
+        d.remove::<(egui::Id, bool)>(state);
+        last
+    });
+    last.is_some_and(|(id, was)| was != saved && ui.memory(|m| m.has_focus(id)))
+}
+
 impl App {
     /// The sections the sheet offers for this target, in order: a session has SSH only
     /// when it is an SSH session and Serial only when it is a serial session (#299).
@@ -3143,6 +3163,12 @@ impl App {
                 None
             };
             let focus = focus.map(|(_, line)| line);
+            let key_place = ("passphrase", id);
+            let key_gone =
+                secret_changed_under_keyboard(ui, key_place, identity.has_key_passphrase);
+            let password_place = ("password", id);
+            let password_changed =
+                secret_changed_under_keyboard(ui, password_place, identity.has_password);
             let mut forget_key = false;
             if identity.has_key_passphrase {
                 ui.horizontal(|ui| {
@@ -3155,6 +3181,7 @@ impl App {
                     let button = add_with_focus(ui, ("forget passphrase", id), wanted, |ui| {
                         ui.button("Forget passphrase")
                     });
+                    note_secret_keyboard(ui, key_place, true, &button);
                     forget_key = button.clicked();
                     if forget_key && button.has_focus() {
                         self.secret_focus = Some((id, SecretLine::KeyPassphrase));
@@ -3162,7 +3189,8 @@ impl App {
                 });
             }
             // The passphrase's line goes with it, and this is the next thing below.
-            let wanted = focus == Some(SecretLine::KeyPassphrase) && !identity.has_key_passphrase;
+            let wanted = (key_gone || focus == Some(SecretLine::KeyPassphrase))
+                && !identity.has_key_passphrase;
             let agent = add_with_focus(ui, ("agent", id), wanted, |ui| {
                 ui.checkbox(&mut edited.use_agent, "Use SSH agent")
             });
@@ -3175,10 +3203,11 @@ impl App {
                 ui.horizontal(|ui| {
                     let location = self.vault.lock().unwrap().location();
                     ui.label(RichText::new(format!("Saved in {location}")).color(chrome.success));
-                    let wanted = focus == Some(SecretLine::Password);
+                    let wanted = password_changed || focus == Some(SecretLine::Password);
                     let button = add_with_focus(ui, ("forget password", id), wanted, |ui| {
                         ui.button("Forget")
                     });
+                    note_secret_keyboard(ui, password_place, true, &button);
                     forget = button.clicked();
                     if forget && button.has_focus() {
                         self.secret_focus = Some((id, SecretLine::Password));
@@ -3186,7 +3215,7 @@ impl App {
                 });
             } else {
                 let draft = self.password_drafts.entry(id).or_default();
-                let wanted = focus == Some(SecretLine::Password);
+                let wanted = password_changed || focus == Some(SecretLine::Password);
                 let response = add_with_focus(ui, ("password", id), wanted, |ui| {
                     ui.add(
                         TextEdit::singleline(&mut **draft)
@@ -3196,6 +3225,7 @@ impl App {
                     )
                 })
                 .labelled_by(label);
+                note_secret_keyboard(ui, password_place, false, &response);
                 let enter = response.lost_focus() && ui.input(|i| i.key_pressed(Key::Enter));
                 let can_save = !draft.is_empty();
                 let mut save = egui::Button::new("Save password");
