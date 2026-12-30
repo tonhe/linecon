@@ -78,6 +78,10 @@ and quit questions come last: Command+W on a connected session asks, Cancel keep
 and Close ends it. A split pane (Command+D) asks the same way, and Command+Q asks before quitting,
 with Cancel leaving the app running.
 
+When a step fails, the script says whether linecon is still running (or its exit code or
+signal), prints what it wrote to stderr and `linecon-error.log`, any crash report, and takes the
+screenshot before closing it. A program that has exited fails at once as "linecon exited".
+
     python3 tests/desktop/mac_menus.py target/release/linecon menus-screen.png   # uses mac_dialogs.py's helpers; needs Accessibility
 
 ## Menu checks (Windows)
