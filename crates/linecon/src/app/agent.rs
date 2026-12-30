@@ -1,6 +1,8 @@
 //! Lets an agent work in sessions, on the terms set for each pane.
 
+use super::agent_files::{AgentFiles, Start};
 use super::*;
+use std::sync::mpsc::TryRecvError;
 
 pub(super) struct AgentPane {
     pub(super) info: PaneInfo,
@@ -41,8 +43,8 @@ pub(super) struct AgentView {
     pub(super) input: Mutex<Vec<(u64, Vec<u8>)>>,
     pub(super) proposals: Mutex<Proposals>,
     pub(super) wake: Mutex<Option<Box<dyn Fn() + Send>>>,
-    /// Every call an agent makes, reads included, one JSON object per line. Only added to.
-    pub(super) log: Mutex<Option<AgentLog>>,
+    /// The log of what agents did and the token file, both kept off the window's thread.
+    pub(super) files: AgentFiles,
     /// Set once a token file left by an earlier run has been looked for.
     pub(super) stale_token_checked: std::sync::atomic::AtomicBool,
 }
@@ -75,6 +77,30 @@ pub(super) struct AgentLog {
     size: u64,
 }
 
+impl AgentLog {
+    pub(super) fn write(&mut self, line: &str) -> std::io::Result<()> {
+        if self.size > MAX_LOG {
+            // Full while access stays on: start over, keeping the previous log beside it.
+            *self = open_log(&self.path)?;
+        }
+        std::io::Write::write_all(&mut self.file, line.as_bytes())?;
+        self.size += line.len() as u64;
+        Ok(())
+    }
+}
+
+/// An entry as it goes in the log, with the time and without what looks like a password.
+fn log_line(mut entry: serde_json::Value) -> String {
+    let time = crate::session_log::now()
+        .format(&time::format_description::well_known::Rfc3339)
+        .unwrap_or_default();
+    entry["time"] = serde_json::Value::String(time);
+    if let Some(text) = entry.get("text").and_then(|t| t.as_str()) {
+        entry["text"] = serde_json::Value::String(redact_secrets(text));
+    }
+    format!("{entry}\n")
+}
+
 /// True when the pane's last line on screen asks for a password or similar, so whatever is
 /// typed next is an answer to keep out of the log.
 fn at_secret_prompt(screen: &str) -> bool {
@@ -95,37 +121,15 @@ fn at_secret_prompt(screen: &str) -> bool {
 }
 
 impl AgentView {
-    pub(super) fn record(&self, mut entry: serde_json::Value) {
-        let mut log = self.log.lock().unwrap();
-        let Some(agent_log) = log.as_mut() else {
-            return;
-        };
-        let time = crate::session_log::now()
-            .format(&time::format_description::well_known::Rfc3339)
-            .unwrap_or_default();
-        entry["time"] = serde_json::Value::String(time);
-        if let Some(text) = entry.get("text").and_then(|t| t.as_str()) {
-            entry["text"] = serde_json::Value::String(redact_secrets(text));
-        }
-        let mut line = entry.to_string();
-        line.push('\n');
-        if agent_log.size > MAX_LOG {
-            // Full while access stays on: start over, keeping the previous log beside it.
-            let path = agent_log.path.clone();
-            match open_log(&path) {
-                Ok(fresh) => *agent_log = fresh,
-                Err(_) => {
-                    *log = None;
-                    return;
-                }
-            }
-        }
-        if std::io::Write::write_all(&mut agent_log.file, line.as_bytes()).is_err() {
-            // A log that cannot be written stops, rather than failing every call.
-            *log = None;
-            return;
-        }
-        agent_log.size += line.len() as u64;
+    /// Adds what the window did to the log, without waiting for the disk.
+    pub(super) fn record(&self, entry: serde_json::Value) {
+        self.files.add_line(log_line(entry));
+    }
+
+    /// Adds what an agent asked for to the log. It is written before the call is carried out,
+    /// so this waits for the disk and is only for the server's own threads.
+    fn record_call(&self, entry: serde_json::Value) {
+        self.files.add_line_and_wait(log_line(entry));
     }
 
     /// True when the pane is showing a password prompt.
@@ -220,7 +224,7 @@ impl AgentView {
 
 impl Host for AgentView {
     fn note(&self, entry: serde_json::Value) {
-        self.record(entry);
+        self.record_call(entry);
     }
 
     fn panes(&self) -> Vec<PaneInfo> {
@@ -233,7 +237,7 @@ impl Host for AgentView {
     }
 
     fn read_screen(&self, id: u64, scrollback: usize) -> Option<String> {
-        self.record(serde_json::json!({
+        self.record_call(serde_json::json!({
             "event": "read_screen",
             "session": id,
             "name": self.pane_name(id),
@@ -246,7 +250,7 @@ impl Host for AgentView {
     }
 
     fn queue_input(&self, id: u64, data: Vec<u8>) {
-        self.record(serde_json::json!({
+        self.record_call(serde_json::json!({
             "event": "send_text",
             "session": id,
             "name": self.pane_name(id),
@@ -278,7 +282,7 @@ impl Host for AgentView {
                 .count();
             if waiting >= MAX_PENDING_PROPOSALS {
                 drop(proposals);
-                self.record(serde_json::json!({
+                self.record_call(serde_json::json!({
                     "event": "propose",
                     "session": id,
                     "text": text_for_log,
@@ -301,7 +305,7 @@ impl Host for AgentView {
             }
             proposal
         };
-        self.record(serde_json::json!({
+        self.record_call(serde_json::json!({
             "event": "propose",
             "session": id,
             "name": self.pane_name(id),
@@ -384,7 +388,7 @@ impl App {
     /// What a pane says about agent access, and the level it stands for. Never anything
     /// the agent could not really do right now.
     pub(super) fn agent_mark(&self, id: PaneId) -> Option<(&'static str, Access)> {
-        if !self.config.mcp_enabled {
+        if !self.config.mcp_enabled || self.agent_server.is_none() {
             return None;
         }
         let access = self.panes.get(&id).map_or(Access::None, |e| e.agent);
@@ -399,7 +403,11 @@ impl App {
 
     /// The most an agent can do in any pane of a tab, while agent access is on.
     pub(super) fn tab_agent_level(&self, index: usize) -> Access {
-        let Some(tab) = self.tabs().get(index).filter(|_| self.config.mcp_enabled) else {
+        let Some(tab) = self
+            .tabs()
+            .get(index)
+            .filter(|_| self.config.mcp_enabled && self.agent_server.is_some())
+        else {
             return Access::None;
         };
         let mut ids = Vec::new();
@@ -415,7 +423,12 @@ impl App {
     pub(super) fn agent_access_mark(&mut self, ui: &mut egui::Ui, chrome: &Chrome) {
         ui.horizontal(|ui| {
             ui.menu_button(
-                egui::RichText::new("Agent access on").color(chrome.accent),
+                egui::RichText::new(if self.agent_starting.is_some() {
+                    "Agent access is starting"
+                } else {
+                    "Agent access on"
+                })
+                .color(chrome.accent),
                 |ui| {
                     if ui.button("Turn off").clicked() {
                         self.config.mcp_enabled = false;
@@ -437,45 +450,51 @@ impl App {
                 .stale_token_checked
                 .swap(true, std::sync::atomic::Ordering::SeqCst)
             {
-                let _ = std::fs::remove_file(self.location.mcp_rendezvous_file());
+                self.agent_view
+                    .files
+                    .remove_token(self.location.mcp_rendezvous_file());
             }
-            if self.agent_server.take().is_some() {
-                self.agent_view.update(Vec::new());
-                self.agent_view.expire_proposals(|_| false);
+            let (server, starting) = (self.agent_server.take(), self.agent_starting.take());
+            if server.is_some() || starting.is_some() {
+                self.agent_view.files.end(server, starting);
+                self.withdraw_agent_access();
                 self.agent_view
                     .record(serde_json::json!({ "event": "access_off" }));
-                *self.agent_view.log.lock().unwrap() = None;
-                // Turning it back on must not hand a pane its old access again.
-                for entry in self.panes.values_mut() {
-                    entry.agent = Access::None;
-                }
+                self.agent_view.files.close_log();
             }
             return;
         }
-        if self.agent_server.is_none() {
-            match open_log(&self.agent_log_file()) {
-                Ok(log) => *self.agent_view.log.lock().unwrap() = Some(log),
-                // Agent access without its record is not offered.
-                Err(e) => {
-                    self.error = Some(format!(
-                        "Could not open the agent log, so agent access stays off: {e}"
-                    ));
-                    self.config.mcp_enabled = false;
-                    return;
-                }
-            }
-            self.agent_view
-                .record(serde_json::json!({ "event": "access_on" }));
-            let repaint_ctx = ctx.clone();
+        if self.agent_server.is_none() && self.agent_starting.is_none() {
+            let wake_ctx = ctx.clone();
             *self.agent_view.wake.lock().unwrap() =
-                Some(Box::new(move || repaint_ctx.request_repaint()));
-            let host: Arc<dyn Host> = self.agent_view.clone();
-            match McpServer::start(&self.location.mcp_rendezvous_file(), host) {
-                Ok(server) => self.agent_server = Some(server),
-                Err(e) => {
-                    self.error = Some(format!("Could not start agent access: {e}"));
-                    self.config.mcp_enabled = false;
-                    return;
+                Some(Box::new(move || wake_ctx.request_repaint()));
+            let started_ctx = ctx.clone();
+            self.agent_starting = Some(self.agent_view.files.start(Start {
+                log: self.agent_log_file(),
+                token: self.location.mcp_rendezvous_file(),
+                first: log_line(serde_json::json!({ "event": "access_on" })),
+                host: self.agent_view.clone(),
+                wake: Box::new(move || started_ctx.request_repaint()),
+            }));
+        }
+        if let Some(starting) = &self.agent_starting {
+            let started = match starting.try_recv() {
+                Err(TryRecvError::Empty) => None,
+                Err(TryRecvError::Disconnected) => {
+                    Some(Err("Could not start agent access.".to_string()))
+                }
+                Ok(started) => Some(started),
+            };
+            if let Some(started) = started {
+                self.agent_starting = None;
+                match started {
+                    Ok(server) => self.agent_server = Some(server),
+                    Err(e) => {
+                        self.error = Some(e);
+                        self.config.mcp_enabled = false;
+                        self.withdraw_agent_access();
+                        return;
+                    }
                 }
             }
         }
@@ -515,6 +534,27 @@ impl App {
                     entry.pane.send(&data);
                 }
             }
+        }
+    }
+
+    /// Hides every pane from agents. Turning access back on must not hand a pane its old
+    /// access again.
+    fn withdraw_agent_access(&mut self) {
+        self.agent_view.update(Vec::new());
+        self.agent_view.expire_proposals(|_| false);
+        for entry in self.panes.values_mut() {
+            entry.agent = Access::None;
+        }
+    }
+
+    /// Ends the agent server before linecon quits, and gives the disk a moment to take the
+    /// last lines of the log and remove the token file.
+    pub(super) fn finish_agent_files(&mut self) {
+        const QUIT_WAIT: Duration = Duration::from_secs(2);
+        let (server, starting) = (self.agent_server.take(), self.agent_starting.take());
+        if server.is_some() || starting.is_some() {
+            self.agent_view.files.end(server, starting);
+            let _ = self.agent_view.files.flushed().recv_timeout(QUIT_WAIT);
         }
     }
 
@@ -858,7 +898,7 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
         let path = dir.join("agent-log.jsonl");
         let view = AgentView::default();
-        *view.log.lock().unwrap() = Some(open_log(&path).unwrap());
+        *view.files.log.lock().unwrap() = Some(open_log(&path).unwrap());
         (view, path)
     }
 

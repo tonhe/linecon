@@ -519,9 +519,16 @@ impl McpServer {
     }
 }
 
+impl McpServer {
+    /// Stops listening, and leaves the rendezvous file for the drop to remove.
+    pub fn stop(&self) {
+        self.stop.store(true, Ordering::SeqCst);
+    }
+}
+
 impl Drop for McpServer {
     fn drop(&mut self) {
-        self.stop.store(true, Ordering::SeqCst);
+        self.stop();
         let _ = std::fs::remove_file(&self.rendezvous);
     }
 }

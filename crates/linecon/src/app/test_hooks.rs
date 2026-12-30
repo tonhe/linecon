@@ -905,6 +905,22 @@ impl App {
         self.proposal_target()
     }
 
+    /// Holds up the disk with the agent log and the token file until the flag is cleared.
+    pub fn stall_agent_files_for_test(
+        &mut self,
+    ) -> Arc<(std::sync::Mutex<bool>, std::sync::Condvar)> {
+        let files = &self.agent_view.files;
+        files
+            .in_background
+            .store(true, std::sync::atomic::Ordering::SeqCst);
+        *files.stalled.0.lock().unwrap() = true;
+        files.stalled.clone()
+    }
+
+    pub fn agent_access_runs_for_test(&self) -> bool {
+        self.agent_server.is_some()
+    }
+
     pub fn agent_log_for_test(&self) -> std::path::PathBuf {
         self.agent_log_file()
     }

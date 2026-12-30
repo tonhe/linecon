@@ -35,6 +35,7 @@ use crate::themes::{self, Theme};
 use crate::update;
 
 mod agent;
+mod agent_files;
 mod cards;
 mod closed_tabs;
 pub(crate) mod files;
@@ -670,6 +671,8 @@ pub struct App {
     vault: Arc<Mutex<Vault>>,
     agent_view: Arc<AgentView>,
     agent_server: Option<McpServer>,
+    /// Agent access is on and the disk has not answered yet.
+    agent_starting: Option<std::sync::mpsc::Receiver<agent_files::Started>>,
     /// Passphrase being typed, with the session to open once it is settled.
     unlock: Option<Unlock>,
     change_passphrase: Option<overlays::ChangePassphrase>,
@@ -1364,6 +1367,7 @@ impl App {
             vault,
             agent_view: Arc::default(),
             agent_server: None,
+            agent_starting: None,
             unlock: None,
             change_passphrase: None,
             delete_login_ask: None,
@@ -2788,6 +2792,7 @@ impl App {
         self.save_now();
         self.save_remembered();
         self.finish_forgets();
+        self.finish_agent_files();
     }
 
     /// Draws everything. Separate from the eframe trait so tests can drive it.

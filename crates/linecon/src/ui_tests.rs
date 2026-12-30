@@ -23045,3 +23045,254 @@ fn enter_in_a_torn_off_window_reaches_its_session() {
     }
     assert_eq!(seen, b"ls\t\r");
 }
+
+/// Runs `act` while the disk behind `hold` answers nothing, and checks that it came back
+/// before the disk did. The disk answers when `act` is done, or after ten seconds if `act`
+/// waits for it.
+fn acts_before_the_disk<T>(
+    hold: std::sync::Arc<(std::sync::Mutex<bool>, std::sync::Condvar)>,
+    act: impl FnOnce() -> T,
+) -> T {
+    let (done, acted) = std::sync::mpsc::channel::<()>();
+    let disk = std::thread::spawn(move || {
+        let in_time = acted
+            .recv_timeout(std::time::Duration::from_secs(10))
+            .is_ok();
+        *hold.0.lock().unwrap() = false;
+        hold.1.notify_all();
+        in_time
+    });
+    let result = act();
+    let _ = done.send(());
+    assert!(disk.join().unwrap(), "the window waited for the disk");
+    result
+}
+
+/// The same with the disk that has the agent log and the token file.
+fn acts_while_agent_files_stall(
+    h: &mut Harness<'static, App>,
+    act: impl FnOnce(&mut Harness<App>),
+) {
+    let hold = h.state_mut().stall_agent_files_for_test();
+    acts_before_the_disk(hold, || act(h));
+}
+
+/// Runs frames until `ready`, for up to ten seconds.
+fn run_frames_until(
+    h: &mut Harness<'static, App>,
+    what: &str,
+    ready: impl Fn(&Harness<App>) -> bool,
+) {
+    let started = std::time::Instant::now();
+    while !ready(h) {
+        assert!(
+            started.elapsed() < std::time::Duration::from_secs(10),
+            "never happened: {what}"
+        );
+        std::thread::sleep(std::time::Duration::from_millis(5));
+        h.step();
+    }
+}
+
+fn agent_log_events(log: &std::path::Path) -> Vec<String> {
+    std::fs::read_to_string(log)
+        .unwrap_or_default()
+        .lines()
+        .map(|line| {
+            let entry: serde_json::Value = serde_json::from_str(line).unwrap();
+            entry["event"].as_str().unwrap().to_string()
+        })
+        .collect()
+}
+
+/// Turning agent access on with its log on a drive that has stopped answering leaves the
+/// window running, and access starts once the drive answers (#870).
+#[test]
+fn starting_agent_access_does_not_wait_for_the_disk() {
+    let mut s = sample();
+    s.app.add_demo_tab("core-sw1", Some(s.core_sw), b"");
+    s.app.set_focused_live_for_test(true);
+    let log = s.app.agent_log_for_test();
+    let token = log.with_file_name("mcp.token");
+    let mut h = harness(s.app);
+    h.run_steps(3);
+    acts_while_agent_files_stall(&mut h, |h| {
+        h.state_mut().config.mcp_enabled = true;
+        h.state_mut()
+            .set_focused_agent_access(crate::mcp::Access::Read);
+        h.run_steps(3);
+        assert!(!log.exists() && !token.exists());
+        // Nothing listens yet, so nothing says an agent can read.
+        h.get_by_label("Agent access is starting");
+        assert_eq!(h.state().focused_agent_mark_for_test(), None);
+    });
+    run_frames_until(&mut h, "agent access started", |h| {
+        h.state().agent_access_runs_for_test()
+    });
+    h.run_steps(2);
+    h.get_by_label("Agent access on");
+    assert_eq!(
+        h.state().focused_agent_mark_for_test(),
+        Some("agent can read this")
+    );
+    assert!(token.exists());
+    assert_eq!(agent_log_events(&log), ["access_on"]);
+}
+
+/// A log line the disk will not take holds up the agent that asked, and never the window or
+/// a person's answer (#870).
+#[test]
+fn a_stuck_agent_log_holds_up_the_agent_and_not_the_window() {
+    use serde_json::json;
+    let (mut h, host, id) = live_agent_pane();
+    agent_call(
+        host.as_ref(),
+        "send_text",
+        json!({ "session": id, "text": "reload\n" }),
+    );
+    h.run_steps(3);
+    let log = h.state().agent_log_for_test();
+    let before = agent_log_events(&log).len();
+    let (answered, answer) = std::sync::mpsc::channel();
+    acts_while_agent_files_stall(&mut h, |h| {
+        let agent = host.clone();
+        std::thread::spawn(move || {
+            let read = agent_call(agent.as_ref(), "read_screen", json!({ "session": id }));
+            let _ = answered.send(read);
+        });
+        // The call has to reach the log before the window does.
+        std::thread::sleep(std::time::Duration::from_millis(300));
+        h.get_by_label_contains("Deny").click();
+        h.run_steps(3);
+        assert!(h
+            .query_by_label("An agent wants to send this to core-sw1")
+            .is_none());
+        assert!(
+            answer.try_recv().is_err(),
+            "the screen was read before the log had it"
+        );
+    });
+    let (error, text) = answer
+        .recv_timeout(std::time::Duration::from_secs(10))
+        .expect("the agent was never answered");
+    assert!(!error, "{text}");
+    run_frames_until(&mut h, "both lines written", |_| {
+        agent_log_events(&log).len() == before + 2
+    });
+    assert_eq!(agent_log_events(&log)[before..], ["read_screen", "answer"]);
+}
+
+/// Turning access off takes it from the agent at once, whatever the disk does (#870).
+#[test]
+fn turning_agent_access_off_does_not_wait_for_the_disk() {
+    use serde_json::json;
+    let (mut h, host, _) = live_agent_pane();
+    let log = h.state().agent_log_for_test();
+    let token = log.with_file_name("mcp.token");
+    assert!(token.exists());
+    acts_while_agent_files_stall(&mut h, |h| {
+        h.state_mut().config.mcp_enabled = false;
+        h.run_steps(3);
+        assert!(!h.state().agent_access_runs_for_test());
+        assert!(host.panes().is_empty());
+        assert!(token.exists());
+    });
+    run_frames_until(&mut h, "the end of access is in the log", |_| {
+        agent_log_events(&log).last().unwrap() == "access_off"
+    });
+    assert!(!token.exists());
+    // The log is closed: nothing more goes in it.
+    agent_call(host.as_ref(), "list_sessions", json!({}));
+    assert_eq!(agent_log_events(&log).last().unwrap(), "access_off");
+}
+
+/// Access turned off before the disk let it start does not start afterwards (#870).
+#[test]
+fn agent_access_turned_off_while_it_starts_stays_off() {
+    let s = sample();
+    let log = s.app.agent_log_for_test();
+    let token = log.with_file_name("mcp.token");
+    let mut h = harness(s.app);
+    h.run_steps(3);
+    acts_while_agent_files_stall(&mut h, |h| {
+        h.state_mut().config.mcp_enabled = true;
+        h.run_steps(3);
+        h.state_mut().config.mcp_enabled = false;
+        h.run_steps(3);
+    });
+    run_frames_until(&mut h, "the end of access is in the log", |_| {
+        agent_log_events(&log) == ["access_on", "access_off"]
+    });
+    h.run_steps(3);
+    assert!(!h.state().agent_access_runs_for_test());
+    assert!(!token.exists(), "the token file was left behind");
+}
+
+/// A log that turns out not to open keeps agent access off and says why, also when the
+/// answer comes later, and gives no pane away (#870).
+#[test]
+fn an_agent_log_that_fails_to_open_late_keeps_access_off() {
+    let mut s = sample();
+    s.app.add_demo_tab("core-sw1", Some(s.core_sw), b"");
+    s.app.set_focused_live_for_test(true);
+    let host = s.app.agent_host();
+    // A folder where the log should be cannot be opened as a file.
+    std::fs::create_dir_all(s.app.agent_log_for_test()).unwrap();
+    let mut h = harness(s.app);
+    h.run_steps(3);
+    acts_while_agent_files_stall(&mut h, |h| {
+        h.state_mut().config.mcp_enabled = true;
+        h.state_mut()
+            .set_focused_agent_access(crate::mcp::Access::Control);
+        h.run_steps(3);
+        assert!(h.state().config.mcp_enabled);
+    });
+    run_frames_until(&mut h, "access turned off again", |h| {
+        !h.state().config.mcp_enabled
+    });
+    let error = h.state().error_for_test().unwrap();
+    assert!(
+        error.starts_with("Could not open the agent log, so agent access stays off"),
+        "{error}"
+    );
+    assert!(host.panes().is_empty());
+    assert_eq!(
+        h.state().focused_agent_access_for_test(),
+        crate::mcp::Access::None
+    );
+}
+
+/// Looking for a token file an earlier run left does not hold up the first frames (#870).
+#[test]
+fn removing_a_leftover_token_file_does_not_wait_for_the_disk() {
+    let mut s = sample();
+    let file = s.app.agent_log_for_test().with_file_name("mcp.token");
+    std::fs::create_dir_all(file.parent().unwrap()).unwrap();
+    std::fs::write(&file, "4000 stale").unwrap();
+    let hold = s.app.stall_agent_files_for_test();
+    // Making the harness draws the first frame.
+    let mut h = acts_before_the_disk(hold, || {
+        let mut h = harness(s.app);
+        h.run_steps(3);
+        assert!(file.exists());
+        h
+    });
+    run_frames_until(&mut h, "the leftover file is gone", |_| !file.exists());
+}
+
+/// Quitting gives the log its last lines and removes the token file, and a disk that does
+/// not answer does not keep linecon from quitting (#870).
+#[test]
+fn quitting_finishes_the_agent_files_and_does_not_wait_forever() {
+    let (mut h, _host, _) = live_agent_pane();
+    let token = h.state().agent_log_for_test().with_file_name("mcp.token");
+    // A disk that works, used from the thread.
+    let hold = h.state_mut().stall_agent_files_for_test();
+    *hold.0.lock().unwrap() = false;
+    hold.1.notify_all();
+    h.state_mut().save_before_exit();
+    assert!(!token.exists(), "the token file was left behind");
+
+    let (mut h, _host, _) = live_agent_pane();
+    acts_while_agent_files_stall(&mut h, |h| h.state_mut().save_before_exit());
+}
