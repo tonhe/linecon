@@ -24986,3 +24986,69 @@ fn every_tab_stop_in_the_sidebar_is_a_control_with_a_name() {
         assert!(reached_the_end, "{what}: Tab did not get past the sidebar");
     }
 }
+
+/// Marks that appear on a tab to the left widen it and push the rest of the row along. The open
+/// tab stays in view through that, unless the row had been scrolled away from it.
+#[test]
+fn the_open_tab_stays_in_view_when_another_tab_gains_marks() {
+    let mut app = App::new(location());
+    app.add_demo_tab("device", None, b"ready\r\n");
+    let pane = app.focused_pane_for_test().unwrap();
+    app.add_demo_tab("core-switch-07", None, b"");
+    let mut h = harness(app);
+    h.set_size(egui::vec2(420.0, 260.0));
+    h.run_steps(6);
+    let in_view = |h: &Harness<'static, App>| {
+        let list = h.get_by_label("All tabs").rect();
+        let closes = tab_close_buttons(h);
+        assert_eq!(closes.len(), 1, "{closes:?}");
+        assert!(
+            closes[0].right() <= list.left(),
+            "the open tab's close button {:?} is past the end of the row at {}",
+            closes[0],
+            list.left()
+        );
+    };
+    in_view(&h);
+    ring(&mut h, pane);
+    h.run_steps(6);
+    assert!(
+        h.query_by_label("bell").is_some(),
+        "no mark to make room for"
+    );
+    in_view(&h);
+}
+
+/// Scrolling the row away from the open tab is not undone by a mark arriving.
+#[test]
+fn a_row_scrolled_away_from_the_open_tab_stays_there() {
+    let mut app = App::new(location());
+    app.add_demo_tab("device", None, b"ready\r\n");
+    let pane = app.focused_pane_for_test().unwrap();
+    for n in 0..6 {
+        app.add_demo_tab(&format!("core-switch-{n:02}"), None, b"");
+    }
+    let mut h = harness(app);
+    h.set_size(egui::vec2(420.0, 260.0));
+    h.run_steps(8);
+    let list = h.get_by_label("All tabs").rect().center();
+    h.event(egui::Event::PointerMoved(list - egui::vec2(100.0, 0.0)));
+    h.event(egui::Event::MouseWheel {
+        unit: egui::MouseWheelUnit::Point,
+        delta: egui::vec2(4000.0, 0.0),
+        phase: egui::TouchPhase::Move,
+        source: egui::MouseWheelSource::Unknown,
+        modifiers: egui::Modifiers::NONE,
+    });
+    h.run_steps(30);
+    let first = |h: &Harness<'static, App>| h.get_by_label_contains("device, ").rect().left();
+    let before = first(&h);
+    assert!(
+        before > 0.0,
+        "the row did not scroll to its start: {before}"
+    );
+    ring(&mut h, pane);
+    h.run_steps(20);
+    assert!(h.query_by_label("bell").is_some(), "no mark arrived");
+    assert_eq!(first(&h), before, "the row jumped back to the open tab");
+}
