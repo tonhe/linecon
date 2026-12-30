@@ -398,7 +398,7 @@ pub fn parse_file(path: &std::path::Path, data: &[u8]) -> Result<Theme, String> 
     Ok(theme)
 }
 
-/// A Windows Terminal scheme with no name inside is given its file's, so that two such
+/// A Windows Terminal scheme with no name inside, or a blank one, is given its file's, so that two such
 /// files are two schemes. Anything else comes back as it was.
 pub fn named_after_file(path: &std::path::Path, data: Vec<u8>) -> Vec<u8> {
     let is_json = path
@@ -418,7 +418,11 @@ pub fn named_after_file(path: &std::path::Path, data: Vec<u8>) -> Vec<u8> {
     let Some(scheme) = scheme.as_object_mut() else {
         return data;
     };
-    if scheme.get("name").is_some_and(|n| n.is_string()) {
+    if scheme
+        .get("name")
+        .and_then(|n| n.as_str())
+        .is_some_and(|n| !n.trim().is_empty())
+    {
         return data;
     }
     scheme.insert("name".to_string(), serde_json::Value::from(stem));

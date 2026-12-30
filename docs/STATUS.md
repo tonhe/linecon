@@ -345,7 +345,7 @@
 - Importing a colour scheme file that is already in linecon's own themes folder no longer empties it (#873).
 - Importing a colour scheme from a file with the same name as an earlier one keeps both. The second copy takes the next free name in the themes folder. An update to a scheme replaces the older one, whatever either file is called.
 - An imported colour scheme named like a built-in one is listed as "Name (imported)", so it can be picked and removed, and is still there after a restart.
-- A Windows Terminal scheme with no name inside is called after its file. Two such files used to be one scheme called "Imported", and the second removed the first.
+- A Windows Terminal scheme with no name inside, or a blank one, is called after its file. Two such files used to be one scheme called "Imported", and the second removed the first.
 - The Theme list shows a swatch of each theme (background, text, red, green, yellow, blue) and marks it Light or Dark. The palette's theme entries show the same swatch and say Light or Dark too, so searching "dark" finds them. Moving through the open list with the arrow keys or the pointer previews each theme in the terminal; Esc puts the old one back and Enter or a click keeps the new one (#286).
 - Terminal setting "Backspace sends": Delete (^?, the default) or Ctrl+H (^H), global, per folder or per session. Ctrl+Backspace sends the other one (#308).
 - Terminal setting "Backspace sends": Delete (^?, the default) or Ctrl+H (^H), global, per folder or per session. Ctrl+Backspace sends the other one (#308). The PuTTY, KiTTY and SecureCRT importers carry over a Ctrl+H choice.

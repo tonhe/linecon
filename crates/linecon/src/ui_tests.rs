@@ -19157,7 +19157,21 @@ fn dropping_a_colour_scheme_says_what_it_did() {
 
 #[test]
 fn two_scheme_files_without_a_name_inside_are_two_schemes() {
-    let dir = std::env::temp_dir().join(format!("linecon-unnamed-theme-{}", std::process::id()));
+    unnamed_schemes_go_by_their_files("none", "");
+}
+
+#[test]
+fn two_scheme_files_with_a_blank_name_inside_are_two_schemes() {
+    unnamed_schemes_go_by_their_files("blank", r#""name":"  ","#);
+}
+
+/// Drops two schemes that have `name_field` for a name, one of them in the "schemes" list
+/// form, and expects each to be called after its file.
+fn unnamed_schemes_go_by_their_files(tag: &str, name_field: &str) {
+    let dir = std::env::temp_dir().join(format!(
+        "linecon-unnamed-theme-{tag}-{}",
+        std::process::id()
+    ));
     std::fs::create_dir_all(&dir).unwrap();
     let colours = [
         "black",
@@ -19190,7 +19204,13 @@ fn two_scheme_files_without_a_name_inside_are_two_schemes() {
             .map(|c| format!("\"{c}\":\"{colour}\""))
             .collect();
         let path = dir.join(file);
-        std::fs::write(&path, format!("{{{}}}", fields.join(","))).unwrap();
+        let scheme = format!("{{{name_field}{}}}", fields.join(","));
+        let data = if file == "Meadow.json" {
+            format!("{{\"schemes\":[{scheme}]}}")
+        } else {
+            scheme
+        };
+        std::fs::write(&path, data).unwrap();
         h.input_mut()
             .dropped_files
             .push(std::sync::Arc::new(Dropped(path)));
