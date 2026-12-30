@@ -150,31 +150,73 @@ impl OpenFailure {
 
 #[cfg(test)]
 thread_local! {
-    static TEST_PORTS: std::cell::RefCell<Option<Vec<PortInfo>>> = const { std::cell::RefCell::new(None) };
+    static TEST_PORTS: std::cell::RefCell<Option<Option<Vec<PortInfo>>>> = const { std::cell::RefCell::new(None) };
 }
 
-/// Makes `list_ports` answer with this list on this thread.
+/// Makes `list_ports` answer with this list on this thread, or `None` for no answer yet.
 #[cfg(test)]
 pub fn set_ports_for_test(ports: Option<Vec<PortInfo>>) {
-    TEST_PORTS.with(|p| *p.borrow_mut() = ports);
+    TEST_PORTS.with(|p| *p.borrow_mut() = Some(ports));
 }
 
-/// The serial ports present, refreshed every few seconds. The UI asks on every
-/// frame while a serial session's settings are open, and scanning is not free.
-pub fn list_ports() -> Vec<PortInfo> {
+/// The serial ports present, looked up again when the last answer is a few seconds old. The UI
+/// asks on every frame while a serial session's settings are open. `None` until the first
+/// answer. `ctx` is asked for a frame when a new one is in.
+pub fn list_ports(ctx: &egui::Context) -> Option<Vec<PortInfo>> {
     #[cfg(test)]
     if let Some(ports) = TEST_PORTS.with(|p| p.borrow().clone()) {
         return ports;
     }
-    static CACHE: Mutex<Option<(Instant, Vec<PortInfo>)>> = Mutex::new(None);
-    let mut cache = CACHE.lock().unwrap();
-    match cache.as_ref() {
-        Some((at, ports)) if at.elapsed() < Duration::from_secs(3) => ports.clone(),
-        _ => {
-            let ports = scan();
-            *cache = Some((Instant::now(), ports.clone()));
-            ports
+    static PORTS: PortList = PortList::new();
+    let ctx = ctx.clone();
+    PORTS.ask(scan, move || ctx.request_repaint())
+}
+
+/// The last answer from a scan, and whether another is on its way. A scan has its own thread:
+/// on Windows it runs two programs, and the window can't wait for them.
+struct PortList(Mutex<Scanned>);
+
+struct Scanned {
+    ports: Option<Vec<PortInfo>>,
+    at: Option<Instant>,
+    running: bool,
+}
+
+impl PortList {
+    const fn new() -> Self {
+        Self(Mutex::new(Scanned {
+            ports: None,
+            at: None,
+            running: false,
+        }))
+    }
+
+    /// The last answer, starting `scan` if that is old and none is running. `found` is called
+    /// when the new answer is in.
+    fn ask(
+        &'static self,
+        scan: impl FnOnce() -> Vec<PortInfo> + Send + 'static,
+        found: impl FnOnce() + Send + 'static,
+    ) -> Option<Vec<PortInfo>> {
+        let mut last = self.0.lock().unwrap();
+        let fresh = last
+            .at
+            .is_some_and(|at| at.elapsed() < Duration::from_secs(3));
+        if !fresh && !last.running {
+            let started = std::thread::Builder::new()
+                .name("serial-ports".into())
+                .spawn(move || {
+                    let ports = scan();
+                    *self.0.lock().unwrap() = Scanned {
+                        ports: Some(ports),
+                        at: Some(Instant::now()),
+                        running: false,
+                    };
+                    found();
+                });
+            last.running = started.is_ok();
         }
+        last.ports.clone()
     }
 }
 
@@ -286,6 +328,41 @@ pub const CONSOLE_PRESETS: [ConsolePreset; 4] = [
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_slow_port_scan_does_not_hold_up_the_window() {
+        static PORTS: PortList = PortList::new();
+        let (answer, wait) = std::sync::mpsc::channel::<Vec<PortInfo>>();
+        let (found, told) = std::sync::mpsc::channel();
+        let (asked, reply) = std::sync::mpsc::channel();
+        std::thread::spawn(move || {
+            let first = PORTS.ask(
+                move || wait.recv().unwrap_or_default(),
+                move || found.send(()).unwrap(),
+            );
+            // Asked again on the next frame: the scan that is running is enough.
+            let second = PORTS.ask(|| panic!("a second scan started"), || {});
+            asked.send((first, second)).unwrap();
+        });
+        let (first, second) = reply
+            .recv_timeout(Duration::from_secs(5))
+            .expect("the window's thread is still waiting for the scan");
+        assert!(first.is_none() && second.is_none(), "nothing is known yet");
+
+        answer
+            .send(vec![PortInfo {
+                name: "COM3".into(),
+                label: "USB Serial Port (COM3)".into(),
+            }])
+            .unwrap();
+        told.recv_timeout(Duration::from_secs(5))
+            .expect("the window is told when the scan is done");
+        let ports = PORTS
+            .ask(|| panic!("a fresh answer was scanned for again"), || {})
+            .expect("the scan's answer");
+        assert_eq!(ports.len(), 1);
+        assert_eq!(ports[0].name, "COM3");
+    }
 
     #[test]
     fn finds_console_devices_only() {
