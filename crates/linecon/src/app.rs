@@ -1434,11 +1434,19 @@ impl App {
         }
         let since = *self.dirty_since.get_or_insert_with(Instant::now);
         let left = SAVE_PAUSE.saturating_sub(since.elapsed());
-        if left.is_zero() {
-            self.save_if_needed();
-            self.dirty_since = None;
-        } else {
+        if !left.is_zero() {
             ctx.request_repaint_after(left);
+            return;
+        }
+        self.save_if_needed();
+        self.dirty_since = None;
+        // Still owed after a failed save. An idle window draws nothing by itself, so it asks
+        // for one frame when the next try is due.
+        if self.dirty && self.can_save() {
+            let retry = self
+                .last_failed_save
+                .map_or(SAVE_RETRY, |at| SAVE_RETRY.saturating_sub(at.elapsed()));
+            ctx.request_repaint_after(retry.max(SAVE_PAUSE));
         }
     }
 

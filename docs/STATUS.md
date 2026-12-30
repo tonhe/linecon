@@ -83,7 +83,7 @@
   Panes not on screen in the window in front (windows behind it, tabs behind others) redraw
   their output about 20 times a second at most, so busy windows in the back do not slow typing.
 
-- Quitting, closing the window or restarting for an update while the settings cannot be saved asks first: try again, save a copy to a path you type, or quit anyway. While it is open, typing, pasting and shortcuts do not reach the session behind it.
+- Quitting, closing the window or restarting for an update while the settings cannot be saved asks first: try again, save a copy to a path you type, or quit anyway. While it is open, typing, pasting and shortcuts do not reach the session behind it. Until then a failed save is tried again every five seconds, also while the window is idle or minimized.
 
 - Saved identities: username, key file, agent and password, inherited through folders. Passwords
   use the OS store, or a passphrase-encrypted file in portable mode, and are answered once. A forgotten passphrase can be given up: "Forgot the passphrase?" in the
