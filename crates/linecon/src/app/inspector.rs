@@ -1916,6 +1916,29 @@ enum NewSessionOutcome {
     Cancel,
 }
 
+/// What gets the keyboard next in the list of imported colour schemes.
+#[derive(PartialEq)]
+pub(super) enum SchemeFocus {
+    /// "Open themes folder", above the list.
+    Folder,
+    /// The field for a new name.
+    Name,
+    /// "Rename" on this scheme's row.
+    Rename(String),
+    /// "Remove" on this scheme's row.
+    Remove(String),
+    /// "Keep", in the question about a scheme that is in use.
+    Keep,
+}
+
+/// Gives `response` the keyboard and brings it into view, if `wanted`.
+fn focus_if(response: &egui::Response, wanted: bool) {
+    if wanted {
+        response.request_focus();
+        response.scroll_to_me(None);
+    }
+}
+
 impl App {
     /// The sections the sheet offers for this target, in order: a session has SSH only
     /// when it is an SSH session and Serial only when it is a serial session (#299).
@@ -2270,11 +2293,16 @@ impl App {
             .map(|t| t.name.clone())
             .filter(|n| !built_in.contains(n))
             .collect();
+        // A button pressed from the keyboard is gone in the next frame, so what takes its place
+        // is given the keyboard then.
+        let focus = self.scheme_focus.take();
         ui.add_space(8.0);
         ui.separator();
         flow_row(ui, |ui| {
             ui.label(RichText::new("Imported colour schemes").strong());
-            if ui.button("Open themes folder").clicked() {
+            let open = ui.button("Open themes folder");
+            focus_if(&open, focus == Some(SchemeFocus::Folder));
+            if open.clicked() {
                 let dir = self.location.themes_dir();
                 let _ = std::fs::create_dir_all(&dir);
                 self.reveal(&dir);
@@ -2303,11 +2331,20 @@ impl App {
                 used.join(", ")
             ));
             ui.horizontal(|ui| {
-                if ui.button("Remove scheme").clicked() {
+                let yes = ui.button("Remove scheme");
+                if yes.clicked() {
                     self.remove_imported_theme(&name);
+                    if yes.has_focus() {
+                        self.scheme_focus = Some(self.focus_after_removing(&name));
+                    }
                 }
-                if ui.button("Keep").clicked() {
+                let keep = ui.button("Keep");
+                focus_if(&keep, focus == Some(SchemeFocus::Keep));
+                if keep.clicked() {
                     self.pending_theme_removal = None;
+                    if keep.has_focus() {
+                        self.scheme_focus = Some(SchemeFocus::Remove(name.clone()));
+                    }
                 }
             });
         }
@@ -2335,40 +2372,84 @@ impl App {
                                 format!("New name for {name}"),
                             )
                         });
+                        focus_if(&field, focus == Some(SchemeFocus::Name));
                         let enter = field.lost_focus() && ui.input(|i| i.key_pressed(Key::Enter));
-                        if ui.button("Save name").clicked() || enter {
-                            save = Some((name.clone(), typed.clone()));
+                        let save_name = ui.button("Save name");
+                        if save_name.clicked() || enter {
+                            let keyboard = enter || save_name.has_focus();
+                            save = Some((name.clone(), typed.clone(), keyboard));
                         }
-                        cancel = ui.button("Cancel").clicked();
+                        let button = ui.button("Cancel");
+                        cancel = button.clicked();
+                        if cancel && button.has_focus() {
+                            self.scheme_focus = Some(SchemeFocus::Rename(name.clone()));
+                        }
                     }
                     if cancel {
                         self.renaming_theme = None;
                     }
                 } else {
                     ui.label(name);
-                    if ui.button("Rename").clicked() {
-                        rename = Some(name.clone());
+                    let button = ui.button("Rename");
+                    focus_if(
+                        &button,
+                        matches!(&focus, Some(SchemeFocus::Rename(n)) if n == name),
+                    );
+                    if button.clicked() {
+                        rename = Some((name.clone(), button.has_focus()));
                     }
-                    if ui.button("Remove").clicked() {
-                        remove = Some(name.clone());
+                    let button = ui.button("Remove");
+                    focus_if(
+                        &button,
+                        matches!(&focus, Some(SchemeFocus::Remove(n)) if n == name),
+                    );
+                    if button.clicked() {
+                        remove = Some((name.clone(), button.has_focus()));
                     }
                 }
             });
         }
-        if let Some(name) = rename {
+        if let Some((name, keyboard)) = rename {
             self.renaming_theme = Some((name.clone(), name));
-        }
-        if let Some((old, new)) = save {
-            self.rename_imported_theme(&old, &new);
-        }
-        if let Some(name) = remove {
-            if self.theme_users(&name) == (0, 0, false) {
-                self.remove_imported_theme(&name);
-            } else {
-                self.pending_theme_removal = Some(name);
+            if keyboard {
+                self.scheme_focus = Some(SchemeFocus::Name);
             }
         }
+        if let Some((old, new, keyboard)) = save {
+            self.rename_imported_theme(&old, &new);
+            if keyboard {
+                // A name that was refused leaves the scheme under its old one.
+                let kept = self.themes.iter().any(|t| t.name == old);
+                let name = if kept { old } else { new.trim().to_string() };
+                self.scheme_focus = Some(SchemeFocus::Rename(name));
+            }
+        }
+        if let Some((name, keyboard)) = remove {
+            let focus = if self.theme_users(&name) == (0, 0, false) {
+                self.remove_imported_theme(&name);
+                self.focus_after_removing(&name)
+            } else {
+                self.pending_theme_removal = Some(name);
+                SchemeFocus::Keep
+            };
+            if keyboard {
+                self.scheme_focus = Some(focus);
+            }
+        }
+        if self.scheme_focus.is_some() {
+            ui.ctx().request_repaint();
+        }
         false
+    }
+
+    /// Where the keyboard goes once the scheme `name` was asked to go. Its row is still there
+    /// if the file could not be removed.
+    fn focus_after_removing(&self, name: &str) -> SchemeFocus {
+        if self.themes.iter().any(|t| t.name == name) {
+            SchemeFocus::Remove(name.to_string())
+        } else {
+            SchemeFocus::Folder
+        }
     }
 
     /// Asks for a new session. Nothing exists until it is saved.

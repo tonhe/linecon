@@ -899,6 +899,8 @@ pub struct App {
     removed_snippet: Option<RemovedSnippet>,
     /// The imported scheme being renamed, and the name typed so far.
     renaming_theme: Option<(String, String)>,
+    /// What gets the keyboard in the list of imported schemes the next time it is drawn.
+    scheme_focus: Option<inspector::SchemeFocus>,
     /// Questions to draw over the settings sheet this frame, and where.
     sheet_prompts: Vec<(PaneId, Rect)>,
     /// A folder whose sessions are about to open all at once, waiting on the answer.
@@ -1338,6 +1340,7 @@ impl App {
             pending_theme_removal: None,
             removed_snippet: None,
             renaming_theme: None,
+            scheme_focus: None,
             sheet_prompts: Vec::new(),
             pending_connect_all: None,
             marked: Vec::new(),

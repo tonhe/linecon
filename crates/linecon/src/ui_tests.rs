@@ -18544,6 +18544,86 @@ fn an_unused_imported_scheme_can_be_removed_from_the_global_settings() {
     let _ = std::fs::remove_dir_all(&dir);
 }
 
+/// Brings a button into view, gives it the keyboard and presses Enter.
+fn press_button_by_keyboard(h: &mut Harness<'static, App>, label: &str) {
+    h.get_by_label(label).scroll_to_me();
+    h.run_steps(3);
+    h.get_by_label(label).focus();
+    h.run_steps(3);
+    assert_eq!(focused_name(h), label);
+    press_with(h, egui::Modifiers::NONE, egui::Key::Enter);
+}
+
+/// Renaming an imported scheme from the keyboard: the field has it, then the row again.
+#[test]
+fn renaming_a_scheme_from_the_keyboard_keeps_it_on_the_row() {
+    let (mut h, _, dir) = settings_with_imported_scheme("rename-keys");
+    press_button_by_keyboard(&mut h, "Rename");
+    assert_eq!(focused_name(&h), "New name for Campbell");
+    h.input_mut()
+        .events
+        .push(egui::Event::Text("Console".into()));
+    h.run_steps(3);
+    press_with(&mut h, egui::Modifiers::NONE, egui::Key::Enter);
+    assert_eq!(h.state().config.settings.theme.as_deref(), Some("Console"));
+    assert_eq!(focused_name(&h), "Rename");
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+/// A rename that is refused leaves the old row there, and the keyboard goes back to it.
+#[test]
+fn a_refused_scheme_rename_from_the_keyboard_goes_back_to_rename() {
+    let (mut h, _, dir) = settings_with_imported_scheme("refused-keys");
+    press_button_by_keyboard(&mut h, "Rename");
+    assert_eq!(focused_name(&h), "New name for Campbell");
+    press_with(&mut h, egui::Modifiers::COMMAND, egui::Key::A);
+    h.input_mut().events.push(egui::Event::Text("Nord".into()));
+    h.run_steps(3);
+    press_with(&mut h, egui::Modifiers::NONE, egui::Key::Enter);
+    assert!(h
+        .state()
+        .error_for_test()
+        .is_some_and(|e| e.contains("already")));
+    assert!(h.query_by_label("New name for Campbell").is_none());
+    assert_eq!(focused_name(&h), "Rename");
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+/// Cancel gives the keyboard back to Rename.
+#[test]
+fn cancelling_a_scheme_rename_from_the_keyboard_goes_back_to_rename() {
+    let (mut h, _, dir) = settings_with_imported_scheme("cancel-keys");
+    press_button_by_keyboard(&mut h, "Rename");
+    press_button_by_keyboard(&mut h, "Cancel");
+    assert!(h.query_by_label("New name for Campbell").is_none());
+    assert_eq!(focused_name(&h), "Rename");
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+/// The question about a scheme in use takes the keyboard, and Keep gives it back to the row.
+#[test]
+fn the_question_about_a_scheme_in_use_takes_the_keyboard_and_gives_it_back() {
+    let (mut h, _, dir) = settings_with_imported_scheme("question-keys");
+    press_button_by_keyboard(&mut h, "Remove");
+    h.get_by_label("Remove scheme");
+    assert_eq!(focused_name(&h), "Keep");
+    press_with(&mut h, egui::Modifiers::NONE, egui::Key::Enter);
+    assert!(h.query_by_label("Remove scheme").is_none());
+    assert_eq!(focused_name(&h), "Remove");
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+/// Removing a scheme from the keyboard leaves the keyboard in the list of schemes.
+#[test]
+fn removing_a_scheme_from_the_keyboard_keeps_it_in_the_list() {
+    let (mut h, _, dir) = settings_with_imported_scheme("remove-keys");
+    press_button_by_keyboard(&mut h, "Remove");
+    press_button_by_keyboard(&mut h, "Remove scheme");
+    assert!(h.query_by_label("Rename").is_none());
+    assert_eq!(focused_name(&h), "Open themes folder");
+    let _ = std::fs::remove_dir_all(dir);
+}
+
 /// One in use asks first and says how many. Removing it sends them back to what they inherit.
 #[test]
 fn removing_a_scheme_in_use_asks_and_falls_back_to_the_default() {
