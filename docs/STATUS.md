@@ -52,6 +52,7 @@
 - An empty Port field reads "22 (default)", or the port of the chosen protocol, so it is clear the default is in use (#116).
 - Opening a session from the sidebar, a menu or the editor puts the keyboard in its terminal; a prompt that comes first keeps it until it closes.
 - While a menu is open (a right click, the tab list, the sidebar's "+"), the keys stay out of the session. Esc closes the menu and the terminal has the keyboard again.
+- "Add login" in New session puts the keyboard in the new login's Username field, as it does in the settings.
 - In the session list the telnet, serial or raw tag keeps clear of the "···" settings button, so it can be read on the hovered and selected row.
 - PuTTY shim and engine: SSH, Telnet, serial and raw through one event API.
 - Telnet over TLS, part 1: a `telnets` protocol value (default port 992), the `telnets://` quick-connect form and a `known_certs` file path.
