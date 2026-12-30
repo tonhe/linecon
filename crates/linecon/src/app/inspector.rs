@@ -1938,14 +1938,6 @@ pub(super) enum SecretLine {
     KeyPassphrase,
 }
 
-/// Gives `response` the keyboard and brings it into view, if `wanted`.
-fn focus_if(response: &egui::Response, wanted: bool) {
-    if wanted {
-        response.request_focus();
-        response.scroll_to_me(None);
-    }
-}
-
 /// Adds a control that takes over the keyboard from one that is gone, and gives it the keyboard
 /// if `wanted`. The Enter that made the other one go is not for this one, so for as long as it
 /// keeps the keyboard it was given, a held key and a quick second press do nothing to it.
@@ -3159,20 +3151,21 @@ impl App {
                         RichText::new(format!("Key passphrase saved in {location}"))
                             .color(chrome.success),
                     );
-                    let button = ui.button("Forget passphrase");
-                    focus_if(&button, focus == Some(SecretLine::KeyPassphrase));
+                    let wanted = focus == Some(SecretLine::KeyPassphrase);
+                    let button = add_with_focus(ui, ("forget passphrase", id), wanted, |ui| {
+                        ui.button("Forget passphrase")
+                    });
                     forget_key = button.clicked();
                     if forget_key && button.has_focus() {
                         self.secret_focus = Some((id, SecretLine::KeyPassphrase));
                     }
                 });
             }
-            let agent = ui.checkbox(&mut edited.use_agent, "Use SSH agent");
-            // Its line goes with the passphrase, and this is the next thing below it.
-            focus_if(
-                &agent,
-                focus == Some(SecretLine::KeyPassphrase) && !identity.has_key_passphrase,
-            );
+            // The passphrase's line goes with it, and this is the next thing below.
+            let wanted = focus == Some(SecretLine::KeyPassphrase) && !identity.has_key_passphrase;
+            let agent = add_with_focus(ui, ("agent", id), wanted, |ui| {
+                ui.checkbox(&mut edited.use_agent, "Use SSH agent")
+            });
             changed |= agent.changed();
             let label = ui
                 .label(RichText::new("Password").size(12.0).color(chrome.muted))
@@ -3182,8 +3175,10 @@ impl App {
                 ui.horizontal(|ui| {
                     let location = self.vault.lock().unwrap().location();
                     ui.label(RichText::new(format!("Saved in {location}")).color(chrome.success));
-                    let button = ui.button("Forget");
-                    focus_if(&button, focus == Some(SecretLine::Password));
+                    let wanted = focus == Some(SecretLine::Password);
+                    let button = add_with_focus(ui, ("forget password", id), wanted, |ui| {
+                        ui.button("Forget")
+                    });
                     forget = button.clicked();
                     if forget && button.has_focus() {
                         self.secret_focus = Some((id, SecretLine::Password));
@@ -3191,15 +3186,16 @@ impl App {
                 });
             } else {
                 let draft = self.password_drafts.entry(id).or_default();
-                let response = ui
-                    .add(
+                let wanted = focus == Some(SecretLine::Password);
+                let response = add_with_focus(ui, ("password", id), wanted, |ui| {
+                    ui.add(
                         TextEdit::singleline(&mut **draft)
                             .password(true)
                             .hint_text("Not saved: ask each time")
                             .desired_width(f32::INFINITY),
                     )
-                    .labelled_by(label);
-                focus_if(&response, focus == Some(SecretLine::Password));
+                })
+                .labelled_by(label);
                 let enter = response.lost_focus() && ui.input(|i| i.key_pressed(Key::Enter));
                 let can_save = !draft.is_empty();
                 let mut save = egui::Button::new("Save password");
@@ -3226,7 +3222,8 @@ impl App {
                     }
                 }
             }
-            if self.secret_focus.is_some() {
+            // The unlock question asks for a frame itself when it closes.
+            if self.unlock.is_none() && self.secret_focus.as_ref().is_some_and(|(l, _)| *l == id) {
                 ui.ctx().request_repaint();
             }
             if forget {

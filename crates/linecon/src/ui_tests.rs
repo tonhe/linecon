@@ -18819,6 +18819,80 @@ fn press_enter_twice(h: &mut Harness<'static, App>) {
     h.run_steps(4);
 }
 
+/// The Enter that saves a password must not go on to forget it, held down or pressed twice.
+#[test]
+fn a_held_or_doubled_enter_that_saves_a_password_does_not_forget_it() {
+    for press in [hold_enter, press_enter_twice] {
+        let mut h = typed_password_form();
+        h.get_by_role(egui::accesskit::Role::PasswordInput).focus();
+        h.run_steps(3);
+        press(&mut h);
+        assert!(h.query_by_label("Forget").is_some(), "the password is gone");
+        assert_eq!(focused_name(&h), "Forget");
+        // One pressed on purpose afterwards still forgets it.
+        press_with(&mut h, egui::Modifiers::NONE, egui::Key::Enter);
+        assert!(h.query_by_label("Forget").is_none());
+        assert_eq!(focused_name(&h), "Password");
+    }
+}
+
+/// Types the passphrase and holds Enter down until well after the question has gone.
+fn unlock_with_enter_held(h: &mut Harness<'static, App>) {
+    // The question has the keyboard, and the form behind it has a password field too.
+    h.input_mut().events.push(egui::Event::Text("right".into()));
+    h.run_steps(2);
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(20);
+    while h.state().unlock_open_for_test() {
+        assert!(std::time::Instant::now() < deadline, "never unlocked");
+        enter_event(h, true);
+        std::thread::sleep(std::time::Duration::from_millis(20));
+    }
+    hold_enter(h);
+}
+
+/// Nor does the Enter that answers the vault's question on the way to saving it.
+#[test]
+fn a_held_enter_that_unlocks_does_not_forget_the_password_it_saved() {
+    let (mut h, _) = login_form_harness(false, false, true);
+    h.get_by_role(egui::accesskit::Role::PasswordInput)
+        .scroll_to_me();
+    h.run_steps(3);
+    h.get_by_role(egui::accesskit::Role::PasswordInput).focus();
+    h.get_by_role(egui::accesskit::Role::PasswordInput)
+        .type_text("hunter2");
+    h.run_steps(3);
+    press_with(&mut h, egui::Modifiers::NONE, egui::Key::Enter);
+    assert!(h.state().unlock_open_for_test());
+    unlock_with_enter_held(&mut h);
+    assert!(h.query_by_label("Forget").is_some(), "the password is gone");
+    assert_eq!(focused_name(&h), "Forget");
+}
+
+/// The Enter that unlocks to forget a key passphrase must not go on to tick the box below it.
+#[test]
+fn a_held_enter_that_unlocks_does_not_tick_the_agent_box() {
+    let (mut h, ops) = login_form_harness(false, true, true);
+    let before = h.state().config.identity(ops).unwrap().use_agent;
+    press_button_by_keyboard(&mut h, "Forget passphrase");
+    assert!(h.state().unlock_open_for_test());
+    unlock_with_enter_held(&mut h);
+    assert!(h.query_by_label("Forget passphrase").is_none());
+    assert_eq!(focused_name(&h), "Use SSH agent");
+    let after = h.state().config.identity(ops).unwrap().use_agent;
+    assert_eq!(after, before);
+}
+
+/// While the vault's question waits for an answer, the window does not redraw without end.
+#[test]
+fn the_unlock_question_does_not_keep_the_window_redrawing() {
+    let (mut h, _) = login_form_harness(true, true, true);
+    press_button_by_keyboard(&mut h, "Forget");
+    assert!(h.state().unlock_open_for_test());
+    if let Err(e) = h.try_run() {
+        panic!("{e}");
+    }
+}
+
 /// Enter held down or pressed twice in the list of schemes does one thing, not the next as well.
 #[test]
 fn a_held_or_doubled_enter_in_the_scheme_list_does_one_thing() {
