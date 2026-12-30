@@ -1275,6 +1275,11 @@ impl App {
         crate::terminal_view::search_step(&entry.pane, &mut entry.search, false);
     }
 
+    /// Which match the focused pane's search is on, and of how many.
+    pub fn search_position_for_test(&self) -> Option<(usize, usize)> {
+        self.panes[&self.focused_pane().unwrap()].search.position
+    }
+
     /// The focused pane's search bar and current match, as last drawn.
     pub fn search_rects_for_test(&self) -> (Option<egui::Rect>, Option<egui::Rect>) {
         let search = &self.panes[&self.focused_pane().unwrap()].search;
