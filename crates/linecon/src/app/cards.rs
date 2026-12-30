@@ -986,6 +986,13 @@ impl App {
                 if let Some(entry) = self.panes.get_mut(&id) {
                     entry.pane.stop_retrying();
                 }
+                // The button goes, and "Close" takes its place in the row. The keyboard goes to
+                // the terminal, where Enter reconnects as the bar says.
+                ui.memory_mut(|m| {
+                    if let Some(held) = m.focused() {
+                        m.surrender_focus(held);
+                    }
+                });
             }
             CardAction::EditTyped => {
                 // The attempt is replaced by the corrected one, so the dead tab goes.

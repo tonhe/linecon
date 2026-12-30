@@ -19672,6 +19672,27 @@ fn stopping_the_retries_says_so_on_the_card() {
     );
 }
 
+/// "Stop retrying" goes away once it is pressed. "Close" moves into its place and must not
+/// get the keyboard with it, or the Enter the bar offers for reconnecting closes the tab.
+#[test]
+fn enter_after_stop_retrying_does_not_close_the_tab() {
+    let mut h = dropped_with_countdown(egui::vec2(1180.0, 720.0));
+    h.get_by_label("Stop retrying").focus();
+    h.run_steps(1);
+    h.key_press(egui::Key::Enter);
+    h.run_steps(3);
+    assert!(h.query_by_label("Stop retrying").is_none());
+    assert_ne!(focused_name(&h), "Close");
+    h.key_press(egui::Key::Enter);
+    h.run_steps(3);
+    assert_eq!(h.state().tab_count_for_test(), 1, "Enter closed the tab");
+    assert!(
+        h.query_by_label_contains("Auto reconnect stopped")
+            .is_none(),
+        "Enter did not reconnect"
+    );
+}
+
 /// Runs frames until a line holding `text` is there. A key file is read off the window's
 /// thread, so what it says under the field takes a moment.
 fn wait_for_line(h: &mut Harness<'static, App>, text: &str) {
