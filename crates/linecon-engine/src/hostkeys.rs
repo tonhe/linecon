@@ -22,7 +22,8 @@ pub struct HostKeyFacts {
     pub known_types: Vec<String>,
     /// As `HostKeyStore::forgotten`.
     pub forgotten: bool,
-    /// The keys could not all be read, so the rest may leave something out.
+    /// The keys could not all be read, or the file they are in went missing, so the rest may
+    /// leave something out.
     pub unread: bool,
 }
 
@@ -121,6 +122,8 @@ struct Known {
     /// Goes up with every change and every read that is done, so that a slow read can tell that
     /// it is out of date.
     generation: u64,
+    /// The file was there at some point of this run, so a missing one is a disk that went away.
+    on_file: bool,
 }
 
 /// The key type field of a forgotten host's line, which has no key field.
@@ -335,6 +338,7 @@ impl KnownHostsFile {
         // Lossy, as one damaged line must not cost every other host its key.
         match fs::read(path) {
             Ok(data) => {
+                known.on_file = true;
                 let text = String::from_utf8_lossy(&data);
                 for line in text.lines() {
                     let mut parts = line.splitn(4, ' ');
@@ -433,6 +437,7 @@ impl KnownHostsFile {
         on_disk.keys.remove(&id);
         on_disk.forgotten.insert((entry.host.clone(), entry.port));
         self.save(&on_disk)?;
+        on_disk.on_file = true;
         self.replace(on_disk);
         Ok(true)
     }
@@ -445,7 +450,8 @@ impl KnownHostsFile {
 
     /// Reads the file, and puts the keys in memory that `takes` wants, given the one in memory
     /// and the one read. `known` is free during the read: the engine thread needs it, and the
-    /// disk can be slow to answer. Also returns whether the file could be read.
+    /// disk can be slow to answer. Also returns whether the file could be read: one that was
+    /// there before and is missing now counts as not read.
     fn merge(
         &self,
         takes: impl Fn(Option<&String>, &String) -> bool,
@@ -457,6 +463,13 @@ impl KnownHostsFile {
             let Ok(mut on_disk) = on_disk else {
                 return (known, false);
             };
+            if known.on_file && !on_disk.on_file {
+                // It can also have been saved for the first time since it was looked for.
+                if known.generation != before {
+                    continue;
+                }
+                return (known, false);
+            }
             on_disk
                 .keys
                 .retain(|id, key| takes(known.keys.get(id), key));
@@ -467,6 +480,7 @@ impl KnownHostsFile {
                 continue;
             }
             known.generation += 1;
+            known.on_file = on_disk.on_file;
             known.forgotten = on_disk.forgotten;
             known.keys.extend(on_disk.keys);
             return (known, true);
@@ -477,6 +491,7 @@ impl KnownHostsFile {
     fn replace(&self, mut saved: Known) {
         let mut known = self.known.lock().unwrap();
         saved.generation = known.generation + 1;
+        saved.on_file |= known.on_file;
         *known = saved;
     }
 }
@@ -554,6 +569,7 @@ impl HostKeyStore for KnownHostsFile {
             Ok(_) => Self::read(&self.path).map(|mut on_disk| {
                 remember(&mut on_disk);
                 let saved = self.save(&on_disk);
+                on_disk.on_file |= saved.is_ok();
                 self.replace(on_disk);
                 saved
             }),
@@ -1172,6 +1188,47 @@ mod forget_tests {
             reader.join().unwrap(),
             [entry("sw1", 22, "ssh-ed25519", "a")]
         );
+    }
+
+    /// A share that drops often answers that the file is not there, instead of with an error.
+    #[test]
+    fn a_file_that_went_missing_counts_as_unread() {
+        for saved_here in [false, true] {
+            let path = temp(if saved_here {
+                "gone-saved"
+            } else {
+                "gone-read"
+            });
+            if !saved_here {
+                fs::write(&path, "sw1 22 ssh-ed25519 a\nsw2 22 -\n").unwrap();
+            }
+            let store = KnownHostsFile::open(&path).unwrap();
+            if saved_here {
+                store.store("sw1", 22, "ssh-ed25519", "a");
+            }
+            assert!(!store.facts("sw3", 22, "ssh-ed25519", "c").unread);
+            let away = path.with_extension("away");
+            fs::rename(&path, &away).unwrap();
+            let facts = store.facts("sw3", 22, "ssh-ed25519", "c");
+            assert!(facts.unread, "saved here: {saved_here}");
+            assert_eq!(facts.found, HostKeyLookup::Unknown);
+            // What was read before still counts.
+            assert_eq!(store.forgotten("sw2", 22), !saved_here);
+            assert_eq!(store.entries(), [entry("sw1", 22, "ssh-ed25519", "a")]);
+            fs::rename(&away, &path).unwrap();
+            assert!(!store.facts("sw3", 22, "ssh-ed25519", "c").unread);
+        }
+    }
+
+    #[test]
+    fn a_file_that_was_never_there_is_not_unread() {
+        let path = temp("never");
+        let store = KnownHostsFile::open(&path).unwrap();
+        for _ in 0..2 {
+            let facts = store.facts("sw1", 22, "ssh-ed25519", "a");
+            assert!(!facts.unread);
+            assert_eq!(facts.found, HostKeyLookup::Unknown);
+        }
     }
 
     /// An accepted key that could not be saved holds until linecon closes.
