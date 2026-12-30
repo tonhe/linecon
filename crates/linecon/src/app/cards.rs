@@ -1,6 +1,7 @@
 //! The questions and failures shown on a pane.
 
 use super::*;
+use linecon_engine::hostkeys::type_label;
 
 /// Who a host key question is for: the tab's name and the host the engine asked about, so
 /// with several tabs connecting at once it is clear which one is asking.
@@ -67,8 +68,12 @@ pub(super) fn host_key_details(
                 "This host is known with a different key. You have trusted its {} key before, \
                  and it is now offering {}. Only continue if you know why this changed: this \
                  is also what someone intercepting the connection would do.",
-                key.known_types.join(", "),
-                key.key_type
+                key.known_types
+                    .iter()
+                    .map(|t| type_label(t))
+                    .collect::<Vec<_>>()
+                    .join(", "),
+                type_label(&key.key_type)
             ))
             .color(chrome.danger),
         );
@@ -84,7 +89,7 @@ pub(super) fn host_key_details(
     // arrives must not cost the user's field its keyboard focus on that pass.
     ui.horizontal_wrapped(|ui| {
         ui.label(RichText::new("Key type").color(chrome.muted));
-        ui.label(RichText::new(&key.key_type).monospace());
+        ui.label(RichText::new(type_label(&key.key_type)).monospace());
     });
     if let Some(fingerprint) = fingerprint {
         ui.horizontal_wrapped(|ui| {
