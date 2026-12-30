@@ -22,7 +22,6 @@
 - A long name in the sidebar ends with "…" before the "···" button and the protocol tag, and hovering the row shows the whole name (#180).
 - A question or failure card in a narrow split pane is centred on the window, in front of every pane, instead of hanging over the sidebar and being clipped by the pane beside it (#212).
 - Enter in the palette or connection finder is no longer lost when it comes in the same moment as the last typed characters, as with fast typing or a paste followed by Enter. It acts on the list for the full text.
-- A question or failure card in a narrow split pane is centred on the window, in front of every pane, instead of hanging over the sidebar and being clipped by the pane beside it (#212).
 - In a narrow window with a tab open, the sidebar steps aside so the terminal keeps at least 60 columns, and comes back when the window widens. The › button still shows it on request, and hiding it by hand is remembered (#189).
 - The palette, the settings sheet's section list and the algorithm failure card fit a small window: the palette narrows and keeps its list inside the window, the section list scrolls instead of running into the footer, and the failure card's buttons wrap (#181, #197, #182).
 - Tab and Shift+Tab scroll the settings and the new session form to the control they land on. The wheel and mouse clicks do not move them (#827).
@@ -321,7 +320,6 @@
 - The open tab and its close button are brought back into view when the tab row gets narrower (a smaller window, a wider sidebar), and the all-tabs list opens scrolled to the open tab (#289, #290).
 - The open tab is filled with its terminal's background and underlined, and a tab's close button sits just after its title. Other tabs show their close button only while the pointer is over them (#128).
 - Choosing a theme in the palette says "Global theme is now ..." and names the open session when it keeps another theme, and from where. Dropping a colour scheme says it was added or updated and made the global theme (#285, #288).
-- Choosing a theme in the palette says "Global theme is now ..." and names the open session when it keeps another theme, and from where. Dropping a colour scheme says it was added or updated and made the global theme (#285, #288).
 - The palette lists "Theme for this session: ..." (sets that session's own theme) next to "Global theme: ...", and only the global ones when no session is open. The theme in use in each list is marked "(in use)" (#285).
 - Global settings, Terminal lists the imported colour schemes with a Remove button each and an Open themes folder button. Removing one that is in use asks first and says how many, and they go back to their inherited theme and the global theme to the default. Each also has a Rename button: the name changes in the saved file and in everything that used it (#287).
 - The Theme list shows a swatch of each theme (background, text, red, green, yellow, blue) and marks it Light or Dark. The palette's theme entries show the same swatch and say Light or Dark too, so searching "dark" finds them. Moving through the open list with the arrow keys or the pointer previews each theme in the terminal; Esc puts the old one back and Enter or a click keeps the new one (#286).
@@ -342,7 +340,6 @@
 - A typed password in a login says "Not saved yet" beside a highlighted "Save password" until it is saved (#283).
 - Session > Disconnect (and the palette) ends the connection and keeps the tab and its text, without the automatic reconnect (#247).
 - Closing the settings sheet with a typed, unsaved password asks "Save the password for ...?" with Save, Don't save and Cancel (#283).
-- The "Open ... again" offer stays until it is used or linecon quits, skips sessions already open, and is also File > Reopen Last Sessions and a palette command (greyed or hidden when nothing is left) (#245).
 - Next Tab, Next Pane, Previous Pane and Copy are greyed in the menus when there is nothing for them to act on (#173).
 - A file transfer running in a tab you are not looking at shows its percent on that tab, and in the all-tabs list (#226).
 - A running transfer reads like `Downloading 393.2 MB of 1.9 GB (20%), 4.1 MB/s, about 6 min left`, and the bar animates when the size is not known (#214).
