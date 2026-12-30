@@ -1,6 +1,9 @@
 //! Key passphrases that opened a key, kept in memory until the app quits, so a second tab
 //! on the same key does not ask again. Nothing is written to disk. Each one is tied to the
 //! key file's size and modified time, and dropped when the file changes.
+//!
+//! Looking those up can take as long as the drive the file is on. So it is done once, where the
+//! key is read, and the rest goes by that `Stamp`.
 
 use std::collections::HashMap;
 use std::sync::Mutex;
@@ -8,23 +11,50 @@ use std::time::SystemTime;
 
 use zeroize::Zeroizing;
 
-struct Entry {
+/// A key file's size and modified time when it was looked at.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Stamp {
     size: u64,
     modified: Option<SystemTime>,
+}
+
+struct Entry {
+    stamp: Stamp,
     passphrase: Zeroizing<String>,
 }
 
 static KNOWN: Mutex<Option<HashMap<String, Entry>>> = Mutex::new(None);
 
-/// The key file as it is now, or None if it can't be read.
-fn stamp(path: &str) -> Option<(u64, Option<SystemTime>)> {
-    let meta = std::fs::metadata(path).ok()?;
-    Some((meta.len(), meta.modified().ok()))
+/// Key files on a drive that has stopped answering, for tests: looking one up waits until it is
+/// taken off this list, or 10 seconds, so that a test that fails still ends.
+#[cfg(test)]
+pub(crate) static STALLED: Mutex<Vec<String>> = Mutex::new(Vec::new());
+
+#[cfg(test)]
+fn wait_while_stalled(path: &str) {
+    let started = std::time::Instant::now();
+    while started.elapsed().as_secs() < 10 && STALLED.lock().unwrap().iter().any(|p| p == path) {
+        std::thread::sleep(std::time::Duration::from_millis(5));
+    }
 }
 
-/// Keeps the passphrase that opened this key.
-pub fn remember(path: &str, passphrase: &str) {
-    let Some((size, modified)) = stamp(path) else {
+/// The key file as it is now, or None if it can't be read. This waits for the drive, so never
+/// call it on the window's thread or a session's. Take it before reading the key: if the file
+/// changes in between, the passphrase is dropped rather than kept for the wrong key.
+pub fn stamp(path: &str) -> Option<Stamp> {
+    #[cfg(test)]
+    wait_while_stalled(path);
+    let meta = std::fs::metadata(path).ok()?;
+    Some(Stamp {
+        size: meta.len(),
+        modified: meta.modified().ok(),
+    })
+}
+
+/// Keeps the passphrase that opened this key, as the file was at `stamp`. Without one the file
+/// could not be looked at, and nothing is kept.
+pub fn remember(path: &str, stamp: Option<Stamp>, passphrase: &str) {
+    let Some(stamp) = stamp else {
         return;
     };
     KNOWN
@@ -34,28 +64,18 @@ pub fn remember(path: &str, passphrase: &str) {
         .insert(
             path.to_string(),
             Entry {
-                size,
-                modified,
+                stamp,
                 passphrase: Zeroizing::new(passphrase.to_string()),
             },
         );
 }
 
-/// The passphrase that opened this key, if the file has not changed since.
-pub fn recall(path: &str) -> Option<Zeroizing<String>> {
-    let is_known = |known: &Option<HashMap<String, Entry>>| {
-        known.as_ref().is_some_and(|map| map.contains_key(path))
-    };
-    if !is_known(&KNOWN.lock().unwrap()) {
-        return None;
-    }
-    // Looked at without the lock: a share that has stopped answering must not hold up every
-    // other key.
-    let now = stamp(path);
+/// The passphrase that opened this key, if the file at `stamp` was the same one.
+pub fn recall(path: &str, stamp: Option<Stamp>) -> Option<Zeroizing<String>> {
     let mut known = KNOWN.lock().unwrap();
     let map = known.as_mut()?;
     let entry = map.get(path)?;
-    if now != Some((entry.size, entry.modified)) {
+    if stamp != Some(entry.stamp) {
         map.remove(path);
         return None;
     }
@@ -87,17 +107,23 @@ mod tests {
     #[test]
     fn a_remembered_passphrase_comes_back() {
         let (dir, path) = key_file("back");
-        remember(&path, "sesame");
-        assert_eq!(recall(&path).as_deref().map(String::as_str), Some("sesame"));
+        remember(&path, stamp(&path), "sesame");
+        assert_eq!(
+            recall(&path, stamp(&path)).as_deref().map(String::as_str),
+            Some("sesame")
+        );
         let _ = std::fs::remove_dir_all(dir);
     }
 
     #[test]
     fn a_changed_key_file_drops_it() {
         let (dir, path) = key_file("changed");
-        remember(&path, "sesame");
+        remember(&path, stamp(&path), "sesame");
         std::fs::write(&path, "a different, longer key").unwrap();
-        assert!(recall(&path).is_none(), "kept for a key file that changed");
+        assert!(
+            recall(&path, stamp(&path)).is_none(),
+            "kept for a key file that changed"
+        );
         // Gone for good, not just hidden while the file differs.
         std::fs::write(&path, "first key").unwrap();
         assert!(
@@ -114,9 +140,9 @@ mod tests {
     #[test]
     fn forget_drops_it() {
         let (dir, path) = key_file("forget");
-        remember(&path, "sesame");
+        remember(&path, stamp(&path), "sesame");
         forget(&path);
-        assert!(recall(&path).is_none());
+        assert!(recall(&path, stamp(&path)).is_none());
         let _ = std::fs::remove_dir_all(dir);
     }
 
@@ -127,7 +153,7 @@ mod tests {
             .join("id")
             .display()
             .to_string();
-        remember(&path, "sesame");
-        assert!(recall(&path).is_none());
+        remember(&path, stamp(&path), "sesame");
+        assert!(recall(&path, stamp(&path)).is_none());
     }
 }
