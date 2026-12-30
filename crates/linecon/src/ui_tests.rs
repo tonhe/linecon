@@ -25232,7 +25232,7 @@ fn changing_the_passphrase_does_not_wait_for_the_drive() {
     assert!(drive.holds_someone());
     assert!(!h.state().change_passphrase_open_for_test());
     let looking = "Looking for the saved passwords file\u{2026}";
-    assert_eq!(h.state().info_for_test().as_deref(), Some(looking));
+    assert_eq!(h.state().info_for_test(), Some(looking));
     drop(drive);
     step_until(&mut h, "the dialog never opened", |h| {
         h.state().change_passphrase_open_for_test()
