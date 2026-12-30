@@ -14,10 +14,10 @@ use linecon_engine::{HostKeyPrompt, HostKeyVerdict, Prompt};
 struct Lab;
 
 impl Auth for Lab {
-    fn host_key(&mut self, _: &HostKeyPrompt) -> HostKeyVerdict {
+    fn host_key(&mut self, _: &HostKeyPrompt, _: &mut dyn FnMut() -> bool) -> HostKeyVerdict {
         HostKeyVerdict::AcceptOnce
     }
-    fn prompt(&mut self, prompt: &Prompt) -> Option<Vec<String>> {
+    fn prompt(&mut self, prompt: &Prompt, _: &mut dyn FnMut() -> bool) -> Option<Vec<String>> {
         Some(
             prompt
                 .fields
