@@ -18651,6 +18651,41 @@ fn a_running_transfer_shows_on_the_sessions_sidebar_row() {
     );
 }
 
+/// The row's settings button must not cover its transfer mark.
+#[test]
+fn a_selected_sidebar_row_shows_the_whole_transfer_mark() {
+    fn find(shape: &egui::Shape, text: &str, out: &mut Vec<egui::Rect>) {
+        match shape {
+            egui::Shape::Vec(shapes) => shapes.iter().for_each(|s| find(s, text, out)),
+            egui::Shape::Text(t) if t.galley.text() == text => {
+                out.push(t.galley.rect.translate(t.pos.to_vec2()));
+            }
+            _ => {}
+        }
+    }
+    let mut h = files_harness();
+    h.state_mut().files_pane_set_progress(25, Some(100));
+    h.run_steps(3);
+    h.get_by_label("core-sw1 (transfer 25%)").hover();
+    h.run_steps(3);
+    // The tab shows the same words, so the one on the row is picked by its height.
+    let row = h.get_by_label("core-sw1 (transfer 25%)").rect();
+    let painted = |text: &str| {
+        let mut out = Vec::new();
+        for clipped in &h.output().shapes {
+            find(&clipped.shape, text, &mut out);
+        }
+        out.retain(|r| row.y_range().contains(r.center().y));
+        assert_eq!(out.len(), 1, "{text} on the row: {out:?}");
+        out[0]
+    };
+    let (mark, dots) = (painted("transfer 25%"), painted("···"));
+    assert!(
+        !mark.intersects(dots),
+        "the settings button covers the mark: {mark:?} under {dots:?}"
+    );
+}
+
 /// A transfer that ends while its tab is behind says so on the tab, until the tab is seen (#226).
 #[test]
 fn a_transfer_that_ends_in_a_background_tab_says_so_until_seen() {
