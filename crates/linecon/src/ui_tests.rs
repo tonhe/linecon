@@ -25614,6 +25614,122 @@ fn every_tab_stop_in_the_sidebar_is_a_control_with_a_name() {
     }
 }
 
+/// Imports `export` through the Import chooser.
+fn choose_import(h: &mut Harness<'static, App>, export: &std::path::Path) {
+    let ctx = h.ctx.clone();
+    let app = h.state_mut();
+    app.choose_import_paths_for_test(&[export.to_path_buf()]);
+    app.run_command_for_test(&ctx, crate::app::Command::ImportFiles);
+    h.run();
+}
+
+fn top_folders(h: &Harness<'static, App>) -> Vec<String> {
+    h.state()
+        .config
+        .nodes
+        .iter()
+        .map(|n| n.name().to_string())
+        .collect()
+}
+
+#[test]
+fn a_session_export_imported_again_asks_first() {
+    let export = std::env::temp_dir().join(format!("linecon-reimport-{}.toml", std::process::id()));
+    let mut source = App::new(location());
+    let dc = source.config.add_folder(None, "Datacenter").unwrap();
+    source
+        .config
+        .add_session(Some(dc), "sw1", target("10.0.0.1"))
+        .unwrap();
+    source.choose_export_path_for_test(&export);
+    source.export_sessions_for_test(false);
+
+    let mut h = harness(App::new(location()));
+    choose_import(&mut h, &export);
+    assert_eq!(top_folders(&h), ["Imported sessions"]);
+
+    choose_import(&mut h, &export);
+    h.get_by_label("sw1 is already here. Import it again?");
+    h.get_by_label("Skip existing").click();
+    h.run();
+    assert_eq!(top_folders(&h), ["Imported sessions"]);
+    assert_eq!(
+        h.state().info_for_test(),
+        Some("Nothing new from the session export, 1 already here")
+    );
+
+    choose_import(&mut h, &export);
+    h.get_by_label("Import as copies").click();
+    h.run();
+    assert_eq!(
+        top_folders(&h),
+        ["Imported sessions", "Imported sessions 2"]
+    );
+    std::fs::remove_file(&export).unwrap();
+}
+
+/// Writes an export of the sessions `names`, those in `forwarding` with a port forward.
+fn export_of(label: &str, names: &[&str], forwarding: &[&str]) -> std::path::PathBuf {
+    let path = std::env::temp_dir().join(format!("linecon-{label}-{}.toml", std::process::id()));
+    let mut source = App::new(location());
+    for name in names {
+        let id = source
+            .config
+            .add_session(None, name, target(&format!("{name}.example")))
+            .unwrap();
+        if forwarding.contains(name) {
+            source.config.overrides_mut(id).unwrap().port_forwards =
+                Some(vec!["L8080:localhost:80".into()]);
+        }
+    }
+    source.choose_export_path_for_test(&path);
+    source.export_sessions_for_test(false);
+    path
+}
+
+#[test]
+fn skipping_existing_does_not_count_what_the_skipped_sessions_left_out() {
+    let first = export_of("first", &["a"], &["a"]);
+    let second = export_of("second", &["a", "b"], &["a"]);
+    let mut h = harness(App::new(location()));
+    choose_import(&mut h, &first);
+    choose_import(&mut h, &second);
+    h.get_by_label("Skip existing").click();
+    h.run();
+    assert_eq!(
+        h.state().info_for_test(),
+        Some("Imported 1 session and 0 logins. Passwords do not travel. 1 already here.")
+    );
+    std::fs::remove_file(first).unwrap();
+    std::fs::remove_file(second).unwrap();
+}
+
+#[test]
+fn skipping_existing_counts_what_it_skipped_when_answered() {
+    let first = export_of("one", &["a"], &[]);
+    let second = export_of("two", &["a", "b"], &[]);
+    let third = export_of("three", &["a", "b"], &[]);
+    let mut h = harness(App::new(location()));
+    choose_import(&mut h, &first);
+    h.state_mut()
+        .choose_import_paths_for_test(&[second.clone(), third.clone()]);
+    let ctx = h.ctx.clone();
+    h.state_mut()
+        .run_command_for_test(&ctx, crate::app::Command::ImportFiles);
+    h.run();
+    h.get_by_label("Skip existing").click();
+    h.run();
+    h.get_by_label("Skip existing").click();
+    h.run();
+    assert_eq!(
+        h.state().info_for_test(),
+        Some("Nothing new from the session export, 2 already here")
+    );
+    for path in [first, second, third] {
+        std::fs::remove_file(path).unwrap();
+    }
+}
+
 #[test]
 fn picking_a_console_preset_drops_a_refused_baud_entry() {
     let (mut h, id) = baud_harness();
