@@ -101,6 +101,11 @@ impl App {
             }
             return;
         }
+        // Asking again brings a hidden install card back. A cancelled one stays away.
+        let cancelled = self.update_cancel.load(std::sync::atomic::Ordering::SeqCst);
+        if manual && !cancelled && matches!(self.update_state, UpdateState::Installing(_)) {
+            self.update_hidden = false;
+        }
         if !matches!(self.update_state, UpdateState::Idle) {
             return;
         }

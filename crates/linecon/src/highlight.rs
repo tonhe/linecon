@@ -71,6 +71,8 @@ enum Esc {
     None,
     /// After ESC.
     Start,
+    /// After ESC and a byte such as `(`, which takes one more, as in choosing a character set.
+    Intermediate,
     /// Inside a control sequence, which ends at a byte in @ to ~.
     Csi,
     /// Inside a string sequence, which ends at a bell or ST.
@@ -82,8 +84,8 @@ enum Esc {
 /// What the watch keeps between reads.
 #[derive(Debug, Default)]
 pub struct WatchCarry {
-    /// The unfinished word at the end of the last output.
-    word: String,
+    /// The end of the text already looked at, lower case, as long as the longest watched word.
+    tail: Vec<char>,
     esc: Esc,
 }
 
@@ -102,9 +104,12 @@ fn plain_text(data: &[u8], esc: &mut Esc) -> String {
             Esc::Start => match c {
                 '[' => Esc::Csi,
                 ']' | 'P' | '_' | '^' => Esc::Str,
+                ' '..='/' => Esc::Intermediate,
                 // A two-byte sequence such as ESC c.
                 _ => Esc::None,
             },
+            Esc::Intermediate if (' '..='/').contains(&c) => Esc::Intermediate,
+            Esc::Intermediate => Esc::None,
             Esc::Csi if ('@'..='~').contains(&c) => Esc::None,
             Esc::Csi => Esc::Csi,
             Esc::Str => match c {
@@ -119,21 +124,20 @@ fn plain_text(data: &[u8], esc: &mut Esc) -> String {
 }
 
 /// Whether device output has one of `words` (lower case) as a whole word or phrase. `carry`
-/// holds the unfinished word at the end of the last output, so a word split between two
-/// reads is still found.
+/// holds the end of the last output, so a word or phrase split between two reads is still
+/// found, and one already reported is not reported again.
 pub fn output_has_word(data: &[u8], words: &[String], carry: &mut WatchCarry) -> bool {
-    let mut text = std::mem::take(&mut carry.word);
-    text.push_str(&plain_text(data, &mut carry.esc));
-    let lower: Vec<char> = text.to_lowercase().chars().collect();
-    let start = lower
-        .iter()
-        .rposition(|c| !in_word(*c))
-        .map_or(0, |i| i + 1);
-    carry.word = lower[start..].iter().take(64).collect();
+    let mut lower = std::mem::take(&mut carry.tail);
+    let seen = lower.len();
+    lower.extend(plain_text(data, &mut carry.esc).to_lowercase().chars());
+    let longest = words.iter().map(|w| w.chars().count()).max().unwrap_or(0);
+    carry.tail = lower[lower.len().saturating_sub(longest)..].to_vec();
     words.iter().any(|word| {
         let w: Vec<char> = word.chars().collect();
         lower.windows(w.len()).enumerate().any(|(i, run)| {
-            run == w.as_slice()
+            // A match that ends in text already looked at has been answered.
+            i + w.len() > seen
+                && run == w.as_slice()
                 && (i == 0 || !in_word(lower[i - 1]) || !in_word(w[0]))
                 && lower
                     .get(i + w.len())
@@ -339,6 +343,41 @@ mod tests {
         assert!(!has(b"\x1b]0;a title"));
         assert!(!has(b" in a title\x07done"));
         assert!(has(b" the title"));
+    }
+
+    #[test]
+    fn a_word_is_reported_once_however_the_output_is_cut() {
+        let words = vec!["panic".to_string()];
+        let mut carry = WatchCarry::default();
+        let mut has = |t: &[u8]| output_has_word(t, &words, &mut carry);
+        assert!(has(b"kernel panic"));
+        assert!(!has(b"\r\n"));
+        assert!(!has(b"router# "));
+        assert!(has(b"panic"));
+    }
+
+    #[test]
+    fn a_phrase_or_address_cut_between_reads_is_still_found() {
+        let words = vec!["link down".to_string(), "10.0.0.1".to_string()];
+        let mut carry = WatchCarry::default();
+        let mut has = |t: &[u8]| output_has_word(t, &words, &mut carry);
+        assert!(!has(b"Gi0/1: link "));
+        assert!(has(b"down\r\n"));
+        assert!(!has(b"from 10.0."));
+        assert!(has(b"0.1 port 22"));
+        // A longer word cut in two does not turn into the watched one.
+        assert!(!has(b" up"));
+        assert!(!has(b"link down"));
+    }
+
+    #[test]
+    fn a_character_set_escape_leaves_nothing_in_the_text() {
+        let words = vec!["panic".to_string()];
+        let mut carry = WatchCarry::default();
+        let mut has = |t: &[u8]| output_has_word(t, &words, &mut carry);
+        assert!(has(b"\x1b(Bpanic\x1b(B\x1b[m\r\n"));
+        assert!(!has(b"\x1b("));
+        assert!(has(b"Bpanic\r\n"));
     }
 
     /// Highlighted words are the ones meant to stand out, so each tone reaches 4.5 to 1

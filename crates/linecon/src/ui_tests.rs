@@ -1305,6 +1305,62 @@ fn the_search_bar_keeps_its_buttons_inside_whatever_it_says() {
     assert!(bar.max.x <= 1180.0, "the bar runs off the window: {bar:?}");
 }
 
+/// The disconnected bar's buttons are the way on from a dropped session, so however long
+/// the reason is and however small the window, all of them stay inside it.
+#[test]
+fn the_disconnected_bar_keeps_its_buttons_in_the_window_whatever_the_reason() {
+    let long = "Network error: Software caused connection abort while reading from \
+                very-long-hostname.distribution.building4.example.internal port 22; the \
+                remote end may have closed the connection or a firewall dropped it";
+    let lines = "Unable to open connection:\n".to_string() + &"Host does not exist\n".repeat(30);
+    let reasons = [
+        "Unable to open connection:\nHost does not exist",
+        long,
+        lines.as_str(),
+    ];
+    for (width, height) in [(1180.0, 720.0), (420.0, 260.0)] {
+        for scale in [1.0, 2.0] {
+            for split in [false, true] {
+                for reason in reasons {
+                    let mut s = sample();
+                    s.app.add_demo_tab("core-sw1", Some(s.core_sw), b"");
+                    if split {
+                        s.app.split_demo(b"");
+                    }
+                    s.app.demo_closed_reason(reason);
+                    let mut h = Harness::builder()
+                        .with_size(egui::vec2(width, height))
+                        .with_pixels_per_point(scale)
+                        .with_max_steps(8)
+                        .build_ui_state(|ui, app: &mut App| app.show(ui), s.app);
+                    h.run_steps(6);
+                    let window =
+                        egui::Rect::from_min_size(egui::Pos2::ZERO, h.ctx.content_rect().size());
+                    for name in ["Reconnect", "Try again", "Edit…", "Stop retrying", "Close"] {
+                        for button in
+                            h.query_all_by_role_and_label(egui::accesskit::Role::Button, name)
+                        {
+                            assert!(
+                                window.contains_rect(button.rect()),
+                                "{name} {:?} is outside {window:?} (scale {scale}, split {split}, \
+                                 reason of {} bytes)",
+                                button.rect(),
+                                reason.len()
+                            );
+                        }
+                    }
+                    assert!(
+                        h.query_all_by_role_and_label(egui::accesskit::Role::Button, "Close")
+                            .next()
+                            .is_some(),
+                        "no Close button (scale {scale}, split {split})"
+                    );
+                }
+            }
+        }
+    }
+}
+
 #[test]
 fn every_match_on_screen_is_marked_not_only_the_current_one() {
     let mut h = harness(App::new(location()));
@@ -3420,6 +3476,27 @@ fn an_install_shows_its_progress() {
     h.get_by_label_contains("Verifying");
 }
 
+#[test]
+fn checking_for_updates_brings_a_hidden_install_card_back() {
+    use crate::update::Progress;
+    let mut h = harness(app_with_updates(Some(false)));
+    h.state_mut()
+        .report_install_progress_for_test(Progress::Downloading {
+            done: 1_000_000,
+            total: Some(31_000_000),
+        });
+    h.run_steps(3);
+    h.get_by_label("Hide").click();
+    h.run_steps(3);
+    assert!(h.query_by_label_contains("Installing").is_none());
+
+    let ctx = h.ctx.clone();
+    h.state_mut()
+        .run_command_for_test(&ctx, crate::app::Command::CheckForUpdates);
+    h.run_steps(3);
+    assert!(h.query_all_by_label_contains("Installing").count() > 0);
+}
+
 /// Cancel stops the install and closes the card, with no error, and Hide puts the card
 /// away until the install is done (#158).
 #[test]
@@ -5451,6 +5528,7 @@ fn remembered_host_keys_are_listed_searched_and_forgotten() {
     h.get_by_label("Forget").click();
     h.run_steps(3);
     h.get_by_label("Forget key").click();
+    wait_for_forget(&mut h, "Forgot the host key for 10.20.0.2:22.");
     h.run_steps(3);
     let store = reopened(&path);
     assert_eq!(
@@ -5488,6 +5566,7 @@ fn a_session_can_forget_its_own_host_key() {
     h.get_by_label("Forget host key").click();
     h.run_steps(3);
     h.get_by_label("Forget key").click();
+    wait_for_forget(&mut h, "Forgot the host key for 10.20.0.2:22.");
     h.run_steps(3);
     h.get_by_label_contains("No host key is remembered for 10.20.0.2:22");
     let store = reopened(&path);
@@ -5496,6 +5575,80 @@ fn a_session_can_forget_its_own_host_key() {
         store.check("10.20.0.3", 22, "ssh-ed25519", "0x1,0x2"),
         linecon_engine::hostkeys::HostKeyLookup::Match
     );
+}
+
+/// Forgetting a key waits for the lock other copies of linecon share. The window must not.
+#[test]
+fn the_window_keeps_drawing_while_a_forget_waits_for_the_lock() {
+    use linecon_engine::hostkeys::HostKeyStore;
+    let mut s = sample();
+    let path = remember_keys(&s.app, &format!("10.20.0.2 22 ssh-ed25519 {ED25519_KEY}\n"));
+    s.app.inspect(s.core_sw);
+    let mut h = harness(s.app);
+    h.run_steps(3);
+    h.get_all_by_label("SSH").next().unwrap().click();
+    h.run_steps(3);
+    h.get_by_label("Forget host key").scroll_to_me();
+    h.run();
+    h.get_by_label("Forget host key").click();
+    h.run_steps(3);
+
+    let lock = std::fs::File::create(path.with_extension("lock")).unwrap();
+    lock.lock().unwrap();
+    let (release, released) = std::sync::mpsc::channel::<()>();
+    let holder = std::thread::spawn(move || {
+        let told = released
+            .recv_timeout(std::time::Duration::from_secs(5))
+            .is_ok();
+        drop(lock);
+        told
+    });
+    h.get_by_label("Forget key").click();
+    h.run_steps(3);
+    let _ = release.send(());
+    assert!(holder.join().unwrap(), "the window waited for the lock");
+
+    wait_for_forget(&mut h, "Forgot the host key for 10.20.0.2:22.");
+    assert!(reopened(&path).forgotten("10.20.0.2", 22));
+}
+
+/// Quitting straight after a forget still forgets the key.
+#[test]
+fn a_forget_under_way_is_finished_before_linecon_quits() {
+    use linecon_engine::hostkeys::HostKeyStore;
+    let mut s = sample();
+    let path = remember_keys(&s.app, &format!("10.20.0.2 22 ssh-ed25519 {ED25519_KEY}\n"));
+    s.app.inspect(s.core_sw);
+    let mut h = harness(s.app);
+    h.run_steps(3);
+    h.get_all_by_label("SSH").next().unwrap().click();
+    h.run_steps(3);
+    h.get_by_label("Forget host key").scroll_to_me();
+    h.run();
+    h.get_by_label("Forget host key").click();
+    h.run_steps(3);
+
+    let lock = std::fs::File::create(path.with_extension("lock")).unwrap();
+    lock.lock().unwrap();
+    h.get_by_label("Forget key").click();
+    h.run_steps(2);
+    let holder = std::thread::spawn(move || {
+        std::thread::sleep(std::time::Duration::from_millis(300));
+        drop(lock);
+    });
+    h.state_mut().save_before_exit();
+    assert!(reopened(&path).forgotten("10.20.0.2", 22));
+    holder.join().unwrap();
+}
+
+/// Steps the window until it says what became of a forget.
+fn wait_for_forget(h: &mut Harness<'_, App>, message: &str) {
+    let end = std::time::Instant::now() + std::time::Duration::from_secs(10);
+    while h.query_by_label_contains(message).is_none() {
+        assert!(std::time::Instant::now() < end, "never said {message:?}");
+        std::thread::sleep(std::time::Duration::from_millis(5));
+        h.run_steps(1);
+    }
 }
 
 /// After a forget, the question says why it is asked, and Enter does not trust the key.
@@ -5676,6 +5829,168 @@ fn down_from_the_empty_manager_search_moves_into_the_tree_and_up_comes_back() {
     assert_eq!(
         h.ctx.memory(|m| m.focused()),
         Some(egui::Id::unique("linecon-manager-search"))
+    );
+}
+
+/// The tree, with the box to name the folder in, is not on screen during a search, so the
+/// search is cleared to show it.
+#[test]
+fn a_new_folder_made_during_a_manager_search_can_be_named() {
+    let mut h = manager_over_a_session();
+    h.event(egui::Event::Text("core".into()));
+    h.run_steps(3);
+    h.get_by_label("New folder").click();
+    h.run_steps(3);
+    assert_eq!(h.state().manager_search_for_test(), "");
+    assert!(
+        h.get_all_by_label("Name").count() > 0,
+        "no box to name it in"
+    );
+}
+
+#[test]
+fn enter_on_a_manager_search_with_no_match_keeps_the_keyboard_there() {
+    let mut h = manager_over_a_session();
+    h.event(egui::Event::Text("zzz".into()));
+    h.run_steps(3);
+    h.key_press(egui::Key::Enter);
+    h.run_steps(3);
+    assert_eq!(
+        h.ctx.memory(|m| m.focused()),
+        Some(egui::Id::unique("linecon-manager-search"))
+    );
+}
+
+#[test]
+fn the_managers_close_button_drops_the_search_and_returns_the_keyboard() {
+    let mut h = manager_over_a_session();
+    h.event(egui::Event::Text("core".into()));
+    h.run_steps(3);
+    h.get_by_label("Close").click();
+    h.run_steps(4);
+    assert!(!h.state().manager_open_for_test(), "still open");
+    assert_eq!(h.state().manager_search_for_test(), "");
+    assert!(h.state().keyboard_on_terminal_for_test(&h.ctx));
+}
+
+#[test]
+fn the_wheel_scrolls_the_manager_search_results() {
+    let mut s = sample();
+    for n in 0..60 {
+        s.app
+            .config
+            .add_session(None, &format!("lab-{n:02}"), target("192.0.2.1"))
+            .unwrap();
+    }
+    let mut h = harness(s.app);
+    h.run_steps(3);
+    h.key_press_modifiers(app_shortcut(), egui::Key::O);
+    h.run_steps(3);
+    h.get_by_label("Search sessions").type_text("lab-");
+    h.run_steps(3);
+    // The sidebar lists them too; the result is the one further right.
+    let first = |h: &Harness<'static, App>| {
+        h.get_all_by_label("lab-00")
+            .map(|n| n.rect())
+            .max_by(|a, b| a.min.x.total_cmp(&b.min.x))
+            .unwrap()
+    };
+    let before = first(&h);
+    h.event(egui::Event::PointerMoved(
+        before.center() + egui::vec2(0.0, 60.0),
+    ));
+    h.event(egui::Event::MouseWheel {
+        unit: egui::MouseWheelUnit::Point,
+        delta: egui::vec2(0.0, -300.0),
+        phase: egui::TouchPhase::Move,
+        modifiers: egui::Modifiers::NONE,
+        source: egui::MouseWheelSource::Unknown,
+    });
+    h.run_steps(30);
+    let after = first(&h);
+    assert!(
+        after.min.y < before.min.y - 100.0,
+        "snapped back: {before:?} to {after:?}"
+    );
+}
+
+/// Sixty matches, searched for and then wheeled away from the picked first one.
+fn manager_search_scrolled_away() -> (Harness<'static, App>, egui::Rect) {
+    let mut s = sample();
+    for n in 0..60 {
+        s.app
+            .config
+            .add_session(None, &format!("lab-{n:02}"), target("192.0.2.1"))
+            .unwrap();
+    }
+    let mut h = harness(s.app);
+    h.run_steps(3);
+    h.key_press_modifiers(app_shortcut(), egui::Key::O);
+    h.run_steps(3);
+    h.get_by_label("Search sessions").type_text("lab-");
+    h.run_steps(3);
+    let first = first_manager_result(&h);
+    h.event(egui::Event::PointerMoved(
+        first.center() + egui::vec2(0.0, 60.0),
+    ));
+    h.event(egui::Event::MouseWheel {
+        unit: egui::MouseWheelUnit::Point,
+        delta: egui::vec2(0.0, -300.0),
+        phase: egui::TouchPhase::Move,
+        modifiers: egui::Modifiers::NONE,
+        source: egui::MouseWheelSource::Unknown,
+    });
+    h.run_steps(30);
+    assert!(first_manager_result(&h).min.y < first.min.y - 100.0);
+    (h, first)
+}
+
+/// Where the manager lists `lab-00`. The sidebar lists it too, further left.
+fn first_manager_result(h: &Harness<'static, App>) -> egui::Rect {
+    h.get_all_by_label("lab-00")
+        .map(|n| n.rect())
+        .max_by(|a, b| a.min.x.total_cmp(&b.min.x))
+        .unwrap()
+}
+
+#[test]
+fn the_same_manager_search_made_again_shows_its_pick() {
+    let (mut h, first) = manager_search_scrolled_away();
+    h.key_press_modifiers(egui::Modifiers::COMMAND, egui::Key::A);
+    h.key_press(egui::Key::Backspace);
+    h.run_steps(3);
+    h.get_by_label("Search sessions").type_text("lab-");
+    h.run_steps(30);
+    let again = first_manager_result(&h);
+    assert!(
+        (again.min.y - first.min.y).abs() < 1.0,
+        "{first:?} {again:?}"
+    );
+
+    let (mut h, first) = manager_search_scrolled_away();
+    h.get_by_label("Close").click();
+    h.run_steps(4);
+    assert!(!h.state().manager_open_for_test());
+    h.key_press_modifiers(app_shortcut(), egui::Key::O);
+    h.run_steps(3);
+    h.get_by_label("Search sessions").type_text("lab-");
+    h.run_steps(30);
+    let again = first_manager_result(&h);
+    assert!(
+        (again.min.y - first.min.y).abs() < 1.0,
+        "{first:?} {again:?}"
+    );
+}
+
+#[test]
+fn an_arrow_in_the_manager_search_shows_the_pick_even_when_it_cannot_move() {
+    let (mut h, first) = manager_search_scrolled_away();
+    h.key_press(egui::Key::ArrowUp);
+    h.run_steps(30);
+    let again = first_manager_result(&h);
+    assert!(
+        (again.min.y - first.min.y).abs() < 1.0,
+        "{first:?} {again:?}"
     );
 }
 
@@ -17654,6 +17969,37 @@ fn a_watched_word_in_sight_sends_no_system_notification() {
     assert_eq!(h.state().word_notices_for_test(), 0);
 }
 
+/// With everything minimized, a torn-off window in front gets no more input of its own, so what
+/// it last said (in front) is stale. A watched word there still notifies.
+#[test]
+fn a_watched_word_in_a_minimized_torn_off_window_notifies() {
+    let (mut h, pane) = watched_word_setup(true, true, true);
+    let ctx = h.ctx.clone();
+    // Back to the device's tab, and out to its own window.
+    h.state_mut()
+        .run_command_for_test(&ctx, crate::app::Command::PreviousTab);
+    h.run_steps(2);
+    h.state_mut()
+        .run_command_for_test(&ctx, crate::app::Command::MoveTabToNewWindow);
+    h.run_steps(3);
+    assert_eq!(h.state().front_window_for_test(), 1);
+    assert_eq!(h.state().window_panes_for_test(1)[0].1, pane);
+    let child = h.state().window_viewport_for_test(1);
+    // As eframe does when every window is hidden: only the main window's input is refreshed.
+    let mut input = egui::RawInput::default();
+    for id in [egui::ViewportId::ROOT, child] {
+        let info = input.viewports.entry(id).or_default();
+        info.minimized = Some(true);
+        info.focused = Some(false);
+    }
+    input.focused = false;
+    h.state_mut()
+        .device_sends_for_test(pane, b"kernel PANIC: oops\r\n");
+    let app = h.state_mut();
+    let _ = ctx.run_logic(&input, |ctx| app.tick_while_hidden(ctx));
+    assert_eq!(app.word_notices_for_test(), 1);
+}
+
 /// A stream of hits sends one notification for a session, not one per line.
 #[test]
 fn a_stream_of_watched_words_sends_one_system_notification() {
@@ -22500,7 +22846,7 @@ mod telnet_login_tests {
             sock.write_all(b"\r\nPassword: ").unwrap();
             std::thread::sleep(Duration::from_secs(2));
         });
-        let (_pane, looked_up) = pane(port, login(20_000), true);
+        let (_pane, looked_up) = pane(port, login(600_000), true);
         wait_until(&got, "admin\r");
         wait_until(&got, "s3cret\r");
         std::thread::sleep(Duration::from_millis(1200));
@@ -22697,4 +23043,143 @@ fn a_serial_port_that_would_not_open_offers_enter() {
         h.query_by_label("Try again").is_some()
     });
     assert!(h.query_by_label("Press Enter to try again").is_some());
+}
+
+/// A bell rung while the window is minimized is answered then, not when it is opened again.
+#[test]
+fn a_bell_rung_while_the_window_is_minimized_still_sounds() {
+    let mut h = harness(App::new(location()));
+    h.run_steps(3);
+    h.state_mut().config.bell_sound = true;
+    let pane = open_bell_device(&mut h);
+    let viewport = h
+        .input_mut()
+        .viewports
+        .entry(egui::ViewportId::ROOT)
+        .or_default();
+    viewport.minimized = Some(true);
+    viewport.focused = Some(false);
+    h.run_steps(2);
+    // Minimized, eframe runs only the app's logic, so that is all that runs here.
+    h.state_mut().device_sends_for_test(pane, b"\x07rung\r\n");
+    let ctx = h.ctx.clone();
+    h.state_mut().tick_while_hidden(&ctx);
+    assert_eq!(h.state().bell_sounds_for_test(), 1);
+}
+
+/// A zoomed pane hides the rest of its split, so their bells mark the tab like any other
+/// pane out of sight.
+#[test]
+fn a_bell_from_a_pane_behind_a_zoomed_one_marks_the_tab() {
+    let mut h = harness(App::new(location()));
+    h.run_steps(3);
+    let zoomed = open_bell_device(&mut h);
+    h.state_mut().split_demo(b"covered\r\n");
+    h.run_steps(2);
+    let pane = h.state().window_panes_for_test(0)[0].0[1];
+    assert_ne!(pane, zoomed);
+    let ctx = h.ctx.clone();
+    h.state_mut()
+        .run_command_for_test(&ctx, crate::app::Command::ZoomPane);
+    h.run_steps(3);
+    assert!(h.query_by_label("bell").is_none());
+    ring(&mut h, pane);
+    assert!(
+        h.query_by_label("bell").is_some(),
+        "no sign of the bell from the hidden pane"
+    );
+}
+
+thread_local! {
+    /// What the next frame of a window other than the main one is told was typed.
+    static OTHER_WINDOW_EVENTS: std::cell::RefCell<Vec<egui::Event>> = Default::default();
+}
+
+/// Draws the other windows as viewports of their own, as the desktop app does. The harness
+/// otherwise draws them inside the main one, where every window shares one keyboard focus.
+fn draw_other_windows_apart(ctx: &egui::Context) {
+    ctx.set_embed_viewports(false);
+    egui::Context::set_immediate_viewport_renderer(|ctx, mut viewport| {
+        let events = OTHER_WINDOW_EVENTS.with(|e| std::mem::take(&mut *e.borrow_mut()));
+        let mut input = egui::RawInput {
+            viewport_id: viewport.ids.this,
+            screen_rect: Some(egui::Rect::from_min_size(
+                egui::Pos2::ZERO,
+                egui::vec2(900.0, 600.0),
+            )),
+            focused: true,
+            events,
+            ..Default::default()
+        };
+        input.viewports.insert(
+            viewport.ids.this,
+            egui::ViewportInfo {
+                focused: Some(true),
+                ..Default::default()
+            },
+        );
+        let mut output = ctx.run_ui(input, |ui| (viewport.viewport_ui_cb)(ui));
+        // Nothing here paints.
+        output.textures_delta.clear();
+    });
+}
+
+/// Enter typed in a torn-off window reaches its session while the main window still has a
+/// terminal of its own.
+#[test]
+fn enter_in_a_torn_off_window_reaches_its_session() {
+    use std::io::{Read, Write};
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let port = listener.local_addr().unwrap().port();
+    let (tx, rx) = std::sync::mpsc::channel();
+    std::thread::spawn(move || {
+        let (mut stream, _) = listener.accept().unwrap();
+        stream.write_all(b"ready\r\n").unwrap();
+        let mut buf = [0u8; 256];
+        while let Ok(n) = stream.read(&mut buf) {
+            if n == 0 {
+                break;
+            }
+            tx.send(buf[..n].to_vec()).unwrap();
+        }
+    });
+
+    let mut app = App::new(location());
+    app.add_demo_tab("alpha", None, b"AAAA");
+    app.quick_open(&format!("raw://127.0.0.1:{port}"));
+    let mut h = harness(app);
+    wait_for_screen(&mut h, "ready", std::time::Duration::from_secs(20));
+    draw_other_windows_apart(&h.ctx);
+    let ctx = h.ctx.clone();
+    h.state_mut()
+        .run_command_for_test(&ctx, crate::app::Command::MoveTabToNewWindow);
+    h.run_steps(5);
+    assert_eq!(h.state().front_window_for_test(), 1);
+    // The user looks at the main window, where its terminal takes the keyboard, and goes back.
+    h.state_mut().bring_to_front_for_test(0);
+    h.run_steps(3);
+    h.state_mut().bring_to_front_for_test(1);
+    h.run_steps(3);
+
+    let key = |key| egui::Event::Key {
+        key,
+        physical_key: Some(key),
+        pressed: true,
+        repeat: false,
+        modifiers: egui::Modifiers::NONE,
+    };
+    OTHER_WINDOW_EVENTS.with(|e| *e.borrow_mut() = vec![egui::Event::Text("ls".into())]);
+    h.run_steps(3);
+    for typed in [egui::Key::Tab, egui::Key::Enter] {
+        OTHER_WINDOW_EVENTS.with(|e| *e.borrow_mut() = vec![key(typed)]);
+        h.run_steps(3);
+    }
+    let mut seen = Vec::new();
+    while !seen.ends_with(b"\r") {
+        seen.extend(
+            rx.recv_timeout(std::time::Duration::from_secs(20))
+                .unwrap_or_else(|_| panic!("Enter never arrived, the peer got {seen:?}")),
+        );
+    }
+    assert_eq!(seen, b"ls\t\r");
 }

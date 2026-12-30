@@ -9,6 +9,7 @@ pub mod certs;
 mod engine;
 pub mod hostkeys;
 mod key_read;
+mod key_save;
 mod lookup;
 pub mod negotiation;
 pub mod private_files;
