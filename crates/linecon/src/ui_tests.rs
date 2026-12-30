@@ -23485,3 +23485,48 @@ fn a_transfer_shows_its_time_left_in_the_usual_panel() {
         "{whole:?} cut to {seen:?}"
     );
 }
+
+/// Cancel transfer stays where it is while the speed and time left change length.
+#[test]
+fn cancel_transfer_stays_put_as_the_numbers_change() {
+    use std::time::{Duration, Instant};
+    const MB: u64 = 1024 * 1024;
+    for size in [
+        egui::vec2(1180.0, 720.0),
+        egui::vec2(640.0, 500.0),
+        egui::vec2(420.0, 500.0),
+        egui::vec2(420.0, 260.0),
+    ] {
+        let mut h = files_harness();
+        h.set_size(size);
+        let pane = crate::sftp_pane::SftpPane::demo("/home/netops", Vec::new());
+        let state = pane.state.clone();
+        h.state_mut().demo_files(pane);
+        let mut first: Option<egui::Rect> = None;
+        // Bytes done, the whole size, and how long it has taken.
+        for (done, total, secs) in [
+            (0, 2000 * MB, 0),
+            (MB, 2000 * MB, 1),
+            (1000 * MB, 2000 * MB, 10),
+            (1023 * MB, 2000 * MB, 100_000),
+            (10, 2000 * MB, 100),
+            (1999 * MB, 2000 * MB, 2),
+        ] {
+            state.lock().unwrap().progress = Some(crate::sftp_pane::Progress {
+                name: "image.bin".into(),
+                done,
+                total: Some(total),
+                upload: false,
+                started: Instant::now().checked_sub(Duration::from_secs(secs)),
+            });
+            h.run_steps(3);
+            let button = h.get_by_label("Cancel transfer").rect();
+            let first = *first.get_or_insert(button);
+            assert_eq!(button, first, "{size:?}: {done} of {total} after {secs} s");
+            assert!(
+                h.ctx.content_rect().contains_rect(button),
+                "{size:?}: {button:?}"
+            );
+        }
+    }
+}

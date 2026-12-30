@@ -386,11 +386,22 @@ fn transfer_progress(
     ui.label(RichText::new(linecon_engine::sftp::printable(&progress.name)).size(12.0));
     let elapsed = progress.started.map(|t| t.elapsed()).unwrap_or_default();
     let text = progress_text(progress.upload, progress.done, progress.total, elapsed);
-    // Not animated: the animation draws a spinning arc over the words on the bar.
-    let bar = egui::ProgressBar::new(fraction.unwrap_or(0.0));
-    // The words go under the bar, where they wrap: on the bar they are cut off at the end.
-    ui.add(bar);
-    ui.label(RichText::new(text).size(12.0));
+    ui.add(egui::ProgressBar::new(fraction.unwrap_or(0.0)));
+    // The words go under the bar, where they wrap. They keep the height of the longest
+    // ones, or Cancel would move under the pointer as the speed and time left change.
+    let longest = "Downloading 1023.9 MB of 1023.9 MB (100%), 1023.9 MB/s, about 999 h 59 min left";
+    let font = egui::FontId::proportional(12.0);
+    let color = ui.visuals().text_color();
+    let width = ui.available_width();
+    let height = ui
+        .painter()
+        .layout(longest.into(), font, color, width)
+        .size()
+        .y;
+    ui.allocate_ui(egui::vec2(width, height), |ui| {
+        ui.set_min_height(height);
+        ui.label(RichText::new(text).size(12.0));
+    });
     // The speed and time left change with the clock, not only with the data.
     ui.ctx()
         .request_repaint_after(std::time::Duration::from_millis(500));
