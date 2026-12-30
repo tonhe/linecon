@@ -1796,7 +1796,8 @@ mod tests {
                 user: "admin".into(),
                 user_prompts: vec!["login:".into()],
                 password_prompts: vec!["password:".into()],
-                timeout: Duration::from_secs(10),
+                // Wall-clock, and not what this tests: a loaded machine can take far longer.
+                timeout: Duration::from_secs(600),
             }),
             name: "console".into(),
             session_id: None,
@@ -2148,7 +2149,8 @@ mod tests {
                 user: "admin".into(),
                 user_prompts: vec!["login:".into()],
                 password_prompts: vec!["password:".into()],
-                timeout: Duration::from_secs(20),
+                // Wall-clock, and not what this tests: a loaded machine can take far longer.
+                timeout: Duration::from_secs(600),
             }),
             name: "tls".into(),
             session_id: None,
