@@ -369,12 +369,7 @@ impl App {
     /// there is no log yet.
     pub(super) fn show_agent_log(&mut self) {
         let file = self.agent_log_file();
-        if file.exists() {
-            self.reveal_selecting(&file);
-        } else if let Some(dir) = file.parent() {
-            let _ = std::fs::create_dir_all(dir);
-            self.reveal(dir);
-        }
+        self.open_folder_at(self.location.dir.clone(), Some(file));
     }
 
     pub(super) fn agent_log_file(&self) -> std::path::PathBuf {

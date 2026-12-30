@@ -2203,14 +2203,7 @@ impl App {
                 } else {
                     dir.into()
                 };
-                let _ = std::fs::create_dir_all(&dir);
-                // Only a folder is shown: a typed path that names a file would otherwise
-                // be opened by whatever program handles that kind of file.
-                if dir.is_dir() {
-                    self.reveal(&dir);
-                } else {
-                    self.info = Some(format!("{} is not a folder.", dir.display()));
-                }
+                self.open_folder(dir);
             }
             None => {}
         }
@@ -2237,8 +2230,7 @@ impl App {
             ui.label(RichText::new("Imported colour schemes").strong());
             if ui.button("Open themes folder").clicked() {
                 let dir = self.location.themes_dir();
-                let _ = std::fs::create_dir_all(&dir);
-                self.reveal(&dir);
+                self.open_folder(dir);
             }
         });
         if imported.is_empty() {
@@ -2840,16 +2832,18 @@ impl App {
         {
             let (tx, rx) = std::sync::mpsc::channel();
             let ctx = self.frame_ctx.clone();
-            let start = std::path::Path::new(current)
-                .parent()
-                .filter(|p| !current.is_empty() && p.is_dir())
-                .map(|p| p.to_path_buf())
-                .or_else(|| {
-                    directories::BaseDirs::new()
-                        .map(|d| d.home_dir().join(".ssh"))
-                        .filter(|p| p.is_dir())
-                });
+            let current = current.to_string();
             std::thread::spawn(move || {
+                // Looked up here because a drive that has stopped answering can hold it up.
+                let start = std::path::Path::new(&current)
+                    .parent()
+                    .filter(|p| !current.is_empty() && p.is_dir())
+                    .map(|p| p.to_path_buf())
+                    .or_else(|| {
+                        directories::BaseDirs::new()
+                            .map(|d| d.home_dir().join(".ssh"))
+                            .filter(|p| p.is_dir())
+                    });
                 let mut dialog = rfd::FileDialog::new().set_title("Key file");
                 if let Some(start) = start {
                     dialog = dialog.set_directory(&start);

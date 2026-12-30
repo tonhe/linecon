@@ -38,6 +38,7 @@ mod agent;
 mod cards;
 mod closed_tabs;
 pub(crate) mod files;
+mod folder_open;
 mod imported_passwords;
 mod inspector;
 mod keyword_list;
@@ -903,6 +904,8 @@ pub struct App {
     /// What was last opened with the system, in tests, where nothing is.
     #[cfg(test)]
     revealed: Option<std::path::PathBuf>,
+    /// Folders about to be opened, once the disk has answered.
+    folder_opens: folder_open::FolderOpens,
     /// The folder last picked in "Download to...", kept for the rest of the run.
     last_download_dir: Option<std::path::PathBuf>,
     /// How many bells asked for a sound, counted for tests.
@@ -1334,6 +1337,7 @@ impl App {
             copied_rows: None,
             #[cfg(test)]
             revealed: None,
+            folder_opens: Default::default(),
             last_download_dir: None,
             bell_sounds: 0,
             word_notices: 0,
@@ -2470,8 +2474,7 @@ impl App {
             Command::ToggleLogging => self.toggle_logging(),
             Command::OpenLogFolder => {
                 let dir = self.log_folder();
-                let _ = std::fs::create_dir_all(&dir);
-                self.reveal(&dir);
+                self.open_folder(dir);
             }
             Command::OpenCurrentLog => {
                 match focused
@@ -2865,6 +2868,7 @@ impl App {
             self.open_on_start(&what);
         }
         self.check_saved();
+        self.open_answered_folders();
         self.continue_reopening();
         for entry in self.panes.values_mut() {
             entry.pane.tick_reconnect();
@@ -2925,6 +2929,7 @@ impl App {
             }
         }
         self.check_saved();
+        self.open_answered_folders();
         if self.front() == 0 {
             // Shown inside this window, the manager has the keys unless a terminal has them.
             if ctx.embed_viewports() && !self.terminal_has_keyboard(&ctx) {
