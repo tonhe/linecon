@@ -19,6 +19,7 @@ const FXP_REMOVE: u8 = 13;
 const FXP_MKDIR: u8 = 14;
 const FXP_RMDIR: u8 = 15;
 const FXP_REALPATH: u8 = 16;
+const FXP_LSTAT: u8 = 7;
 const FXP_STAT: u8 = 17;
 const FXP_RENAME: u8 = 18;
 const FXP_STATUS: u8 = 101;
@@ -230,6 +231,33 @@ pub trait Auth {
     fn weak_crypto(&mut self, description: &str) -> bool;
 }
 
+/// An upload that failed and left a file behind that may not be whole. It is the inner
+/// error of the `io::Error` that `upload` returns.
+#[derive(Debug)]
+pub struct PartialUpload {
+    /// What stopped the upload.
+    pub why: String,
+    name: String,
+    /// Every byte was accepted, and only closing the file failed.
+    all_sent: bool,
+}
+
+impl PartialUpload {
+    /// The state the file on the device is in.
+    pub fn left(&self) -> String {
+        let is = if self.all_sent { "may be" } else { "is now" };
+        format!("{} on the device {is} incomplete", self.name)
+    }
+}
+
+impl std::fmt::Display for PartialUpload {
+    fn fmt(&self, f: &mut std::fmt::Formatter) -> std::fmt::Result {
+        write!(f, "{}. {}", self.why, self.left())
+    }
+}
+
+impl std::error::Error for PartialUpload {}
+
 /// An open SFTP connection. All calls block, so use it from its own thread.
 pub struct Sftp {
     session: Session,
@@ -432,7 +460,16 @@ impl Sftp {
     }
 
     pub fn stat(&mut self, path: &str) -> io::Result<Attrs> {
-        let (reply, body) = self.request(FXP_STAT, |b| put_bytes(b, path.as_bytes()))?;
+        self.attrs(FXP_STAT, path)
+    }
+
+    /// Like `stat`, but a link is looked at rather than followed.
+    fn lstat(&mut self, path: &str) -> io::Result<Attrs> {
+        self.attrs(FXP_LSTAT, path)
+    }
+
+    fn attrs(&mut self, kind: u8, path: &str) -> io::Result<Attrs> {
+        let (reply, body) = self.request(kind, |b| put_bytes(b, path.as_bytes()))?;
         if reply != FXP_ATTRS {
             check_status(reply, &body)?;
             return Err(bad("expected attributes"));
@@ -514,7 +551,7 @@ impl Sftp {
         source: &mut dyn FnMut(&mut [u8]) -> io::Result<Option<usize>>,
     ) -> io::Result<u64> {
         // Only a server that says there is no such file makes it safe to delete later.
-        let new = matches!(self.stat(path), Err(e) if e.kind() == io::ErrorKind::NotFound);
+        let new = matches!(self.lstat(path), Err(e) if e.kind() == io::ErrorKind::NotFound);
         let handle = self.handle(FXP_OPEN, |b| {
             put_bytes(b, path.as_bytes());
             put_u32(b, OPEN_WRITE | OPEN_CREATE | OPEN_TRUNCATE);
@@ -542,21 +579,24 @@ impl Sftp {
             offset += n as u64;
         };
         let closed = self.close_handle(&handle);
-        match result.and_then(|total| closed.map(|()| total)) {
-            Ok(total) => Ok(total),
-            Err(e) if new && self.remove_file(path).is_ok() => Err(e),
-            Err(e) => {
-                let name = path.rsplit('/').next().unwrap_or(path);
-                let why = if e.kind() == io::ErrorKind::Interrupted {
-                    "Upload cancelled".to_string()
-                } else {
-                    e.to_string()
-                };
-                Err(io::Error::other(format!(
-                    "{why}. {name} on the device is now incomplete"
-                )))
-            }
+        let (error, all_sent) = match (result, closed) {
+            (Ok(total), Ok(())) => return Ok(total),
+            (Ok(_), Err(e)) => (e, true),
+            (Err(e), _) => (e, false),
+        };
+        if new && self.remove_file(path).is_ok() {
+            return Err(error);
         }
+        let why = if error.kind() == io::ErrorKind::Interrupted {
+            "Upload cancelled".to_string()
+        } else {
+            error.to_string()
+        };
+        Err(io::Error::other(PartialUpload {
+            why,
+            name: path.rsplit('/').next().unwrap_or(path).to_string(),
+            all_sent,
+        }))
     }
 
     pub fn mkdir(&mut self, path: &str) -> io::Result<()> {

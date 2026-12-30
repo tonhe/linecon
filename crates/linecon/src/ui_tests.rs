@@ -1593,28 +1593,71 @@ fn file_browser_moves_files_against_the_legacy_server() {
     std::fs::remove_dir_all(dir).unwrap();
 }
 
-/// A connection that dies leaves the browser saying so and offering to try again, not
-/// looking connected while every button fails.
-#[test]
-fn the_file_browser_notices_a_lost_connection() {
-    use crate::sftp_pane::{Question, SftpPane};
-    use linecon_engine::HostKeyVerdict;
-    use std::process::Command;
+struct LabContainer(String);
+
+impl Drop for LabContainer {
+    fn drop(&mut self) {
+        docker(&["rm", "-f", &self.0]);
+    }
+}
+
+impl LabContainer {
+    /// Everything serving the login goes, as when a device reloads.
+    fn drop_logins(&self) {
+        docker(&[
+            "exec",
+            &self.0,
+            "sh",
+            "-c",
+            "for p in /proc/[0-9]*; do grep -q 'sshd: la[b]' $p/cmdline && kill ${p#/proc/}; done; true",
+        ])
+        .unwrap();
+        std::thread::sleep(std::time::Duration::from_secs(1));
+    }
+}
+
+fn docker(args: &[&str]) -> Option<String> {
+    let out = std::process::Command::new("docker")
+        .args(args)
+        .output()
+        .ok()?;
+    out.status
+        .success()
+        .then(|| String::from_utf8_lossy(&out.stdout).trim().to_string())
+}
+
+/// Waits for the browser to finish what it is doing: whether it is connected, and its error.
+fn wait_idle(pane: &mut crate::sftp_pane::SftpPane) -> (bool, Option<String>) {
+    use crate::sftp_pane::Question;
+    let mut patience = crate::test_wait::Patience::new(std::time::Duration::from_secs(30));
+    loop {
+        assert!(patience.left(), "the browser never settled");
+        let question = pane.state.lock().unwrap().question.clone();
+        if let Some(Question::HostKey(_)) = question {
+            pane.answer_host_key(linecon_engine::HostKeyVerdict::AcceptOnce);
+        }
+        let s = pane.state.lock().unwrap();
+        if !s.busy && (s.connected || s.error.is_some()) {
+            return (s.connected, s.error.clone());
+        }
+        drop(s);
+        std::thread::sleep(std::time::Duration::from_millis(20));
+    }
+}
+
+/// A file browser connected to a container of its own, or nothing where there is no Docker.
+/// Dropping the first value removes the container.
+fn live_file_browser(label: &str) -> Option<(LabContainer, crate::sftp_pane::SftpPane)> {
+    use crate::sftp_pane::SftpPane;
     use std::sync::Arc;
     use std::time::Duration;
     use zeroize::Zeroizing;
 
-    let docker = |args: &[&str]| -> Option<String> {
-        let out = Command::new("docker").args(args).output().ok()?;
-        out.status
-            .success()
-            .then(|| String::from_utf8_lossy(&out.stdout).trim().to_string())
-    };
     let context = concat!(
         env!("CARGO_MANIFEST_DIR"),
         "/../../tests/docker/legacy-sshd"
     );
-    let name = format!("linecon-files-lost-{}", std::process::id());
+    let name = format!("linecon-files-{label}-{}", std::process::id());
     let started = docker(&["build", "-q", "-t", "linecon-legacy-sshd", context]).and_then(|_| {
         docker(&[
             "run",
@@ -1632,15 +1675,9 @@ fn the_file_browser_notices_a_lost_connection() {
             "Docker is required here"
         );
         eprintln!("SKIPPED: no container runtime");
-        return;
+        return None;
     }
-    struct Stop<'a>(&'a str);
-    impl Drop for Stop<'_> {
-        fn drop(&mut self) {
-            let _ = Command::new("docker").args(["rm", "-f", self.0]).output();
-        }
-    }
-    let _stop = Stop(&name);
+    let container = LabContainer(name.clone());
     let port: u16 = docker(&["port", &name, "2201"])
         .unwrap()
         .lines()
@@ -1665,34 +1702,16 @@ fn the_file_browser_notices_a_lost_connection() {
         false,
         Arc::new(|| {}),
     );
-    let wait_idle = |pane: &mut SftpPane| {
-        let mut patience = crate::test_wait::Patience::new(Duration::from_secs(30));
-        loop {
-            assert!(patience.left(), "the browser never settled");
-            let question = pane.state.lock().unwrap().question.clone();
-            if let Some(Question::HostKey(_)) = question {
-                pane.answer_host_key(HostKeyVerdict::AcceptOnce);
-            }
-            let s = pane.state.lock().unwrap();
-            if !s.busy && (s.connected || s.error.is_some()) {
-                return (s.connected, s.error.clone());
-            }
-            drop(s);
-            std::thread::sleep(Duration::from_millis(20));
-        }
-    };
     assert_eq!(wait_idle(&mut pane), (true, None));
+    Some((container, pane))
+}
 
-    // Everything serving this login goes, as when a device reloads.
-    docker(&[
-        "exec",
-        &name,
-        "sh",
-        "-c",
-        "for p in /proc/[0-9]*; do grep -q 'sshd: la[b]' $p/cmdline && kill ${p#/proc/}; done; true",
-    ])
-    .unwrap();
-    std::thread::sleep(Duration::from_secs(1));
+#[test]
+fn the_file_browser_notices_a_lost_connection() {
+    let Some((container, mut pane)) = live_file_browser("lost") else {
+        return;
+    };
+    container.drop_logins();
 
     for attempt in ["the first try", "the second try"] {
         pane.list("/home/lab");
@@ -1704,6 +1723,93 @@ fn the_file_browser_notices_a_lost_connection() {
             "{attempt}: {error}"
         );
     }
+}
+
+/// Half a firmware image over the old one is the thing to say, even when the reason it
+/// stopped there is that the connection dropped.
+#[cfg(unix)]
+#[test]
+fn a_drop_while_replacing_a_file_says_both_things() {
+    use std::io::Write;
+    let Some((container, mut pane)) = live_file_browser("partial") else {
+        return;
+    };
+    let dir = std::env::temp_dir().join(format!("linecon-partial-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let local = dir.join("fw.bin");
+    std::fs::write(&local, b"the old image").unwrap();
+    pane.list("/home/lab");
+    wait_idle(&mut pane);
+    pane.upload(&local);
+    assert_eq!(wait_idle(&mut pane), (true, None));
+
+    // A pipe as the local file, so the upload waits part way until the test goes on.
+    std::fs::remove_file(&local).unwrap();
+    assert!(std::process::Command::new("mkfifo")
+        .arg(&local)
+        .status()
+        .unwrap()
+        .success());
+    pane.upload(&local);
+    let mut pipe = std::fs::OpenOptions::new()
+        .write(true)
+        .open(&local)
+        .unwrap();
+    pipe.write_all(&[7; 4096]).unwrap();
+    let mut patience = crate::test_wait::Patience::new(std::time::Duration::from_secs(30));
+    loop {
+        assert!(patience.left(), "nothing was sent");
+        let sent = pane.state.lock().unwrap().progress.as_ref().map(|p| p.done);
+        if sent == Some(4096) {
+            break;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(20));
+    }
+    container.drop_logins();
+    pipe.write_all(&[7; 4096]).unwrap();
+    drop(pipe);
+    std::fs::remove_dir_all(&dir).unwrap();
+
+    let (connected, error) = wait_idle(&mut pane);
+    let shown = error.unwrap_or_default();
+    assert!(!connected, "still looks connected: {shown}");
+    assert!(shown.starts_with("The connection was lost"), "{shown}");
+    let incomplete = pane.state.lock().unwrap().incomplete.clone();
+    assert_eq!(
+        incomplete,
+        [(
+            "/home/lab/fw.bin".to_string(),
+            "fw.bin on the device is now incomplete".to_string()
+        )],
+        "{shown}"
+    );
+}
+
+/// The warning is on screen beside the lost connection, and Try again keeps it.
+#[test]
+fn try_again_keeps_the_incomplete_upload_warning() {
+    let mut h = files_harness();
+    let warning = "fw.bin on the device is now incomplete";
+    let pane = crate::sftp_pane::SftpPane::demo("/home/netops", Vec::new());
+    {
+        let mut s = pane.state.lock().unwrap();
+        s.connected = false;
+        s.error = Some("The connection was lost: gone".to_string());
+        s.incomplete = vec![("/home/netops/fw.bin".to_string(), warning.to_string())];
+    }
+    // Try again opens a browser only on an SSH session.
+    h.state_mut().add_demo_tab_of_kind("ssh");
+    h.state_mut().demo_files(pane);
+    h.run_steps(3);
+    h.get_by_label("The connection was lost: gone");
+    h.get_by_label(warning);
+    screenshot(&mut h, "files-incomplete-lost");
+    h.get_by_label("Try again").click();
+    h.run_steps(3);
+    h.get_by_label(warning);
+    h.get_by_label("Dismiss").click();
+    h.run_steps(3);
+    assert!(h.query_by_label(warning).is_none());
 }
 
 /// Access set in the window is what the agent server enforces, and it is off

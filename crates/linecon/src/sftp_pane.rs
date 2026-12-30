@@ -91,6 +91,9 @@ pub struct State {
     pub entries: Vec<DirEntry>,
     pub busy: bool,
     pub error: Option<String>,
+    /// Files a failed upload left part written, as remote path and warning. Kept until
+    /// dismissed or uploaded whole, whatever else happens.
+    pub incomplete: Vec<(String, String)>,
     pub info: Option<String>,
     /// The folder a finished download landed in, for "Show in folder".
     pub saved_dir: Option<PathBuf>,
@@ -613,7 +616,15 @@ fn worker(
                 Some(saved_folder_notice(&local, count))
             }),
             Command::Upload { local, remote } => {
-                let sent = upload(&mut sftp, &local, &remote, &state, &cancel, &repaint);
+                let sent = upload(&mut sftp, &local, &remote, &state, &cancel, &repaint)
+                    .map_err(|e| note_partial(&state, &remote, e));
+                if sent.is_ok() {
+                    state
+                        .lock()
+                        .unwrap()
+                        .incomplete
+                        .retain(|(p, _)| *p != remote);
+                }
                 // Listed again however it went: a failed upload can change the folder too.
                 let listed = refresh(&mut sftp, &state, &current);
                 sent.and_then(|size| {
@@ -664,6 +675,21 @@ fn worker(
         note_lost(&sftp, &state);
         finish(&state, &repaint);
     }
+}
+
+/// Keeps the warning about a half-written file apart from the error, which the next thing
+/// to go wrong replaces. Returns the error without it.
+fn note_partial(state: &Mutex<State>, remote: &str, error: io::Error) -> io::Error {
+    let Some(partial) = error
+        .get_ref()
+        .and_then(|e| e.downcast_ref::<sftp::PartialUpload>())
+    else {
+        return error;
+    };
+    let mut s = state.lock().unwrap();
+    s.incomplete.retain(|(p, _)| p != remote);
+    s.incomplete.push((remote.to_string(), partial.left()));
+    io::Error::other(partial.why.clone())
 }
 
 /// A dead connection is not one to keep using: say so, and let the panel offer to

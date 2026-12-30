@@ -230,6 +230,35 @@ fn a_cancelled_upload_does_not_pass_for_a_finished_file() {
     assert!(sftp.stat(new).is_err(), "half a file was left behind");
 }
 
+/// A link to nothing was there before the upload, so a failed one must not remove it.
+#[test]
+fn a_cancelled_upload_through_a_dangling_link_keeps_the_link() {
+    let Some((stop, settings)) = start_or_skip() else {
+        return;
+    };
+    let link = "/home/lab/link.bin";
+    docker(&[
+        "exec",
+        &stop.0,
+        "su",
+        "lab",
+        "-c",
+        "ln -s target.bin /home/lab/link.bin",
+    ])
+    .unwrap();
+    let mut sftp = Sftp::connect(&settings, &mut Lab).expect("connect");
+    let mut sent = false;
+    sftp.upload(link, &mut |buf: &mut [u8]| {
+        let first = !std::mem::replace(&mut sent, true);
+        Ok(first.then_some(buf.len()))
+    })
+    .unwrap_err();
+    assert!(
+        docker(&["exec", &stop.0, "test", "-L", link]).is_some(),
+        "the link was removed"
+    );
+}
+
 #[test]
 fn a_server_without_sftp_says_so() {
     let Some((stop, mut settings)) = start_or_skip() else {
