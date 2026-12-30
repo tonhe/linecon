@@ -14466,6 +14466,34 @@ fn a_missing_serial_port_says_so_and_offers_the_others() {
     );
 }
 
+/// In a small window the text of the card gives way, not its buttons.
+#[test]
+fn a_serial_card_keeps_its_buttons_in_the_smallest_window() {
+    crate::serial_ports::set_ports_for_test(Some(vec![
+        port("/dev/ttyUSB1", "FTDI, /dev/ttyUSB1"),
+        port("/dev/ttyUSB2", "FTDI, /dev/ttyUSB2"),
+        port("/dev/ttyUSB3", "FTDI, /dev/ttyUSB3"),
+    ]));
+    let mut s = sample();
+    closed_serial_tab(
+        &mut s.app,
+        "unable to open connection: Opening serial port '/dev/ttyUSB7': No such file or directory",
+    );
+    let mut h = harness(s.app);
+    h.set_size(egui::vec2(420.0, 260.0));
+    h.run_steps(8);
+    for label in [
+        "Try again",
+        "Use /dev/ttyUSB1 instead",
+        "Use /dev/ttyUSB3 instead",
+        "Close",
+    ] {
+        // The window's own close button is also a "×", not "Close".
+        let rect = h.get_by_label(label).rect();
+        assert!(rect.bottom() <= 260.0, "{label} is out of sight: {rect:?}");
+    }
+}
+
 #[test]
 fn a_serial_port_without_access_or_in_use_says_what_to_do() {
     crate::serial_ports::set_ports_for_test(Some(Vec::new()));

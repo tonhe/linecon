@@ -755,40 +755,45 @@ fn serial_open_card(
     open: &crate::serial_ports::OpenFailure,
     system_text: &str,
     enter_tries: bool,
+    salt: egui::Id,
     chrome: &Chrome,
 ) -> CardAction {
     use crate::serial_ports::OpenProblem;
     let mut action = CardAction::None;
     ui.label(RichText::new("Could not open the serial port").size(15.0));
-    ui.label(open.explain());
-    ui.label(RichText::new(system_text).color(chrome.muted).size(12.0));
-    ui.add_space(6.0);
-    ui.horizontal_wrapped(|ui| {
-        if ui.button("Try again").clicked() {
-            action = CardAction::Reconnect;
-        }
-        if open.problem == OpenProblem::Missing {
-            for port in crate::serial_ports::list_ports()
-                .into_iter()
-                .filter(|p| p.name != open.port)
-                .take(3)
-            {
-                if ui.button(format!("Use {} instead", port.name)).clicked() {
-                    action = CardAction::UseSerialPort(port.name);
+    let text = |ui: &mut Ui| {
+        ui.label(open.explain());
+        ui.label(RichText::new(system_text).color(chrome.muted).size(12.0));
+    };
+    text_over_buttons(ui, salt.with("serial-text"), text, |ui| {
+        ui.add_space(6.0);
+        ui.horizontal_wrapped(|ui| {
+            if ui.button("Try again").clicked() {
+                action = CardAction::Reconnect;
+            }
+            if open.problem == OpenProblem::Missing {
+                for port in crate::serial_ports::list_ports()
+                    .into_iter()
+                    .filter(|p| p.name != open.port)
+                    .take(3)
+                {
+                    if ui.button(format!("Use {} instead", port.name)).clicked() {
+                        action = CardAction::UseSerialPort(port.name);
+                    }
                 }
             }
-        }
-        if ui.button("Close").clicked() {
-            action = CardAction::Close;
+            if ui.button("Close").clicked() {
+                action = CardAction::Close;
+            }
+        });
+        if enter_tries {
+            ui.label(
+                RichText::new("Press Enter to try again")
+                    .color(chrome.muted)
+                    .size(12.0),
+            );
         }
     });
-    if enter_tries {
-        ui.label(
-            RichText::new("Press Enter to try again")
-                .color(chrome.muted)
-                .size(12.0),
-        );
-    }
     action
 }
 
@@ -1172,6 +1177,7 @@ impl App {
                                 &open,
                                 reason.as_deref().unwrap_or(""),
                                 enter_reconnects,
+                                terminal_id(id),
                                 chrome,
                             );
                         } else {
