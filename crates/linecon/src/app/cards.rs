@@ -261,15 +261,34 @@ pub(super) fn hold_back_answer_keys(
     }
 }
 
+/// The terminal of the pane a question is on.
+#[derive(Clone, Copy)]
+pub(super) struct AskingPane {
+    terminal: egui::Id,
+    /// The keyboard was on that terminal, or nowhere with that pane focused.
+    had_keyboard: bool,
+    /// A menu or a dialog lay over the window, and takes Escape itself.
+    covered: bool,
+}
+
+/// Whether Escape was pressed for a question: with the keyboard on its pane, or on one of
+/// its own `widgets`. Escape in another pane or field, or for something on top, is left to them.
+fn escaped(ui: &Ui, pane: Option<AskingPane>, widgets: &[&egui::Response]) -> bool {
+    !pane.is_some_and(|p| p.covered)
+        && ui.input(|i| i.key_pressed(Key::Escape))
+        && (pane.is_some_and(|p| p.had_keyboard) || widgets.iter().any(|w| w.lost_focus()))
+}
+
 /// The three answers. Enter takes the highlighted one: trusting a host never seen before, or
 /// backing out of a key that contradicts what is remembered. That one takes a deliberate click.
-/// `terminal` may be typing when the question arrives; any other field keeps the keyboard.
+/// The `pane`'s terminal may be typing when the question arrives; any other field keeps the keyboard.
 pub(super) fn host_key_buttons(
     ui: &mut Ui,
     key: &linecon_engine::HostKeyPrompt,
-    terminal: Option<egui::Id>,
+    pane: Option<AskingPane>,
     chrome: &Chrome,
 ) -> Option<HostKeyVerdict> {
+    let terminal = pane.map(|p| p.terminal);
     let mut answer = None;
     let new_host = key.is_new_host();
     ui.horizontal_wrapped(|ui| {
@@ -290,7 +309,7 @@ pub(super) fn host_key_buttons(
         } else {
             chrome.add_main_button(ui, "Cancel")
         };
-        if cancel.clicked() || ui.input(|i| i.key_pressed(Key::Escape)) {
+        if cancel.clicked() || escaped(ui, pane, &[&trust, &once, &cancel]) {
             answer = Some(HostKeyVerdict::Reject);
         }
         // The file browser's question sits in a panel, which Tab moves through as usual.
@@ -318,9 +337,10 @@ pub(super) fn cert_card(
     ui: &mut Ui,
     decision: &linecon_engine::tls::CertDecision,
     who: &str,
-    terminal: egui::Id,
+    pane: AskingPane,
     chrome: &Chrome,
 ) -> Option<bool> {
+    let terminal = pane.terminal;
     use linecon_engine::tls::Reason;
     let (heading, color, text) = match decision.reason {
         Reason::Unknown => (
@@ -384,7 +404,7 @@ pub(super) fn cert_card(
             } else {
                 chrome.add_main_button(ui, "Cancel")
             };
-            if cancel.clicked() || ui.input(|i| i.key_pressed(Key::Escape)) {
+            if cancel.clicked() || escaped(ui, Some(pane), &[&trust, &cancel]) {
                 answer = Some(false);
             }
             keep_tab_on_answers(ui, &[&trust, &cancel]);
@@ -493,9 +513,10 @@ pub(super) fn prompt_card(
     answers: &mut Vec<String>,
     remember: Option<Remember<'_>>,
     why: CardWhy,
-    terminal: egui::Id,
+    pane: AskingPane,
     chrome: &Chrome,
 ) -> CardAction {
+    let terminal = pane.terminal;
     let CardWhy {
         refusal,
         via_jump_host,
@@ -517,6 +538,8 @@ pub(super) fn prompt_card(
     }
     ui.add_space(4.0);
     let mut submit = false;
+    // Whether the keyboard was on a field or box of this card when Escape was pressed.
+    let mut left = false;
     // Room for the checkbox and the buttons below stays reserved; many fields scroll.
     let room = (ui.available_height() - if remember.is_some() { 80.0 } else { 56.0 }).max(60.0);
     egui::ScrollArea::vertical()
@@ -542,6 +565,7 @@ pub(super) fn prompt_card(
                     secret_edit(ui, &mut answers[index], field_id, true)
                 }
                 .labelled_by(label);
+                left |= response.lost_focus();
                 if index + 1 == prompt.fields.len() {
                     if let Some(error) = &prompt.error {
                         ui.label(RichText::new(format!("\u{26a0} {error}")).color(chrome.danger));
@@ -569,9 +593,10 @@ pub(super) fn prompt_card(
             } else {
                 "Remember this login"
             };
-            ui.checkbox(tick, label).on_hover_text(
+            let tick = ui.checkbox(tick, label).on_hover_text(
                 "Saved only if the device accepts it. Passwords go in the secure store.",
             );
+            left |= tick.lost_focus();
         }
         Some(Remember::KeyPassphrase { tick, stale }) => {
             if stale {
@@ -581,10 +606,11 @@ pub(super) fn prompt_card(
                 );
             }
             ui.add_space(2.0);
-            ui.checkbox(tick, "Remember this passphrase").on_hover_text(
+            let tick = ui.checkbox(tick, "Remember this passphrase").on_hover_text(
                 "Saved only if the session connects. It goes in the secure store, with this \
-                 login.",
+                     login.",
             );
+            left |= tick.lost_focus();
         }
         None => {}
     }
@@ -601,10 +627,16 @@ pub(super) fn prompt_card(
     }
     ui.add_space(6.0);
     ui.horizontal(|ui| {
-        if chrome.add_main_button(ui, "Continue").clicked() || submit {
+        let go = chrome.add_main_button(ui, "Continue");
+        if go.clicked() || submit {
             action = CardAction::Answer;
         }
-        if ui.button("Cancel").clicked() || ui.input(|i| i.key_pressed(Key::Escape)) {
+        let cancel = ui.button("Cancel");
+        let pane = Some(AskingPane {
+            had_keyboard: pane.had_keyboard || left,
+            ..pane
+        });
+        if cancel.clicked() || escaped(ui, pane, &[&go, &cancel]) {
             action = CardAction::Cancel;
         }
     });
@@ -614,6 +646,28 @@ pub(super) fn prompt_card(
         }
     }
     action
+}
+
+/// What a session waits for before it can connect, along the bottom of its pane where the
+/// disconnected bar would be. There is nothing on it to press, and it leaves the keyboard alone.
+fn waiting_bar(ui: &mut Ui, rect: Rect, says: String, chrome: &Chrome) {
+    let height = ui.spacing().interact_size.y + 8.0;
+    let top = (rect.bottom() - height).max(rect.top());
+    let mut child = ui.new_child(
+        UiBuilder::new()
+            .max_rect(Rect::from_min_max(pos2(rect.left(), top), rect.max))
+            .layout(egui::Layout::top_down(Align::Min)),
+    );
+    Frame::new()
+        .fill(chrome.raised)
+        .stroke(Stroke::new(1.0, chrome.border))
+        .inner_margin(Margin::symmetric(8, 3))
+        .show(&mut child, |ui| {
+            ui.set_width(rect.width() - 18.0);
+            ui.set_min_height(ui.spacing().interact_size.y);
+            let says = RichText::new(says).color(chrome.text);
+            ui.add(egui::Label::new(says).truncate().selectable(false));
+        });
 }
 
 /// The pane's status, with an ended session's reason in the plain words of its card, cut
@@ -647,9 +701,10 @@ pub(super) fn failure_card(
     failure: &NegotiationFailure,
     name: &str,
     saved: bool,
-    salt: egui::Id,
+    pane: AskingPane,
     chrome: &Chrome,
 ) -> CardAction {
+    let salt = pane.terminal;
     let mut action = CardAction::None;
     ui.label(
         RichText::new("Could not agree on algorithms")
@@ -730,10 +785,17 @@ pub(super) fn failure_card(
                 action = CardAction::EnableLegacy;
             }
             let close = chrome.add_main_button(ui, "Close");
-            if close.clicked() {
+            if close.clicked() || escaped(ui, Some(pane), &[&allow, &close]) {
                 action = CardAction::Close;
             }
             keep_tab_on_answers(ui, &[&allow, &close]);
+            // The dead terminal would otherwise keep the keyboard, and Tab with it.
+            let idle = ui
+                .ctx()
+                .memory(|m| m.focused().is_none_or(|f| f == pane.terminal));
+            if idle && matches!(action, CardAction::None) {
+                close.request_focus();
+            }
         });
         ui.label(
             RichText::new(if saved {
@@ -746,6 +808,26 @@ pub(super) fn failure_card(
         );
     });
     action
+}
+
+/// Gives the controls of a row a number each. egui names a control by its place in the row, so
+/// where controls come and go, the keyboard would pass from one to the next.
+#[derive(Default)]
+pub(super) struct Slots {
+    next: usize,
+}
+
+impl Slots {
+    /// The next control drawn in `ui` is number `slot`.
+    pub(super) fn take(&mut self, ui: &mut Ui, slot: usize) {
+        ui.skip_ahead_auto_ids(slot.wrapping_sub(self.next));
+        self.next = slot.wrapping_add(1);
+    }
+
+    /// The number of a control known by a name.
+    pub(super) fn named(name: &str) -> usize {
+        egui::Id::unique(name).value() as usize
+    }
 }
 
 /// A serial port that would not open: what it means, what to try, and the
@@ -764,21 +846,31 @@ fn serial_open_card(
     ui.label(RichText::new(system_text).color(chrome.muted).size(12.0));
     ui.add_space(6.0);
     ui.horizontal_wrapped(|ui| {
-        if ui.button("Try again").clicked() {
+        let mut slots = Slots::default();
+        let mut button = |ui: &mut Ui, slot: usize, text: &str| {
+            slots.take(ui, slot);
+            ui.button(text).clicked()
+        };
+        if button(ui, 0, "Try again") {
             action = CardAction::Reconnect;
         }
         if open.problem == OpenProblem::Missing {
-            for port in crate::serial_ports::list_ports()
+            for port in crate::serial_ports::list_ports(ui.ctx())
                 .into_iter()
+                .flatten()
                 .filter(|p| p.name != open.port)
                 .take(3)
             {
-                if ui.button(format!("Use {} instead", port.name)).clicked() {
+                if button(
+                    ui,
+                    Slots::named(&port.name),
+                    &format!("Use {} instead", port.name),
+                ) {
                     action = CardAction::UseSerialPort(port.name);
                 }
             }
         }
-        if ui.button("Close").clicked() {
+        if button(ui, 1, "Close") {
             action = CardAction::Close;
         }
     });
@@ -808,6 +900,10 @@ impl App {
         let Some(entry) = self.panes.get(&id) else {
             return;
         };
+        if let Some(says) = entry.pane.slow_key() {
+            waiting_bar(ui, rect, says, chrome);
+            return;
+        }
         let asking = entry.pane.shared.pending.lock().unwrap().is_some();
         let visible = asking || matches!(entry.pane.status(), Status::Closed { .. });
         if !visible {
@@ -994,15 +1090,19 @@ impl App {
                 if let Some(entry) = self.panes.get_mut(&id) {
                     entry.pane.stop_retrying();
                 }
+                // The button goes, and "Close" takes its place in the row. The keyboard goes to
+                // the terminal, where Enter reconnects as the bar says.
+                ui.memory_mut(|m| {
+                    if let Some(held) = m.focused() {
+                        m.surrender_focus(held);
+                    }
+                });
             }
             CardAction::EditTyped => {
                 // The attempt is replaced by the corrected one, so the dead tab goes.
                 if let Some(typed) = self.panes.get_mut(&id).and_then(|e| e.typed.take()) {
-                    self.quick_connect = typed;
-                    self.quick_connect_error = None;
-                    self.sidebar_open = true;
-                    self.focus_sidebar = true;
                     self.closing.push(id);
+                    self.edit_quick_connect(ui.ctx(), typed);
                 }
             }
             CardAction::Close => self.closing.push(id),
@@ -1053,6 +1153,13 @@ impl App {
             .and_then(|r| r.identity(&self.config).map(|i| !i.key_file.is_empty()))
             .unwrap_or(false);
         let enter_reconnects = self.enter_reconnects(id);
+        let held = self.focus_last_frame(ui.ctx());
+        let asking_pane = AskingPane {
+            terminal: terminal_id(id),
+            had_keyboard: held == Some(terminal_id(id))
+                || held.is_none() && self.focused_pane() == Some(id),
+            covered: self.covered_last_frame(ui.ctx(), ui.layer_id()),
+        };
         let Some(entry) = self.panes.get_mut(&id) else {
             return;
         };
@@ -1126,7 +1233,7 @@ impl App {
                                 refusal,
                                 via_jump_host,
                             },
-                            terminal_id(id),
+                            asking_pane,
                             chrome,
                         );
                     }
@@ -1149,7 +1256,7 @@ impl App {
                         text_over_buttons(ui, salt, text, |ui| {
                             ui.add_space(8.0);
                             if let Some(verdict) =
-                                host_key_buttons(ui, key, Some(terminal_id(id)), chrome)
+                                host_key_buttons(ui, key, Some(asking_pane), chrome)
                             {
                                 action = CardAction::HostKey(verdict);
                             }
@@ -1157,7 +1264,7 @@ impl App {
                     }
                     (Some(Pending::Cert(decision)), _) => {
                         let who = entry.pane.spec.name.clone();
-                        if let Some(trust) = cert_card(ui, decision, &who, terminal_id(id), chrome) {
+                        if let Some(trust) = cert_card(ui, decision, &who, asking_pane, chrome) {
                             action = CardAction::Cert { trust };
                         }
                     }
@@ -1168,7 +1275,7 @@ impl App {
                                 failure,
                                 &entry.pane.spec.name,
                                 entry.pane.spec.session_id.is_some(),
-                                terminal_id(id),
+                                asking_pane,
                                 chrome,
                             );
                         } else if let Some(open) = reason
