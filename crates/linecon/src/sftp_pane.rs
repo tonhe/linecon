@@ -584,6 +584,7 @@ fn worker(
     state.lock().unwrap().connected = true;
     if let Err(e) = refresh(&mut sftp, &state, &home) {
         fail(e.to_string());
+        note_lost(&sftp, &state);
     }
     finish(&state, &repaint);
 
@@ -660,7 +661,18 @@ fn worker(
                 }
             }
         }
+        note_lost(&sftp, &state);
         finish(&state, &repaint);
+    }
+}
+
+/// A dead connection is not one to keep using: say so, and let the panel offer to
+/// connect again.
+fn note_lost(sftp: &Sftp, state: &Mutex<State>) {
+    if let Some(reason) = sftp.lost() {
+        let mut s = state.lock().unwrap();
+        s.connected = false;
+        s.error = Some(format!("The connection was lost: {reason}"));
     }
 }
 
