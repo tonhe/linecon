@@ -10,6 +10,8 @@ clipboard and things laid out where nobody can see them.
 
 Each step prints PASS or FAIL and saves screenshots. Look at the screenshots too: passing means the flow works,
 not that it looks right. Text is read with OCR, which misreads some characters, so checks match loosely.
+Each picture is read at five black and white cut-offs. Text counts as shown when any of them reads it, and as gone
+only when none of them does.
 
 Run these before tagging a release. They cover Linux only. macOS and Windows window behaviour still needs a person.
 

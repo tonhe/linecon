@@ -100,7 +100,8 @@ fn prepare_in(dir: &Path, path: &str, passphrase: Option<&str>) -> Prepared {
 
 /// A converted key PuTTY finished writing: its last line is the MAC over the rest.
 fn is_whole(out: &Path) -> bool {
-    std::fs::read_to_string(out).is_ok_and(|text| {
+    let text = std::fs::read_to_string(out).map(zeroize::Zeroizing::new);
+    text.is_ok_and(|text| {
         text.starts_with("PuTTY-User-Key-File-")
             && text.ends_with('\n')
             && text

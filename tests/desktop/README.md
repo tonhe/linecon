@@ -14,6 +14,28 @@ paste, so with an empty clipboard the app takes the release of V as the press. T
 checks that the device still gets Ctrl+V with the clipboard cleared. Ctrl+V let go after Ctrl
 is not caught.
 
+## Starting and connecting (macOS)
+
+`mac_keys.py`, `mac_dialogs.py` and `mac_menus.py` start linecon and open sessions through
+`mac_app.py`. It waits up to 20 s for the first window and prints how long that took, on a pass
+too. Then it brings the window to the front once and waits up to 10 s for it to be there with
+the keyboard. To connect, it presses Command+K once, waits for a text field to have the
+keyboard, types the address, and presses Return once the field holds all of it. No key is
+pressed a second time.
+
+When a step fails, the log says whether linecon is still running (or its exit code or signal),
+which program is in front, linecon's windows, and which element has the keyboard with how many
+characters are in it. It also has what linecon wrote to stderr and `linecon-error.log` and any
+crash report. The screenshot is taken before linecon is closed.
+
+A late window, a window that won't come to the front, a finder that doesn't open, an address
+cut short and a program that has exited are failed steps (exit code 1). No Accessibility
+access, a System Events that doesn't answer, and a prompt from macOS itself in front mean the
+machine can't run the check (exit code 2).
+
+`python3 -m unittest test_mac_app test_mac_menus_wait` in this folder plays each of these
+through with a stand-in for the Mac, on any system. CI doesn't run them.
+
 ## Launch check (Windows)
 
 `windows_launch.py` starts a portable copy through the shell's open action from `pythonw`,
@@ -77,10 +99,6 @@ window, and Move Tab to Window then lists the main window and moves the tab back
 and quit questions come last: Command+W on a connected session asks, Cancel keeps it connected
 and Close ends it. A split pane (Command+D) asks the same way, and Command+Q asks before quitting,
 with Cancel leaving the app running.
-
-When a step fails, the script says whether linecon is still running (or its exit code or
-signal), prints what it wrote to stderr and `linecon-error.log`, any crash report, and takes the
-screenshot before closing it. A program that has exited fails at once as "linecon exited".
 
     python3 tests/desktop/mac_menus.py target/release/linecon menus-screen.png   # uses mac_dialogs.py's helpers; needs Accessibility
 
