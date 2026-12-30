@@ -27659,6 +27659,101 @@ fn tab_goes_round_the_unsaved_password_question() {
     goes_round(&mut h, "Save", &["Save", "Don't save", "Cancel"]);
 }
 
+/// Opens the delete question for the login from the keyboard.
+fn ask_to_delete_login_from_the_keyboard() -> Harness<'static, App> {
+    let (app, _) = app_with_used_login();
+    let mut h = harness(app);
+    h.run_steps(3);
+    choose_section(&mut h, "Logins");
+    h.get_by_label_contains("ops \u{b7} ").click();
+    h.run_steps(3);
+    h.get_by_label("Delete login").focus();
+    h.run_steps(3);
+    assert_eq!(focused_name(&h), "Delete login");
+    press_with(&mut h, egui::Modifiers::NONE, egui::Key::Enter);
+    h.run_steps(3);
+    assert_eq!(focused_name(&h), "Cancel");
+    h
+}
+
+#[test]
+fn cancelling_a_question_over_the_settings_gives_the_keyboard_back() {
+    for key in [egui::Key::Enter, egui::Key::Escape] {
+        let mut h = ask_to_delete_login_from_the_keyboard();
+        press_with(&mut h, egui::Modifiers::NONE, key);
+        h.run_steps(4);
+        assert_eq!(h.state().config.identities.len(), 1);
+        assert_eq!(focused_name(&h), "Delete login", "after {key:?}");
+    }
+}
+
+/// The button that asked is gone, so the keyboard goes to the list of sections.
+#[test]
+fn deleting_a_login_from_the_keyboard_keeps_it_in_the_settings() {
+    let mut h = ask_to_delete_login_from_the_keyboard();
+    press_with(&mut h, egui::Modifiers::NONE, egui::Key::Tab);
+    assert_eq!(focused_name(&h), "Delete");
+    press_with(&mut h, egui::Modifiers::NONE, egui::Key::Enter);
+    h.run_steps(4);
+    assert!(h.state().config.identities.is_empty());
+    assert_eq!(focused_name(&h), "Logins");
+}
+
+/// The "Forget" button stays until the key is gone from the file, which can take a while.
+#[test]
+fn forgetting_a_host_key_from_the_keyboard_keeps_it_in_the_settings() {
+    let mut s = sample();
+    remember_keys(&s.app, &format!("10.20.0.2 22 ssh-ed25519 {ED25519_KEY}\n"));
+    s.app.inspect(s.core_sw);
+    let mut h = harness(s.app);
+    h.run_steps(3);
+    choose_section(&mut h, "SSH");
+    wait_for_label(&mut h, "Forget host key");
+    h.get_by_label("Forget host key").focus();
+    h.run_steps(3);
+    press_with(&mut h, egui::Modifiers::NONE, egui::Key::Enter);
+    h.run_steps(3);
+    press_with(&mut h, egui::Modifiers::NONE, egui::Key::Tab);
+    assert_eq!(focused_name(&h), "Forget key");
+    press_with(&mut h, egui::Modifiers::NONE, egui::Key::Enter);
+    wait_for_forget(&mut h, "Forgot the host key");
+    h.run_steps(4);
+    assert!(h.query_by_label("Forget host key").is_none());
+    assert_eq!(focused_name(&h), "SSH");
+}
+
+#[test]
+fn cancelling_the_unsaved_password_question_goes_back_to_the_password() {
+    let mut h = typed_password_form();
+    press_with(&mut h, egui::Modifiers::NONE, egui::Key::Escape);
+    h.run_steps(3);
+    assert_eq!(focused_name(&h), "Save");
+    press_with(&mut h, egui::Modifiers::NONE, egui::Key::Escape);
+    h.run_steps(4);
+    let field = h.get_by_role(egui::accesskit::Role::PasswordInput);
+    assert!(field.is_focused());
+}
+
+/// A question reached with the mouse took the keyboard from nothing.
+#[test]
+fn a_question_asked_with_the_mouse_leaves_the_keyboard_alone_afterwards() {
+    let (app, _) = app_with_used_login();
+    let mut h = harness(app);
+    h.run_steps(3);
+    choose_section(&mut h, "Logins");
+    h.get_by_label_contains("ops \u{b7} ").click();
+    h.run_steps(3);
+    h.get_by_label("Delete login").scroll_to_me();
+    h.run_steps(3);
+    h.get_by_label("Delete login").click();
+    h.run_steps(3);
+    let before = focused_name(&h);
+    assert_eq!(before, "Cancel");
+    h.get_by_label("Cancel").click();
+    h.run_steps(4);
+    assert_eq!(focused_name(&h), "");
+}
+
 #[test]
 fn tab_goes_round_the_import_again_question() {
     let file = import_twice_file("tab", "Host sw7\n  HostName 10.7.7.7\n");
