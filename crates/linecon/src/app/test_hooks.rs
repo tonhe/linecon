@@ -167,7 +167,7 @@ impl App {
 
     pub fn imported_passwords_busy(&self) -> bool {
         let state = &self.imported_passwords;
-        state.running > 0 || !state.ready.is_empty()
+        state.running > 0 || state.saving > 0 || !state.ready.is_empty()
     }
 
     /// Leaves `n` imported passwords waiting for a passphrase, as if read from `file`.
@@ -1219,10 +1219,20 @@ impl App {
         self.unsaved.is_some()
     }
 
+    /// Whether the program still waits for changes to be saved before it stops.
+    pub fn leaving_for_test(&self) -> bool {
+        self.leaving.is_some()
+    }
+
+    /// Whether that wait has gone on for long enough to have its dialog.
+    pub fn leaving_shown_for_test(&self) -> bool {
+        self.leaving_shown()
+    }
+
     pub fn set_unsaved_copy_path_for_test(&mut self, path: &std::path::Path) {
-        if let Some(ask) = &mut self.unsaved {
-            ask.copy_path = path.display().to_string();
-        }
+        // Without the question the copy would go to the home folder.
+        let ask = self.unsaved.as_mut().expect("the question is open");
+        ask.copy_path = path.display().to_string();
     }
 
     pub fn config_has_folder_for_test(&self, name: &str) -> bool {
@@ -1231,6 +1241,11 @@ impl App {
 
     pub fn can_save_for_test(&self) -> bool {
         self.can_save()
+    }
+
+    /// Hands the change to the saver at once, without waiting for it.
+    pub fn save_now_or_retry_for_test(&mut self) {
+        self.save_now_or_retry();
     }
 
     /// The save made when the program stops or restarts.
@@ -1353,7 +1368,55 @@ impl App {
         self.vault = Arc::new(Mutex::new(Vault::with_store(store)));
     }
 
+    /// Stops a test's frames from waiting for the store, as the program's never do.
+    pub fn save_secrets_in_background(&mut self) {
+        self.secrets.in_background = true;
+    }
+
+    /// How a session under this login would look up its password.
+    pub fn password_lookup_for_test(&self, user: &str) -> crate::pane::PasswordLookup {
+        let target = Target {
+            host: "somewhere".to_string(),
+            ..Default::default()
+        };
+        let spec = self.spec_for("somewhere", None, &target, user);
+        spec.password.expect("the login should have a password")
+    }
+
+    pub fn key_passphrase_lookup_for_test(&self, user: &str) -> crate::pane::PasswordLookup {
+        let target = Target {
+            host: "somewhere".to_string(),
+            ..Default::default()
+        };
+        let spec = self.spec_for("somewhere", None, &target, user);
+        spec.key_passphrase
+            .expect("the login should have a key passphrase")
+    }
+
+    pub fn secrets_busy_for_test(&self) -> bool {
+        self.secrets.busy()
+    }
+
+    pub fn save_password_for_test(&mut self, login: Id, password: &str) {
+        self.save_password(login, Zeroizing::new(password.to_string()), None);
+    }
+
+    pub fn save_key_passphrase_for_test(&mut self, login: Id, passphrase: &str) {
+        self.save_key_passphrase(login, Zeroizing::new(passphrase.to_string()), None);
+    }
+
+    pub fn delete_login_for_test(&mut self, login: Id) {
+        self.delete_login(login);
+    }
+
+    /// Leaves an imported password decrypted and ready to be stored.
+    pub fn import_password_for_test(&mut self, login: Id, password: &str) {
+        let password = Zeroizing::new(password.to_string());
+        self.imported_passwords.ready.push((login, password));
+    }
+
     pub fn vault_get(&self, key: &str) -> Option<String> {
+        self.secrets.wait_for_test();
         self.vault.lock().unwrap().get(key).map(|v| v.to_string())
     }
 

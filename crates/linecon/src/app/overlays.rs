@@ -89,6 +89,9 @@ pub(super) struct ChangePassphrase {
             >,
         >,
     >,
+    /// The new passphrase being written to the file.
+    pub(super) applying: bool,
+    pub(super) done: bool,
 }
 
 /// What the unlock prompt says when opening the saved passwords fails.
@@ -228,50 +231,6 @@ fn disconnected(entry: &PaneEntry) -> bool {
 }
 
 impl App {
-    /// Removes a login's saved password or key passphrase. The vault must be open.
-    pub(super) fn forget_secret(&mut self, what: ThenForget) {
-        let (ThenForget::Password(id) | ThenForget::KeyPassphrase(id)) = what;
-        let Some(identity) = self.config.identity(id).cloned() else {
-            return;
-        };
-        let secret = match what {
-            ThenForget::Password(_) => identity.secret_key(),
-            ThenForget::KeyPassphrase(_) => {
-                crate::key_passphrases::forget(&identity.key_file);
-                identity.key_passphrase_secret_key()
-            }
-        };
-        if let Err(e) = self.vault.lock().unwrap().remove(&secret) {
-            self.error = Some(format!("Could not remove the saved secret: {e}"));
-            return;
-        }
-        if let Some(login) = self.config.identity_mut(id) {
-            match what {
-                ThenForget::Password(_) => login.has_password = false,
-                ThenForget::KeyPassphrase(_) => login.has_key_passphrase = false,
-            }
-        }
-        self.dirty = true;
-    }
-
-    /// A key passphrase stays in the vault only while its login still uses it. One can be
-    /// left behind when the key file changed while locked and the app quit before an unlock.
-    fn remove_unused_key_passphrases(&mut self) {
-        let unused: Vec<String> = self
-            .config
-            .identities
-            .iter()
-            .filter(|i| !i.has_key_passphrase)
-            .map(|i| i.key_passphrase_secret_key())
-            .collect();
-        let mut vault = self.vault.lock().unwrap();
-        for key in unused {
-            if vault.get(&key).is_some() {
-                let _ = vault.remove(&key);
-            }
-        }
-    }
-
     fn is_connected(&self, id: PaneId) -> bool {
         self.panes
             .get(&id)
@@ -1140,19 +1099,13 @@ impl App {
         let Some(mut change) = self.change_passphrase.take() else {
             return;
         };
-        let mut close = false;
+        let mut close = change.done;
         if let Some(working) = &change.working {
             match working.try_recv() {
                 Ok(Ok((opened, new))) => {
                     change.working = None;
-                    match self.vault.lock().unwrap().change_passphrase(opened, new) {
-                        Ok(()) => {
-                            self.info =
-                                Some("The passphrase for saved passwords was changed.".to_string());
-                            close = true;
-                        }
-                        Err(e) => change.error = Some(e.to_string()),
-                    }
+                    change.applying = true;
+                    self.apply_new_passphrase(opened, new);
                 }
                 Ok(Err(e)) => {
                     change.error = Some(unlock_error_text(&e));
@@ -1168,7 +1121,7 @@ impl App {
                 }
             }
         }
-        let working = change.working.is_some();
+        let working = change.working.is_some() || change.applying;
         let mut submit = false;
         let first = egui::Id::unique("linecon-passphrase-current");
         window_dialog(ctx, egui::Id::unique("linecon-change-passphrase"))
@@ -1412,7 +1365,11 @@ impl App {
                     ui.label(RichText::new(skip_note).color(chrome.muted));
                 });
             });
-        if reset {
+        if reset && self.secrets.busy() {
+            // Done now, it could leave the password in a new file.
+            unlock.confirm_reset = false;
+            unlock.error = Some("A password is still being saved. Try again shortly.".to_string());
+        } else if reset {
             let moved = self.vault.lock().unwrap().set_aside();
             match moved {
                 Ok(to) => {
@@ -1441,18 +1398,12 @@ impl App {
         let mistyped = is_new && *unlock.passphrase != *unlock.repeat;
         if submit && !working && !unlock.passphrase.is_empty() && !mistyped {
             // Off this thread, so the window keeps drawing while the key is derived.
-            let file = self.vault.lock().unwrap().file().to_path_buf();
-            let passphrase = unlock.passphrase.clone();
-            let (tx, rx) = std::sync::mpsc::channel();
             let repaint = ctx.clone();
-            std::thread::spawn(move || {
-                let _ = tx.send(linecon_config::secrets::EncryptedFile::open(
-                    &file,
-                    &passphrase,
-                ));
-                repaint.request_repaint();
-            });
-            unlock.opening = Some(rx);
+            let opening = self.open_secrets_file(
+                unlock.passphrase.clone(),
+                Arc::new(move || repaint.request_repaint()),
+            );
+            unlock.opening = Some(opening);
             unlock.error = None;
         }
         if cancel {
@@ -1462,13 +1413,10 @@ impl App {
             });
             let unlocked = !self.vault.lock().unwrap().is_locked();
             if unlocked {
-                for key in std::mem::take(&mut self.stale_key_passphrases) {
-                    let _ = self.vault.lock().unwrap().remove(&key);
-                }
+                self.remove_leftover_secrets();
                 if let Some(what) = unlock.then_forget.take() {
                     self.forget_secret(what);
                 }
-                self.remove_unused_key_passphrases();
             }
             match unlock.then_save.take() {
                 Some(ThenSave::Password(identity, password, pane)) => {
@@ -1857,44 +1805,7 @@ impl App {
     }
 }
 
-/// What the program was about to do when the settings turned out not to be saved.
-#[derive(Clone, Copy, PartialEq, Eq, Debug)]
-pub(super) enum Leave {
-    Quit,
-    Restart,
-}
-
-/// The question shown when leaving would lose changes that could not be written.
-pub(super) struct UnsavedAsk {
-    leave: Leave,
-    pub(super) copy_path: String,
-    note: Option<String>,
-}
-
 impl App {
-    /// Whether the settings are safe on disk. Tries once more first. When they are not, asks
-    /// what to do and returns false, and the caller stops.
-    pub(super) fn can_leave(&mut self, leave: Leave) -> bool {
-        self.save_now();
-        if !self.dirty {
-            return true;
-        }
-        if self.unsaved.is_none() {
-            let copy_path = directories::UserDirs::new()
-                .map(|d| d.home_dir().to_path_buf())
-                .unwrap_or_default()
-                .join("linecon0-settings.toml")
-                .display()
-                .to_string();
-            self.unsaved = Some(UnsavedAsk {
-                leave,
-                copy_path,
-                note: None,
-            });
-        }
-        false
-    }
-
     pub(super) fn restart_after_update(&mut self, ctx: &egui::Context) {
         let started = update::program_path().and_then(|exe| update::restart(&exe));
         match started {
@@ -1909,17 +1820,6 @@ impl App {
                      and open it again to finish."
                 ))
             }
-        }
-    }
-
-    fn finish_leaving(&mut self, ctx: &egui::Context, leave: Leave) {
-        match leave {
-            Leave::Quit => {
-                self.quitting = true;
-                // The main window, even when asked from another one: closing it quits.
-                ctx.send_viewport_cmd_to(egui::ViewportId::ROOT, egui::ViewportCommand::Close);
-            }
-            Leave::Restart => self.restart_after_update(ctx),
         }
     }
 
@@ -1941,6 +1841,7 @@ impl App {
                 .unwrap_or("the settings file could not be written")
                 .to_string()
         };
+        ask.check_copy();
         // Read first: the modal takes Escape for itself.
         let stay_key = ctx.input(|i| i.key_pressed(egui::Key::Escape));
         let mut keep_open = true;
@@ -1969,8 +1870,10 @@ impl App {
                     again.request_focus();
                 }
                 try_again = again.clicked();
-                save_copy = ui.button("Save a copy").clicked();
-                let quit = egui::Button::new(RichText::new("Quit anyway").color(chrome.danger));
+                let copy = egui::Button::new("Save a copy");
+                save_copy = ui.add_enabled(!ask.is_copying(), copy).clicked();
+                let quit =
+                    egui::Button::new(RichText::new(ask.leave.anyway()).color(chrome.danger));
                 quit_anyway = ui.add(quit).clicked();
                 if ui.button("Cancel").clicked() || stay_key {
                     keep_open = false;
@@ -1978,23 +1881,15 @@ impl App {
             });
         });
         if save_copy {
-            let path = std::path::PathBuf::from(ask.copy_path.trim());
-            ask.note = Some(match linecon_config::save(&path, &self.config) {
-                Ok(()) => format!("Saved a copy to {}.", path.display()),
-                Err(e) => format!("Could not save the copy: {e}."),
-            });
+            let repaint = self.repaint.clone().unwrap_or_else(|| Arc::new(|| {}));
+            ask.save_copy(&self.config, repaint);
         }
         if try_again {
-            self.last_failed_save = None;
-            self.save_now();
-            if !self.dirty {
-                self.finish_leaving(ctx, ask.leave);
-                return;
-            }
-            ask.note = Some("Still could not save.".to_string());
+            self.try_leaving_again(ask);
+            return;
         }
         if quit_anyway {
-            self.finish_leaving(ctx, ask.leave);
+            self.leave_anyway(ctx, ask.leave);
             return;
         }
         if keep_open {
