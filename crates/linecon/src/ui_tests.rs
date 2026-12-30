@@ -22560,3 +22560,24 @@ fn a_serial_port_that_would_not_open_offers_enter() {
     });
     assert!(h.query_by_label("Press Enter to try again").is_some());
 }
+
+/// A transfer on a slow link stops only when the current block is through, so the button has
+/// to say at once that the cancel was taken.
+#[test]
+fn cancel_transfer_shows_at_once_that_it_was_asked() {
+    let mut h = files_harness();
+    let pane = crate::sftp_pane::SftpPane::demo("/home/netops", Vec::new());
+    pane.state.lock().unwrap().progress = Some(crate::sftp_pane::Progress {
+        name: "image.bin".into(),
+        done: 10,
+        total: Some(100),
+        upload: true,
+        started: None,
+    });
+    h.state_mut().demo_files(pane);
+    h.run_steps(3);
+    h.get_by_label("Cancel transfer").click();
+    h.run_steps(3);
+    assert!(h.query_by_label("Cancel transfer").is_none());
+    assert!(is_disabled(&h, "Cancelling..."));
+}

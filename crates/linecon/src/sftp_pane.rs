@@ -532,6 +532,11 @@ impl SftpPane {
         self.cancel.store(true, Ordering::SeqCst);
     }
 
+    /// A cancel was asked for and the connection's thread may not have reached it yet.
+    pub fn cancelling(&self) -> bool {
+        self.cancel.load(Ordering::SeqCst)
+    }
+
     /// Takes the question off the panel at once, so it is answered only once however long
     /// the connection's thread takes to wake. False when nothing was being asked.
     fn take_question(&self) -> bool {

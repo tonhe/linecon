@@ -273,7 +273,17 @@ pub(super) fn files_body(ui: &mut Ui, pane: super::PaneId, sftp: &mut SftpPane, 
         // The speed and time left change with the clock, not only with the data.
         ui.ctx()
             .request_repaint_after(std::time::Duration::from_millis(500));
-        if ui.button("Cancel transfer").clicked() {
+        // The transfer stops between blocks, which takes a while on a slow link.
+        let cancelling = sftp.cancelling();
+        let label = if cancelling {
+            "Cancelling..."
+        } else {
+            "Cancel transfer"
+        };
+        if ui
+            .add_enabled(!cancelling, egui::Button::new(label))
+            .clicked()
+        {
             sftp.cancel_transfer();
         }
     }
