@@ -1,8 +1,8 @@
 #!/usr/bin/env python3
 """A real self-update between two locally built versions of linecon.
 
-Builds an old (0.0.1-alpha.1) and a new (0.0.1-alpha.2) test build, packages the new one under
-the release file names, signs its manifest with a key made for this run, serves it from
+Builds an old (0.0.1-alpha.1) and a new (0.1.0) test build, so the update is from an alpha to a
+stable release. Packages the new one under the release file names, signs its manifest with a key made for this run, serves it from
 127.0.0.1, and has the old program update itself and start again as the new one. It also checks
 that a wrong key, a changed download and a new build that will not start are refused, with the
 old program left as it was.
@@ -43,7 +43,7 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[2]
 OLD = "0.0.1-alpha.1"
-NEW = "0.0.1-alpha.2"
+NEW = "0.1.0"
 TARGET = ROOT / os.environ.get("CARGO_TARGET_DIR", "target")
 MARKER = "(update-test-feed)"
 UPDATE_WAIT = 300

@@ -28,7 +28,7 @@ and exits 1.
   stable release.
 - `--keep` keeps the scratch folder and prints where it is. The keys are always removed.
 - `--skip-build OLD NEW` uses two folders that already hold test builds of 0.0.1-alpha.1 and
-  0.0.1-alpha.2, instead of building them (two release builds take a few minutes).
+  0.1.0, instead of building them (two release builds take a few minutes).
 
 ## The window cases
 
@@ -48,7 +48,7 @@ same flow in the virtual screen (needs docker):
 ## How it works
 
 1. It builds the program twice with `--features update-test-feed`, as 0.0.1-alpha.1 (old) and
-   0.0.1-alpha.2 (new).
+   0.1.0 (new), so CI proves on each platform that an alpha updates to a stable release.
 2. It makes two throwaway Ed25519 keys, packages the new build under the release file names, and
    signs the manifest with the real `packaging/sign-update.sh`.
 3. It serves a GitHub-like release listing and the files from 127.0.0.1 on a free port.
