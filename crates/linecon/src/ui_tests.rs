@@ -19563,6 +19563,73 @@ fn enter_answers_the_new_session_password_question() {
     );
 }
 
+/// Short steps, so that several keys fit inside a question's first moment.
+fn quick_harness(app: App) -> Harness<'static, App> {
+    Harness::builder()
+        .with_size(egui::vec2(1180.0, 720.0))
+        .with_step_dt(0.05)
+        .build_ui_state(|ui, app: &mut App| app.show(ui), app)
+}
+
+/// Sends Enters that must not answer the question, then leaves the key up and the
+/// question settled.
+fn enters_that_answer_nothing(h: &mut Harness<'static, App>) {
+    // A second Enter straight away.
+    h.key_press(egui::Key::Enter);
+    h.run_steps(2);
+    assert!(asks_about_the_password(h), "a second Enter answered");
+    // A key that stays down and repeats, well past the first moment.
+    h.key_down(egui::Key::Enter);
+    h.run_steps(12);
+    h.key_down(egui::Key::Enter);
+    h.run_steps(2);
+    assert!(asks_about_the_password(h), "a held Enter answered");
+    h.key_up(egui::Key::Enter);
+    h.run_steps(2);
+}
+
+#[test]
+fn a_held_or_doubled_enter_does_not_answer_the_new_session_password_question() {
+    let mut app = sample().app;
+    app.use_vault(Box::<MemoryStore>::default());
+    let mut h = quick_harness(app);
+    h.run_steps(12);
+    open_new_session(&mut h);
+    h.run_steps(8);
+    fill_new_session(&mut h);
+    // From a field, Enter means Save and Connect. (In the password box it also saves
+    // the password, so there is nothing to ask there.)
+    h.get_by_label("Host").focus();
+    h.run_steps(4);
+    assert_eq!(focused_name(&h), "Host");
+    h.key_press(egui::Key::Enter);
+    h.run_steps(4);
+    assert!(asks_about_the_password(&h), "no question");
+    enters_that_answer_nothing(&mut h);
+    assert!(session_named(h.state(), "127.0.0.9").is_none());
+    h.key_press(egui::Key::Enter);
+    h.run_steps(4);
+    assert!(!asks_about_the_password(&h));
+    assert!(session_named(h.state(), "127.0.0.9").is_some());
+}
+
+#[test]
+fn a_held_or_doubled_enter_does_not_answer_the_settings_password_question() {
+    let mut h = typed_password_form_in(quick_harness);
+    h.get_by_label("Done").focus();
+    h.run_steps(2);
+    h.key_press(egui::Key::Enter);
+    h.run_steps(3);
+    assert!(asks_about_the_password(&h), "no question");
+    enters_that_answer_nothing(&mut h);
+    assert!(h.state().sheet_open_for_test());
+    assert!(!h.state().login_has_password_for_test("ops"));
+    h.key_press(egui::Key::Enter);
+    h.run_steps(4);
+    assert!(!h.state().sheet_open_for_test());
+    assert!(h.state().login_has_password_for_test("ops"));
+}
+
 #[test]
 fn the_session_manager_asks_about_a_typed_password_in_new_session() {
     let mut app = sample().app;
@@ -19926,11 +19993,15 @@ fn a_typed_password_says_it_is_not_saved_until_save_password_is_pressed() {
 }
 
 fn typed_password_form() -> Harness<'static, App> {
+    typed_password_form_in(harness)
+}
+
+fn typed_password_form_in(make: fn(App) -> Harness<'static, App>) -> Harness<'static, App> {
     let mut app = App::new(location());
     app.use_vault(Box::<MemoryStore>::default());
     app.config.add_identity("ops", "netops");
     app.inspect_root_for_test();
-    let mut h = harness(app);
+    let mut h = make(app);
     h.run_steps(3);
     choose_section(&mut h, "Logins");
     h.get_by_label_contains("ops \u{b7} ").click();

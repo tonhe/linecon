@@ -3652,7 +3652,10 @@ impl App {
         let mut save = false;
         let mut drop_it = false;
         let mut cancel = ctx.input(|i| i.key_pressed(egui::Key::Escape));
-        super::overlays::window_dialog(ctx, egui::Id::unique("linecon-unsaved-password")).show(
+        let dialog = egui::Id::unique("linecon-unsaved-password");
+        // The Enter that brought the question up, or a held or doubled one, is no answer.
+        let _held_back = super::cards::hold_back_answer_keys(ctx, dialog, &format!("{id:?}"));
+        super::overlays::window_dialog(ctx, dialog).show(
             ctx,
             |ui| {
                 ui.set_width(360.0);
