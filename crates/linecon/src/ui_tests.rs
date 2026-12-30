@@ -25614,6 +25614,117 @@ fn every_tab_stop_in_the_sidebar_is_a_control_with_a_name() {
     }
 }
 
+#[test]
+fn the_mouse_wheel_scrolls_the_palette_list() {
+    let mut app = sample().app;
+    app.open_palette("");
+    let mut h = harness(app);
+    h.run_steps(3);
+    h.get_by_label("Split down").hover();
+    h.run_steps(3);
+    let before = h.get_by_label("Split down").rect().top();
+    h.event(egui::Event::MouseWheel {
+        unit: egui::MouseWheelUnit::Point,
+        delta: egui::vec2(0.0, -600.0),
+        modifiers: egui::Modifiers::NONE,
+        phase: egui::TouchPhase::Move,
+        source: egui::MouseWheelSource::Unknown,
+    });
+    h.run_steps(8);
+    let after = h.get_by_label("Split down").rect().top();
+    assert!(
+        after < before - 100.0,
+        "the list did not stay scrolled: {before} then {after}"
+    );
+}
+
+#[test]
+fn the_palette_list_still_follows_the_arrow_keys() {
+    let mut app = sample().app;
+    app.open_palette("");
+    let mut h = harness(app);
+    h.run_steps(3);
+    let first = h.get_by_label("Split down").rect().top();
+    for _ in 0..25 {
+        h.key_press(egui::Key::ArrowDown);
+        h.run_steps(1);
+    }
+    h.run_steps(8);
+    assert!(
+        h.get_by_label("Split down").rect().top() < first - 100.0,
+        "the list did not follow the highlight down"
+    );
+}
+
+fn wheel_the_palette_list_down(h: &mut Harness<'_, App>) {
+    // Over the middle of the list.
+    h.event(egui::Event::PointerMoved(egui::pos2(590.0, 300.0)));
+    h.run_steps(3);
+    // The pointer arriving highlights the row under it. Put the highlight back on the
+    // first row, so it is where a newly opened list has it.
+    for _ in 0..12 {
+        h.key_press(egui::Key::ArrowUp);
+        h.run_steps(1);
+    }
+    h.run_steps(8);
+    h.event(egui::Event::MouseWheel {
+        unit: egui::MouseWheelUnit::Point,
+        delta: egui::vec2(0.0, -600.0),
+        modifiers: egui::Modifiers::NONE,
+        phase: egui::TouchPhase::Move,
+        source: egui::MouseWheelSource::Unknown,
+    });
+    h.run_steps(8);
+}
+
+#[test]
+fn a_reopened_palette_shows_its_highlighted_row() {
+    let mut app = sample().app;
+    app.open_palette("");
+    let mut h = harness(app);
+    h.run_steps(3);
+    let before = h.get_by_label("Split down").rect().top();
+    wheel_the_palette_list_down(&mut h);
+    assert!(h.get_by_label("Split down").rect().top() < before - 100.0);
+    // Its own shortcut closes it, and opens it again.
+    h.key_press_modifiers(app_shortcut(), egui::Key::P);
+    h.run_steps(3);
+    assert!(!h.state().palette_open_for_test());
+    h.key_press_modifiers(app_shortcut(), egui::Key::P);
+    h.run_steps(8);
+    let after = h.get_by_label("Split down").rect().top();
+    assert!(
+        (after - before).abs() < 20.0,
+        "the list opened scrolled away from the highlight: {before} then {after}"
+    );
+}
+
+#[test]
+fn a_palette_swapped_in_for_find_or_connect_shows_its_highlighted_row() {
+    let mut s = sample();
+    for n in 0..40 {
+        s.app
+            .config
+            .add_session(None, &format!("spare-{n:02}"), target("10.0.0.1"))
+            .unwrap();
+    }
+    s.app.open_palette("");
+    let mut h = harness(s.app);
+    h.run_steps(3);
+    let before = h.get_by_label("Split down").rect().top();
+    h.key_press_modifiers(app_shortcut(), egui::Key::K);
+    h.run_steps(3);
+    wheel_the_palette_list_down(&mut h);
+    // The palette's shortcut puts it in place of Find or Connect.
+    h.key_press_modifiers(app_shortcut(), egui::Key::P);
+    h.run_steps(8);
+    let after = h.get_by_label("Split down").rect().top();
+    assert!(
+        (after - before).abs() < 20.0,
+        "the list opened scrolled away from the highlight: {before} then {after}"
+    );
+}
+
 /// Closing the pane with the keyboard hands it to the pane that takes over the space, not to
 /// whichever pane is first in the tab (#912).
 #[test]
