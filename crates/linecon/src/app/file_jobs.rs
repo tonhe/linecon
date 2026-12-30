@@ -270,10 +270,7 @@ fn read_found(path: &Path, themes_dir: &Path) -> Result<Found, (String, bool)> {
 /// Reads a colour scheme and keeps a copy of its file with the other imported ones.
 fn read_theme(path: &Path, themes_dir: &Path) -> Result<Theme, String> {
     let theme = themes::import_file(path)?;
-    std::fs::create_dir_all(themes_dir).map_err(|e| e.to_string())?;
-    if let Some(file_name) = path.file_name() {
-        std::fs::copy(path, themes_dir.join(file_name)).map_err(|e| e.to_string())?;
-    }
+    themes::copy_to_dir(path, themes_dir)?;
     Ok(theme)
 }
 
