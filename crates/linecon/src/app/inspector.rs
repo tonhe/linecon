@@ -208,8 +208,14 @@ pub(super) fn target_editor(
             .labelled_by(port_label)
             .changed()
         {
-            target.port = port.parse().ok();
-            changed = true;
+            // A key that does not leave a port number is not taken: an empty box would
+            // quietly mean the default port.
+            let typed = port.trim();
+            let parsed = typed.parse().ok();
+            if typed.is_empty() || parsed.is_some() {
+                target.port = parsed;
+                changed = true;
+            }
         }
     }
     changed

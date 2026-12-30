@@ -25615,6 +25615,32 @@ fn every_tab_stop_in_the_sidebar_is_a_control_with_a_name() {
 }
 
 #[test]
+fn a_key_the_port_box_cannot_take_leaves_the_number_in_it() {
+    let mut s = sample();
+    s.app.start_new_session_in_selection_for_test();
+    let mut h = harness(s.app);
+    h.run_steps(4);
+    let port = || {
+        egui_kittest::kittest::By::new()
+            .role(egui::accesskit::Role::TextInput)
+            .label("Port")
+    };
+    h.get(port()).focus();
+    h.run_steps(2);
+    use egui_kittest::kittest::NodeT;
+    let mut type_in = |text: &str| {
+        h.event(egui::Event::Text(text.into()));
+        h.run_steps(2);
+        h.get(port()).accesskit_node().value().unwrap_or_default()
+    };
+    assert_eq!(type_in("6553"), "6553");
+    // 65536 is past the last port, and a letter is not one at all.
+    assert_eq!(type_in("6"), "6553");
+    assert_eq!(type_in("a"), "6553");
+    assert_eq!(type_in("5"), "65535");
+}
+
+#[test]
 fn the_mouse_wheel_scrolls_the_palette_list() {
     let mut app = sample().app;
     app.open_palette("");
