@@ -23906,6 +23906,45 @@ fn a_new_snippet_takes_the_keyboard_in_its_name_box() {
     assert_eq!(h.state().config.snippets[0].name, "a");
 }
 
+/// The "Deleted" line leaving does not take the keyboard out of the box being typed in.
+#[test]
+fn typing_in_a_snippet_carries_on_when_the_undo_line_goes() {
+    let mut h = snippets_harness(&["first", "second"]);
+    h.get_all_by_label("×").next().unwrap().click();
+    h.run_steps(3);
+    h.get_by_label("Command").click();
+    h.run_steps(3);
+    h.event(egui::Event::Text("sh".into()));
+    h.run_steps(3);
+    h.state_mut().expire_removed_snippet_for_test();
+    h.run_steps(3);
+    assert!(h.query_by_label("Undo").is_none());
+    h.event(egui::Event::Text("ow".into()));
+    h.run_steps(3);
+    assert_eq!(h.state().config.snippets[0].text, "show");
+}
+
+/// Ctrl+Z in a snippet never brings in what another snippet's box used to hold.
+#[test]
+fn undo_in_a_snippet_never_brings_in_a_deleted_snippets_text() {
+    let mut h = snippets_harness(&["first", "second"]);
+    h.state_mut().config.snippets[1].text = "show clock".into();
+    h.run_steps(3);
+    h.get_all_by_label("Command").next().unwrap().click();
+    h.run_steps(3);
+    h.event(egui::Event::Text("reload".into()));
+    h.run_steps(3);
+    h.get_all_by_label("×").next().unwrap().click();
+    h.run_steps(3);
+    h.state_mut().expire_removed_snippet_for_test();
+    h.run_steps(3);
+    h.get_by_label("Command").click();
+    h.run_steps(3);
+    h.key_press_modifiers(egui::Modifiers::COMMAND, egui::Key::Z);
+    h.run_steps(3);
+    assert_eq!(h.state().config.snippets[0].text, "show clock");
+}
+
 const LONG_NAME: &str = "dist-sw-north-bldg14-fl3-rack2-uplink";
 
 /// A sample with a long session name three folders deep, shown in the sidebar.
