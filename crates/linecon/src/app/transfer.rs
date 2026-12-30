@@ -605,11 +605,7 @@ impl App {
         path: &std::path::Path,
     ) -> Result<(String, bool), String> {
         let theme = themes::import_file(path)?;
-        let dir = self.location.themes_dir();
-        std::fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
-        if let Some(file_name) = path.file_name() {
-            std::fs::copy(path, dir.join(file_name)).map_err(|e| e.to_string())?;
-        }
+        themes::copy_to_dir(path, &self.location.themes_dir())?;
         let name = theme.name.clone();
         let before = self.themes.len();
         self.themes.retain(|t| t.name != name);
