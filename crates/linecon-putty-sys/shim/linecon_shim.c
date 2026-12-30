@@ -16,6 +16,7 @@
 #include "storage.h"
 
 #ifndef _WIN32
+#include <dlfcn.h>
 #include <errno.h>
 #include <fcntl.h>
 #include <unistd.h>
@@ -467,6 +468,28 @@ static void hold_random_pool(void)
     }
 }
 
+/*
+ * Keep the system's Kerberos library open once an SSH session needs it. PuTTY
+ * opens it for each connection and closes it afterwards, but the library keeps
+ * its last error text for each thread, and closing it while the engine thread
+ * lives on loses that memory every time. These are the names PuTTY opens. It
+ * never closes the library on Windows, so nothing is needed there.
+ */
+static void hold_kerberos_library(void)
+{
+#ifndef _WIN32
+    static bool held;
+    if (held)
+        return;
+    held = true;
+    static const char *const names[] = {
+        "libgssapi.so.2", "libgssapi_krb5.so.2", "libgss.so.1",
+    };
+    for (size_t i = 0; i < lenof(names); i++)
+        (void)dlopen(names[i], RTLD_LAZY);
+#endif
+}
+
 lc_session *lc_session_open(const lc_setting *settings, size_t n, void *user,
                             char **error_out)
 {
@@ -534,6 +557,8 @@ lc_session *lc_session_open(const lc_setting *settings, size_t n, void *user,
     sfree(realhost);
     /* An SSH backend holds the pool from here, even when it failed. */
     hold_random_pool();
+    if (g_random_held)
+        hold_kerberos_library();
     if (error) {
         /*
          * Every backend sets its handle before it can fail, and a socket that
