@@ -48,7 +48,8 @@ same flow in the virtual screen (needs docker):
 ## How it works
 
 1. It builds the program twice with `--features update-test-feed`, as 0.0.1-alpha.1 (old) and
-   0.1.0 (new), so CI proves on each platform that an alpha updates to a stable release.
+   0.1.0 (new), so CI proves on each platform that an alpha updates to a stable release. For `update-alpha`
+   it builds a third time, as 0.0.1-alpha.2.
 2. It makes two throwaway Ed25519 keys, packages the new build under the release file names, and
    signs the manifest with the real `packaging/sign-update.sh`.
 3. It serves a GitHub-like release listing and the files from 127.0.0.1 on a free port.
@@ -68,6 +69,7 @@ refuses the test build too.
 | Case | Proves |
 |---|---|
 | `update` | The old program updates to the new one, restarts as the new version from the same path, and no `.old` file is left. On Windows both programs are installed, and the window program updates both. |
+| `update-alpha` | The old program updates to the next alpha, 0.0.1-alpha.2, as `update` does to 0.1.0. Left out with `--versions`. |
 | `update-pair` | Windows only. Started from `linecon-cli.exe`, the update replaces both programs. |
 | `update-window-only` | Windows only. With only `linecon.exe` installed, the update replaces it and adds no console program. |
 | `wrong-key` | A manifest signed with another key is refused at the check. Nothing is downloaded, the program is unchanged, and nothing restarts. |
