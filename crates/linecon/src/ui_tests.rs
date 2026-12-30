@@ -23914,6 +23914,81 @@ fn keys_pressed_with_a_menu_open_do_not_reach_the_broadcast_panes() {
     }
 }
 
+/// Down and Up move through a menu's items, and Enter picks one, when the pane under the menu
+/// already had the keyboard. The next key goes to the session again.
+#[test]
+fn arrows_move_through_a_menu_over_the_pane_with_the_keyboard() {
+    for menu in ["terminal", "tab list", "add"] {
+        let mut app = App::new(location());
+        app.config_mut_for_test().settings.right_click = Some(linecon_config::RightClick::Menu);
+        for _ in 0..12 {
+            app.add_demo_tab("core-sw1", None, b"hello\r\n");
+        }
+        app.set_all_live_for_test();
+        let mut h = harness(app);
+        h.run_steps(3);
+        // The pane has claimed the keyboard, arrows and all.
+        h.key_press(egui::Key::ArrowDown);
+        h.step();
+        let pane = h.state().focused_pane_for_test().unwrap();
+        let before = h.state().pane_sent_for_test(pane);
+        assert!(!before.is_empty(), "{menu}: the terminal has the keyboard");
+        match menu {
+            "terminal" => right_click_terminal(&mut h),
+            "tab list" => h.get_by_label("All tabs").click(),
+            _ => click_sidebar_add(&h),
+        }
+        h.run_steps(3);
+        assert!(egui::Popup::is_any_open(&h.ctx), "{menu}: opened");
+        let mut on = Vec::new();
+        for key in [
+            egui::Key::ArrowDown,
+            egui::Key::ArrowDown,
+            egui::Key::ArrowUp,
+        ] {
+            h.key_press(key);
+            h.run_steps(2);
+            on.push(h.ctx.memory(|m| m.focused()));
+        }
+        assert!(
+            h.state().other_widget_has_focus_for_test(&h.ctx),
+            "{menu}: the focus is on an item, not on a pane"
+        );
+        assert!(on[0].is_some(), "{menu}: Down moves to the first item");
+        assert!(
+            on[1].is_some() && on[1] != on[0],
+            "{menu}: Down moves on to the next"
+        );
+        assert_eq!(on[2], on[0], "{menu}: Up moves back");
+        assert!(egui::Popup::is_any_open(&h.ctx), "{menu}: still open");
+        if menu == "tab list" {
+            // The first tab in the list. Enter shows it and the next key goes there.
+            h.key_press(egui::Key::Enter);
+            h.step();
+            assert!(!egui::Popup::is_any_open(&h.ctx), "Enter picks the tab");
+            let picked = h.state().focused_pane_for_test().unwrap();
+            assert_ne!(picked, pane, "the first tab is in front");
+            assert_eq!(h.state().pane_sent_for_test(picked), b"");
+            h.event(egui::Event::Text("x".to_string()));
+            h.step();
+            assert_eq!(h.state().pane_sent_for_test(picked), b"x");
+        } else {
+            h.key_press(egui::Key::Escape);
+            h.step();
+            assert!(!egui::Popup::is_any_open(&h.ctx), "{menu}: Esc closes it");
+            h.event(egui::Event::Text("x".to_string()));
+            h.step();
+            assert_eq!(
+                h.state().pane_sent_for_test(pane),
+                [before.clone(), b"x".to_vec()].concat(),
+                "{menu}: only the key after the menu reaches the session"
+            );
+            continue;
+        }
+        assert_eq!(h.state().pane_sent_for_test(pane), before, "{menu}");
+    }
+}
+
 /// Presses Down and Tab with a menu open, closes it with a click on empty terminal, types,
 /// and checks that the text reached `pane`.
 fn typing_after_a_menu_reaches(h: &mut Harness<'static, App>, pane: crate::app::PaneId, how: &str) {
