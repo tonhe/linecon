@@ -173,7 +173,9 @@ impl App {
 
     fn export_sessions_to(&mut self, root: Option<Id>, with_logins: bool, path: &std::path::Path) {
         let written = linecon_config::import::export_bundle(&self.config, root, with_logins)
-            .and_then(|text| std::fs::write(path, text).map_err(|e| e.to_string()));
+            .and_then(|text| {
+                crate::replace_file::replace_file(path, &text).map_err(|e| e.to_string())
+            });
         match written {
             Ok(()) => {
                 self.error = None;
@@ -324,8 +326,9 @@ impl App {
             return;
         }
         let count = snippets.len();
-        let written = linecon_config::import::export_snippets(&snippets)
-            .and_then(|text| std::fs::write(path, text).map_err(|e| plain_io_reason(&e)));
+        let written = linecon_config::import::export_snippets(&snippets).and_then(|text| {
+            crate::replace_file::replace_file(path, &text).map_err(|e| plain_io_reason(&e))
+        });
         match written {
             Ok(()) => {
                 let file = path
