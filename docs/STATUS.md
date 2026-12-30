@@ -35,6 +35,7 @@
 - The passphrase prompt works from the keyboard: Tab and Shift+Tab go round its fields, buttons and the "Forgot the passphrase?" link, and Enter on a button does only what it says (#825).
 - Tab and Shift+Tab move between the close or quit prompt's box and buttons, and an Enter or Space held down since before a dialog asked its question does not answer it (#826).
 - Choosing the passphrase for the first saved password asks for it twice, with "Set passphrase" greyed until the two match, and says what Skip does (#115).
+- A letter, or a digit that would pass 65535, is not taken by the Port box, which keeps the number already in it.
 - An empty Port field reads "22 (default)", or the port of the chosen protocol, so it is clear the default is in use (#116).
 - Opening a session from the sidebar, a menu or the editor puts the keyboard in its terminal; a prompt that comes first keeps it until it closes.
 - In the session list the telnet, serial or raw tag keeps clear of the "···" settings button, so it can be read on the hovered and selected row.
