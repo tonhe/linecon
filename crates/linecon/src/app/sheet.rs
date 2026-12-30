@@ -9,6 +9,8 @@ pub(super) const SHEET_ID: &str = "linecon-settings-sheet";
 
 /// The width of the section list down the sheet's left side.
 const SECTION_LIST_WIDTH: f32 = 150.0;
+/// The list in a sheet too narrow to give it that much: its names still fit.
+const SECTION_LIST_NARROW: f32 = 100.0;
 
 fn protocol_name(protocol: Protocol) -> &'static str {
     match protocol {
@@ -230,8 +232,12 @@ impl App {
                     Sense::hover(),
                 );
                 let gap = ui.spacing().item_spacing.x;
-                let list_rect =
-                    Rect::from_min_size(body.min, vec2(SECTION_LIST_WIDTH, body.height()));
+                let list_width = if body.width() < 460.0 {
+                    SECTION_LIST_NARROW
+                } else {
+                    SECTION_LIST_WIDTH
+                };
+                let list_rect = Rect::from_min_size(body.min, vec2(list_width, body.height()));
                 let line_x = list_rect.right() + gap;
                 let settings_rect = Rect::from_min_max(pos2(line_x + gap, body.top()), body.max);
                 let mut list = ui.new_child(
@@ -275,6 +281,7 @@ impl App {
                                 item.request_focus();
                             }
                         }
+                        follow_focus(ui, "sections");
                     });
                 ui.painter().vline(
                     line_x,
@@ -292,6 +299,7 @@ impl App {
                     .show(&mut settings, |ui| {
                         changed |=
                             self.settings_body(ui, target, &resolved, is_session, name_id, chrome);
+                        follow_focus(ui, "settings");
                     });
                 if self.settings_wants_focus {
                     self.settings_wants_focus = false;
@@ -405,5 +413,36 @@ impl App {
             self.claim_keyboard = Some(pane);
             self.claim_fresh = true;
         }
+    }
+}
+
+/// Scrolls to the control the keyboard has just moved to, when it is out of sight. Called at
+/// the end of a scroll area's contents. The wheel and the mouse are left alone.
+pub(super) fn follow_focus(ui: &egui::Ui, area: &str) {
+    // Named by the caller: the contents of two areas side by side can have the same id.
+    let key = egui::Id::unique(("linecon-followed-focus", area));
+    let focused = ui.memory(|m| m.focused());
+    let before = ui.data_mut(|d| {
+        let before = d.get_temp::<Option<egui::Id>>(key);
+        d.insert_temp(key, focused);
+        before
+    });
+    let Some(id) = focused else {
+        return;
+    };
+    let clicking = ui.input(|i| i.pointer.any_down() || i.pointer.any_released());
+    if before == Some(focused) || clicking {
+        return;
+    }
+    let Some(held) = ui.ctx().read_response(id) else {
+        return;
+    };
+    // Only a control in this area is cut off beside it: what is above or below the area,
+    // such as the footer's buttons, shows whole.
+    if held.layer_id == ui.layer_id()
+        && held.interact_rect != held.rect
+        && ui.max_rect().x_range().intersects(held.rect.x_range())
+    {
+        ui.scroll_to_rect(held.rect, None);
     }
 }
