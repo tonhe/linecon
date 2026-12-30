@@ -552,6 +552,7 @@ impl App {
         let tear_off_problem = self.tear_off_problem(self.current);
         let targets = self.menu_move_targets(self.current);
         let mut enter = self.menu_keys.enter;
+        let mut submenu = None;
         let mut titles = Vec::new();
         let mut popups = Vec::new();
         let keyboard_only =
@@ -594,7 +595,7 @@ impl App {
                             }
                         }
                         if *title == "Window" && !targets.is_empty() {
-                            ui.menu_button("Move Tab to Window", |ui| {
+                            let shown = ui.menu_button("Move Tab to Window", |ui| {
                                 for (key, name) in &targets {
                                     if ui.button(name).clicked() {
                                         chosen = Some(Command::MoveTabToWindow(*key));
@@ -602,6 +603,7 @@ impl App {
                                     }
                                 }
                             });
+                            submenu = Some((shown.response.id, shown.inner.is_some()));
                         }
                         // Opened from the keyboard: its first item takes the keyboard once the
                         // menu is really drawn (egui sizes a new popup invisibly first).
@@ -634,6 +636,7 @@ impl App {
             });
         }
         self.menu_keys.enter = enter;
+        self.menu_keys.submenu = submenu;
         self.menu_keys.titles = titles;
         self.menu_keys.popups = popups;
         self.menu_keys_after_drawing(&ctx, chosen.is_some());
@@ -643,7 +646,8 @@ impl App {
     }
 
     /// F10 or an Alt tap enters the menu row (or leaves it, when already there); on a title,
-    /// Left and Right move between titles and Down opens the menu.
+    /// Left and Right move between titles and Down opens the menu. In an open menu, however it
+    /// was opened, Left and Right open the one beside it.
     fn menu_keys_before_drawing(&mut self, ctx: &egui::Context, summoned: bool) {
         let keys = &mut self.menu_keys;
         let focused = ctx.memory(|m| m.focused());
@@ -661,14 +665,25 @@ impl App {
             }
             return;
         }
-        let Some(index) = focused.and_then(|f| keys.titles.iter().position(|t| *t == f)) else {
+        let on_title = focused.and_then(|f| keys.titles.iter().position(|t| *t == f));
+        let opened = keys
+            .popups
+            .iter()
+            .position(|p| egui::Popup::is_id_open(ctx, *p));
+        let Some(index) = on_title.or(opened) else {
             return;
         };
         let count = keys.titles.len();
-        let open = keys.popups.iter().any(|p| egui::Popup::is_id_open(ctx, *p));
-        let step = if take_plain_key(ctx, Key::ArrowRight) {
+        let open = opened.is_some();
+        // egui opens an item's own menu on Right and leaves it on Left.
+        let (left, right) = match keys.submenu {
+            Some((item, _)) if on_title.is_none() && focused == Some(item) => (true, false),
+            Some((_, true)) if on_title.is_none() => (false, false),
+            _ => (true, true),
+        };
+        let step = if right && take_plain_key(ctx, Key::ArrowRight) {
             Some(1)
-        } else if take_plain_key(ctx, Key::ArrowLeft) {
+        } else if left && take_plain_key(ctx, Key::ArrowLeft) {
             Some(count - 1)
         } else {
             None
@@ -679,7 +694,18 @@ impl App {
                 m.move_focus(egui::FocusDirection::None);
                 m.request_focus(keys.titles[next]);
             });
-            keys.enter = None;
+            // From one of a menu's items the keyboard goes on to an item, not to the title.
+            let in_window = |f: &egui::Id| {
+                ctx.read_response(*f)
+                    .is_some_and(|r| r.layer_id.order == egui::Order::Background)
+            };
+            let outside = focused.filter(in_window);
+            let on_item = on_title.is_none() && focused.is_some() && outside.is_none();
+            keys.enter = on_item.then_some(next);
+            if keys.active.is_none() {
+                keys.active = Some(outside.filter(|_| on_title.is_none()));
+            }
+            keys.last_focus = Some(keys.titles[next]);
             if open {
                 egui::Popup::open_id(ctx, keys.popups[next]);
             }
@@ -840,6 +866,8 @@ pub(super) struct MenuKeys {
     /// Last frame's titles and their menus' popup ids, in order.
     titles: Vec<egui::Id>,
     popups: Vec<egui::Id>,
+    /// The item in the open menu that has a menu of its own, and whether that is open too.
+    submenu: Option<(egui::Id, bool)>,
     /// Alt went down on its own and nothing has happened since.
     alt_armed: bool,
     /// The modifiers held after the last event seen.

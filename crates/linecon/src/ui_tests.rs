@@ -5028,6 +5028,91 @@ fn the_arrows_walk_the_menu_bar_and_enter_runs_an_item() {
     assert!(h.state().focused_sent_for_test().is_empty());
 }
 
+/// Left and Right go from a menu opened with the mouse to the one beside it, as they do from
+/// one opened with the keyboard.
+#[test]
+fn left_and_right_change_menus_after_a_click_on_a_title() {
+    if cfg!(target_os = "macos") {
+        return;
+    }
+    let mut h = terminal_with_keyboard();
+    h.get_by_label("Edit").click();
+    h.run_steps(3);
+    let popup = |h: &Harness<'_, App>, item: &str| h.query_by_label_contains(item).is_some();
+    assert!(popup(&h, "Copy"), "the click opened Edit");
+    h.key_press(egui::Key::ArrowLeft);
+    h.run_steps(4);
+    assert!(popup(&h, "Global settings"), "Left opens File");
+    h.key_press(egui::Key::ArrowRight);
+    h.run_steps(4);
+    assert!(popup(&h, "Copy"), "Right opens Edit again");
+    assert!(!popup(&h, "Global settings"), "and File has closed");
+    // From an item, the keyboard goes to the first item of the next menu.
+    h.key_press(egui::Key::ArrowLeft);
+    h.run_steps(4);
+    h.key_press(egui::Key::ArrowDown);
+    h.run_steps(3);
+    assert!(menu_item_has_keyboard(&h, "Global settings"));
+    h.key_press(egui::Key::ArrowRight);
+    h.run_steps(4);
+    assert!(popup(&h, "Copy"), "Right on an item opens Edit");
+    assert!(
+        h.state().other_widget_has_focus_for_test(&h.ctx),
+        "on an item"
+    );
+    h.key_press(egui::Key::Escape);
+    h.run_steps(4);
+    assert!(!popup(&h, "Copy"));
+    assert!(h.state().focused_sent_for_test().is_empty());
+    assert!(h.state().keyboard_on_terminal_for_test(&h.ctx));
+}
+
+/// The Window menu's list of windows has the arrows to itself: Right goes into it and Left
+/// comes back out, and only then does Left go on to the menu beside.
+#[test]
+fn left_and_right_work_the_menu_inside_the_window_menu() {
+    if cfg!(target_os = "macos") {
+        return;
+    }
+    let mut h = terminal_with_keyboard();
+    h.state_mut().add_demo_tab("core-sw2", None, b"");
+    let ctx = h.ctx.clone();
+    h.state_mut()
+        .run_command_for_test(&ctx, crate::app::Command::MoveTabToNewWindow);
+    h.run_steps(3);
+    h.state_mut().set_current_window_for_test(0);
+    h.run_steps(3);
+    h.get_by_label("Window").click();
+    h.run_steps(3);
+    for _ in 0..20 {
+        if menu_item_has_keyboard(&h, "Move Tab to Window") {
+            break;
+        }
+        h.key_press(egui::Key::ArrowDown);
+        h.run_steps(3);
+    }
+    assert!(menu_item_has_keyboard(&h, "Move Tab to Window"));
+    h.key_press(egui::Key::ArrowRight);
+    h.run_steps(4);
+    assert!(
+        !menu_item_has_keyboard(&h, "Move Tab to Window"),
+        "Right goes into the list"
+    );
+    assert!(h.query_by_label_contains("Move Tab to Window").is_some());
+    h.key_press(egui::Key::ArrowLeft);
+    h.run_steps(4);
+    assert!(
+        menu_item_has_keyboard(&h, "Move Tab to Window"),
+        "Left comes back out"
+    );
+    h.key_press(egui::Key::ArrowLeft);
+    h.run_steps(4);
+    assert!(
+        h.query_by_label_contains("Move Tab to Window").is_none(),
+        "Left goes on to the Session menu"
+    );
+}
+
 /// Enter on a menu title opens the menu on its first item, as Down does.
 #[test]
 fn enter_on_a_menu_title_opens_it_on_its_first_item() {
