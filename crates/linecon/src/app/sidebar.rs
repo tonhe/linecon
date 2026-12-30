@@ -257,7 +257,7 @@ pub(super) fn tree_rows(
         let state = match node {
             Node::Session(_) => ui
                 .data(|d| {
-                    d.get_temp::<std::collections::HashMap<Id, (crate::pane::Status, bool)>>(
+                    d.get_temp::<std::collections::HashMap<Id, (crate::pane::Status, String)>>(
                         states_key(),
                     )
                 })
@@ -402,9 +402,7 @@ pub(super) fn tree_rows(
             // The whole name when it is cut, and where a session connects.
             // How an open session is doing goes under where it connects.
             let where_to = address.as_ref().map(|text| match &state {
-                Some((status, ever_live)) => {
-                    format!("{text}\n{}", super::panes::state_words(status, *ever_live))
-                }
+                Some((_, words)) => format!("{text}\n{words}"),
                 None => text.clone(),
             });
             let tip = match (&where_to, cut) {
@@ -1150,19 +1148,13 @@ impl App {
             .collect();
         ui.data_mut(|d| d.insert_temp(transfers_key(), transfers));
         // A session open in several panes shows its best state: connected, then connecting.
-        // Whether that pane ever connected goes with it, for the words.
-        let mut states: std::collections::HashMap<Id, (crate::pane::Status, bool)> =
+        let mut states: std::collections::HashMap<Id, (crate::pane::Status, String)> =
             std::collections::HashMap::new();
         for entry in self.panes.values() {
             let Some(id) = entry.pane.spec.session_id else {
                 continue;
             };
-            let status = super::cards::plain_status(&entry.pane);
-            let ever_live = entry
-                .pane
-                .shared
-                .ever_live
-                .load(std::sync::atomic::Ordering::SeqCst);
+            let (status, words) = super::panes::pane_state(&entry.pane);
             let rank = |s: &crate::pane::Status| match s {
                 crate::pane::Status::Live => 2,
                 crate::pane::Status::Connecting => 1,
@@ -1171,7 +1163,7 @@ impl App {
             match states.get(&id) {
                 Some((have, _)) if rank(have) >= rank(&status) => {}
                 _ => {
-                    states.insert(id, (status, ever_live));
+                    states.insert(id, (status, words));
                 }
             }
         }

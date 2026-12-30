@@ -733,7 +733,7 @@ impl App {
             self.tab_drag = None;
         }
         // What each tab shows, read once so the row and the list agree.
-        let tabs: Vec<(String, Status, bool)> = (0..self.tabs().len())
+        let tabs: Vec<(String, Status, String)> = (0..self.tabs().len())
             .map(|index| {
                 let focused = self.tabs()[index].focused;
                 match self.panes.get(&focused) {
@@ -744,14 +744,14 @@ impl App {
                         } else {
                             title
                         };
-                        let ever_live = entry
-                            .pane
-                            .shared
-                            .ever_live
-                            .load(std::sync::atomic::Ordering::SeqCst);
-                        (title, super::cards::plain_status(&entry.pane), ever_live)
+                        let (status, words) = pane_state(&entry.pane);
+                        (title, status, words)
                     }
-                    None => (String::new(), Status::Connecting, false),
+                    None => (
+                        String::new(),
+                        Status::Connecting,
+                        state_words(&Status::Connecting, false),
+                    ),
                 }
             })
             .collect();
@@ -966,7 +966,7 @@ impl App {
                                 // goes between tabs instead.
                                 let gap = ui.spacing().item_spacing.x;
                                 ui.spacing_mut().item_spacing.x = 0.0;
-                                for (index, (title, status, ever_live)) in tabs.iter().enumerate() {
+                                for (index, (title, status, words)) in tabs.iter().enumerate() {
                                     if index > 0 {
                                         ui.add_space(gap);
                                     }
@@ -1002,7 +1002,7 @@ impl App {
                                                     chrome,
                                                 );
                                                 dot_response
-                                                    .on_hover_text(state_words(status, *ever_live));
+                                                    .on_hover_text(words);
                                                 let color = if selected {
                                                     chrome.text
                                                 } else {
@@ -1106,7 +1106,7 @@ impl App {
                                         .interact(Sense::click_and_drag());
                                     // The state is part of the tab's name, not only its colour.
                                     let tab_name =
-                                        format!("{title}, {}", state_words(status, *ever_live));
+                                        format!("{title}, {words}");
                                     response.widget_info(|| {
                                         egui::WidgetInfo::labeled(
                                             egui::Role::Tab,
@@ -1703,9 +1703,23 @@ pub(super) const NOT_ENCRYPTED_TEXT: &str =
 pub(super) const ENCRYPTED_TLS_TEXT: &str =
     "Encrypted (TLS): the server's certificate was accepted and this session is protected on the network";
 
+/// How a pane's connection is doing, for its mark and in words. A session held up by its key
+/// file says so, since that wait is not the device's.
+pub(super) fn pane_state(pane: &crate::pane::Pane) -> (Status, String) {
+    let status = super::cards::plain_status(pane);
+    let words = pane.slow_key().unwrap_or_else(|| {
+        let ever_live = pane
+            .shared
+            .ever_live
+            .load(std::sync::atomic::Ordering::SeqCst);
+        state_words(&status, ever_live)
+    });
+    (status, words)
+}
+
 /// The state in words, for a hover and for the tab's accessible name. A session that never
 /// connected was not disconnected, so it says it couldn't connect, as its card does.
-pub(super) fn state_words(status: &Status, ever_live: bool) -> String {
+fn state_words(status: &Status, ever_live: bool) -> String {
     match status {
         Status::Live => "Connected".to_string(),
         Status::Connecting => "Connecting\u{2026}".to_string(),

@@ -2952,6 +2952,9 @@ impl App {
             if entry.pane.reconnect_at.is_some() {
                 ctx.request_repaint_after(Duration::from_millis(500));
             }
+            if let Some(left) = entry.pane.slow_key_in() {
+                ctx.request_repaint_after(left);
+            }
         }
         if self.held_elsewhere && !self.reload_waiting {
             if self.last_lock_try.elapsed() >= LOCK_RECHECK {
@@ -3026,6 +3029,9 @@ impl App {
             entry.pane.tick_reconnect();
             if entry.pane.reconnect_at.is_some() {
                 ctx.request_repaint_after(Duration::from_millis(500));
+            }
+            if let Some(left) = entry.pane.slow_key_in() {
+                ctx.request_repaint_after(left);
             }
         }
 
