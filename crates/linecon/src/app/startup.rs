@@ -264,10 +264,10 @@ impl Opening {
         }
     }
 
-    /// Before the app is there, there is nothing to save, and the folder is not answering.
-    pub fn save_before_exit(&mut self) {
+    /// Before the app is there, there is nothing to save or log, and the folder is not answering.
+    pub fn finish_before_exit(&mut self) {
         if let Stage::Ready(app) = &mut self.0 {
-            app.save_before_exit();
+            app.finish_before_exit();
         }
     }
 
@@ -325,7 +325,7 @@ impl eframe::App for Opening {
     }
 
     fn on_exit(&mut self, _gl: Option<&eframe::glow::Context>) {
-        self.save_before_exit();
+        self.finish_before_exit();
     }
 
     fn persist_egui_memory(&self) -> bool {
@@ -557,7 +557,7 @@ mod tests {
             let startup = Startup::begin(place.clone(), Vec::new());
             let mut h = window(Opening::new(startup));
             h.run_steps(3);
-            h.state_mut().save_before_exit();
+            h.state_mut().finish_before_exit();
             drop(h);
             drive.nobody_waited();
             let found: Vec<_> = std::fs::read_dir(&place.dir)

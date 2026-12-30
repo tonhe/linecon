@@ -407,6 +407,9 @@ def grid(window, device):
     # Screenshots are in pixels; the mouse works in points.
     scale = before.width / region[2]
     diff = ImageChops.difference(before, after).convert("L").point(lambda v: 255 if v > 40 else 0)
+    # Not the scrollbar strip: its thumb appears with the first line of history, beside every
+    # row, and would join them into one band.
+    diff = diff.crop((0, 0, diff.width - round(12 * scale), diff.height))
     iw, ih = diff.size
     px = diff.load()
     bands, start = [], None
