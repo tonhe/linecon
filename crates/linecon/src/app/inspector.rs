@@ -2214,7 +2214,6 @@ impl App {
             }
             None => {}
         }
-        self.take_picked_log_folder(ui.ctx());
         changed
     }
 

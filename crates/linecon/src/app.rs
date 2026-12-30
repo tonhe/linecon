@@ -1750,7 +1750,8 @@ impl App {
         }
     }
 
-    /// Stores the folder the chooser returned, if it has returned one.
+    /// Stores the folder the chooser returned, if it has returned one. Called every frame,
+    /// since the settings can close before the chooser does.
     fn take_picked_log_folder(&mut self, ctx: &egui::Context) {
         let Some((target, rx)) = &self.folder_pick else {
             return;
@@ -2795,6 +2796,7 @@ impl App {
         self.theme_preview = ui
             .ctx()
             .data_mut(|d| d.remove_temp::<String>(inspector::theme_preview_id()));
+        self.take_picked_log_folder(ui.ctx());
         let started = Instant::now();
         self.show_frame(ui);
         self.frame_stats.building += started.elapsed();

@@ -10325,6 +10325,22 @@ fn a_login_nothing_uses_is_deleted_without_asking() {
     assert!(h.state().config.identity(spare).is_none());
 }
 
+/// The settings can be closed while the log folder chooser is still open. The folder picked
+/// after that is kept.
+#[test]
+fn a_log_folder_picked_after_the_settings_close_is_kept() {
+    let mut app = App::new(location());
+    let chooser = app.open_log_folder_chooser_for_test();
+    let mut h = harness(app);
+    h.run_steps(3);
+    chooser.send("picked-logs".into()).unwrap();
+    h.run_steps(3);
+    assert_eq!(
+        h.state().config.settings.log_dir.as_deref(),
+        Some("picked-logs")
+    );
+}
+
 /// The Logging section has a Browse button for the log folder and an Open button for the
 /// folder in use.
 #[test]

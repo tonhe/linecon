@@ -45,6 +45,7 @@
 - Session logs: on by default, as text without escape codes or as raw bytes, with a file name template, line
   stamps, connect and disconnect lines, daily, hourly or size rotation, and Log Session on an open tab. The Log
   folder field shows the real folder, has Browse and Open buttons, and says when the folder will not work.
+  A folder picked after the settings close is stored too (#907).
 - Session tree with inheritance and provenance, config persistence, portable mode. Rows copy, paste and duplicate
   (Ctrl+C / Ctrl+V or right-click). New sessions go beside the selected one and can pick or make their login.
   Deleting a login that sessions use, or that has a saved password, asks first and says how many are affected.
