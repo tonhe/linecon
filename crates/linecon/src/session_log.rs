@@ -1,8 +1,11 @@
 //! Session logging: what the device sent, as text or as it arrived, with optional stamps.
 
+use std::collections::BTreeMap;
+use std::ffi::OsStr;
 use std::fs::{self, File};
 use std::io::{self, BufWriter, Write};
 use std::path::{Path, PathBuf};
+use std::sync::{Mutex, MutexGuard};
 
 use linecon_config::LogRotate;
 use time::OffsetDateTime;
@@ -395,6 +398,8 @@ pub struct SessionLog {
     /// The last name the pattern gave. The file has a number after it if the name was used up.
     named: PathBuf,
     out: BufWriter<File>,
+    /// Keeps other logs in the program from emptying the file.
+    in_use: InUse,
     opened: OffsetDateTime,
     size: u64,
     at_line_start: bool,
@@ -409,14 +414,16 @@ impl SessionLog {
 
     /// Starts the log, writing the connect line if there is one. `at` is when it was asked for.
     pub fn create_at(options: LogOptions, at: OffsetDateTime) -> io::Result<Self> {
-        let (path, out, size) = open(&options, at)?;
+        let named = log_path(&options, at);
+        let file = open(&named, options.append)?;
         let mut log = Self {
             options,
-            named: path.clone(),
-            path,
-            out,
+            named,
+            path: file.path,
+            out: file.out,
+            in_use: file.in_use,
             opened: at,
-            size,
+            size: file.size,
             at_line_start: true,
             cleaner: Cleaner::default(),
         };
@@ -472,30 +479,19 @@ impl SessionLog {
             return Ok(());
         }
         self.out.flush()?;
-        let mut path = log_path(&self.options, at);
-        if path == self.named {
+        let path = log_path(&self.options, at);
+        let file = if path == self.named {
             // The name has nothing new in it, so the next file is numbered.
-            let stem = path
-                .file_stem()
-                .unwrap_or_default()
-                .to_string_lossy()
-                .into_owned();
-            let ext = path
-                .extension()
-                .unwrap_or_default()
-                .to_string_lossy()
-                .into_owned();
-            path = (2..)
-                .map(|n| path.with_file_name(format!("{stem}-{n}.{ext}")))
-                .find(|p| !p.exists())
-                .expect("a free name");
+            open_numbered(&path, self.options.append)?
         } else {
-            self.named.clone_from(&path);
-        }
-        let (out, size) = open_at(&path, self.options.append)?;
-        self.path = path;
-        self.out = out;
-        self.size = size;
+            let file = open(&path, self.options.append)?;
+            self.named = path;
+            file
+        };
+        self.path = file.path;
+        self.out = file.out;
+        self.in_use = file.in_use;
+        self.size = file.size;
         self.opened = at;
         Ok(())
     }
@@ -585,10 +581,98 @@ impl SessionLog {
     }
 }
 
-fn open(options: &LogOptions, at: OffsetDateTime) -> io::Result<(PathBuf, BufWriter<File>, u64)> {
-    let path = log_path(options, at);
-    let (out, size) = open_at(&path, options.append)?;
-    Ok((path, out, size))
+/// Who is writing to a file.
+enum Writers {
+    /// This many logs, each adding to it.
+    Adding(usize),
+    /// One log that replaced what was there, and expects to be the only one.
+    One,
+}
+
+/// The files the logs in the program are writing to now.
+static IN_USE: Mutex<BTreeMap<String, Writers>> = Mutex::new(BTreeMap::new());
+
+fn in_use() -> MutexGuard<'static, BTreeMap<String, Writers>> {
+    IN_USE.lock().unwrap_or_else(|e| e.into_inner())
+}
+
+/// A log's use of a file, until dropped.
+struct InUse(String);
+
+impl InUse {
+    /// None if another log is writing to the file, unless both only add to it.
+    fn claim(path: &Path, append: bool) -> Option<Self> {
+        // Windows and macOS take names that differ only in case as one file.
+        let key = path.to_string_lossy().to_lowercase();
+        let mut files = in_use();
+        match files.get_mut(&key) {
+            Some(Writers::Adding(count)) if append => *count += 1,
+            Some(_) => return None,
+            None => {
+                let writers = if append {
+                    Writers::Adding(1)
+                } else {
+                    Writers::One
+                };
+                files.insert(key.clone(), writers);
+            }
+        }
+        Some(Self(key))
+    }
+}
+
+impl Drop for InUse {
+    fn drop(&mut self) {
+        let mut files = in_use();
+        match files.get_mut(&self.0) {
+            Some(Writers::Adding(count)) if *count > 1 => *count -= 1,
+            _ => {
+                files.remove(&self.0);
+            }
+        }
+    }
+}
+
+struct OpenFile {
+    path: PathBuf,
+    out: BufWriter<File>,
+    in_use: InUse,
+    size: u64,
+}
+
+impl OpenFile {
+    fn new(path: &Path, append: bool, in_use: InUse) -> io::Result<Self> {
+        let (out, size) = open_at(path, append)?;
+        Ok(Self {
+            path: path.to_path_buf(),
+            out,
+            in_use,
+            size,
+        })
+    }
+}
+
+/// Opens the file, or a numbered one beside it if another log is still writing to it.
+fn open(path: &Path, append: bool) -> io::Result<OpenFile> {
+    match InUse::claim(path, append) {
+        Some(in_use) => OpenFile::new(path, append, in_use),
+        None => open_numbered(path, append),
+    }
+}
+
+/// Opens a new file with the first free number after the name.
+fn open_numbered(path: &Path, append: bool) -> io::Result<OpenFile> {
+    let part = |p: Option<&OsStr>| p.unwrap_or_default().to_string_lossy().into_owned();
+    let (stem, ext) = (part(path.file_stem()), part(path.extension()));
+    let (path, in_use) = (2..)
+        .map(|n| path.with_file_name(format!("{stem}-{n}.{ext}")))
+        .find_map(|p| {
+            // Claimed before looking, so two logs never settle on the same number.
+            let in_use = InUse::claim(&p, false)?;
+            (!p.exists()).then_some((p, in_use))
+        })
+        .expect("a free name");
+    OpenFile::new(&path, append, in_use)
 }
 
 /// Output that is written together fits in here, so it is one write to the disk.
@@ -892,6 +976,84 @@ mod tests {
         o.append = false;
         SessionLog::create(o).unwrap().finish().unwrap();
         assert_eq!(fs::read_to_string(&path).unwrap().lines().count(), 2);
+        fs::remove_dir_all(dir).unwrap();
+    }
+
+    /// "Replace" is for a log that has ended. Two tabs on one session, opened together or with
+    /// a fixed file name, both get the same name.
+    #[test]
+    fn a_new_log_never_empties_one_still_being_written() {
+        let dir = temp("two-at-once");
+        let mut o = options(&dir);
+        o.name = "fixed".into();
+        o.line_prefix = String::new();
+        for (first_appends, second_appends) in [(false, false), (true, false), (false, true)] {
+            let _ = fs::remove_dir_all(&dir);
+            o.append = first_appends;
+            let mut first = SessionLog::create(o.clone()).unwrap();
+            first.write(b"first 1\n").unwrap();
+            o.append = second_appends;
+            let mut second = SessionLog::create(o.clone()).unwrap();
+            second.write(b"second\n").unwrap();
+            first.write(b"first 2\n").unwrap();
+            let (first, second) = (first.finish().unwrap(), second.finish().unwrap());
+            let (first, second) = (
+                fs::read_to_string(first).unwrap(),
+                fs::read_to_string(second).unwrap(),
+            );
+            let case = format!("append {first_appends} then {second_appends}");
+            assert_eq!(first, "first 1\nfirst 2\n", "{case}");
+            assert_eq!(second, "second\n", "{case}");
+        }
+        // Both have ended, so the name is free and its file is replaced.
+        o.append = false;
+        let path = SessionLog::create(o).unwrap().finish().unwrap();
+        assert_eq!(path, dir.join("fixed.log"));
+        assert_eq!(fs::read_to_string(path).unwrap(), "");
+        fs::remove_dir_all(dir).unwrap();
+    }
+
+    /// Moving to a new file is the same: the day's or hour's name may be another tab's by then.
+    #[test]
+    fn a_log_that_moves_on_never_empties_one_still_being_written() {
+        let dir = temp("two-turning");
+        let mut o = options(&dir);
+        o.name = "%D".into();
+        o.line_prefix = String::new();
+        o.append = false;
+        o.rotate = LogRotate::Daily;
+        let day = time::macros::datetime!(2026-11-26 12:00:00 UTC);
+        let next = day + time::Duration::days(1);
+        let mut first = SessionLog::create_at(o.clone(), day).unwrap();
+        let mut second = SessionLog::create_at(o, next).unwrap();
+        second.write_at(b"second 1\n", next).unwrap();
+        second.flush().unwrap();
+        first.write_at(b"first\n", next).unwrap();
+        first.flush().unwrap();
+        second.write_at(b"second 2\n", next).unwrap();
+        let (first, second) = (
+            first.finish_at(next).unwrap(),
+            second.finish_at(next).unwrap(),
+        );
+        assert_eq!(fs::read_to_string(first).unwrap(), "first\n");
+        assert_eq!(fs::read_to_string(second).unwrap(), "second 1\nsecond 2\n");
+        fs::remove_dir_all(dir).unwrap();
+    }
+
+    /// Adding to a log with the same name still puts every session in the one file.
+    #[test]
+    fn logs_that_add_still_share_a_file() {
+        let dir = temp("two-adding");
+        let mut o = options(&dir);
+        o.name = "fixed".into();
+        o.line_prefix = String::new();
+        let mut first = SessionLog::create(o.clone()).unwrap();
+        let mut second = SessionLog::create(o).unwrap();
+        first.write(b"first\n").unwrap();
+        second.write(b"second\n").unwrap();
+        assert_eq!(first.finish().unwrap(), second.finish().unwrap());
+        let text = fs::read_to_string(dir.join("fixed.log")).unwrap();
+        assert_eq!(text, "first\nsecond\n");
         fs::remove_dir_all(dir).unwrap();
     }
 
