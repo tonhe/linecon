@@ -108,7 +108,7 @@
   A SecureCRT XML export nested more than 128 levels deep is refused, names and settings longer than 512 bytes are cut, a folder path is held to 512 bytes, and a long ssh config imports in linear time.
 - The SecureCRT passphrase prompt names the import file, reads correctly for one password, does nothing until a passphrase is typed, stays open with "Checking N passwords" while it works, clears its wrong-passphrase message when the field changes, and takes Esc only when it has the keyboard. A skipped prompt comes back with "Decrypt imported passwords" in the palette (#251 to #256).
   A file dropped on the window is refused over 32 MB unread, as File > Import does.
-  Importing a file again asks before adding sessions that are already there (same name, address and user): Skip existing is the default, Import as copies puts them in a numbered folder, and nothing is changed or deleted.
+  Importing a file again asks before adding sessions that are already there (same name, address and user): Skip existing is the default, Import as copies puts them in a numbered folder, and nothing is changed or deleted. A linecon0 session export asks the same way (#1012).
 
 - The legacy toggle now reaches SSH-1-only devices by itself. Auto-reconnect retries real drops only.
 - While a session counts down to reconnect, "Stop retrying" on the card ends the countdown and leaves the tab and its scrollback open. Reconnect turns retrying back on for that tab.

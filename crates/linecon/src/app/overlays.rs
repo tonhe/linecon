@@ -1,5 +1,6 @@
 //! The palette and the questions that sit above everything else.
 
+use super::transfer::PendingImport;
 use super::*;
 
 /// What the palette says beside a theme: whether it is light or dark.
@@ -1505,13 +1506,14 @@ impl App {
 
     /// Asks what to do with sessions an earlier import of the same file already added.
     pub(super) fn import_again_overlay(&mut self, ctx: &egui::Context, chrome: &Chrome) {
-        let Some((result, existing)) = self.pending_import.front() else {
-            return;
+        let names: Vec<&str> = match self.pending_import.front() {
+            Some(PendingImport::Found(result, existing)) => existing
+                .iter()
+                .map(|&i| result.sessions[i].name.as_str())
+                .collect(),
+            Some(PendingImport::Export { here, .. }) => here.iter().map(String::as_str).collect(),
+            None => return,
         };
-        let names: Vec<&str> = existing
-            .iter()
-            .map(|&i| result.sessions[i].name.as_str())
-            .collect();
         let list = match names.as_slice() {
             [one] => format!("{one} is"),
             [a, b] => format!("{a} and {b} are"),
@@ -1552,8 +1554,13 @@ impl App {
         let Some(skip_existing) = decision else {
             return;
         };
-        let Some((mut result, existing)) = self.pending_import.pop_front() else {
-            return;
+        let (mut result, existing) = match self.pending_import.pop_front() {
+            Some(PendingImport::Found(result, existing)) => (result, existing),
+            Some(PendingImport::Export { text, here }) => {
+                self.answer_bundle(&text, here.len(), skip_existing);
+                return;
+            }
+            None => return,
         };
         if skip_existing {
             let n = existing.len();

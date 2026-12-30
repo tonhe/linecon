@@ -25000,3 +25000,57 @@ fn every_tab_stop_in_the_sidebar_is_a_control_with_a_name() {
         assert!(reached_the_end, "{what}: Tab did not get past the sidebar");
     }
 }
+
+/// Imports `export` through the Import chooser.
+fn choose_import(h: &mut Harness<'static, App>, export: &std::path::Path) {
+    let ctx = h.ctx.clone();
+    let app = h.state_mut();
+    app.choose_import_paths_for_test(&[export.to_path_buf()]);
+    app.run_command_for_test(&ctx, crate::app::Command::ImportFiles);
+    h.run();
+}
+
+fn top_folders(h: &Harness<'static, App>) -> Vec<String> {
+    h.state()
+        .config
+        .nodes
+        .iter()
+        .map(|n| n.name().to_string())
+        .collect()
+}
+
+#[test]
+fn a_session_export_imported_again_asks_first() {
+    let export = std::env::temp_dir().join(format!("linecon-reimport-{}.toml", std::process::id()));
+    let mut source = App::new(location());
+    let dc = source.config.add_folder(None, "Datacenter").unwrap();
+    source
+        .config
+        .add_session(Some(dc), "sw1", target("10.0.0.1"))
+        .unwrap();
+    source.choose_export_path_for_test(&export);
+    source.export_sessions_for_test(false);
+
+    let mut h = harness(App::new(location()));
+    choose_import(&mut h, &export);
+    assert_eq!(top_folders(&h), ["Imported sessions"]);
+
+    choose_import(&mut h, &export);
+    h.get_by_label("sw1 is already here. Import it again?");
+    h.get_by_label("Skip existing").click();
+    h.run();
+    assert_eq!(top_folders(&h), ["Imported sessions"]);
+    assert_eq!(
+        h.state().info_for_test(),
+        Some("Nothing new from the session export, 1 already here")
+    );
+
+    choose_import(&mut h, &export);
+    h.get_by_label("Import as copies").click();
+    h.run();
+    assert_eq!(
+        top_folders(&h),
+        ["Imported sessions", "Imported sessions 2"]
+    );
+    std::fs::remove_file(&export).unwrap();
+}
