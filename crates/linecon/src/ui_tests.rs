@@ -7616,6 +7616,34 @@ fn at_200_percent_zoom_the_main_window_settings_and_manager_fit() {
     );
 }
 
+/// Rows marked from the bottom up still move in the order the list has them.
+#[test]
+fn marked_rows_move_in_list_order_not_click_order() {
+    let s = sample();
+    let sw1 = s.core_sw;
+    let sw2 = session_named(&s.app, "core-sw2").unwrap();
+    let mut h = harness(s.app);
+    h.run_steps(3);
+    h.get_by_label("core-sw2").click();
+    h.run_steps(2);
+    h.get_by_label("core-sw1")
+        .click_modifiers(egui::Modifiers::COMMAND);
+    h.run_steps(2);
+    let from = h.get_by_label("core-sw1").rect().center();
+    let to = h.get_by_label("Branch office").rect().center();
+    h.drag_at(from);
+    h.run_steps(2);
+    h.hover_at(to);
+    h.run_steps(2);
+    h.drop_at(to);
+    h.run_steps(3);
+    let config = h.state().config_for_test();
+    let branch = config.ancestors(sw1).unwrap().last().unwrap().id;
+    assert_eq!(config.ancestors(sw2).unwrap().last().unwrap().id, branch);
+    let (first, second) = (config.index_in_parent(sw1), config.index_in_parent(sw2));
+    assert!(first < second, "core-sw1 {first:?}, core-sw2 {second:?}");
+}
+
 #[test]
 fn several_sessions_move_and_delete_together() {
     let s = sample();
