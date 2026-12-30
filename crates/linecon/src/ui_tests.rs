@@ -22560,3 +22560,345 @@ fn a_serial_port_that_would_not_open_offers_enter() {
     });
     assert!(h.query_by_label("Press Enter to try again").is_some());
 }
+
+/// A file on a drive that has stopped answering, stood in for by a named pipe with nobody at
+/// the other end. Opening it waits until `answer`, or gives up so that a test can fail.
+#[cfg(unix)]
+struct StuckFile {
+    path: PathBuf,
+    answer: std::sync::mpsc::Sender<()>,
+    answered: std::sync::Arc<std::sync::atomic::AtomicBool>,
+    gave_up: std::sync::Arc<std::sync::atomic::AtomicBool>,
+    /// What was written to it.
+    text: std::sync::Arc<std::sync::Mutex<String>>,
+}
+
+#[cfg(unix)]
+impl StuckFile {
+    /// `contents` is what reading it gives. Without any it is a file to write.
+    fn new(path: PathBuf, contents: Option<&'static str>) -> Self {
+        use std::sync::atomic::Ordering::SeqCst;
+        let made = std::process::Command::new("mkfifo").arg(&path).status();
+        assert!(made.unwrap().success());
+        let (answer, wait) = std::sync::mpsc::channel::<()>();
+        let stuck = Self {
+            path: path.clone(),
+            answer,
+            answered: Default::default(),
+            gave_up: Default::default(),
+            text: Default::default(),
+        };
+        let (answered, gave_up) = (stuck.answered.clone(), stuck.gave_up.clone());
+        let written = stuck.text.clone();
+        std::thread::spawn(move || {
+            if wait
+                .recv_timeout(std::time::Duration::from_secs(10))
+                .is_err()
+            {
+                gave_up.store(true, SeqCst);
+            }
+            answered.store(true, SeqCst);
+            match contents {
+                Some(contents) => {
+                    let _ = std::fs::write(&path, contents);
+                    // A colour scheme is opened again to copy it.
+                    if path.extension().is_some_and(|e| e == "json") {
+                        std::thread::sleep(std::time::Duration::from_millis(200));
+                        let _ = std::fs::write(&path, contents);
+                    }
+                }
+                None => {
+                    while let Ok(text) = std::fs::read_to_string(&path) {
+                        written.lock().unwrap().push_str(&text);
+                    }
+                }
+            }
+        });
+        stuck
+    }
+
+    fn answer(&self) {
+        let _ = self.answer.send(());
+    }
+
+    fn answered(&self) -> bool {
+        self.answered.load(std::sync::atomic::Ordering::SeqCst)
+    }
+
+    /// Panics if anything waited for the file.
+    #[track_caller]
+    fn nobody_waited(&self) {
+        assert!(
+            !self.gave_up.load(std::sync::atomic::Ordering::SeqCst),
+            "the window waited for the drive"
+        );
+    }
+
+    fn text(&self) -> String {
+        self.text.lock().unwrap().clone()
+    }
+}
+
+const ONE_SSH_HOST: &str = "Host edge1\n  HostName 192.0.2.9\n";
+
+fn drop_files(h: &mut Harness<'static, App>, paths: &[&std::path::Path]) {
+    for path in paths {
+        h.input_mut()
+            .dropped_files
+            .push(std::sync::Arc::new(Dropped(path.to_path_buf())));
+    }
+    h.run_steps(3);
+}
+
+fn info_has(h: &Harness<'static, App>, text: &str) -> bool {
+    h.state().info_for_test().is_some_and(|i| i.contains(text))
+}
+
+/// #864: a drive that has stopped answering must not hold up the window.
+#[cfg(unix)]
+#[test]
+fn a_stuck_import_does_not_hold_up_the_window() {
+    let stuck = StuckFile::new(drop_dir("stuck-import").join("config"), Some(ONE_SSH_HOST));
+    let mut h = harness(App::new(location()));
+    h.run_steps(2);
+    h.state_mut().files_in_background_for_test();
+    drop_files(&mut h, &[&stuck.path]);
+    stuck.nobody_waited();
+    assert!(h.state().info_for_test().is_none());
+    stuck.answer();
+    step_until(&mut h, "never imported", |h| {
+        info_has(h, "Imported 1 session")
+    });
+}
+
+#[cfg(unix)]
+#[test]
+fn a_stuck_colour_scheme_does_not_hold_up_the_window() {
+    let stuck = StuckFile::new(
+        drop_dir("stuck-theme").join("Campbell.json"),
+        Some(CAMPBELL_SCHEME),
+    );
+    let mut h = harness(App::new(location()));
+    h.run_steps(2);
+    h.state_mut().files_in_background_for_test();
+    drop_files(&mut h, &[&stuck.path]);
+    stuck.nobody_waited();
+    assert!(h.state().error_for_test().is_none());
+    stuck.answer();
+    // A pipe can be read but not copied, so this one ends in an error.
+    step_until(&mut h, "never read", |h| {
+        h.state().error_for_test().is_some()
+    });
+}
+
+#[cfg(unix)]
+#[test]
+fn a_stuck_export_does_not_hold_up_the_window() {
+    let stuck = StuckFile::new(drop_dir("stuck-export").join("out.toml"), None);
+    let mut h = harness(sample().app);
+    h.run_steps(2);
+    h.state_mut().files_in_background_for_test();
+    h.state_mut().choose_export_path_for_test(&stuck.path);
+    h.state_mut().export_sessions_for_test(false);
+    h.run_steps(3);
+    stuck.nobody_waited();
+    assert!(!info_has(&h, "Exported"), "said so before it was written");
+    // The export holds the sessions as they were when it was asked for.
+    h.state_mut()
+        .config
+        .add_session(None, "late-sw", target("192.0.2.7"))
+        .unwrap();
+    stuck.answer();
+    step_until(&mut h, "never exported", |h| info_has(h, "Exported to"));
+    step_until(&mut h, "never written", |_| {
+        stuck.text().contains("core-sw1")
+    });
+    assert!(!stuck.text().contains("late-sw"));
+}
+
+#[cfg(unix)]
+#[test]
+fn a_stuck_snippet_export_does_not_hold_up_the_window() {
+    let stuck = StuckFile::new(drop_dir("stuck-snippets").join("out.toml"), None);
+    let mut h = harness(App::new(location()));
+    h.run_steps(2);
+    h.state_mut().config.snippets = vec![snippet("show ver")];
+    h.state_mut().files_in_background_for_test();
+    h.state_mut().export_snippets_to_for_test(&stuck.path);
+    h.run_steps(3);
+    stuck.nobody_waited();
+    stuck.answer();
+    step_until(&mut h, "never exported", |h| {
+        info_has(h, "Exported 1 snippet")
+    });
+}
+
+/// Two exports to one file: it ends up holding the last one asked for.
+#[cfg(unix)]
+#[test]
+fn exports_to_one_file_are_written_in_order() {
+    let stuck = StuckFile::new(drop_dir("export-twice").join("out.toml"), None);
+    let mut h = harness(sample().app);
+    h.run_steps(2);
+    h.state_mut().files_in_background_for_test();
+    h.state_mut().choose_export_path_for_test(&stuck.path);
+    h.state_mut().export_sessions_for_test(false);
+    h.state_mut()
+        .config
+        .add_session(None, "late-sw", target("192.0.2.7"))
+        .unwrap();
+    h.state_mut().choose_export_path_for_test(&stuck.path);
+    h.state_mut().export_sessions_for_test(false);
+    h.run_steps(3);
+    stuck.nobody_waited();
+    stuck.answer();
+    step_until(&mut h, "never written twice", |_| {
+        stuck.text().matches("core-sw1").count() >= 2 && stuck.text().contains("late-sw")
+    });
+    let text = stuck.text();
+    assert_eq!(text.matches("late-sw").count(), 1);
+    // Only the second export has it, at its end.
+    assert!(text.rfind("late-sw") > text.rfind("core-sw1"), "{text}");
+}
+
+/// Files dropped together keep their order and get one report, however slow the first is.
+/// A file dropped later does not wait for them.
+#[cfg(unix)]
+#[test]
+fn a_stuck_file_keeps_its_place_in_the_drop() {
+    let dir = drop_dir("stuck-order");
+    let stuck = StuckFile::new(dir.join("config"), Some(ONE_SSH_HOST));
+    let theme = dir.join("Campbell.json");
+    std::fs::write(&theme, CAMPBELL_SCHEME).unwrap();
+    let other = dir.join("other");
+    std::fs::write(
+        &other,
+        "Host a\n  HostName 192.0.2.1\nHost b\n  HostName 192.0.2.2\n",
+    )
+    .unwrap();
+    let mut h = harness(App::new(location()));
+    h.run_steps(2);
+    h.state_mut().files_in_background_for_test();
+    drop_files(&mut h, &[&stuck.path, &theme]);
+    stuck.nobody_waited();
+    assert!(h.state().info_for_test().is_none());
+
+    drop_files(&mut h, &[&other]);
+    step_until(&mut h, "the second drop waited", |h| {
+        info_has(h, "Imported 2 sessions")
+    });
+    stuck.nobody_waited();
+
+    stuck.answer();
+    step_until(&mut h, "never imported", |h| {
+        info_has(h, "Imported 1 session ")
+    });
+    let info = h.state().info_for_test().unwrap().to_string();
+    assert!(
+        info.find("Imported 1 session").unwrap() < info.find("Added the theme").unwrap(),
+        "{info}"
+    );
+}
+
+/// The program waits for an export under way before it stops.
+#[cfg(unix)]
+#[test]
+fn quitting_waits_for_an_export() {
+    let stuck = StuckFile::new(drop_dir("stuck-quit").join("out.toml"), None);
+    let mut h = harness(sample().app);
+    h.run_steps(2);
+    h.state_mut().files_in_background_for_test();
+    h.state_mut().choose_export_path_for_test(&stuck.path);
+    h.state_mut().export_sessions_for_test(false);
+    h.run_steps(3);
+    stuck.nobody_waited();
+    let answer = stuck.answer.clone();
+    std::thread::spawn(move || {
+        std::thread::sleep(std::time::Duration::from_millis(300));
+        let _ = answer.send(());
+    });
+    h.state_mut().save_before_exit();
+    assert!(
+        stuck.answered(),
+        "the program stopped before the export was written"
+    );
+}
+
+/// Whether a dropped file is a folder is not known until its drive answers.
+#[test]
+fn a_drop_on_a_file_browser_does_not_wait_for_the_drive() {
+    let file = drop_dir("browser-drop").join("running-config.txt");
+    std::fs::write(&file, "hostname a").unwrap();
+    let question = "Replace running-config.txt on the device?";
+    let stalled = || {
+        let mut h = files_harness();
+        h.state_mut().files_in_background_for_test();
+        h.state_mut().stall_file_jobs_for_test(true);
+        drop_files(&mut h, &[&file]);
+        assert!(
+            h.query_by_label_contains(question).is_none(),
+            "the window asked the drive itself"
+        );
+        h
+    };
+
+    let mut h = stalled();
+    h.state_mut().stall_file_jobs_for_test(false);
+    step_until(&mut h, "never asked", |h| {
+        h.query_by_label_contains(question).is_some()
+    });
+
+    // The browser shows another folder by the time the answer comes.
+    let mut h = stalled();
+    h.state_mut().files_pane_browse("/var/tmp");
+    h.state_mut().stall_file_jobs_for_test(false);
+    step_until(&mut h, "said nothing", |h| {
+        h.state().files_pane_error().is_some()
+    });
+    assert_eq!(
+        h.state().files_pane_error().as_deref(),
+        Some("running-config.txt was not uploaded because the folder changed. Drop it again.")
+    );
+    assert!(h.query_by_label_contains(question).is_none());
+}
+
+/// A drop on a file browser whose tab has closed since is neither uploaded nor imported.
+#[test]
+fn a_drop_on_a_closed_file_browser_does_nothing() {
+    let dir = drop_dir("browser-closed");
+    let file = dir.join("config");
+    std::fs::write(&file, ONE_SSH_HOST).unwrap();
+    let mut h = files_harness();
+    h.state_mut().files_in_background_for_test();
+    h.state_mut().stall_file_jobs_for_test(true);
+    drop_files(&mut h, &[&file]);
+    h.state_mut().close_tab_for_test(0);
+    h.run_steps(2);
+    h.state_mut().stall_file_jobs_for_test(false);
+    step_until(&mut h, "never answered", |h| {
+        h.state().file_jobs_idle_for_test()
+    });
+    h.run_steps(2);
+    assert!(h.state().info_for_test().is_none());
+    assert!(h.state().error_for_test().is_none());
+    let names = format!("{:?}", h.state().config.nodes);
+    assert!(!names.contains("edge1"));
+}
+
+/// The hint goes by a held file's name until its drive says whether it is a folder.
+#[test]
+fn the_drop_hint_does_not_wait_for_the_drive() {
+    let dir = drop_dir("held-folder");
+    let mut h = files_harness();
+    h.state_mut().files_in_background_for_test();
+    h.state_mut().stall_file_jobs_for_test(true);
+    hover(&mut h, dir.to_str());
+    assert!(
+        h.query_by_label_contains("Upload to").is_some(),
+        "the window asked the drive itself"
+    );
+    h.state_mut().stall_file_jobs_for_test(false);
+    step_until(&mut h, "never learned it is a folder", |h| {
+        h.query_by_label("Folders can't be uploaded yet").is_some()
+    });
+}

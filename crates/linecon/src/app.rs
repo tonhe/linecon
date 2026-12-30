@@ -37,6 +37,7 @@ use crate::update;
 mod agent;
 mod cards;
 mod closed_tabs;
+mod file_jobs;
 pub(crate) mod files;
 mod imported_passwords;
 mod inspector;
@@ -79,6 +80,9 @@ mod windows;
 use windows::{focus_gained, pressed_in, DropTarget, TabDrag};
 
 pub type PaneId = u64;
+
+/// How long quitting waits for exports still being written.
+const EXPORT_WAIT: Duration = Duration::from_secs(10);
 
 /// How far one key press moves a divider, as a share of its split.
 const DIVIDER_STEP: f32 = 0.05;
@@ -657,6 +661,7 @@ pub struct App {
     /// The clock time of the first save that failed since one worked, as `14:02`.
     unsaved_since: Option<String>,
     saver: saver::Saver,
+    file_jobs: file_jobs::FileJobs,
     /// Held for as long as this window owns the config folder.
     _instance_lock: Option<InstanceLock>,
     /// Another window owns the settings, so this one cannot save.
@@ -1215,6 +1220,7 @@ impl App {
             last_failed_save: None,
             unsaved_since: None,
             saver: saver::Saver::default(),
+            file_jobs: file_jobs::FileJobs::default(),
             _instance_lock: instance_lock.flatten(),
             held_elsewhere,
             reload_waiting: false,
@@ -2490,15 +2496,10 @@ impl App {
             Command::ImportSshConfig => {
                 let path =
                     directories::BaseDirs::new().map(|d| d.home_dir().join(".ssh").join("config"));
-                match path.map(|p| {
-                    linecon_config::import::read_limited(&p)
-                        .map_err(|e| format!("{}: {e}", p.display()))
-                }) {
-                    Some(Ok(data)) => {
-                        let text = linecon_config::import::decode_text(&data);
-                        self.finish_import(linecon_config::import::parse_ssh_config(&text));
-                    }
-                    Some(Err(e)) => self.error = Some(e),
+                match path {
+                    Some(path) => self.start_file_job(move || {
+                        file_jobs::Done::SshConfig(file_jobs::read_ssh_config(&path))
+                    }),
                     None => self.error = Some("no home directory".to_string()),
                 }
             }
@@ -2779,8 +2780,11 @@ impl App {
     }
 
     pub fn save_before_exit(&mut self) {
+        self.take_file_jobs();
         self.save_now();
         self.save_remembered();
+        self.file_jobs
+            .wait_for_exports(Instant::now() + EXPORT_WAIT);
     }
 
     /// Draws everything. Separate from the eframe trait so tests can drive it.
@@ -2873,6 +2877,7 @@ impl App {
         }
         self.commit_logins();
         self.sync_agent_server(ctx);
+        self.take_file_jobs();
         self.poll_imported_passwords();
         self.poll_updates();
         self.save_after_pause(ctx);
@@ -2925,6 +2930,7 @@ impl App {
             // A command may have moved a tab out, which makes the new window current.
             self.current = 0;
         }
+        self.take_file_jobs();
         self.import_dropped_themes(&ctx);
         self.show_drop_hint(&ctx, &chrome);
         self.continue_reopening();
