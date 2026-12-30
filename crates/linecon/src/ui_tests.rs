@@ -23209,3 +23209,46 @@ fn cancel_transfer_from_the_keyboard_never_reaches_the_device() {
         }
     }
 }
+
+/// A transfer that ends while the panel is out of sight does not move the keyboard from the
+/// terminal to the panel when it comes back into view.
+#[test]
+fn a_transfer_that_ends_out_of_sight_leaves_the_keyboard_on_the_terminal() {
+    for lost in [false, true] {
+        let mut app = two_tabs();
+        let pane = crate::sftp_pane::SftpPane::demo("/home/netops", Vec::new());
+        let state = pane.state.clone();
+        state.lock().unwrap().progress = Some(crate::sftp_pane::Progress {
+            name: "image.bin".into(),
+            done: 10,
+            total: Some(100),
+            ..Default::default()
+        });
+        app.demo_files(pane);
+        let mut h = harness(app);
+        h.run_steps(3);
+        h.get_by_label("Cancel transfer").focus();
+        h.run_steps(3);
+        // Another tab in front, where the keyboard is the terminal's.
+        let ctx = h.ctx.clone();
+        h.state_mut()
+            .run_command_for_test(&ctx, crate::app::Command::NextTab);
+        h.run_steps(3);
+        assert!(h.query_by_label("Cancel transfer").is_none());
+        {
+            let mut s = state.lock().unwrap();
+            s.progress = None;
+            if lost {
+                s.connected = false;
+                s.error = Some("The connection was lost: gone".to_string());
+            }
+        }
+        h.run_steps(3);
+        h.state_mut()
+            .run_command_for_test(&ctx, crate::app::Command::NextTab);
+        h.run_steps(4);
+        h.event(egui::Event::Text("y".into()));
+        h.run_steps(2);
+        assert_eq!(h.state().focused_sent_for_test(), b"y", "lost={lost}");
+    }
+}

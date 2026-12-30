@@ -261,7 +261,7 @@ pub(super) fn files_body(ui: &mut Ui, pane: super::PaneId, sftp: &mut SftpPane, 
         } else if error.is_some() {
             let retry = ui.button("Try again");
             // Lost under the "Cancel transfer" button: the keyboard stays in the panel.
-            if std::mem::take(&mut sftp.cancel_focused) {
+            if sftp.take_cancel_focus(ui.ctx().cumulative_pass_nr()) {
                 retry.request_focus();
             }
             sftp.retry |= retry.clicked();
@@ -286,7 +286,7 @@ pub(super) fn files_body(ui: &mut Ui, pane: super::PaneId, sftp: &mut SftpPane, 
     }
     let short = ui.available_height() < SHORT_PANEL;
     // A transfer that ended took its button with it: the list gets the keyboard.
-    if progress.is_none() && std::mem::take(&mut sftp.cancel_focused) {
+    if progress.is_none() && sftp.take_cancel_focus(ui.ctx().cumulative_pass_nr()) {
         sftp.focus_list = true;
     }
     let listing = Listing {
@@ -391,7 +391,7 @@ fn transfer_progress(
     let button = ui
         .scope_builder(egui::UiBuilder::new().scope_id(id), |ui| ui.button(label))
         .inner;
-    sftp.cancel_focused = button.has_focus();
+    sftp.cancel_focused = button.has_focus().then(|| ui.ctx().cumulative_pass_nr());
     if button.clicked() && !cancelling {
         sftp.cancel_transfer();
     }
