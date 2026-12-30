@@ -3403,6 +3403,8 @@ fn a_winget_copy_is_told_the_upgrade_command_and_never_offered_an_install() {
     h.run_steps(3);
     h.get_by_role_and_label(egui::accesskit::Role::Label, "linecon0 0.0.9 is available");
     h.get_by_label_contains("winget upgrade tonhe.linecon0");
+    // A release reaches winget days after GitHub, when the command finds nothing yet.
+    h.get_by_label_contains("winget can take a few days to have it.");
     assert!(h.query_by_label("Update").is_none());
 }
 

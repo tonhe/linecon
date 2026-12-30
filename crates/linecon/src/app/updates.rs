@@ -274,7 +274,8 @@ impl App {
                 format!("linecon0 {} is available", offer.version),
                 format!(
                     "You are on {}. winget installed this copy, so run \
-                     `winget upgrade tonhe.linecon0` to update it.",
+                     `winget upgrade tonhe.linecon0` to update it. winget can take a few days to \
+                     have it.",
                     linecon_engine::VERSION
                 ),
             ),
