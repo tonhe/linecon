@@ -1508,99 +1508,167 @@ fn file_browser_lists_entries_only_when_opened() {
     screenshot(&mut h, "files");
 }
 
+/// The legacy SSH server in a container of its own, removed on drop.
+struct FilesServer {
+    name: String,
+    port: u16,
+}
+
+impl Drop for FilesServer {
+    fn drop(&mut self) {
+        let _ = std::process::Command::new("docker")
+            .args(["rm", "-f", &self.name])
+            .output();
+    }
+}
+
+impl FilesServer {
+    /// `None`, with a line saying so, where there is no container runtime.
+    fn start(tag: &str) -> Option<Self> {
+        let docker = |args: &[&str]| -> Option<String> {
+            let out = std::process::Command::new("docker")
+                .args(args)
+                .output()
+                .ok()?;
+            out.status
+                .success()
+                .then(|| String::from_utf8_lossy(&out.stdout).trim().to_string())
+        };
+        let context = concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/../../tests/docker/legacy-sshd"
+        );
+        let name = format!("linecon-{tag}-{}", std::process::id());
+        let started =
+            docker(&["build", "-q", "-t", "linecon-legacy-sshd", context]).and_then(|_| {
+                docker(&[
+                    "run",
+                    "-d",
+                    "--rm",
+                    "--name",
+                    &name,
+                    "-P",
+                    "linecon-legacy-sshd",
+                ])
+            });
+        if started.is_none() {
+            assert!(
+                std::env::var_os("LINECON_REQUIRE_DOCKER").is_none(),
+                "Docker is required here"
+            );
+            eprintln!("SKIPPED: no container runtime");
+            return None;
+        }
+        let mut server = Self { name, port: 0 };
+        server.port = docker(&["port", &server.name, "2201"])
+            .unwrap()
+            .lines()
+            .next()
+            .unwrap()
+            .rsplit(':')
+            .next()
+            .unwrap()
+            .parse()
+            .unwrap();
+        std::thread::sleep(std::time::Duration::from_secs(1));
+        Some(server)
+    }
+
+    /// A file browser on this server, connected and showing the home folder.
+    fn browser(&self) -> crate::sftp_pane::SftpPane {
+        let mut settings = linecon_engine::settings::Settings::ssh("127.0.0.1", self.port, "lab");
+        settings.algorithms(&AlgorithmPolicy::legacy());
+        let mut pane = crate::sftp_pane::SftpPane::open(
+            settings,
+            Some(std::sync::Arc::new(|| {
+                Some(zeroize::Zeroizing::new("lab-password".to_string()))
+            })),
+            None,
+            true,
+            false,
+            std::sync::Arc::new(|| {}),
+        );
+        browser_settles(&mut pane);
+        assert_eq!(pane.current_path(), "/home/lab");
+        pane
+    }
+}
+
+/// Waits until the file browser has nothing left to do, accepting the host key on the way.
+fn browser_settles(pane: &mut crate::sftp_pane::SftpPane) {
+    use crate::sftp_pane::Question;
+    let mut patience = crate::test_wait::Patience::new(std::time::Duration::from_secs(30));
+    loop {
+        assert!(patience.left(), "the browser never settled");
+        let question = pane.state.lock().unwrap().question.clone();
+        match question {
+            Some(Question::HostKey(_)) => pane.answer_host_key(HostKeyVerdict::AcceptOnce),
+            Some(Question::Prompt(p)) => panic!("asked despite a saved password: {p:?}"),
+            None => {}
+        }
+        let s = pane.state.lock().unwrap();
+        if !s.busy && (s.connected || s.error.is_some()) {
+            assert_eq!(s.error, None);
+            return;
+        }
+        drop(s);
+        std::thread::sleep(std::time::Duration::from_millis(20));
+    }
+}
+
+/// Two tabs fetching files of the same name at the same time each keep their own.
+#[test]
+fn two_tabs_downloading_the_same_name_keep_both_files() {
+    let Some(server) = FilesServer::start("two-tabs") else {
+        return;
+    };
+    let dir = std::env::temp_dir().join(format!("linecon-two-tabs-{}", std::process::id()));
+    let into = dir.join("downloads");
+    std::fs::create_dir_all(&into).unwrap();
+    // Big enough that the first is still running when the second starts.
+    let content = |byte: u8| vec![byte; 24 * 1024 * 1024];
+    let mut tabs: Vec<_> = b"ab"
+        .iter()
+        .map(|&byte| {
+            let mut pane = server.browser();
+            let folder = char::from(byte).to_string();
+            pane.mkdir(&folder);
+            browser_settles(&mut pane);
+            pane.list(&format!("/home/lab/{folder}"));
+            browser_settles(&mut pane);
+            let local = dir.join("startup.cfg");
+            std::fs::write(&local, content(byte)).unwrap();
+            pane.upload(&local);
+            browser_settles(&mut pane);
+            pane
+        })
+        .collect();
+    for pane in &tabs {
+        pane.download("startup.cfg", &into);
+    }
+    for pane in &mut tabs {
+        browser_settles(pane);
+    }
+    let mut saved: Vec<Vec<u8>> = std::fs::read_dir(&into)
+        .unwrap()
+        .map(|f| std::fs::read(f.unwrap().path()).unwrap())
+        .collect();
+    saved.sort();
+    assert_eq!(saved.len(), 2, "a download was lost");
+    assert!(saved[0] == content(b'a'), "the first file is not whole");
+    assert!(saved[1] == content(b'b'), "the second file is not whole");
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
 /// The worker end to end: connect on the session's settings, then move a file
 /// each way using the same calls the panel makes.
 #[test]
 fn file_browser_moves_files_against_the_legacy_server() {
-    use crate::sftp_pane::{Question, SftpPane};
-    use linecon_engine::HostKeyVerdict;
-    use std::process::Command;
-    use std::sync::Arc;
-    use std::time::Duration;
-    use zeroize::Zeroizing;
-
-    let docker = |args: &[&str]| -> Option<String> {
-        let out = Command::new("docker").args(args).output().ok()?;
-        out.status
-            .success()
-            .then(|| String::from_utf8_lossy(&out.stdout).trim().to_string())
-    };
-    let context = concat!(
-        env!("CARGO_MANIFEST_DIR"),
-        "/../../tests/docker/legacy-sshd"
-    );
-    let name = format!("linecon-files-{}", std::process::id());
-    let started = docker(&["build", "-q", "-t", "linecon-legacy-sshd", context]).and_then(|_| {
-        docker(&[
-            "run",
-            "-d",
-            "--rm",
-            "--name",
-            &name,
-            "-P",
-            "linecon-legacy-sshd",
-        ])
-    });
-    if started.is_none() {
-        assert!(
-            std::env::var_os("LINECON_REQUIRE_DOCKER").is_none(),
-            "Docker is required here"
-        );
-        eprintln!("SKIPPED: no container runtime");
+    let Some(server) = FilesServer::start("files") else {
         return;
-    }
-    struct Stop<'a>(&'a str);
-    impl Drop for Stop<'_> {
-        fn drop(&mut self) {
-            let _ = Command::new("docker").args(["rm", "-f", self.0]).output();
-        }
-    }
-    let _stop = Stop(&name);
-    let port: u16 = docker(&["port", &name, "2201"])
-        .unwrap()
-        .lines()
-        .next()
-        .unwrap()
-        .rsplit(':')
-        .next()
-        .unwrap()
-        .parse()
-        .unwrap();
-    std::thread::sleep(Duration::from_secs(1));
-
-    let mut settings = linecon_engine::settings::Settings::ssh("127.0.0.1", port, "lab");
-    settings.algorithms(&AlgorithmPolicy::legacy());
-    let mut pane = SftpPane::open(
-        settings,
-        Some(Arc::new(|| {
-            Some(Zeroizing::new("lab-password".to_string()))
-        })),
-        None,
-        true,
-        false,
-        Arc::new(|| {}),
-    );
-    let wait_idle = |pane: &mut SftpPane| {
-        let mut patience = crate::test_wait::Patience::new(Duration::from_secs(30));
-        loop {
-            assert!(patience.left(), "the browser never settled");
-            let question = pane.state.lock().unwrap().question.clone();
-            match question {
-                Some(Question::HostKey(_)) => pane.answer_host_key(HostKeyVerdict::AcceptOnce),
-                Some(Question::Prompt(p)) => panic!("asked despite a saved password: {p:?}"),
-                None => {}
-            }
-            let s = pane.state.lock().unwrap();
-            if !s.busy && (s.connected || s.error.is_some()) {
-                assert_eq!(s.error, None);
-                return;
-            }
-            drop(s);
-            std::thread::sleep(Duration::from_millis(20));
-        }
     };
-    wait_idle(&mut pane);
-    assert_eq!(pane.current_path(), "/home/lab");
+    let mut pane = server.browser();
+    let wait_idle = browser_settles;
 
     let dir = std::env::temp_dir().join(format!("linecon-files-{}", std::process::id()));
     std::fs::create_dir_all(&dir).unwrap();
@@ -1621,6 +1689,32 @@ fn file_browser_moves_files_against_the_legacy_server() {
     assert!(std::fs::read(downloads.join("config.bin")).unwrap() == content);
     assert!(std::fs::read(downloads.join("config (1).bin")).unwrap() == content);
     assert!(!downloads.join("config.bin.part").exists());
+
+    // Asked for twice before the first has started, both are kept.
+    let both = dir.join("both");
+    std::fs::create_dir_all(&both).unwrap();
+    pane.download("config.bin", &both);
+    pane.download("config.bin", &both);
+    // The browser shows as idle between the two, so wait for what comes after them.
+    pane.mkdir("after");
+    let mut patience = crate::test_wait::Patience::new(std::time::Duration::from_secs(30));
+    while !pane
+        .state
+        .lock()
+        .unwrap()
+        .entries
+        .iter()
+        .any(|e| e.name == "after")
+    {
+        assert!(patience.left(), "the downloads never finished");
+        std::thread::sleep(std::time::Duration::from_millis(20));
+    }
+    wait_idle(&mut pane);
+    assert!(std::fs::read(both.join("config.bin")).unwrap() == content);
+    assert!(
+        both.join("config (1).bin").exists(),
+        "the second download replaced the first"
+    );
 
     // A folder with a file and a nested folder with a file comes down whole.
     pane.mkdir("tree");
@@ -7595,7 +7689,6 @@ fn at_200_percent_in_the_smallest_window_every_menu_is_reachable() {
 }
 
 /// The menu bar button with this title.
-#[cfg(not(target_os = "macos"))]
 fn off_tab_row_menu<'h>(h: &'h Harness<'static, App>, title: &'h str) -> egui_kittest::Node<'h> {
     h.get_by_role_and_label(egui::accesskit::Role::Button, title)
 }
@@ -7800,6 +7893,26 @@ fn several_sessions_move_and_delete_together() {
         assert!(config.find(gone).is_none());
     }
     assert!(config.find(sw2).is_some(), "outside the range");
+}
+
+/// A folder marked with a row inside it goes as a whole, so the question has to name the
+/// folder, whichever of the two Delete was pressed on.
+#[test]
+fn the_delete_question_names_the_folder_a_marked_row_goes_with() {
+    let s = sample();
+    let mut h = harness(s.app);
+    h.run_steps(3);
+    // Twice, so the folder is selected and still open.
+    for _ in 0..2 {
+        h.get_by_label("Core switches").click();
+        h.run_steps(30);
+    }
+    h.get_by_label("core-sw1")
+        .click_modifiers(egui::Modifiers::SHIFT);
+    h.run_steps(2);
+    h.key_press(egui::Key::Delete);
+    h.run_steps(3);
+    h.get_by_label("Delete Core switches and the 2 sessions in it?");
 }
 
 #[test]
@@ -23951,6 +24064,122 @@ fn a_bell_rung_while_the_window_is_minimized_still_sounds() {
     assert_eq!(h.state().bell_sounds_for_test(), 1);
 }
 
+/// Runs what eframe runs while the main window is minimized, which is the app's logic and no
+/// ui. Returns what that asked of the main window.
+fn tick_minimized(
+    h: &mut Harness<'_, App>,
+    events: Vec<egui::ViewportEvent>,
+) -> Vec<egui::ViewportCommand> {
+    let mut input = egui::RawInput::default();
+    let info = input.viewports.entry(egui::ViewportId::ROOT).or_default();
+    info.minimized = Some(true);
+    info.focused = Some(false);
+    info.events = events;
+    input.focused = false;
+    let ctx = h.ctx.clone();
+    let app = h.state_mut();
+    let mut output = ctx.run_logic(&input, |ctx| app.tick_while_hidden(ctx));
+    output
+        .viewport_commands
+        .remove(&egui::ViewportId::ROOT)
+        .unwrap_or_default()
+}
+
+/// Close on the taskbar reaches a minimized window. It asks about connected sessions as the
+/// window's own close button does, and the window opens again to show the question.
+#[test]
+fn closing_a_minimized_window_asks_about_connected_sessions() {
+    let mut h = harness(App::new(location()));
+    h.run_steps(3);
+    h.state_mut().add_demo_tab("core-sw1", None, b"ready\r\n");
+    h.state_mut().set_all_live_for_test();
+    h.run_steps(2);
+    let asked = tick_minimized(&mut h, vec![egui::ViewportEvent::Close]);
+    assert!(
+        asked.contains(&egui::ViewportCommand::CancelClose),
+        "{asked:?}"
+    );
+    assert!(h.state().close_ask_pending_for_test());
+    assert!(
+        asked.contains(&egui::ViewportCommand::Minimized(false)),
+        "{asked:?}"
+    );
+}
+
+#[test]
+fn closing_a_minimized_window_asks_when_the_settings_could_not_be_saved() {
+    let (app, _place) = app_that_cannot_save();
+    let mut h = harness(app);
+    h.run_steps(2);
+    let asked = tick_minimized(&mut h, vec![egui::ViewportEvent::Close]);
+    assert!(
+        asked.contains(&egui::ViewportCommand::CancelClose),
+        "{asked:?}"
+    );
+    assert!(h.state().unsaved_ask_pending_for_test());
+    assert!(
+        asked.contains(&egui::ViewportCommand::Minimized(false)),
+        "{asked:?}"
+    );
+}
+
+/// With nothing to lose there is no question, so the window stays down and the app closes.
+#[test]
+fn closing_a_minimized_window_with_nothing_connected_just_closes() {
+    let mut h = harness(App::new(location()));
+    h.run_steps(3);
+    let asked = tick_minimized(&mut h, vec![egui::ViewportEvent::Close]);
+    assert!(asked.is_empty(), "{asked:?}");
+    assert!(!h.state().close_ask_pending_for_test());
+}
+
+/// The macOS menu bar still works while the window is minimized.
+#[test]
+fn quit_from_the_menu_bar_works_while_the_window_is_minimized() {
+    let mut h = harness(App::new(location()));
+    h.run_steps(3);
+    crate::native_menu::choose_for_test(crate::app::Command::Quit);
+    let asked = tick_minimized(&mut h, Vec::new());
+    assert!(h.state().quitting_for_test());
+    assert_eq!(asked, [egui::ViewportCommand::Close]);
+}
+
+#[test]
+fn quit_from_the_menu_bar_opens_a_minimized_window_to_ask() {
+    let mut h = harness(App::new(location()));
+    h.run_steps(3);
+    h.state_mut().add_demo_tab("core-sw1", None, b"ready\r\n");
+    h.state_mut().set_all_live_for_test();
+    h.run_steps(2);
+    crate::native_menu::choose_for_test(crate::app::Command::Quit);
+    let asked = tick_minimized(&mut h, Vec::new());
+    assert!(!h.state().quitting_for_test());
+    assert!(h.state().close_ask_pending_for_test());
+    assert!(
+        asked.contains(&egui::ViewportCommand::Minimized(false)),
+        "{asked:?}"
+    );
+}
+
+/// Every other command shows its result in the window, so the window opens and the command
+/// runs once, in the first frame drawn.
+#[test]
+fn a_menu_bar_command_opens_a_minimized_window_and_runs_once() {
+    let mut h = harness(App::new(location()));
+    h.run_steps(3);
+    crate::native_menu::choose_for_test(crate::app::Command::About);
+    let asked = tick_minimized(&mut h, Vec::new());
+    assert!(
+        asked.contains(&egui::ViewportCommand::Minimized(false)),
+        "{asked:?}"
+    );
+    assert!(tick_minimized(&mut h, Vec::new()).is_empty());
+    h.run_steps(3);
+    h.get_by_label("Close").click();
+    h.run_steps(3);
+    assert!(h.query_by_label("Close").is_none());
+}
+
 /// A zoomed pane hides the rest of its split, so their bells mark the tab like any other
 /// pane out of sight.
 #[test]
@@ -24701,6 +24930,7 @@ fn remembered_host_keys_are_named_and_searched_by_type() {
     h.run_steps(3);
     h.get_by_label("SSH").click();
     h.run_steps(3);
+    wait_for_label(&mut h, "RSA SHA256:");
     h.get_by_label_contains("RSA SHA256:");
     h.get_by_label_contains("ED25519 SHA256:");
     h.get_by_label_contains("ECDSA 384 ");
@@ -24874,6 +25104,7 @@ fn tab_goes_round_the_forget_host_key_question() {
     h.run_steps(3);
     h.get_all_by_label("SSH").next().unwrap().click();
     h.run_steps(3);
+    wait_for_label(&mut h, "Forget host key");
     h.get_by_label("Forget host key").scroll_to_me();
     h.run();
     h.get_by_label("Forget host key").click();
@@ -25137,4 +25368,453 @@ fn every_tab_stop_in_the_sidebar_is_a_control_with_a_name() {
         }
         assert!(reached_the_end, "{what}: Tab did not get past the sidebar");
     }
+}
+
+/// A menu with more items than the window is tall scrolls, so that its last item can still be
+/// reached with the mouse: in the menu row, on the terminal, on a tab and on a sidebar row.
+#[test]
+fn a_menu_taller_than_the_window_scrolls_to_its_last_item() {
+    let mut cut_off = Vec::new();
+    for (menu, last) in [
+        ("Session", "Previous Pane"),
+        ("File", "Quit"),
+        ("View", "Session Settings"),
+        ("terminal", "Move Pane to New Tab"),
+        ("tab", "Move Pane to New Tab"),
+        ("sidebar", "Delete"),
+    ] {
+        if cfg!(target_os = "macos") && menu != "terminal" && menu != "tab" && menu != "sidebar" {
+            continue;
+        }
+        let s = sample();
+        let core_sw = s.core_sw;
+        let mut app = s.app;
+        app.add_demo_tab("core-sw1", Some(core_sw), b"core-sw1# ");
+        // The sidebar needs the width; every menu is tried at the smallest height.
+        let width = if menu == "sidebar" { 800.0 } else { 420.0 };
+        let screen = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(width, 260.0));
+        let mut h = Harness::builder()
+            .with_size(screen.size())
+            .with_max_steps(8)
+            .build_ui_state(|ui, app: &mut App| app.show(ui), app);
+        h.run_steps(3);
+        match menu {
+            "terminal" => right_click_terminal_with(&mut h, egui::Modifiers::COMMAND),
+            "tab" => {
+                let at = h.get_by_label_contains("core-sw1, ").rect().center();
+                h.hover_at(at);
+                h.run_steps(2);
+                secondary_click_at(&mut h, at, egui::Modifiers::NONE);
+            }
+            "sidebar" => {
+                let at = h.get_by_label("Core switches").rect().center();
+                h.hover_at(at);
+                h.run_steps(2);
+                secondary_click_at(&mut h, at, egui::Modifiers::NONE);
+            }
+            title => off_tab_row_menu(&h, title).click(),
+        }
+        h.run_steps(4);
+        let item = |h: &Harness<'static, App>| {
+            h.query_all_by_label_contains(last)
+                .last()
+                .unwrap_or_else(|| panic!("the {menu} menu has no {last:?}"))
+                .rect()
+        };
+        let at = item(&h);
+        h.hover_at(egui::pos2(at.center().x, 130.0));
+        h.run_steps(2);
+        h.event(egui::Event::MouseWheel {
+            unit: egui::MouseWheelUnit::Point,
+            delta: egui::vec2(0.0, -2000.0),
+            phase: egui::TouchPhase::Move,
+            modifiers: egui::Modifiers::NONE,
+            source: egui::MouseWheelSource::Unknown,
+        });
+        h.run_steps(30);
+        let at = item(&h);
+        if !screen.contains_rect(at) {
+            cut_off.push(format!("{menu}: {last} at {at:?}"));
+        }
+    }
+    assert!(cut_off.is_empty(), "out of the window: {cut_off:#?}");
+}
+
+/// The window sizes the menu tests below try: the default, a small one and the smallest, then
+/// the smallest with everything twice as large.
+#[cfg(not(target_os = "macos"))]
+const MENU_TEST_SIZES: [(egui::Vec2, f32); 4] = [
+    (egui::vec2(1100.0, 720.0), 1.0),
+    (egui::vec2(560.0, 380.0), 1.0),
+    (egui::vec2(420.0, 260.0), 1.0),
+    (egui::vec2(210.0, 130.0), 4.0),
+];
+
+/// One live session in a window of this size.
+#[cfg(not(target_os = "macos"))]
+fn live_session_in(size: egui::Vec2, pixels_per_point: f32) -> Harness<'static, App> {
+    let s = sample();
+    let mut app = s.app;
+    app.add_demo_tab("core-sw1", Some(s.core_sw), b"core-sw1# ");
+    app.set_all_live_for_test();
+    let mut h = Harness::builder()
+        .with_size(size)
+        .with_pixels_per_point(pixels_per_point)
+        .with_max_steps(8)
+        .build_ui_state(|ui, app: &mut App| app.show(ui), app);
+    h.run_steps(3);
+    h
+}
+
+/// Presses or lets go of a mouse button, one frame.
+#[cfg(not(target_os = "macos"))]
+fn mouse_button(
+    h: &mut Harness<'static, App>,
+    pos: egui::Pos2,
+    button: egui::PointerButton,
+    pressed: bool,
+) {
+    h.event(egui::Event::PointerButton {
+        pos,
+        button,
+        pressed,
+        modifiers: egui::Modifiers::NONE,
+    });
+    h.step();
+}
+
+/// Every item of a menu stays on one line. The scroll bar of a menu that's taller than the
+/// window took room from the longest item, whose name broke in two.
+#[cfg(not(target_os = "macos"))]
+#[test]
+fn a_menu_keeps_each_item_on_one_line() {
+    use egui::accesskit::Role;
+    use egui_kittest::kittest::NodeT;
+    let mut wrong = Vec::new();
+    for size in [egui::vec2(1100.0, 1400.0), egui::vec2(1100.0, 720.0)] {
+        let titles = live_session_in(size, 1.0).state().menu_titles_for_test();
+        for (index, title) in titles.iter().enumerate() {
+            let mut h = live_session_in(size, 1.0);
+            off_tab_row_menu(&h, title).click();
+            h.run_steps(6);
+            let (_, popup) = h.state().menu_popups_for_test()[index];
+            let menu = h.ctx.memory(|m| m.area_rect(popup)).unwrap();
+            let rows: Vec<_> = h
+                .query_all_by_role(Role::Button)
+                // The tab behind the menu has a close button, which starts further right.
+                .filter(|n| menu.contains(n.rect().left_center()))
+                .filter(|n| n.rect().left() < menu.left() + 12.0)
+                .map(|n| (n.accesskit_node().label().unwrap_or_default(), n.rect()))
+                .collect();
+            assert!(!rows.is_empty(), "{title} shows no items at {size:?}");
+            let one_line = rows.iter().map(|r| r.1.height()).fold(f32::MAX, f32::min);
+            for (label, rect) in rows {
+                if rect.height() > one_line + 1.0 || rect.right() > menu.right() {
+                    wrong.push(format!(
+                        "{title} at {size:?}: {label:?} {rect:?} in {menu:?}"
+                    ));
+                }
+            }
+        }
+    }
+    assert!(wrong.is_empty(), "{wrong:#?}");
+}
+
+/// A menu opens below the row of titles and stays there, scrolling when there's no room for
+/// all of it. It used to move up over the row.
+#[cfg(not(target_os = "macos"))]
+#[test]
+fn a_menu_never_covers_its_own_title() {
+    let mut covered = Vec::new();
+    for (size, ppp) in MENU_TEST_SIZES {
+        let titles = live_session_in(size, ppp).state().menu_titles_for_test();
+        for (index, title) in titles.iter().enumerate() {
+            let mut h = live_session_in(size, ppp);
+            let at = off_tab_row_menu(&h, title).rect();
+            h.hover_at(at.center());
+            h.run_steps(2);
+            mouse_button(&mut h, at.center(), egui::PointerButton::Primary, true);
+            mouse_button(&mut h, at.center(), egui::PointerButton::Primary, false);
+            h.run_steps(4);
+            let (title_id, popup) = h.state().menu_popups_for_test()[index];
+            // The part of the title that can be clicked: at the smallest size the window ends
+            // partway down the last row.
+            let at = h.ctx.read_response(title_id).unwrap().interact_rect;
+            assert!(
+                egui::Popup::is_id_open(&h.ctx, popup),
+                "{title} did not open at {size:?}"
+            );
+            let menu = h.ctx.memory(|m| m.area_rect(popup)).unwrap();
+            // The menu's border meets the title's outline, a point of overlap.
+            if menu.top() < at.bottom() - 1.0 || menu.bottom() > size.y + 0.5 {
+                covered.push(format!("{title} {at:?} at {size:?}: {menu:?}"));
+            }
+        }
+    }
+    assert!(covered.is_empty(), "over their titles: {covered:#?}");
+}
+
+/// Clicking Session a second time closes its menu. The menu used to open over the title with
+/// Reconnect under the pointer, so the second click dropped the connection.
+#[cfg(not(target_os = "macos"))]
+#[test]
+fn a_second_click_on_the_session_menu_leaves_the_session_alone() {
+    let mut harmed = Vec::new();
+    for (size, ppp) in MENU_TEST_SIZES {
+        // Frames between the two clicks, and how long the first and second press are held.
+        for (what, between, first_held, second_held) in [
+            ("two clicks", 30, 1, 1),
+            ("a double click", 1, 1, 1),
+            ("a slow double click", 24, 6, 6),
+            ("a first press held, then a click", 10, 70, 1),
+            ("a second press held", 10, 1, 70),
+        ] {
+            let mut h = live_session_in(size, ppp);
+            let at = off_tab_row_menu(&h, "Session").rect().center();
+            h.hover_at(at);
+            h.run_steps(2);
+            for held in [first_held, second_held] {
+                mouse_button(&mut h, at, egui::PointerButton::Primary, true);
+                h.run_steps(held);
+                mouse_button(&mut h, at, egui::PointerButton::Primary, false);
+                h.run_steps(between);
+            }
+            if !h.state().focused_is_live_for_test() {
+                harmed.push(format!("{what} at {size:?} dropped the session"));
+            }
+            if !h.state().focused_sent_for_test().is_empty() {
+                harmed.push(format!("{what} at {size:?} sent something"));
+            }
+        }
+    }
+    assert!(harmed.is_empty(), "{harmed:#?}");
+}
+
+/// The list of all tabs stays below its button however many tabs there are.
+#[cfg(not(target_os = "macos"))]
+#[test]
+fn the_list_of_all_tabs_never_covers_its_button() {
+    for (size, ppp) in MENU_TEST_SIZES {
+        let mut app = App::new(location());
+        for n in 0..60 {
+            app.add_demo_tab(&format!("core-switch-{n:02}.example.net"), None, b"");
+        }
+        app.set_active_tab_for_test(0);
+        let mut h = Harness::builder()
+            .with_size(size)
+            .with_pixels_per_point(ppp)
+            .with_max_steps(8)
+            .build_ui_state(|ui, app: &mut App| app.show(ui), app);
+        h.run_steps(3);
+        let at = h.get_by_label("All tabs").rect().center();
+        for _ in 0..2 {
+            mouse_button(&mut h, at, egui::PointerButton::Primary, true);
+            mouse_button(&mut h, at, egui::PointerButton::Primary, false);
+            h.run_steps(10);
+        }
+        assert!(
+            !egui::Popup::is_any_open(&h.ctx),
+            "a second click left the list open at {size:?}"
+        );
+        assert_eq!(
+            h.state().active_tab_for_test(),
+            0,
+            "a second click chose a tab at {size:?}"
+        );
+    }
+}
+
+/// A right-click menu may open over the place that was clicked. Letting go of the button there,
+/// at once or late, or right-clicking again must not choose the item that lands on it.
+#[cfg(not(target_os = "macos"))]
+#[test]
+fn letting_go_of_a_right_click_chooses_nothing_from_its_menu() {
+    for (size, ppp) in MENU_TEST_SIZES {
+        for place in ["terminal", "tab", "sidebar"] {
+            // The sidebar only shows its rows in a wide window.
+            let size = if place == "sidebar" {
+                egui::vec2(size.x.max(800.0), size.y)
+            } else {
+                size
+            };
+            for held in [1, 70] {
+                let mut h = live_session_in(size, ppp);
+                let at = match place {
+                    "terminal" => h.state().window_pane_rects_for_test(0)[0].1.center(),
+                    "tab" => h.get_by_label_contains("core-sw1, ").rect().center(),
+                    _ => h.get_by_label("Core switches").rect().center(),
+                };
+                let before = format!("{:?}", h.state().config_for_test());
+                h.hover_at(at);
+                h.run_steps(2);
+                if place == "terminal" {
+                    h.event(egui::Event::ModifiersChanged(egui::Modifiers::COMMAND));
+                }
+                for _ in 0..2 {
+                    mouse_button(&mut h, at, egui::PointerButton::Secondary, true);
+                    h.run_steps(held);
+                    mouse_button(&mut h, at, egui::PointerButton::Secondary, false);
+                    h.run_steps(6);
+                }
+                let what = format!("{place} at {size:?}, held {held} frames");
+                assert!(h.state().focused_is_live_for_test(), "{what}");
+                assert!(h.state().focused_sent_for_test().is_empty(), "{what}");
+                assert_eq!(
+                    format!("{:?}", h.state().config_for_test()),
+                    before,
+                    "{what}"
+                );
+            }
+        }
+    }
+}
+
+/// Walking a menu that scrolls with the keyboard brings the item with the keyboard into view.
+#[cfg(not(target_os = "macos"))]
+#[test]
+fn a_scrolled_menu_follows_the_keyboard() {
+    let s = sample();
+    let mut app = s.app;
+    app.add_demo_tab("core-sw1", Some(s.core_sw), b"core-sw1# ");
+    let screen = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(420.0, 260.0));
+    let mut h = Harness::builder()
+        .with_size(screen.size())
+        .with_max_steps(8)
+        .build_ui_state(|ui, app: &mut App| app.show(ui), app);
+    h.run_steps(3);
+    for key in [egui::Key::F10, egui::Key::ArrowDown] {
+        h.key_press(key);
+        h.run_steps(4);
+    }
+    let mut reached = false;
+    for _ in 0..20 {
+        h.key_press(egui::Key::ArrowDown);
+        h.run_steps(20);
+        if menu_item_has_keyboard(&h, "Quit") {
+            let at = h.get_by_label_contains("Quit").rect();
+            assert!(screen.contains_rect(at), "Quit is at {at:?}");
+            reached = true;
+            break;
+        }
+    }
+    assert!(reached, "Down never reached Quit");
+}
+
+/// A tab with the update notice ready to come and go, and `setup` done to it before the
+/// first frame.
+fn notice_harness(setup: impl FnOnce(&mut App)) -> Harness<'static, App> {
+    let mut app = app_with_updates(Some(true));
+    app.add_demo_tab("core-sw1", None, b"");
+    setup(&mut app);
+    let mut h = harness(app);
+    h.run_steps(3);
+    h
+}
+
+/// The update notice pushes the panes down as it appears and lets them up as it goes.
+/// Neither may move the keyboard on a question: the next Enter would give another answer
+/// from the one chosen.
+#[test]
+fn the_update_notice_leaves_the_keyboard_where_it_was() {
+    use crate::sftp_pane::{Question, SftpPane};
+    use linecon_engine::tls::Reason;
+    type Setup = Box<dyn Fn(&mut App)>;
+    let asked =
+        |pending: fn() -> Pending| -> Setup { Box::new(move |a| a.demo_pending(pending())) };
+    let cases: Vec<(&str, &str, Setup)> = vec![
+        (
+            "new host key",
+            "Cancel",
+            asked(|| Pending::HostKey(host_key_prompt(Vec::new(), false))),
+        ),
+        (
+            "changed host key",
+            "Connect once",
+            asked(|| Pending::HostKey(host_key_prompt(vec!["ssh-ed25519".into()], true))),
+        ),
+        (
+            "new certificate",
+            "Cancel",
+            asked(|| Pending::Cert(cert_decision(Reason::Unknown, None))),
+        ),
+        (
+            "changed certificate",
+            "Trust and remember",
+            asked(|| Pending::Cert(cert_decision(Reason::Changed, Some("ef")))),
+        ),
+        (
+            "sign-in",
+            "Cancel",
+            asked(|| {
+                Pending::Prompt(Prompt {
+                    name: None,
+                    instruction: None,
+                    from_server: false,
+                    error: None,
+                    fields: vec![linecon_engine::PromptField {
+                        text: "Password: ".into(),
+                        echo: false,
+                        hover: None,
+                    }],
+                })
+            }),
+        ),
+        (
+            "old algorithms",
+            "Close",
+            Box::new(|a| a.demo_failure(failure())),
+        ),
+        (
+            "serial port",
+            "Close",
+            Box::new(|a| a.demo_closed_reason("Opening '/dev/ttyUSB9': No such file or directory")),
+        ),
+        (
+            "disconnected bar",
+            "Close",
+            Box::new(|a| a.demo_closed_reason("Connection reset by peer")),
+        ),
+        (
+            "file browser host key",
+            "Cancel",
+            Box::new(|a| {
+                let pane = SftpPane::demo("/home/netops", Vec::new());
+                pane.state.lock().unwrap().question =
+                    Some(Question::HostKey(host_key_prompt(Vec::new(), false)));
+                a.demo_files(pane);
+            }),
+        ),
+    ];
+    let notice = "linecon0 0.0.9 is available";
+    let region = egui::accesskit::Role::Label;
+    let mut moved = Vec::new();
+    for (case, answer, setup) in &cases {
+        for appearing in [true, false] {
+            let mut h = notice_harness(|a| {
+                if !appearing {
+                    a.offer_update("0.0.9", true);
+                }
+                setup(a);
+            });
+            off_tab_row(&h, egui_kittest::kittest::By::new().label(answer)).focus();
+            h.run_steps(3);
+            assert!(has_keyboard(&h, answer), "{case}: {answer} not focused");
+            if appearing {
+                h.state_mut().offer_update("0.0.9", true);
+            } else {
+                h.get_by_role_and_label(region, notice);
+                h.state_mut().finish_update_check_for_test(false, Ok(None));
+            }
+            h.run_steps(5);
+            assert_eq!(
+                h.query_by_role_and_label(region, notice).is_some(),
+                appearing,
+                "{case}"
+            );
+            if !has_keyboard(&h, answer) {
+                moved.push((*case, appearing));
+            }
+        }
+    }
+    assert!(moved.is_empty(), "(question, notice appearing): {moved:?}");
 }

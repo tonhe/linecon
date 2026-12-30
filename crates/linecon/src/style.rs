@@ -302,6 +302,66 @@ pub fn install_fonts(ctx: &egui::Context, term: Option<&crate::fonts::TermFaces>
     ctx.set_fonts(fonts);
 }
 
+/// A menu's items, scrolling where the window is too short to hold them all. The scroll
+/// follows the keyboard, and a menu opens at its top again.
+pub(crate) fn scrolling_menu<R>(ui: &mut egui::Ui, items: impl FnOnce(&mut egui::Ui) -> R) -> R {
+    let room = ui.ctx().content_rect().height() - menu_frame_height(ui);
+    scroll_in(ui, room, items)
+}
+
+/// [`scrolling_menu`] for a menu that opens from a title or a button: it ends at the bottom of
+/// the window and never moves up over `opener`, where a second click would choose an item.
+pub(crate) fn scrolling_menu_below<R>(
+    ui: &mut egui::Ui,
+    opener: egui::Rect,
+    items: impl FnOnce(&mut egui::Ui) -> R,
+) -> R {
+    let room = room_below(ui, opener);
+    scroll_in(ui, room, items)
+}
+
+/// The height a menu's items can take between `opener` and the bottom of the window.
+pub(crate) fn room_below(ui: &egui::Ui, opener: egui::Rect) -> f32 {
+    // A point to spare: egui moves a menu that misses the space by a rounding error.
+    let room = ui.ctx().content_rect().bottom() - opener.bottom() - menu_frame_height(ui) - 1.0;
+    // Half an item can still be clicked in a window with hardly any space left.
+    room.max(ui.spacing().interact_size.y / 2.0)
+}
+
+fn menu_frame_height(ui: &egui::Ui) -> f32 {
+    ui.spacing().menu_margin.sum().y + 2.0 * ui.visuals().window_stroke.width
+}
+
+fn scroll_in<R>(ui: &mut egui::Ui, room: f32, items: impl FnOnce(&mut egui::Ui) -> R) -> R {
+    let mut area = egui::ScrollArea::vertical()
+        .max_height(room)
+        .min_scrolled_height(room);
+    let opening = ui.is_sizing_pass();
+    if opening {
+        area = area.vertical_scroll_offset(0.0);
+    }
+    area.show(ui, |ui| {
+        let out = items(ui);
+        let last = ui.scope_id().with("menu-focus");
+        if opening {
+            ui.data_mut(|d| d.remove::<egui::Id>(last));
+        }
+        let focused = ui
+            .memory(|m| m.focused())
+            .and_then(|id| ui.ctx().read_response(id))
+            .filter(|r| r.layer_id == ui.layer_id());
+        // Only as the keyboard moves, so that the mouse wheel is left alone.
+        if let Some(r) = focused {
+            if ui.data(|d| d.get_temp::<egui::Id>(last)) != Some(r.id) {
+                ui.data_mut(|d| d.insert_temp(last, r.id));
+                ui.scroll_to_rect(r.rect, None);
+            }
+        }
+        out
+    })
+    .inner
+}
+
 #[cfg(test)]
 mod main_button_tests {
     use super::*;
