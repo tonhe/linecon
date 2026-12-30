@@ -425,3 +425,26 @@ reaches it pastes nothing, and an answer that comes later is thrown away.
 No released version of either crate has a limit. Reading the clipboard on another thread inside linecon was the other
 choice. egui-winit reads it before linecon sees the key, so that would have meant a patched egui-winit instead. Drop
 each copy and its `[patch.crates-io]` entry when linecon moves to a release that has a limit.
+
+## 2026-12-30: eframe says that resizable windows can go full screen on macOS
+
+A crash report from an Intel Mac says the title bar's list of views changed while AppKit was drawing it (#699). For a
+window that does not say whether it can go full screen, AppKit decides by itself each time it is asked, and it asks
+during that draw. A trace showed the window's stored answer change in the middle of a draw. From AppKit's code, that
+change adds or removes the full screen button, which is in the list being drawn.
+
+So `allow_full_screen` in `vendor/eframe/src/native/macos.rs` sets `NSWindowCollectionBehavior::FullScreenPrimary` on
+every resizable window when it is created. With OpenGL the main window is made on a path of its own, together with the
+display, so the call is made there as well as where the other windows are made. AppKit's code skips its own guess for a
+window that has this value. While a sheet is attached to the window it can still change its answer. That value is the one
+that allows full screen, so the button stays.
+
+The crash was reproduced in four CI runs on an Intel Mac without this setting, and one of them recorded the button change
+and the crash together. Later runs of 300 rounds of minimize and restore, with and without the setting, did not crash, so
+a clean run does not prove the fix and the report stays open.
+
+The smoke test reads the setting back from the real main window and fails if it is missing.
+
+winit creates the window and eframe shows it, so the change sits in the eframe copy that linecon already builds from
+(2026-12-05). Patching winit as well was the other choice. Dropping the eframe copy later means making this change
+somewhere else first.

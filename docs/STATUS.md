@@ -424,3 +424,4 @@
 - The search bar shows which match you are on and how many there are ("2 of 17") or "No matches", and its buttons have tooltips and names: Previous match (Enter), Next match (Shift+Enter), Close search (Esc) (#125).
 - Tab walks the search bar from the field rightwards, and Esc closes it from any of its controls (#828).
 - The current search match stays highlighted on its own text while output scrolls (#947).
+- On macOS, every window that can be resized says it can go full screen as soon as it is created. Without that, AppKit was seen changing its own answer while it drew the title bar (#699).
