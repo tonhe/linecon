@@ -20703,6 +20703,39 @@ fn layout_restore_keeps_two_panes_of_one_session() {
     );
 }
 
+/// The login form's key file and passphrase lines come on their own: the file chooser
+/// answers late, and a connection saves a passphrase. The boxes below must keep the keyboard.
+#[test]
+fn a_line_coming_into_the_login_form_leaves_the_keyboard_where_it_was() {
+    fn check(arrives: fn(&mut linecon_config::Identity)) {
+        let mut s = sample();
+        let id = s.core_sw;
+        s.app.inspect(id);
+        let mut h = harness(s.app);
+        h.run_steps(3);
+        h.get_by_label("Add login").click();
+        h.run_steps(3);
+        let login = h.state().config.resolve(id).unwrap().identity.value;
+        for below in ["Use SSH agent", "Password"] {
+            let reset = h.state_mut().config.identity_mut(login).unwrap();
+            reset.key_file = String::new();
+            reset.has_key_passphrase = false;
+            h.run_steps(3);
+            h.get_by_label(below).focus();
+            h.run_steps(3);
+            assert!(h.get_by_label(below).is_focused());
+            arrives(h.state_mut().config.identity_mut(login).unwrap());
+            h.run_steps(3);
+            assert!(
+                h.get_by_label(below).is_focused(),
+                "{below} lost the keyboard"
+            );
+        }
+    }
+    check(|login| login.key_file = "/keys/id_ed25519".to_string());
+    check(|login| login.has_key_passphrase = true);
+}
+
 #[test]
 fn an_empty_new_login_is_not_kept_when_the_settings_close() {
     let mut s = sample();
