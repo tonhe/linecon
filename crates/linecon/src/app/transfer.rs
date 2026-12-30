@@ -29,7 +29,6 @@ pub(super) const IMPORTABLE: &str =
     "linecon0 imports SSH config files, PuTTY and KiTTY sessions, SecureCRT \
      sessions, linecon0 session exports, snippet files and colour schemes (.itermcolors, .json).";
 
-/// A file's name, cut in the middle when long, so a message about it stays short.
 /// What the window says while a slow drive is read.
 fn reading(paths: &[std::path::PathBuf]) -> String {
     match paths {
@@ -38,6 +37,7 @@ fn reading(paths: &[std::path::PathBuf]) -> String {
     }
 }
 
+/// A file's name, cut in the middle when long, so a message about it stays short.
 pub(super) fn short_name(path: &std::path::Path) -> String {
     let name = path.file_name().map_or_else(
         || path.display().to_string(),

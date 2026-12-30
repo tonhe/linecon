@@ -24156,6 +24156,7 @@ fn a_drop_on_a_file_browser_from_a_slow_drive_says_so() {
     assert!(h.query_by_label(says).is_none(), "still says it reads");
 }
 
+#[cfg(unix)]
 const SLOW_SCHEME: &str = r##"{"name":"Slow","foreground":"#CCCCCC","background":"#0C0C0C",
       "black":"#0C0C0C","red":"#C50F1F","green":"#13A10E","yellow":"#C19C00","blue":"#0037DA",
       "purple":"#881798","cyan":"#3A96DD","white":"#CCCCCC","brightBlack":"#767676",
