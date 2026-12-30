@@ -55,6 +55,7 @@ pub(crate) use overlays::fit_place_for_test;
 pub(crate) use overlays::unlock_error_text;
 mod panes;
 mod remembered;
+mod saved_secrets;
 mod saver;
 mod secret_field;
 mod sheet;
@@ -657,6 +658,7 @@ pub struct App {
     /// The clock time of the first save that failed since one worked, as `14:02`.
     unsaved_since: Option<String>,
     saver: saver::Saver,
+    secrets: saved_secrets::SavedSecrets,
     /// Held for as long as this window owns the config folder.
     _instance_lock: Option<InstanceLock>,
     /// Another window owns the settings, so this one cannot save.
@@ -1215,6 +1217,7 @@ impl App {
             last_failed_save: None,
             unsaved_since: None,
             saver: saver::Saver::default(),
+            secrets: saved_secrets::SavedSecrets::default(),
             _instance_lock: instance_lock.flatten(),
             held_elsewhere,
             reload_waiting: false,
@@ -1529,6 +1532,7 @@ impl App {
 
     /// Takes in how the newest save went.
     fn check_saved(&mut self) {
+        self.check_secrets();
         match self.saver.take_finished() {
             Some(Ok(())) => self.save_recovered(),
             Some(Err(e)) => self.save_failed(e),
@@ -1538,6 +1542,8 @@ impl App {
 
     /// Saves and waits for the disk, for when the program is about to stop or restart.
     fn save_now(&mut self) {
+        // First, since the settings say which logins have a saved password.
+        self.finish_secrets();
         if let Some(Err(e)) = self.saver.wait(Duration::from_secs(10)) {
             self.save_failed(e);
         }
@@ -1958,23 +1964,11 @@ impl App {
             password: r
                 .identity(&self.config)
                 .filter(|i| i.has_password)
-                .map(|identity| {
-                    let vault = self.vault.clone();
-                    let key = identity.secret_key();
-                    let lookup: crate::pane::PasswordLookup =
-                        Arc::new(move || vault.lock().unwrap().get(&key));
-                    lookup
-                }),
+                .map(|identity| self.secret_lookup(identity.secret_key())),
             key_passphrase: r
                 .identity(&self.config)
                 .filter(|i| i.uses_saved_key_passphrase())
-                .map(|identity| {
-                    let vault = self.vault.clone();
-                    let key = identity.key_passphrase_secret_key();
-                    let lookup: crate::pane::PasswordLookup =
-                        Arc::new(move || vault.lock().unwrap().get(&key));
-                    lookup
-                }),
+                .map(|identity| self.secret_lookup(identity.key_passphrase_secret_key())),
         }
     }
 
@@ -2790,6 +2784,10 @@ impl App {
             .data_mut(|d| d.remove_temp::<String>(inspector::theme_preview_id()));
         let started = Instant::now();
         self.show_frame(ui);
+        #[cfg(test)]
+        if !self.secrets.in_background {
+            self.finish_secrets();
+        }
         self.frame_stats.building += started.elapsed();
         // Input arriving faster than this is drawn together, instead of each mouse move
         // costing a whole window painted by the processor.

@@ -86,6 +86,9 @@ pub(super) struct ChangePassphrase {
             >,
         >,
     >,
+    /// The new passphrase being written to the file.
+    pub(super) applying: bool,
+    pub(super) done: bool,
 }
 
 /// What the unlock prompt says when opening the saved passwords fails.
@@ -190,50 +193,6 @@ pub(super) fn confirm_buttons(
 }
 
 impl App {
-    /// Removes a login's saved password or key passphrase. The vault must be open.
-    pub(super) fn forget_secret(&mut self, what: ThenForget) {
-        let (ThenForget::Password(id) | ThenForget::KeyPassphrase(id)) = what;
-        let Some(identity) = self.config.identity(id).cloned() else {
-            return;
-        };
-        let secret = match what {
-            ThenForget::Password(_) => identity.secret_key(),
-            ThenForget::KeyPassphrase(_) => {
-                crate::key_passphrases::forget(&identity.key_file);
-                identity.key_passphrase_secret_key()
-            }
-        };
-        if let Err(e) = self.vault.lock().unwrap().remove(&secret) {
-            self.error = Some(format!("Could not remove the saved secret: {e}"));
-            return;
-        }
-        if let Some(login) = self.config.identity_mut(id) {
-            match what {
-                ThenForget::Password(_) => login.has_password = false,
-                ThenForget::KeyPassphrase(_) => login.has_key_passphrase = false,
-            }
-        }
-        self.dirty = true;
-    }
-
-    /// A key passphrase stays in the vault only while its login still uses it. One can be
-    /// left behind when the key file changed while locked and the app quit before an unlock.
-    fn remove_unused_key_passphrases(&mut self) {
-        let unused: Vec<String> = self
-            .config
-            .identities
-            .iter()
-            .filter(|i| !i.has_key_passphrase)
-            .map(|i| i.key_passphrase_secret_key())
-            .collect();
-        let mut vault = self.vault.lock().unwrap();
-        for key in unused {
-            if vault.get(&key).is_some() {
-                let _ = vault.remove(&key);
-            }
-        }
-    }
-
     fn is_connected(&self, id: PaneId) -> bool {
         self.panes
             .get(&id)
@@ -1089,19 +1048,13 @@ impl App {
         let Some(mut change) = self.change_passphrase.take() else {
             return;
         };
-        let mut close = false;
+        let mut close = change.done;
         if let Some(working) = &change.working {
             match working.try_recv() {
                 Ok(Ok((opened, new))) => {
                     change.working = None;
-                    match self.vault.lock().unwrap().change_passphrase(opened, new) {
-                        Ok(()) => {
-                            self.info =
-                                Some("The passphrase for saved passwords was changed.".to_string());
-                            close = true;
-                        }
-                        Err(e) => change.error = Some(e.to_string()),
-                    }
+                    change.applying = true;
+                    self.apply_new_passphrase(opened, new);
                 }
                 Ok(Err(e)) => {
                     change.error = Some(unlock_error_text(&e));
@@ -1117,7 +1070,7 @@ impl App {
                 }
             }
         }
-        let working = change.working.is_some();
+        let working = change.working.is_some() || change.applying;
         let mut submit = false;
         let first = egui::Id::unique("linecon-passphrase-current");
         window_dialog(ctx, egui::Id::unique("linecon-change-passphrase"))
@@ -1352,7 +1305,11 @@ impl App {
                     ui.label(RichText::new(skip_note).color(chrome.muted));
                 });
             });
-        if reset {
+        if reset && self.secrets.busy() {
+            // Done now, it could leave the password in a new file.
+            unlock.confirm_reset = false;
+            unlock.error = Some("A password is still being saved. Try again shortly.".to_string());
+        } else if reset {
             let moved = self.vault.lock().unwrap().set_aside();
             match moved {
                 Ok(to) => {
@@ -1381,18 +1338,12 @@ impl App {
         let mistyped = is_new && *unlock.passphrase != *unlock.repeat;
         if submit && !working && !unlock.passphrase.is_empty() && !mistyped {
             // Off this thread, so the window keeps drawing while the key is derived.
-            let file = self.vault.lock().unwrap().file().to_path_buf();
-            let passphrase = unlock.passphrase.clone();
-            let (tx, rx) = std::sync::mpsc::channel();
             let repaint = ctx.clone();
-            std::thread::spawn(move || {
-                let _ = tx.send(linecon_config::secrets::EncryptedFile::open(
-                    &file,
-                    &passphrase,
-                ));
-                repaint.request_repaint();
-            });
-            unlock.opening = Some(rx);
+            let opening = self.open_secrets_file(
+                unlock.passphrase.clone(),
+                Arc::new(move || repaint.request_repaint()),
+            );
+            unlock.opening = Some(opening);
             unlock.error = None;
         }
         if cancel {
@@ -1403,7 +1354,7 @@ impl App {
             let unlocked = !self.vault.lock().unwrap().is_locked();
             if unlocked {
                 for key in std::mem::take(&mut self.stale_key_passphrases) {
-                    let _ = self.vault.lock().unwrap().remove(&key);
+                    self.drop_secret(key);
                 }
                 if let Some(what) = unlock.then_forget.take() {
                     self.forget_secret(what);
