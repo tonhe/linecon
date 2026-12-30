@@ -1508,99 +1508,167 @@ fn file_browser_lists_entries_only_when_opened() {
     screenshot(&mut h, "files");
 }
 
+/// The legacy SSH server in a container of its own, removed on drop.
+struct FilesServer {
+    name: String,
+    port: u16,
+}
+
+impl Drop for FilesServer {
+    fn drop(&mut self) {
+        let _ = std::process::Command::new("docker")
+            .args(["rm", "-f", &self.name])
+            .output();
+    }
+}
+
+impl FilesServer {
+    /// `None`, with a line saying so, where there is no container runtime.
+    fn start(tag: &str) -> Option<Self> {
+        let docker = |args: &[&str]| -> Option<String> {
+            let out = std::process::Command::new("docker")
+                .args(args)
+                .output()
+                .ok()?;
+            out.status
+                .success()
+                .then(|| String::from_utf8_lossy(&out.stdout).trim().to_string())
+        };
+        let context = concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/../../tests/docker/legacy-sshd"
+        );
+        let name = format!("linecon-{tag}-{}", std::process::id());
+        let started =
+            docker(&["build", "-q", "-t", "linecon-legacy-sshd", context]).and_then(|_| {
+                docker(&[
+                    "run",
+                    "-d",
+                    "--rm",
+                    "--name",
+                    &name,
+                    "-P",
+                    "linecon-legacy-sshd",
+                ])
+            });
+        if started.is_none() {
+            assert!(
+                std::env::var_os("LINECON_REQUIRE_DOCKER").is_none(),
+                "Docker is required here"
+            );
+            eprintln!("SKIPPED: no container runtime");
+            return None;
+        }
+        let mut server = Self { name, port: 0 };
+        server.port = docker(&["port", &server.name, "2201"])
+            .unwrap()
+            .lines()
+            .next()
+            .unwrap()
+            .rsplit(':')
+            .next()
+            .unwrap()
+            .parse()
+            .unwrap();
+        std::thread::sleep(std::time::Duration::from_secs(1));
+        Some(server)
+    }
+
+    /// A file browser on this server, connected and showing the home folder.
+    fn browser(&self) -> crate::sftp_pane::SftpPane {
+        let mut settings = linecon_engine::settings::Settings::ssh("127.0.0.1", self.port, "lab");
+        settings.algorithms(&AlgorithmPolicy::legacy());
+        let mut pane = crate::sftp_pane::SftpPane::open(
+            settings,
+            Some(std::sync::Arc::new(|| {
+                Some(zeroize::Zeroizing::new("lab-password".to_string()))
+            })),
+            None,
+            true,
+            false,
+            std::sync::Arc::new(|| {}),
+        );
+        browser_settles(&mut pane);
+        assert_eq!(pane.current_path(), "/home/lab");
+        pane
+    }
+}
+
+/// Waits until the file browser has nothing left to do, accepting the host key on the way.
+fn browser_settles(pane: &mut crate::sftp_pane::SftpPane) {
+    use crate::sftp_pane::Question;
+    let mut patience = crate::test_wait::Patience::new(std::time::Duration::from_secs(30));
+    loop {
+        assert!(patience.left(), "the browser never settled");
+        let question = pane.state.lock().unwrap().question.clone();
+        match question {
+            Some(Question::HostKey(_)) => pane.answer_host_key(HostKeyVerdict::AcceptOnce),
+            Some(Question::Prompt(p)) => panic!("asked despite a saved password: {p:?}"),
+            None => {}
+        }
+        let s = pane.state.lock().unwrap();
+        if !s.busy && (s.connected || s.error.is_some()) {
+            assert_eq!(s.error, None);
+            return;
+        }
+        drop(s);
+        std::thread::sleep(std::time::Duration::from_millis(20));
+    }
+}
+
+/// Two tabs fetching files of the same name at the same time each keep their own.
+#[test]
+fn two_tabs_downloading_the_same_name_keep_both_files() {
+    let Some(server) = FilesServer::start("two-tabs") else {
+        return;
+    };
+    let dir = std::env::temp_dir().join(format!("linecon-two-tabs-{}", std::process::id()));
+    let into = dir.join("downloads");
+    std::fs::create_dir_all(&into).unwrap();
+    // Big enough that the first is still running when the second starts.
+    let content = |byte: u8| vec![byte; 24 * 1024 * 1024];
+    let mut tabs: Vec<_> = [b'a', b'b']
+        .into_iter()
+        .map(|byte| {
+            let mut pane = server.browser();
+            let folder = char::from(byte).to_string();
+            pane.mkdir(&folder);
+            browser_settles(&mut pane);
+            pane.list(&format!("/home/lab/{folder}"));
+            browser_settles(&mut pane);
+            let local = dir.join("startup.cfg");
+            std::fs::write(&local, content(byte)).unwrap();
+            pane.upload(&local);
+            browser_settles(&mut pane);
+            pane
+        })
+        .collect();
+    for pane in &tabs {
+        pane.download("startup.cfg", &into);
+    }
+    for pane in &mut tabs {
+        browser_settles(pane);
+    }
+    let mut saved: Vec<Vec<u8>> = std::fs::read_dir(&into)
+        .unwrap()
+        .map(|f| std::fs::read(f.unwrap().path()).unwrap())
+        .collect();
+    saved.sort();
+    assert_eq!(saved.len(), 2, "a download was lost");
+    assert!(saved[0] == content(b'a'), "the first file is not whole");
+    assert!(saved[1] == content(b'b'), "the second file is not whole");
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
 /// The worker end to end: connect on the session's settings, then move a file
 /// each way using the same calls the panel makes.
 #[test]
 fn file_browser_moves_files_against_the_legacy_server() {
-    use crate::sftp_pane::{Question, SftpPane};
-    use linecon_engine::HostKeyVerdict;
-    use std::process::Command;
-    use std::sync::Arc;
-    use std::time::Duration;
-    use zeroize::Zeroizing;
-
-    let docker = |args: &[&str]| -> Option<String> {
-        let out = Command::new("docker").args(args).output().ok()?;
-        out.status
-            .success()
-            .then(|| String::from_utf8_lossy(&out.stdout).trim().to_string())
-    };
-    let context = concat!(
-        env!("CARGO_MANIFEST_DIR"),
-        "/../../tests/docker/legacy-sshd"
-    );
-    let name = format!("linecon-files-{}", std::process::id());
-    let started = docker(&["build", "-q", "-t", "linecon-legacy-sshd", context]).and_then(|_| {
-        docker(&[
-            "run",
-            "-d",
-            "--rm",
-            "--name",
-            &name,
-            "-P",
-            "linecon-legacy-sshd",
-        ])
-    });
-    if started.is_none() {
-        assert!(
-            std::env::var_os("LINECON_REQUIRE_DOCKER").is_none(),
-            "Docker is required here"
-        );
-        eprintln!("SKIPPED: no container runtime");
+    let Some(server) = FilesServer::start("files") else {
         return;
-    }
-    struct Stop<'a>(&'a str);
-    impl Drop for Stop<'_> {
-        fn drop(&mut self) {
-            let _ = Command::new("docker").args(["rm", "-f", self.0]).output();
-        }
-    }
-    let _stop = Stop(&name);
-    let port: u16 = docker(&["port", &name, "2201"])
-        .unwrap()
-        .lines()
-        .next()
-        .unwrap()
-        .rsplit(':')
-        .next()
-        .unwrap()
-        .parse()
-        .unwrap();
-    std::thread::sleep(Duration::from_secs(1));
-
-    let mut settings = linecon_engine::settings::Settings::ssh("127.0.0.1", port, "lab");
-    settings.algorithms(&AlgorithmPolicy::legacy());
-    let mut pane = SftpPane::open(
-        settings,
-        Some(Arc::new(|| {
-            Some(Zeroizing::new("lab-password".to_string()))
-        })),
-        None,
-        true,
-        false,
-        Arc::new(|| {}),
-    );
-    let wait_idle = |pane: &mut SftpPane| {
-        let mut patience = crate::test_wait::Patience::new(Duration::from_secs(30));
-        loop {
-            assert!(patience.left(), "the browser never settled");
-            let question = pane.state.lock().unwrap().question.clone();
-            match question {
-                Some(Question::HostKey(_)) => pane.answer_host_key(HostKeyVerdict::AcceptOnce),
-                Some(Question::Prompt(p)) => panic!("asked despite a saved password: {p:?}"),
-                None => {}
-            }
-            let s = pane.state.lock().unwrap();
-            if !s.busy && (s.connected || s.error.is_some()) {
-                assert_eq!(s.error, None);
-                return;
-            }
-            drop(s);
-            std::thread::sleep(Duration::from_millis(20));
-        }
     };
-    wait_idle(&mut pane);
-    assert_eq!(pane.current_path(), "/home/lab");
+    let mut pane = server.browser();
+    let wait_idle = browser_settles;
 
     let dir = std::env::temp_dir().join(format!("linecon-files-{}", std::process::id()));
     std::fs::create_dir_all(&dir).unwrap();
@@ -1621,6 +1689,32 @@ fn file_browser_moves_files_against_the_legacy_server() {
     assert!(std::fs::read(downloads.join("config.bin")).unwrap() == content);
     assert!(std::fs::read(downloads.join("config (1).bin")).unwrap() == content);
     assert!(!downloads.join("config.bin.part").exists());
+
+    // Asked for twice before the first has started, both are kept.
+    let both = dir.join("both");
+    std::fs::create_dir_all(&both).unwrap();
+    pane.download("config.bin", &both);
+    pane.download("config.bin", &both);
+    // The browser shows as idle between the two, so wait for what comes after them.
+    pane.mkdir("after");
+    let mut patience = crate::test_wait::Patience::new(std::time::Duration::from_secs(30));
+    while !pane
+        .state
+        .lock()
+        .unwrap()
+        .entries
+        .iter()
+        .any(|e| e.name == "after")
+    {
+        assert!(patience.left(), "the downloads never finished");
+        std::thread::sleep(std::time::Duration::from_millis(20));
+    }
+    wait_idle(&mut pane);
+    assert!(std::fs::read(both.join("config.bin")).unwrap() == content);
+    assert!(
+        both.join("config (1).bin").exists(),
+        "the second download replaced the first"
+    );
 
     // A folder with a file and a nested folder with a file comes down whole.
     pane.mkdir("tree");
