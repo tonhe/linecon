@@ -759,10 +759,10 @@ pub fn human_size(bytes: u64) -> String {
 }
 
 fn last_name(path: &Path) -> String {
-    path.file_name().map_or_else(
-        || path.display().to_string(),
-        |n| n.to_string_lossy().into_owned(),
-    )
+    let name = path
+        .file_name()
+        .map_or_else(|| path.to_string_lossy(), |n| n.to_string_lossy());
+    printable(&name).into_owned()
 }
 
 /// "Saved name (25.0 MB) to Downloads": names, not paths, and a size a person can read.
@@ -899,9 +899,14 @@ fn download_folder(
             .trim_start_matches('/');
         let label = format!("{name} ({} of {count})", n + 1);
         download(sftp, path, target, state, cancel, repaint, Some(label))
-            .map_err(|e| io::Error::new(e.kind(), format!("{path}: {e}")))?;
+            .map_err(|e| file_error(path, &e))?;
     }
     Ok(count)
+}
+
+/// Says which file of a folder download failed, keeping the kind so a cancel stays one.
+fn file_error(path: &str, e: &io::Error) -> io::Error {
+    io::Error::new(e.kind(), format!("{}: {e}", printable(path)))
 }
 
 /// One thing to fetch from a folder.
@@ -1023,6 +1028,16 @@ pub fn shown_name(entry: &DirEntry) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_name_with_a_new_line_stays_on_one_line_in_download_messages() {
+        let e = file_error("/tmp/a\nb", &io::Error::from(io::ErrorKind::Interrupted));
+        assert!(e.to_string().starts_with("/tmp/a\\nb: "), "{e}");
+        assert_eq!(e.kind(), io::ErrorKind::Interrupted);
+        let local = Path::new("/home/netops/a\nb/c\nd.bin");
+        assert_eq!(saved_notice(local, 1), "Saved c\\nd.bin (1 B) to a\\nb");
+        assert_eq!(saved_folder_notice(local, 1), "Saved 1 file to c\\nd.bin");
+    }
 
     #[test]
     fn progress_text_gives_total_percent_speed_and_time_left() {

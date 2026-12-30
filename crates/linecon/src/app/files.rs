@@ -231,7 +231,7 @@ pub(super) fn files_body(ui: &mut Ui, pane: super::PaneId, sftp: &mut SftpPane, 
     // Dismiss would move the button away and lose the click.
     for (path, warning) in &incomplete {
         ui.label(RichText::new(warning).color(chrome.danger).size(12.0))
-            .on_hover_text(path);
+            .on_hover_text(linecon_engine::sftp::printable(path));
         let id = egui::Id::unique(("linecon-files-dismiss", pane, path));
         let dismiss = ui
             .scope_builder(egui::UiBuilder::new().scope_id(id), |ui| {
@@ -435,7 +435,7 @@ fn files_listing(ui: &mut Ui, sftp: &mut SftpPane, chrome: &Chrome, listing: Lis
         ui.horizontal_wrapped(|ui| {
             let notice = ui.label(RichText::new(info).color(chrome.muted).size(12.0));
             if let Some(dir) = &saved_dir {
-                notice.on_hover_text(dir.display().to_string());
+                notice.on_hover_text(linecon_engine::sftp::printable(&dir.to_string_lossy()));
                 if ui.small_button("Show in folder").clicked() {
                     sftp.reveal = Some(dir.clone());
                 }
@@ -599,7 +599,12 @@ fn files_listing(ui: &mut Ui, sftp: &mut SftpPane, chrome: &Chrome, listing: Lis
                     .as_ref()
                     .is_some_and(|(name, _)| *name == entry.name);
             row.widget_info(|| {
-                egui::WidgetInfo::selected(egui::Role::Button, true, marked, &entry.name)
+                egui::WidgetInfo::selected(
+                    egui::Role::Button,
+                    true,
+                    marked,
+                    linecon_engine::sftp::printable(&entry.name),
+                )
             });
             let on_row = sftp.selected.as_deref() == Some(entry.name.as_str());
             if row.clicked() || row.secondary_clicked() {

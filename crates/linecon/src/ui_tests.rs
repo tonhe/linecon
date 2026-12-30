@@ -23017,10 +23017,14 @@ fn a_file_name_with_a_new_line_is_shown_on_one_line() {
         }
         h.state_mut().demo_files(pane);
         h.run_steps(4);
-        assert!(
-            h.query_by_label_contains("a\\nKeep\\tb.bin").is_some(),
-            "{ask}"
-        );
+        // The question's own words: the row carries the name too.
+        let question = match ask {
+            "delete" => "Delete the file \"a\\nKeep\\tb.bin\"",
+            "replace" => "Replace a\\nKeep\\tb.bin",
+            _ => "Rename a\\nKeep\\tb.bin",
+        };
+        assert!(h.query_by_label_contains(question).is_some(), "{ask}");
+        assert!(h.query_by_label("a\\nKeep\\tb.bin").is_some(), "{ask}: row");
     }
 }
 
