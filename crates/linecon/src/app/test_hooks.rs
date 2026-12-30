@@ -97,6 +97,10 @@ impl App {
         self.theme_preview.as_deref()
     }
 
+    pub fn host_key_search_for_test(&mut self, needle: &str) {
+        self.host_key_search = needle.to_string();
+    }
+
     pub fn inspect_root_for_test(&mut self) {
         self.inspector = Some(InspectTarget::Root);
     }
@@ -544,6 +548,13 @@ impl App {
     pub fn demo_pending(&mut self, pending: Pending) {
         let id = self.focused_pane().unwrap();
         *self.panes[&id].pane.shared.pending.lock().unwrap() = Some(pending);
+    }
+
+    /// The answers the focused pane's host key questions have been given.
+    #[cfg(test)]
+    pub fn focused_verdicts_for_test(&self) -> Vec<linecon_engine::HostKeyVerdict> {
+        let id = self.focused_pane().unwrap();
+        self.panes[&id].pane.shared.verdicts.lock().unwrap().clone()
     }
 
     /// Puts a pending question on pane `id`.
