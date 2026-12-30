@@ -59,7 +59,15 @@ pub struct lc_callbacks {
     ) -> c_int,
     pub hostkey_store:
         unsafe extern "C" fn(*mut c_void, *const c_char, c_int, *const c_char, *const c_char),
+    /// Looks a host name up on another thread with `lc_lookup_run`. 0 if there is no room.
+    pub lookup_start: unsafe extern "C" fn(*mut c_void, u64, *const c_char, c_int) -> c_int,
+    pub lookup_cancel: unsafe extern "C" fn(*mut c_void, u64),
     pub ctx: *mut c_void,
+}
+
+#[repr(C)]
+pub struct lc_lookup {
+    _private: [u8; 0],
 }
 
 #[repr(C)]
@@ -74,6 +82,11 @@ extern "C" {
     pub fn lc_engine_stop();
     pub fn lc_engine_wake();
     pub fn lc_random_pool_live() -> c_int;
+    pub fn lc_agent_limits(send: c_int, list: c_int, answer: c_int);
+    /// Any thread. Blocks for as long as the system's resolver does.
+    pub fn lc_lookup_run(host: *const c_char, family: c_int) -> *mut lc_lookup;
+    /// Engine thread only. Takes the lookup, whether or not anything still waits for it.
+    pub fn lc_lookup_done(id: u64, lookup: *mut lc_lookup);
     pub fn lc_key_openssh_status(path: *const c_char) -> c_int;
     /// Fills `LC_KEY_SALT_LEN` bytes.
     pub fn lc_key_convert_prepare(salt: *mut u8);
