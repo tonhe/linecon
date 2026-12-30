@@ -2472,6 +2472,32 @@ impl App {
         changed
     }
 
+    /// The buttons on the rows can't take the keyboard while a scheme is being renamed or
+    /// removed, so it waits for that.
+    fn scheme_focus_waits(&self) -> bool {
+        self.theme_change.is_some()
+            && matches!(
+                self.scheme_focus,
+                Some(SchemeFocus::Rename(_) | SchemeFocus::Remove(_))
+            )
+    }
+
+    /// Forgets which row was to get the keyboard once the user has gone on to something else.
+    /// Called at the start of every frame of the settings, and while they are closed. The key
+    /// press or click that started the change is from an earlier frame.
+    pub(super) fn drop_stale_scheme_focus(&mut self, ctx: &egui::Context) {
+        if self.scheme_focus.is_none() {
+            return;
+        }
+        let elsewhere = self.inspector != Some(InspectTarget::Root);
+        let moved_on = self.scheme_focus_waits()
+            && (ctx.input(|i| i.pointer.any_pressed() || i.key_pressed(Key::Tab))
+                || ctx.text_edit_focused());
+        if elsewhere || moved_on {
+            self.scheme_focus = None;
+        }
+    }
+
     /// The imported colour schemes, each with a Remove button, and a way to the themes folder.
     /// Built-in themes are not listed: they cannot be removed.
     fn imported_themes_section(&mut self, ui: &mut Ui, chrome: &Chrome) -> bool {
@@ -2486,20 +2512,11 @@ impl App {
             .filter(|n| !built_in.contains(n))
             .collect();
         // A button pressed from the keyboard is gone in the next frame, so what takes its place
-        // is given the keyboard then. The buttons on the rows can't take it while a scheme is
-        // being renamed or removed, so it waits for that, unless the user is typing elsewhere.
-        let held = self.theme_change.is_some()
-            && matches!(
-                self.scheme_focus,
-                Some(SchemeFocus::Rename(_) | SchemeFocus::Remove(_))
-            );
-        let focus = if !held {
-            self.scheme_focus.take()
-        } else {
-            if ui.ctx().text_edit_focused() {
-                self.scheme_focus = None;
-            }
+        // is given the keyboard then.
+        let focus = if self.scheme_focus_waits() {
             None
+        } else {
+            self.scheme_focus.take()
         };
         ui.add_space(8.0);
         ui.separator();

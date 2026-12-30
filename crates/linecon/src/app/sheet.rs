@@ -91,6 +91,7 @@ impl App {
 
     /// Draws the sheet while there is something to edit.
     pub(super) fn settings_sheet(&mut self, ctx: &egui::Context, chrome: &Chrome) {
+        self.drop_stale_scheme_focus(ctx);
         let Some(target) = self.inspector else {
             self.sheet_open = false;
             return;

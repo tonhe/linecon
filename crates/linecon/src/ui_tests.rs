@@ -27610,6 +27610,60 @@ fn a_scheme_renamed_in_the_background_keeps_the_keyboard_on_its_row() {
     assert_eq!(focused_name(&h), "Rename");
 }
 
+/// Renames a scheme from the keyboard on a stuck drive, lets the user do `meanwhile`, and
+/// says what had the keyboard before and after the rename finished.
+#[cfg(unix)]
+fn keyboard_around_a_slow_rename(
+    tag: &str,
+    meanwhile: impl Fn(&mut Harness<'static, App>),
+) -> (String, String) {
+    let (mut h, _, stuck) = settings_with_stuck_themes(tag);
+    press_button_by_keyboard(&mut h, "Rename");
+    h.input_mut()
+        .events
+        .push(egui::Event::Text("Console".into()));
+    h.run_steps(3);
+    press_with(&mut h, egui::Modifiers::NONE, egui::Key::Enter);
+    h.run_steps(3);
+    meanwhile(&mut h);
+    h.run_steps(3);
+    assert!(h.query_by_label("Renaming…").is_some());
+    let before = focused_name(&h);
+    stuck.answer();
+    step_until(&mut h, "never renamed", |h| {
+        info_has(h, "Renamed the theme")
+    });
+    h.run_steps(3);
+    (before, focused_name(&h))
+}
+
+/// The next Space or Enter would press the button on the row.
+#[cfg(unix)]
+#[test]
+fn a_slow_rename_leaves_the_keyboard_where_the_user_took_it() {
+    let (before, after) = keyboard_around_a_slow_rename("stuck-rename-tab", |h| {
+        press_with(h, egui::Modifiers::NONE, egui::Key::Tab);
+    });
+    assert_ne!(before, "");
+    assert_eq!(after, before, "Tab");
+    let (before, after) = keyboard_around_a_slow_rename("stuck-rename-click", |h| {
+        h.get_by_label("Imported colour schemes").click();
+    });
+    assert_eq!(after, before, "a click");
+}
+
+#[cfg(unix)]
+#[test]
+fn a_slow_rename_leaves_the_keyboard_alone_in_settings_opened_again() {
+    let (before, after) = keyboard_around_a_slow_rename("stuck-rename-reopen", |h| {
+        press_with(h, egui::Modifiers::NONE, egui::Key::Escape);
+        h.run_steps(3);
+        assert_eq!(h.state().settings_open_for_test(), None);
+        h.state_mut().inspect_root_for_test();
+    });
+    assert_eq!(after, before);
+}
+
 #[cfg(unix)]
 #[test]
 fn a_scheme_removed_in_the_background_keeps_the_keyboard_in_the_list() {
