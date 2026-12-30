@@ -255,6 +255,7 @@ impl WindowAuth {
                         answers.into_iter().next().unwrap_or_default(),
                     ));
                     // The file is read again, and may have changed while the question was open.
+                    self.wait_for_key(true);
                     self.key_stamp = crate::key_passphrases::stamp(&path);
                 }
                 _ => return Err("no passphrase was given for the key".to_string()),
@@ -1381,6 +1382,64 @@ mod tests {
 
     /// The panel stops showing a question the moment it is answered, before the connection's
     /// thread takes the answer, so a busy machine cannot have one question answered twice.
+    #[test]
+    fn a_drive_that_stalls_after_the_passphrase_is_typed_is_still_named() {
+        let dir = std::env::temp_dir().join(format!("linecon-sftp-{}-stall", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("id_ed25519").display().to_string();
+        let made = std::process::Command::new("ssh-keygen")
+            .args(["-q", "-t", "ed25519", "-N", "right", "-f", &path])
+            .status();
+        if !made.is_ok_and(|status| status.success()) {
+            eprintln!("SKIPPED: no ssh-keygen");
+            return;
+        }
+        // Without somewhere to convert to, the key is left to PuTTY and never asked about.
+        crate::openssh_keys::set_cache_dir(
+            std::env::temp_dir().join(format!("linecon-sftp-{}-cache", std::process::id())),
+        );
+        let mut auth = window_auth(&path, None);
+        // One wrong answer and then nobody, so the second question gives up.
+        let (answers, taken) = mpsc::channel();
+        answers
+            .send(Answer::Prompt(Some(vec!["wrong".to_string()])))
+            .unwrap();
+        drop(answers);
+        auth.answers = taken;
+        // The drive stops answering while the question is on screen.
+        let state = auth.state.clone();
+        let stalled = path.clone();
+        let once = std::sync::Once::new();
+        auth.repaint = Arc::new(move || {
+            if state.lock().unwrap().question.is_some() {
+                once.call_once(|| {
+                    let mut list = crate::key_passphrases::STALLED.lock().unwrap();
+                    list.push(stalled.clone());
+                });
+            }
+        });
+        let state = auth.state.clone();
+        let worker = std::thread::spawn(move || auth.use_converted_key(&mut Settings::new()));
+        let is_stalled = || {
+            let list = crate::key_passphrases::STALLED.lock().unwrap();
+            list.contains(&path)
+        };
+        let started = std::time::Instant::now();
+        let mut named = false;
+        while !named && started.elapsed().as_secs() < 5 {
+            named = is_stalled() && state.lock().unwrap().key_wait_began.is_some();
+            std::thread::sleep(std::time::Duration::from_millis(5));
+        }
+        crate::key_passphrases::STALLED
+            .lock()
+            .unwrap()
+            .retain(|p| p != &path);
+        assert!(worker.join().unwrap().is_err());
+        assert!(named, "nothing says the key file is being waited for");
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
     #[test]
     fn an_answered_question_goes_at_once_and_is_answered_only_once() {
         let host_key = || {
