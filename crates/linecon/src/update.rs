@@ -349,11 +349,12 @@ pub fn check(
         let manifest = verified_manifest(&text, &signature, key)?;
         let offered =
             Version::parse(&manifest.version).ok_or("the update names an unusable version")?;
-        if offered <= current {
-            return Ok(None);
-        }
-        // From the signed version, as the listing's prerelease flag can be altered in transit.
+        // From the signed version, as the listing's prerelease flag can be altered in transit
+        // or left unset. A stable release may be listed after it.
         if offered.is_prerelease() && !current.is_prerelease() {
+            continue;
+        }
+        if offered <= current {
             return Ok(None);
         }
         let sha256 = manifest
@@ -1103,6 +1104,40 @@ pub(crate) mod tests {
         base
     }
 
+    /// A release also carries a zip for package managers (#6). The updater goes by the exact
+    /// name, so it still takes the bare program, even with the zip listed first.
+    #[test]
+    fn a_zip_in_the_release_is_not_taken_for_the_program() {
+        let (name, _) = this_platform(fake_exe()).unwrap();
+        let os = std::env::consts::OS;
+        let zip = format!("linecon-{os}-x64.zip");
+        let text = manifest("0.0.2", &[(&zip, "cc"), (&name, "aa")]);
+        let signature = sign(&text);
+        let served = serve_files(vec![
+            ("/m".to_string(), text.into_bytes()),
+            ("/s".to_string(), signature),
+        ]);
+        let listing = serde_json::json!([{
+            "draft": false,
+            "prerelease": false,
+            "assets": [
+                {"name": zip, "browser_download_url": format!("{served}/z")},
+                {"name": MANIFEST_NAME, "browser_download_url": format!("{served}/m")},
+                {"name": SIGNATURE_NAME, "browser_download_url": format!("{served}/s")},
+                {"name": name, "browser_download_url": format!("{served}/a")},
+            ],
+        }])
+        .to_string();
+        let api = serve_files(vec![("/api".to_string(), listing.into_bytes())]);
+        let offer = check(&format!("{api}/api"), &key(), "0.0.1", fake_exe())
+            .unwrap()
+            .expect("an offer");
+        assert_eq!(
+            (offer.url, offer.sha256.as_str()),
+            (format!("{served}/a"), "aa")
+        );
+    }
+
     #[test]
     fn the_two_windows_programs_pair_up_by_name() {
         for (one, other) in [
@@ -1246,6 +1281,54 @@ pub(crate) mod tests {
     fn a_stable_build_ignores_a_prerelease_with_its_flag_removed() {
         let (api, _) = serve_release("9.0.0-alpha.1", false, b"x".to_vec(), None, None);
         assert_eq!(check(&api, &key(), "1.0.0", fake_exe()).unwrap(), None);
+    }
+
+    /// Releases as GitHub lists them, newest first, none flagged as a prerelease.
+    fn serve_releases(versions: &[&str]) -> String {
+        let (asset_name, _) = this_platform(fake_exe()).unwrap();
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let base = format!("http://{}", listener.local_addr().unwrap());
+        let mut files = Vec::new();
+        let mut listing = Vec::new();
+        for (i, version) in versions.iter().enumerate() {
+            let text = manifest(version, &[(&asset_name, "aa")]);
+            files.push((format!("/{i}/s"), sign(&text)));
+            files.push((format!("/{i}/m"), text.into_bytes()));
+            listing.push(serde_json::json!({
+                "draft": false,
+                "prerelease": false,
+                "assets": [
+                    {"name": MANIFEST_NAME, "browser_download_url": format!("{base}/{i}/m")},
+                    {"name": SIGNATURE_NAME, "browser_download_url": format!("{base}/{i}/s")},
+                    {"name": asset_name, "browser_download_url": format!("{base}/{i}/a")},
+                ],
+            }));
+        }
+        let listing = serde_json::Value::from(listing).to_string();
+        files.push(("/api".to_string(), listing.into_bytes()));
+        std::thread::spawn(move || {
+            for stream in listener.incoming().flatten() {
+                let files = files.clone();
+                std::thread::spawn(move || answer(stream, &files));
+            }
+        });
+        format!("{base}/api")
+    }
+
+    #[test]
+    fn a_stable_build_finds_the_stable_release_listed_after_a_newer_alpha() {
+        let api = serve_releases(&["0.2.0-alpha.1", "0.1.1", "0.1.0"]);
+        let offer = check(&api, &key(), "0.1.0", fake_exe()).unwrap();
+        assert_eq!(offer.map(|o| o.version), Some("0.1.1".to_string()));
+    }
+
+    #[test]
+    fn an_alpha_is_offered_the_stable_release_and_then_no_later_alpha() {
+        let api = serve_releases(&["0.1.0", "0.0.1-alpha.41"]);
+        let offer = check(&api, &key(), "0.0.1-alpha.41", fake_exe()).unwrap();
+        assert_eq!(offer.map(|o| o.version), Some("0.1.0".to_string()));
+        let api = serve_releases(&["0.1.1-alpha.1", "0.1.0"]);
+        assert_eq!(check(&api, &key(), "0.1.0", fake_exe()).unwrap(), None);
     }
 
     #[test]

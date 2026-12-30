@@ -1,6 +1,7 @@
 //! The session tree.
 
 use super::*;
+use crate::style::scrolling_menu;
 
 pub(super) enum TreeAction {
     Select(Id),
@@ -256,7 +257,7 @@ pub(super) fn tree_rows(
         let state = match node {
             Node::Session(_) => ui
                 .data(|d| {
-                    d.get_temp::<std::collections::HashMap<Id, (crate::pane::Status, bool)>>(
+                    d.get_temp::<std::collections::HashMap<Id, (crate::pane::Status, String)>>(
                         states_key(),
                     )
                 })
@@ -322,15 +323,6 @@ pub(super) fn tree_rows(
                 }
             }
         }
-        if let Some(t) = &transfer {
-            ui.painter().text(
-                pos2(rect.right() - 8.0, y),
-                egui::Align2::RIGHT_CENTER,
-                t,
-                egui::FontId::proportional(11.0),
-                chrome.accent,
-            );
-        }
         let text_x = x + 14.0;
         let is_renaming = renaming.as_ref().is_some_and(|(r, _)| *r == id);
         if is_renaming {
@@ -378,8 +370,20 @@ pub(super) fn tree_rows(
                 FontId::proportional(11.0),
                 chrome.muted,
             );
-            let tag_right = tag_anchor(rect).x;
-            // The name stops before the protocol tag and the settings button.
+            let mut tag_right = tag_anchor(rect).x;
+            // A transfer mark stands where the tag would, clear of the settings button, and
+            // the tag moves over for it.
+            if let Some(t) = &transfer {
+                let mark = ui.painter().layout_no_wrap(
+                    t.clone(),
+                    FontId::proportional(11.0),
+                    chrome.accent,
+                );
+                let at = pos2(tag_right - mark.size().x, y - mark.size().y / 2.0);
+                tag_right = at.x - 8.0;
+                ui.painter().galley(at, mark, chrome.accent);
+            }
+            // The name stops before the mark, the protocol tag and the settings button.
             let name_limit = if tag.is_empty() {
                 tag_right - 4.0
             } else {
@@ -401,9 +405,7 @@ pub(super) fn tree_rows(
             // The whole name when it is cut, and where a session connects.
             // How an open session is doing goes under where it connects.
             let where_to = address.as_ref().map(|text| match &state {
-                Some((status, ever_live)) => {
-                    format!("{text}\n{}", super::panes::state_words(status, *ever_live))
-                }
+                Some((_, words)) => format!("{text}\n{words}"),
                 None => text.clone(),
             });
             let tip = match (&where_to, cut) {
@@ -631,147 +633,149 @@ pub(super) fn tree_rows(
         let before = actions.len();
         let mut first_item = None;
         popup.show(|ui| {
-            // The keyboard goes to the first item, the next widget made in here. A new menu
-            // is not drawn on its first frame and cannot keep focus then, so ask until it
-            // has it.
-            if keyed.is_some_and(|m| m.first.is_none()) {
-                let first = ui.next_auto_id();
-                ui.memory_mut(|m| m.request_focus(first));
-                first_item = Some(first);
-            }
-            if let Some((rows, sessions)) = group {
-                if sessions > 0 && ui.button(format!("Connect {sessions} sessions")).clicked() {
-                    actions.push(TreeAction::Open(id));
+            scrolling_menu(ui, |ui| {
+                // The keyboard goes to the first item, the next widget made in here. A new menu
+                // is not drawn on its first frame and cannot keep focus then, so ask until it
+                // has it.
+                if keyed.is_some_and(|m| m.first.is_none()) {
+                    let first = ui.next_auto_id();
+                    ui.memory_mut(|m| m.request_focus(first));
+                    first_item = Some(first);
+                }
+                if let Some((rows, sessions)) = group {
+                    if sessions > 0 && ui.button(format!("Connect {sessions} sessions")).clicked() {
+                        actions.push(TreeAction::Open(id));
+                        ui.close();
+                    }
+                    ui.separator();
+                    if ui.button(format!("Copy {rows}")).clicked() {
+                        actions.push(TreeAction::Copy(id));
+                        ui.close();
+                    }
+                    if ui
+                        .add_enabled(can_paste, egui::Button::new("Paste"))
+                        .clicked()
+                    {
+                        actions.push(TreeAction::Paste(id, None));
+                        ui.close();
+                    }
+                    if ui.button(format!("Duplicate {rows}")).clicked() {
+                        actions.push(TreeAction::Duplicate(id));
+                        ui.close();
+                    }
+                    ui.separator();
+                    let delete = RichText::new(format!("Delete {rows}…")).color(chrome.danger);
+                    if ui.button(delete).clicked() {
+                        actions.push(TreeAction::AskDelete(id));
+                        ui.close();
+                    }
+                    return;
+                }
+                if let Node::Session(_) = node {
+                    if ui.button("Connect").clicked() {
+                        actions.push(TreeAction::Open(id));
+                        ui.close();
+                    }
+                }
+                if let Node::Folder(folder) = node {
+                    let any = folder
+                        .children
+                        .iter()
+                        .any(|c| matches!(c, Node::Session(_)));
+                    if ui
+                        .add_enabled(any, egui::Button::new("Connect all"))
+                        .clicked()
+                    {
+                        actions.push(TreeAction::ConnectAll(id));
+                        ui.close();
+                    }
+                }
+                let is_folder = matches!(node, Node::Folder(_));
+                let settings = if is_folder {
+                    "Folder Settings"
+                } else {
+                    "Session Settings"
+                };
+                if ui.button(settings).clicked() {
+                    actions.push(TreeAction::Inspect(id));
+                    ui.close();
+                }
+                if ui
+                    .add(egui::Button::new("Rename").shortcut_text("F2"))
+                    .clicked()
+                {
+                    actions.push(TreeAction::StartRename(id, node.name().to_string()));
                     ui.close();
                 }
                 ui.separator();
-                if ui.button(format!("Copy {rows}")).clicked() {
+                if ui
+                    .button(if is_folder {
+                        "Copy folder"
+                    } else {
+                        "Copy session"
+                    })
+                    .clicked()
+                {
                     actions.push(TreeAction::Copy(id));
                     ui.close();
                 }
                 if ui
-                    .add_enabled(can_paste, egui::Button::new("Paste"))
+                    .add_enabled(
+                        can_paste,
+                        egui::Button::new(if is_folder {
+                            "Paste here"
+                        } else {
+                            "Paste session"
+                        }),
+                    )
                     .clicked()
                 {
                     actions.push(TreeAction::Paste(id, None));
                     ui.close();
                 }
-                if ui.button(format!("Duplicate {rows}")).clicked() {
+                if ui.button("Duplicate").clicked() {
                     actions.push(TreeAction::Duplicate(id));
                     ui.close();
                 }
+                if info.parent.is_some() && ui.button("Move to top level").clicked() {
+                    actions.push(TreeAction::Move(id, None));
+                    ui.close();
+                }
+                if let Node::Folder(_) = node {
+                    ui.separator();
+                    if ui.button("Sort by name").clicked() {
+                        actions.push(TreeAction::SortByName(Some(id)));
+                        ui.close();
+                    }
+                    if ui.button("New session here").clicked() {
+                        actions.push(TreeAction::NewSession(Some(id)));
+                        ui.close();
+                    }
+                    if ui.button("New folder here").clicked() {
+                        actions.push(TreeAction::NewFolder(Some(id)));
+                        ui.close();
+                    }
+                    if ui.button("Export this folder…").clicked() {
+                        actions.push(TreeAction::Export(id, false));
+                        ui.close();
+                    }
+                    if ui.button("Export this folder with logins…").clicked() {
+                        actions.push(TreeAction::Export(id, true));
+                        ui.close();
+                    }
+                }
                 ui.separator();
-                let delete = RichText::new(format!("Delete {rows}…")).color(chrome.danger);
-                if ui.button(delete).clicked() {
+                if ui
+                    .add(
+                        egui::Button::new(RichText::new("Delete").color(chrome.danger))
+                            .shortcut_text("Del"),
+                    )
+                    .clicked()
+                {
                     actions.push(TreeAction::AskDelete(id));
                     ui.close();
                 }
-                return;
-            }
-            if let Node::Session(_) = node {
-                if ui.button("Connect").clicked() {
-                    actions.push(TreeAction::Open(id));
-                    ui.close();
-                }
-            }
-            if let Node::Folder(folder) = node {
-                let any = folder
-                    .children
-                    .iter()
-                    .any(|c| matches!(c, Node::Session(_)));
-                if ui
-                    .add_enabled(any, egui::Button::new("Connect all"))
-                    .clicked()
-                {
-                    actions.push(TreeAction::ConnectAll(id));
-                    ui.close();
-                }
-            }
-            let is_folder = matches!(node, Node::Folder(_));
-            let settings = if is_folder {
-                "Folder Settings"
-            } else {
-                "Session Settings"
-            };
-            if ui.button(settings).clicked() {
-                actions.push(TreeAction::Inspect(id));
-                ui.close();
-            }
-            if ui
-                .add(egui::Button::new("Rename").shortcut_text("F2"))
-                .clicked()
-            {
-                actions.push(TreeAction::StartRename(id, node.name().to_string()));
-                ui.close();
-            }
-            ui.separator();
-            if ui
-                .button(if is_folder {
-                    "Copy folder"
-                } else {
-                    "Copy session"
-                })
-                .clicked()
-            {
-                actions.push(TreeAction::Copy(id));
-                ui.close();
-            }
-            if ui
-                .add_enabled(
-                    can_paste,
-                    egui::Button::new(if is_folder {
-                        "Paste here"
-                    } else {
-                        "Paste session"
-                    }),
-                )
-                .clicked()
-            {
-                actions.push(TreeAction::Paste(id, None));
-                ui.close();
-            }
-            if ui.button("Duplicate").clicked() {
-                actions.push(TreeAction::Duplicate(id));
-                ui.close();
-            }
-            if info.parent.is_some() && ui.button("Move to top level").clicked() {
-                actions.push(TreeAction::Move(id, None));
-                ui.close();
-            }
-            if let Node::Folder(_) = node {
-                ui.separator();
-                if ui.button("Sort by name").clicked() {
-                    actions.push(TreeAction::SortByName(Some(id)));
-                    ui.close();
-                }
-                if ui.button("New session here").clicked() {
-                    actions.push(TreeAction::NewSession(Some(id)));
-                    ui.close();
-                }
-                if ui.button("New folder here").clicked() {
-                    actions.push(TreeAction::NewFolder(Some(id)));
-                    ui.close();
-                }
-                if ui.button("Export this folder…").clicked() {
-                    actions.push(TreeAction::Export(id, false));
-                    ui.close();
-                }
-                if ui.button("Export this folder with logins…").clicked() {
-                    actions.push(TreeAction::Export(id, true));
-                    ui.close();
-                }
-            }
-            ui.separator();
-            if ui
-                .add(
-                    egui::Button::new(RichText::new("Delete").color(chrome.danger))
-                        .shortcut_text("Del"),
-                )
-                .clicked()
-            {
-                actions.push(TreeAction::AskDelete(id));
-                ui.close();
-            }
+            })
         });
         if let Some(mut menu) = keyed {
             if actions.len() > before {
@@ -976,6 +980,16 @@ impl App {
 
     /// Errors and what just happened.
     pub(super) fn status_messages(&mut self, ui: &mut Ui, chrome: &Chrome) {
+        // A long message scrolls, so that it never outgrows a small window.
+        let room = ui.ctx().content_rect().height() * 0.4;
+        egui::ScrollArea::vertical()
+            .id_salt("status")
+            .max_height(room)
+            .auto_shrink([false, true])
+            .show(ui, |ui| self.status_text(ui, chrome));
+    }
+
+    fn status_text(&mut self, ui: &mut Ui, chrome: &Chrome) {
         if let Some(message) = &self.error {
             let detail = self
                 .error_detail
@@ -1147,19 +1161,13 @@ impl App {
             .collect();
         ui.data_mut(|d| d.insert_temp(transfers_key(), transfers));
         // A session open in several panes shows its best state: connected, then connecting.
-        // Whether that pane ever connected goes with it, for the words.
-        let mut states: std::collections::HashMap<Id, (crate::pane::Status, bool)> =
+        let mut states: std::collections::HashMap<Id, (crate::pane::Status, String)> =
             std::collections::HashMap::new();
         for entry in self.panes.values() {
             let Some(id) = entry.pane.spec.session_id else {
                 continue;
             };
-            let status = super::cards::plain_status(&entry.pane);
-            let ever_live = entry
-                .pane
-                .shared
-                .ever_live
-                .load(std::sync::atomic::Ordering::SeqCst);
+            let (status, words) = super::panes::pane_state(&entry.pane);
             let rank = |s: &crate::pane::Status| match s {
                 crate::pane::Status::Live => 2,
                 crate::pane::Status::Connecting => 1,
@@ -1168,18 +1176,24 @@ impl App {
             match states.get(&id) {
                 Some((have, _)) if rank(have) >= rank(&status) => {}
                 _ => {
-                    states.insert(id, (status, ever_live));
+                    states.insert(id, (status, words));
                 }
             }
         }
         ui.data_mut(|d| d.insert_temp(states_key(), states));
         let mut actions = Vec::new();
         if let Some(id) = self.pending_delete {
-            let (name, is_folder) = match self.config.find(id) {
+            let group = self.group_for(id);
+            // Marked along with the folder that holds it, a row goes with that folder, so the
+            // question names what goes rather than the row Delete was pressed on.
+            let subject = match group[..] {
+                [only] => only,
+                _ => id,
+            };
+            let (name, is_folder) = match self.config.find(subject) {
                 Some(node) => (node.name().to_string(), matches!(node, Node::Folder(_))),
                 None => (String::new(), false),
             };
-            let group = self.group_for(id);
             let mut sessions = 0;
             let mut folders = 0;
             let mut open_now = 0;
@@ -1436,30 +1450,32 @@ impl App {
                 }
                 let can_paste = self.copied_rows.is_some();
                 below.context_menu(|ui| {
-                    if ui.button("New session").clicked() {
-                        actions.push(TreeAction::NewSession(None));
-                        ui.close();
-                    }
-                    if ui.button("New folder").clicked() {
-                        actions.push(TreeAction::NewFolder(None));
-                        ui.close();
-                    }
-                    if ui
-                        .add_enabled(can_paste, egui::Button::new("Paste"))
-                        .clicked()
-                    {
-                        actions.push(TreeAction::PasteTopLevel);
-                        ui.close();
-                    }
-                    if ui.button("Sort by name").clicked() {
-                        actions.push(TreeAction::SortByName(None));
-                        ui.close();
-                    }
-                    ui.separator();
-                    if ui.button("Import SSH config…").clicked() {
-                        actions.push(TreeAction::ImportSshConfig);
-                        ui.close();
-                    }
+                    scrolling_menu(ui, |ui| {
+                        if ui.button("New session").clicked() {
+                            actions.push(TreeAction::NewSession(None));
+                            ui.close();
+                        }
+                        if ui.button("New folder").clicked() {
+                            actions.push(TreeAction::NewFolder(None));
+                            ui.close();
+                        }
+                        if ui
+                            .add_enabled(can_paste, egui::Button::new("Paste"))
+                            .clicked()
+                        {
+                            actions.push(TreeAction::PasteTopLevel);
+                            ui.close();
+                        }
+                        if ui.button("Sort by name").clicked() {
+                            actions.push(TreeAction::SortByName(None));
+                            ui.close();
+                        }
+                        ui.separator();
+                        if ui.button("Import SSH config…").clicked() {
+                            actions.push(TreeAction::ImportSshConfig);
+                            ui.close();
+                        }
+                    })
                 });
                 // Dropping on empty space moves back to the top level.
                 let rest = ui.allocate_response(ui.available_size(), Sense::CLICK);
