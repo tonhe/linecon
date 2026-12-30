@@ -392,6 +392,8 @@ impl Cleaner {
 pub struct SessionLog {
     options: LogOptions,
     path: PathBuf,
+    /// The last name the pattern gave. The file has a number after it if the name was used up.
+    named: PathBuf,
     out: BufWriter<File>,
     opened: OffsetDateTime,
     size: u64,
@@ -410,6 +412,7 @@ impl SessionLog {
         let (path, out, size) = open(&options, at)?;
         let mut log = Self {
             options,
+            named: path.clone(),
             path,
             out,
             opened: at,
@@ -470,8 +473,8 @@ impl SessionLog {
         }
         self.out.flush()?;
         let mut path = log_path(&self.options, at);
-        if path == self.path {
-            // The name has no time in it, so the next one is numbered.
+        if path == self.named {
+            // The name has nothing new in it, so the next file is numbered.
             let stem = path
                 .file_stem()
                 .unwrap_or_default()
@@ -486,6 +489,8 @@ impl SessionLog {
                 .map(|n| path.with_file_name(format!("{stem}-{n}.{ext}")))
                 .find(|p| !p.exists())
                 .expect("a free name");
+        } else {
+            self.named.clone_from(&path);
         }
         let (out, size) = open_at(&path, self.options.append)?;
         self.path = path;
@@ -913,6 +918,66 @@ mod tests {
         assert_eq!(log.path(), dir.join("fixed-2.log"));
         let path = log.finish().unwrap();
         assert_eq!(fs::read_to_string(path).unwrap(), "over\n");
+        fs::remove_dir_all(dir).unwrap();
+    }
+
+    /// Each new file is a new one, however many there have been. Going back to the first would
+    /// empty it, or put new lines after old ones that came later.
+    #[test]
+    fn a_log_that_fills_up_again_never_goes_back_to_an_earlier_file() {
+        for append in [false, true] {
+            let dir = temp(&format!("full-again-{append}"));
+            let mut o = options(&dir);
+            o.name = "fixed".into();
+            o.line_prefix = String::new();
+            o.append = append;
+            o.max_mb = 1;
+            let mut log = SessionLog::create(o).unwrap();
+            let full = |c: char| format!("{}\n", c.to_string().repeat(1023)).repeat(1024);
+            for c in ['a', 'b', 'c'] {
+                log.write(full(c).as_bytes()).unwrap();
+            }
+            log.write(b"last\n").unwrap();
+            log.finish().unwrap();
+            for (name, text) in [
+                ("fixed.log", full('a')),
+                ("fixed-2.log", full('b')),
+                ("fixed-3.log", full('c')),
+                ("fixed-4.log", "last\n".to_string()),
+            ] {
+                let found = fs::read_to_string(dir.join(name)).unwrap_or_default();
+                assert!(
+                    found == text,
+                    "{name} has {} bytes starting {:?}, not {} (append {append})",
+                    found.len(),
+                    found.chars().next(),
+                    text.len()
+                );
+            }
+            fs::remove_dir_all(dir).unwrap();
+        }
+    }
+
+    /// The same for a new file each day, when the name has no date in it.
+    #[test]
+    fn a_daily_log_with_a_fixed_name_keeps_every_day() {
+        let dir = temp("daily-fixed");
+        let mut o = options(&dir);
+        o.name = "fixed".into();
+        o.line_prefix = String::new();
+        o.append = false;
+        o.rotate = LogRotate::Daily;
+        let first = time::macros::datetime!(2026-11-26 12:00:00 UTC);
+        let mut log = SessionLog::create_at(o, first).unwrap();
+        for day in 0..3 {
+            let at = first + time::Duration::days(day);
+            log.write_at(format!("day {day}\n").as_bytes(), at).unwrap();
+        }
+        log.finish_at(first + time::Duration::days(2)).unwrap();
+        let read = |name: &str| fs::read_to_string(dir.join(name)).unwrap_or_default();
+        assert_eq!(read("fixed.log"), "day 0\n");
+        assert_eq!(read("fixed-2.log"), "day 1\n");
+        assert_eq!(read("fixed-3.log"), "day 2\n");
         fs::remove_dir_all(dir).unwrap();
     }
 
