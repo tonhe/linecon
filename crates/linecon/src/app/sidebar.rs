@@ -1405,6 +1405,13 @@ impl App {
                         tab_stop = None;
                     }
                 }
+                // The sidebar draws first. With the manager open its list has to follow too,
+                // so the manager's is the one that uses the request up.
+                let scroll_to = if !wide && self.manager_open {
+                    self.scroll_to_node
+                } else {
+                    self.scroll_to_node.take()
+                };
                 tree_rows(
                     ui,
                     &nodes,
@@ -1414,7 +1421,7 @@ impl App {
                     &self.marked,
                     multi,
                     self.copied_rows.is_some(),
-                    self.scroll_to_node.take(),
+                    scroll_to,
                     &mut self.renaming,
                     &mut actions,
                     base,
