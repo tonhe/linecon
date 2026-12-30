@@ -411,6 +411,10 @@ impl Drop for Forward {
     }
 }
 
+/// A port nothing listens on. The system only hands out high ones, so unlike a port that was
+/// just freed, no other test can be given it.
+const REFUSED_PORT: u16 = 1;
+
 fn listen() -> (TcpListener, u16) {
     let listener = TcpListener::bind("127.0.0.1:0").unwrap();
     let port = listener.local_addr().unwrap().port();
@@ -547,9 +551,7 @@ fn a_failed_lookup_can_close_the_socket_from_the_plug() {
 
 #[test]
 fn a_refused_connection_closes_with_its_error() {
-    let (listener, port) = listen();
-    drop(listener);
-    let mut forward = Forward::open("refused.test", port, ANY, &[]);
+    let mut forward = Forward::open("refused.test", REFUSED_PORT, ANY, &[]);
     let (id, _) = lookup_of("refused.test").expect("no lookup was started");
     forward.close_on_error();
     answer(id, "127.0.0.1", ANY);
