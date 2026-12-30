@@ -1287,6 +1287,20 @@ impl App {
         ctx.memory_mut(|m| m.surrender_focus(super::panes::search_field_id(id)));
     }
 
+    /// The text under the focused pane's strong search highlight.
+    pub fn current_match_for_test(&self) -> Option<String> {
+        use alacritty_terminal::index::Column;
+        let entry = &self.panes[&self.focused_pane().unwrap()];
+        let (start, end) = entry.search.current?;
+        let core = entry.pane.shared.core.lock().unwrap();
+        let row = &core.term.grid()[start.line];
+        Some(
+            (start.column.0..=end.column.0)
+                .map(|c| row[Column(c)].c)
+                .collect(),
+        )
+    }
+
     /// How many matches the focused pane marks on screen.
     pub fn marked_matches_for_test(&self) -> usize {
         let entry = &self.panes[&self.focused_pane().unwrap()];
