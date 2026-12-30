@@ -275,6 +275,7 @@ impl App {
             && !overlay_open
             && !has_pending
             && !(keyboard_was_elsewhere && leaving_key)
+            && !self.menu_has_keys(&ctx)
             && !self.other_widget_has_focus(&ctx);
 
         // In a split each pane names its session along its top, above the terminal.

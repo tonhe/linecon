@@ -25175,7 +25175,12 @@ fn keys_pressed_with_a_menu_open_do_not_reach_the_session() {
         match menu {
             "terminal" => right_click_terminal(&mut h),
             "tab list" => h.get_by_label("All tabs").click(),
-            _ => h.get_by_label("+").click(),
+            // The sidebar's, left of the tab bar's.
+            _ => h
+                .query_all_by_label("+")
+                .min_by(|a, b| a.rect().min.x.total_cmp(&b.rect().min.x))
+                .expect("a + button")
+                .click(),
         }
         h.run_steps(3);
         assert!(egui::Popup::is_any_open(&h.ctx), "{menu}: opened");

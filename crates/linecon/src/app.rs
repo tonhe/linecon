@@ -3209,6 +3209,16 @@ impl App {
             .is_some_and(|(menu, dialog)| *menu || dialog.is_some_and(|d| d != layer))
     }
 
+    /// Whether a menu in this window takes the keys pressed this frame. One that was open when
+    /// the last frame ended counts, since Escape may have closed it before the pane is drawn.
+    pub(super) fn menu_has_keys(&self, ctx: &egui::Context) -> bool {
+        egui::Popup::is_any_open(ctx)
+            || self
+                .covered_last_frame
+                .get(&ctx.viewport_id())
+                .is_some_and(|(menu, _)| *menu)
+    }
+
     /// The widget that had the keyboard in this window when its last frame ended.
     pub(super) fn focus_last_frame(&self, ctx: &egui::Context) -> Option<egui::Id> {
         self.focus_last_frame.get(&ctx.viewport_id()).copied()
