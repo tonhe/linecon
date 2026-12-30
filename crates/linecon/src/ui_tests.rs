@@ -7458,7 +7458,6 @@ fn at_200_percent_in_the_smallest_window_every_menu_is_reachable() {
 }
 
 /// The menu bar button with this title.
-#[cfg(not(target_os = "macos"))]
 fn off_tab_row_menu<'h>(h: &'h Harness<'static, App>, title: &'h str) -> egui_kittest::Node<'h> {
     h.get_by_role_and_label(egui::accesskit::Role::Button, title)
 }
