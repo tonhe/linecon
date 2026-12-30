@@ -939,7 +939,7 @@ mod tests {
         let gap = "[linecon: 7 bytes of output are missing here. The log could not keep up.]\n";
         for (raw, before, kept) in [
             (false, &b"one\r\ntwo\x1b]0;tit"[..], "one\ntwo\n"),
-            (false, b"caf\xc3", "caf\u{fffd}\n"),
+            (false, b"caf\xc3", "caf\n"),
             (false, b"one\r\n", "one\n"),
             (true, b"one\ntwo", "one\ntwo\n"),
             (true, b"one\n", "one\n"),
@@ -955,8 +955,7 @@ mod tests {
             log.write(b"after\n").unwrap();
             let path = log.finish().unwrap();
             let text = fs::read_to_string(path).unwrap();
-            let half = text.replace("caf\n", "caf\u{fffd}\n");
-            assert_eq!(half, format!("{kept}{gap}after\n"));
+            assert_eq!(text, format!("{kept}{gap}after\n"));
             fs::remove_dir_all(dir).unwrap();
         }
     }

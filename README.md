@@ -138,6 +138,10 @@ per folder or session like any other setting:
 
 If a log cannot start or stops on a write error, that session's pane shows a bar saying so in plain words, with a Log settings button and a Dismiss button. The bar goes away once logging starts.
 
+A log folder on a slow or dead network drive doesn't hold up the session. linecon keeps up to 16 MB of output for each
+session and writes it when the drive answers. Past that, the pane says output isn't being saved, and the log gets a line
+with how many bytes are missing. Quitting waits up to 10 seconds for logs that are still being written.
+
 Logs hold whatever the device printed, `show running-config` included, so treat the folder accordingly. Imported
 session files never set where logs go.
 
