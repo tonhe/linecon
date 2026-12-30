@@ -25960,6 +25960,98 @@ fn settings_tags_stay_clear_of_their_checkboxes_at_every_width() {
     );
 }
 
+/// Tab from the jump host field goes into its suggestions, Enter picks one, and Tab goes on
+/// through the rest of the sheet to Done.
+#[test]
+fn tab_walks_the_jump_host_suggestions_and_goes_on_to_done() {
+    let mut s = sample();
+    let id = s.core_sw;
+    s.app
+        .config
+        .add_session(None, "bastion", target("bastion.example"))
+        .unwrap();
+    s.app.inspect(id);
+    let mut h = harness(s.app);
+    h.run_steps(3);
+    h.get_all_by_label("SSH").next().unwrap().click();
+    h.run_steps(3);
+    h.get_by_label("Jump host").click();
+    h.run_steps(2);
+    h.get_by_label("Jump host").type_text("bas");
+    h.run_steps(3);
+    let first = tab_through(&mut h, false, 1);
+    assert!(first[0].starts_with("bastion ("), "Tab went to {first:?}");
+    press_with(&mut h, egui::Modifiers::NONE, egui::Key::Enter);
+    h.run_steps(3);
+    let jump = h
+        .state()
+        .config
+        .session(id)
+        .unwrap()
+        .settings
+        .jump_host
+        .clone();
+    assert!(
+        jump.as_deref()
+            .is_some_and(|j| j.contains("bastion.example")),
+        "nothing picked: {jump:?}"
+    );
+    assert_eq!(focused_name(&h), "Jump host", "after picking");
+    let walk = tab_through(&mut h, false, 6);
+    assert!(
+        walk.iter().any(|n| n == "Done"),
+        "Done is not reached: {walk:?}"
+    );
+}
+
+/// Tab and Shift+Tab walk two jump host suggestions and the field with the list up all the
+/// way, and Tab past the last one goes on to Port forwards.
+#[test]
+fn tab_walks_two_jump_host_suggestions_both_ways() {
+    let mut s = sample();
+    let id = s.core_sw;
+    for name in ["bastion", "bastion-two"] {
+        s.app
+            .config
+            .add_session(None, name, target(&format!("{name}.example")))
+            .unwrap();
+    }
+    s.app.inspect(id);
+    let mut h = harness(s.app);
+    h.run_steps(3);
+    h.get_all_by_label("SSH").next().unwrap().click();
+    h.run_steps(3);
+    h.get_by_label("Jump host").click();
+    h.run_steps(2);
+    h.get_by_label("Jump host").type_text("bas");
+    h.run_steps(3);
+    let both = |h: &Harness<'static, App>, at: &str| {
+        for name in ["bastion (", "bastion-two ("] {
+            assert!(
+                h.query_all_by_label_contains(name).next().is_some(),
+                "no {name} suggestion with the keyboard on {at}"
+            );
+        }
+    };
+    for (back, expected) in [
+        (false, "bastion ("),
+        (false, "bastion-two ("),
+        (true, "bastion ("),
+        (true, "Jump host"),
+        (false, "bastion ("),
+        (false, "bastion-two ("),
+    ] {
+        let at = tab_through(&mut h, back, 1).remove(0);
+        assert!(
+            at.starts_with(expected),
+            "back={back}: {at:?}, not {expected:?}"
+        );
+        both(&h, &at);
+    }
+    let next = tab_through(&mut h, false, 1).remove(0);
+    assert!(next.starts_with("Port forwards"), "past the last: {next:?}");
+}
+
 /// The words on the open tab, each with its colour and the fill painted behind it.
 fn open_tab_words(h: &Harness<'static, App>, title: &str) -> Vec<(String, f32)> {
     fn flat<'a>(shape: &'a egui::Shape, out: &mut Vec<&'a egui::Shape>) {
