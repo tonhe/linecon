@@ -2432,6 +2432,7 @@ impl App {
                         combo.labelled_by(folder_label);
                         ui.add_space(4.0);
                         self.new_session_login(ui, draft, chrome);
+                        super::sheet::follow_focus(ui, "new session");
                     });
                 ui.add_space(12.0);
                 let ready = match draft.target.protocol {

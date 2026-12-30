@@ -23547,6 +23547,141 @@ fn settings_fit_across_the_smallest_window() {
     assert!(off.is_empty(), "off the side:\n{}", off.join("\n"));
 }
 
+fn tab_press(h: &mut Harness<'static, App>, modifiers: egui::Modifiers, key: egui::Key) {
+    h.key_press_modifiers(modifiers, key);
+    h.run_steps(4);
+}
+
+/// What a screen reader calls the widget with the keyboard.
+fn keyboard_name(h: &Harness<'static, App>) -> String {
+    use egui_kittest::kittest::NodeT;
+    h.query_all(egui_kittest::kittest::By::new().predicate(|n| n.is_focused()))
+        .next()
+        .and_then(|n| n.accesskit_node().label())
+        .unwrap_or_default()
+}
+
+/// The widget with the keyboard, and whether all of it can be seen.
+fn focus_in_view(h: &Harness<'static, App>) -> Option<(egui::Rect, bool)> {
+    let id = h.ctx.memory(|m| m.focused())?;
+    let response = h.ctx.read_response(id)?;
+    let seen = response.interact_rect.height() >= response.rect.height() - 1.0
+        && h.ctx
+            .content_rect()
+            .contains_rect(response.rect.shrink(1.0));
+    Some((response.rect, seen))
+}
+
+/// Goes through the settings by keyboard and says which stops were left out of sight.
+fn stops_out_of_sight(h: &mut Harness<'static, App>, modifiers: egui::Modifiers) -> Vec<String> {
+    let mut hidden = Vec::new();
+    for _ in 0..60 {
+        tab_press(h, modifiers, egui::Key::Tab);
+        if let Some((rect, false)) = focus_in_view(h) {
+            hidden.push(format!("{} at {rect:?}", keyboard_name(h)));
+        }
+    }
+    hidden
+}
+
+/// Tab and Shift+Tab scroll the settings to what they land on, at the usual size and at 200%.
+#[test]
+fn the_settings_scroll_to_where_the_keyboard_goes() {
+    for size in [egui::vec2(1180.0, 720.0), egui::vec2(590.0, 360.0)] {
+        for modifiers in [egui::Modifiers::NONE, egui::Modifiers::SHIFT] {
+            let app = sample().app;
+            let core_sw = session_named(&app, "core-sw1").unwrap();
+            let mut h = open_sheet_on(Some(core_sw));
+            h.set_size(size);
+            h.run_steps(3);
+            let hidden = stops_out_of_sight(&mut h, modifiers);
+            assert!(hidden.is_empty(), "{size:?} {modifiers:?}: {hidden:#?}");
+        }
+    }
+}
+
+/// The same for the new session form, which scrolls in a short window.
+#[test]
+fn the_new_session_form_scrolls_to_where_the_keyboard_goes() {
+    for modifiers in [egui::Modifiers::NONE, egui::Modifiers::SHIFT] {
+        let mut h = harness(sample().app);
+        h.set_size(egui::vec2(590.0, 360.0));
+        h.run_steps(3);
+        open_new_session(&mut h);
+        h.get_by_label("New session");
+        let hidden = stops_out_of_sight(&mut h, modifiers);
+        assert!(hidden.is_empty(), "{modifiers:?}: {hidden:#?}");
+    }
+}
+
+/// Only a move of the keyboard scrolls: the wheel can leave the focused control behind, and
+/// a click on a control half out of sight leaves it where it is.
+#[test]
+fn the_settings_stay_put_for_the_wheel_and_the_mouse() {
+    let app = sample().app;
+    let core_sw = session_named(&app, "core-sw1").unwrap();
+    let mut h = open_sheet_on(Some(core_sw));
+    h.set_size(egui::vec2(590.0, 360.0));
+    h.run_steps(3);
+    let host = |h: &Harness<'static, App>| h.get_by_label("Host").rect();
+    let top = host(&h).top();
+    tab_press(&mut h, egui::Modifiers::NONE, egui::Key::Tab);
+    tab_press(&mut h, egui::Modifiers::SHIFT, egui::Key::Tab);
+    h.hover_at(egui::pos2(350.0, 180.0));
+    h.event(egui::Event::MouseWheel {
+        unit: egui::MouseWheelUnit::Point,
+        delta: egui::vec2(0.0, -200.0),
+        phase: egui::TouchPhase::Move,
+        source: egui::MouseWheelSource::Unknown,
+        modifiers: egui::Modifiers::NONE,
+    });
+    h.run_steps(20);
+    assert!(host(&h).top() < top - 100.0, "the wheel was undone");
+}
+
+/// A click gives a control the keyboard too, and must not move it from under the pointer.
+#[test]
+fn a_click_on_a_control_half_out_of_sight_does_not_move_it() {
+    let app = sample().app;
+    let core_sw = session_named(&app, "core-sw1").unwrap();
+    let mut h = open_sheet_on(Some(core_sw));
+    h.set_size(egui::vec2(590.0, 360.0));
+    h.run_steps(3);
+    let host = |h: &Harness<'static, App>| h.get_by_label("Host").rect();
+    // Wheel the field until its middle is on the bottom edge of the settings.
+    let edge = h.get_by_label("Done").rect().top() - 16.0;
+    h.hover_at(egui::pos2(350.0, 180.0));
+    h.event(egui::Event::MouseWheel {
+        unit: egui::MouseWheelUnit::Point,
+        delta: egui::vec2(0.0, edge - host(&h).center().y),
+        phase: egui::TouchPhase::Move,
+        source: egui::MouseWheelSource::Unknown,
+        modifiers: egui::Modifiers::NONE,
+    });
+    h.run_steps(30);
+    let before = host(&h);
+    let at = egui::pos2(before.center().x, before.top() + 3.0);
+    h.hover_at(at);
+    h.run_steps(2);
+    for pressed in [true, false] {
+        h.event(egui::Event::PointerButton {
+            pos: at,
+            button: egui::PointerButton::Primary,
+            pressed,
+            modifiers: egui::Modifiers::NONE,
+        });
+        h.run_steps(3);
+    }
+    h.run_steps(20);
+    let id = h
+        .ctx
+        .memory(|m| m.focused())
+        .expect("the field was clicked");
+    let held = h.ctx.read_response(id).unwrap();
+    assert!(held.interact_rect != held.rect, "the field was not cut off");
+    assert_eq!(host(&h), before);
+}
+
 /// Key types are named as `ssh-keygen -l` names them, not by PuTTY's names, and ECDSA keeps
 /// its size, so two curves do not read as one type.
 #[test]
