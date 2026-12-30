@@ -12134,6 +12134,93 @@ fn with_no_passphrase_yet_there_is_nothing_to_change() {
         .is_some_and(|i| i.contains("no passphrase yet")));
 }
 
+/// The change passphrase dialog, opened over a terminal, on a file whose passphrase is "old".
+fn change_passphrase_by_keyboard() -> Harness<'static, App> {
+    use linecon_config::secrets::SecretStore;
+    let place = location();
+    std::fs::create_dir_all(&place.dir).unwrap();
+    linecon_config::secrets::EncryptedFile::open(&place.secrets_file(), "old")
+        .expect("create")
+        .set("probe", "value")
+        .unwrap();
+    let mut app = App::new(place);
+    app.add_demo_tab("core-sw1", None, b"");
+    app.set_all_live_for_test();
+    let mut h = harness(app);
+    h.run_steps(4);
+    let ctx = h.ctx.clone();
+    h.state_mut()
+        .run_command_for_test(&ctx, crate::app::Command::ChangePassphrase);
+    h.run_steps(4);
+    assert_eq!(focused_name(&h), "Current passphrase");
+    h
+}
+
+/// Types into the field with the keyboard and moves on with Tab, then presses Enter in the
+/// last one, and waits for the answer.
+fn answer_change_passphrase(h: &mut Harness<'static, App>, texts: &[&str]) {
+    for (i, text) in texts.iter().enumerate() {
+        if i > 0 {
+            press_with(h, egui::Modifiers::NONE, egui::Key::Tab);
+        }
+        if !text.is_empty() {
+            h.event(egui::Event::Text((*text).into()));
+            h.run_steps(2);
+        }
+    }
+    press_with(h, egui::Modifiers::NONE, egui::Key::Enter);
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(30);
+    while h.state().change_passphrase_open_for_test()
+        && h.state().change_passphrase_error_for_test().is_none()
+    {
+        assert!(std::time::Instant::now() < deadline, "never finished");
+        h.step();
+        std::thread::sleep(std::time::Duration::from_millis(20));
+    }
+    h.run_steps(4);
+}
+
+#[test]
+fn a_wrong_current_passphrase_leaves_the_keyboard_in_its_field() {
+    let mut h = change_passphrase_by_keyboard();
+    answer_change_passphrase(&mut h, &["wrong", "new", "new"]);
+    assert!(h.state().change_passphrase_error_for_test().is_some());
+    assert_eq!(focused_name(&h), "Current passphrase");
+    // The other two are still filled in, so the right one and Enter finish it.
+    answer_change_passphrase(&mut h, &["old"]);
+    assert!(!h.state().change_passphrase_open_for_test());
+}
+
+#[test]
+fn new_passphrases_that_differ_leave_the_keyboard_in_the_field_to_type_again() {
+    let mut h = change_passphrase_by_keyboard();
+    answer_change_passphrase(&mut h, &["old", "new", "typo"]);
+    assert_eq!(
+        h.state().change_passphrase_error_for_test().as_deref(),
+        Some("The new passphrases do not match.")
+    );
+    assert_eq!(focused_name(&h), "New passphrase again");
+}
+
+#[test]
+fn an_empty_passphrase_field_takes_the_keyboard_when_enter_finds_it() {
+    let mut h = change_passphrase_by_keyboard();
+    answer_change_passphrase(&mut h, &["old"]);
+    assert_eq!(
+        h.state().change_passphrase_error_for_test().as_deref(),
+        Some("Type a new passphrase.")
+    );
+    assert_eq!(focused_name(&h), "New passphrase");
+
+    let mut h = change_passphrase_by_keyboard();
+    answer_change_passphrase(&mut h, &["", "new"]);
+    assert_eq!(
+        h.state().change_passphrase_error_for_test().as_deref(),
+        Some("Type the current passphrase.")
+    );
+    assert_eq!(focused_name(&h), "Current passphrase");
+}
+
 /// Types into the Change passphrase dialog: the current one, the new one, and the new one again.
 fn fill_change_passphrase(h: &mut Harness<'static, App>, texts: [&str; 3]) {
     let labels = [
