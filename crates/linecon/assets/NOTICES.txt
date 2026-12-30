@@ -16576,6 +16576,7 @@ wayland-protocols-misc 0.3.12 (MIT)
 wayland-protocols-plasma 0.3.12 (MIT)
 wayland-protocols-wlr 0.3.12 (MIT)
 wayland-scanner 0.31.11 (MIT)
+wayland-server 0.31.14 (MIT)
 wayland-sys 0.31.11 (MIT)
 
 Copyright (c) 2015 Elinor Berger
