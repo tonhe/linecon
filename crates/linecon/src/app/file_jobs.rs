@@ -368,6 +368,7 @@ fn read_theme(
 ) -> Result<(Theme, usize), String> {
     // Read once, and before the folder is held: the drive it is on may not answer.
     let data = std::fs::read(path).map_err(|e| e.to_string())?;
+    let data = themes::named_after_file(path, data);
     let theme = themes::parse_file(path, &data)?;
     let _held = folder.held.lock().unwrap_or_else(|e| e.into_inner());
     themes::save_to_dir(path, &data, themes_dir)?;

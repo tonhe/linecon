@@ -398,6 +398,33 @@ pub fn parse_file(path: &std::path::Path, data: &[u8]) -> Result<Theme, String> 
     Ok(theme)
 }
 
+/// A Windows Terminal scheme with no name inside is given its file's, so that two such
+/// files are two schemes. Anything else comes back as it was.
+pub fn named_after_file(path: &std::path::Path, data: Vec<u8>) -> Vec<u8> {
+    let is_json = path
+        .extension()
+        .is_some_and(|e| e.eq_ignore_ascii_case("json"));
+    let (true, Some(stem)) = (is_json, path.file_stem().and_then(|s| s.to_str())) else {
+        return data;
+    };
+    let Ok(mut value) = serde_json::from_slice::<serde_json::Value>(&data) else {
+        return data;
+    };
+    let scheme = if value.get("schemes").and_then(|s| s.get(0)).is_some() {
+        &mut value["schemes"][0]
+    } else {
+        &mut value
+    };
+    let Some(scheme) = scheme.as_object_mut() else {
+        return data;
+    };
+    if scheme.get("name").is_some_and(|n| n.is_string()) {
+        return data;
+    }
+    scheme.insert("name".to_string(), serde_json::Value::from(stem));
+    serde_json::to_vec_pretty(&value).unwrap_or(data)
+}
+
 /// Saves `data`, the contents of the scheme file at `path`, in the themes folder. A scheme
 /// that is already there ends up in one file only, with these colours.
 pub fn save_to_dir(
