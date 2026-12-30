@@ -396,7 +396,7 @@ pub fn run(
         last_normal: None,
     };
     event_loop.run_app(&mut runner).map_err(|e| e.to_string())?;
-    runner.app.save_before_exit();
+    runner.app.finish_before_exit();
     let _ = &runner.proxy;
     match runner.error {
         Some(e) => Err(e),

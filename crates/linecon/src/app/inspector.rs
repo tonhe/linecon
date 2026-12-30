@@ -3433,8 +3433,8 @@ impl App {
 
     /// Gives forgets still under way a moment to finish before linecon quits, so that a key
     /// the user no longer trusts is not left behind.
-    pub(super) fn finish_forgets(&mut self) {
-        let end = Instant::now() + Duration::from_secs(2);
+    pub(super) fn finish_forgets(&mut self, deadline: Instant) {
+        let end = deadline.min(Instant::now() + Duration::from_secs(2));
         for (key, rx) in self.forgetting.drain(..) {
             let left = end.saturating_duration_since(Instant::now());
             match rx.recv_timeout(left) {

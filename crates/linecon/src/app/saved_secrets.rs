@@ -8,9 +8,6 @@ use std::collections::VecDeque;
 use std::panic::AssertUnwindSafe;
 use std::sync::{mpsc, Condvar};
 
-/// How long the program waits for the store when it is about to stop.
-const LEAVE_WAIT: Duration = Duration::from_secs(10);
-
 /// What to do once a write is done.
 pub(super) enum After {
     Password {
@@ -471,9 +468,8 @@ impl App {
 
     /// Waits for what is still being saved, for when the program is about to stop. A store
     /// that never answers does not keep it from stopping.
-    pub(super) fn finish_secrets(&mut self) {
+    pub(super) fn finish_secrets(&mut self, deadline: Instant) {
         if self.secrets.sent > self.secrets.gave_up {
-            let deadline = Instant::now() + LEAVE_WAIT;
             // Taking in a result can ask for a removal.
             while self.secrets.busy() {
                 if !self.secrets.wait(deadline) {

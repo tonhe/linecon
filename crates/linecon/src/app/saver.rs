@@ -87,6 +87,6 @@ impl Saver {
             }
             std::thread::sleep(Duration::from_millis(5));
         }
-        None
+        self.take_finished()
     }
 }
