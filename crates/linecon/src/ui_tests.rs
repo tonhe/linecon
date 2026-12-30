@@ -25012,3 +25012,58 @@ fn a_key_the_port_box_cannot_take_leaves_the_number_in_it() {
     assert_eq!(type_in("a"), "6553");
     assert_eq!(type_in("5"), "65535");
 }
+
+/// Port 0 cannot be connected to, so the Port box does not take it (#945).
+#[test]
+fn the_port_box_does_not_take_port_zero() {
+    let mut s = sample();
+    s.app.start_new_session_in_selection_for_test();
+    let mut h = harness(s.app);
+    h.run_steps(4);
+    let port = || {
+        egui_kittest::kittest::By::new()
+            .role(egui::accesskit::Role::TextInput)
+            .label("Port")
+    };
+    h.get(port()).focus();
+    h.run_steps(2);
+    use egui_kittest::kittest::NodeT;
+    let mut type_in = |text: &str| {
+        h.event(egui::Event::Text(text.into()));
+        h.run_steps(2);
+        h.get(port()).accesskit_node().value().unwrap_or_default()
+    };
+    assert_eq!(type_in("0"), "");
+    assert_eq!(type_in("2"), "2");
+    assert_eq!(type_in("0"), "20");
+}
+
+/// A refused key leaves the cursor where it was, so the next digit goes where the last
+/// one would have (#945).
+#[test]
+fn a_key_the_port_box_refuses_does_not_move_the_cursor() {
+    let mut s = sample();
+    s.app.start_new_session_in_selection_for_test();
+    let mut h = harness(s.app);
+    h.run_steps(4);
+    let port = || {
+        egui_kittest::kittest::By::new()
+            .role(egui::accesskit::Role::TextInput)
+            .label("Port")
+    };
+    h.get(port()).focus();
+    h.run_steps(2);
+    h.event(egui::Event::Text("22".into()));
+    h.run_steps(2);
+    h.key_press(egui::Key::ArrowLeft);
+    h.run_steps(2);
+    for text in ["a", "1"] {
+        h.event(egui::Event::Text(text.into()));
+        h.run_steps(2);
+    }
+    use egui_kittest::kittest::NodeT;
+    assert_eq!(
+        h.get(port()).accesskit_node().value().unwrap_or_default(),
+        "212"
+    );
+}

@@ -191,9 +191,14 @@ pub(super) fn target_editor(
         let mut port = target.port.map(|p| p.to_string()).unwrap_or_default();
         // Empty means the protocol's default; the hint says so, so it doesn't look unset.
         let default_port = format!("{} (default)", target.protocol.default_port());
+        let port_id = name_id.with("port");
+        // The cursor and selection from before this frame's keys, to go back to if one is
+        // not taken.
+        let before = TextEdit::load_state(ui.ctx(), port_id);
         if ui
             .add(
                 TextEdit::singleline(&mut port)
+                    .id(port_id)
                     .hint_text(default_port)
                     .desired_width(110.0),
             )
@@ -203,10 +208,12 @@ pub(super) fn target_editor(
             // A key that does not leave a port number is not taken: an empty box would
             // quietly mean the default port.
             let typed = port.trim();
-            let parsed = typed.parse().ok();
+            let parsed = typed.parse().ok().filter(|&p| p != 0);
             if typed.is_empty() || parsed.is_some() {
                 target.port = parsed;
                 changed = true;
+            } else if let Some(before) = before {
+                before.store(ui.ctx(), port_id);
             }
         }
     }
