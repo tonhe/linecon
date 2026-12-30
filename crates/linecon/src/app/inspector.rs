@@ -3374,11 +3374,53 @@ impl App {
         );
         if confirmed {
             self.forget_key_ask = None;
-            self.host_key_list = None;
             let Some(store) = self.known_hosts.clone() else {
                 return;
             };
-            match store.forget(&key) {
+            self.start_forget(store, key);
+        } else if cancelled {
+            self.forget_key_ask = None;
+        }
+    }
+
+    /// Forgets `key` away from the window: it can wait for a lock other copies of linecon
+    /// share.
+    fn start_forget(
+        &mut self,
+        store: Arc<linecon_engine::hostkeys::KnownHostsFile>,
+        key: linecon_engine::hostkeys::RememberedKey,
+    ) {
+        if self.forgetting.iter().any(|(k, _)| *k == key) {
+            return;
+        }
+        let (tx, rx) = std::sync::mpsc::channel();
+        let ctx = self.frame_ctx.clone();
+        self.forgetting.push((key.clone(), rx));
+        std::thread::spawn(move || {
+            let _ = tx.send(store.forget(&key));
+            if let Some(ctx) = ctx {
+                ctx.request_repaint();
+            }
+        });
+    }
+
+    /// Says what became of each forget that has finished.
+    pub(super) fn poll_forgets(&mut self, ctx: &egui::Context) {
+        use std::sync::mpsc::TryRecvError;
+        for (key, rx) in std::mem::take(&mut self.forgetting) {
+            let result = match rx.try_recv() {
+                Ok(result) => result,
+                Err(TryRecvError::Empty) => {
+                    ctx.request_repaint_after(Duration::from_millis(200));
+                    self.forgetting.push((key, rx));
+                    continue;
+                }
+                Err(TryRecvError::Disconnected) => {
+                    Err(std::io::Error::other("it stopped before it was done"))
+                }
+            };
+            self.host_key_list = None;
+            match result {
                 Ok(true) => {
                     self.info = Some(format!(
                         "Forgot the host key for {}:{}.",
@@ -3399,8 +3441,26 @@ impl App {
                     ))
                 }
             }
-        } else if cancelled {
-            self.forget_key_ask = None;
+        }
+    }
+
+    /// Gives forgets still under way a moment to finish before linecon quits, so that a key
+    /// the user no longer trusts is not left behind.
+    pub(super) fn finish_forgets(&mut self) {
+        let end = Instant::now() + Duration::from_secs(2);
+        for (key, rx) in self.forgetting.drain(..) {
+            let left = end.saturating_duration_since(Instant::now());
+            match rx.recv_timeout(left) {
+                Ok(Ok(_)) => {}
+                Ok(Err(e)) => eprintln!(
+                    "linecon: could not forget the host key for {}:{}: {e}",
+                    key.host, key.port
+                ),
+                Err(_) => eprintln!(
+                    "linecon: quit before the host key for {}:{} was forgotten",
+                    key.host, key.port
+                ),
+            }
         }
     }
 

@@ -1,13 +1,13 @@
-name: PuTTY is unmodified
+name: PuTTY is upstream plus our patches
 
-# Proves vendor/putty is exactly upstream's commit. It talks to PuTTY's server, so it runs on
-# its own: a release never waits for that server.
+# Proves vendor/putty is exactly upstream's commit plus the patches in vendor/patches. It talks
+# to PuTTY's server, so it runs on its own: a release never waits for that server.
 on:
   push:
     branches: [main]
-    paths: ["vendor/**", "packaging/putty.sh"]
+    paths: ["vendor/**", "packaging/putty.sh", "tests/vendor/**"]
   pull_request:
-    paths: ["vendor/**", "packaging/putty.sh"]
+    paths: ["vendor/**", "packaging/putty.sh", "tests/vendor/**"]
   schedule:
     - cron: "17 6 * * 1"
   workflow_dispatch:
@@ -20,6 +20,7 @@ jobs:
     runs-on: ubuntu-22.04
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - run: tests/vendor/putty_sh_check.sh
       - run: packaging/putty.sh check
 
   # Security fixes reach PuTTY's releases first. A release that is not vendored yet opens an

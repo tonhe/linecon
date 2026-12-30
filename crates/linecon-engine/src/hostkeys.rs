@@ -402,7 +402,8 @@ impl KnownHostsFile {
     /// is asked even where a new host would connect without one.
     pub fn forget(&self, entry: &RememberedKey) -> std::io::Result<bool> {
         let id = (entry.host.clone(), entry.port, entry.key_type.clone());
-        let mut known = self.known.lock().unwrap();
+        // Another process can hold this for long, so `known` stays free until it is ours. It is
+        // still held when `known` changes, or an older list could replace a newer one.
         let _held = self.lock()?;
         let mut on_disk = Self::read(&self.path)?;
         if on_disk.keys.get(&id) != Some(&entry.key) {
@@ -411,7 +412,7 @@ impl KnownHostsFile {
         on_disk.keys.remove(&id);
         on_disk.forgotten.insert((entry.host.clone(), entry.port));
         self.save(&on_disk)?;
-        *known = on_disk;
+        *self.known.lock().unwrap() = on_disk;
         Ok(true)
     }
 
@@ -452,21 +453,25 @@ impl HostKeyStore for KnownHostsFile {
         if host.is_empty() {
             return;
         }
-        let id = (host.to_string(), port, key_type.to_string());
-        let mut known = self.known.lock().unwrap();
-        let result = self.lock().and_then(|_held| {
-            // What is on disk now is the truth: it holds what other processes stored, and
-            // leaves out what was forgotten, which must not come back from this one's
-            // memory. Then this key goes on top.
-            *known = Self::read(&self.path)?;
-            known.keys.insert(id.clone(), key.to_string());
-            known.forgotten.remove(&(host.to_string(), port));
-            self.save(&known)
-        });
-        if let Err(e) = result {
-            // Still remembered for this run, so the same question is not asked twice.
+        let remember = |known: &mut Known| {
+            let id = (host.to_string(), port, key_type.to_string());
             known.keys.insert(id, key.to_string());
             known.forgotten.remove(&(host.to_string(), port));
+        };
+        // The same order as `forget`: the file lock first, and held until `known` has changed.
+        let held = self.lock();
+        let result = match &held {
+            Ok(_) => Self::read(&self.path).map(|mut on_disk| {
+                remember(&mut on_disk);
+                let saved = self.save(&on_disk);
+                *self.known.lock().unwrap() = on_disk;
+                saved
+            }),
+            Err(e) => Err(std::io::Error::new(e.kind(), e.to_string())),
+        };
+        // Not saved, but the user accepted it, so it holds until linecon closes.
+        if let Err(e) = result.and_then(|saved| saved) {
+            remember(&mut self.known.lock().unwrap());
             eprintln!("could not save {}: {e}", self.path.display());
         }
     }
@@ -861,5 +866,86 @@ mod forget_tests {
         let before = fs::read(&path).unwrap();
         assert!(!store.forget(&entry("sw9", 22, "ssh-ed25519", "a")).unwrap());
         assert_eq!(fs::read(&path).unwrap(), before);
+    }
+
+    #[test]
+    fn a_key_is_checked_while_a_save_waits_for_the_lock() {
+        let path = temp("waiting");
+        let store = std::sync::Arc::new(KnownHostsFile::open(&path).unwrap());
+        store.store("sw1", 22, "ssh-ed25519", "a");
+        let lock = fs::File::create(path.with_extension("lock")).unwrap();
+        lock.lock().unwrap();
+        let saving = std::thread::spawn({
+            let store = store.clone();
+            move || store.store("sw2", 22, "ssh-ed25519", "b")
+        });
+        std::thread::sleep(std::time::Duration::from_millis(200));
+        let (tx, rx) = std::sync::mpsc::channel();
+        let checking = std::thread::spawn({
+            let store = store.clone();
+            move || {
+                let _ = tx.send((
+                    store.check("sw1", 22, "ssh-ed25519", "evil"),
+                    store.check("sw2", 22, "ssh-ed25519", "b"),
+                ));
+            }
+        });
+        let checked = rx.recv_timeout(std::time::Duration::from_secs(3));
+        drop(lock);
+        saving.join().unwrap();
+        checking.join().unwrap();
+        // As strict as ever: a changed key is seen, and one not saved yet is not trusted.
+        assert_eq!(
+            checked.expect("the check waited for the lock"),
+            (HostKeyLookup::Changed, HostKeyLookup::Unknown)
+        );
+        assert_eq!(
+            store.check("sw2", 22, "ssh-ed25519", "b"),
+            HostKeyLookup::Match
+        );
+    }
+
+    /// Were the lock let go first, another thread could forget a key in between, and the
+    /// older list would then bring it back.
+    #[test]
+    fn the_list_in_memory_is_updated_before_the_lock_is_let_go() {
+        for forget in [false, true] {
+            let path = temp(if forget {
+                "order-forget"
+            } else {
+                "order-store"
+            });
+            let store = std::sync::Arc::new(KnownHostsFile::open(&path).unwrap());
+            store.store("sw1", 22, "ssh-ed25519", "a");
+            let before = fs::read(&path).unwrap();
+
+            let known = store.known.lock().unwrap();
+            let changing = std::thread::spawn({
+                let store = store.clone();
+                move || {
+                    if forget {
+                        let key = entry("sw1", 22, "ssh-ed25519", "a");
+                        assert!(store.forget(&key).unwrap());
+                    } else {
+                        store.store("sw2", 22, "ssh-ed25519", "b");
+                    }
+                }
+            });
+            let end = std::time::Instant::now() + std::time::Duration::from_secs(5);
+            while fs::read(&path).unwrap() == before {
+                assert!(
+                    std::time::Instant::now() < end,
+                    "nothing was saved while the list was in use"
+                );
+                std::thread::sleep(std::time::Duration::from_millis(5));
+            }
+            // Saved, but not in memory yet.
+            std::thread::sleep(std::time::Duration::from_millis(100));
+            let lock = fs::File::open(path.with_extension("lock")).unwrap();
+            assert!(lock.try_lock().is_err(), "the lock was let go too early");
+            drop(known);
+            changing.join().unwrap();
+            lock.try_lock().unwrap();
+        }
     }
 }
