@@ -3088,7 +3088,8 @@ impl App {
         }
     }
 
-    /// Removes a login and any password or key passphrase saved for it.
+    /// Removes a login and any password or key passphrase saved for it. Where saved passwords
+    /// must stay as they are, only the login itself goes.
     fn forget_login(&mut self, id: Id) {
         if let Some(identity) = self.config.identity(id).cloned() {
             let (password, passphrase) =
@@ -3112,6 +3113,7 @@ impl App {
         };
         ui.push_id(("identity-form", id), |ui| {
             let mut edited = identity.clone();
+            let read_only = self.passwords_read_only().is_some();
             let field = |ui: &mut Ui, label: &str, value: &mut String, hint: &str| {
                 let label = ui
                     .label(RichText::new(label).size(12.0).color(chrome.muted))
@@ -3224,7 +3226,9 @@ impl App {
                     }
                 }
             }
-            if forget {
+            if forget && read_only {
+                self.forget_secret(ThenForget::Password(id));
+            } else if forget {
                 if self.vault.lock().unwrap().is_locked() {
                     self.unlock = Some(Unlock {
                         then_forget: Some(ThenForget::Password(id)),
@@ -3239,7 +3243,9 @@ impl App {
                     changed = true;
                 }
             }
-            if forget_key {
+            if forget_key && read_only {
+                self.forget_secret(ThenForget::KeyPassphrase(id));
+            } else if forget_key {
                 // The copy in memory needs no unlock to go.
                 crate::key_passphrases::forget(&identity.key_file);
                 if self.vault.lock().unwrap().is_locked() {
@@ -3364,6 +3370,7 @@ impl App {
         let saving = self.secrets.saving(&identity.secret_key())
             || self.secrets.saving(&identity.key_passphrase_secret_key());
         if (identity.has_password || identity.has_key_passphrase || saving)
+            && self.passwords_read_only().is_none()
             && self.vault.lock().unwrap().is_locked()
         {
             self.error =
