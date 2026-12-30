@@ -55,17 +55,7 @@ fn drop_report(
     successes: &[String],
     failures: &[(std::path::PathBuf, String, bool)],
 ) -> (Option<String>, Option<(String, String)>) {
-    let info = match successes {
-        [] => None,
-        [one] => Some(one.clone()),
-        many => Some(
-            many.iter()
-                .map(|s| s.trim_end_matches('.'))
-                .collect::<Vec<_>>()
-                .join(". ")
-                + ".",
-        ),
-    };
+    let info = join_notices(successes);
     let error = match failures {
         [] => None,
         [(path, message, _)] => Some((message.clone(), path.display().to_string())),
@@ -88,6 +78,21 @@ fn drop_report(
         }
     };
     (info, error)
+}
+
+/// Makes one notice of several, each its own sentence.
+pub(super) fn join_notices(notices: &[String]) -> Option<String> {
+    match notices {
+        [] => None,
+        [one] => Some(one.clone()),
+        many => Some(
+            many.iter()
+                .map(|s| s.trim_end_matches('.'))
+                .collect::<Vec<_>>()
+                .join(". ")
+                + ".",
+        ),
+    }
 }
 
 /// What dropping the held files would do, told from their names.
@@ -366,6 +371,8 @@ impl App {
     }
 
     pub(super) fn finish_import(&mut self, result: linecon_config::import::ImportResult) {
+        // A new import starts its own report, which an answer to its question adds to.
+        self.info = None;
         self.finish_import_from(result, None);
     }
 
