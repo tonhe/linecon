@@ -5499,7 +5499,7 @@ fn a_forget_under_way_is_finished_before_linecon_quits() {
         std::thread::sleep(std::time::Duration::from_millis(300));
         drop(lock);
     });
-    h.state_mut().save_before_exit();
+    h.state_mut().finish_before_exit();
     assert!(reopened(&path).forgotten("10.20.0.2", 22));
     holder.join().unwrap();
 }

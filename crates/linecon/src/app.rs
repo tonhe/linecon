@@ -2817,9 +2817,14 @@ impl App {
 
     #[cfg(test)]
     pub fn save_before_exit(&mut self) {
-        self.save_now();
+        self.save_all_by(Instant::now() + EXIT_WAIT);
+    }
+
+    /// Saves everything the program would lose by stopping.
+    fn save_all_by(&mut self, deadline: Instant) {
+        self.save_by(deadline);
         self.save_remembered();
-        self.finish_forgets();
+        self.finish_forgets(deadline);
     }
 
     /// Saves, ends every session and waits for their logs. A drive that does not answer gets
@@ -2829,8 +2834,7 @@ impl App {
     }
 
     fn finish_by(&mut self, deadline: Instant) {
-        self.save_by(deadline);
-        self.save_remembered();
+        self.save_all_by(deadline);
         for entry in self.panes.values() {
             entry.pane.begin_close();
         }
