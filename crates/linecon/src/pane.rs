@@ -888,6 +888,11 @@ impl Pane {
         self.shared.saved_key_failed.load(Ordering::SeqCst)
     }
 
+    /// Changes each time the pane connects again or is disconnected.
+    pub fn connection(&self) -> u64 {
+        self.lookup_generation
+    }
+
     pub fn send(&self, data: &[u8]) {
         self.shared.typed.store(true, Ordering::SeqCst);
         let encoding = *self.shared.encoding.lock().unwrap();

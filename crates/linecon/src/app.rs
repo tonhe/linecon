@@ -2584,7 +2584,7 @@ impl App {
         bytes.push('\r');
         let broadcasting = self.panes.get(&focused).is_some_and(|e| e.broadcast);
         for (id, entry) in &self.panes {
-            if *id == focused || (broadcasting && entry.broadcast) {
+            if *id == focused || (broadcasting && overlays::takes_broadcast(focused, *id, entry)) {
                 entry.pane.send(bytes.as_bytes());
             }
         }

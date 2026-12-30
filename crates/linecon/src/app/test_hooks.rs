@@ -425,6 +425,24 @@ impl App {
         self.menu_enabled(command)
     }
 
+    /// Everything this pane has sent to its device.
+    pub fn pane_sent_for_test(&self, id: PaneId) -> Vec<u8> {
+        self.panes[&id].pane.shared.sent.lock().unwrap().clone()
+    }
+
+    pub fn set_pane_live_for_test(&self, id: PaneId) {
+        *self.panes[&id].pane.shared.status.lock().unwrap() = Status::Live;
+    }
+
+    /// Connects the pane again, as an automatic reconnect does.
+    pub fn reconnect_pane_for_test(&mut self, id: PaneId) {
+        self.panes.get_mut(&id).unwrap().pane.connect();
+    }
+
+    pub fn set_pane_connecting_for_test(&self, id: PaneId) {
+        *self.panes[&id].pane.shared.status.lock().unwrap() = Status::Connecting;
+    }
+
     /// Everything the focused pane has sent to its device.
     pub fn focused_sent_for_test(&self) -> Vec<u8> {
         let id = self.focused_pane().expect("a focused pane");

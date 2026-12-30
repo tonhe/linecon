@@ -189,6 +189,16 @@ pub(super) fn confirm_buttons(
     .inner
 }
 
+/// A pane at a login or other question is left out, or a command would be typed into a
+/// password prompt. One still connecting would hold what it is given and run it after login,
+/// long after it was typed.
+pub(super) fn takes_broadcast(source: PaneId, id: PaneId, peer: &PaneEntry) -> bool {
+    peer.broadcast
+        && id != source
+        && peer.pane.shared.pending.lock().unwrap().is_none()
+        && *peer.pane.shared.status.lock().unwrap() != Status::Connecting
+}
+
 impl App {
     /// Removes a login's saved password or key passphrase. The vault must be open.
     pub(super) fn forget_secret(&mut self, what: ThenForget) {
@@ -1439,26 +1449,18 @@ impl App {
         }
     }
 
-    /// Other panes in the broadcast group, leaving out any at a login or other question,
-    /// where a command would be typed into a password prompt.
+    /// Other panes in the broadcast group that would take what is typed now.
     pub(super) fn broadcast_peers(&self, source: PaneId) -> impl Iterator<Item = &PaneEntry> {
-        self.panes.iter().filter_map(move |(id, peer)| {
-            let ready = peer.broadcast
-                && *id != source
-                && peer.pane.shared.pending.lock().unwrap().is_none();
-            ready.then_some(peer)
-        })
+        self.panes
+            .iter()
+            .filter_map(move |(id, peer)| takes_broadcast(source, *id, peer).then_some(peer))
     }
 
     /// The panes a broadcast from `source` also reaches.
     fn broadcast_peer_ids(&self, source: PaneId) -> Vec<PaneId> {
         self.panes
             .iter()
-            .filter(|(id, peer)| {
-                peer.broadcast
-                    && **id != source
-                    && peer.pane.shared.pending.lock().unwrap().is_none()
-            })
+            .filter(|(id, peer)| takes_broadcast(source, **id, peer))
             .map(|(id, _)| *id)
             .collect()
     }
@@ -1630,10 +1632,13 @@ impl App {
     }
 }
 
+/// One pane's part of a line, and which of the pane's connections it was pasted into.
+type PasteLine = (PaneId, u64, Vec<u8>);
+
 /// A paste sent a line at a time, so a slow device can keep up.
 pub(super) struct PasteJob {
     /// What goes out at each step: one line for each pane it is going to.
-    steps: std::collections::VecDeque<Vec<(PaneId, Vec<u8>)>>,
+    steps: std::collections::VecDeque<Vec<PasteLine>>,
     total: usize,
     delay: std::time::Duration,
     pub(super) due: std::time::Instant,
@@ -1660,7 +1665,7 @@ impl App {
         let delay = std::time::Duration::from_millis(u64::from(resolved.paste_delay_ms.value));
         let normalised = text.replace("\r\n", "\r").replace('\n', "\r");
         let lines: Vec<&str> = normalised.split_inclusive('\r').collect();
-        let mut steps: Vec<Vec<(PaneId, Vec<u8>)>> = Vec::new();
+        let mut steps: Vec<Vec<PasteLine>> = Vec::new();
         for (n, line) in lines.iter().enumerate() {
             let mut step = Vec::new();
             for target in &targets {
@@ -1668,16 +1673,17 @@ impl App {
                     continue;
                 };
                 let mode = e.pane.shared.core.lock().unwrap().mode();
+                let connection = e.pane.connection();
                 if delay.is_zero()
                     || lines.len() < 2
                     || mode.contains(alacritty_terminal::term::TermMode::BRACKETED_PASTE)
                 {
                     // One piece: the device is told it is a paste, or there is nothing to space.
                     if n == 0 {
-                        step.push((*target, keys::encode_paste(text, mode)));
+                        step.push((*target, connection, keys::encode_paste(text, mode)));
                     }
                 } else {
-                    step.push((*target, line.as_bytes().to_vec()));
+                    step.push((*target, connection, line.as_bytes().to_vec()));
                 }
             }
             if !step.is_empty() {
@@ -1693,11 +1699,7 @@ impl App {
         }
         // The first line goes now.
         if let Some(first) = steps.pop_front() {
-            for (target, bytes) in first {
-                if let Some(e) = self.panes.get(&target) {
-                    e.pane.send(&bytes);
-                }
-            }
+            self.send_paste_step(first);
         }
         if !steps.is_empty() {
             self.paste_job = Some(PasteJob {
@@ -1710,6 +1712,18 @@ impl App {
         }
     }
 
+    /// Sends one line of a paste. A pane that has connected again since the paste was made
+    /// gets no more of it: the rest was not meant for the new session.
+    fn send_paste_step(&self, step: Vec<PasteLine>) {
+        for (target, connection, bytes) in step {
+            if let Some(e) = self.panes.get(&target) {
+                if e.pane.connection() == connection {
+                    e.pane.send(&bytes);
+                }
+            }
+        }
+    }
+
     /// Sends the next line of a paste in progress when it is due, and shows how far it is
     /// with a way to stop it.
     fn paste_job_tick(&mut self, ctx: &egui::Context, chrome: &Chrome) {
@@ -1718,15 +1732,14 @@ impl App {
         };
         let now = std::time::Instant::now();
         if now >= job.due {
-            if let Some(step) = job.steps.pop_front() {
-                for (target, bytes) in step {
-                    if let Some(e) = self.panes.get(&target) {
-                        e.pane.send(&bytes);
-                    }
-                }
-            }
             job.due = now + job.delay;
+            if let Some(step) = job.steps.pop_front() {
+                self.send_paste_step(step);
+            }
         }
+        let Some(job) = &mut self.paste_job else {
+            return;
+        };
         if job.steps.is_empty() {
             self.paste_job = None;
             return;
