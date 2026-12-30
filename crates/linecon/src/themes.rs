@@ -379,7 +379,7 @@ pub fn parse_file(path: &std::path::Path, data: &[u8]) -> Result<Theme, String> 
         .file_stem()
         .and_then(|s| s.to_str())
         .unwrap_or("Imported");
-    match path
+    let mut theme = match path
         .extension()
         .and_then(|e| e.to_str())
         .map(str::to_ascii_lowercase)
@@ -390,7 +390,12 @@ pub fn parse_file(path: &std::path::Path, data: &[u8]) -> Result<Theme, String> 
             std::str::from_utf8(data).map_err(|_| "it is not valid JSON".to_string())?,
         ),
         _ => Err("expected an .itermcolors or Windows Terminal .json file".to_string()),
+    }?;
+    // Schemes are told apart by name, so one of these could not be picked or removed.
+    if builtin().iter().any(|b| b.name == theme.name) {
+        theme.name.push_str(" (imported)");
     }
+    Ok(theme)
 }
 
 /// Saves `data`, the contents of the scheme file at `path`, in the themes folder. A scheme
@@ -580,6 +585,19 @@ mod tests {
         assert!(!dir.join("campbell.json").exists());
         assert!(dir.join("notes.txt").exists());
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn an_imported_scheme_named_like_a_built_in_one_is_kept_beside_it() {
+        let dir = std::env::temp_dir().join(format!("linecon-themes-own-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let data = WT.replace("Campbell", "One Dark");
+        save_to_dir(std::path::Path::new("mine.json"), data.as_bytes(), &dir).unwrap();
+        let loaded = load_dir(&dir);
+        assert!(builtin().iter().all(|b| b.name != loaded[0].name));
+        assert_eq!(loaded[0].name, "One Dark (imported)");
+        assert_eq!(remove_from_dir(&dir, &loaded[0].name), Ok(1));
+        std::fs::remove_dir_all(dir).unwrap();
     }
 
     #[test]
