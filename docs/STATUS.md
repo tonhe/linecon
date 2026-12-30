@@ -168,6 +168,7 @@
 - File browser: a long host key question scrolls inside the panel and the buttons stay in view in a small window (#223).
 - Marked rows in the session list are moved, copied and connected in the order the list shows them, not the order they were clicked.
 - Sidebar from the keyboard: the session list is one Tab stop, landing on the selected row, and the arrows move inside it. Focus Sidebar puts the keyboard on the open session's row (quick connect when there are no sessions). The menu key or Shift+F10 opens a row's menu with the keyboard on its first item, and Esc gives the keyboard back to the row. Tab meets + before the hide button, as they read (#145, #146, #148, #149).
+- The keyboard stays in the session list after a rename, a new folder's name, a move, or a delete asked for with Del or the row's menu. It's on the row that was changed, or on the next one after a delete. It used to go to the open session, so the next arrow or Del key was sent to the device.
 - Tab no longer stops on the empty space under the session list (#829).
 - In the session list a second Shift+click moves the far end of the selection, which is still taken from the row first clicked.
 - File browser from the keyboard: Focus File Browser (Ctrl+Shift+G, or Cmd+G) opens it and moves the keyboard into the list. Up, Down, Home and End move a visible selection, Enter opens a folder or downloads a file, Backspace goes up, F2 renames, Delete asks to delete, the menu key or Shift+F10 opens the row's menu, Esc returns to the terminal (#219).

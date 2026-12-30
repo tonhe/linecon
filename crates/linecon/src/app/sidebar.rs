@@ -46,6 +46,10 @@ pub(super) enum TreeAction {
     Run(Command),
     /// A navigation key on a focused row, and the id the rows are made under.
     Key(Id, Key, egui::Id),
+    /// Puts the keyboard on this row, or on the selected one, in the tree made under this id.
+    TakeKeyboard(egui::Id, Option<Id>),
+    /// The question just asked was asked from the keyboard.
+    AskedByKey,
 }
 
 /// The keys a focused row answers to. egui would otherwise move focus with the arrows by
@@ -366,8 +370,10 @@ pub(super) fn tree_rows(
             response.request_focus();
             if enter_in_box {
                 actions.push(TreeAction::FinishRename(id, name.clone()));
+                actions.push(TreeAction::TakeKeyboard(base, Some(id)));
             } else if child.input(|i| i.key_pressed(Key::Escape)) {
                 *renaming = None;
+                actions.push(TreeAction::TakeKeyboard(base, Some(id)));
             }
         } else {
             let color = if matches!(node, Node::Folder(_)) {
@@ -801,8 +807,22 @@ pub(super) fn tree_rows(
         });
         if let Some(mut menu) = keyed {
             if actions.len() > before {
-                // A pick hands the keyboard to whatever it opened.
+                // A pick hands the keyboard to whatever it opened. One that opens nothing
+                // leaves it in the tree.
                 ui.data_mut(|d| d.remove::<KeyMenu>(key_menu));
+                match actions[before] {
+                    TreeAction::AskDelete(_) | TreeAction::ConnectAll(_) => {
+                        actions.push(TreeAction::AskedByKey)
+                    }
+                    TreeAction::Copy(_)
+                    | TreeAction::Paste(..)
+                    | TreeAction::Duplicate(_)
+                    | TreeAction::Move(..)
+                    | TreeAction::SortByName(_) => {
+                        actions.push(TreeAction::TakeKeyboard(base, None))
+                    }
+                    _ => {}
+                }
             } else if let Some(first) = first_item {
                 // Asked for once it is drawn; after that the arrows and Tab move freely.
                 if ui.ctx().memory(|m| m.has_focus(first)) {
@@ -1242,6 +1262,8 @@ impl App {
         }
         ui.data_mut(|d| d.insert_temp(states_key(), states));
         let mut actions = Vec::new();
+        // The row that gets the keyboard once a question asked from the keyboard is answered.
+        let mut answered = None;
         if let Some(id) = self.pending_delete {
             let group = self.group_for(id);
             // Marked along with the folder that holds it, a row goes with that folder, so the
@@ -1327,6 +1349,7 @@ impl App {
                         super::overlays::confirm_buttons(ui, delete, "Keep", chrome);
                     if delete.clicked() {
                         actions.push(TreeAction::Delete(id));
+                        answered = self.row_after_delete(id);
                     }
                     // Enter takes the harmless answer. Tab leaves nothing focused for a moment
                     // on its way to the next button.
@@ -1337,6 +1360,7 @@ impl App {
                     }
                     if keep.clicked() || keep_key {
                         self.pending_delete = None;
+                        answered = Some(id);
                     }
                 });
         }
@@ -1366,6 +1390,7 @@ impl App {
                 }
                 if cancel.clicked() || keep_key {
                     self.pending_connect_all = None;
+                    answered = Some(id);
                 }
             });
         }
@@ -1416,6 +1441,13 @@ impl App {
                 }
                 let nodes = std::mem::take(&mut self.config.nodes);
                 let base = ui.scope_id();
+                if let Some(row) = answered.filter(|_| self.tree_asked_by_key) {
+                    self.tree_row_next = Some((base, row));
+                    ui.ctx().request_repaint();
+                }
+                if let Some((_, row)) = self.tree_row_due.take_if(|due| due.0 == base) {
+                    actions.push(TreeAction::TakeKeyboard(base, Some(row)));
+                }
                 // The tree is one Tab stop. Tab lands on the focused row if there is one,
                 // else the selected row, else the first.
                 let tabbing = ui.input(|i| i.key_pressed(Key::Tab));
@@ -1775,6 +1807,7 @@ impl App {
             TreeAction::ConnectAll(id) => {
                 if self.direct_sessions(id).len() > CONNECT_ALL_ASKS_ABOVE {
                     self.pending_connect_all = Some(id);
+                    self.tree_asked_by_key = false;
                 } else {
                     self.connect_all(id);
                 }
@@ -1818,7 +1851,21 @@ impl App {
                 }
             }
             TreeAction::Export(id, with_logins) => self.export_sessions(Some(id), with_logins),
-            TreeAction::AskDelete(id) => self.pending_delete = Some(id),
+            TreeAction::AskDelete(id) => {
+                self.pending_delete = Some(id);
+                self.tree_asked_by_key = false;
+            }
+            TreeAction::AskedByKey => self.tree_asked_by_key = true,
+            TreeAction::TakeKeyboard(base, row) => {
+                // A name that was refused keeps its box open, and the keyboard in it.
+                if self.renaming.is_none() {
+                    if let Some(row) = row.or(self.selected_node) {
+                        self.selected_node = Some(row);
+                        self.scroll_to_node = Some(row);
+                        ctx.memory_mut(|m| m.request_focus(row_id(base, row)));
+                    }
+                }
+            }
             TreeAction::Delete(id) => {
                 self.pending_delete = None;
                 for id in self.group_for(id) {
@@ -1963,6 +2010,25 @@ impl App {
         group
     }
 
+    /// The row that takes the place of the ones a delete of `id` removes: the next one left,
+    /// or the last one before them.
+    fn row_after_delete(&self, id: Id) -> Option<Id> {
+        let gone = self.group_for(id);
+        let mut rows = Vec::new();
+        visible_rows(&self.config.nodes, None, &mut rows);
+        let goes = |row: Id| {
+            gone.contains(&row)
+                || self
+                    .config
+                    .ancestors(row)
+                    .is_some_and(|path| path.iter().any(|f| gone.contains(&f.id)))
+        };
+        let at = rows.iter().position(|r| r.0 == id)?;
+        let (before, after) = rows.split_at(at);
+        let mut left = after.iter().chain(before.iter().rev()).map(|r| r.0);
+        left.find(|row| !goes(*row))
+    }
+
     /// Puts the keyboard on the top row of the manager's tree.
     pub(super) fn focus_first_manager_row(&mut self, ctx: &egui::Context) {
         let mut rows = Vec::new();
@@ -2019,6 +2085,7 @@ impl App {
             }
             Key::Delete => {
                 self.pending_delete = Some(id);
+                self.tree_asked_by_key = true;
                 None
             }
             _ => None,

@@ -30547,6 +30547,171 @@ fn the_update_notice_leaves_the_keyboard_where_it_was() {
     assert!(moved.is_empty(), "(question, notice appearing): {moved:?}");
 }
 
+/// The keyboard stays in the session tree after a rename, so the next arrow moves the row.
+#[test]
+fn a_rename_in_the_tree_gives_the_keyboard_back_to_its_row() {
+    for with_tab in [false, true] {
+        for end in [egui::Key::Enter, egui::Key::Escape] {
+            let mut s = sample();
+            let core_sw2 = session_named(&s.app, "core-sw2").unwrap();
+            if with_tab {
+                s.app.add_demo_tab("open", None, SHOW_VERSION);
+            }
+            let mut h = harness(s.app);
+            h.run_steps(3);
+            h.get_by_label("core-sw1").click();
+            h.run_steps(2);
+            h.key_press(egui::Key::F2);
+            h.run_steps(3);
+            assert!(h.state().renaming_for_test(), "F2 did not rename");
+            h.key_press(end);
+            h.run_steps(3);
+            assert!(!h.state().renaming_for_test(), "{end:?} left the box open");
+            h.key_press(egui::Key::ArrowDown);
+            h.run_steps(3);
+            assert_eq!(
+                h.state().selected_for_test(),
+                Some(core_sw2),
+                "Down after {end:?} did not move the row, tab open: {with_tab}"
+            );
+        }
+    }
+}
+
+/// Changing your mind about a delete leaves the keyboard on the row it was asked for.
+#[test]
+fn keeping_a_session_gives_the_keyboard_back_to_its_row() {
+    let s = sample();
+    let core_sw2 = session_named(&s.app, "core-sw2").unwrap();
+    let mut h = harness(s.app);
+    h.run_steps(3);
+    h.get_by_label("core-sw1").click();
+    h.run_steps(2);
+    h.key_press(egui::Key::Delete);
+    h.run_steps(3);
+    h.get_by_label("Delete core-sw1?");
+    h.key_press(egui::Key::Escape);
+    h.run_steps(3);
+    h.key_press(egui::Key::ArrowDown);
+    h.run_steps(3);
+    assert_eq!(h.state().selected_for_test(), Some(core_sw2));
+}
+
+/// After a delete the keyboard is on the row that took the deleted one's place, and with a
+/// session open the next key does not go to it.
+#[test]
+fn a_delete_from_the_keyboard_leaves_the_keyboard_in_the_tree() {
+    for with_tab in [false, true] {
+        let mut s = sample();
+        let core_sw1 = session_named(&s.app, "core-sw1").unwrap();
+        if with_tab {
+            s.app.add_demo_tab("open", None, SHOW_VERSION);
+        }
+        let mut h = harness(s.app);
+        h.run_steps(3);
+        h.get_by_label("core-sw1").click();
+        h.run_steps(2);
+        h.key_press(egui::Key::Delete);
+        h.run_steps(3);
+        h.get_by_label("Delete").click();
+        h.run_steps(3);
+        assert!(h.state().config_for_test().find(core_sw1).is_none());
+        assert!(has_keyboard(&h, "core-sw2"), "tab open: {with_tab}");
+    }
+}
+
+/// The last row has nothing after it, so the one before it takes the keyboard.
+#[test]
+fn deleting_the_last_row_puts_the_keyboard_on_the_one_before() {
+    let mut h = harness(sample().app);
+    h.run_steps(3);
+    h.get_by_label("Bench console").click();
+    h.run_steps(2);
+    h.key_press(egui::Key::Delete);
+    h.run_steps(3);
+    h.get_by_label("Delete").click();
+    h.run_steps(3);
+    assert!(has_keyboard(&h, "console-server"));
+}
+
+/// Naming a new folder leaves the keyboard on it, not on the open session.
+#[test]
+fn a_new_folder_has_the_keyboard_once_it_is_named() {
+    for end in [egui::Key::Enter, egui::Key::Escape] {
+        let mut s = sample();
+        s.app.add_demo_tab("open", None, SHOW_VERSION);
+        let mut h = harness(s.app);
+        h.run_steps(3);
+        h.state_mut().add_folder_in_selection_for_test();
+        h.run_steps(3);
+        assert!(h.state().renaming_for_test());
+        h.key_press(end);
+        h.run_steps(3);
+        assert!(has_keyboard(&h, "New folder"), "after {end:?}");
+    }
+}
+
+/// Moving a row from the keyboard, with Alt and an arrow or from the row's menu, keeps the
+/// keyboard on it. So does a delete picked from the menu and then not wanted.
+#[test]
+fn what_the_keyboard_picks_for_a_row_leaves_the_keyboard_on_it() {
+    let row_menu = |h: &mut Harness<'static, App>, item: &str| {
+        h.key_press(egui::Key::Menu);
+        h.run_steps(4);
+        for _ in 0..30 {
+            if has_keyboard(h, item) {
+                break;
+            }
+            h.key_press(egui::Key::Tab);
+            h.run_steps(2);
+        }
+        assert!(has_keyboard(h, item), "Tab did not reach {item}");
+        h.key_press(egui::Key::Enter);
+        h.run_steps(4);
+    };
+    let mut s = sample();
+    s.app.add_demo_tab("open", None, SHOW_VERSION);
+    let mut h = harness(s.app);
+    h.run_steps(3);
+    h.get_by_label("core-sw1").click();
+    h.run_steps(2);
+    h.key_press_modifiers(egui::Modifiers::ALT, egui::Key::ArrowDown);
+    h.run_steps(3);
+    assert!(has_keyboard(&h, "core-sw1"), "after Alt+Down");
+    row_menu(&mut h, "Move to top level");
+    assert!(has_keyboard(&h, "core-sw1"), "after Move to top level");
+    row_menu(&mut h, "Delete Del");
+    h.get_by_label("Delete core-sw1?");
+    h.key_press(egui::Key::Escape);
+    h.run_steps(3);
+    assert!(has_keyboard(&h, "core-sw1"), "after Escape from the delete");
+}
+
+/// The rows can't hold the keyboard until the dialog has been gone for a frame. A key pressed
+/// in that gap does not reach the open session.
+#[test]
+fn keys_pressed_as_a_delete_is_answered_do_not_reach_the_session() {
+    for answer in ["Delete", "Keep"] {
+        let mut s = sample();
+        s.app.add_demo_tab("open", None, SHOW_VERSION);
+        s.app.set_all_live_for_test();
+        let mut h = harness(s.app);
+        h.run_steps(3);
+        h.get_by_label("core-sw1").click();
+        h.run_steps(2);
+        h.key_press(egui::Key::Delete);
+        h.run_steps(3);
+        h.get_by_label(answer).click();
+        for _ in 0..6 {
+            h.key_press(egui::Key::ArrowDown);
+            h.event(egui::Event::Text("x".into()));
+            h.step();
+        }
+        let sent = h.state().focused_sent_for_test();
+        assert!(sent.is_empty(), "{answer}: sent {sent:?}");
+    }
+}
+
 /// One store seen by several windows, as the system's password store is.
 #[derive(Clone, Default)]
 struct SharedStore(std::sync::Arc<std::sync::Mutex<MemoryStore>>);
