@@ -96,6 +96,7 @@ struct Ssh {
 
     bufchain in_raw, out_raw, user_input;
     bool pending_close;
+    bool eof_behind_queue;             /* see ssh_check_eof */
     IdempotentCallback ic_out_raw;
 
     PacketLogSettings pls;
@@ -355,6 +356,26 @@ void ssh_check_frozen(Ssh *ssh)
          * If we've just unfrozen, process any SSH connection data
          * that was stashed in our queue while we were frozen.
          */
+        queue_idempotent_callback(&ssh->bpp->ic_in_raw);
+    }
+}
+
+/*
+ * A BPP that meets the end of its input while packets it has read are
+ * still queued waits for the queue to empty, but emptying the queue does
+ * not run it again. Run it once when that happens, or the close is never
+ * reported.
+ */
+void ssh_check_eof(Backend *be)
+{
+    Ssh *ssh = container_of(be, Ssh, backend);
+
+    if (!ssh->bpp || !ssh->bpp->input_eof || ssh->pending_close)
+        return;
+    if (pq_peek(&ssh->bpp->in_pq)) {
+        ssh->eof_behind_queue = true;
+    } else if (ssh->eof_behind_queue) {
+        ssh->eof_behind_queue = false;
         queue_idempotent_callback(&ssh->bpp->ic_in_raw);
     }
 }

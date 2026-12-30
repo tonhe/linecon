@@ -340,6 +340,12 @@ for a program with one thread, but it means only one thread at a time can work o
 away from the thread the sessions share. The cost is up to a tenth more time on a small curve's multiplication, about
 0.1 ms a login. Keep patches few and small: each one has to be carried through every PuTTY update.
 
+## 2026-12-30: A second PuTTY patch, so a closed connection is always reported
+
+PuTTY waits for the packets it has already read before reporting that the server closed, and nothing wakes it once they
+have been handled. With many sessions on one thread the close can be read first, and the session then looks connected
+for good. The fix has to live in `ssh.c`, which keeps its state to itself, so it is the second listed patch.
+
 ## 2026-12-29: Linux talks to the Secret Service without the keyring crate
 
 keyring 3 needs zbus 4 on Linux, which has a published advisory and no fixed release. Linux now uses the

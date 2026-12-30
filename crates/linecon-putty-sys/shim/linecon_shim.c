@@ -742,6 +742,8 @@ void lc_session_close(lc_session *s)
     sfree(s);
 }
 
+void ssh_check_eof(Backend *be); /* ssh/ssh.c, from vendor/patches */
+
 /* Runs each time round the loop: report sendok and closure transitions. */
 static void scan_sessions(void)
 {
@@ -755,6 +757,9 @@ static void scan_sessions(void)
             emit_text(s, LC_EV_SENDOK, 0, NULL);
             flush_pending_input(s);
         }
+        int protocol = s->backend->vt->protocol;
+        if (protocol == PROT_SSH || protocol == PROT_SSHCONN)
+            ssh_check_eof(s->backend);
         if (!s->closed_reported && !backend_connected(s->backend)) {
             s->closed_reported = true;
             emit_text(s, LC_EV_CLOSED, backend_exitcode(s->backend),

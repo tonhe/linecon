@@ -740,3 +740,61 @@ impl Drop for Session {
         }));
     }
 }
+
+#[cfg(test)]
+mod close_tests {
+    use super::*;
+    use std::io::{Read, Write};
+    use std::net::{Shutdown, TcpListener, TcpStream};
+
+    /// Connects a session to a server that greets it, and returns both once the client's
+    /// greeting has been read.
+    fn greeted(listener: &TcpListener) -> (Session, TcpStream) {
+        let mut settings = Settings::new();
+        settings.set("Protocol", "ssh");
+        settings.set("HostName", "127.0.0.1");
+        settings.set("PortNumber", listener.local_addr().unwrap().port().to_string());
+        let session = Session::open(&settings).unwrap();
+        let (mut server, _) = listener.accept().unwrap();
+        server.write_all(b"SSH-2.0-test\r\n").unwrap();
+        // Everything has to be read, or closing sends a reset rather than an end.
+        server
+            .set_read_timeout(Some(Duration::from_millis(300)))
+            .unwrap();
+        let mut buf = [0u8; 4096];
+        while matches!(server.read(&mut buf), Ok(n) if n > 0) {}
+        (session, server)
+    }
+
+    #[test]
+    fn a_close_that_arrives_with_the_last_packet_is_reported() {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let pairs: Vec<_> = (0..8).map(|_| greeted(&listener)).collect();
+
+        // Holds the engine while the servers speak and hang up, so it finds both waiting.
+        let (held_tx, held_rx) = mpsc::channel();
+        post(Box::new(move |_| {
+            held_tx.send(()).unwrap();
+            std::thread::sleep(Duration::from_millis(500));
+        }));
+        held_rx.recv().unwrap();
+        let mut sessions = Vec::new();
+        for (session, mut server) in pairs {
+            // SSH_MSG_IGNORE with an empty string, before any keys are agreed.
+            let packet = [0, 0, 0, 12, 6, 2, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0];
+            server.write_all(&packet).unwrap();
+            server.shutdown(Shutdown::Write).unwrap();
+            sessions.push((session, server));
+        }
+
+        for (at, (session, _server)) in sessions.iter().enumerate() {
+            loop {
+                match session.recv_timeout(Duration::from_secs(10)) {
+                    Ok(Event::Closed { .. }) => break,
+                    Ok(_) => {}
+                    Err(e) => panic!("session {at} was never reported closed: {e:?}"),
+                }
+            }
+        }
+    }
+}
