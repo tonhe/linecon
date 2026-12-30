@@ -403,10 +403,25 @@ pub fn save_to_dir(
         return Ok(());
     };
     std::fs::create_dir_all(dir).map_err(|e| e.to_string())?;
-    let copy = dir.join(file_name);
-    // `path` can be the saved copy itself, or a link to it, so there may be nothing to write.
-    if std::fs::read(&copy).is_ok_and(|saved| saved == data) {
-        return Ok(());
+    let name = parse_file(path, data).ok().map(|t| t.name);
+    let mut copy = dir.join(file_name);
+    // Two schemes can come in files of the same name. Another one keeps its file, and this
+    // one takes the next free name.
+    let stem = path.file_stem().unwrap_or_default().to_string_lossy();
+    let extension = path.extension().unwrap_or_default().to_string_lossy();
+    let mut number = 2;
+    loop {
+        match std::fs::read(&copy) {
+            // `path` can be the saved copy itself, or a link to it: nothing to write.
+            Ok(saved) if saved == data => return Ok(()),
+            Ok(saved)
+                if parse_file(&copy, &saved).is_ok_and(|t| Some(&t.name) != name.as_ref()) =>
+            {
+                copy = dir.join(format!("{stem} {number}.{extension}"));
+                number += 1;
+            }
+            _ => break,
+        }
     }
     std::fs::write(&copy, data).map_err(|e| e.to_string())
 }
@@ -526,6 +541,31 @@ mod tests {
         assert!(!dir.join("campbell.json").exists());
         assert!(dir.join("notes.txt").exists());
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_scheme_from_a_file_of_the_same_name_does_not_replace_another() {
+        let dir = std::env::temp_dir().join(format!("linecon-themes-same-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let source = std::path::Path::new("scheme.json");
+        let other = WT.replace("Campbell", "Console");
+        let names = || {
+            load_dir(&dir)
+                .into_iter()
+                .map(|t| t.name)
+                .collect::<Vec<_>>()
+        };
+        save_to_dir(source, WT.as_bytes(), &dir).unwrap();
+        save_to_dir(source, other.as_bytes(), &dir).unwrap();
+        assert_eq!(names(), ["Campbell", "Console"]);
+        // A newer version of either goes back into its own file.
+        for data in [WT, other.as_str()] {
+            let newer = data.replace("#0C0C0C", "#101010");
+            save_to_dir(source, newer.as_bytes(), &dir).unwrap();
+        }
+        assert_eq!(names(), ["Campbell", "Console"]);
+        assert_eq!(std::fs::read_dir(&dir).unwrap().count(), 2);
+        std::fs::remove_dir_all(dir).unwrap();
     }
 
     #[test]
