@@ -18790,6 +18790,68 @@ fn cancelling_the_unlock_goes_back_to_the_forget_button() {
     }
 }
 
+/// One Enter event. A key that is already down makes a repeat, as holding it does.
+fn enter_event(h: &mut Harness<'static, App>, pressed: bool) {
+    h.input_mut().events.push(egui::Event::Key {
+        key: egui::Key::Enter,
+        physical_key: None,
+        pressed,
+        repeat: false,
+        modifiers: egui::Modifiers::NONE,
+    });
+    h.step();
+}
+
+/// Holds Enter down for two seconds, repeating all the while, and lets it go.
+fn hold_enter(h: &mut Harness<'static, App>) {
+    for _ in 0..8 {
+        enter_event(h, true);
+    }
+    enter_event(h, false);
+    h.run_steps(4);
+}
+
+/// Presses Enter twice, the second time a quarter of a second after letting go of the first.
+fn press_enter_twice(h: &mut Harness<'static, App>) {
+    for pressed in [true, false, true, false] {
+        enter_event(h, pressed);
+    }
+    h.run_steps(4);
+}
+
+/// Enter held down or pressed twice in the list of schemes does one thing, not the next as well.
+#[test]
+fn a_held_or_doubled_enter_in_the_scheme_list_does_one_thing() {
+    for (n, press) in [hold_enter, press_enter_twice].into_iter().enumerate() {
+        let (mut h, _, dir) = settings_with_imported_scheme(&format!("one-thing-{n}"));
+        let focus = |h: &mut Harness<'static, App>, label: &str| {
+            h.get_by_label(label).scroll_to_me();
+            h.run_steps(3);
+            h.get_by_label(label).focus();
+            h.run_steps(3);
+            assert_eq!(focused_name(h), label);
+        };
+        focus(&mut h, "Rename");
+        press(&mut h);
+        assert_eq!(focused_name(&h), "New name for Campbell");
+        h.input_mut()
+            .events
+            .push(egui::Event::Text("Console".into()));
+        h.run_steps(3);
+        press(&mut h);
+        assert!(h.query_by_label("New name for Console").is_none());
+        assert_eq!(focused_name(&h), "Rename");
+        focus(&mut h, "Remove");
+        press(&mut h);
+        assert!(h.query_by_label("Remove scheme").is_some());
+        assert_eq!(focused_name(&h), "Keep");
+        press(&mut h);
+        assert!(h.query_by_label("Remove scheme").is_none());
+        assert_eq!(focused_name(&h), "Remove");
+        let _ = std::fs::remove_dir_all(dir);
+    }
+}
+
 /// One in use asks first and says how many. Removing it sends them back to what they inherit.
 #[test]
 fn removing_a_scheme_in_use_asks_and_falls_back_to_the_default() {

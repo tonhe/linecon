@@ -1946,6 +1946,36 @@ fn focus_if(response: &egui::Response, wanted: bool) {
     }
 }
 
+/// Adds a control that takes over the keyboard from one that is gone, and gives it the keyboard
+/// if `wanted`. The Enter that made the other one go is not for this one, so for as long as it
+/// keeps the keyboard it was given, a held key and a quick second press do nothing to it.
+/// `place` tells the control from others that can be given the keyboard.
+fn add_with_focus(
+    ui: &mut Ui,
+    place: impl std::hash::Hash + std::fmt::Debug,
+    wanted: bool,
+    add: impl FnOnce(&mut Ui) -> egui::Response,
+) -> egui::Response {
+    let state = egui::Id::unique(("linecon-given-keyboard", place));
+    let given: Option<egui::Id> = ui.data(|d| d.get_temp(state));
+    let held = given.and_then(|id| {
+        if ui.memory(|m| m.has_focus(id)) {
+            Some(super::cards::hold_back_answer_keys(ui.ctx(), state, ""))
+        } else {
+            ui.data_mut(|d| d.remove::<egui::Id>(state));
+            None
+        }
+    });
+    let response = add(ui);
+    drop(held);
+    if wanted {
+        response.request_focus();
+        response.scroll_to_me(None);
+        ui.data_mut(|d| d.insert_temp(state, response.id));
+    }
+    response
+}
+
 impl App {
     /// The sections the sheet offers for this target, in order: a session has SSH only
     /// when it is an SSH session and Serial only when it is a serial session (#299).
@@ -2307,8 +2337,10 @@ impl App {
         ui.separator();
         flow_row(ui, |ui| {
             ui.label(RichText::new("Imported colour schemes").strong());
-            let open = ui.button("Open themes folder");
-            focus_if(&open, focus == Some(SchemeFocus::Folder));
+            let wanted = focus == Some(SchemeFocus::Folder);
+            let open = add_with_focus(ui, "themes folder", wanted, |ui| {
+                ui.button("Open themes folder")
+            });
             if open.clicked() {
                 let dir = self.location.themes_dir();
                 let _ = std::fs::create_dir_all(&dir);
@@ -2345,8 +2377,8 @@ impl App {
                         self.scheme_focus = Some(self.focus_after_removing(&name));
                     }
                 }
-                let keep = ui.button("Keep");
-                focus_if(&keep, focus == Some(SchemeFocus::Keep));
+                let wanted = focus == Some(SchemeFocus::Keep);
+                let keep = add_with_focus(ui, "keep scheme", wanted, |ui| ui.button("Keep"));
                 if keep.clicked() {
                     self.pending_theme_removal = None;
                     if keep.has_focus() {
@@ -2367,11 +2399,14 @@ impl App {
                 if editing {
                     let mut cancel = false;
                     if let Some((_, typed)) = self.renaming_theme.as_mut() {
-                        let field = ui.add(
-                            TextEdit::singleline(typed)
-                                .desired_width(180.0)
-                                .hint_text("New name"),
-                        );
+                        let wanted = focus == Some(SchemeFocus::Name);
+                        let field = add_with_focus(ui, "scheme name", wanted, |ui| {
+                            ui.add(
+                                TextEdit::singleline(typed)
+                                    .desired_width(180.0)
+                                    .hint_text("New name"),
+                            )
+                        });
                         field.widget_info(|| {
                             egui::WidgetInfo::labeled(
                                 egui::Role::TextInput,
@@ -2379,7 +2414,6 @@ impl App {
                                 format!("New name for {name}"),
                             )
                         });
-                        focus_if(&field, focus == Some(SchemeFocus::Name));
                         let enter = field.lost_focus() && ui.input(|i| i.key_pressed(Key::Enter));
                         let save_name = ui.button("Save name");
                         if save_name.clicked() || enter {
@@ -2397,19 +2431,17 @@ impl App {
                     }
                 } else {
                     ui.label(name);
-                    let button = ui.button("Rename");
-                    focus_if(
-                        &button,
-                        matches!(&focus, Some(SchemeFocus::Rename(n)) if n == name),
-                    );
+                    let wanted = matches!(&focus, Some(SchemeFocus::Rename(n)) if n == name);
+                    let button = add_with_focus(ui, ("rename scheme", name), wanted, |ui| {
+                        ui.button("Rename")
+                    });
                     if button.clicked() {
                         rename = Some((name.clone(), button.has_focus()));
                     }
-                    let button = ui.button("Remove");
-                    focus_if(
-                        &button,
-                        matches!(&focus, Some(SchemeFocus::Remove(n)) if n == name),
-                    );
+                    let wanted = matches!(&focus, Some(SchemeFocus::Remove(n)) if n == name);
+                    let button = add_with_focus(ui, ("remove scheme", name), wanted, |ui| {
+                        ui.button("Remove")
+                    });
                     if button.clicked() {
                         remove = Some((name.clone(), button.has_focus()));
                     }
