@@ -2129,6 +2129,11 @@ impl App {
     }
 
     fn open_saved(&mut self, id: Id) {
+        // A password waiting for the unlock is stored first, so this connection has it.
+        if let Some(unlock) = self.unlock.as_mut().filter(|u| u.then_save.is_some()) {
+            unlock.then_open = Some(id);
+            return;
+        }
         if let Some((why, skip)) = self.vault_wanted_for(id) {
             self.unlock = Some(Unlock {
                 then_open: Some(id),

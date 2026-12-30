@@ -25252,3 +25252,127 @@ fn every_tab_stop_in_the_sidebar_is_a_control_with_a_name() {
         assert!(reached_the_end, "{what}: Tab did not get past the sidebar");
     }
 }
+
+/// Saved passwords locked, and a session on a login with no saved password, which has a
+/// saved key passphrase or not. With one, connecting wants the unlock for itself too.
+fn locked_app_with_a_login(key_passphrase: bool) -> (App, Id) {
+    let (mut app, ..) = locked_app_with_sessions();
+    let who = app.config.settings.identity.unwrap();
+    app.config.identity_mut(who).unwrap().has_password = false;
+    if key_passphrase {
+        key_only_login(&mut app, true);
+    }
+    let target = Target {
+        host: "127.0.0.9".into(),
+        ..Default::default()
+    };
+    let ssh = app.config.add_session(None, "local", target).unwrap();
+    (app, ssh)
+}
+
+fn type_a_password_for(h: &mut Harness<'static, App>, login: &str) {
+    h.get_by_label_contains(&format!("{login} \u{b7} ")).click();
+    h.run_steps(3);
+    // A login opened earlier stays open, above this one.
+    fn last<'a>(h: &'a Harness<'static, App>) -> egui_kittest::Node<'a> {
+        h.get_all_by_role(egui::accesskit::Role::PasswordInput)
+            .last()
+            .unwrap()
+    }
+    last(h).scroll_to_me();
+    h.run_steps(3);
+    last(h).click();
+    last(h).type_text("hunter2");
+    h.run_steps(3);
+}
+
+/// The settings sheet on a session, with a password typed and not saved.
+fn typed_password_then_session(key_passphrase: bool) -> Harness<'static, App> {
+    let (mut app, ssh) = locked_app_with_a_login(key_passphrase);
+    app.inspect_root_for_test();
+    let mut h = harness(app);
+    h.run_steps(3);
+    choose_section(&mut h, "Logins");
+    type_a_password_for(&mut h, "netops");
+    h.state_mut().inspect(ssh);
+    h.run_steps(3);
+    h
+}
+
+fn answer_the_unlock(h: &mut Harness<'static, App>) {
+    h.get_by_label("Passphrase").type_text("right");
+    h.run_steps(2);
+    h.get_by_label("Unlock").click();
+    h.step();
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(20);
+    while h.state().unlock_open_for_test() {
+        assert!(std::time::Instant::now() < deadline, "never unlocked");
+        h.step();
+        std::thread::sleep(std::time::Duration::from_millis(5));
+    }
+    h.run_steps(3);
+}
+
+/// Answers "Save" on the unsaved password question, then the unlock question that follows.
+fn save_while_locked_then(h: &mut Harness<'static, App>, unlock: bool, case: &str) {
+    let tabs = h.state().tab_count_for_test();
+    assert!(asks_about_the_password(h), "{case}: no question");
+    // The dialog behind may have a Save of its own; the question's is the later one.
+    h.get_all_by_label("Save").last().unwrap().click();
+    h.run_steps(4);
+    assert!(
+        h.state().unlock_open_for_test(),
+        "{case}: not asked to unlock"
+    );
+    assert_eq!(
+        h.state().tab_count_for_test(),
+        tabs,
+        "{case}: connected before the unlock was answered"
+    );
+    if unlock {
+        answer_the_unlock(h);
+    } else {
+        h.get_by_label("Skip").click();
+        h.run_steps(4);
+    }
+    assert!(!h.state().unlock_open_for_test(), "{case}");
+    assert_eq!(h.state().tab_count_for_test(), tabs + 1, "{case}: no tab");
+    assert_eq!(
+        h.state().focused_password_for_test(),
+        unlock.then(|| "hunter2".to_string()),
+        "{case}"
+    );
+}
+
+#[test]
+fn connecting_from_settings_waits_for_the_unlock_that_saves_the_password() {
+    for key_passphrase in [false, true] {
+        for unlock in [true, false] {
+            let case = format!("key passphrase {key_passphrase}, unlock {unlock}");
+            let mut h = typed_password_then_session(key_passphrase);
+            h.get_by_label("Connect").click();
+            h.run_steps(4);
+            save_while_locked_then(&mut h, unlock, &case);
+            assert_eq!(
+                h.state().login_has_password_for_test("netops"),
+                unlock,
+                "{case}"
+            );
+        }
+    }
+}
+
+#[test]
+fn save_and_connect_waits_for_the_unlock_that_saves_the_password() {
+    for unlock in [true, false] {
+        let case = format!("unlock {unlock}");
+        let (app, _ssh) = locked_app_with_a_login(false);
+        let mut h = harness(app);
+        h.run_steps(3);
+        open_new_session(&mut h);
+        fill_new_session(&mut h);
+        h.get_by_label("Save and Connect").click();
+        h.run_steps(4);
+        save_while_locked_then(&mut h, unlock, &case);
+    }
+}

@@ -1129,6 +1129,13 @@ impl App {
         self.paste_job.is_some()
     }
 
+    /// The saved password the focused pane's session would sign in with.
+    pub fn focused_password_for_test(&self) -> Option<String> {
+        let entry = self.panes.get(&self.focused_pane()?)?;
+        let password = entry.pane.spec.password.as_ref()?;
+        password().map(|p| p.to_string())
+    }
+
     pub fn tab_count_for_test(&self) -> usize {
         self.tabs().len()
     }
