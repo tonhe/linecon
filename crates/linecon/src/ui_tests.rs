@@ -25723,7 +25723,10 @@ fn skipping_existing_counts_what_it_skipped_when_answered() {
     h.run();
     assert_eq!(
         h.state().info_for_test(),
-        Some("Nothing new from the session export, 2 already here")
+        Some(
+            "Imported 1 session and 0 logins. Passwords do not travel. 1 already here. \
+             Nothing new from the session export, 2 already here."
+        )
     );
     for path in [first, second, third] {
         std::fs::remove_file(path).unwrap();
@@ -25869,6 +25872,41 @@ fn a_failure_message_does_not_run_out_while_an_import_question_is_up() {
     assert_eq!(h.state().error_for_test(), None);
     std::fs::remove_file(&junk).unwrap();
     std::fs::remove_file(&export).unwrap();
+}
+
+#[test]
+fn answering_already_here_keeps_what_else_was_imported() {
+    let export = export_of("kept", &["core-1"], &[]);
+    let theme = export.with_extension("json");
+    std::fs::write(
+        &theme,
+        r##"{"name":"Campbell","foreground":"#CCCCCC","background":"#0C0C0C",
+      "cursorColor":"#FFFFFF","selectionBackground":"#FFFFFF",
+      "black":"#0C0C0C","red":"#C50F1F","green":"#13A10E","yellow":"#C19C00","blue":"#0037DA",
+      "purple":"#881798","cyan":"#3A96DD","white":"#CCCCCC","brightBlack":"#767676",
+      "brightRed":"#E74856","brightGreen":"#16C60C","brightYellow":"#F9F1A5","brightBlue":"#3B78FF",
+      "brightPurple":"#B4009E","brightCyan":"#61D6D6","brightWhite":"#F2F2F2"}"##,
+    )
+    .unwrap();
+
+    let mut h = harness(App::new(location()));
+    choose_import(&mut h, &export);
+    let ctx = h.ctx.clone();
+    let app = h.state_mut();
+    app.choose_import_paths_for_test(&[theme.clone(), export.clone()]);
+    app.run_command_for_test(&ctx, crate::app::Command::ImportFiles);
+    h.run();
+    h.get_by_label("Skip existing").click();
+    h.run();
+    std::fs::remove_file(&theme).unwrap();
+    std::fs::remove_file(&export).unwrap();
+    assert_eq!(
+        h.state().info_for_test(),
+        Some(
+            "Added the theme \"Campbell\" and made it the global theme. \
+             Nothing new from the session export, 1 already here."
+        )
+    );
 }
 
 #[test]

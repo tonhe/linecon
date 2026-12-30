@@ -1565,9 +1565,12 @@ impl App {
         let Some(skip_existing) = decision else {
             return;
         };
-        // Why another file picked with this one failed stays up after the answer.
+        // What the files picked with this one did, and why one failed, stay up after the answer.
         let earlier = self.error.take();
+        let done = self.info.take();
         self.answer_pending_import(skip_existing);
+        let notices: Vec<String> = done.into_iter().chain(self.info.take()).collect();
+        self.info = transfer::join_notices(&notices);
         if self.error.is_none() {
             self.error = earlier;
         }
