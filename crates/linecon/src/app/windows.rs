@@ -257,8 +257,14 @@ impl App {
         let now = Instant::now();
         let front = self.front();
         // Unknown counts as in front: a window drawn inside the main one is never told.
-        let front_focused = ctx.input_for(self.windows[front].viewport(), |i| {
-            i.viewport().focused != Some(false)
+        // Read from the main window's list of windows: it is refreshed while every window is
+        // hidden, when another window's own input is not.
+        let viewport = self.windows[front].viewport();
+        let front_focused = ctx.input_for(egui::ViewportId::ROOT, |i| {
+            i.raw
+                .viewports
+                .get(&viewport)
+                .is_none_or(|info| info.focused != Some(false) && info.visible() != Some(false))
         });
         // Each pane's window, and whether it is in that window's tab in front.
         let mut places = HashMap::new();
