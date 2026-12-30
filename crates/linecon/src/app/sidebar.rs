@@ -1,6 +1,7 @@
 //! The session tree.
 
 use super::*;
+use crate::style::scrolling_menu;
 
 pub(super) enum TreeAction {
     Select(Id),
@@ -45,6 +46,10 @@ pub(super) enum TreeAction {
     Run(Command),
     /// A navigation key on a focused row, and the id the rows are made under.
     Key(Id, Key, egui::Id),
+    /// Puts the keyboard on this row, or on the selected one, in the tree made under this id.
+    TakeKeyboard(egui::Id, Option<Id>),
+    /// The question just asked was asked from the keyboard.
+    AskedByKey,
 }
 
 /// The keys a focused row answers to. egui would otherwise move focus with the arrows by
@@ -76,6 +81,26 @@ fn visible_rows(nodes: &[Node], parent: Option<Id>, out: &mut Vec<(Id, Option<Id
                 }
             }
             Node::Session(session) => out.push((session.id, parent, None)),
+        }
+    }
+}
+
+/// The marked rows from top to bottom as the tree lists them, whatever order they were
+/// clicked in. `inside` also takes marked rows within a marked folder.
+fn in_list_order(nodes: &[Node], marked: &[Id], inside: bool, out: &mut Vec<Id>) {
+    for node in nodes {
+        let id = match node {
+            Node::Folder(folder) => folder.id,
+            Node::Session(session) => session.id,
+        };
+        let taken = marked.contains(&id);
+        if taken {
+            out.push(id);
+        }
+        if let Node::Folder(folder) = node {
+            if inside || !taken {
+                in_list_order(&folder.children, marked, inside, out);
+            }
         }
     }
 }
@@ -256,7 +281,7 @@ pub(super) fn tree_rows(
         let state = match node {
             Node::Session(_) => ui
                 .data(|d| {
-                    d.get_temp::<std::collections::HashMap<Id, (crate::pane::Status, bool)>>(
+                    d.get_temp::<std::collections::HashMap<Id, (crate::pane::Status, String)>>(
                         states_key(),
                     )
                 })
@@ -322,15 +347,6 @@ pub(super) fn tree_rows(
                 }
             }
         }
-        if let Some(t) = &transfer {
-            ui.painter().text(
-                pos2(rect.right() - 8.0, y),
-                egui::Align2::RIGHT_CENTER,
-                t,
-                egui::FontId::proportional(11.0),
-                chrome.accent,
-            );
-        }
         let text_x = x + 14.0;
         let is_renaming = renaming.as_ref().is_some_and(|(r, _)| *r == id);
         if is_renaming {
@@ -354,8 +370,10 @@ pub(super) fn tree_rows(
             response.request_focus();
             if enter_in_box {
                 actions.push(TreeAction::FinishRename(id, name.clone()));
+                actions.push(TreeAction::TakeKeyboard(base, Some(id)));
             } else if child.input(|i| i.key_pressed(Key::Escape)) {
                 *renaming = None;
+                actions.push(TreeAction::TakeKeyboard(base, Some(id)));
             }
         } else {
             let color = if matches!(node, Node::Folder(_)) {
@@ -378,8 +396,20 @@ pub(super) fn tree_rows(
                 FontId::proportional(11.0),
                 chrome.muted,
             );
-            let tag_right = tag_anchor(rect).x;
-            // The name stops before the protocol tag and the settings button.
+            let mut tag_right = tag_anchor(rect).x;
+            // A transfer mark stands where the tag would, clear of the settings button, and
+            // the tag moves over for it.
+            if let Some(t) = &transfer {
+                let mark = ui.painter().layout_no_wrap(
+                    t.clone(),
+                    FontId::proportional(11.0),
+                    chrome.accent,
+                );
+                let at = pos2(tag_right - mark.size().x, y - mark.size().y / 2.0);
+                tag_right = at.x - 8.0;
+                ui.painter().galley(at, mark, chrome.accent);
+            }
+            // The name stops before the mark, the protocol tag and the settings button.
             let name_limit = if tag.is_empty() {
                 tag_right - 4.0
             } else {
@@ -401,9 +431,7 @@ pub(super) fn tree_rows(
             // The whole name when it is cut, and where a session connects.
             // How an open session is doing goes under where it connects.
             let where_to = address.as_ref().map(|text| match &state {
-                Some((status, ever_live)) => {
-                    format!("{text}\n{}", super::panes::state_words(status, *ever_live))
-                }
+                Some((_, words)) => format!("{text}\n{words}"),
                 None => text.clone(),
             });
             let tip = match (&where_to, cut) {
@@ -535,7 +563,9 @@ pub(super) fn tree_rows(
             // Half the gap above and below belongs to the row, so no pixel between is dead.
             let reach = rect.expand2(vec2(0.0, ui.spacing().item_spacing.y / 2.0));
             let pointer = ui.input(|i| i.pointer.hover_pos());
-            if let Some(pointer) = pointer.filter(|p| reach.contains(*p)) {
+            // Not a row scrolled out of view, which lies under whatever is drawn there instead.
+            let seen = ui.clip_rect();
+            if let Some(pointer) = pointer.filter(|p| reach.contains(*p) && seen.contains(*p)) {
                 if invalid {
                     ui.ctx().set_cursor_icon(egui::CursorIcon::NotAllowed);
                 } else {
@@ -631,152 +661,168 @@ pub(super) fn tree_rows(
         let before = actions.len();
         let mut first_item = None;
         popup.show(|ui| {
-            // The keyboard goes to the first item, the next widget made in here. A new menu
-            // is not drawn on its first frame and cannot keep focus then, so ask until it
-            // has it.
-            if keyed.is_some_and(|m| m.first.is_none()) {
-                let first = ui.next_auto_id();
-                ui.memory_mut(|m| m.request_focus(first));
-                first_item = Some(first);
-            }
-            if let Some((rows, sessions)) = group {
-                if sessions > 0 && ui.button(format!("Connect {sessions} sessions")).clicked() {
-                    actions.push(TreeAction::Open(id));
+            scrolling_menu(ui, |ui| {
+                // The keyboard goes to the first item, the next widget made in here. A new menu
+                // is not drawn on its first frame and cannot keep focus then, so ask until it
+                // has it.
+                if keyed.is_some_and(|m| m.first.is_none()) {
+                    let first = ui.next_auto_id();
+                    ui.memory_mut(|m| m.request_focus(first));
+                    first_item = Some(first);
+                }
+                if let Some((rows, sessions)) = group {
+                    if sessions > 0 && ui.button(format!("Connect {sessions} sessions")).clicked() {
+                        actions.push(TreeAction::Open(id));
+                        ui.close();
+                    }
+                    ui.separator();
+                    if ui.button(format!("Copy {rows}")).clicked() {
+                        actions.push(TreeAction::Copy(id));
+                        ui.close();
+                    }
+                    if ui
+                        .add_enabled(can_paste, egui::Button::new("Paste"))
+                        .clicked()
+                    {
+                        actions.push(TreeAction::Paste(id, None));
+                        ui.close();
+                    }
+                    if ui.button(format!("Duplicate {rows}")).clicked() {
+                        actions.push(TreeAction::Duplicate(id));
+                        ui.close();
+                    }
+                    ui.separator();
+                    let delete = RichText::new(format!("Delete {rows}…")).color(chrome.danger);
+                    if ui.button(delete).clicked() {
+                        actions.push(TreeAction::AskDelete(id));
+                        ui.close();
+                    }
+                    return;
+                }
+                if let Node::Session(_) = node {
+                    if ui.button("Connect").clicked() {
+                        actions.push(TreeAction::Open(id));
+                        ui.close();
+                    }
+                }
+                if let Node::Folder(folder) = node {
+                    let any = folder
+                        .children
+                        .iter()
+                        .any(|c| matches!(c, Node::Session(_)));
+                    if ui
+                        .add_enabled(any, egui::Button::new("Connect all"))
+                        .clicked()
+                    {
+                        actions.push(TreeAction::ConnectAll(id));
+                        ui.close();
+                    }
+                }
+                let is_folder = matches!(node, Node::Folder(_));
+                let settings = if is_folder {
+                    "Folder Settings"
+                } else {
+                    "Session Settings"
+                };
+                if ui.button(settings).clicked() {
+                    actions.push(TreeAction::Inspect(id));
+                    ui.close();
+                }
+                if ui
+                    .add(egui::Button::new("Rename").shortcut_text("F2"))
+                    .clicked()
+                {
+                    actions.push(TreeAction::StartRename(id, node.name().to_string()));
                     ui.close();
                 }
                 ui.separator();
-                if ui.button(format!("Copy {rows}")).clicked() {
+                if ui
+                    .button(if is_folder {
+                        "Copy folder"
+                    } else {
+                        "Copy session"
+                    })
+                    .clicked()
+                {
                     actions.push(TreeAction::Copy(id));
                     ui.close();
                 }
                 if ui
-                    .add_enabled(can_paste, egui::Button::new("Paste"))
+                    .add_enabled(
+                        can_paste,
+                        egui::Button::new(if is_folder {
+                            "Paste here"
+                        } else {
+                            "Paste session"
+                        }),
+                    )
                     .clicked()
                 {
                     actions.push(TreeAction::Paste(id, None));
                     ui.close();
                 }
-                if ui.button(format!("Duplicate {rows}")).clicked() {
+                if ui.button("Duplicate").clicked() {
                     actions.push(TreeAction::Duplicate(id));
                     ui.close();
                 }
+                if info.parent.is_some() && ui.button("Move to top level").clicked() {
+                    actions.push(TreeAction::Move(id, None));
+                    ui.close();
+                }
+                if let Node::Folder(_) = node {
+                    ui.separator();
+                    if ui.button("Sort by name").clicked() {
+                        actions.push(TreeAction::SortByName(Some(id)));
+                        ui.close();
+                    }
+                    if ui.button("New session here").clicked() {
+                        actions.push(TreeAction::NewSession(Some(id)));
+                        ui.close();
+                    }
+                    if ui.button("New folder here").clicked() {
+                        actions.push(TreeAction::NewFolder(Some(id)));
+                        ui.close();
+                    }
+                    if ui.button("Export this folder…").clicked() {
+                        actions.push(TreeAction::Export(id, false));
+                        ui.close();
+                    }
+                    if ui.button("Export this folder with logins…").clicked() {
+                        actions.push(TreeAction::Export(id, true));
+                        ui.close();
+                    }
+                }
                 ui.separator();
-                let delete = RichText::new(format!("Delete {rows}…")).color(chrome.danger);
-                if ui.button(delete).clicked() {
+                if ui
+                    .add(
+                        egui::Button::new(RichText::new("Delete").color(chrome.danger))
+                            .shortcut_text("Del"),
+                    )
+                    .clicked()
+                {
                     actions.push(TreeAction::AskDelete(id));
                     ui.close();
                 }
-                return;
-            }
-            if let Node::Session(_) = node {
-                if ui.button("Connect").clicked() {
-                    actions.push(TreeAction::Open(id));
-                    ui.close();
-                }
-            }
-            if let Node::Folder(folder) = node {
-                let any = folder
-                    .children
-                    .iter()
-                    .any(|c| matches!(c, Node::Session(_)));
-                if ui
-                    .add_enabled(any, egui::Button::new("Connect all"))
-                    .clicked()
-                {
-                    actions.push(TreeAction::ConnectAll(id));
-                    ui.close();
-                }
-            }
-            let is_folder = matches!(node, Node::Folder(_));
-            let settings = if is_folder {
-                "Folder Settings"
-            } else {
-                "Session Settings"
-            };
-            if ui.button(settings).clicked() {
-                actions.push(TreeAction::Inspect(id));
-                ui.close();
-            }
-            if ui
-                .add(egui::Button::new("Rename").shortcut_text("F2"))
-                .clicked()
-            {
-                actions.push(TreeAction::StartRename(id, node.name().to_string()));
-                ui.close();
-            }
-            ui.separator();
-            if ui
-                .button(if is_folder {
-                    "Copy folder"
-                } else {
-                    "Copy session"
-                })
-                .clicked()
-            {
-                actions.push(TreeAction::Copy(id));
-                ui.close();
-            }
-            if ui
-                .add_enabled(
-                    can_paste,
-                    egui::Button::new(if is_folder {
-                        "Paste here"
-                    } else {
-                        "Paste session"
-                    }),
-                )
-                .clicked()
-            {
-                actions.push(TreeAction::Paste(id, None));
-                ui.close();
-            }
-            if ui.button("Duplicate").clicked() {
-                actions.push(TreeAction::Duplicate(id));
-                ui.close();
-            }
-            if info.parent.is_some() && ui.button("Move to top level").clicked() {
-                actions.push(TreeAction::Move(id, None));
-                ui.close();
-            }
-            if let Node::Folder(_) = node {
-                ui.separator();
-                if ui.button("Sort by name").clicked() {
-                    actions.push(TreeAction::SortByName(Some(id)));
-                    ui.close();
-                }
-                if ui.button("New session here").clicked() {
-                    actions.push(TreeAction::NewSession(Some(id)));
-                    ui.close();
-                }
-                if ui.button("New folder here").clicked() {
-                    actions.push(TreeAction::NewFolder(Some(id)));
-                    ui.close();
-                }
-                if ui.button("Export this folder…").clicked() {
-                    actions.push(TreeAction::Export(id, false));
-                    ui.close();
-                }
-                if ui.button("Export this folder with logins…").clicked() {
-                    actions.push(TreeAction::Export(id, true));
-                    ui.close();
-                }
-            }
-            ui.separator();
-            if ui
-                .add(
-                    egui::Button::new(RichText::new("Delete").color(chrome.danger))
-                        .shortcut_text("Del"),
-                )
-                .clicked()
-            {
-                actions.push(TreeAction::AskDelete(id));
-                ui.close();
-            }
+            })
         });
         if let Some(mut menu) = keyed {
             if actions.len() > before {
-                // A pick hands the keyboard to whatever it opened.
+                // A pick hands the keyboard to whatever it opened. One that opens nothing
+                // leaves it in the tree.
                 ui.data_mut(|d| d.remove::<KeyMenu>(key_menu));
+                match actions[before] {
+                    TreeAction::AskDelete(_) | TreeAction::ConnectAll(_) => {
+                        actions.push(TreeAction::AskedByKey)
+                    }
+                    TreeAction::Copy(_)
+                    | TreeAction::Paste(..)
+                    | TreeAction::Duplicate(_)
+                    | TreeAction::Move(..)
+                    | TreeAction::SortByName(_) => {
+                        actions.push(TreeAction::TakeKeyboard(base, None))
+                    }
+                    _ => {}
+                }
             } else if let Some(first) = first_item {
                 // Asked for once it is drawn; after that the arrows and Tab move freely.
                 if ui.ctx().memory(|m| m.has_focus(first)) {
@@ -884,6 +930,29 @@ impl App {
         true
     }
 
+    /// Puts a typed address back in the quick connect box to be changed, with the keyboard
+    /// in the box. The box is in the main window's sidebar, or in the session manager when
+    /// that replaces the sidebar, so whichever has it is shown and comes forward.
+    pub(super) fn edit_quick_connect(&mut self, ctx: &egui::Context, typed: String) {
+        self.quick_connect = typed;
+        self.quick_connect_error = None;
+        self.focus_quick_connect = true;
+        if self.config.use_session_manager {
+            if self.manager_open {
+                let manager = super::manager::viewport_id();
+                ctx.send_viewport_cmd_to(manager, egui::ViewportCommand::Focus);
+            }
+            self.manager_open = true;
+        } else {
+            self.show_sidebar();
+            if self.current != 0 {
+                self.windows[0].wants_focus = true;
+                self.bring_to_front(0);
+            }
+        }
+        ctx.request_repaint();
+    }
+
     pub(super) fn sidebar(&mut self, ui: &mut Ui, chrome: &Chrome) {
         ui.horizontal(|ui| {
             ui.label(RichText::new("linecon0").size(14.0).color(chrome.text));
@@ -910,9 +979,11 @@ impl App {
                     .show(|ui| {
                         if ui.button("New session").clicked() {
                             self.start_new_session(self.selected_folder(), false);
+                            ui.close();
                         }
                         if ui.button("New folder").clicked() {
                             self.add_folder_in_selection();
+                            ui.close();
                         }
                     });
             }
@@ -935,6 +1006,9 @@ impl App {
         let response = response.on_hover_text(quick_connect_help());
         if response.changed() {
             self.quick_connect_error = None;
+        }
+        if std::mem::take(&mut self.focus_quick_connect) {
+            response.request_focus();
         }
         // Focus Sidebar lands on the list when there is one; the tree takes the flag below.
         if self.focus_sidebar && self.config.nodes.is_empty() {
@@ -976,6 +1050,16 @@ impl App {
 
     /// Errors and what just happened.
     pub(super) fn status_messages(&mut self, ui: &mut Ui, chrome: &Chrome) {
+        // A long message scrolls, so that it never outgrows a small window.
+        let room = ui.ctx().content_rect().height() * 0.4;
+        egui::ScrollArea::vertical()
+            .id_salt("status")
+            .max_height(room)
+            .auto_shrink([false, true])
+            .show(ui, |ui| self.status_text(ui, chrome));
+    }
+
+    fn status_text(&mut self, ui: &mut Ui, chrome: &Chrome) {
         if let Some(message) = &self.error {
             let detail = self
                 .error_detail
@@ -1015,6 +1099,7 @@ impl App {
     pub(super) fn has_settings_notice(&self) -> bool {
         self.held_elsewhere
             || self.takeover_note.is_some()
+            || self.winget_note.is_some()
             || self.config_error.is_some()
             || self.save_error.is_some()
     }
@@ -1098,6 +1183,15 @@ impl App {
                 }
             });
         }
+        if let Some(note) = self.winget_note.clone() {
+            ui.horizontal_wrapped(|ui| {
+                ui.label(RichText::new(&note).color(chrome.muted));
+                if ui.button("Dismiss").clicked() {
+                    linecon_config::note_seen(&self.location, WINGET_NOTE_SEEN, &note);
+                    self.winget_note = None;
+                }
+            });
+        }
         if reload {
             self.reload_settings();
         }
@@ -1147,19 +1241,13 @@ impl App {
             .collect();
         ui.data_mut(|d| d.insert_temp(transfers_key(), transfers));
         // A session open in several panes shows its best state: connected, then connecting.
-        // Whether that pane ever connected goes with it, for the words.
-        let mut states: std::collections::HashMap<Id, (crate::pane::Status, bool)> =
+        let mut states: std::collections::HashMap<Id, (crate::pane::Status, String)> =
             std::collections::HashMap::new();
         for entry in self.panes.values() {
             let Some(id) = entry.pane.spec.session_id else {
                 continue;
             };
-            let status = super::cards::plain_status(&entry.pane);
-            let ever_live = entry
-                .pane
-                .shared
-                .ever_live
-                .load(std::sync::atomic::Ordering::SeqCst);
+            let (status, words) = super::panes::pane_state(&entry.pane);
             let rank = |s: &crate::pane::Status| match s {
                 crate::pane::Status::Live => 2,
                 crate::pane::Status::Connecting => 1,
@@ -1168,18 +1256,26 @@ impl App {
             match states.get(&id) {
                 Some((have, _)) if rank(have) >= rank(&status) => {}
                 _ => {
-                    states.insert(id, (status, ever_live));
+                    states.insert(id, (status, words));
                 }
             }
         }
         ui.data_mut(|d| d.insert_temp(states_key(), states));
         let mut actions = Vec::new();
+        // The row that gets the keyboard once a question asked from the keyboard is answered.
+        let mut answered = None;
         if let Some(id) = self.pending_delete {
-            let (name, is_folder) = match self.config.find(id) {
+            let group = self.group_for(id);
+            // Marked along with the folder that holds it, a row goes with that folder, so the
+            // question names what goes rather than the row Delete was pressed on.
+            let subject = match group[..] {
+                [only] => only,
+                _ => id,
+            };
+            let (name, is_folder) = match self.config.find(subject) {
                 Some(node) => (node.name().to_string(), matches!(node, Node::Folder(_))),
                 None => (String::new(), false),
             };
-            let group = self.group_for(id);
             let mut sessions = 0;
             let mut folders = 0;
             let mut open_now = 0;
@@ -1253,6 +1349,7 @@ impl App {
                         super::overlays::confirm_buttons(ui, delete, "Keep", chrome);
                     if delete.clicked() {
                         actions.push(TreeAction::Delete(id));
+                        answered = self.row_after_delete(id);
                     }
                     // Enter takes the harmless answer. Tab leaves nothing focused for a moment
                     // on its way to the next button.
@@ -1263,6 +1360,7 @@ impl App {
                     }
                     if keep.clicked() || keep_key {
                         self.pending_delete = None;
+                        answered = Some(id);
                     }
                 });
         }
@@ -1292,6 +1390,7 @@ impl App {
                 }
                 if cancel.clicked() || keep_key {
                     self.pending_connect_all = None;
+                    answered = Some(id);
                 }
             });
         }
@@ -1342,6 +1441,13 @@ impl App {
                 }
                 let nodes = std::mem::take(&mut self.config.nodes);
                 let base = ui.scope_id();
+                if let Some(row) = answered.filter(|_| self.tree_asked_by_key) {
+                    self.tree_row_next = Some((base, row));
+                    ui.ctx().request_repaint();
+                }
+                if let Some((_, row)) = self.tree_row_due.take_if(|due| due.0 == base) {
+                    actions.push(TreeAction::TakeKeyboard(base, Some(row)));
+                }
                 // The tree is one Tab stop. Tab lands on the focused row if there is one,
                 // else the selected row, else the first.
                 let tabbing = ui.input(|i| i.key_pressed(Key::Tab));
@@ -1369,6 +1475,13 @@ impl App {
                         tab_stop = None;
                     }
                 }
+                // The sidebar draws first. With the manager open its list has to follow too,
+                // so the manager's is the one that uses the request up.
+                let scroll_to = if !wide && self.manager_open {
+                    self.scroll_to_node
+                } else {
+                    self.scroll_to_node.take()
+                };
                 tree_rows(
                     ui,
                     &nodes,
@@ -1378,7 +1491,7 @@ impl App {
                     &self.marked,
                     multi,
                     self.copied_rows.is_some(),
-                    self.scroll_to_node.take(),
+                    scroll_to,
                     &mut self.renaming,
                     &mut actions,
                     base,
@@ -1436,30 +1549,32 @@ impl App {
                 }
                 let can_paste = self.copied_rows.is_some();
                 below.context_menu(|ui| {
-                    if ui.button("New session").clicked() {
-                        actions.push(TreeAction::NewSession(None));
-                        ui.close();
-                    }
-                    if ui.button("New folder").clicked() {
-                        actions.push(TreeAction::NewFolder(None));
-                        ui.close();
-                    }
-                    if ui
-                        .add_enabled(can_paste, egui::Button::new("Paste"))
-                        .clicked()
-                    {
-                        actions.push(TreeAction::PasteTopLevel);
-                        ui.close();
-                    }
-                    if ui.button("Sort by name").clicked() {
-                        actions.push(TreeAction::SortByName(None));
-                        ui.close();
-                    }
-                    ui.separator();
-                    if ui.button("Import SSH config…").clicked() {
-                        actions.push(TreeAction::ImportSshConfig);
-                        ui.close();
-                    }
+                    scrolling_menu(ui, |ui| {
+                        if ui.button("New session").clicked() {
+                            actions.push(TreeAction::NewSession(None));
+                            ui.close();
+                        }
+                        if ui.button("New folder").clicked() {
+                            actions.push(TreeAction::NewFolder(None));
+                            ui.close();
+                        }
+                        if ui
+                            .add_enabled(can_paste, egui::Button::new("Paste"))
+                            .clicked()
+                        {
+                            actions.push(TreeAction::PasteTopLevel);
+                            ui.close();
+                        }
+                        if ui.button("Sort by name").clicked() {
+                            actions.push(TreeAction::SortByName(None));
+                            ui.close();
+                        }
+                        ui.separator();
+                        if ui.button("Import SSH config…").clicked() {
+                            actions.push(TreeAction::ImportSshConfig);
+                            ui.close();
+                        }
+                    })
                 });
                 // Dropping on empty space moves back to the top level.
                 let rest = ui.allocate_response(ui.available_size(), Sense::CLICK);
@@ -1636,6 +1751,7 @@ impl App {
                 self.marked.clear();
             }
             TreeAction::Mark(id) => {
+                self.mark_range = None;
                 // The row selected so far joins in, so Ctrl+click starts from it.
                 if let Some(current) = self.selected_node.filter(|c| !self.marked.contains(c)) {
                     self.marked.push(current);
@@ -1652,8 +1768,21 @@ impl App {
                 let mut rows = Vec::new();
                 visible_rows(&self.config.nodes, None, &mut rows);
                 let at = |target: Id| rows.iter().position(|r| r.0 == target);
-                let from = self.selected_node.and_then(at).or_else(|| at(id));
-                if let (Some(from), Some(to)) = (from, at(id)) {
+                // A second Shift+click moves the far end: the range is still taken from
+                // where it started, as long as nothing else has been selected since.
+                let anchor = match self.mark_range {
+                    Some((anchor, end))
+                        if !self.marked.is_empty()
+                            && self.selected_node == Some(end)
+                            && at(anchor).is_some() =>
+                    {
+                        Some(anchor)
+                    }
+                    _ => self.selected_node.filter(|s| at(*s).is_some()),
+                }
+                .unwrap_or(id);
+                self.mark_range = Some((anchor, id));
+                if let (Some(from), Some(to)) = (at(anchor), at(id)) {
                     let (low, high) = (from.min(to), from.max(to));
                     self.marked = rows[low..=high].iter().map(|r| r.0).collect();
                 }
@@ -1662,9 +1791,10 @@ impl App {
             TreeAction::Open(id) => {
                 // On a marked row, every marked session opens.
                 let rows: Vec<Id> = if self.marked.len() > 1 && self.marked.contains(&id) {
-                    self.marked
-                        .iter()
-                        .copied()
+                    let mut marked = Vec::new();
+                    in_list_order(&self.config.nodes, &self.marked, true, &mut marked);
+                    marked
+                        .into_iter()
                         .filter(|m| matches!(self.config.find(*m), Some(Node::Session(_))))
                         .collect()
                 } else {
@@ -1677,6 +1807,7 @@ impl App {
             TreeAction::ConnectAll(id) => {
                 if self.direct_sessions(id).len() > CONNECT_ALL_ASKS_ABOVE {
                     self.pending_connect_all = Some(id);
+                    self.tree_asked_by_key = false;
                 } else {
                     self.connect_all(id);
                 }
@@ -1720,7 +1851,21 @@ impl App {
                 }
             }
             TreeAction::Export(id, with_logins) => self.export_sessions(Some(id), with_logins),
-            TreeAction::AskDelete(id) => self.pending_delete = Some(id),
+            TreeAction::AskDelete(id) => {
+                self.pending_delete = Some(id);
+                self.tree_asked_by_key = false;
+            }
+            TreeAction::AskedByKey => self.tree_asked_by_key = true,
+            TreeAction::TakeKeyboard(base, row) => {
+                // A name that was refused keeps its box open, and the keyboard in it.
+                if self.renaming.is_none() {
+                    if let Some(row) = row.or(self.selected_node) {
+                        self.selected_node = Some(row);
+                        self.scroll_to_node = Some(row);
+                        ctx.memory_mut(|m| m.request_focus(row_id(base, row)));
+                    }
+                }
+            }
             TreeAction::Delete(id) => {
                 self.pending_delete = None;
                 for id in self.group_for(id) {
@@ -1860,17 +2005,28 @@ impl App {
         if !(self.marked.len() > 1 && self.marked.contains(&id)) {
             return vec![id];
         }
-        self.marked
-            .iter()
-            .copied()
-            .filter(|m| {
-                let inside_another = self
+        let mut group = Vec::new();
+        in_list_order(&self.config.nodes, &self.marked, false, &mut group);
+        group
+    }
+
+    /// The row that takes the place of the ones a delete of `id` removes: the next one left,
+    /// or the last one before them.
+    fn row_after_delete(&self, id: Id) -> Option<Id> {
+        let gone = self.group_for(id);
+        let mut rows = Vec::new();
+        visible_rows(&self.config.nodes, None, &mut rows);
+        let goes = |row: Id| {
+            gone.contains(&row)
+                || self
                     .config
-                    .ancestors(*m)
-                    .is_some_and(|path| path.iter().any(|f| self.marked.contains(&f.id)));
-                !inside_another
-            })
-            .collect()
+                    .ancestors(row)
+                    .is_some_and(|path| path.iter().any(|f| gone.contains(&f.id)))
+        };
+        let at = rows.iter().position(|r| r.0 == id)?;
+        let (before, after) = rows.split_at(at);
+        let mut left = after.iter().chain(before.iter().rev()).map(|r| r.0);
+        left.find(|row| !goes(*row))
     }
 
     /// Puts the keyboard on the top row of the manager's tree.
@@ -1929,6 +2085,7 @@ impl App {
             }
             Key::Delete => {
                 self.pending_delete = Some(id);
+                self.tree_asked_by_key = true;
                 None
             }
             _ => None,
