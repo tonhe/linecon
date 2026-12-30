@@ -549,7 +549,8 @@ fn files_listing(ui: &mut Ui, sftp: &mut SftpPane, chrome: &Chrome, listing: Lis
         }
     }
     if list.has_focus() {
-        // An open row menu takes Esc: it closes, and the keyboard stays on the list.
+        // An open row menu has the keys: the list behind it ignores them, and Esc closes
+        // only the menu.
         let menu_open = egui::Popup::is_any_open(ui.ctx());
         ui.memory_mut(|m| {
             m.set_focus_lock_filter(
@@ -562,8 +563,10 @@ fn files_listing(ui: &mut Ui, sftp: &mut SftpPane, chrome: &Chrome, listing: Lis
                 },
             );
         });
-        let no_form =
-            sftp.new_folder.is_none() && sftp.renaming.is_none() && sftp.confirm_delete.is_none();
+        let no_form = !menu_open
+            && sftp.new_folder.is_none()
+            && sftp.renaming.is_none()
+            && !sftp.question_pending();
         let at = sftp
             .selected
             .as_ref()

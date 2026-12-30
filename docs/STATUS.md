@@ -134,7 +134,7 @@
 - File browser: if the connection has dropped, or the device stops answering, the next action says the connection was lost and offers Try again.
 - File browser: losing the connection, or pressing Try again, keeps the keyboard in the panel, so what is typed there does not reach the device.
 - File browser from the keyboard: Focus File Browser (Ctrl+Shift+G, or Cmd+G) opens it and moves the keyboard into the list. Up, Down, Home and End move a visible selection, Enter opens a folder or downloads a file, Backspace goes up, F2 renames, Delete asks to delete, Esc returns to the terminal (#219).
-- File browser: a clicked file takes the keyboard, so Enter and Delete act on it and are not sent to the device (#898).
+- File browser: a clicked file takes the keyboard, so Enter and Delete act on it and are not sent to the device. The list ignores keys while a row's menu is open, and Enter starts nothing under a Replace question (#898).
 - File browser: in a small window the panel narrows (below its usual minimum if it must) so the terminal keeps at least 200 points of width (#224).
 - File browser: one form at a time. New folder, Rename, Delete and Replace close each other, and a Delete or Replace question blocks the others until answered, and a file dropped meanwhile gets a notice (#221).
 - File browser: the row menu has "Download to..." (a folder chooser that starts where the last one was, for this run). A connection that fails shows a "Try again" button, and a device without SFTP says so in plain words (#216, #217).
