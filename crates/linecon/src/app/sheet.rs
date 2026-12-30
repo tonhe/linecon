@@ -171,6 +171,7 @@ impl App {
         let name_id = egui::Id::unique("linecon-settings-name");
         let mut close = None;
         let mut changed = false;
+        let mut picked_section = None;
         let frame = Frame::popup(&ctx.global_style())
             .fill(chrome.sidebar)
             .inner_margin(Margin::same(16));
@@ -277,7 +278,7 @@ impl App {
                             }
                             if item.clicked() {
                                 // The keyboard follows the click, so the arrows go on from there.
-                                self.settings_section = section;
+                                picked_section = Some(section);
                                 item.request_focus();
                             }
                         }
@@ -301,6 +302,12 @@ impl App {
                             self.settings_body(ui, target, &resolved, is_session, name_id, chrome);
                         follow_focus(ui, "settings");
                     });
+                // Only now, so a box that saves when it loses the keyboard is drawn once
+                // more and sees that it did.
+                if let Some(section) = picked_section {
+                    self.settings_section = section;
+                    ui.ctx().request_repaint();
+                }
                 if self.settings_wants_focus {
                     self.settings_wants_focus = false;
                     if is_session && self.settings_section == SettingsSection::Connection {
