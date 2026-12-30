@@ -19632,6 +19632,7 @@ fn ops_login(h: &Harness<'static, App>, ops: Id) -> linecon_config::Identity {
 
 /// Types the vault's passphrase into an open unlock prompt and waits for it to open.
 fn unlock_with_right(h: &mut Harness<'static, App>) {
+    wait_for_the_passphrase_field(h);
     h.get_by_role(egui::accesskit::Role::PasswordInput)
         .type_text("right");
     h.run_steps(2);
@@ -28346,12 +28347,16 @@ fn a_password_saved_in_the_background_keeps_the_keyboard_on_its_line() {
 /// Forgetting one that first had to be unlocked finishes later too.
 #[test]
 fn forgetting_in_the_background_after_an_unlock_keeps_the_keyboard() {
+    use crate::session_log::gate;
     for (button, after) in [
         ("Forget", "Password"),
         ("Forget passphrase", "Use SSH agent"),
     ] {
         let (mut h, _) = login_form_harness(true, true, true);
         h.state_mut().save_secrets_in_background();
+        // The unlock box asks for the passphrase only once the drive has answered.
+        let slow = std::time::Duration::from_millis(300);
+        let _look = gate::slow(&h.state().secrets_file_for_test(), gate::Step::Look, slow);
         press_button_by_keyboard(&mut h, button);
         unlock_with_right(&mut h);
         step_until(&mut h, "it is forgotten", |h| {
