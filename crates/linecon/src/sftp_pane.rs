@@ -9,7 +9,7 @@ use std::sync::mpsc::{self, Receiver, Sender};
 use std::sync::{Arc, Mutex};
 
 use linecon_engine::settings::Settings;
-use linecon_engine::sftp::{self, Auth, DirEntry, Sftp};
+use linecon_engine::sftp::{self, printable, Auth, DirEntry, Sftp};
 use linecon_engine::{HostKeyPrompt, HostKeyVerdict, Prompt};
 
 use zeroize::Zeroizing;
@@ -91,6 +91,9 @@ pub struct State {
     pub entries: Vec<DirEntry>,
     pub busy: bool,
     pub error: Option<String>,
+    /// Files a failed upload left part written, as remote path and warning. Kept until
+    /// dismissed or uploaded whole, whatever else happens.
+    pub incomplete: Vec<(String, String)>,
     pub info: Option<String>,
     /// The folder a finished download landed in, for "Show in folder".
     pub saved_dir: Option<PathBuf>,
@@ -135,6 +138,8 @@ pub struct SftpPane {
     pub selected: Option<String>,
     /// The file list was asked to take the keyboard (Focus Files).
     pub focus_list: bool,
+    /// The keyboard is on the "Cancel transfer" button.
+    pub cancel_focused: bool,
     /// The menu key was pressed: open the selected row's menu.
     pub menu_request: bool,
     /// Where a menu opened from the keyboard sits, and for which row.
@@ -351,6 +356,7 @@ impl SftpPane {
             path_text: String::new(),
             selected: None,
             focus_list: false,
+            cancel_focused: false,
             menu_request: false,
             menu_at: None,
             pick_folder: None,
@@ -388,6 +394,7 @@ impl SftpPane {
             path_text: String::new(),
             selected: None,
             focus_list: false,
+            cancel_focused: false,
             menu_request: false,
             menu_at: None,
             pick_folder: None,
@@ -424,7 +431,7 @@ impl SftpPane {
             }),
             None => {
                 self.state.lock().unwrap().error =
-                    Some(format!("Refused an unsafe file name: {name}"));
+                    Some(format!("Refused an unsafe file name: {}", printable(name)));
             }
         }
     }
@@ -439,7 +446,7 @@ impl SftpPane {
             }),
             None => {
                 self.state.lock().unwrap().error =
-                    Some(format!("Refused an unsafe file name: {name}"));
+                    Some(format!("Refused an unsafe file name: {}", printable(name)));
             }
         }
     }
@@ -589,6 +596,7 @@ fn worker(
     state.lock().unwrap().connected = true;
     if let Err(e) = refresh(&mut sftp, &state, &home) {
         fail(e.to_string());
+        note_lost(&sftp, &state);
     }
     finish(&state, &repaint);
 
@@ -617,8 +625,19 @@ fn worker(
                 Some(saved_folder_notice(&local, count))
             }),
             Command::Upload { local, remote } => {
-                upload(&mut sftp, &local, &remote, &state, &cancel, &repaint).and_then(|size| {
-                    refresh(&mut sftp, &state, &current)?;
+                let sent = upload(&mut sftp, &local, &remote, &state, &cancel, &repaint)
+                    .map_err(|e| note_partial(&state, &remote, e));
+                if sent.is_ok() {
+                    state
+                        .lock()
+                        .unwrap()
+                        .incomplete
+                        .retain(|(p, _)| *p != remote);
+                }
+                // Listed again however it went: a failed upload can change the folder too.
+                let listed = refresh(&mut sftp, &state, &current);
+                sent.and_then(|size| {
+                    listed?;
                     Ok(Some(uploaded_notice(&remote, size)))
                 })
             }
@@ -662,7 +681,33 @@ fn worker(
                 }
             }
         }
+        note_lost(&sftp, &state);
         finish(&state, &repaint);
+    }
+}
+
+/// Keeps the warning about a half-written file apart from the error, which the next thing
+/// to go wrong replaces. Returns the error without it.
+fn note_partial(state: &Mutex<State>, remote: &str, error: io::Error) -> io::Error {
+    let Some(partial) = error
+        .get_ref()
+        .and_then(|e| e.downcast_ref::<sftp::PartialUpload>())
+    else {
+        return error;
+    };
+    let mut s = state.lock().unwrap();
+    s.incomplete.retain(|(p, _)| p != remote);
+    s.incomplete.push((remote.to_string(), partial.left()));
+    io::Error::other(partial.why.clone())
+}
+
+/// A dead connection is not one to keep using: say so, and let the panel offer to
+/// connect again.
+fn note_lost(sftp: &Sftp, state: &Mutex<State>) {
+    if let Some(reason) = sftp.lost() {
+        let mut s = state.lock().unwrap();
+        s.connected = false;
+        s.error = Some(format!("The connection was lost: {reason}"));
     }
 }
 
@@ -723,10 +768,10 @@ pub fn human_size(bytes: u64) -> String {
 }
 
 fn last_name(path: &Path) -> String {
-    path.file_name().map_or_else(
-        || path.display().to_string(),
-        |n| n.to_string_lossy().into_owned(),
-    )
+    let name = path
+        .file_name()
+        .map_or_else(|| path.to_string_lossy(), |n| n.to_string_lossy());
+    printable(&name).into_owned()
 }
 
 /// "Saved name (25.0 MB) to Downloads": names, not paths, and a size a person can read.
@@ -744,7 +789,7 @@ fn saved_folder_notice(local: &Path, count: usize) -> String {
 
 fn uploaded_notice(remote: &str, size: u64) -> String {
     let name = remote.rsplit('/').next().unwrap_or(remote);
-    format!("Uploaded {name} ({})", human_size(size))
+    format!("Uploaded {} ({})", printable(name), human_size(size))
 }
 
 fn finish(state: &Mutex<State>, repaint: &Repaint) {
@@ -863,9 +908,14 @@ fn download_folder(
             .trim_start_matches('/');
         let label = format!("{name} ({} of {count})", n + 1);
         download(sftp, path, target, state, cancel, repaint, Some(label))
-            .map_err(|e| io::Error::new(e.kind(), format!("{path}: {e}")))?;
+            .map_err(|e| file_error(path, &e))?;
     }
     Ok(count)
+}
+
+/// Says which file of a folder download failed, keeping the kind so a cancel stays one.
+fn file_error(path: &str, e: &io::Error) -> io::Error {
+    io::Error::new(e.kind(), format!("{}: {e}", printable(path)))
 }
 
 /// One thing to fetch from a folder.
@@ -894,7 +944,7 @@ fn plan_children(dest: &Path, entries: &[DirEntry]) -> io::Result<Vec<TreeItem>>
         let Some(local) = safe_local_name(&entry.name).filter(|_| !unsafe_name) else {
             return Err(io::Error::new(
                 io::ErrorKind::InvalidInput,
-                format!("Refused an unsafe file name: {}", entry.name),
+                format!("Refused an unsafe file name: {}", printable(&entry.name)),
             ));
         };
         let local = numbered_unless_taken(&local, &mut taken);
@@ -976,16 +1026,27 @@ pub fn shown_date(secs: u32) -> String {
 
 /// The name as a row shows it: folders end in a slash, so colour is not the only mark.
 pub fn shown_name(entry: &DirEntry) -> String {
+    let name = printable(&entry.name);
     if entry.attrs.is_dir() {
-        format!("{}/", entry.name)
+        format!("{name}/")
     } else {
-        entry.name.clone()
+        name.into_owned()
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_name_with_a_new_line_stays_on_one_line_in_download_messages() {
+        let e = file_error("/tmp/a\nb", &io::Error::from(io::ErrorKind::Interrupted));
+        assert!(e.to_string().starts_with("/tmp/a\\nb: "), "{e}");
+        assert_eq!(e.kind(), io::ErrorKind::Interrupted);
+        let local = Path::new("/home/netops/a\nb/c\nd.bin");
+        assert_eq!(saved_notice(local, 1), "Saved c\\nd.bin (1 B) to a\\nb");
+        assert_eq!(saved_folder_notice(local, 1), "Saved 1 file to c\\nd.bin");
+    }
 
     #[test]
     fn progress_text_gives_total_percent_speed_and_time_left() {

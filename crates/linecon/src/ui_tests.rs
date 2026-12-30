@@ -1593,6 +1593,262 @@ fn file_browser_moves_files_against_the_legacy_server() {
     std::fs::remove_dir_all(dir).unwrap();
 }
 
+struct LabContainer(String);
+
+impl Drop for LabContainer {
+    fn drop(&mut self) {
+        docker(&["rm", "-f", &self.0]);
+    }
+}
+
+impl LabContainer {
+    /// Everything serving the login goes, as when a device reloads.
+    fn drop_logins(&self) {
+        docker(&[
+            "exec",
+            &self.0,
+            "sh",
+            "-c",
+            "for p in /proc/[0-9]*; do grep -q 'sshd: la[b]' $p/cmdline && kill ${p#/proc/}; done; true",
+        ])
+        .unwrap();
+        std::thread::sleep(std::time::Duration::from_secs(1));
+    }
+}
+
+fn docker(args: &[&str]) -> Option<String> {
+    let out = std::process::Command::new("docker")
+        .args(args)
+        .output()
+        .ok()?;
+    out.status
+        .success()
+        .then(|| String::from_utf8_lossy(&out.stdout).trim().to_string())
+}
+
+/// Waits for the browser to finish what it is doing: whether it is connected, and its error.
+fn wait_idle(pane: &mut crate::sftp_pane::SftpPane) -> (bool, Option<String>) {
+    use crate::sftp_pane::Question;
+    let mut patience = crate::test_wait::Patience::new(std::time::Duration::from_secs(30));
+    loop {
+        assert!(patience.left(), "the browser never settled");
+        let question = pane.state.lock().unwrap().question.clone();
+        if let Some(Question::HostKey(_)) = question {
+            pane.answer_host_key(linecon_engine::HostKeyVerdict::AcceptOnce);
+        }
+        let s = pane.state.lock().unwrap();
+        if !s.busy && (s.connected || s.error.is_some()) {
+            return (s.connected, s.error.clone());
+        }
+        drop(s);
+        std::thread::sleep(std::time::Duration::from_millis(20));
+    }
+}
+
+/// A file browser connected to a container of its own, or nothing where there is no Docker.
+/// Dropping the first value removes the container.
+fn live_file_browser(label: &str) -> Option<(LabContainer, crate::sftp_pane::SftpPane)> {
+    use crate::sftp_pane::SftpPane;
+    use std::sync::Arc;
+    use std::time::Duration;
+    use zeroize::Zeroizing;
+
+    let context = concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/../../tests/docker/legacy-sshd"
+    );
+    let name = format!("linecon-files-{label}-{}", std::process::id());
+    let started = docker(&["build", "-q", "-t", "linecon-legacy-sshd", context]).and_then(|_| {
+        docker(&[
+            "run",
+            "-d",
+            "--rm",
+            "--name",
+            &name,
+            "-P",
+            "linecon-legacy-sshd",
+        ])
+    });
+    if started.is_none() {
+        assert!(
+            std::env::var_os("LINECON_REQUIRE_DOCKER").is_none(),
+            "Docker is required here"
+        );
+        eprintln!("SKIPPED: no container runtime");
+        return None;
+    }
+    let container = LabContainer(name.clone());
+    let port: u16 = docker(&["port", &name, "2201"])
+        .unwrap()
+        .lines()
+        .next()
+        .unwrap()
+        .rsplit(':')
+        .next()
+        .unwrap()
+        .parse()
+        .unwrap();
+    std::thread::sleep(Duration::from_secs(1));
+
+    let mut settings = linecon_engine::settings::Settings::ssh("127.0.0.1", port, "lab");
+    settings.algorithms(&AlgorithmPolicy::legacy());
+    let mut pane = SftpPane::open(
+        settings,
+        Some(Arc::new(|| {
+            Some(Zeroizing::new("lab-password".to_string()))
+        })),
+        None,
+        true,
+        false,
+        Arc::new(|| {}),
+    );
+    assert_eq!(wait_idle(&mut pane), (true, None));
+    Some((container, pane))
+}
+
+#[test]
+fn the_file_browser_notices_a_lost_connection() {
+    let Some((container, mut pane)) = live_file_browser("lost") else {
+        return;
+    };
+    container.drop_logins();
+
+    for attempt in ["the first try", "the second try"] {
+        pane.list("/home/lab");
+        let (connected, error) = wait_idle(&mut pane);
+        let error = error.unwrap_or_default();
+        assert!(!connected, "{attempt}: still looks connected: {error}");
+        assert!(
+            error.starts_with("The connection was lost"),
+            "{attempt}: {error}"
+        );
+    }
+}
+
+/// Half a firmware image over the old one is the thing to say, even when the reason it
+/// stopped there is that the connection dropped.
+#[cfg(unix)]
+#[test]
+fn a_drop_while_replacing_a_file_says_both_things() {
+    use std::io::Write;
+    let Some((container, mut pane)) = live_file_browser("partial") else {
+        return;
+    };
+    let dir = std::env::temp_dir().join(format!("linecon-partial-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let local = dir.join("fw.bin");
+    std::fs::write(&local, b"the old image").unwrap();
+    pane.list("/home/lab");
+    wait_idle(&mut pane);
+    pane.upload(&local);
+    assert_eq!(wait_idle(&mut pane), (true, None));
+
+    // A pipe as the local file, so the upload waits part way until the test goes on.
+    std::fs::remove_file(&local).unwrap();
+    assert!(std::process::Command::new("mkfifo")
+        .arg(&local)
+        .status()
+        .unwrap()
+        .success());
+    pane.upload(&local);
+    let mut pipe = std::fs::OpenOptions::new()
+        .write(true)
+        .open(&local)
+        .unwrap();
+    pipe.write_all(&[7; 4096]).unwrap();
+    let mut patience = crate::test_wait::Patience::new(std::time::Duration::from_secs(30));
+    loop {
+        assert!(patience.left(), "nothing was sent");
+        let sent = pane.state.lock().unwrap().progress.as_ref().map(|p| p.done);
+        if sent == Some(4096) {
+            break;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(20));
+    }
+    container.drop_logins();
+    pipe.write_all(&[7; 4096]).unwrap();
+    drop(pipe);
+    std::fs::remove_dir_all(&dir).unwrap();
+
+    let (connected, error) = wait_idle(&mut pane);
+    let shown = error.unwrap_or_default();
+    assert!(!connected, "still looks connected: {shown}");
+    assert!(shown.starts_with("The connection was lost"), "{shown}");
+    let incomplete = pane.state.lock().unwrap().incomplete.clone();
+    assert_eq!(
+        incomplete,
+        [(
+            "/home/lab/fw.bin".to_string(),
+            "fw.bin on the device is now incomplete".to_string()
+        )],
+        "{shown}"
+    );
+}
+
+/// The warning is on screen beside the lost connection, and Try again keeps it.
+#[test]
+fn try_again_keeps_the_incomplete_upload_warning() {
+    let mut h = files_harness();
+    let warning = "fw.bin on the device is now incomplete";
+    let pane = crate::sftp_pane::SftpPane::demo("/home/netops", Vec::new());
+    {
+        let mut s = pane.state.lock().unwrap();
+        s.connected = false;
+        s.error = Some("The connection was lost: gone".to_string());
+        s.incomplete = vec![("/home/netops/fw.bin".to_string(), warning.to_string())];
+    }
+    // Try again opens a browser only on an SSH session.
+    h.state_mut().add_demo_tab_of_kind("ssh");
+    h.state_mut().demo_files(pane);
+    h.run_steps(3);
+    h.get_by_label("The connection was lost: gone");
+    h.get_by_label(warning);
+    screenshot(&mut h, "files-incomplete-lost");
+    h.get_by_label("Try again").click();
+    h.run_steps(3);
+    h.get_by_label(warning);
+    h.get_by_label("Dismiss").click();
+    h.run_steps(3);
+    assert!(h.query_by_label(warning).is_none());
+}
+
+/// The connection can fail while Dismiss is held down, and its message is drawn then, below
+/// the warning. The click still dismisses.
+#[test]
+fn dismiss_works_when_the_connection_fails_under_the_press() {
+    let mut h = files_harness();
+    let warning = "fw.bin on the device is now incomplete";
+    let pane = crate::sftp_pane::SftpPane::demo("/home/netops", Vec::new());
+    let state = pane.state.clone();
+    {
+        let mut s = state.lock().unwrap();
+        s.connected = false;
+        s.busy = true;
+        s.incomplete = vec![("/home/netops/fw.bin".to_string(), warning.to_string())];
+    }
+    h.state_mut().demo_files(pane);
+    h.run_steps(3);
+    let at = h.get_by_label("Dismiss").rect().center();
+    let button = |pressed| egui::Event::PointerButton {
+        pos: at,
+        button: egui::PointerButton::Primary,
+        pressed,
+        modifiers: egui::Modifiers::NONE,
+    };
+    h.event(egui::Event::PointerMoved(at));
+    h.event(button(true));
+    h.run_steps(1);
+    {
+        let mut s = state.lock().unwrap();
+        s.busy = false;
+        s.error = Some("The connection was lost: gone".to_string());
+    }
+    h.run_steps(1);
+    h.event(button(false));
+    h.run_steps(3);
+    assert!(h.query_by_label(warning).is_none());
+}
+
 /// Access set in the window is what the agent server enforces, and it is off
 /// until granted.
 #[test]
@@ -12834,6 +13090,144 @@ fn the_file_browser_leaves_the_terminal_room_in_a_small_window() {
     );
 }
 
+/// The file browser is beside the terminal in a small window, not under it, with every
+/// button it offers inside the window (#853).
+#[test]
+fn the_file_browser_is_not_covered_in_a_small_window() {
+    use crate::sftp_pane::{Progress, SftpPane};
+    use linecon_engine::sftp::{Attrs, DirEntry};
+    let long = "cisco-ios-xe-universalk9-image-for-the-core-switches.17.12.04a.SPA.bin";
+    let toolbar = ["Up", "Refresh", "New folder", "Upload", "Download"];
+    let states: [(&str, &[&str]); 7] = [
+        ("list", &toolbar),
+        ("progress", &["Cancel transfer"]),
+        ("stop", &["Stop and close", "Keep going"]),
+        ("delete", &["Delete", "Keep"]),
+        ("replace", &["Replace", "Keep"]),
+        ("rename", &["Rename", "Cancel"]),
+        ("mkdir", &["Create", "Cancel"]),
+    ];
+    for size in [egui::vec2(420.0, 260.0), egui::vec2(560.0, 380.0)] {
+        for (state, buttons) in states {
+            let mut s = sample();
+            s.app
+                .add_demo_tab("core-sw1", Some(s.core_sw), SHOW_VERSION);
+            let mut h = Harness::builder()
+                .with_size(size)
+                .with_max_steps(8)
+                .build_ui_state(|ui, app: &mut App| app.show(ui), s.app);
+            h.run_steps(2);
+            let mut pane = SftpPane::demo(
+                "/home/netops",
+                vec![DirEntry {
+                    name: long.into(),
+                    attrs: Attrs {
+                        size: Some(1_234_567_890),
+                        permissions: Some(0o100644),
+                        modified: Some(1_700_000_000),
+                    },
+                }],
+            );
+            match state {
+                "progress" | "stop" => {
+                    pane.state.lock().unwrap().progress = Some(Progress {
+                        name: long.into(),
+                        done: 400_000_000,
+                        total: Some(1_900_000_000),
+                        upload: true,
+                        started: None,
+                    });
+                    pane.confirm_close = state == "stop";
+                }
+                "delete" => pane.confirm_delete = Some((long.into(), false)),
+                "replace" => pane.confirm_overwrite = Some(std::path::PathBuf::from(long)),
+                "rename" => pane.renaming = Some((long.into(), long.into())),
+                "mkdir" => pane.new_folder = Some(String::new()),
+                _ => {}
+            }
+            h.state_mut().demo_files(pane);
+            h.run_steps(6);
+            screenshot(&mut h, &format!("files-{}-{state}", size.x));
+
+            let at = format!("{state} at {size}");
+            // The heading starts where the panel's margin ends.
+            let edge = h.get_by_label("Files").rect().left() - 12.0;
+            for (_, pane) in h.state().window_pane_rects_for_test(0) {
+                assert!(
+                    pane.right() <= edge + 1.0,
+                    "{at}: the terminal {pane:?} covers the panel from {edge}"
+                );
+            }
+            let window = egui::Rect::from_min_size(egui::Pos2::ZERO, size);
+            for &label in buttons {
+                // The tab row has its own "×", and the toolbar its own "Download".
+                let inside = h
+                    .query_all_by_label(label)
+                    .any(|n| n.rect().left() >= edge && window.expand(1.0).contains_rect(n.rect()));
+                assert!(inside, "{at}: \"{label}\" is not in the panel");
+            }
+            if state == "list" {
+                // The files are reached by scrolling where the window is too short for them.
+                h.hover_at(egui::pos2(edge + 40.0, size.y - 40.0));
+                h.event(egui::Event::MouseWheel {
+                    unit: egui::MouseWheelUnit::Point,
+                    delta: egui::vec2(0.0, -500.0),
+                    modifiers: egui::Modifiers::NONE,
+                    phase: egui::TouchPhase::Move,
+                    source: egui::MouseWheelSource::Unknown,
+                });
+                h.run_steps(6);
+                // Off the row, or its tooltip repeats the name.
+                h.event(egui::Event::PointerGone);
+                h.run_steps(2);
+                screenshot(&mut h, &format!("files-{}-scrolled", size.x));
+                let row = h.get_by_label(long).rect();
+                assert!(
+                    window.contains_rect(row),
+                    "{at}: the file row {row:?} can't be reached"
+                );
+            }
+        }
+    }
+}
+
+/// The file browser's questions start on the harmless answer, Enter and Esc both keep, and
+/// the keyboard goes back to the list (#855).
+#[test]
+fn file_browser_questions_work_from_the_keyboard() {
+    let asked = [
+        ("delete", "Keep", "Delete the file"),
+        ("replace", "Keep", "Replace vlan.dat"),
+        ("stop", "Keep going", "Stop it and close?"),
+    ];
+    for (which, keep, question) in asked {
+        for key in [egui::Key::Escape, egui::Key::Enter] {
+            let mut h = files_harness();
+            h.state_mut().files_pane_ask(which);
+            h.run_steps(3);
+            assert!(h.query_by_label_contains(question).is_some(), "{which}");
+            assert!(
+                h.get_by_label(keep).is_focused(),
+                "{which}: \"{keep}\" does not have the keyboard"
+            );
+            h.key_press(key);
+            h.run_steps(3);
+            assert!(
+                h.query_by_label_contains(question).is_none(),
+                "{which}: {key:?} did not dismiss the question"
+            );
+            assert!(
+                h.query_by_label("Path").is_some(),
+                "{which}: {key:?} closed the file browser"
+            );
+            assert!(
+                h.get_by_label("File list").is_focused(),
+                "{which}: {key:?} left the keyboard outside the list"
+            );
+        }
+    }
+}
+
 /// A folder's menu offers Open and Download; a file's offers Download.
 #[test]
 fn a_folder_menu_has_open_and_download() {
@@ -22561,6 +22955,151 @@ fn a_serial_port_that_would_not_open_offers_enter() {
     assert!(h.query_by_label("Press Enter to try again").is_some());
 }
 
+/// A session with a file browser of thirty files whose list has the keyboard.
+#[cfg(test)]
+fn long_listing(size: egui::Vec2) -> Harness<'static, App> {
+    use crate::sftp_pane::SftpPane;
+    use linecon_engine::sftp::{Attrs, DirEntry};
+    let mut s = sample();
+    s.app
+        .add_demo_tab("core-sw1", Some(s.core_sw), SHOW_VERSION);
+    let mut h = Harness::builder()
+        .with_size(size)
+        .with_max_steps(8)
+        .build_ui_state(|ui, app: &mut App| app.show(ui), s.app);
+    h.run_steps(2);
+    let entries = (0..30)
+        .map(|i| DirEntry {
+            name: format!("file-{i:02}.bin"),
+            attrs: Attrs {
+                size: Some(1),
+                permissions: Some(0o100644),
+                modified: None,
+            },
+        })
+        .collect();
+    let mut pane = SftpPane::demo("/home/netops", entries);
+    pane.focus_list = true;
+    h.state_mut().demo_files(pane);
+    h.run_steps(6);
+    h
+}
+
+const FILE_PANEL_SIZES: [egui::Vec2; 3] = [
+    egui::vec2(900.0, 700.0),
+    egui::vec2(560.0, 380.0),
+    egui::vec2(420.0, 260.0),
+];
+
+/// A name on a device may hold a new line or a tab. The list and the questions about it
+/// show those as marks, on one line, and still act on the real name.
+#[test]
+fn a_file_name_with_a_new_line_is_shown_on_one_line() {
+    use crate::sftp_pane::{shown_name, SftpPane};
+    use linecon_engine::sftp::{Attrs, DirEntry};
+    let entry = DirEntry {
+        name: "a\nKeep\tb.bin".to_owned(),
+        attrs: Attrs {
+            size: Some(1),
+            permissions: Some(0o100644),
+            modified: None,
+        },
+    };
+    assert_eq!(shown_name(&entry), "a\\nKeep\\tb.bin");
+
+    let mut h = long_listing(egui::vec2(900.0, 700.0));
+    for ask in ["delete", "replace", "rename"] {
+        let mut pane = SftpPane::demo("/home/netops", vec![entry.clone()]);
+        match ask {
+            "delete" => pane.ask_delete(&entry.name, false),
+            "replace" => pane.ask_overwrite(entry.name.clone().into()),
+            _ => pane.renaming = Some((entry.name.clone(), entry.name.clone())),
+        }
+        h.state_mut().demo_files(pane);
+        h.run_steps(4);
+        // The question's own words: the row carries the name too.
+        let question = match ask {
+            "delete" => "Delete the file \"a\\nKeep\\tb.bin\"",
+            "replace" => "Replace a\\nKeep\\tb.bin",
+            _ => "Rename a\\nKeep\\tb.bin",
+        };
+        assert!(h.query_by_label_contains(question).is_some(), "{ask}");
+        assert!(h.query_by_label("a\\nKeep\\tb.bin").is_some(), "{ask}: row");
+    }
+}
+
+/// Nothing typed at a file browser question or form reaches the device, while it is open
+/// or on the frames it opens and closes, and the list has the keyboard again afterwards
+/// (#855).
+#[test]
+fn typing_at_a_file_form_never_reaches_the_device() {
+    for size in FILE_PANEL_SIZES {
+        for form in ["delete", "rename", "new folder"] {
+            // `None` closes it with the mouse.
+            for leave in [Some(egui::Key::Enter), Some(egui::Key::Escape), None] {
+                let what = format!("{size} {form} {leave:?}");
+                let mut h = long_listing(size);
+                h.key_press(egui::Key::ArrowDown);
+                h.run_steps(4);
+                match form {
+                    "delete" => h.key_press(egui::Key::Delete),
+                    "rename" => h.key_press(egui::Key::F2),
+                    _ => h.state_mut().files_pane_ask("new folder"),
+                }
+                for _ in 0..4 {
+                    h.run_steps(1);
+                    h.event(egui::Event::Text("y".into()));
+                }
+                h.run_steps(2);
+                match leave {
+                    Some(key) => h.key_press(key),
+                    None if form == "delete" => h.get_by_label("Keep").click(),
+                    None => h.get_by_label("Cancel").click(),
+                }
+                // A click takes two frames, a press and a release.
+                h.run_steps(if leave.is_some() { 1 } else { 3 });
+                h.key_press(egui::Key::ArrowDown);
+                h.run_steps(4);
+                assert_eq!(h.state().focused_sent_for_test(), b"", "{what}");
+                assert!(h.query_by_label("Keep").is_none(), "{what}: still asking");
+                assert!(
+                    h.query_by_label("Folder name").is_none() && !h.state().files_pane_renaming(),
+                    "{what}: the form is still open"
+                );
+                assert!(
+                    h.get_by_label("File list").is_focused(),
+                    "{what}: the list does not have the keyboard"
+                );
+            }
+        }
+    }
+}
+
+/// The selected file is on screen as the arrows move it, and after the list is given the
+/// keyboard, however short the window (#853).
+#[test]
+fn the_selected_file_is_on_screen_in_a_short_window() {
+    for size in FILE_PANEL_SIZES {
+        let mut h = long_listing(size);
+        let on_screen = |h: &Harness<'_, App>, name: &str| {
+            let row = h.get_by_label(name).rect();
+            assert!(
+                row.top() >= 0.0 && row.bottom() <= size.y,
+                "{size}: {name} is at {row}"
+            );
+        };
+        on_screen(&h, "file-00.bin");
+        for _ in 0..3 {
+            h.key_press(egui::Key::ArrowDown);
+            h.run_steps(20);
+        }
+        on_screen(&h, "file-02.bin");
+        h.key_press(egui::Key::End);
+        h.run_steps(20);
+        on_screen(&h, "file-29.bin");
+    }
+}
+
 /// A transfer on a slow link stops only when the current block is through, so the button has
 /// to say at once that the cancel was taken.
 #[test]
@@ -22579,5 +23118,73 @@ fn cancel_transfer_shows_at_once_that_it_was_asked() {
     h.get_by_label("Cancel transfer").click();
     h.run_steps(3);
     assert!(h.query_by_label("Cancel transfer").is_none());
-    assert!(is_disabled(&h, "Cancelling..."));
+    assert!(h.query_by_label("Cancelling...").is_some());
+}
+
+/// Cancelling a transfer from the keyboard, or having it end under the focused button, does
+/// not give the keyboard to the device.
+#[test]
+fn cancel_transfer_from_the_keyboard_never_reaches_the_device() {
+    for size in FILE_PANEL_SIZES {
+        for (press, lost) in [
+            (Some(egui::Key::Space), false),
+            (Some(egui::Key::Enter), false),
+            (Some(egui::Key::Space), true),
+            (None, false),
+            (None, true),
+        ] {
+            let what = format!("{size} {press:?} lost={lost}");
+            let mut h = long_listing(size);
+            let state = h.state().focused_files_for_test().unwrap().state.clone();
+            state.lock().unwrap().progress = Some(crate::sftp_pane::Progress {
+                name: "image.bin".into(),
+                done: 10,
+                total: Some(100),
+                ..Default::default()
+            });
+            h.run_steps(4);
+            h.get_by_label("Cancel transfer").focus();
+            h.run_steps(3);
+            if let Some(key) = press {
+                h.key_press(key);
+                for _ in 0..4 {
+                    h.run_steps(1);
+                    h.event(egui::Event::Text("y".into()));
+                }
+                h.key_press(egui::Key::Space);
+                h.run_steps(2);
+                h.key_press(egui::Key::Enter);
+                h.run_steps(3);
+                assert_eq!(h.state().focused_sent_for_test(), b"", "{what}: during");
+                // A warning that comes above the button leaves the keyboard on it.
+                state.lock().unwrap().incomplete =
+                    vec![("/home/netops/fw.bin".into(), "fw.bin is incomplete".into())];
+                h.run_steps(3);
+                assert!(h.get_by_label("Cancelling...").is_focused(), "{what}");
+            }
+            {
+                let mut s = state.lock().unwrap();
+                s.progress = None;
+                if lost {
+                    s.connected = false;
+                    s.error = Some("The connection was lost: gone".to_string());
+                }
+            }
+            for _ in 0..4 {
+                h.run_steps(1);
+                h.event(egui::Event::Text("y".into()));
+            }
+            // With the connection gone there is no list, so "Try again" has the keyboard.
+            let holds = if lost { "Try again" } else { "File list" };
+            if !lost {
+                h.key_press(egui::Key::ArrowDown);
+            }
+            h.run_steps(4);
+            assert_eq!(h.state().focused_sent_for_test(), b"", "{what}: after");
+            assert!(
+                h.get_by_label(holds).is_focused(),
+                "{what}: {holds} does not have the keyboard"
+            );
+        }
+    }
 }
