@@ -705,13 +705,50 @@ def minimized(pid, title):
                      f'of window "{title}" of (first process whose unix id is {pid})') == "true"
 
 
+def last_behaviors(lines):
+    """Temporary (#699): {window: [title or None, last collection behaviour written down]}."""
+    seen, title = {}, None
+    for line in lines:
+        called = re.search(r'allow_full_screen: called, title "(.*)"$', line)
+        if called:
+            title = called.group(1)
+            continue
+        window = re.search(r"window=(0x[0-9a-f]+)", line)
+        if not window:
+            continue
+        entry = seen.setdefault(window.group(1), [None, None])
+        for name in ("behavior_after", "after", "behavior"):
+            # "after" is the style mask in a setStyleMask line, which has behavior_after too.
+            value = re.search(rf"\b{name}=(0x[0-9a-f]+)", line)
+            if value:
+                entry[1] = int(value.group(1), 16)
+                break
+        if "allow_full_screen: window=" in line:
+            entry[0] = title
+    return seen
+
+
+def main_window_is_set(steps):
+    """Temporary (#699): the rounds say nothing unless the main window has the setting."""
+    with open(os.environ["LINECON_699_LOG"], encoding="utf-8", errors="replace") as f:
+        seen = last_behaviors(f)
+    print(f"collection behaviours before the rounds: {seen}", flush=True)
+    main = [value for title, value in seen.values() if title and title != "linecon0 sessions"]
+    steps.check("the main window reads 0x80 before the rounds", main == [0x80],
+                "one main window with 0x80", f"{[hex(v) for v in main] or 'no main window that was set'}")
+
+
 def window_menu(pid, steps):
     """The Window menu lists the open windows, Command+M minimizes the one in front, and
     choosing it from the list brings it back. Called with the Session Manager in front."""
     title = "linecon0 sessions"
-    seen = wait_for(lambda: menu_items(pid).get(title, ("",))[0], "Window")
-    steps.check("the Window menu lists the Session Manager window", seen == "Window",
-                f"'{title}' in Window", f"in {seen or 'no menu'}")
+    if os.environ.get("LINECON_DESKTOP_ONLY_ROUNDS"):
+        # Reading every menu took over a minute here once, and cost the whole run.
+        main_window_is_set(steps)
+    else:
+        seen = wait_for(lambda: menu_items(pid).get(title, ("",))[0], "Window")
+        steps.check("the Window menu lists the Session Manager window", seen == "Window",
+                    f"'{title}' in Window", f"in {seen or 'no menu'}")
     if attach_trace:
         attach_trace()
     for turn in range(int(os.environ.get("LINECON_DESKTOP_MINIMIZE") or 1)):
