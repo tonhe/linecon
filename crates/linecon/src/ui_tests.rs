@@ -24271,11 +24271,6 @@ impl StuckFile {
             match contents {
                 Some(contents) => {
                     let _ = std::fs::write(&path, contents);
-                    // A colour scheme is opened again to copy it.
-                    if path.extension().is_some_and(|e| e == "json") {
-                        std::thread::sleep(std::time::Duration::from_millis(200));
-                        let _ = std::fs::write(&path, contents);
-                    }
                 }
                 None => {
                     while let Ok(text) = std::fs::read_to_string(&path) {
@@ -24349,17 +24344,19 @@ fn a_stuck_colour_scheme_does_not_hold_up_the_window() {
         drop_dir("stuck-theme").join("Campbell.json"),
         Some(CAMPBELL_SCHEME),
     );
-    let mut h = harness(App::new(location()));
+    let location = location();
+    let themes_dir = location.themes_dir();
+    let mut h = harness(App::new(location));
     h.run_steps(2);
     h.state_mut().files_in_background_for_test();
     drop_files(&mut h, &[&stuck.path]);
     stuck.nobody_waited();
     assert!(h.state().error_for_test().is_none());
     stuck.answer();
-    // A pipe can be read but not copied, so this one ends in an error.
-    step_until(&mut h, "never read", |h| {
-        h.state().error_for_test().is_some()
-    });
+    step_until(&mut h, "never read", |h| info_has(h, "Added the theme"));
+    assert!(h.state().error_for_test().is_none());
+    let saved = themes_dir.join("Campbell.json");
+    assert_eq!(std::fs::read_to_string(saved).unwrap(), CAMPBELL_SCHEME);
 }
 
 #[cfg(unix)]
