@@ -23678,6 +23678,7 @@ fn drop_files(h: &mut Harness<'static, App>, paths: &[&std::path::Path]) {
     h.run_steps(3);
 }
 
+#[cfg(unix)]
 fn info_has(h: &Harness<'static, App>, text: &str) -> bool {
     h.state().info_for_test().is_some_and(|i| i.contains(text))
 }
