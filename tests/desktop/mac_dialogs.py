@@ -523,7 +523,10 @@ def run_once(binary, steps):
         c.clipboard("dragging over a word copies exactly that word", "beta")
 
         set_clipboard(SENTINEL)
+        clicked_at = time.monotonic()
         click(cell_x(g, 14, 0.5), cell_y(g, 0), clicks=2)
+        # A slow click call means the two clicks were too far apart to count as a double-click.
+        print(f"INFO  the double-click took {time.monotonic() - clicked_at:.2f}s to post", flush=True)
         time.sleep(1)
         chord("c", "command down")
         c.clipboard("double-clicking a word copies that word", "gamma")

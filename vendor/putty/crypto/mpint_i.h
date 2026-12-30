@@ -312,12 +312,6 @@ struct MontyContext {
      * element of this array.)
      */
     mp_int *powers_of_r_mod_m[3];
-
-    /*
-     * Persistent scratch space from which monty_* functions can
-     * allocate storage for intermediate values.
-     */
-    mp_int *scratch;
 };
 
 /* Functions shared between mpint.c and mpunsafe.c */
