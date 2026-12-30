@@ -1175,11 +1175,17 @@ impl App {
         ui.data_mut(|d| d.insert_temp(states_key(), states));
         let mut actions = Vec::new();
         if let Some(id) = self.pending_delete {
-            let (name, is_folder) = match self.config.find(id) {
+            let group = self.group_for(id);
+            // Marked along with the folder that holds it, a row goes with that folder, so the
+            // question names what goes rather than the row Delete was pressed on.
+            let subject = match group[..] {
+                [only] => only,
+                _ => id,
+            };
+            let (name, is_folder) = match self.config.find(subject) {
                 Some(node) => (node.name().to_string(), matches!(node, Node::Folder(_))),
                 None => (String::new(), false),
             };
-            let group = self.group_for(id);
             let mut sessions = 0;
             let mut folders = 0;
             let mut open_now = 0;
@@ -1254,8 +1260,11 @@ impl App {
                     if delete.clicked() {
                         actions.push(TreeAction::Delete(id));
                     }
-                    // Enter takes the harmless answer.
-                    if ui.memory(|m| m.focused().is_none()) {
+                    // Enter takes the harmless answer. Tab leaves nothing focused for a moment
+                    // on its way to the next button.
+                    if ui.memory(|m| m.focused().is_none())
+                        && !ui.input(|i| i.key_pressed(Key::Tab))
+                    {
                         keep.request_focus();
                     }
                     if keep.clicked() || keep_key {
@@ -1284,7 +1293,7 @@ impl App {
                     actions.push(TreeAction::ConnectAllNow(id));
                 }
                 // Enter takes the harmless answer.
-                if ui.memory(|m| m.focused().is_none()) {
+                if ui.memory(|m| m.focused().is_none()) && !ui.input(|i| i.key_pressed(Key::Tab)) {
                     cancel.request_focus();
                 }
                 if cancel.clicked() || keep_key {
@@ -1459,7 +1468,7 @@ impl App {
                     }
                 });
                 // Dropping on empty space moves back to the top level.
-                let rest = ui.allocate_response(ui.available_size(), Sense::click());
+                let rest = ui.allocate_response(ui.available_size(), Sense::CLICK);
                 for space in [&below, &rest] {
                     if space.rect.height() > 6.0 && space.dnd_hover_payload::<Id>().is_some() {
                         ui.painter().rect_stroke(

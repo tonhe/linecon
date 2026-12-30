@@ -9,7 +9,6 @@ mod app;
 mod bell_sound;
 mod caps_lock;
 mod cli;
-#[cfg(any(not(target_os = "macos"), test))]
 mod click_times;
 #[cfg(not(target_os = "macos"))]
 mod cpu_paint;
@@ -20,6 +19,7 @@ mod fonts;
 mod highlight;
 mod key_passphrases;
 mod keys;
+mod log_writer;
 mod mcp;
 mod native_menu;
 mod notify;
@@ -275,6 +275,8 @@ fn run_window(smoke: Option<std::path::PathBuf>, open: Option<String>) -> i32 {
                 let wake = cc.egui_ctx.clone();
                 let mut app = app::App::new(location);
                 native_menu::install(move || wake.request_repaint(), app.vault_uses_file());
+                #[cfg(target_os = "macos")]
+                click_times::watch(&cc.egui_ctx);
                 if let Some(what) = &open {
                     app.set_start_open(what);
                 }

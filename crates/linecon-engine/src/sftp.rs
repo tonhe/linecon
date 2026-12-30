@@ -1,6 +1,7 @@
 //! SFTP version 3 file requests, carried over a PuTTY session on the `sftp`
 //! subsystem. Everything SSH stays in PuTTY: this only frames file operations.
 
+use std::collections::VecDeque;
 use std::io;
 use std::time::Duration;
 
@@ -223,16 +224,24 @@ impl Framer {
     }
 }
 
-/// Answers the questions a connection can ask.
+/// Answers the questions a connection can ask. `ended` says whether the connection is over, which
+/// leaves nothing to answer. An `Auth` that waits for the user has to ask it now and then, as
+/// nothing else looks at the connection meanwhile.
 pub trait Auth {
-    fn host_key(&mut self, prompt: &HostKeyPrompt) -> HostKeyVerdict;
-    fn prompt(&mut self, prompt: &Prompt) -> Option<Vec<String>>;
+    fn host_key(
+        &mut self,
+        prompt: &HostKeyPrompt,
+        ended: &mut dyn FnMut() -> bool,
+    ) -> HostKeyVerdict;
+    fn prompt(&mut self, prompt: &Prompt, ended: &mut dyn FnMut() -> bool) -> Option<Vec<String>>;
     fn weak_crypto(&mut self, description: &str) -> bool;
 }
 
 /// An open SFTP connection. All calls block, so use it from its own thread.
 pub struct Sftp {
     session: Session,
+    /// Events that arrived during a question, still to be handled.
+    held: VecDeque<Event>,
     framer: Framer,
     next_id: u32,
     /// Why the connection can no longer be used, once that is so.
@@ -256,6 +265,7 @@ impl Sftp {
         let session = Session::open(&settings).map_err(|e| io::Error::other(e.to_string()))?;
         let mut sftp = Self {
             session,
+            held: VecDeque::new(),
             framer: Framer::default(),
             next_id: 1,
             lost: None,
@@ -271,11 +281,35 @@ impl Sftp {
         Ok(sftp)
     }
 
+    /// Whether the connection is over. The events read to find out are kept for `next_event`.
+    fn ended(&mut self) -> bool {
+        loop {
+            match self.session.try_recv() {
+                Ok(event) => self.held.push_back(event),
+                Err(RecvError::Timeout) => break,
+                Err(RecvError::Disconnected) => return true,
+            }
+        }
+        self.held
+            .iter()
+            .any(|event| matches!(event, Event::Closed { .. }))
+    }
+
+    fn next_event(&mut self) -> Result<Event, RecvError> {
+        match self.held.pop_front() {
+            Some(event) => Ok(event),
+            None => self.session.recv_timeout(TIMEOUT),
+        }
+    }
+
     fn wait_ready(&mut self, auth: &mut dyn Auth) -> io::Result<()> {
         let mut failure = None;
         loop {
-            match self.session.recv_timeout(TIMEOUT) {
-                Ok(Event::HostKey(prompt)) => self.session.answer_hostkey(auth.host_key(&prompt)),
+            match self.next_event() {
+                Ok(Event::HostKey(prompt)) => {
+                    let verdict = auth.host_key(&prompt, &mut || self.ended());
+                    self.session.answer_hostkey(verdict);
+                }
                 Ok(Event::WeakCrypto { description }) => {
                     let accept = auth.weak_crypto(&description);
                     if !accept {
@@ -283,7 +317,7 @@ impl Sftp {
                     }
                     self.session.answer_weak(accept);
                 }
-                Ok(Event::Prompt(prompt)) => match auth.prompt(&prompt) {
+                Ok(Event::Prompt(prompt)) => match auth.prompt(&prompt, &mut || self.ended()) {
                     Some(answers) => {
                         let answers: Vec<&str> = answers.iter().map(String::as_str).collect();
                         self.session.answer_prompt(&answers);
@@ -339,7 +373,7 @@ impl Sftp {
             if let Some(packet) = self.framer.next()? {
                 return Ok(packet);
             }
-            match self.session.recv_timeout(TIMEOUT) {
+            match self.next_event() {
                 Ok(Event::Output {
                     data,
                     stderr: false,

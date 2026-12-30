@@ -14,8 +14,12 @@
 #include "putty.h"
 #include "ssh.h"
 #include "storage.h"
+#include "ssh/bpp.h"
+#include "ssh/ppl.h"
+#include "ssh/transport2.h"
 
 #ifndef _WIN32
+#include <dlfcn.h>
 #include <errno.h>
 #include <fcntl.h>
 #include <unistd.h>
@@ -50,10 +54,8 @@ struct lc_session {
     void (*dialog_cb)(void *ctx, SeatPromptResult result);
     void *dialog_ctx;
     bool dialog_is_hostkey;
-    char *hk_host;
-    int hk_port;
-    char *hk_type;
-    char *hk_key;
+    int hk_question; /* counts the host key questions asked */
+    bool hk_saving;  /* accepted, and waiting for the key to be saved */
 };
 
 static lc_callbacks g_cb;
@@ -74,6 +76,13 @@ void lc_shim_hostkey_store(const char *host, int port, const char *keytype,
 {
     g_cb.hostkey_store(g_cb.ctx, host, port, keytype, key);
 }
+
+bool lc_shim_lookup_start(uint64_t id, const char *host, int family)
+{
+    return g_cb.lookup_start(g_cb.ctx, id, host, family) != 0;
+}
+
+void lc_shim_lookup_cancel(uint64_t id) { g_cb.lookup_cancel(g_cb.ctx, id); }
 
 static size_t emit(const lc_event *ev) { return g_cb.on_event(ev); }
 
@@ -221,13 +230,8 @@ static SeatPromptResult shim_confirm_ssh_host_key(
     s->dialog_cb = callback;
     s->dialog_ctx = ctx;
     s->dialog_is_hostkey = true;
-    sfree(s->hk_host);
-    sfree(s->hk_type);
-    sfree(s->hk_key);
-    s->hk_host = dupstr(host);
-    s->hk_port = port;
-    s->hk_type = dupstr(keytype);
-    s->hk_key = dupstr(keystr);
+    s->hk_question++;
+    s->hk_saving = false;
 
     char *flat = dialog_text_flatten(text);
     lc_event ev;
@@ -239,6 +243,7 @@ static SeatPromptResult shim_confirm_ssh_host_key(
     ev.str2 = keystr;
     ev.host = host;
     ev.arg = port;
+    ev.question = s->hk_question;
     emit(&ev);
     sfree(flat);
     return SPR_INCOMPLETE;
@@ -467,6 +472,28 @@ static void hold_random_pool(void)
     }
 }
 
+/*
+ * Keep the system's Kerberos library open once an SSH session needs it. PuTTY
+ * opens it for each connection and closes it afterwards, but the library keeps
+ * its last error text for each thread, and closing it while the engine thread
+ * lives on loses that memory every time. These are the names PuTTY opens. It
+ * never closes the library on Windows, so nothing is needed there.
+ */
+static void hold_kerberos_library(void)
+{
+#ifndef _WIN32
+    static bool held;
+    if (held)
+        return;
+    held = true;
+    static const char *const names[] = {
+        "libgssapi.so.2", "libgssapi_krb5.so.2", "libgss.so.1",
+    };
+    for (size_t i = 0; i < lenof(names); i++)
+        (void)dlopen(names[i], RTLD_LAZY);
+#endif
+}
+
 lc_session *lc_session_open(const lc_setting *settings, size_t n, void *user,
                             char **error_out)
 {
@@ -534,6 +561,8 @@ lc_session *lc_session_open(const lc_setting *settings, size_t n, void *user,
     sfree(realhost);
     /* An SSH backend holds the pool from here, even when it failed. */
     hold_random_pool();
+    if (g_random_held)
+        hold_kerberos_library();
     if (error) {
         /*
          * Every backend sets its handle before it can fail, and a socket that
@@ -647,17 +676,47 @@ void lc_session_cancel_prompt(lc_session *s)
     finish_prompt(s, SPR_USER_ABORT);
 }
 
-void lc_session_answer_hostkey(lc_session *s, int verdict)
+static bool hostkey_question_open(lc_session *s, int question)
 {
     settle(s);
+    return s->dialog_cb && s->dialog_is_hostkey && s->hk_question == question;
+}
+
+static void finish_hostkey(lc_session *s, SeatPromptResult spr)
+{
     void (*cb)(void *, SeatPromptResult) = s->dialog_cb;
-    if (!cb || !s->dialog_is_hostkey)
-        return;
     s->dialog_cb = NULL;
-    if (verdict == 2)
-        store_host_key(&s->seat, s->hk_host, s->hk_port, s->hk_type,
-                       s->hk_key);
-    cb(s->dialog_ctx, verdict ? SPR_OK : SPR_USER_ABORT);
+    s->hk_saving = false;
+    cb(s->dialog_ctx, spr);
+}
+
+int lc_session_hostkey_checked(lc_session *s, int question, int known)
+{
+    if (!hostkey_question_open(s, question))
+        return 0;
+    if (!known)
+        return 1;
+    finish_hostkey(s, SPR_OK);
+    return 0;
+}
+
+int lc_session_answer_hostkey(lc_session *s, int question, int verdict)
+{
+    if (!hostkey_question_open(s, question))
+        return 0;
+    if (verdict == 2) {
+        bool first = !s->hk_saving;
+        s->hk_saving = true;
+        return first;
+    }
+    finish_hostkey(s, verdict ? SPR_OK : SPR_USER_ABORT);
+    return 0;
+}
+
+void lc_session_hostkey_saved(lc_session *s, int question)
+{
+    if (hostkey_question_open(s, question) && s->hk_saving)
+        finish_hostkey(s, SPR_OK);
 }
 
 void lc_session_answer_weak(lc_session *s, int accept)
@@ -700,10 +759,35 @@ void lc_session_close(lc_session *s)
     bufchain_clear(&s->pending_input);
     conf_free(s->conf);
     sfree(s->fatal_message);
-    sfree(s->hk_host);
-    sfree(s->hk_type);
-    sfree(s->hk_key);
     sfree(s);
+}
+
+/*
+ * A server that hangs up while a host key or weak algorithm question is open.
+ * PuTTY notes the end of the input but reports it only once every packet that
+ * came before has been dealt with. The packets wait for the answer, and nothing
+ * looks again after it, so the session would stay open for good. No answer can
+ * save the connection, so it ends here, with PuTTY's own words for it.
+ *
+ * Only SSH-2 needs this. In SSH-1 the end of the input is reported at once.
+ */
+static void end_question_if_hung_up(lc_session *s)
+{
+    if (s->dialog_cb != ssh2_transport_dialog_callback)
+        return;
+    /* The layer that asked may be gone already, as when an answer arrives. */
+    settle(s);
+    if (s->dialog_cb != ssh2_transport_dialog_callback)
+        return;
+    struct ssh2_transport_state *transport = s->dialog_ctx;
+    BinaryPacketProtocol *bpp = transport->ppl.bpp;
+    if (!bpp->input_eof)
+        return;
+    /* A jump host's failure reaches this session later, and this frees the
+     * layer now. */
+    s->dialog_cb = NULL;
+    ssh_remote_error(bpp->ssh, "Remote side unexpectedly closed network "
+                     "connection");
 }
 
 /* Runs each time round the loop: report sendok and closure transitions. */
@@ -714,6 +798,7 @@ static void scan_sessions(void)
         next = s->next;
         if (!s->backend)
             continue;
+        end_question_if_hung_up(s);
         if (!s->sendok_seen && backend_sendok(s->backend)) {
             s->sendok_seen = true;
             emit_text(s, LC_EV_SENDOK, 0, NULL);
@@ -920,7 +1005,8 @@ void lc_key_convert_prepare(unsigned char salt[LC_KEY_SALT_LEN])
      * implementation, on first use, writing to statics with no lock.
      * Each curve also finishes setting up its square roots the first time
      * it reads a point from its compressed form. Do all of that now, by
-     * reading each curve's base point, before the first conversion.
+     * reading each curve's base point, so a conversion on another thread
+     * only reads them.
      */
     static const unsigned char ed25519_base[] = {
         0x58, 0x66, 0x66, 0x66, 0x66, 0x66, 0x66, 0x66, 0x66, 0x66, 0x66,

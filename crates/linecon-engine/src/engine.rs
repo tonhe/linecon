@@ -1,6 +1,6 @@
 use std::collections::VecDeque;
 use std::ffi::{c_char, c_int, c_void, CStr, CString};
-use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
 use std::sync::mpsc::{self, Receiver, RecvTimeoutError, Sender, TryRecvError};
 use std::sync::{Arc, Mutex, OnceLock, RwLock};
 use std::time::Duration;
@@ -9,6 +9,8 @@ use zeroize::Zeroizing;
 use linecon_putty_sys as sys;
 
 use crate::hostkeys::{HostKeyLookup, HostKeyStore, MemoryHostKeys};
+use crate::key_lookup;
+use crate::key_save::{self, Question};
 use crate::settings::Settings;
 
 /// Something a session reports. Sensitive prompt answers never appear here.
@@ -82,13 +84,16 @@ pub struct HostKeyPrompt {
     /// A key for this host was forgotten on purpose, so this one is asked about even where a
     /// new host would not be.
     pub forgotten: bool,
+    /// The remembered keys could not be read, so there may be one for this host after all. It is
+    /// asked about even where a new host would not be.
+    pub unread: bool,
 }
 
 impl HostKeyPrompt {
     /// Nothing at all is remembered for this host, so there is nothing to contradict, and
-    /// no key for it was forgotten.
+    /// no key for it was forgotten. Never so when the remembered keys could not be read.
     pub fn is_new_host(&self) -> bool {
-        !self.changed && !self.forgotten && self.known_types.is_empty()
+        !self.changed && !self.forgotten && !self.unread && self.known_types.is_empty()
     }
 
     /// The fingerprint line of the description, or the key type if it has none.
@@ -148,8 +153,13 @@ pub enum RecvError {
 
 type Command = Box<dyn FnOnce(&mut EngineState) + Send>;
 
+/// An event on its way to the session's owner, with the number of the question if it is
+/// `Event::HostKey`.
+type Queued = (Event, c_int);
+
 struct SessionShared {
-    events: Sender<Event>,
+    id: u64,
+    events: Sender<Queued>,
     backlog: AtomicUsize,
 }
 
@@ -166,6 +176,20 @@ impl EngineState {
     fn find(&self, id: u64) -> Option<*mut sys::lc_session> {
         self.sessions.iter().find(|s| s.0 == id).map(|s| s.1)
     }
+
+    /// Goes on with a connection whose host key turned out to be known, and asks about it
+    /// otherwise. Does nothing if the connection has ended since.
+    fn key_looked_up(&mut self, id: u64, question: c_int, known: bool, prompt: HostKeyPrompt) {
+        let Some(&(_, session, shared)) = self.sessions.iter().find(|s| s.0 == id) else {
+            return;
+        };
+        // Both live until the session is taken out of `sessions`, on this thread.
+        unsafe {
+            if sys::lc_session_hostkey_checked(session, question, known as c_int) != 0 {
+                let _ = (*shared).events.send((Event::HostKey(prompt), question));
+            }
+        }
+    }
 }
 
 static ENGINE: OnceLock<Arc<EngineShared>> = OnceLock::new();
@@ -174,6 +198,10 @@ static HOSTKEYS: OnceLock<RwLock<Arc<dyn HostKeyStore>>> = OnceLock::new();
 
 fn hostkeys() -> &'static RwLock<Arc<dyn HostKeyStore>> {
     HOSTKEYS.get_or_init(|| RwLock::new(Arc::new(MemoryHostKeys::default())))
+}
+
+pub(crate) fn current_hostkey_store() -> Arc<dyn HostKeyStore> {
+    hostkeys().read().unwrap().clone()
 }
 
 /// Replaces the store consulted for every SSH host key from now on.
@@ -196,10 +224,11 @@ unsafe extern "C" fn on_event(ev: *const sys::lc_event) -> usize {
         sys::LC_EV_OUTPUT => {
             let data = std::slice::from_raw_parts(ev.data, ev.len).to_vec();
             let backlog = shared.backlog.fetch_add(ev.len, Ordering::SeqCst) + ev.len;
-            let _ = shared.events.send(Event::Output {
+            let output = Event::Output {
                 data,
                 stderr: ev.arg != 0,
-            });
+            };
+            let _ = shared.events.send((output, 0));
             return backlog;
         }
         sys::LC_EV_STARTED => Event::Started,
@@ -226,27 +255,26 @@ unsafe extern "C" fn on_event(ev: *const sys::lc_event) -> usize {
             })
         }
         sys::LC_EV_HOSTKEY => {
-            let key_type = opt_string(ev.str1).unwrap_or_default();
-            let host = opt_string(ev.host).unwrap_or_default();
-            let store = hostkeys().read().unwrap().clone();
-            let mut known_types = store.known_types(&host, ev.arg);
-            known_types.retain(|known| *known != key_type);
-            let key = opt_string(ev.str2).unwrap_or_default();
-            let changed = matches!(
-                store.check(&host, ev.arg, &key_type, &key),
-                HostKeyLookup::Changed
-            );
-            let forgotten = store.forgotten(&host, ev.arg);
-            Event::HostKey(HostKeyPrompt {
-                host,
-                key_type,
-                key,
+            let prompt = HostKeyPrompt {
+                host: opt_string(ev.host).unwrap_or_default(),
+                key_type: opt_string(ev.str1).unwrap_or_default(),
+                key: opt_string(ev.str2).unwrap_or_default(),
                 port: ev.arg,
                 description: opt_string(ev.text).unwrap_or_default(),
-                known_types,
-                changed,
-                forgotten,
-            })
+                known_types: Vec::new(),
+                changed: false,
+                forgotten: false,
+                unread: false,
+            };
+            // Only memory was asked so far. The connection waits while the file is read, and
+            // the user is asked if the key isn't there either.
+            let (id, question) = (shared.id, ev.question);
+            key_lookup::look_up(prompt, move |known, prompt| {
+                post(Box::new(move |state| {
+                    state.key_looked_up(id, question, known, prompt)
+                }));
+            });
+            return 0;
         }
         sys::LC_EV_WEAK_CRYPTO => Event::WeakCrypto {
             description: opt_string(ev.text).unwrap_or_default(),
@@ -260,7 +288,7 @@ unsafe extern "C" fn on_event(ev: *const sys::lc_event) -> usize {
         },
         _ => return 0,
     };
-    let _ = shared.events.send(event);
+    let _ = shared.events.send((event, ev.question));
     0
 }
 
@@ -285,8 +313,9 @@ unsafe extern "C" fn hostkey_check(
     let host = CStr::from_ptr(host).to_string_lossy();
     let keytype = CStr::from_ptr(keytype).to_string_lossy();
     let key = CStr::from_ptr(key).to_string_lossy();
-    let store = hostkeys().read().unwrap().clone();
-    match store.check(&host, port, &keytype, &key) {
+    let store = current_hostkey_store();
+    // Every session waits for this answer. `on_event` looks further if it is no match.
+    match store.recall(&host, port, &keytype, &key) {
         HostKeyLookup::Match => 0,
         HostKeyLookup::Unknown => 1,
         HostKeyLookup::Changed => 2,
@@ -303,8 +332,21 @@ unsafe extern "C" fn hostkey_store(
     let host = CStr::from_ptr(host).to_string_lossy();
     let keytype = CStr::from_ptr(keytype).to_string_lossy();
     let key = CStr::from_ptr(key).to_string_lossy();
-    let store = hostkeys().read().unwrap().clone();
+    let store = current_hostkey_store();
     store.store(&host, port, &keytype, &key);
+}
+
+unsafe extern "C" fn lookup_start(
+    _ctx: *mut c_void,
+    id: u64,
+    host: *const c_char,
+    family: c_int,
+) -> c_int {
+    crate::lookup::start(id, CStr::from_ptr(host).to_owned(), family) as c_int
+}
+
+unsafe extern "C" fn lookup_cancel(_ctx: *mut c_void, id: u64) {
+    crate::lookup::cancel(id);
 }
 
 fn engine() -> &'static Arc<EngineShared> {
@@ -323,6 +365,8 @@ fn engine() -> &'static Arc<EngineShared> {
                     on_drain,
                     hostkey_check,
                     hostkey_store,
+                    lookup_start,
+                    lookup_cancel,
                     ctx: state as *mut c_void,
                 };
                 let status = unsafe { sys::lc_engine_init(&callbacks) };
@@ -334,6 +378,11 @@ fn engine() -> &'static Arc<EngineShared> {
         ready_rx.recv().expect("engine thread died during startup");
         shared
     })
+}
+
+/// Runs something on the engine thread that needs none of its state.
+pub(crate) fn run_on_engine(task: impl FnOnce() + Send + 'static) {
+    post(Box::new(move |_| task()));
 }
 
 fn post(cmd: Command) {
@@ -378,6 +427,16 @@ pub fn stall_for_test(time: Duration) {
     let _ = on_engine(move || std::thread::sleep(time));
 }
 
+/// How long the SSH agent may take to accept a request, to list its keys and to do anything
+/// else. `None` goes back to the usual limits. For tests.
+#[doc(hidden)]
+pub fn agent_limits_for_test(limits: Option<[Duration; 3]>) {
+    let [send, list, answer] = limits
+        .unwrap_or_default()
+        .map(|limit| limit.as_millis() as c_int);
+    on_engine(move || unsafe { sys::lc_agent_limits(send, list, answer) });
+}
+
 /// Says whether this key file is one PuTTY has to have converted.
 pub fn key_format(path: &str) -> KeyFormat {
     let Ok(path) = CString::new(path) else {
@@ -399,31 +458,32 @@ pub fn convert_key(path: &str, passphrase: &str, out: &str) -> Result<(), KeyCon
     let (path, out) = (text(path)?, text(out)?);
     let passphrase =
         Zeroizing::new(CString::new(passphrase).map_err(|_| KeyConvertError::WrongPassphrase)?);
-    // The whole conversion runs on the engine thread. PuTTY's curve arithmetic keeps
-    // shared scratch space that the sessions on that thread use too, so decrypting a key
-    // anywhere else could run at the same time as a session's own key work.
-    let Some(result) = on_engine(move || {
+    // Only drawing the salt and building PuTTY's shared tables need the engine thread. The
+    // slow part, decrypting the key and hashing the passphrase for the new file, runs here so
+    // no session waits on it. That needs the curve patch in vendor/patches.
+    let Some(salt) = on_engine(|| {
         let mut salt = [0u8; sys::LC_KEY_SALT_LEN];
         unsafe { sys::lc_key_convert_prepare(salt.as_mut_ptr()) };
-        unsafe {
-            let mut error: *mut c_char = std::ptr::null_mut();
-            let status = sys::lc_key_convert(
-                path.as_ptr(),
-                passphrase.as_ptr(),
-                out.as_ptr(),
-                salt.as_ptr(),
-                &mut error,
-            );
-            let message = opt_string(error);
-            if !error.is_null() {
-                sys::lc_free_string(error);
-            }
-            (status, message)
-        }
+        salt
     }) else {
         return Err(KeyConvertError::Failed(
             "the protocol engine is not running".to_string(),
         ));
+    };
+    let result = unsafe {
+        let mut error: *mut c_char = std::ptr::null_mut();
+        let status = sys::lc_key_convert(
+            path.as_ptr(),
+            passphrase.as_ptr(),
+            out.as_ptr(),
+            salt.as_ptr(),
+            &mut error,
+        );
+        let message = opt_string(error);
+        if !error.is_null() {
+            sys::lc_free_string(error);
+        }
+        (status, message)
     };
     match result {
         (0, _) => Ok(()),
@@ -440,7 +500,9 @@ pub fn convert_key(path: &str, passphrase: &str, out: &str) -> Result<(), KeyCon
 pub struct Session {
     id: u64,
     shared: Arc<SessionShared>,
-    events: Mutex<Receiver<Event>>,
+    events: Mutex<Receiver<Queued>>,
+    /// The last host key question handed out: the one an answer is for.
+    question: Mutex<Option<Arc<Question>>>,
     /// Telnet over TLS: the loopback relay PuTTY is connected through. Kept for the life of
     /// the session.
     _relay: Option<crate::relay::Relay>,
@@ -513,6 +575,7 @@ impl Session {
         let id = NEXT_ID.fetch_add(1, Ordering::Relaxed);
         let (events_tx, events) = mpsc::channel();
         let shared = Arc::new(SessionShared {
+            id,
             events: events_tx,
             backlog: AtomicUsize::new(0),
         });
@@ -528,6 +591,7 @@ impl Session {
                 ))),
             })
             .collect::<Result<Vec<(CString, CString)>, OpenError>>()?;
+        key_lookup::refresh();
         let raw_user = Arc::into_raw(shared.clone());
         let user_addr = raw_user as usize;
 
@@ -569,6 +633,7 @@ impl Session {
             id,
             shared,
             events: Mutex::new(events),
+            question: Mutex::new(None),
             _relay: None,
         })
     }
@@ -582,7 +647,17 @@ impl Session {
         }));
     }
 
-    fn account(&self, event: &Event) {
+    fn account(&self, event: &Event, question: c_int) {
+        if let Event::HostKey(prompt) = event {
+            *self.question.lock().unwrap() = Some(Arc::new(Question {
+                number: question,
+                host: prompt.host.clone(),
+                port: prompt.port,
+                key_type: prompt.key_type.clone(),
+                key: prompt.key.clone(),
+                withdrawn: AtomicBool::new(false),
+            }));
+        }
         let Event::Output { data, .. } = event else {
             return;
         };
@@ -597,8 +672,8 @@ impl Session {
     pub fn recv_timeout(&self, timeout: Duration) -> Result<Event, RecvError> {
         let events = self.events.lock().unwrap();
         match events.recv_timeout(timeout) {
-            Ok(event) => {
-                self.account(&event);
+            Ok((event, question)) => {
+                self.account(&event, question);
                 Ok(event)
             }
             Err(RecvTimeoutError::Timeout) => Err(RecvError::Timeout),
@@ -610,8 +685,8 @@ impl Session {
     pub fn try_recv(&self) -> Result<Event, RecvError> {
         let events = self.events.lock().unwrap();
         match events.try_recv() {
-            Ok(event) => {
-                self.account(&event);
+            Ok((event, question)) => {
+                self.account(&event, question);
                 Ok(event)
             }
             Err(TryRecvError::Empty) => Err(RecvError::Timeout),
@@ -666,12 +741,33 @@ impl Session {
     }
 
     pub fn answer_hostkey(&self, verdict: HostKeyVerdict) {
+        // Nothing was asked yet, or nobody has seen the question.
+        let Some(question) = self.question.lock().unwrap().clone() else {
+            return;
+        };
         let verdict = match verdict {
             HostKeyVerdict::Reject => 0,
             HostKeyVerdict::AcceptOnce => 1,
             HostKeyVerdict::AcceptAndStore => 2,
         };
-        self.command(move |s| unsafe { sys::lc_session_answer_hostkey(s, verdict) });
+        if verdict == 0 {
+            question.withdrawn.store(true, Ordering::SeqCst);
+        }
+        let id = self.id;
+        self.command(move |s| {
+            let number = question.number;
+            if unsafe { sys::lc_session_answer_hostkey(s, number, verdict) } == 0 {
+                return;
+            }
+            // The connection goes on once the key is saved. Until then only it waits.
+            key_save::save(question, move || {
+                post(Box::new(move |state| {
+                    if let Some(session) = state.find(id) {
+                        unsafe { sys::lc_session_hostkey_saved(session, number) };
+                    }
+                }));
+            });
+        });
     }
 
     pub fn answer_weak(&self, accept: bool) {
@@ -681,6 +777,9 @@ impl Session {
 
 impl Drop for Session {
     fn drop(&mut self) {
+        if let Some(question) = self.question.lock().unwrap().take() {
+            question.withdrawn.store(true, Ordering::SeqCst);
+        }
         let id = self.id;
         post(Box::new(move |state| {
             if let Some(pos) = state.sessions.iter().position(|s| s.0 == id) {

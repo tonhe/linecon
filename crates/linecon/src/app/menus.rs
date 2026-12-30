@@ -485,7 +485,8 @@ impl App {
     }
 
     /// Whether a menu item carries a mark: where the sessions are shown, whether the sidebar is
-    /// open, whether the focused session is being logged.
+    /// open, whether the focused session is logged. A log still being opened counts, since the item
+    /// stops that one too.
     pub(super) fn menu_checked(&self, command: &Command) -> bool {
         match command {
             Command::ShowSessionsInSidebar => !self.config.use_session_manager,
@@ -494,7 +495,7 @@ impl App {
             Command::ToggleLogging => self
                 .focused_pane()
                 .and_then(|id| self.panes.get(&id))
-                .is_some_and(|e| e.pane.is_logging()),
+                .is_some_and(|e| e.pane.is_log_active()),
             _ => false,
         }
     }
@@ -733,7 +734,42 @@ impl App {
 
     /// Runs whatever was chosen from the native menus since the last frame.
     pub(super) fn poll_native_menu(&mut self, ctx: &egui::Context) {
-        self.run_menu_commands(ctx, crate::native_menu::take_chosen());
+        let mut commands = std::mem::take(&mut self.menu_waiting);
+        commands.extend(crate::native_menu::take_chosen());
+        self.run_menu_commands(ctx, commands);
+    }
+
+    /// The same while the window is hidden. The menu bar is still there on macOS, but nothing
+    /// is drawn. Quit runs at once. Anything else needs the window, so the window in front
+    /// opens again and its first frame runs the command.
+    pub(super) fn poll_native_menu_while_hidden(&mut self, ctx: &egui::Context) {
+        let (quit, others): (Vec<_>, Vec<_>) = crate::native_menu::take_chosen()
+            .into_iter()
+            .partition(|command| *command == Command::Quit);
+        if !others.is_empty() {
+            self.menu_waiting.extend(others);
+            show_again(ctx, self.windows[self.front()].viewport());
+        }
+        if !quit.is_empty() {
+            self.run_menu_commands(ctx, quit);
+            self.show_leaving_question(ctx);
+        }
+    }
+
+    /// Answers a close request that arrives while the window is hidden, such as Close on the
+    /// taskbar.
+    pub(super) fn window_close_request_while_hidden(&mut self, ctx: &egui::Context) {
+        if ctx.input(|i| i.viewport().close_requested()) {
+            self.window_close_request(ctx);
+            self.show_leaving_question(ctx);
+        }
+    }
+
+    /// Opens the main window, which draws the questions asked before quitting, if one waits.
+    fn show_leaving_question(&self, ctx: &egui::Context) {
+        if self.close_ask.is_some() || self.unsaved.is_some() {
+            show_again(ctx, egui::ViewportId::ROOT);
+        }
     }
 
     /// The native menu bar belongs to no window, so what it runs acts on the one in front.
@@ -942,6 +978,18 @@ fn paint_check(ui: &Ui, rect: egui::Rect, color: egui::Color32) {
         ],
         stroke,
     );
+}
+
+/// Opens a window that is minimized or covered, and gives it the keyboard.
+fn show_again(ctx: &egui::Context, viewport: egui::ViewportId) {
+    let hidden = ctx.input(|i| {
+        let info = i.raw.viewports.get(&viewport);
+        info.and_then(egui::ViewportInfo::visible) == Some(false)
+    });
+    if hidden {
+        ctx.send_viewport_cmd_to(viewport, egui::ViewportCommand::Minimized(false));
+        ctx.send_viewport_cmd_to(viewport, egui::ViewportCommand::Focus);
+    }
 }
 
 #[cfg(test)]

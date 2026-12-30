@@ -92,9 +92,18 @@ impl App {
         self.location.known_hosts_file()
     }
 
+    /// The store that the sessions save host keys in.
+    pub fn host_key_store_for_test(&self) -> Arc<linecon_engine::hostkeys::KnownHostsFile> {
+        self.known_hosts.clone().unwrap()
+    }
+
     /// The theme the open Theme list is previewing, if any.
     pub fn theme_preview_for_test(&self) -> Option<&str> {
         self.theme_preview.as_deref()
+    }
+
+    pub fn host_key_search_for_test(&mut self, needle: &str) {
+        self.host_key_search = needle.to_string();
     }
 
     pub fn inspect_root_for_test(&mut self) {
@@ -421,6 +430,28 @@ impl App {
         self.menu_enabled(command)
     }
 
+    /// Everything this pane has sent to its device.
+    pub fn pane_sent_for_test(&self, id: PaneId) -> Vec<u8> {
+        self.panes[&id].pane.shared.sent.lock().unwrap().clone()
+    }
+
+    pub fn set_pane_live_for_test(&self, id: PaneId) {
+        *self.panes[&id].pane.shared.status.lock().unwrap() = Status::Live;
+    }
+
+    pub fn set_pane_closed_for_test(&self, id: PaneId) {
+        *self.panes[&id].pane.shared.status.lock().unwrap() = Status::Closed { reason: None };
+    }
+
+    /// Connects the pane again, as an automatic reconnect does.
+    pub fn reconnect_pane_for_test(&mut self, id: PaneId) {
+        self.panes.get_mut(&id).unwrap().pane.connect();
+    }
+
+    pub fn set_pane_connecting_for_test(&self, id: PaneId) {
+        *self.panes[&id].pane.shared.status.lock().unwrap() = Status::Connecting;
+    }
+
     /// Everything the focused pane has sent to its device.
     pub fn focused_sent_for_test(&self) -> Vec<u8> {
         let id = self.focused_pane().expect("a focused pane");
@@ -524,6 +555,13 @@ impl App {
         *self.panes[&id].pane.shared.pending.lock().unwrap() = Some(pending);
     }
 
+    /// The answers the focused pane's host key questions have been given.
+    #[cfg(test)]
+    pub fn focused_verdicts_for_test(&self) -> Vec<linecon_engine::HostKeyVerdict> {
+        let id = self.focused_pane().unwrap();
+        self.panes[&id].pane.shared.verdicts.lock().unwrap().clone()
+    }
+
     /// Puts a pending question on pane `id`.
     pub fn demo_pending_on(&mut self, id: PaneId, pending: Pending) {
         *self.panes[&id].pane.shared.pending.lock().unwrap() = Some(pending);
@@ -623,7 +661,24 @@ impl App {
     }
 
     pub fn start_focused_log_for_test(&self) -> Result<std::path::PathBuf, String> {
-        self.panes[&self.focused_pane().unwrap()].pane.start_log()
+        let pane = &self.panes[&self.focused_pane().unwrap()].pane;
+        pane.start_log()?;
+        self.wait_for_logs_for_test();
+        pane.take_log_started().expect("the log's thread is idle")
+    }
+
+    /// Waits until every open pane's logs have nothing left to do.
+    pub fn wait_for_logs_for_test(&self) {
+        crate::test_wait::wait_for(
+            std::time::Duration::from_secs(20),
+            &|| "the logs are still busy".to_string(),
+            &|| self.panes.values().all(|e| e.pane.log_writer().is_idle()),
+        );
+    }
+
+    /// Quits as closing the last window does, with a shorter wait for the disk.
+    pub fn quit_within_for_test(&mut self, limit: std::time::Duration) {
+        self.finish_by(std::time::Instant::now() + limit);
     }
 
     pub fn focused_log_for_test(&self) -> (bool, Option<std::path::PathBuf>) {
@@ -969,6 +1024,10 @@ impl App {
 
     pub fn unlock_vault_for_test(&mut self, passphrase: &str) {
         self.vault.lock().unwrap().unlock(passphrase).unwrap();
+    }
+
+    pub fn menu_checked_for_test(&self, command: &Command) -> bool {
+        self.menu_checked(command)
     }
 
     pub fn vault_locked_for_test(&self) -> bool {
@@ -1582,6 +1641,10 @@ impl App {
     /// The focused pane's file browser, if open.
     pub fn focused_files_for_test(&self) -> Option<&SftpPane> {
         self.panes[&self.focused_pane().unwrap()].sftp.as_ref()
+    }
+
+    pub fn window_viewport_for_test(&self, window: usize) -> egui::ViewportId {
+        self.windows[window].viewport()
     }
 
     pub fn front_window_for_test(&self) -> usize {

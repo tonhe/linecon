@@ -46,6 +46,8 @@ typedef struct {
     size_t n_prompts;
     const char *const *prompt_text;
     const unsigned char *prompt_echo;
+    /* LC_EV_HOSTKEY: which question this is, for the answer to name. */
+    int question;
 } lc_event;
 
 /* OpenSSH private keys, which PuTTY only reads once converted. */
@@ -54,8 +56,7 @@ int lc_key_openssh_status(const char *path); /* 0 other, 1 plain, 2 encrypted */
 #define LC_KEY_SALT_LEN 16
 /* Engine thread only. Draws the salt and builds the shared tables a conversion reads. */
 void lc_key_convert_prepare(unsigned char salt[LC_KEY_SALT_LEN]);
-/* Engine thread only, after lc_key_convert_prepare: the curve code shares scratch
- * space with the sessions there.
+/* Any thread, once lc_key_convert_prepare has returned and its salt was handed over.
  * 0 done, 1 wrong passphrase, 2 failed with *error_out set (free with lc_string_free). */
 int lc_key_convert(const char *path, const char *passphrase, const char *out,
                    const unsigned char salt[LC_KEY_SALT_LEN], char **error_out);
@@ -68,8 +69,19 @@ typedef struct {
                          const char *keytype, const char *key);
     void (*hostkey_store)(void *ctx, const char *host, int port,
                           const char *keytype, const char *key);
+    /* Look a host name up without holding up the engine thread: call lc_lookup_run on another
+     * thread, then lc_lookup_done on this one. Returns 0 if there is no room for it. */
+    int (*lookup_start)(void *ctx, uint64_t id, const char *host, int family);
+    /* The answer is no longer wanted. It may still be delivered. */
+    void (*lookup_cancel)(void *ctx, uint64_t id);
     void *ctx;
 } lc_callbacks;
+
+typedef struct lc_lookup lc_lookup;
+/* Any thread. Blocks for as long as the system's resolver does. */
+lc_lookup *lc_lookup_run(const char *host, int family);
+/* Engine thread only. Takes the lookup, whether or not anything still waits for it. */
+void lc_lookup_done(uint64_t id, lc_lookup *lookup);
 
 typedef struct {
     const char *key;
@@ -82,6 +94,9 @@ void lc_engine_stop(void);
 void lc_engine_wake(void); /* thread-safe */
 /* Whether PuTTY's random pool is set up. */
 int lc_random_pool_live(void);
+/* For tests: how long, in milliseconds, the SSH agent may take to accept a request, to list its
+ * keys and to do anything else. 0 is the usual limit. On the engine thread. */
+void lc_agent_limits(int send, int list, int answer);
 
 /* Settings use PuTTY's saved-session vocabulary (HostName, Protocol, ...). */
 lc_session *lc_session_open(const lc_setting *settings, size_t n, void *user,
@@ -93,8 +108,15 @@ void lc_session_unthrottle(lc_session *s, size_t backlog);
 void lc_session_answer_prompt(lc_session *s, const char *const *answers,
                               size_t n);
 void lc_session_cancel_prompt(lc_session *s);
-/* verdict: 0 reject, 1 accept once, 2 accept and store. */
-void lc_session_answer_hostkey(lc_session *s, int verdict);
+/* What became of looking up the key LC_EV_HOSTKEY told of. The connection goes on if the key is
+ * known. Returns 1 when the user has to be asked, and 0 when it is known or the question is no
+ * longer open. */
+int lc_session_hostkey_checked(lc_session *s, int question, int known);
+/* verdict: 0 reject, 1 accept once, 2 accept once the key is saved. An answer to any
+ * question but the one now open does nothing. Returns 1 when the caller has to save the key
+ * and then call lc_session_hostkey_saved. */
+int lc_session_answer_hostkey(lc_session *s, int question, int verdict);
+void lc_session_hostkey_saved(lc_session *s, int question);
 void lc_session_answer_weak(lc_session *s, int accept);
 void lc_session_close(lc_session *s);
 
