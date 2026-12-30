@@ -3,14 +3,12 @@
 //! Vulkan driver, and is how the README images are produced.
 
 use std::path::PathBuf;
-
 use egui_kittest::kittest::Queryable;
 use egui_kittest::Harness;
 use linecon_config::{ConfigLocation, Id, Mode, Protocol, Target};
 use linecon_engine::algorithms::AlgorithmPolicy;
 use linecon_engine::negotiation::{NegotiationFailure, ServerOffer};
 use linecon_engine::{HostKeyPrompt, HostKeyVerdict, Prompt, PromptField};
-
 use crate::app::App;
 use crate::pane::Pending;
 
@@ -410,7 +408,8 @@ fn a_host_key_question_names_the_session_and_shows_the_fingerprint() {
     s.app.add_demo_tab("core-sw1", Some(s.core_sw), b"");
     s.app.demo_pending(Pending::HostKey(HostKeyPrompt {
         host: "10.20.0.2".into(),
-        key_type: "ssh-rsa".into(),
+        // PuTTY's own name for it, as the engine hands it over.
+        key_type: "rsa2".into(),
         key: "0x10001,0xabc".into(),
         port: 22,
         description: "The host key is not cached for this server:\n  10.20.0.2 (port 22)\n\
@@ -425,7 +424,7 @@ fn a_host_key_question_names_the_session_and_shows_the_fingerprint() {
     h.run_steps(3);
     h.get_by_label("New host key for core-sw1 (10.20.0.2)");
     h.get_by_label_contains("first connection to this host");
-    h.get_by_label("ssh-rsa");
+    h.get_by_label("RSA");
     h.get_by_label("SHA256:Qm1t9V0mB2Xk7eQe1n3Y");
     // The engine's own text is kept, folded away.
     assert!(h.query_by_label_contains("no guarantee").is_none());
@@ -2549,6 +2548,7 @@ fn cancelling_after_a_failed_key_passphrase_keeps_the_old_one() {
         Some("old")
     );
 }
+
 /// A secret store that refuses every write.
 #[derive(Default)]
 struct ReadOnlyStore;
@@ -3688,6 +3688,7 @@ fn run_until_passwords_settle(h: &mut Harness<'static, App>) {
 }
 
 const CRT_NO_PASSPHRASE: &str = "02:a946feca74f2916b52e36e1458fa1a6647b1af207ac92ee8b3273d4f6e54f8c85d5a0dcd7431cd38b8cab7f85133bddf";
+
 const CRT_WITH_PASSPHRASE: &str = "02:ada4e6e1709568d558ffc67a7cdd4d24b9e7187c7635b2550da50d6e6fb3acc72cd99789db9b703fd3e9daeb65dd161f";
 
 #[test]
@@ -5306,6 +5307,7 @@ fn a_changed_certificate_card_warns_and_enter_never_trusts_it() {
 
 /// A key made with ssh-keygen, as PuTTY stores it, and the fingerprint ssh-keygen gives it.
 const ED25519_KEY: &str = "0x2ed6c25c3d564cbff378acc2643f961ada289a2477c656ad17bfa9b4614f6a5a,0x20a7667929119282d116f059fa3097e5f44f6bcbfd81fdb8d9fb9d219dc746d1";
+
 const ED25519_FINGERPRINT: &str = "SHA256:9LDzacnRwJvKZWDJqqrYNKYmVtzR7XQp0mJs+E702vc";
 
 fn remember_keys(app: &App, lines: &str) -> std::path::PathBuf {
@@ -18298,6 +18300,7 @@ fn shortened_tab_names_still_tell_tabs_apart() {
         );
     }
 }
+
 /// The fixed-width fonts "installed" for the terminal font tests: JetBrains Mono, regular and
 /// bold, standing in for a font on the system.
 fn installed_fonts() -> crate::fonts::SystemFonts {
@@ -21501,6 +21504,7 @@ fn the_sidebar_shows_when_asked_for_in_a_narrow_window() {
         "the saved choice changed"
     );
 }
+
 /// Labels of the sidebar rows the sample shows at the start.
 const SAMPLE_TOP_ROWS: [&str; 3] = ["Datacenter", "Branch office", "Bench console"];
 
@@ -23629,4 +23633,80 @@ fn a_click_on_a_control_half_out_of_sight_does_not_move_it() {
     let held = h.ctx.read_response(id).unwrap();
     assert!(held.interact_rect != held.rect, "the field was not cut off");
     assert_eq!(host(&h), before);
+}
+
+/// Key types are named as `ssh-keygen -l` names them, not by PuTTY's names, and ECDSA keeps
+/// its size, so two curves do not read as one type.
+#[test]
+fn a_different_key_type_is_named_as_ssh_keygen_names_it() {
+    for (known, offered, warning, label) in [
+        (
+            vec!["rsa2".to_string(), "dss".to_string()],
+            "ssh-ed25519",
+            "trusted its RSA, DSA key before, and it is now offering ED25519.",
+            "ED25519",
+        ),
+        (
+            vec!["ecdsa-sha2-nistp256".to_string()],
+            "ecdsa-sha2-nistp384",
+            "trusted its ECDSA 256 key before, and it is now offering ECDSA 384.",
+            "ECDSA 384",
+        ),
+        (
+            vec!["ssh-ed25519".to_string()],
+            "ecdsa-sha2-nistp521",
+            "trusted its ED25519 key before, and it is now offering ECDSA 521.",
+            "ECDSA 521",
+        ),
+    ] {
+        let mut s = sample();
+        s.app.add_demo_tab("core-sw1", Some(s.core_sw), b"");
+        let mut prompt = host_key_prompt(known, false);
+        prompt.key_type = offered.into();
+        s.app.demo_pending(Pending::HostKey(prompt));
+        let mut h = harness(s.app);
+        h.run_steps(3);
+        h.get_by_label_contains(warning);
+        h.get_by_label(label);
+    }
+}
+
+/// The remembered keys in Settings go by the same names as the host key question, and the
+/// search finds a key by that name or by SSH's.
+#[test]
+fn remembered_host_keys_are_named_and_searched_by_type() {
+    let app = App::new(location());
+    remember_keys(
+        &app,
+        &format!(
+            "sw-rsa 22 rsa2 0x10001,0xabc\nsw-ed 22 ssh-ed25519 {ED25519_KEY}\n\
+             sw-ec 22 ecdsa-sha2-nistp384 nistp384,0x1,0x2\n"
+        ),
+    );
+    let mut app = app;
+    app.inspect_root_for_test();
+    let mut h = harness(app);
+    h.run_steps(3);
+    h.get_by_label("SSH").click();
+    h.run_steps(3);
+    h.get_by_label_contains("RSA SHA256:");
+    h.get_by_label_contains("ED25519 SHA256:");
+    h.get_by_label_contains("ECDSA 384 ");
+    assert!(h.query_by_label_contains("ssh-ed25519 SHA256:").is_none());
+
+    h.get_by_label("Search host keys").focus();
+    h.run_steps(1);
+    for (needle, host) in [
+        ("ssh-rsa", "sw-rsa:22"),
+        ("RSA", "sw-rsa:22"),
+        ("ssh-ed25519", "sw-ed:22"),
+        ("ed25519", "sw-ed:22"),
+        ("ecdsa 384", "sw-ec:22"),
+        ("nistp384", "sw-ec:22"),
+    ] {
+        h.state_mut().host_key_search_for_test(needle);
+        h.run_steps(3);
+        h.get_by_label(host);
+        assert_eq!(h.get_all_by_label("Forget").count(), 1, "{needle}");
+    }
 }
