@@ -3458,6 +3458,13 @@ impl App {
         });
     }
 
+    /// Says that a host key could not be saved. The connection it is for goes on without a word.
+    pub(super) fn poll_unsaved_host_key(&mut self) {
+        if let Some(notice) = self.known_hosts.as_ref().and_then(|s| s.take_notice()) {
+            self.error = Some(notice);
+        }
+    }
+
     /// Says what became of each forget that has finished.
     pub(super) fn poll_forgets(&mut self, ctx: &egui::Context) {
         use std::sync::mpsc::TryRecvError;
