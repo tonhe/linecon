@@ -775,6 +775,10 @@ impl App {
             );
         }
         for snippet in self.config.snippets_for(scope) {
+            // A new snippet has no command yet, and running it would send a bare Enter.
+            if snippet.text.is_empty() {
+                continue;
+            }
             items.push(PaletteItem {
                 label: format!("Run: {}", snippet.name),
                 hint: snippet
