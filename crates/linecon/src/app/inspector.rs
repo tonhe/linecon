@@ -1493,7 +1493,13 @@ fn ssh_rows(
         .labelled_by(header.label)
         .changed()
     {
-        o.port_forwards = Some(forwards.lines().map(str::to_string).collect());
+        // Blank lines stay while typing (Enter adds one); they are skipped when used.
+        o.port_forwards = Some(
+            forwards
+                .split('\n')
+                .map(|line| line.trim_end_matches('\r').to_string())
+                .collect(),
+        );
         changed = true;
     }
     ui.label(

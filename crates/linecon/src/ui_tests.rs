@@ -25000,3 +25000,36 @@ fn every_tab_stop_in_the_sidebar_is_a_control_with_a_name() {
         assert!(reached_the_end, "{what}: Tab did not get past the sidebar");
     }
 }
+
+#[test]
+fn enter_in_the_port_forwards_box_starts_a_second_forward() {
+    let mut s = sample();
+    let id = s.core_sw;
+    s.app.inspect(id);
+    let mut h = Harness::builder()
+        .with_size(egui::vec2(1180.0, 1600.0))
+        .with_max_steps(8)
+        .build_ui_state(|ui, app: &mut App| app.show(ui), s.app);
+    h.run_steps(3);
+    h.get_all_by_label("SSH").next().unwrap().click();
+    h.run_steps(3);
+    h.get_by_label("Port forwards").focus();
+    h.run_steps(1);
+    h.get_by_label("Port forwards")
+        .type_text("L8080 intranet.example:80");
+    h.run_steps(3);
+    h.key_press(egui::Key::Enter);
+    h.run_steps(3);
+    h.get_by_label("Port forwards").type_text("D1080");
+    h.run_steps(3);
+    assert_eq!(
+        h.state()
+            .config
+            .session(id)
+            .unwrap()
+            .settings
+            .port_forwards
+            .as_deref(),
+        Some(&["L8080 intranet.example:80".to_string(), "D1080".to_string()][..])
+    );
+}
