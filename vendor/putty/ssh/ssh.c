@@ -96,7 +96,6 @@ struct Ssh {
 
     bufchain in_raw, out_raw, user_input;
     bool pending_close;
-    bool eof_behind_queue;             /* see ssh_check_eof */
     IdempotentCallback ic_out_raw;
 
     PacketLogSettings pls;
@@ -333,6 +332,10 @@ static void ssh_got_ssh_version(struct ssh_version_receiver *rcv,
     seat_update_specials_menu(ssh->seat);
     ssh->pinger = pinger_new(ssh->conf, &ssh->backend);
 
+    /* The server may have closed while its greeting was still waiting
+     * to be read, and the socket won't say so again. */
+    ssh->bpp->input_eof = old_bpp->input_eof;
+
     queue_idempotent_callback(&ssh->bpp->ic_in_raw);
     ssh_ppl_process_queue(ssh->base_layer);
 
@@ -363,21 +366,14 @@ void ssh_check_frozen(Ssh *ssh)
 /*
  * A BPP that meets the end of its input while packets it has read are
  * still queued waits for the queue to empty, but emptying the queue does
- * not run it again. Run it once when that happens, or the close is never
- * reported.
+ * not run it again. Run it, or the close is never reported.
  */
 void ssh_check_eof(Backend *be)
 {
     Ssh *ssh = container_of(be, Ssh, backend);
 
-    if (!ssh->bpp || !ssh->bpp->input_eof || ssh->pending_close)
-        return;
-    if (pq_peek(&ssh->bpp->in_pq)) {
-        ssh->eof_behind_queue = true;
-    } else if (ssh->eof_behind_queue) {
-        ssh->eof_behind_queue = false;
+    if (ssh->bpp && ssh->bpp->eof_waiting && !pq_peek(&ssh->bpp->in_pq))
         queue_idempotent_callback(&ssh->bpp->ic_in_raw);
-    }
 }
 
 void ssh_conn_processed_data(Ssh *ssh)

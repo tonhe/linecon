@@ -785,6 +785,7 @@ void ssh_bpp_common_setup(BinaryPacketProtocol *bpp)
     pq_in_init(&bpp->in_pq);
     pq_out_init(&bpp->out_pq);
     bpp->input_eof = false;
+    bpp->eof_waiting = false;
     bpp->ic_in_raw.fn = ssh_bpp_input_raw_data_callback;
     bpp->ic_in_raw.ctx = bpp;
     bpp->ic_out_pq.fn = ssh_bpp_output_packet_callback;

@@ -1,0 +1,87 @@
+Report every connection the server closes.
+
+A BPP that reaches the end of its input while packets it has read are still
+queued waits for the queue to empty, but nothing runs it again once it has.
+It now says it is waiting, and ssh_check_eof runs it when the queue is empty.
+The caller calls that from its loop.
+
+A server can also close before its version line has been read. The end of
+input was recorded on the version string BPP and lost with it, so it is now
+carried to the BPP that replaces it.
+
+With one thread running many sessions either can happen, and the session then
+looks connected for good.
+
+diff --git a/ssh/bpp.h b/ssh/bpp.h
+index 23af5236..c61994f7 100644
+--- a/ssh/bpp.h
++++ b/ssh/bpp.h
+@@ -21,6 +21,7 @@ struct BinaryPacketProtocol {
+     const struct BinaryPacketProtocolVtable *vt;
+     bufchain *in_raw, *out_raw;
+     bool input_eof;   /* set this if in_raw will never be added to again */
++    bool eof_waiting; /* at EOF, and waiting for in_pq to empty */
+     PktInQueue in_pq;
+     PktOutQueue out_pq;
+     PacketLogSettings *pls;
+diff --git a/ssh/bpp2.c b/ssh/bpp2.c
+index cca42096..94d69795 100644
+--- a/ssh/bpp2.c
++++ b/ssh/bpp2.c
+@@ -720,7 +720,9 @@ static void ssh2_bpp_handle_input(BinaryPacketProtocol *bpp)
+      * message, in which case we'd like to use that as the diagnostic.
+      * So first wait for the queue to have been processed.
+      */
++    s->bpp.eof_waiting = true;
+     crMaybeWaitUntilV(!pq_peek(&s->bpp.in_pq));
++    s->bpp.eof_waiting = false;
+     if (!s->bpp.expect_close) {
+         ssh_remote_error(s->bpp.ssh,
+                          "Remote side unexpectedly closed network connection");
+diff --git a/ssh/common.c b/ssh/common.c
+index 6342bb8a..a28a6995 100644
+--- a/ssh/common.c
++++ b/ssh/common.c
+@@ -785,6 +785,7 @@ void ssh_bpp_common_setup(BinaryPacketProtocol *bpp)
+     pq_in_init(&bpp->in_pq);
+     pq_out_init(&bpp->out_pq);
+     bpp->input_eof = false;
++    bpp->eof_waiting = false;
+     bpp->ic_in_raw.fn = ssh_bpp_input_raw_data_callback;
+     bpp->ic_in_raw.ctx = bpp;
+     bpp->ic_out_pq.fn = ssh_bpp_output_packet_callback;
+diff --git a/ssh/ssh.c b/ssh/ssh.c
+index b2ab0d4a..d91ce073 100644
+--- a/ssh/ssh.c
++++ b/ssh/ssh.c
+@@ -332,6 +332,10 @@ static void ssh_got_ssh_version(struct ssh_version_receiver *rcv,
+     seat_update_specials_menu(ssh->seat);
+     ssh->pinger = pinger_new(ssh->conf, &ssh->backend);
+ 
++    /* The server may have closed while its greeting was still waiting
++     * to be read, and the socket won't say so again. */
++    ssh->bpp->input_eof = old_bpp->input_eof;
++
+     queue_idempotent_callback(&ssh->bpp->ic_in_raw);
+     ssh_ppl_process_queue(ssh->base_layer);
+ 
+@@ -359,6 +363,19 @@ void ssh_check_frozen(Ssh *ssh)
+     }
+ }
+ 
++/*
++ * A BPP that meets the end of its input while packets it has read are
++ * still queued waits for the queue to empty, but emptying the queue does
++ * not run it again. Run it, or the close is never reported.
++ */
++void ssh_check_eof(Backend *be)
++{
++    Ssh *ssh = container_of(be, Ssh, backend);
++
++    if (ssh->bpp && ssh->bpp->eof_waiting && !pq_peek(&ssh->bpp->in_pq))
++        queue_idempotent_callback(&ssh->bpp->ic_in_raw);
++}
++
+ void ssh_conn_processed_data(Ssh *ssh)
+ {
+     ssh_check_frozen(ssh);

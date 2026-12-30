@@ -21,6 +21,7 @@ struct BinaryPacketProtocol {
     const struct BinaryPacketProtocolVtable *vt;
     bufchain *in_raw, *out_raw;
     bool input_eof;   /* set this if in_raw will never be added to again */
+    bool eof_waiting; /* at EOF, and waiting for in_pq to empty */
     PktInQueue in_pq;
     PktOutQueue out_pq;
     PacketLogSettings *pls;
