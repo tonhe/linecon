@@ -609,6 +609,12 @@ fn connect(settings: &Settings, policy: &AlgorithmPolicy) -> i32 {
                         key.key_type
                     ));
                 }
+                if key.unread {
+                    say(
+                        "The file with the remembered host keys could not be read, so this host \
+                         may have a saved key that is not shown here.\n",
+                    );
+                }
                 say(&format!("{}\n", key.description));
                 let answer = ask(&input, "Trust this key? [y]es/[o]nce/[n]o: ", true);
                 let verdict = match answer.as_deref().map(str::trim) {

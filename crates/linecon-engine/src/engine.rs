@@ -84,13 +84,16 @@ pub struct HostKeyPrompt {
     /// A key for this host was forgotten on purpose, so this one is asked about even where a
     /// new host would not be.
     pub forgotten: bool,
+    /// The remembered keys could not be read, so there may be one for this host after all. It is
+    /// asked about even where a new host would not be.
+    pub unread: bool,
 }
 
 impl HostKeyPrompt {
     /// Nothing at all is remembered for this host, so there is nothing to contradict, and
-    /// no key for it was forgotten.
+    /// no key for it was forgotten. Never so when the remembered keys could not be read.
     pub fn is_new_host(&self) -> bool {
-        !self.changed && !self.forgotten && self.known_types.is_empty()
+        !self.changed && !self.forgotten && !self.unread && self.known_types.is_empty()
     }
 
     /// The fingerprint line of the description, or the key type if it has none.
@@ -261,6 +264,7 @@ unsafe extern "C" fn on_event(ev: *const sys::lc_event) -> usize {
                 known_types: Vec::new(),
                 changed: false,
                 forgotten: false,
+                unread: false,
             };
             // Only memory was asked so far. The connection waits while the file is read, and
             // the user is asked if the key isn't there either.

@@ -414,6 +414,7 @@ fn a_host_key_question_names_the_session_and_shows_the_fingerprint() {
         known_types: Vec::new(),
         changed: false,
         forgotten: false,
+        unread: false,
     }));
     let mut h = harness(s.app);
     h.run_steps(3);
@@ -466,6 +467,7 @@ fn prompts_and_host_keys_appear_as_cards() {
         known_types: Vec::new(),
         changed: false,
         forgotten: false,
+        unread: false,
     }));
     let mut h = harness(s.app);
     h.run_steps(3);
@@ -503,6 +505,7 @@ fn two_panes_asking_for_a_host_key_at_once_do_not_clash() {
             known_types: Vec::new(),
             changed: false,
             forgotten: false,
+            unread: false,
         })
     });
     let mut h = harness(s.app);
@@ -3758,6 +3761,7 @@ fn a_host_known_with_a_different_key_says_so() {
         known_types: vec!["ssh-ed25519".into()],
         changed: false,
         forgotten: false,
+        unread: false,
     }));
     let mut h = harness(s.app);
     h.run_steps(3);
@@ -5130,6 +5134,7 @@ fn host_key_prompt(known_types: Vec<String>, changed: bool) -> HostKeyPrompt {
         known_types,
         changed,
         forgotten: false,
+        unread: false,
     }
 }
 
@@ -5518,6 +5523,24 @@ fn a_forgotten_host_is_asked_about_with_cancel_first() {
     let mut h = harness(s.app);
     h.run_steps(3);
     h.get_by_label("Forgotten host key for core-sw1 (10.20.0.2)");
+    assert!(has_keyboard(&h, "Cancel"));
+    assert!(!has_keyboard(&h, "Trust and remember"));
+}
+
+/// Without the remembered keys nothing says that the host is new, and Enter does not trust it.
+#[test]
+fn a_host_is_not_called_new_when_the_remembered_keys_cannot_be_read() {
+    let mut s = sample();
+    s.app.add_demo_tab("core-sw1", Some(s.core_sw), b"");
+    s.app.demo_pending(Pending::HostKey(HostKeyPrompt {
+        unread: true,
+        ..host_key_prompt(Vec::new(), false)
+    }));
+    let mut h = harness(s.app);
+    h.run_steps(3);
+    h.get_by_label("Unchecked host key for core-sw1 (10.20.0.2)");
+    h.get_by_label_contains("could not be read");
+    assert!(h.query_by_label_contains("first connection").is_none());
     assert!(has_keyboard(&h, "Cancel"));
     assert!(!has_keyboard(&h, "Trust and remember"));
 }
@@ -11141,6 +11164,7 @@ fn the_host_key_card_fits_a_small_window() {
         known_types: vec!["ssh-rsa".into()],
         changed: true,
         forgotten: false,
+        unread: false,
     }));
     let size = egui::vec2(560.0, 380.0);
     let mut h = Harness::builder()
@@ -12761,6 +12785,7 @@ fn the_file_browser_host_key_question_fits_a_small_window() {
         known_types: Vec::new(),
         changed: false,
         forgotten: false,
+        unread: false,
     }));
     let mut h = Harness::builder()
         .with_size(egui::vec2(560.0, 380.0))

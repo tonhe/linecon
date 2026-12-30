@@ -14,6 +14,18 @@ pub enum HostKeyLookup {
     Changed,
 }
 
+/// What there is to say about a key that a server offers.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct HostKeyFacts {
+    pub found: HostKeyLookup,
+    /// As `HostKeyStore::known_types`.
+    pub known_types: Vec<String>,
+    /// As `HostKeyStore::forgotten`.
+    pub forgotten: bool,
+    /// The keys could not all be read, so the rest may leave something out.
+    pub unread: bool,
+}
+
 pub trait HostKeyStore: Send + Sync {
     /// What `check` would say from memory alone. The engine thread asks this one, so it must
     /// not read a file or wait. `Unknown` means that `check` has to be asked.
@@ -33,6 +45,17 @@ pub trait HostKeyStore: Send + Sync {
     /// the next one is asked about even where a new host would not be.
     fn forgotten(&self, _host: &str, _port: i32) -> bool {
         false
+    }
+    /// All of the above about one key. A store that can fail to read its keys has to say so here.
+    fn facts(&self, host: &str, port: i32, key_type: &str, key: &str) -> HostKeyFacts {
+        // First, as the others read what is remembered again.
+        let found = self.check(host, port, key_type, key);
+        HostKeyFacts {
+            found,
+            known_types: self.known_types(host, port),
+            forgotten: self.forgotten(host, port),
+            unread: false,
+        }
     }
 }
 
@@ -95,7 +118,8 @@ type Keys = HashMap<(String, i32, String), String>;
 struct Known {
     keys: Keys,
     forgotten: BTreeSet<(String, i32)>,
-    /// Goes up with every change in memory, so that a slow read can tell that it is out of date.
+    /// Goes up with every change and every read that is done, so that a slow read can tell that
+    /// it is out of date.
     generation: u64,
 }
 
@@ -378,7 +402,7 @@ impl KnownHostsFile {
     /// Every remembered key, including those another process remembered since, sorted by
     /// host, port and type.
     pub fn entries(&self) -> Vec<RememberedKey> {
-        let known = self.reread();
+        let (known, _) = self.reread();
         let mut list: Vec<RememberedKey> = known
             .keys
             .iter()
@@ -414,29 +438,38 @@ impl KnownHostsFile {
     }
 
     /// Picks up keys another process remembered since this one last looked, and which
-    /// hosts are marked as forgotten now.
-    fn reread(&self) -> MutexGuard<'_, Known> {
-        self.merge(|known, on_disk| known.keys.extend(on_disk))
+    /// hosts are marked as forgotten now. Also returns whether the file could be read.
+    fn reread(&self) -> (MutexGuard<'_, Known>, bool) {
+        self.merge(|in_memory, on_disk| in_memory != Some(on_disk))
     }
 
-    /// Reads the file, and has `keys` take in the keys it holds. `known` is free during the
-    /// read: the engine thread needs it, and the disk can be slow to answer.
-    fn merge(&self, keys: impl Fn(&mut Known, Keys)) -> MutexGuard<'_, Known> {
+    /// Reads the file, and puts the keys in memory that `takes` wants, given the one in memory
+    /// and the one read. `known` is free during the read: the engine thread needs it, and the
+    /// disk can be slow to answer. Also returns whether the file could be read.
+    fn merge(
+        &self,
+        takes: impl Fn(Option<&String>, &String) -> bool,
+    ) -> (MutexGuard<'_, Known>, bool) {
         loop {
             let before = self.known.lock().unwrap().generation;
             let on_disk = Self::read(&self.path);
             let mut known = self.known.lock().unwrap();
-            let Ok(on_disk) = on_disk else {
-                return known;
+            let Ok(mut on_disk) = on_disk else {
+                return (known, false);
             };
-            // What was read can be older than what is in memory now.
-            if known.generation != before {
+            on_disk
+                .keys
+                .retain(|id, key| takes(known.keys.get(id), key));
+            let news = !on_disk.keys.is_empty() || on_disk.forgotten != known.forgotten;
+            // What was read can be older than what is in memory now. That matters only if they
+            // differ: two slow reads would otherwise make each other start again.
+            if news && known.generation != before {
                 continue;
             }
             known.generation += 1;
             known.forgotten = on_disk.forgotten;
-            keys(&mut known, on_disk.keys);
-            return known;
+            known.keys.extend(on_disk.keys);
+            return (known, true);
         }
     }
 
@@ -456,11 +489,7 @@ impl HostKeyStore for KnownHostsFile {
 
     fn refresh(&self) {
         // A key in memory stays: it can be one that was accepted here and could not be saved.
-        drop(self.merge(|known, on_disk| {
-            for (id, key) in on_disk {
-                known.keys.entry(id).or_insert(key);
-            }
-        }));
+        drop(self.merge(|in_memory, _| in_memory.is_none()));
     }
 
     fn check(&self, host: &str, port: i32, key_type: &str, key: &str) -> HostKeyLookup {
@@ -468,18 +497,45 @@ impl HostKeyStore for KnownHostsFile {
         match self.recall(host, port, key_type, key) {
             HostKeyLookup::Unknown => {
                 let id = (host.to_string(), port, key_type.to_string());
-                lookup(self.reread().keys.get(&id), key)
+                lookup(self.reread().0.keys.get(&id), key)
             }
             found => found,
         }
     }
 
     fn known_types(&self, host: &str, port: i32) -> Vec<String> {
-        types_for(&self.reread().keys, host, port)
+        types_for(&self.reread().0.keys, host, port)
     }
 
     fn forgotten(&self, host: &str, port: i32) -> bool {
-        self.reread().forgotten.contains(&(host.to_string(), port))
+        self.reread()
+            .0
+            .forgotten
+            .contains(&(host.to_string(), port))
+    }
+
+    /// From one read of the file, so that a disk that comes and goes cannot give half an answer.
+    fn facts(&self, host: &str, port: i32, key_type: &str, key: &str) -> HostKeyFacts {
+        let recalled = self.recall(host, port, key_type, key);
+        if recalled == HostKeyLookup::Match {
+            return HostKeyFacts {
+                found: recalled,
+                known_types: Vec::new(),
+                forgotten: false,
+                unread: false,
+            };
+        }
+        let (known, read) = self.reread();
+        let id = (host.to_string(), port, key_type.to_string());
+        HostKeyFacts {
+            found: match recalled {
+                HostKeyLookup::Unknown => lookup(known.keys.get(&id), key),
+                found => found,
+            },
+            known_types: types_for(&known.keys, host, port),
+            forgotten: known.forgotten.contains(&(host.to_string(), port)),
+            unread: !read,
+        }
     }
 
     fn store(&self, host: &str, port: i32, key_type: &str, key: &str) {
@@ -1055,6 +1111,66 @@ mod forget_tests {
         assert_eq!(
             store.recall("sw1", 22, "ssh-ed25519", "b"),
             HostKeyLookup::Match
+        );
+    }
+
+    /// The settings and a lookup can read a slow file at the same time. Neither has to read it
+    /// again when it holds nothing that is not in memory.
+    #[cfg(unix)]
+    #[test]
+    fn a_slow_read_that_agrees_with_memory_is_not_repeated() {
+        let path = temp("read-once");
+        let text = "sw1 22 ssh-ed25519 a\n";
+        fs::write(&path, text).unwrap();
+        let store = std::sync::Arc::new(KnownHostsFile::open(&path).unwrap());
+        let (tx, rx) = std::sync::mpsc::channel();
+        let (mut pipe, reader) = stuck(&path, {
+            let store = store.clone();
+            move || {
+                let _ = tx.send(store.entries());
+            }
+        });
+        fs::remove_file(&path).unwrap();
+        fs::write(&path, text).unwrap();
+        assert_eq!(store.entries().len(), 1);
+        // A second read of this one would wait for good.
+        fs::remove_file(&path).unwrap();
+        let made = std::process::Command::new("mkfifo").arg(&path).status();
+        assert!(made.unwrap().success());
+        pipe.write_all(text.as_bytes()).unwrap();
+        drop(pipe);
+        let listed = rx.recv_timeout(std::time::Duration::from_secs(5));
+        if listed.is_err() {
+            drop(fs::OpenOptions::new().write(true).open(&path).unwrap());
+        }
+        reader.join().unwrap();
+        assert_eq!(
+            listed.expect("the file was read again"),
+            [entry("sw1", 22, "ssh-ed25519", "a")]
+        );
+    }
+
+    /// What a slow read brings is older than a read that began later and is done, even when
+    /// that one found nothing new.
+    #[cfg(unix)]
+    #[test]
+    fn a_slow_read_does_not_undo_a_later_one() {
+        let path = temp("later-read");
+        let text = "sw1 22 ssh-ed25519 a\n";
+        fs::write(&path, text).unwrap();
+        let store = std::sync::Arc::new(KnownHostsFile::open(&path).unwrap());
+        let (mut pipe, reader) = stuck(&path, {
+            let store = store.clone();
+            move || store.entries()
+        });
+        fs::remove_file(&path).unwrap();
+        fs::write(&path, text).unwrap();
+        assert_eq!(store.entries().len(), 1);
+        pipe.write_all(b"sw1 22 ssh-ed25519 b\n").unwrap();
+        drop(pipe);
+        assert_eq!(
+            reader.join().unwrap(),
+            [entry("sw1", 22, "ssh-ed25519", "a")]
         );
     }
 

@@ -35,6 +35,8 @@ pub(super) fn host_key_heading(
         (format!("Different key type for {who}"), chrome.danger)
     } else if key.forgotten {
         (format!("Forgotten host key for {who}"), chrome.warning)
+    } else if key.unread {
+        (format!("Unchecked host key for {who}"), chrome.warning)
     } else {
         (format!("New host key for {who}"), chrome.warning)
     }
@@ -76,6 +78,13 @@ pub(super) fn host_key_details(
         ui.label(
             "Its remembered key was removed in settings. Check this fingerprint with the device \
              before trusting it.",
+        );
+    }
+    if key.unread {
+        ui.label(
+            "The file with the remembered host keys could not be read, so this host may have a \
+             saved key that is not shown here. Check this fingerprint with the device before \
+             trusting it.",
         );
     }
     ui.add_space(4.0);
