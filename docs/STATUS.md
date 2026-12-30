@@ -13,6 +13,7 @@
 - The Snippets tab says what a snippet is and how to run one when it is empty, and how commands are sent once there are some. Entries are separated, Delete is a quiet × on the name row with an Undo for a few seconds, and New puts the keyboard in the new snippet's name with its text selected (#143, #144).
 
 - The sidebar right-click menu shows F2 on Rename and Del on Delete, says "Copy session" / "Copy folder" and "Paste session" / "Paste here", puts an ellipsis on the two export items, and reads "Session Settings" or "Folder Settings" like the View menu (#137).
+- With a folder and a row inside it both marked, the delete question names the folder and counts what is in it.
 - Bigger Text, Smaller Text and Reset Text Size in the View menu and the command palette change the terminal text size of the window for this run: Command with +, - and 0 on macOS, Ctrl+Shift with +, - and 0 elsewhere, and Command or Ctrl with the mouse wheel over a pane. The saved size is not changed (#207).
 
 - Serial: data bits is a row of choices (5 to 8) like parity, and a new Stop bits row offers 1, 1.5 and 2 (default 1). It inherits from folders and global settings. Old session files load as before (#140, #141).
@@ -118,6 +119,8 @@
 - A disconnected session is no longer counted or named in a broadcast paste. A paste made into a disconnected pane says so: it names how many other panes get it, or that it goes nowhere. A snippet run in a disconnected pane says it was not sent to it. (#818)
 - After "Stop retrying" the card says auto reconnect stopped for the tab, and its buttons wrap onto a second row in a narrow pane (#267, #268).
 - While the window is minimized or covered, sessions still reconnect, agent input still reaches its pane, changes are still saved and update checks still finish (#601).
+- Closing a minimized or covered window, from the taskbar for example, asks about connected sessions and unsaved settings like the window's own close button. The window opens again to show the question. (#1040)
+- On macOS the menu bar works while the window is minimized. Quit quits, and any other command opens the window and runs there. (#1041)
 - Edit has "Reset Terminal" (also in the palette and the terminal menu, Cmd+Option+R on a Mac, Ctrl+Shift+Alt+R elsewhere). It puts character sets, modes, colours, the cursor and tab stops back to the start and clears the screen, keeps the scrollback and sends nothing to the device (#702).
 - Telnet and raw sessions show a small "not encrypted" tag on their tab (and in the pane header of a split). Hovering it says everything on the session, passwords too, crosses the network in clear. It takes no terminal rows and changes no behaviour. SSH and serial show nothing new (#701).
 - Edit has "Clear Scrollback" and "Clear Screen and Scrollback" (also in the palette), with no shortcut. They empty the pane locally, send nothing to the device and leave the log alone (#246).
@@ -252,6 +255,7 @@
 - The update question, offer and restart notice are a strip across the top of the window in front, above the terminal, which moves down while it shows. It no longer covers the first lines of output (#153).
 - Each update notice draws its usual choice in the accent colour (Update, Restart now, Check automatically). When Update shows, Open download page is a quieter link (#154).
 - An update notice has Skip this version. Checks at startup stop offering that version, but a newer one is still offered, and so is the skipped one when you choose Check for updates (#155).
+- The keyboard stays where it was on a question, and on the disconnected bar, when the update notice appears or goes away.
 - Choosing Later on a ready update leaves Restart to Update at the right of the menu bar, or at the top of the app menu on macOS. It and Check for Updates bring back the ready card instead of checking again (#156).
 - An update offer has a What's new link to the release notes. It, and Open download page while Update is on offer, leave the offer open (#159).
 - Global settings has "Check for updates when linecon0 starts". Ticking or unticking it also answers the first run question, which now says the choice can be changed there (#157).
@@ -350,6 +354,7 @@
 - The "Open ... again" offer stays until it is used or linecon quits, skips sessions already open, and is also File > Reopen Last Sessions and a palette command (greyed or hidden when nothing is left) (#245).
 - Next Tab, Next Pane, Previous Pane and Copy are greyed in the menus when there is nothing for them to act on (#173).
 - A file transfer running in a tab you are not looking at shows its percent on that tab, and in the all-tabs list (#226).
+- A download holds its file name from the moment it starts, so the same name downloaded from two tabs, or asked for twice in one, gives two files such as `startup.cfg` and `startup (1).cfg`. The download folder is looked at by the transfer's own thread, so a folder on a network drive that has stopped answering does not freeze the window (#953).
 - A running transfer reads like `Downloading 393.2 MB of 1.9 GB (20%), 4.1 MB/s, about 6 min left`, and the bar animates when the size is not known (#214).
 - A transfer also shows on its session's row in the sidebar, and a transfer that ends in a tab you are not looking at reads `transfer done` or `transfer failed` there until you look (#226).
 - Choosing a file with Upload while the file browser is asking a question no longer replaces that question: it says to answer first, as a dropped file does.

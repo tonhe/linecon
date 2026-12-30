@@ -24,15 +24,14 @@ import time
 
 import steps as steps_module
 from fake_device import FakeDevice
+from mac_app import RETURN, USER_SETTINGS, chord, code, connect, diagnose, run, start, typed
 from steps import Unusable
 import local_sshd
 
 SENTINEL = "stale-clipboard-value"
 BLOCK = ["alpha beta gamma", "delta epsilon"]
-RETURN, ESCAPE = 36, 53
+ESCAPE = 53
 
-# Where a copy that is not portable would keep its settings. A run must not create it.
-USER_SETTINGS = os.path.expanduser("~/Library/Application Support/linecon")
 # The user's own OpenSSH known hosts. linecon keeps its own, so a run must not change this.
 USER_KNOWN_HOSTS = os.path.expanduser("~/.ssh/known_hosts")
 
@@ -96,38 +95,6 @@ tell application "System Events"
   end tell
 end tell
 """
-
-run = {}
-
-
-class Missing(RuntimeError):
-    """System Events could not find the element a script named (error -1719). Access is
-    fine, or it would have said so: the menu item or window is not there (yet)."""
-
-
-def events(script):
-    done = subprocess.run(
-        ["osascript", "-e", f'tell application "System Events" to {script}'],
-        capture_output=True, text=True,
-    )
-    if done.returncode != 0:
-        if "-1719" in done.stderr:
-            raise Missing(done.stderr.strip()[:300])
-        if "assistive" in done.stderr or "-25211" in done.stderr:
-            raise Unusable("this shell has no Accessibility access, so it cannot press keys")
-        raise RuntimeError(f"System Events refused {script!r}: {done.stderr.strip()}")
-
-
-def typed(text):
-    events(f'keystroke "{text}"')
-
-
-def code(number, using=None):
-    events(f"key code {number}" + (f" using {using}" if using else ""))
-
-
-def chord(letter, using):
-    events(f'keystroke "{letter}" using {using}')
 
 
 def set_clipboard(text):
@@ -286,15 +253,6 @@ def drag(x_from, x_to, y):
     post(Quartz.kCGEventLeftMouseUp, x_to, y)
 
 
-def connect(url):
-    """Opens the finder with Command+K and types a URL."""
-    chord("k", "command down")
-    time.sleep(1)
-    typed(url)
-    time.sleep(0.5)
-    code(RETURN)
-
-
 def close_tab():
     chord("w", "command down")
     time.sleep(1)
@@ -343,7 +301,7 @@ def ssh_checks(c, sshd, user):
     url = f"ssh://{user}@127.0.0.1:{sshd.port}"
 
     # Cancel on the card stops the connection: the server never sees a login.
-    connect(url)
+    connect(url, c.steps)
     c.shows("an unknown host key shows its card", "New host key")
     c.press("Cancel")
     c.shows("cancelling the host key card ends the session", "Session ended")
@@ -352,13 +310,13 @@ def ssh_checks(c, sshd, user):
     c.gone("closing the ended session's tab", "Session ended")
 
     # Connect once: the next connection asks again, so nothing was stored.
-    connect(url)
+    connect(url, c.steps)
     c.shows("the card shows again before connect once", "New host key")
     c.press("Connect once")
     c.shows("connect once goes on to the password prompt", "password")
     close_tab()
     c.gone("closing the prompt's tab", "password")
-    connect(url)
+    connect(url, c.steps)
     c.shows("connect once stores no key", "New host key")
 
     # Trust and remember, then the password prompt: cancel it, then type the throwaway password.
@@ -371,7 +329,7 @@ def ssh_checks(c, sshd, user):
             f"{accepted(sshd) - before} new logins")
     close_tab()
     c.gone("closing the cancelled prompt's tab", "Session ended")
-    connect(url)
+    connect(url, c.steps)
     c.shows("the password prompt shows before typing", "password")
     for ch in sshd.password:
         typed(ch)
@@ -385,7 +343,7 @@ def ssh_checks(c, sshd, user):
     close_tab()
 
     # The key was remembered: no card, and the connection goes on to the password prompt.
-    connect(url)
+    connect(url, c.steps)
     c.shows("a remembered host key goes straight to the password prompt", "password")
     again = [t for t in c.window.texts() if "new host key" in t.lower()]
     c.check("a remembered host key shows no card", not again, "no card", f"{again[:1]}")
@@ -497,21 +455,17 @@ def run_once(binary, steps):
         except Exception as e:
             raise Unusable(f"sshd does not run here: {e}")
 
-        app = subprocess.Popen([exe])
+        app = start(exe, steps)
         window = Window(app.pid)
         c = Checks(steps, window)
-        time.sleep(8)
-        c.check("the window opens", app.poll() is None, "the program running", f"it exited with {app.returncode}")
-        events(f"set frontmost of (first process whose unix id is {app.pid}) to true")
-        time.sleep(1)
 
         # A connection to a closed port shows its error, readable by a screen reader.
-        connect(f"raw://127.0.0.1:{closed_port()}")
+        connect(f"raw://127.0.0.1:{closed_port()}", steps)
         c.shows("a refused connection shows its reason", "refus")
         close_tab()
 
         # Mouse selection against a known block of text.
-        connect(f"raw://127.0.0.1:{device.port}")
+        connect(f"raw://127.0.0.1:{device.port}", steps)
         c.check("the raw session connects", device.connected.wait(20), "a connection within 20 s", "none")
         time.sleep(2)
         g = grid(window, device)
@@ -561,6 +515,10 @@ def run_once(binary, steps):
         ssh_checks(c, sshd, user)
         if len(sys.argv) > 2:
             steps_module.screenshot(os.path.abspath(sys.argv[2]))
+    except Exception:
+        if app:
+            diagnose(app, steps)
+        raise
     finally:
         sshd.stop()
         if run["made_user"]:

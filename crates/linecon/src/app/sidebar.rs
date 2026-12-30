@@ -1175,11 +1175,17 @@ impl App {
         ui.data_mut(|d| d.insert_temp(states_key(), states));
         let mut actions = Vec::new();
         if let Some(id) = self.pending_delete {
-            let (name, is_folder) = match self.config.find(id) {
+            let group = self.group_for(id);
+            // Marked along with the folder that holds it, a row goes with that folder, so the
+            // question names what goes rather than the row Delete was pressed on.
+            let subject = match group[..] {
+                [only] => only,
+                _ => id,
+            };
+            let (name, is_folder) = match self.config.find(subject) {
                 Some(node) => (node.name().to_string(), matches!(node, Node::Folder(_))),
                 None => (String::new(), false),
             };
-            let group = self.group_for(id);
             let mut sessions = 0;
             let mut folders = 0;
             let mut open_now = 0;

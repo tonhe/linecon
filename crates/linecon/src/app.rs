@@ -888,6 +888,8 @@ pub struct App {
     pane_menu_picks: Vec<(usize, PaneId, Command)>,
     /// A close or quit waiting for the answer to "connected sessions will be lost".
     close_ask: Option<CloseAsk>,
+    /// Chosen from the macOS menu bar while the window was hidden, to run in the next frame.
+    menu_waiting: Vec<Command>,
     /// Set once a quit is decided, so the window's close request goes through.
     quitting: bool,
     last_focus: Option<egui::Id>,
@@ -1334,6 +1336,7 @@ impl App {
             closing: Vec::new(),
             pane_menu_picks: Vec::new(),
             close_ask: None,
+            menu_waiting: Vec::new(),
             quitting: false,
             last_focus: None,
             tree_row_focused: false,
@@ -2936,7 +2939,8 @@ impl App {
 
     /// The work `show_frame` does that is not drawing, for when there is no ui pass because
     /// the window is hidden. Sessions reconnect, agent input reaches its pane, changes are
-    /// saved, bells are answered and update checks finish. Each of these is safe to run twice in
+    /// saved, bells are answered, update checks finish, and closing the window or choosing from
+    /// the macOS menu bar still works. Each of these is safe to run twice in
     /// one frame, which happens when another window keeps the ui pass running.
     pub(crate) fn tick_while_hidden(&mut self, ctx: &egui::Context) {
         if self.repaint.is_none() {
@@ -2965,6 +2969,8 @@ impl App {
         self.ring_bells(ctx);
         self.sync_agent_server(ctx);
         self.poll_imported_passwords();
+        self.window_close_request_while_hidden(ctx);
+        self.poll_native_menu_while_hidden(ctx);
         self.poll_updates();
         self.poll_forgets(ctx);
         self.poll_unsaved_host_key();
