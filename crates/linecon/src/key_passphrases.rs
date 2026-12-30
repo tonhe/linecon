@@ -43,10 +43,19 @@ pub fn remember(path: &str, passphrase: &str) {
 
 /// The passphrase that opened this key, if the file has not changed since.
 pub fn recall(path: &str) -> Option<Zeroizing<String>> {
+    let is_known = |known: &Option<HashMap<String, Entry>>| {
+        known.as_ref().is_some_and(|map| map.contains_key(path))
+    };
+    if !is_known(&KNOWN.lock().unwrap()) {
+        return None;
+    }
+    // Looked at without the lock: a share that has stopped answering must not hold up every
+    // other key.
+    let now = stamp(path);
     let mut known = KNOWN.lock().unwrap();
     let map = known.as_mut()?;
     let entry = map.get(path)?;
-    if stamp(path) != Some((entry.size, entry.modified)) {
+    if now != Some((entry.size, entry.modified)) {
         map.remove(path);
         return None;
     }
