@@ -235,6 +235,8 @@ pub struct Sftp {
     session: Session,
     framer: Framer,
     next_id: u32,
+    /// Why the connection can no longer be used, once that is so.
+    lost: Option<String>,
 }
 
 impl Sftp {
@@ -256,6 +258,7 @@ impl Sftp {
             session,
             framer: Framer::default(),
             next_id: 1,
+            lost: None,
         };
         sftp.wait_ready(auth)?;
         let mut init = Vec::new();
@@ -317,7 +320,21 @@ impl Sftp {
         self.session.send(&packet);
     }
 
+    /// Why the connection can no longer be used: it closed, stopped answering or
+    /// answered out of turn. Every later request fails, so a new `Sftp` is needed.
+    pub fn lost(&self) -> Option<&str> {
+        self.lost.as_deref()
+    }
+
     fn read_packet(&mut self) -> io::Result<(u8, Vec<u8>)> {
+        let packet = self.next_packet();
+        if let Err(e) = &packet {
+            self.lost = Some(e.to_string());
+        }
+        packet
+    }
+
+    fn next_packet(&mut self) -> io::Result<(u8, Vec<u8>)> {
         loop {
             if let Some(packet) = self.framer.next()? {
                 return Ok(packet);
@@ -347,6 +364,12 @@ impl Sftp {
 
     /// Sends a request and returns the reply matching its id.
     fn request(&mut self, kind: u8, build: impl FnOnce(&mut Vec<u8>)) -> io::Result<(u8, Vec<u8>)> {
+        if let Some(reason) = &self.lost {
+            return Err(io::Error::new(
+                io::ErrorKind::ConnectionAborted,
+                reason.clone(),
+            ));
+        }
         let id = self.next_id;
         self.next_id = self.next_id.wrapping_add(1);
         let mut body = Vec::new();
@@ -356,7 +379,9 @@ impl Sftp {
         let (reply, body) = self.read_packet()?;
         let mut reader = Reader(&body);
         if reader.u32()? != id {
-            return Err(bad("reply to the wrong request"));
+            let e = bad("reply to the wrong request");
+            self.lost = Some(e.to_string());
+            return Err(e);
         }
         let rest = reader.0.to_vec();
         Ok((reply, rest))
