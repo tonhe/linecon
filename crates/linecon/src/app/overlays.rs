@@ -1565,6 +1565,15 @@ impl App {
         let Some(skip_existing) = decision else {
             return;
         };
+        // Why another file picked with this one failed stays up after the answer.
+        let earlier = self.error.take();
+        self.answer_pending_import(skip_existing);
+        if self.error.is_none() {
+            self.error = earlier;
+        }
+    }
+
+    fn answer_pending_import(&mut self, skip_existing: bool) {
         let (mut result, existing) = match self.pending_import.pop_front() {
             Some(PendingImport::Found(result, existing)) => (result, existing),
             Some(PendingImport::Export { text, .. }) => {
