@@ -15,6 +15,7 @@ use linecon_engine::{HostKeyPrompt, HostKeyVerdict, Prompt};
 
 use zeroize::Zeroizing;
 
+use crate::key_passphrases::Stamp;
 use crate::openssh_keys::Prepared;
 use crate::pane::{
     auto_answer_kind, is_key_prompt, key_prompt, PasswordLookup, Repaint, KEY_PASSPHRASE_WRONG,
@@ -46,20 +47,89 @@ pub fn safe_local_name(name: &str) -> Option<String> {
     Some(clean)
 }
 
-/// Finds a name that does not overwrite anything already there.
-pub fn unused_path(dir: &Path, name: &str) -> PathBuf {
-    let candidate = dir.join(name);
-    if !candidate.exists() {
-        return candidate;
-    }
+/// `name`, then `name (1)`, `name (2)` and so on, keeping the extension.
+fn numbered(name: &str) -> impl Iterator<Item = String> + '_ {
     let (stem, extension) = match name.rsplit_once('.') {
         Some((stem, extension)) if !stem.is_empty() => (stem, format!(".{extension}")),
         _ => (name, String::new()),
     };
-    (1..)
-        .map(|n| dir.join(format!("{stem} ({n}){extension}")))
-        .find(|p| !p.exists())
-        .expect("an unused name exists")
+    std::iter::once(name.to_string()).chain((1..).map(move |n| format!("{stem} ({n}){extension}")))
+}
+
+/// Whether anything is at `path`, a link that leads nowhere included.
+fn is_taken(path: &Path) -> bool {
+    path.symlink_metadata().is_ok()
+}
+
+/// A file being downloaded, and the name it gets once it is whole.
+struct Unfinished {
+    file: File,
+    part: PathBuf,
+    local: PathBuf,
+}
+
+impl Unfinished {
+    /// Gives the whole file its name, or the next free one if something else took it since.
+    /// If that fails the file stays under its `.part` name, and the error says so.
+    fn finish(self, dir: &Path, name: &str) -> io::Result<PathBuf> {
+        drop(self.file);
+        name_finished(&self.part, self.local, dir, name).map_err(|e| {
+            io::Error::other(format!(
+                "The file was downloaded but couldn't be renamed. It's saved as {}. ({e})",
+                self.part.display()
+            ))
+        })
+    }
+}
+
+/// Moves `part` to `local`, or to the next of `name`'s numbered names that is free. If it
+/// fails, `part` is still there.
+fn name_finished(part: &Path, local: PathBuf, dir: &Path, name: &str) -> io::Result<PathBuf> {
+    if !is_taken(&local) {
+        std::fs::rename(part, &local)?;
+        return Ok(local);
+    }
+    // Its own empty `.part` file holds the new name until the whole file has it.
+    let next = start_file(dir, name)?;
+    drop(next.file);
+    let renamed = std::fs::rename(part, &next.local);
+    let _ = std::fs::remove_file(&next.part);
+    renamed.map(|()| next.local)
+}
+
+/// Starts a file in `dir` under the first of `name`'s numbered names that is free. The
+/// `.part` file holds the name, so another tab or another linecon0 can't take it meanwhile.
+fn start_file(dir: &Path, name: &str) -> io::Result<Unfinished> {
+    for name in numbered(name) {
+        let part = dir.join(format!("{name}.part"));
+        let file = match File::create_new(&part) {
+            Ok(file) => file,
+            Err(e) if e.kind() == io::ErrorKind::AlreadyExists => continue,
+            Err(e) => return Err(e),
+        };
+        // Looked at only now that the name is held: a download that held it before has
+        // its finished file in place.
+        let local = dir.join(name);
+        if !is_taken(&local) {
+            return Ok(Unfinished { file, part, local });
+        }
+        drop(file);
+        std::fs::remove_file(&part)?;
+    }
+    unreachable!("the numbers don't run out")
+}
+
+/// Makes a folder in `dir` under the first of `name`'s numbered names that is free.
+fn start_folder(dir: &Path, name: &str) -> io::Result<PathBuf> {
+    for name in numbered(name) {
+        let local = dir.join(name);
+        match std::fs::create_dir(&local) {
+            Ok(()) => return Ok(local),
+            Err(e) if e.kind() == io::ErrorKind::AlreadyExists => {}
+            Err(e) => return Err(e),
+        }
+    }
+    unreachable!("the numbers don't run out")
 }
 
 #[derive(Debug, Clone)]
@@ -99,16 +169,42 @@ pub struct State {
     /// How the last transfer ended, `true` for done, until its tab is looked at.
     pub transfer_result: Option<bool>,
     pub question: Option<Question>,
+    /// Uploads held back because the device already has the file. Asked about one by one.
+    pub would_replace: Vec<Replacement>,
+}
+
+/// An upload that would replace a file on the device.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Replacement {
+    pub local: PathBuf,
+    pub remote: String,
 }
 
 enum Command {
     List(String),
-    Download { remote: String, local: PathBuf },
-    DownloadFolder { remote: String, local: PathBuf },
-    Upload { local: PathBuf, remote: String },
+    /// `into` is only looked at by the worker: it can be a network drive that has gone away.
+    Download {
+        remote: String,
+        into: PathBuf,
+        name: String,
+    },
+    DownloadFolder {
+        remote: String,
+        into: PathBuf,
+        name: String,
+    },
+    Upload {
+        local: PathBuf,
+        remote: String,
+        /// The person agreed to replace what is there.
+        replace: bool,
+    },
     Mkdir(String),
     Rename(String, String),
-    Delete { path: String, is_dir: bool },
+    Delete {
+        path: String,
+        is_dir: bool,
+    },
 }
 
 /// Handle owned by the window. Dropping it ends the worker and the connection.
@@ -127,7 +223,7 @@ pub struct SftpPane {
     pub host: String,
     /// The session's name, for questions that say which device they are about.
     pub device: String,
-    pub confirm_overwrite: Option<PathBuf>,
+    pub confirm_overwrite: Option<Replacement>,
     /// Closing was asked for while a transfer runs; waiting for the answer.
     pub confirm_close: bool,
     /// What the path box holds while it is being typed in.
@@ -156,8 +252,11 @@ struct WindowAuth {
     repaint: Repaint,
     password: Option<PasswordLookup>,
     tried_password: bool,
-    /// The login's key file, and the passphrase saved for it with the login.
+    /// The login's key file.
     key_path: String,
+    /// That file as it was just before it was read.
+    key_stamp: Option<Stamp>,
+    /// The passphrase saved for it with the login.
     key_passphrase: Option<PasswordLookup>,
     tried_key: bool,
     /// The passphrase that opened the key or was last typed for it: sent first when PuTTY
@@ -202,7 +301,8 @@ impl WindowAuth {
         }
         let path = self.key_path.clone();
         let mut from_saved = false;
-        let mut passphrase = crate::key_passphrases::recall(&path);
+        self.key_stamp = crate::key_passphrases::stamp(&path);
+        let mut passphrase = crate::key_passphrases::recall(&path, self.key_stamp);
         if passphrase.is_none() {
             passphrase = self.key_passphrase.as_ref().and_then(|lookup| lookup());
             from_saved = passphrase.is_some();
@@ -234,6 +334,8 @@ impl WindowAuth {
                     passphrase = Some(Zeroizing::new(
                         answers.into_iter().next().unwrap_or_default(),
                     ));
+                    // The file is read again, and may have changed while the question was open.
+                    self.key_stamp = crate::key_passphrases::stamp(&path);
                 }
                 _ => return Err("no passphrase was given for the key".to_string()),
             }
@@ -282,7 +384,7 @@ impl Auth for WindowAuth {
                 let known = self
                     .key_candidate
                     .clone()
-                    .or_else(|| crate::key_passphrases::recall(&self.key_path))
+                    .or_else(|| crate::key_passphrases::recall(&self.key_path, self.key_stamp))
                     .or_else(|| self.key_passphrase.as_ref().and_then(|lookup| lookup()));
                 if let Some(passphrase) = known {
                     let answer = vec![passphrase.to_string()];
@@ -343,6 +445,7 @@ impl SftpPane {
                     password,
                     tried_password: false,
                     key_path,
+                    key_stamp: None,
                     key_passphrase,
                     tried_key: false,
                     key_candidate: None,
@@ -439,9 +542,10 @@ impl SftpPane {
     pub fn download(&self, name: &str, into: &Path) {
         let remote = sftp::join(&self.current_path(), name);
         match safe_local_name(name) {
-            Some(local) => self.send(Command::Download {
+            Some(name) => self.send(Command::Download {
                 remote,
-                local: unused_path(into, &local),
+                into: into.to_path_buf(),
+                name,
             }),
             None => {
                 self.state.lock().unwrap().error =
@@ -454,9 +558,10 @@ impl SftpPane {
     pub fn download_folder(&self, name: &str, into: &Path) {
         let remote = sftp::join(&self.current_path(), name);
         match safe_local_name(name) {
-            Some(local) => self.send(Command::DownloadFolder {
+            Some(name) => self.send(Command::DownloadFolder {
                 remote,
-                local: unused_path(into, &local),
+                into: into.to_path_buf(),
+                name,
             }),
             None => {
                 self.state.lock().unwrap().error =
@@ -465,18 +570,36 @@ impl SftpPane {
         }
     }
 
+    /// Where a local file goes in the folder being shown.
+    fn remote_for(&self, local: &Path) -> Option<String> {
+        let name = local.file_name()?.to_str()?;
+        Some(sftp::join(&self.current_path(), name))
+    }
+
+    /// Uploads into the folder being shown. A file already there is left alone, and the
+    /// panel asks about it.
     pub fn upload(&self, local: &Path) {
-        let Some(name) = local.file_name().and_then(|n| n.to_str()) else {
+        let Some(remote) = self.remote_for(local) else {
             return;
         };
-        let remote = sftp::join(&self.current_path(), name);
         self.send(Command::Upload {
             local: local.to_path_buf(),
             remote,
+            replace: false,
         });
     }
 
-    /// True if uploading this would replace a file already listed.
+    /// Uploads over the file the person agreed to replace.
+    pub fn replace(&self, replacement: Replacement) {
+        self.send(Command::Upload {
+            local: replacement.local,
+            remote: replacement.remote,
+            replace: true,
+        });
+    }
+
+    /// True if uploading this would replace a file already listed. The list can be old, so
+    /// the upload looks again.
     pub fn would_overwrite(&self, local: &Path) -> bool {
         let Some(name) = local.file_name().and_then(|n| n.to_str()) else {
             return false;
@@ -542,10 +665,30 @@ impl SftpPane {
         }
     }
 
-    pub fn ask_overwrite(&mut self, path: PathBuf) {
+    pub fn ask_overwrite(&mut self, local: PathBuf) {
+        if let Some(remote) = self.remote_for(&local) {
+            self.ask_replace(Replacement { local, remote });
+        }
+    }
+
+    fn ask_replace(&mut self, replacement: Replacement) {
         if !self.question_pending() {
             self.clear_light_forms();
-            self.confirm_overwrite = Some(path);
+            self.confirm_overwrite = Some(replacement);
+        }
+    }
+
+    /// Asks about the next upload that was held back, once no other question is open.
+    pub fn ask_about_held_uploads(&mut self) {
+        if self.question_pending() {
+            return;
+        }
+        let next = {
+            let mut s = self.state.lock().unwrap();
+            (!s.would_replace.is_empty()).then(|| s.would_replace.remove(0))
+        };
+        if let Some(replacement) = next {
+            self.ask_replace(replacement);
         }
     }
 
@@ -599,12 +742,13 @@ fn worker(
     };
     // The key opened, so later tabs on it need not ask.
     if let Some(passphrase) = auth.key_candidate.take() {
-        crate::key_passphrases::remember(&auth.key_path, &passphrase);
+        crate::key_passphrases::remember(&auth.key_path, auth.key_stamp, &passphrase);
     }
     let home = sftp.real_path(".").unwrap_or_else(|_| "/".to_string());
     state.lock().unwrap().connected = true;
     if let Err(e) = refresh(&mut sftp, &state, &home) {
         fail(e.to_string());
+        note_lost(&sftp, &state);
     }
     finish(&state, &repaint);
 
@@ -619,25 +763,39 @@ fn worker(
         let current = state.lock().unwrap().path.clone();
         let result: io::Result<Option<String>> = match command {
             Command::List(path) => refresh(&mut sftp, &state, &path).map(|()| None),
-            Command::Download { remote, local } => {
-                download(&mut sftp, &remote, &local, &state, &cancel, &repaint, None).map(|size| {
-                    state.lock().unwrap().saved_dir = local.parent().map(Path::to_path_buf);
-                    Some(saved_notice(&local, size))
-                })
-            }
-            Command::DownloadFolder { remote, local } => download_folder(
-                &mut sftp, &remote, &local, &state, &cancel, &repaint,
+            Command::Download { remote, into, name } => download(
+                &mut sftp, &remote, &into, &name, &state, &cancel, &repaint, None,
             )
-            .map(|count| {
+            .map(|(local, size)| {
+                state.lock().unwrap().saved_dir = Some(into);
+                Some(saved_notice(&local, size))
+            }),
+            Command::DownloadFolder { remote, into, name } => download_folder(
+                &mut sftp, &remote, &into, &name, &state, &cancel, &repaint,
+            )
+            .map(|(local, count)| {
                 state.lock().unwrap().saved_dir = Some(local.clone());
                 Some(saved_folder_notice(&local, count))
             }),
-            Command::Upload { local, remote } => {
-                upload(&mut sftp, &local, &remote, &state, &cancel, &repaint).and_then(|size| {
-                    refresh(&mut sftp, &state, &current)?;
-                    Ok(Some(uploaded_notice(&remote, size)))
-                })
-            }
+            Command::Upload {
+                local,
+                remote,
+                replace,
+            } => match (!replace).then(|| on_device(&mut sftp, &remote)) {
+                Some(Err(e)) => Err(e),
+                Some(Ok(true)) => {
+                    let held = Replacement { local, remote };
+                    state.lock().unwrap().would_replace.push(held);
+                    // The list being shown is older than the file, so read it again.
+                    refresh(&mut sftp, &state, &current).map(|()| None)
+                }
+                None | Some(Ok(false)) => {
+                    upload(&mut sftp, &local, &remote, &state, &cancel, &repaint).and_then(|size| {
+                        refresh(&mut sftp, &state, &current)?;
+                        Ok(Some(uploaded_notice(&remote, size)))
+                    })
+                }
+            },
             Command::Mkdir(path) => sftp
                 .mkdir(&path)
                 .and_then(|()| refresh(&mut sftp, &state, &current))
@@ -678,7 +836,18 @@ fn worker(
                 }
             }
         }
+        note_lost(&sftp, &state);
         finish(&state, &repaint);
+    }
+}
+
+/// A dead connection is not one to keep using: say so, and let the panel offer to
+/// connect again.
+fn note_lost(sftp: &Sftp, state: &Mutex<State>) {
+    if let Some(reason) = sftp.lost() {
+        let mut s = state.lock().unwrap();
+        s.connected = false;
+        s.error = Some(format!("The connection was lost: {reason}"));
     }
 }
 
@@ -777,15 +946,19 @@ fn refresh(sftp: &mut Sftp, state: &Mutex<State>, path: &str) -> io::Result<()> 
     Ok(())
 }
 
+/// Fetches a file into `dir` as `file_name`, or numbered if that is taken. Returns where it
+/// went and its size.
+#[allow(clippy::too_many_arguments)]
 fn download(
     sftp: &mut Sftp,
     remote: &str,
-    local: &Path,
+    dir: &Path,
+    file_name: &str,
     state: &Mutex<State>,
     cancel: &AtomicBool,
     repaint: &Repaint,
     label: Option<String>,
-) -> io::Result<u64> {
+) -> io::Result<(PathBuf, u64)> {
     let total = sftp.stat(remote)?.size;
     let name = label.unwrap_or_else(|| remote.rsplit('/').next().unwrap_or(remote).to_string());
     state.lock().unwrap().progress = Some(Progress {
@@ -796,17 +969,10 @@ fn download(
         started: Some(std::time::Instant::now()),
     });
     // A partial file must never look like a finished one.
-    let part = local.with_file_name(format!(
-        "{}.part",
-        local
-            .file_name()
-            .and_then(|n| n.to_str())
-            .unwrap_or("download")
-    ));
-    let mut file = File::create(&part)?;
+    let mut unfinished = start_file(dir, file_name)?;
     let mut done = 0u64;
     let result = sftp.download(remote, &mut |chunk: &[u8]| {
-        file.write_all(chunk)?;
+        unfinished.file.write_all(chunk)?;
         done += chunk.len() as u64;
         if let Some(progress) = state.lock().unwrap().progress.as_mut() {
             progress.done = done;
@@ -814,14 +980,11 @@ fn download(
         repaint();
         Ok(!cancel.load(Ordering::SeqCst))
     });
-    drop(file);
     match result {
-        Ok(size) => {
-            std::fs::rename(&part, local)?;
-            Ok(size)
-        }
+        Ok(size) => Ok((unfinished.finish(dir, file_name)?, size)),
         Err(e) => {
-            let _ = std::fs::remove_file(&part);
+            drop(unfinished.file);
+            let _ = std::fs::remove_file(&unfinished.part);
             Err(e)
         }
     }
@@ -861,27 +1024,43 @@ fn walk_remote(
 fn download_folder(
     sftp: &mut Sftp,
     remote: &str,
-    local: &Path,
+    into: &Path,
+    name: &str,
     state: &Mutex<State>,
     cancel: &AtomicBool,
     repaint: &Repaint,
-) -> io::Result<usize> {
+) -> io::Result<(PathBuf, usize)> {
     let (mut dirs, mut files) = (Vec::new(), Vec::new());
-    walk_remote(sftp, remote, local, 0, &mut dirs, &mut files)?;
+    // Paths inside the folder, which is made once the whole tree is known to be fine.
+    walk_remote(sftp, remote, Path::new(""), 0, &mut dirs, &mut files)?;
+    std::fs::create_dir_all(into)?;
+    let local = start_folder(into, name)?;
     for dir in &dirs {
-        std::fs::create_dir_all(dir)?;
+        std::fs::create_dir_all(local.join(dir))?;
     }
     let count = files.len();
-    for (n, (path, target)) in files.iter().enumerate() {
+    for (n, (path, inside)) in files.iter().enumerate() {
         let name = path
             .strip_prefix(remote)
             .unwrap_or(path)
             .trim_start_matches('/');
         let label = format!("{name} ({} of {count})", n + 1);
-        download(sftp, path, target, state, cancel, repaint, Some(label))
-            .map_err(|e| io::Error::new(e.kind(), format!("{path}: {e}")))?;
+        let target = local.join(inside);
+        let dir = target.parent().unwrap_or(&local);
+        let file_name = target.file_name().and_then(|n| n.to_str());
+        download(
+            sftp,
+            path,
+            dir,
+            file_name.unwrap_or("download"),
+            state,
+            cancel,
+            repaint,
+            Some(label),
+        )
+        .map_err(|e| io::Error::new(e.kind(), format!("{path}: {e}")))?;
     }
-    Ok(count)
+    Ok((local, count))
 }
 
 /// One thing to fetch from a folder.
@@ -923,19 +1102,28 @@ fn plan_children(dest: &Path, entries: &[DirEntry]) -> io::Result<Vec<TreeItem>>
     Ok(items)
 }
 
-/// `name`, or `name (1)`, `name (2)` and so on, the way `unused_path` numbers, for the first
+/// `name`, or `name (1)`, `name (2)` and so on, the way `numbered` does, for the first
 /// one whose lower-case form is not in `taken`. The chosen name is added to `taken`.
 fn numbered_unless_taken(name: &str, taken: &mut std::collections::HashSet<String>) -> String {
-    let (stem, extension) = match name.rsplit_once('.') {
-        Some((stem, extension)) if !stem.is_empty() => (stem, format!(".{extension}")),
-        _ => (name, String::new()),
-    };
-    let chosen = std::iter::once(name.to_string())
-        .chain((1..).map(|n| format!("{stem} ({n}){extension}")))
+    let chosen = numbered(name)
         .find(|candidate| !taken.contains(&candidate.to_lowercase()))
         .expect("an unused name exists");
     taken.insert(chosen.to_lowercase());
     chosen
+}
+
+/// Whether the device has something by this name. A server that refuses to say counts as
+/// yes: the cost of asking for no reason is one press.
+fn on_device(sftp: &mut Sftp, remote: &str) -> io::Result<bool> {
+    match sftp.stat(remote) {
+        Err(e) => match e.kind() {
+            io::ErrorKind::NotFound => Ok(false),
+            io::ErrorKind::PermissionDenied | io::ErrorKind::Other => Ok(true),
+            // The connection is gone or no longer makes sense.
+            _ => Err(e),
+        },
+        Ok(_) => Ok(true),
+    }
 }
 
 fn upload(
@@ -1083,6 +1271,7 @@ mod tests {
             password: None,
             tried_password: false,
             key_path: key_path.to_string(),
+            key_stamp: crate::key_passphrases::stamp(key_path),
             key_passphrase: saved.map(|s| -> PasswordLookup { Arc::new(move || Some(s.clone())) }),
             tried_key: false,
             key_candidate: None,
@@ -1097,7 +1286,11 @@ mod tests {
     #[test]
     fn a_key_prompt_takes_the_passphrase_from_this_run_first_then_asks() {
         let path = key_file("run");
-        crate::key_passphrases::remember(&path, "from this run");
+        crate::key_passphrases::remember(
+            &path,
+            crate::key_passphrases::stamp(&path),
+            "from this run",
+        );
         let mut auth = window_auth(&path, Some("saved"));
         let prompt = key_prompt(&path);
         assert_eq!(
@@ -1109,7 +1302,9 @@ mod tests {
             Some(vec!["typed".to_string()])
         );
         // It no longer opened the key, so it is not offered to the next tab.
-        assert!(crate::key_passphrases::recall(&path).is_none());
+        assert!(
+            crate::key_passphrases::recall(&path, crate::key_passphrases::stamp(&path)).is_none()
+        );
         let _ = std::fs::remove_file(path);
     }
 
@@ -1256,13 +1451,109 @@ mod tests {
     fn existing_files_are_not_overwritten() {
         let dir = std::env::temp_dir().join(format!("linecon-unused-{}", std::process::id()));
         std::fs::create_dir_all(&dir).unwrap();
-        assert_eq!(unused_path(&dir, "a.bin"), dir.join("a.bin"));
-        std::fs::write(dir.join("a.bin"), "").unwrap();
-        assert_eq!(unused_path(&dir, "a.bin"), dir.join("a (1).bin"));
-        std::fs::write(dir.join("a (1).bin"), "").unwrap();
-        assert_eq!(unused_path(&dir, "a.bin"), dir.join("a (2).bin"));
-        std::fs::write(dir.join("noext"), "").unwrap();
-        assert_eq!(unused_path(&dir, "noext"), dir.join("noext (1)"));
+        let save = |name: &str| {
+            let started = start_file(&dir, name).unwrap();
+            started.finish(&dir, name).unwrap()
+        };
+        assert_eq!(save("a.bin"), dir.join("a.bin"));
+        assert_eq!(save("a.bin"), dir.join("a (1).bin"));
+        assert_eq!(save("a.bin"), dir.join("a (2).bin"));
+        assert_eq!(save("noext"), dir.join("noext"));
+        assert_eq!(save("noext"), dir.join("noext (1)"));
+        assert_eq!(start_folder(&dir, "noext").unwrap(), dir.join("noext (2)"));
+        assert_eq!(start_folder(&dir, "sub").unwrap(), dir.join("sub"));
+        assert_eq!(start_folder(&dir, "sub").unwrap(), dir.join("sub (1)"));
+        assert_eq!(
+            std::fs::read_dir(&dir).unwrap().count(),
+            8,
+            "a file was left"
+        );
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    /// Something else can take the name while a download runs, the `.part` file of another
+    /// download included.
+    #[test]
+    fn a_finished_download_replaces_nothing() {
+        let dir = std::env::temp_dir().join(format!("linecon-finish-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let mut first = start_file(&dir, "a.bin.part").unwrap();
+        first.file.write_all(b"first").unwrap();
+        let mut second = start_file(&dir, "a.bin").unwrap();
+        second.file.write_all(b"second").unwrap();
+        let first = first.finish(&dir, "a.bin.part").unwrap();
+        let second = second.finish(&dir, "a.bin").unwrap();
+        assert_eq!(std::fs::read(first).unwrap(), b"first");
+        assert_eq!(std::fs::read(second).unwrap(), b"second");
+        assert_eq!(std::fs::read_dir(&dir).unwrap().count(), 2);
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    /// The whole file has arrived by then, so the message says where it is.
+    #[test]
+    fn a_download_that_cannot_get_its_name_says_where_the_file_is() {
+        let dir = std::env::temp_dir().join(format!("linecon-nameless-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let gone = dir.join("gone");
+        let check = |started: Unfinished, dir: &Path, name: &str| {
+            let mut started = started;
+            started.file.write_all(b"whole").unwrap();
+            let part = started.part.clone();
+            let error = started.finish(dir, name).unwrap_err().to_string();
+            assert!(error.contains("was downloaded"), "{error}");
+            assert!(error.contains(&part.display().to_string()), "{error}");
+            assert_eq!(std::fs::read(part).unwrap(), b"whole");
+        };
+        // The name is free, but the file can't be given it.
+        let mut started = start_file(&dir, "a.bin").unwrap();
+        started.local = gone.join("a.bin");
+        check(started, &dir, "a.bin");
+        // The name was taken meanwhile, and no other can be had.
+        let started = start_file(&dir, "b.bin").unwrap();
+        std::fs::write(&started.local, "other").unwrap();
+        check(started, &gone, "b.bin");
+        assert_eq!(std::fs::read(dir.join("b.bin")).unwrap(), b"other");
+        assert_eq!(std::fs::read_dir(&dir).unwrap().count(), 3);
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    /// Windows and macOS see these as one name, so there the second is numbered.
+    #[test]
+    fn names_that_differ_only_in_case_are_both_kept() {
+        let dir = std::env::temp_dir().join(format!("linecon-case-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let mut first = start_file(&dir, "Startup.cfg").unwrap();
+        first.file.write_all(b"first").unwrap();
+        let mut second = start_file(&dir, "startup.CFG").unwrap();
+        second.file.write_all(b"second").unwrap();
+        let first = first.finish(&dir, "Startup.cfg").unwrap();
+        let second = second.finish(&dir, "startup.CFG").unwrap();
+        let mut third = start_file(&dir, "STARTUP.cfg").unwrap();
+        third.file.write_all(b"third").unwrap();
+        let third = third.finish(&dir, "STARTUP.cfg").unwrap();
+        assert_eq!(std::fs::read(first).unwrap(), b"first");
+        assert_eq!(std::fs::read(second).unwrap(), b"second");
+        assert_eq!(std::fs::read(third).unwrap(), b"third");
+        let folder = start_folder(&dir, "Logs").unwrap();
+        assert_ne!(start_folder(&dir, "logs").unwrap(), folder);
+        assert_eq!(std::fs::read_dir(&dir).unwrap().count(), 5);
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    /// A name is held from the moment its download starts, and a finished file that happens
+    /// to end in `.part` is not written over.
+    #[test]
+    fn a_running_download_holds_its_name() {
+        let dir = std::env::temp_dir().join(format!("linecon-held-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let first = start_file(&dir, "a.bin").unwrap();
+        let second = start_file(&dir, "a.bin").unwrap();
+        assert_eq!(first.local, dir.join("a.bin"));
+        assert_eq!(second.local, dir.join("a (1).bin"));
+        assert_ne!(first.part, second.part);
+        std::fs::write(dir.join("b.part"), "kept").unwrap();
+        assert_eq!(start_file(&dir, "b").unwrap().local, dir.join("b (1)"));
+        assert_eq!(std::fs::read(dir.join("b.part")).unwrap(), b"kept");
         std::fs::remove_dir_all(dir).unwrap();
     }
 
@@ -1299,6 +1590,83 @@ mod tests {
         assert!(pane.state.lock().unwrap().question.is_none(), "still asked");
         pane.answer_host_key(HostKeyVerdict::AcceptOnce);
         assert_eq!(taken.try_iter().count(), 1, "answered twice");
+    }
+
+    /// Ports to try sshd on, below the range the system hands out to outgoing connections, so
+    /// one that was free a moment ago is not taken by another test's connection meanwhile.
+    #[cfg(unix)]
+    fn sshd_ports() -> impl Iterator<Item = u16> {
+        use std::sync::atomic::{AtomicU16, Ordering};
+        static NEXT: AtomicU16 = AtomicU16::new(0);
+        let seed = std::process::id() as u16 ^ NEXT.fetch_add(97, Ordering::SeqCst);
+        (0..50u16).map(move |step| 20_000 + seed.wrapping_mul(31).wrapping_add(step * 7) % 10_000)
+    }
+
+    /// Starts sshd from the files in `dir`, on the first of `ports` that it gets. sshd says
+    /// itself when it is listening: a connection that succeeds may have reached something else.
+    #[cfg(unix)]
+    fn start_sshd(dir: &Path, ports: impl Iterator<Item = u16>) -> (std::process::Child, u16) {
+        let start = std::time::Instant::now();
+        for port in ports {
+            std::fs::write(
+                dir.join("conf"),
+                format!(
+                    "Port {port}\nListenAddress 127.0.0.1\nHostKey {}/host\nStrictModes no\n\
+                     UsePAM no\nPasswordAuthentication yes\nPidFile none\n",
+                    dir.display()
+                ),
+            )
+            .unwrap();
+            let mut sshd = std::process::Command::new("/usr/sbin/sshd")
+                .args(["-D", "-e", "-f"])
+                .arg(dir.join("conf"))
+                .stderr(std::fs::File::create(dir.join("log")).unwrap())
+                .spawn()
+                .unwrap();
+            let listening = format!("Server listening on 127.0.0.1 port {port}.");
+            loop {
+                // Read the exit first, so a log read after it is complete.
+                let ended = sshd.try_wait().unwrap().is_some();
+                let log = std::fs::read_to_string(dir.join("log")).unwrap_or_default();
+                if log.contains(&listening) {
+                    return (sshd, port);
+                }
+                if ended {
+                    break;
+                }
+                assert!(start.elapsed().as_secs() < 20, "sshd did not start: {log}");
+                std::thread::sleep(std::time::Duration::from_millis(20));
+            }
+        }
+        // A bad config or key ends sshd too, and only its log tells that from a taken port.
+        let log = std::fs::read_to_string(dir.join("log")).unwrap_or_default();
+        panic!("sshd got none of the ports: {log}");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_port_something_else_holds_is_not_taken_for_sshd() {
+        if !Path::new("/usr/sbin/sshd").exists() {
+            eprintln!("SKIPPED: /usr/sbin/sshd is missing");
+            return;
+        }
+        let dir =
+            std::env::temp_dir().join(format!("linecon-files-sshd-port-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let made = std::process::Command::new("ssh-keygen")
+            .args(["-q", "-t", "ed25519", "-N", "", "-f"])
+            .arg(dir.join("host"))
+            .status()
+            .unwrap();
+        assert!(made.success());
+        let stranger = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let held = stranger.local_addr().unwrap().port();
+        let (mut sshd, port) = start_sshd(&dir, std::iter::once(held).chain(sshd_ports()));
+        let _ = sshd.kill();
+        let _ = sshd.wait();
+        let _ = std::fs::remove_dir_all(&dir);
+        assert_ne!(port, held, "sshd cannot have a port that was already held");
     }
 
     /// An OpenSSH server of our own, reached through something that can hang up on us.
@@ -1344,24 +1712,7 @@ mod tests {
                 .status()
                 .unwrap();
             assert!(made.success());
-            let unused = TcpListener::bind("127.0.0.1:0").unwrap();
-            let sshd_port = unused.local_addr().unwrap().port();
-            drop(unused);
-            std::fs::write(
-                dir.join("conf"),
-                format!(
-                    "Port {sshd_port}\nListenAddress 127.0.0.1\nHostKey {}/host\nStrictModes no\n\
-                     UsePAM no\nPasswordAuthentication yes\nPidFile none\n",
-                    dir.display()
-                ),
-            )
-            .unwrap();
-            let sshd = std::process::Command::new(SSHD)
-                .args(["-D", "-e", "-f"])
-                .arg(dir.join("conf"))
-                .stderr(std::fs::File::create(dir.join("log")).unwrap())
-                .spawn()
-                .unwrap();
+            let (sshd, sshd_port) = start_sshd(&dir, sshd_ports());
             let listener = TcpListener::bind("127.0.0.1:0").unwrap();
             let port = listener.local_addr().unwrap().port();
             let (near_tx, hang_up) = mpsc::channel();
@@ -1371,11 +1722,6 @@ mod tests {
                 port,
                 hang_up,
             };
-            let start = std::time::Instant::now();
-            while TcpStream::connect(("127.0.0.1", sshd_port)).is_err() {
-                assert!(start.elapsed().as_secs() < 20, "sshd did not start");
-                std::thread::sleep(std::time::Duration::from_millis(20));
-            }
             std::thread::spawn(move || {
                 let (near, _) = listener.accept().unwrap();
                 let far = TcpStream::connect(("127.0.0.1", sshd_port)).unwrap();

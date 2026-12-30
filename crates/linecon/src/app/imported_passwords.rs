@@ -120,6 +120,15 @@ impl App {
             self.report_imported_passwords();
             return;
         }
+        if let Some(why) = self.passwords_read_only() {
+            let dropped = self.imported_passwords.ready.len();
+            self.imported_passwords.ready.clear();
+            self.error = Some(format!(
+                "{} This is because {why}.",
+                unsaved_notice(dropped, "not saved")
+            ));
+            return;
+        }
         if self.vault.lock().unwrap().is_locked() {
             if !self.imported_passwords.asked_to_unlock {
                 self.imported_passwords.asked_to_unlock = true;

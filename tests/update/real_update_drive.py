@@ -67,7 +67,7 @@ def main():
         # Releases before the Restart now button say the update starts the next time the
         # program is opened; later ones offer the restart.
         drive.wait("Restart now|next time", 180)
-        restart_button = "restart now" in drive.screen_text().lower()
+        restart_button = drive.on_screen("restart now")
         drive.shot("ready")
         check("it downloaded and verified the update", True)
         mid = version()

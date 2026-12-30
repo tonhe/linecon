@@ -1,7 +1,7 @@
 # Included by PuTTY's own project() call, through CMAKE_PROJECT_INCLUDE. It leaves the vendored
-# sources as they are and renames a few calls in them, so that looking up a forward's host name
-# and asking the SSH agent never hold up the engine thread. See forward_lookup.c and
-# agent_query.c. build.rs checks the objects.
+# sources as they are and renames a few calls in them, so that looking up a forward's host name,
+# reading a key file and asking the SSH agent never hold up the engine thread. See
+# forward_lookup.c, key_load.c and agent_query.c. build.rs checks the objects.
 if(CMAKE_VERSION VERSION_LESS 3.19)
   message(FATAL_ERROR "linecon needs CMake 3.19 or newer, this is ${CMAKE_VERSION}")
 endif()
@@ -18,6 +18,14 @@ function(linecon_forward_lookup)
     name_lookup=linecon_pf_lookup new_connection=linecon_pf_connect)
   linecon_rename_calls(network proxy/proxy.c
     sk_namelookup=linecon_lookup_hook)
+  linecon_rename_calls(sshclient ssh/ssh.c
+    ssh2_userauth_new=linecon_userauth_new ssh1_login_new=linecon_login1_new)
+  linecon_rename_calls(sshclient ssh/userauth2-client.c
+    key_type=linecon_key_type ppk_loadpub_f=linecon_ppk_loadpub
+    ppk_encrypted_f=linecon_ppk_encrypted ppk_load_f=linecon_ppk_load)
+  linecon_rename_calls(sshcommon ssh/login1.c
+    key_type=linecon_key_type rsa1_loadpub_f=linecon_rsa1_loadpub
+    rsa1_encrypted_f=linecon_rsa1_encrypted rsa1_load_f=linecon_rsa1_load)
   foreach(login sshcommon:ssh/login1.c sshclient:ssh/userauth2-client.c)
     string(REPLACE ":" ";" login "${login}")
     linecon_rename_calls(${login}
