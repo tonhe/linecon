@@ -224,6 +224,11 @@ pub(crate) fn load(location: &ConfigLocation) -> Remembered {
 
 fn save(location: &ConfigLocation, remembered: &Remembered) -> std::io::Result<()> {
     let path = file(location);
+    #[cfg(test)]
+    {
+        use crate::session_log::gate;
+        gate::pass(&path, gate::Step::Write)?;
+    }
     let tmp = path.with_extension("json.tmp");
     let text = serde_json::to_vec_pretty(remembered).map_err(std::io::Error::other)?;
     linecon_engine::private_files::create_dir(&location.dir)?;
@@ -401,12 +406,28 @@ impl App {
         }
     }
 
-    pub(super) fn save_remembered(&self) {
+    /// Saves it on its own thread, since the drive may not answer.
+    pub(super) fn save_remembered(&self, deadline: Instant) {
         // A second window has read-only settings, and must not overwrite the first one's.
         if self._instance_lock.is_none() {
             return;
         }
-        let _ = save(&self.location, &self.remembered_now());
+        // The settings go to the same folder and are still waiting for it.
+        if self.saver.in_flight() {
+            return;
+        }
+        let (tx, rx) = std::sync::mpsc::channel();
+        let (location, remembered) = (self.location.clone(), self.remembered_now());
+        let started = std::thread::Builder::new()
+            .name("window-state".into())
+            .spawn(move || {
+                let _ = save(&location, &remembered);
+                let _ = tx.send(());
+            });
+        let left = deadline.saturating_duration_since(Instant::now());
+        if started.is_err() || rx.recv_timeout(left).is_err() {
+            eprintln!("linecon: quit before the open tabs were remembered");
+        }
     }
 
     /// Opens the sessions that were open last time, one per frame, so a vault prompt for one

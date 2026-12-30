@@ -1,5 +1,6 @@
 //! Remembering what was typed at a login.
 
+use super::saved_secrets::After;
 use super::*;
 
 pub(super) const QUICK_FOLDER: &str = "Quick sessions";
@@ -268,23 +269,16 @@ impl App {
         let Some(key) = self.config.identity(identity).map(|i| i.secret_key()) else {
             return;
         };
-        let result = self.vault.lock().unwrap().set(&key, &password);
-        match result {
-            Ok(()) => {
-                if let Some(i) = self.config.identity_mut(identity) {
-                    i.has_password = true;
-                }
-                self.dirty = true;
-                // Reconnecting this pane should use what was just saved.
-                if let Some(entry) = pane.and_then(|p| self.panes.get_mut(&p)) {
-                    let vault = self.vault.clone();
-                    entry.pane.spec.password =
-                        Some(Arc::new(move || vault.lock().unwrap().get(&key)));
-                }
-                self.info = Some("Saved the login for this session.".to_string());
-            }
-            Err(e) => self.error = Some(format!("Could not save the password: {e}")),
+        // Reconnecting this pane should use this one.
+        let lookup = self.secret_lookup(key.clone());
+        if let Some(entry) = pane.and_then(|p| self.panes.get_mut(&p)) {
+            entry.pane.spec.password = Some(lookup);
         }
+        let after = After::Password {
+            login: identity,
+            imported: false,
+        };
+        self.store_secret(key, password, after);
     }
 
     /// Stores a login's key passphrase, asking for the vault's passphrase first
@@ -305,30 +299,23 @@ impl App {
             });
             return;
         }
-        let Some(key) = self
+        let Some((key, key_file)) = self
             .config
             .identity(identity)
             .filter(|i| !i.key_file.is_empty())
-            .map(|i| i.key_passphrase_secret_key())
+            .map(|i| (i.key_passphrase_secret_key(), i.key_file.clone()))
         else {
             return;
         };
-        let result = self.vault.lock().unwrap().set(&key, &passphrase);
-        match result {
-            Ok(()) => {
-                if let Some(i) = self.config.identity_mut(identity) {
-                    i.has_key_passphrase = true;
-                }
-                self.dirty = true;
-                if let Some(entry) = pane.and_then(|p| self.panes.get_mut(&p)) {
-                    let vault = self.vault.clone();
-                    entry.pane.spec.key_passphrase =
-                        Some(Arc::new(move || vault.lock().unwrap().get(&key)));
-                }
-                self.info = Some("Saved the key passphrase for this login.".to_string());
-            }
-            Err(e) => self.error = Some(format!("Could not save the passphrase: {e}")),
+        let lookup = self.secret_lookup(key.clone());
+        if let Some(entry) = pane.and_then(|p| self.panes.get_mut(&p)) {
+            entry.pane.spec.key_passphrase = Some(lookup);
         }
+        let after = After::KeyPassphrase {
+            login: identity,
+            key_file,
+        };
+        self.store_secret(key, passphrase, after);
     }
 }
 

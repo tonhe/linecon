@@ -159,7 +159,8 @@ impl App {
         });
     }
 
-    /// Writes an export on its own thread. `write` gives the notice, or the error.
+    /// Writes an export on its own thread. `write` gives the notice, or the error. Quitting
+    /// waits for it.
     fn start_export(
         &mut self,
         path: &std::path::Path,
@@ -206,7 +207,11 @@ impl App {
                 self.error = None;
                 self.info = Some(notice);
             }
-            Done::Exported(Err(e)) => self.error = Some(e),
+            Done::Exported(Err(e)) => {
+                // Leaving now would close the window before anyone could read this.
+                self.leaving = None;
+                self.error = Some(e);
+            }
             Done::Dropped(dropped) => self.finish_drop_on_files(dropped),
             Done::Held(answers) => {
                 for (path, is_dir) in answers {

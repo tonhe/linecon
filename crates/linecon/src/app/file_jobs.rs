@@ -70,6 +70,23 @@ pub(super) enum Done {
     Held(Vec<(PathBuf, bool)>),
 }
 
+/// An export counted as unfinished until this is dropped, even when its thread panics.
+struct Writing(Arc<(Mutex<usize>, Condvar)>);
+
+impl Writing {
+    fn begin(count: &Arc<(Mutex<usize>, Condvar)>) -> Self {
+        *count.0.lock().unwrap() += 1;
+        Self(count.clone())
+    }
+}
+
+impl Drop for Writing {
+    fn drop(&mut self) {
+        *self.0 .0.lock().unwrap() -= 1;
+        self.0 .1.notify_all();
+    }
+}
+
 pub(super) struct FileJobs {
     results: (mpsc::Sender<Done>, mpsc::Receiver<Done>),
     /// The newest export to each path. The next one to the same path waits for it, so the
@@ -114,6 +131,17 @@ impl FileJobs {
         repaint: Repaint,
         work: impl FnOnce() -> Done + Send + 'static,
     ) -> JoinHandle<()> {
+        self.start_counted(repaint, None, work)
+    }
+
+    /// `writing` is dropped once the result can be taken, so an export that is no longer
+    /// counted has its outcome waiting.
+    fn start_counted(
+        &mut self,
+        repaint: Repaint,
+        writing: Option<Writing>,
+        work: impl FnOnce() -> Done + Send + 'static,
+    ) -> JoinHandle<()> {
         let tx = self.results.0.clone();
         #[cfg(test)]
         let stalled = self.stalled.clone();
@@ -122,6 +150,7 @@ impl FileJobs {
             self.unanswered += 1;
         }
         std::thread::spawn(move || {
+            let writing = writing;
             #[cfg(test)]
             drop(
                 stalled
@@ -129,6 +158,7 @@ impl FileJobs {
                     .wait_while(stalled.0.lock().unwrap(), |stalled| *stalled),
             );
             let _ = tx.send(work());
+            drop(writing);
             repaint();
         })
     }
@@ -142,16 +172,12 @@ impl FileJobs {
     ) {
         self.exports.retain(|_, thread| !thread.is_finished());
         let earlier = self.exports.remove(path);
-        *self.writing.0.lock().unwrap() += 1;
-        let writing = self.writing.clone();
-        let thread = self.start(repaint, move || {
+        let writing = Writing::begin(&self.writing);
+        let thread = self.start_counted(repaint, Some(writing), move || {
             if let Some(earlier) = earlier {
                 let _ = earlier.join();
             }
-            let done = work();
-            *writing.0.lock().unwrap() -= 1;
-            writing.1.notify_all();
-            done
+            work()
         });
         self.exports.insert(path.to_path_buf(), thread);
     }
@@ -168,6 +194,20 @@ impl FileJobs {
     #[cfg(test)]
     pub(super) fn idle(&self) -> bool {
         self.unanswered == 0
+    }
+
+    /// Whether an export is not finished. Once this is false, `take_done` gives back how
+    /// each of them went.
+    pub(super) fn exporting(&self) -> bool {
+        *self.writing.0.lock().unwrap() > 0
+    }
+
+    /// A file an export is still being written to.
+    pub(super) fn export_under_way(&self) -> Option<&Path> {
+        self.exports
+            .iter()
+            .find(|(_, thread)| !thread.is_finished())
+            .map(|(path, _)| path.as_path())
     }
 
     /// Waits for the exports, for when the program is about to stop. False when some were

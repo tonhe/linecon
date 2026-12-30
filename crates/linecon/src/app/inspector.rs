@@ -2898,7 +2898,10 @@ impl App {
     pub(super) fn prune_blank_logins(&mut self, keep: Option<Id>) {
         let made = std::mem::take(&mut self.fresh_logins);
         for id in made {
-            let blank = self.config.identity(id).is_some_and(|i| i.is_blank());
+            let blank = self
+                .config
+                .identity(id)
+                .is_some_and(|i| i.is_blank() && !self.secrets.saving(&i.secret_key()));
             if Some(id) == keep {
                 self.fresh_logins.push(id);
             } else if blank {
@@ -2912,15 +2915,13 @@ impl App {
     /// Removes a login and any password or key passphrase saved for it.
     fn forget_login(&mut self, id: Id) {
         if let Some(identity) = self.config.identity(id).cloned() {
-            if identity.has_password {
-                let _ = self.vault.lock().unwrap().remove(&identity.secret_key());
+            let (password, passphrase) =
+                (identity.secret_key(), identity.key_passphrase_secret_key());
+            if identity.has_password || self.secrets.saving(&password) {
+                self.drop_secret(password);
             }
-            if identity.has_key_passphrase {
-                let _ = self
-                    .vault
-                    .lock()
-                    .unwrap()
-                    .remove(&identity.key_passphrase_secret_key());
+            if identity.has_key_passphrase || self.secrets.saving(&passphrase) {
+                self.drop_secret(passphrase);
                 crate::key_passphrases::forget(&identity.key_file);
             }
         }
@@ -3054,7 +3055,7 @@ impl App {
                         )
                     });
                 } else {
-                    let _ = self.vault.lock().unwrap().remove(&identity.secret_key());
+                    self.drop_secret(identity.secret_key());
                     edited.has_password = false;
                     changed = true;
                 }
@@ -3071,11 +3072,7 @@ impl App {
                         )
                     });
                 } else {
-                    let _ = self
-                        .vault
-                        .lock()
-                        .unwrap()
-                        .remove(&identity.key_passphrase_secret_key());
+                    self.drop_secret(identity.key_passphrase_secret_key());
                     crate::key_passphrases::forget(&identity.key_file);
                     edited.has_key_passphrase = false;
                     changed = true;
@@ -3084,14 +3081,7 @@ impl App {
             // A saved passphrase belongs to the key file it opened, so a new key file
             // drops it. While locked it is removed once saved passwords are unlocked.
             if edited.key_file != identity.key_file && identity.has_key_passphrase {
-                let key = identity.key_passphrase_secret_key();
-                if self.vault.lock().unwrap().is_locked() {
-                    if !self.stale_key_passphrases.contains(&key) {
-                        self.stale_key_passphrases.push(key);
-                    }
-                } else {
-                    let _ = self.vault.lock().unwrap().remove(&key);
-                }
+                self.drop_secret(identity.key_passphrase_secret_key());
                 edited.has_key_passphrase = false;
             }
             if changed {
@@ -3188,11 +3178,13 @@ impl App {
     }
 
     /// Removes a login and its saved password, once the vault is open to remove it from.
-    fn delete_login(&mut self, id: Id) {
+    pub(super) fn delete_login(&mut self, id: Id) {
         let Some(identity) = self.config.identity(id).cloned() else {
             return;
         };
-        if (identity.has_password || identity.has_key_passphrase)
+        let saving = self.secrets.saving(&identity.secret_key())
+            || self.secrets.saving(&identity.key_passphrase_secret_key());
+        if (identity.has_password || identity.has_key_passphrase || saving)
             && self.vault.lock().unwrap().is_locked()
         {
             self.error =
@@ -3441,8 +3433,8 @@ impl App {
 
     /// Gives forgets still under way a moment to finish before linecon quits, so that a key
     /// the user no longer trusts is not left behind.
-    pub(super) fn finish_forgets(&mut self) {
-        let end = Instant::now() + Duration::from_secs(2);
+    pub(super) fn finish_forgets(&mut self, deadline: Instant) {
+        let end = deadline.min(Instant::now() + Duration::from_secs(2));
         for (key, rx) in self.forgetting.drain(..) {
             let left = end.saturating_duration_since(Instant::now());
             match rx.recv_timeout(left) {
