@@ -51,7 +51,6 @@ fn server(name: &str) -> Option<Server> {
     let dir = std::env::temp_dir().join(format!("linecon-keysave-{name}-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&dir);
     std::fs::create_dir_all(&dir).unwrap();
-    let d = dir.to_str().unwrap();
     for key in ["host", "id"] {
         let made = Command::new("ssh-keygen")
             .args(["-q", "-t", "ed25519", "-N", "", "-f"])
@@ -60,31 +59,53 @@ fn server(name: &str) -> Option<Server> {
             .unwrap();
         assert!(made.success());
     }
-    let port = TcpListener::bind("127.0.0.1:0")
-        .unwrap()
-        .local_addr()
-        .unwrap()
-        .port();
-    let conf = format!(
-        "Port {port}\nListenAddress 127.0.0.1\nHostKey {d}/host\nAuthorizedKeysFile {d}/id.pub\n\
-         StrictModes no\nUsePAM no\nPasswordAuthentication no\nPidFile none\n\
-         ForceCommand /bin/cat\n"
-    );
-    std::fs::write(dir.join("conf"), conf).unwrap();
-    let sshd = Command::new(SSHD)
-        .args(["-D", "-e", "-f"])
-        .arg(dir.join("conf"))
-        .stderr(File::create(dir.join("log")).unwrap())
-        .spawn()
-        .unwrap();
+    let (sshd, port) = start_sshd(&dir);
     let server = Server { dir, sshd, port };
-    let start = Instant::now();
-    while TcpStream::connect(("127.0.0.1", port)).is_err() {
-        assert!(start.elapsed() < TIMEOUT, "sshd did not start");
-        std::thread::sleep(Duration::from_millis(20));
-    }
     convert_key(&server.path("id"), "", &server.path("id.ppk")).unwrap();
     Some(server)
+}
+
+/// Starts sshd on a port below the range the system hands out to outgoing connections, and
+/// waits until it says itself that it is listening: a connection that succeeds may have
+/// reached something else.
+fn start_sshd(dir: &Path) -> (Child, u16) {
+    use std::sync::atomic::{AtomicU16, Ordering};
+    static NEXT: AtomicU16 = AtomicU16::new(0);
+    let seed = std::process::id() as u16 ^ NEXT.fetch_add(97, Ordering::SeqCst);
+    let start = Instant::now();
+    for step in 0..50u16 {
+        let port = 20_000 + seed.wrapping_mul(31).wrapping_add(step * 7) % 10_000;
+        let conf = format!(
+            "Port {port}\nListenAddress 127.0.0.1\nHostKey {d}/host\nAuthorizedKeysFile {d}/id.pub\n\
+             StrictModes no\nUsePAM no\nPasswordAuthentication no\nPidFile none\n\
+             ForceCommand /bin/cat\n",
+            d = dir.display()
+        );
+        std::fs::write(dir.join("conf"), conf).unwrap();
+        let mut sshd = Command::new(SSHD)
+            .args(["-D", "-e", "-f"])
+            .arg(dir.join("conf"))
+            .stderr(File::create(dir.join("log")).unwrap())
+            .spawn()
+            .unwrap();
+        let listening = format!("Server listening on 127.0.0.1 port {port}.");
+        loop {
+            // Read the exit first, so a log read after it is complete.
+            let ended = sshd.try_wait().unwrap().is_some();
+            let log = std::fs::read_to_string(dir.join("log")).unwrap_or_default();
+            if log.contains(&listening) {
+                return (sshd, port);
+            }
+            if ended {
+                break;
+            }
+            assert!(start.elapsed() < TIMEOUT, "sshd did not start: {log}");
+            std::thread::sleep(Duration::from_millis(20));
+        }
+    }
+    // A bad config or key ends sshd too, and only its log tells that from a taken port.
+    let log = std::fs::read_to_string(dir.join("log")).unwrap_or_default();
+    panic!("sshd got none of the ports: {log}");
 }
 
 impl Server {
