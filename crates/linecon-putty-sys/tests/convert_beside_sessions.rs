@@ -122,14 +122,19 @@ fn converting_keys_beside_a_sessions_signature_checks_keeps_both_right() {
                     let (mut converted, mut failed) = (0, 0);
                     while !done.load(Ordering::Relaxed) {
                         // SAFETY: every pointer outlives the call, and no error text is asked for.
+                        // The read is this thread's own, and is freed once.
                         let status = unsafe {
-                            sys::lc_key_convert(
-                                path.as_ptr(),
+                            let read = sys::lc_key_read_new(path.as_ptr());
+                            sys::lc_key_read_run(read);
+                            let status = sys::lc_key_convert(
+                                read,
                                 c"".as_ptr(),
                                 out.as_ptr(),
                                 salt.as_ptr(),
                                 std::ptr::null_mut(),
-                            )
+                            );
+                            sys::lc_key_read_free(read);
+                            status
                         };
                         if status == 0 {
                             converted += 1;
