@@ -69,8 +69,19 @@ typedef struct {
                          const char *keytype, const char *key);
     void (*hostkey_store)(void *ctx, const char *host, int port,
                           const char *keytype, const char *key);
+    /* Look a host name up without holding up the engine thread: call lc_lookup_run on another
+     * thread, then lc_lookup_done on this one. Returns 0 if there is no room for it. */
+    int (*lookup_start)(void *ctx, uint64_t id, const char *host, int family);
+    /* The answer is no longer wanted. It may still be delivered. */
+    void (*lookup_cancel)(void *ctx, uint64_t id);
     void *ctx;
 } lc_callbacks;
+
+typedef struct lc_lookup lc_lookup;
+/* Any thread. Blocks for as long as the system's resolver does. */
+lc_lookup *lc_lookup_run(const char *host, int family);
+/* Engine thread only. Takes the lookup, whether or not anything still waits for it. */
+void lc_lookup_done(uint64_t id, lc_lookup *lookup);
 
 typedef struct {
     const char *key;
@@ -83,6 +94,9 @@ void lc_engine_stop(void);
 void lc_engine_wake(void); /* thread-safe */
 /* Whether PuTTY's random pool is set up. */
 int lc_random_pool_live(void);
+/* For tests: how long, in milliseconds, the SSH agent may take to accept a request, to list its
+ * keys and to do anything else. 0 is the usual limit. On the engine thread. */
+void lc_agent_limits(int send, int list, int answer);
 
 /* Settings use PuTTY's saved-session vocabulary (HostName, Protocol, ...). */
 lc_session *lc_session_open(const lc_setting *settings, size_t n, void *user,

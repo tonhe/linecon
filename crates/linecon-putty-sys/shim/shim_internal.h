@@ -13,5 +13,7 @@ int lc_shim_hostkey_check(const char *host, int port, const char *keytype,
                           const char *key);
 void lc_shim_hostkey_store(const char *host, int port, const char *keytype,
                            const char *key);
+bool lc_shim_lookup_start(uint64_t id, const char *host, int family);
+void lc_shim_lookup_cancel(uint64_t id);
 
 #endif
