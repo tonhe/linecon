@@ -249,6 +249,7 @@
 - The update question, offer and restart notice are a strip across the top of the window in front, above the terminal, which moves down while it shows. It no longer covers the first lines of output (#153).
 - Each update notice draws its usual choice in the accent colour (Update, Restart now, Check automatically). When Update shows, Open download page is a quieter link (#154).
 - An update notice has Skip this version. Checks at startup stop offering that version, but a newer one is still offered, and so is the skipped one when you choose Check for updates (#155).
+- The keyboard stays where it was on a question, and on the disconnected bar, when the update notice appears or goes away.
 - Choosing Later on a ready update leaves Restart to Update at the right of the menu bar, or at the top of the app menu on macOS. It and Check for Updates bring back the ready card instead of checking again (#156).
 - An update offer has a What's new link to the release notes. It, and Open download page while Update is on offer, leave the offer open (#159).
 - Global settings has "Check for updates when linecon0 starts". Ticking or unticking it also answers the first run question, which now says the choice can be changed there (#157).

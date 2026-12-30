@@ -24986,3 +24986,122 @@ fn every_tab_stop_in_the_sidebar_is_a_control_with_a_name() {
         assert!(reached_the_end, "{what}: Tab did not get past the sidebar");
     }
 }
+
+/// A tab with the update notice ready to come and go, and `setup` done to it before the
+/// first frame.
+fn notice_harness(setup: impl FnOnce(&mut App)) -> Harness<'static, App> {
+    let mut app = app_with_updates(Some(true));
+    app.add_demo_tab("core-sw1", None, b"");
+    setup(&mut app);
+    let mut h = harness(app);
+    h.run_steps(3);
+    h
+}
+
+/// The update notice pushes the panes down as it appears and lets them up as it goes.
+/// Neither may move the keyboard on a question: the next Enter would give another answer
+/// from the one chosen.
+#[test]
+fn the_update_notice_leaves_the_keyboard_where_it_was() {
+    use crate::sftp_pane::{Question, SftpPane};
+    use linecon_engine::tls::Reason;
+    type Setup = Box<dyn Fn(&mut App)>;
+    let asked =
+        |pending: fn() -> Pending| -> Setup { Box::new(move |a| a.demo_pending(pending())) };
+    let cases: Vec<(&str, &str, Setup)> = vec![
+        (
+            "new host key",
+            "Cancel",
+            asked(|| Pending::HostKey(host_key_prompt(Vec::new(), false))),
+        ),
+        (
+            "changed host key",
+            "Connect once",
+            asked(|| Pending::HostKey(host_key_prompt(vec!["ssh-ed25519".into()], true))),
+        ),
+        (
+            "new certificate",
+            "Cancel",
+            asked(|| Pending::Cert(cert_decision(Reason::Unknown, None))),
+        ),
+        (
+            "changed certificate",
+            "Trust and remember",
+            asked(|| Pending::Cert(cert_decision(Reason::Changed, Some("ef")))),
+        ),
+        (
+            "sign-in",
+            "Cancel",
+            asked(|| {
+                Pending::Prompt(Prompt {
+                    name: None,
+                    instruction: None,
+                    from_server: false,
+                    error: None,
+                    fields: vec![linecon_engine::PromptField {
+                        text: "Password: ".into(),
+                        echo: false,
+                        hover: None,
+                    }],
+                })
+            }),
+        ),
+        (
+            "old algorithms",
+            "Close",
+            Box::new(|a| a.demo_failure(failure())),
+        ),
+        (
+            "serial port",
+            "Close",
+            Box::new(|a| a.demo_closed_reason("Opening '/dev/ttyUSB9': No such file or directory")),
+        ),
+        (
+            "disconnected bar",
+            "Close",
+            Box::new(|a| a.demo_closed_reason("Connection reset by peer")),
+        ),
+        (
+            "file browser host key",
+            "Cancel",
+            Box::new(|a| {
+                let pane = SftpPane::demo("/home/netops", Vec::new());
+                pane.state.lock().unwrap().question =
+                    Some(Question::HostKey(host_key_prompt(Vec::new(), false)));
+                a.demo_files(pane);
+            }),
+        ),
+    ];
+    let notice = "linecon0 0.0.9 is available";
+    let region = egui::accesskit::Role::Label;
+    let mut moved = Vec::new();
+    for (case, answer, setup) in &cases {
+        for appearing in [true, false] {
+            let mut h = notice_harness(|a| {
+                if !appearing {
+                    a.offer_update("0.0.9", true);
+                }
+                setup(a);
+            });
+            off_tab_row(&h, egui_kittest::kittest::By::new().label(answer)).focus();
+            h.run_steps(3);
+            assert!(has_keyboard(&h, answer), "{case}: {answer} not focused");
+            if appearing {
+                h.state_mut().offer_update("0.0.9", true);
+            } else {
+                h.get_by_role_and_label(region, notice);
+                h.state_mut().finish_update_check_for_test(false, Ok(None));
+            }
+            h.run_steps(5);
+            assert_eq!(
+                h.query_by_role_and_label(region, notice).is_some(),
+                appearing,
+                "{case}"
+            );
+            if !has_keyboard(&h, answer) {
+                moved.push((*case, appearing));
+            }
+        }
+    }
+    assert!(moved.is_empty(), "(question, notice appearing): {moved:?}");
+}
