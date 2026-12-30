@@ -25845,6 +25845,121 @@ fn stacked_divider_at_the_edge(larger: usize, line: f32) {
     }
 }
 
+/// A checkbox with long words wraps them in a narrow settings sheet instead of running
+/// past its edge, for the global settings and for one session's.
+#[test]
+fn settings_checkboxes_wrap_in_a_narrow_sheet() {
+    use egui_kittest::kittest::NodeT;
+    let mut cut = Vec::new();
+    for session in [false, true] {
+        let s = sample();
+        let core_sw = s.core_sw;
+        let mut h = small_harness(s.app);
+        h.run_steps(3);
+        if session {
+            h.state_mut().inspect(core_sw);
+        } else {
+            h.state_mut().inspect_root_for_test();
+        }
+        h.run_steps(4);
+        for section in ["Connection", "Terminal", "Logging", "SSH"] {
+            h.get_by_label(section).click();
+            h.run_steps(4);
+            let ctx = h.ctx.clone();
+            let sheet = h
+                .state()
+                .settings_sheet_rect_for_test(&ctx)
+                .expect("no sheet");
+            for node in h.query_all_by_role(egui::accesskit::Role::CheckBox) {
+                let rect = node.rect();
+                if rect.right() > sheet.right() - 16.0 {
+                    let name = node.accesskit_node().label().unwrap_or_default();
+                    cut.push(format!("session={session} {section}: {name} {rect:?}"));
+                }
+            }
+        }
+    }
+    assert!(cut.is_empty(), "cut off at the right:\n{}", cut.join("\n"));
+}
+
+/// The source tag and "×" beside a checkbox never lie over it or pass the sheet's edge, at
+/// any window width, for a value inherited from a folder with a long name and for one set
+/// on the session.
+#[test]
+fn settings_tags_stay_clear_of_their_checkboxes_at_every_width() {
+    use egui_kittest::kittest::NodeT;
+    let mut wrong = Vec::new();
+    for own in [false, true] {
+        for width in (420..=900).step_by(10) {
+            let mut app = App::new(location());
+            let c = &mut app.config;
+            let folder = c
+                .add_folder(None, "Core switches in building four, west")
+                .unwrap();
+            let id = c
+                .add_session(Some(folder), "core-sw1", target("10.20.0.2"))
+                .unwrap();
+            let o = c.overrides_mut(if own { id } else { folder }).unwrap();
+            o.copy_on_select = Some(true);
+            o.plain_colours = Some(true);
+            o.notify_words = Some(true);
+            o.notify_system = Some(true);
+            o.highlight_keywords = Some(true);
+            o.logging = Some(true);
+            o.log_append = Some(true);
+            o.log_raw = Some(true);
+            o.legacy_algorithms = Some(true);
+            o.auto_reconnect = Some(true);
+            app.inspect(id);
+            let mut h = Harness::builder()
+                .with_size(egui::vec2(width as f32, 720.0))
+                .with_max_steps(8)
+                .build_ui_state(|ui, app: &mut App| app.show(ui), app);
+            h.run_steps(4);
+            for section in ["Connection", "Terminal", "Logging", "SSH"] {
+                h.get_by_label(section).click();
+                h.run_steps(4);
+                let ctx = h.ctx.clone();
+                let sheet = h
+                    .state()
+                    .settings_sheet_rect_for_test(&ctx)
+                    .expect("no sheet");
+                let boxes: Vec<_> = h
+                    .query_all_by_role(egui::accesskit::Role::CheckBox)
+                    .map(|n| (n.accesskit_node().label().unwrap_or_default(), n.rect()))
+                    .collect();
+                let tags = h
+                    .query_all_by_label_contains("from ")
+                    .chain(h.query_all_by_label("set here"))
+                    .chain(h.query_all_by_label("×"));
+                for node in tags {
+                    let rect = node.rect();
+                    let tag = node
+                        .accesskit_node()
+                        .label()
+                        .or_else(|| node.accesskit_node().value())
+                        .unwrap_or_default();
+                    let at = format!("own={own} width={width} {section}: {tag} {rect:?}");
+                    if rect.right() > sheet.right() - 16.0 {
+                        wrong.push(format!("past the edge: {at}"));
+                    }
+                    for (name, b) in &boxes {
+                        if rect.shrink(1.0).intersects(*b) {
+                            wrong.push(format!("over {name:?} {b:?}: {at}"));
+                        }
+                    }
+                }
+            }
+        }
+    }
+    assert!(
+        wrong.is_empty(),
+        "{} wrong, first ones:\n{}",
+        wrong.len(),
+        wrong[..wrong.len().min(20)].join("\n")
+    );
+}
+
 /// The words on the open tab, each with its colour and the fill painted behind it.
 fn open_tab_words(h: &Harness<'static, App>, title: &str) -> Vec<(String, f32)> {
     fn flat<'a>(shape: &'a egui::Shape, out: &mut Vec<&'a egui::Shape>) {

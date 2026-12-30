@@ -244,7 +244,7 @@ pub(super) fn row_header<T>(
     is_own: bool,
     chrome: &Chrome,
 ) -> RowHeader {
-    row_with(ui, inherited, is_own, chrome, |ui| {
+    row_with(ui, inherited, is_own, chrome, None, |ui| {
         ui.label(RichText::new(label).size(13.0))
     })
 }
@@ -261,29 +261,42 @@ pub(super) fn toggle_header<T>(
     chrome: &Chrome,
 ) -> (bool, bool) {
     let mut toggled = false;
-    let header = row_with(ui, inherited, is_own, chrome, |ui| {
-        let r = ui.checkbox(value, RichText::new(label).size(13.0));
+    let text = RichText::new(label).size(13.0);
+    let words = one_line_width(ui, text.clone());
+    let boxed = ui.spacing().icon_width + ui.spacing().icon_spacing + words;
+    let header = row_with(ui, inherited, is_own, chrome, Some(boxed), |ui| {
+        let r = ui.checkbox(value, text);
         toggled = r.changed();
         r
     });
     (header.clear, toggled)
 }
 
+/// How wide `text` is when it is not wrapped.
+fn one_line_width(ui: &Ui, text: RichText) -> f32 {
+    let galley = egui::WidgetText::from(text).into_galley(
+        ui,
+        Some(egui::TextWrapMode::Extend),
+        f32::INFINITY,
+        egui::TextStyle::Button,
+    );
+    galley.size().x
+}
+
 /// A row whose left side `left` draws, followed by the source tag and clear button.
+/// `left_width` is the left side's width on one line, for a row that must not be cut.
 fn row_with<T>(
     ui: &mut Ui,
     inherited: &Inherited<T>,
     is_own: bool,
     chrome: &Chrome,
+    left_width: Option<f32>,
     left: impl FnOnce(&mut Ui) -> egui::Response,
 ) -> RowHeader {
     let mut clear = false;
     let mut label_id = egui::Id::NULL;
     let untagged = ui.data(|d| d.get_temp::<bool>(rows_untagged_id()).unwrap_or(false));
     ui.add_space(4.0);
-    // In a narrow column the name wraps and the tag goes under it; side by side, the
-    // name is cut off at the edge.
-    let narrow = ui.available_width() < 300.0;
     let tag = if !untagged {
         Some(if is_own {
             RichText::new("set here").color(chrome.accent)
@@ -303,6 +316,20 @@ fn row_with<T>(
     } else {
         "Stop overriding, inherit instead"
     };
+    // In a narrow column the name wraps and the tag goes under it; side by side, the
+    // name is cut off at the edge or has the tag over it.
+    let needed = left_width.map_or(0.0, |mut width| {
+        let gap = ui.spacing().item_spacing.x;
+        if let Some(tag) = &tag {
+            width += gap + one_line_width(ui, tag.clone().size(11.0));
+        }
+        if is_own {
+            let padding = 2.0 * ui.spacing().button_padding.x;
+            width += gap + padding + one_line_width(ui, RichText::new("×"));
+        }
+        width
+    });
+    let narrow = ui.available_width() < needed.max(300.0);
     let mut source = |ui: &mut Ui| {
         let mut cross = |ui: &mut Ui| {
             if is_own && ui.small_button("×").on_hover_text(hover).clicked() {
@@ -325,7 +352,8 @@ fn row_with<T>(
             label_id = left(ui).id;
             // No line at all when there is nothing to put on it.
             if tag.is_some() || is_own {
-                ui.horizontal(&mut source);
+                // A long folder name in the tag wraps too.
+                ui.horizontal_wrapped(&mut source);
             }
         });
     } else {
