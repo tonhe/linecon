@@ -83,6 +83,13 @@ pub(super) enum Done {
     Held(Vec<(PathBuf, bool)>),
 }
 
+/// A scheme renamed or removed.
+struct Change {
+    old: String,
+    /// Nothing if it was removed.
+    new: Option<String>,
+}
+
 /// The folder imported colour schemes are kept in.
 #[derive(Clone, Default)]
 pub(super) struct ThemesFolder {
@@ -90,20 +97,23 @@ pub(super) struct ThemesFolder {
     pub(super) held: Arc<Mutex<()>>,
     /// Every scheme renamed or removed so far, with its new name if it has one. An import can
     /// end long after its scheme was saved, and goes by what happened since.
-    changes: Arc<Mutex<Vec<(String, Option<String>)>>>,
+    changes: Arc<Mutex<Vec<Change>>>,
 }
 
 impl ThemesFolder {
     /// Notes a change just made. The folder is still held.
     pub(super) fn changed(&self, name: &str, new: Option<&str>) {
-        let change = (name.to_string(), new.map(str::to_string));
+        let change = Change {
+            old: name.to_string(),
+            new: new.map(str::to_string),
+        };
         self.changes.lock().unwrap().push(change);
     }
 
     /// What a scheme saved after `seen` changes is called now. Nothing if it was removed.
     pub(super) fn name_now(&self, name: &str, seen: usize) -> Option<String> {
         let mut name = name.to_string();
-        for (old, new) in &self.changes.lock().unwrap()[seen..] {
+        for Change { old, new } in &self.changes.lock().unwrap()[seen..] {
             if *old == name {
                 name = new.clone()?;
             }
