@@ -69,6 +69,18 @@ impl App {
         tab.layout.split(focused, new, false);
     }
 
+    /// The same, with the new pane below the focused one.
+    pub fn split_demo_below(&mut self, name: &str, output: &[u8]) {
+        let focused = self.focused_pane().unwrap();
+        let mut spec = self.panes[&focused].pane.spec.clone();
+        spec.name = name.to_string();
+        let pane = Pane::offline(spec, Arc::new(|| {}));
+        pane.shared.core.lock().unwrap().feed(output);
+        let new = self.add_pane(pane);
+        let tab = self.current_tab_mut().expect("a tab in front");
+        tab.layout.split(focused, new, true);
+    }
+
     /// Where pane `pane` drew its terminal last frame.
     pub fn terminal_rect_for_test(&self, ctx: &egui::Context, pane: PaneId) -> Option<egui::Rect> {
         ctx.read_response(super::terminal_id(pane)).map(|r| r.rect)
@@ -452,6 +464,19 @@ impl App {
         *self.panes[&id].pane.shared.status.lock().unwrap() = Status::Connecting;
     }
 
+    #[cfg(not(target_os = "macos"))]
+    pub fn focused_is_live_for_test(&self) -> bool {
+        let id = self.focused_pane().expect("a focused pane");
+        self.panes[&id].pane.status() == Status::Live
+    }
+
+    /// The ids of the menu row's titles and of the menus they open, in order.
+    #[cfg(not(target_os = "macos"))]
+    pub fn menu_popups_for_test(&self) -> Vec<(egui::Id, egui::Id)> {
+        let keys = &self.menu_keys;
+        std::iter::zip(keys.titles.clone(), keys.popups.clone()).collect()
+    }
+
     /// Everything the focused pane has sent to its device.
     pub fn focused_sent_for_test(&self) -> Vec<u8> {
         let id = self.focused_pane().expect("a focused pane");
@@ -688,6 +713,15 @@ impl App {
 
     pub fn folder_pick_asked_for_test(&self) -> bool {
         self.folder_pick_asked
+    }
+
+    /// As if a log folder chooser for every session were open. What is sent is its answer.
+    pub fn open_log_folder_chooser_for_test(
+        &mut self,
+    ) -> std::sync::mpsc::Sender<std::path::PathBuf> {
+        let (tx, rx) = std::sync::mpsc::channel();
+        self.folder_pick = Some((InspectTarget::Root, rx));
+        tx
     }
 
     pub fn set_root_log_dir_for_test(&mut self, dir: &str) {
@@ -1477,7 +1511,7 @@ impl App {
         match self.add_bundle(text) {
             Ok(notice) => {
                 self.error = None;
-                self.info = Some(notice);
+                self.info = notice;
             }
             Err(e) => self.error = Some(format!("Could not import: {e}")),
         }

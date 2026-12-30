@@ -1,6 +1,7 @@
 //! The file transfer panel.
 
 use super::*;
+use crate::style::scrolling_menu;
 
 pub(super) use crate::sftp_pane::{human_size, progress_text};
 
@@ -521,34 +522,36 @@ pub(super) fn files_body(ui: &mut Ui, pane: super::PaneId, sftp: &mut SftpPane, 
                     }
                 }
                 popup.show(|ui| {
-                    if is_dir {
-                        if ui.button("Open").clicked() {
-                            sftp.list(&linecon_engine::sftp::join(&path, &entry.name));
+                    scrolling_menu(ui, |ui| {
+                        if is_dir {
+                            if ui.button("Open").clicked() {
+                                sftp.list(&linecon_engine::sftp::join(&path, &entry.name));
+                                ui.close();
+                            }
+                            if ui.button("Download").clicked() {
+                                sftp.download_folder(&entry.name, &downloads_dir());
+                                ui.close();
+                            }
+                        } else if ui.button("Download").clicked() {
+                            sftp.download(&entry.name, &downloads_dir());
                             ui.close();
                         }
-                        if ui.button("Download").clicked() {
-                            sftp.download_folder(&entry.name, &downloads_dir());
+                        if ui.button("Download to...").clicked() {
+                            sftp.pick_folder = Some((entry.name.clone(), is_dir));
                             ui.close();
                         }
-                    } else if ui.button("Download").clicked() {
-                        sftp.download(&entry.name, &downloads_dir());
-                        ui.close();
-                    }
-                    if ui.button("Download to...").clicked() {
-                        sftp.pick_folder = Some((entry.name.clone(), is_dir));
-                        ui.close();
-                    }
-                    if ui.button("Rename").clicked() {
-                        sftp.open_rename(&entry.name);
-                        ui.close();
-                    }
-                    if ui
-                        .button(RichText::new("Delete").color(chrome.danger))
-                        .clicked()
-                    {
-                        sftp.ask_delete(&entry.name, is_dir);
-                        ui.close();
-                    }
+                        if ui.button("Rename").clicked() {
+                            sftp.open_rename(&entry.name);
+                            ui.close();
+                        }
+                        if ui
+                            .button(RichText::new("Delete").color(chrome.danger))
+                            .clicked()
+                        {
+                            sftp.ask_delete(&entry.name, is_dir);
+                            ui.close();
+                        }
+                    })
                 });
             }
         });

@@ -1,5 +1,6 @@
 //! Paints a terminal and routes input to it.
 
+use crate::style::scrolling_menu;
 use alacritty_terminal::grid::{Dimensions, Scroll};
 use alacritty_terminal::index::{Boundary, Column, Direction, Line, Point, Side};
 use alacritty_terminal::selection::{Selection, SelectionType};
@@ -195,6 +196,11 @@ pub fn cell_size(ui: &Ui, font: &FontId) -> egui::Vec2 {
     let width = ctx.fonts_mut(|f| f.glyph_width(font, 'M'));
     let height = ctx.fonts_mut(|f| f.row_height(font));
     vec2(width.max(1.0), height.max(1.0))
+}
+
+/// The height a terminal needs to show one line at a font size.
+pub fn line_height(ui: &Ui, font_size: f32) -> f32 {
+    cell_size(ui, &mono_font(font_size, false, false)).y + 2.0 * PADDING
 }
 
 /// The width a terminal needs to show `cols` columns at a font size.
@@ -1310,7 +1316,9 @@ fn handle_mouse(
     let chord_open = chord_since.is_some();
     if prefs.right_click == linecon_config::RightClick::Menu || chord_open {
         response.context_menu(|ui| {
-            output.menu_command = pane_menu(ui, &ctx, pane, prefs.in_split);
+            scrolling_menu(ui, |ui| {
+                output.menu_command = pane_menu(ui, &ctx, pane, prefs.in_split);
+            })
         });
         // The menu only counts as open from the pass after the click.
         if chord_since.is_some_and(|since| since < ctx.cumulative_pass_nr())
