@@ -5711,6 +5711,172 @@ fn a_host_key_question_does_not_take_a_field_from_the_user() {
     assert!(!has_keyboard(&h, "Trust and remember"));
 }
 
+/// Escape cancels a question only when the keyboard is on that question or its own pane.
+#[test]
+fn escape_in_the_other_pane_leaves_a_host_key_question() {
+    let mut s = sample();
+    s.app.add_demo_tab("core-sw1", Some(s.core_sw), b"");
+    s.app.split_demo(b"");
+    s.app
+        .demo_pending(Pending::HostKey(host_key_prompt(Vec::new(), false)));
+    let mut h = harness(s.app);
+    h.run_steps(3);
+    let (panes, asking) = h.state().window_panes_for_test(0).remove(0);
+    let other = panes.into_iter().find(|p| *p != asking).unwrap();
+    let terminal = h.state().terminal_rect_for_test(&h.ctx, other).unwrap();
+    // Near the foot of the pane, below any card.
+    let at = terminal.center_bottom() - egui::vec2(0.0, 12.0);
+    h.hover_at(at);
+    h.run_steps(1);
+    for pressed in [true, false] {
+        h.input_mut().events.push(egui::Event::PointerButton {
+            pos: at,
+            button: egui::PointerButton::Primary,
+            pressed,
+            modifiers: egui::Modifiers::NONE,
+        });
+        h.step();
+    }
+    h.run_steps(2);
+    assert!(h.state().keyboard_on_terminal_for_test(&h.ctx));
+    h.key_press(egui::Key::Escape);
+    h.run_steps(2);
+    assert!(h.query_by_label("Trust and remember").is_some());
+}
+
+/// A pane at a host key question with the keyboard nowhere, as it is when the question
+/// arrives with no terminal typing.
+fn asking_with_the_keyboard_nowhere() -> Harness<'static, App> {
+    let mut s = sample();
+    s.app.add_demo_tab("core-sw1", Some(s.core_sw), b"");
+    s.app
+        .demo_pending(Pending::HostKey(host_key_prompt(Vec::new(), false)));
+    let mut h = harness(s.app);
+    h.run_steps(3);
+    h.ctx.memory_mut(|m| {
+        if let Some(id) = m.focused() {
+            m.surrender_focus(id);
+        }
+    });
+    h.run_steps(2);
+    h
+}
+
+/// Escape goes to what lies over the pane, and the question behind it stays.
+fn escape_closes_only_what_is_on_top(h: &mut Harness<'static, App>, on_top: &str) {
+    assert!(h.query_by_label(on_top).is_some(), "{on_top} is up");
+    h.key_press(egui::Key::Escape);
+    h.run_steps(3);
+    assert!(h.query_by_label(on_top).is_none(), "{on_top} closed");
+    assert!(
+        h.query_by_label("Trust and remember").is_some(),
+        "the question under {on_top} stays"
+    );
+}
+
+#[test]
+fn escape_on_a_menu_over_a_question_closes_only_the_menu() {
+    let mut h = asking_with_the_keyboard_nowhere();
+    h.get_by_label("View").click();
+    h.run_steps(3);
+    assert!(egui::Popup::is_any_open(&h.ctx));
+    h.key_press(egui::Key::Escape);
+    h.run_steps(3);
+    assert!(!egui::Popup::is_any_open(&h.ctx));
+    assert!(h.query_by_label("Trust and remember").is_some());
+    // With the menu gone, the next Escape is for the question.
+    h.key_press(egui::Key::Escape);
+    h.run_steps(3);
+    assert!(h.query_by_label("Trust and remember").is_none());
+}
+
+#[test]
+fn escape_on_a_row_menu_over_a_question_closes_only_the_menu() {
+    let mut h = asking_with_the_keyboard_nowhere();
+    h.get_by_label("edge-rtr1").click_secondary();
+    h.run_steps(3);
+    assert!(egui::Popup::is_any_open(&h.ctx));
+    h.key_press(egui::Key::Escape);
+    h.run_steps(3);
+    assert!(!egui::Popup::is_any_open(&h.ctx));
+    assert!(h.query_by_label("Trust and remember").is_some());
+}
+
+/// With the settings open the question is drawn over them, so Escape is its own.
+#[test]
+fn escape_on_a_question_over_the_settings_answers_only_the_question() {
+    let mut h = asking_with_the_keyboard_nowhere();
+    let ctx = h.ctx.clone();
+    h.state_mut()
+        .run_command_for_test(&ctx, crate::app::Command::GlobalSettings);
+    h.run_steps(3);
+    assert!(h.query_by_label("Trust and remember").is_some());
+    h.key_press(egui::Key::Escape);
+    h.run_steps(3);
+    assert!(h.query_by_label("Trust and remember").is_none());
+    assert!(h.state().settings_open_for_test().is_some());
+}
+
+#[test]
+fn escape_on_about_over_a_question_closes_only_about() {
+    let mut h = asking_with_the_keyboard_nowhere();
+    h.state_mut().open_about_for_test();
+    h.run_steps(3);
+    escape_closes_only_what_is_on_top(&mut h, "By Tony Mattke");
+}
+
+#[test]
+fn escape_on_the_close_question_leaves_the_question_under_it() {
+    let mut h = asking_with_the_keyboard_nowhere();
+    h.state_mut()
+        .run_command_for_test(&egui::Context::default(), crate::app::Command::ClosePane);
+    h.run_steps(3);
+    escape_closes_only_what_is_on_top(&mut h, "Don't ask again");
+}
+
+#[test]
+fn escape_in_the_palette_over_a_question_closes_only_the_palette() {
+    let mut h = asking_with_the_keyboard_nowhere();
+    h.state_mut().open_palette("");
+    h.run_steps(3);
+    h.key_press(egui::Key::Escape);
+    h.run_steps(3);
+    assert!(!h.state().palette_open_for_test());
+    assert!(h.query_by_label("Trust and remember").is_some());
+}
+
+#[test]
+fn escape_in_a_field_outside_a_password_prompt_leaves_it() {
+    let mut s = sample();
+    s.app.add_demo_tab("core-sw1", Some(s.core_sw), b"");
+    let mut h = harness(s.app);
+    h.run_steps(3);
+    h.state_mut().open_search_for_test();
+    h.run_steps(3);
+    h.get_by_label("Search scrollback").focus();
+    h.run_steps(2);
+    let field = h.ctx.memory(|m| m.focused()).expect("the find bar has it");
+    h.state_mut().demo_pending(Pending::Prompt(Prompt {
+        name: Some("SSH password".into()),
+        instruction: None,
+        from_server: false,
+        error: None,
+        fields: vec![PromptField {
+            text: "admin@10.20.0.2's password: ".into(),
+            echo: false,
+            hover: None,
+        }],
+    }));
+    h.run_steps(2);
+    assert_eq!(h.ctx.memory(|m| m.focused()), Some(field));
+    h.key_press(egui::Key::Escape);
+    h.run_steps(2);
+    assert!(
+        h.query_by_label("Cancel").is_some(),
+        "the prompt is still up"
+    );
+}
+
 #[test]
 fn only_a_host_with_nothing_remembered_counts_as_new() {
     assert!(host_key_prompt(Vec::new(), false).is_new_host());
