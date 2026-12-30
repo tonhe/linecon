@@ -205,6 +205,7 @@
 
 - Optional highlighting of link states and addresses in device output, per session.
 - "Customize…" under that setting lists the words it colours, grouped as good, warning and bad, with a box for each, separate boxes for IP and MAC addresses, a field to add your own word or phrase in a group, a sample line that shows the result, and "Reset to defaults". The choices are saved only when changed, so older versions are unaffected until then (#277).
+- The word list keeps the keyboard: after Enter or "Add word" it is in the field for the next word, after removing a word it is on the next one, and after "Reset to defaults" it is in the field (#1061).
 
 - Updates from GitHub releases: opt-in checks, an Ed25519-signed manifest, a built-in key, and rollback. Tested against
   a local host. The key is in place from v0.0.1-alpha.18. A real update with restart, alpha.28 to alpha.29, worked on
