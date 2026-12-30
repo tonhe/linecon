@@ -28296,6 +28296,72 @@ fn stall_harness(
     (h, ops, store, password_key, phrase_key)
 }
 
+/// The keyboard stays on the password's line while it is saved and once it has been.
+#[test]
+fn a_password_saved_in_the_background_keeps_the_keyboard_on_its_line() {
+    for held in [false, true] {
+        let (mut h, ops, store, key, _) = stall_harness(false, false);
+        store.shut("set", &key);
+        h.get_by_role(egui::accesskit::Role::PasswordInput)
+            .scroll_to_me();
+        h.run_steps(3);
+        h.get_by_role(egui::accesskit::Role::PasswordInput).focus();
+        h.get_by_role(egui::accesskit::Role::PasswordInput)
+            .type_text("hunter2");
+        h.run_steps(3);
+        if held {
+            enter_event(&mut h, true);
+        } else {
+            press_with(&mut h, egui::Modifiers::NONE, egui::Key::Enter);
+        }
+        store.wait_until_stuck();
+        h.run_steps(2);
+        // The line already shows the button while the password is on its way.
+        assert_eq!(focused_name(&h), "Forget");
+        if held {
+            for _ in 0..8 {
+                enter_event(&mut h, true);
+            }
+            assert_eq!(focused_name(&h), "Forget");
+        }
+        store.open();
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(20);
+        while !ops_login(&h, ops).has_password {
+            assert!(std::time::Instant::now() < deadline, "never saved");
+            if held {
+                enter_event(&mut h, true);
+            } else {
+                h.step();
+            }
+        }
+        if held {
+            hold_enter(&mut h);
+        }
+        h.run_steps(4);
+        assert_eq!(store.value(&key).as_deref(), Some("hunter2"));
+        assert_eq!(focused_name(&h), "Forget", "held: {held}");
+    }
+}
+
+/// Forgetting one that first had to be unlocked finishes later too.
+#[test]
+fn forgetting_in_the_background_after_an_unlock_keeps_the_keyboard() {
+    for (button, after) in [
+        ("Forget", "Password"),
+        ("Forget passphrase", "Use SSH agent"),
+    ] {
+        let (mut h, _) = login_form_harness(true, true, true);
+        h.state_mut().save_secrets_in_background();
+        press_button_by_keyboard(&mut h, button);
+        unlock_with_right(&mut h);
+        step_until(&mut h, "it is forgotten", |h| {
+            !h.state().secrets_busy_for_test() && h.query_by_label(button).is_none()
+        });
+        h.run_steps(4);
+        assert_eq!(focused_name(&h), after, "after {button}");
+    }
+}
+
 #[test]
 fn a_session_waiting_for_the_store_holds_up_neither_the_window_nor_another_session() {
     let (mut h, ops, store, key, _) = stall_harness(true, false);
