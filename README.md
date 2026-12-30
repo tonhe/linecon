@@ -209,5 +209,5 @@ MIT. See [LICENSE](LICENSE). PuTTY is MIT licensed by Simon Tatham and contribut
 under the SIL Open Font License. `linecon --licenses` prints every notice the program carries, including its
 dependencies'. linecon0 is built from PuTTY's main branch at the commit `linecon --version` shows, not a tagged release.
 That commit always includes PuTTY's newest release (0.85 today): releases are where security fixes land first, and a
-weekly check opens an issue when a new one is out. PuTTY sits unmodified in `vendor/putty`, and CI proves it matches
-upstream.
+weekly check opens an issue when a new one is out. PuTTY sits in `vendor/putty` with the small patches listed in
+`vendor/patches`, and CI proves it is upstream plus those and nothing else.
