@@ -14736,6 +14736,19 @@ fn serial_settings_say_when_no_adapter_is_found() {
 }
 
 #[test]
+fn serial_settings_do_not_call_an_adapter_missing_before_they_have_looked() {
+    crate::serial_ports::set_ports_for_test(None);
+    let (mut s, id) = serial_session("/dev/ttyUSB0");
+    s.app.inspect(id);
+    let mut h = harness(s.app);
+    h.run_steps(3);
+    h.get_by_label("Looking for serial adapters…");
+    for wrong in ["No serial adapters found", "is not plugged in"] {
+        assert!(h.query_by_label_contains(wrong).is_none(), "{wrong}");
+    }
+}
+
+#[test]
 fn serial_settings_say_when_the_saved_adapter_is_unplugged() {
     crate::serial_ports::set_ports_for_test(Some(vec![port(
         "/dev/ttyUSB1",
