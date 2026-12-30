@@ -377,6 +377,20 @@ impl Forward {
             .expect("nothing happened")
     }
 
+    /// Everything the other end sent, once it has closed the connection. How many pieces it comes
+    /// in is up to the system. macOS reports urgent data on any connection the other end has
+    /// closed, and PuTTY then reads one byte at a time.
+    fn received_until_closed(&self) -> String {
+        let mut got = Vec::new();
+        loop {
+            match self.event() {
+                Event::Received(data) => got.extend(data),
+                Event::Closing(None) => return String::from_utf8(got).unwrap(),
+                other => panic!("after {got:?}: {other:?}"),
+            }
+        }
+    }
+
     fn assert_quiet(&self) {
         if let Ok(event) = self.events.recv_timeout(QUIET) {
             panic!("this should not have happened: {event:?}");
@@ -483,7 +497,8 @@ fn frozen_before_the_answer_stays_frozen_until_thawed() {
     server.write_all(b"hello").unwrap();
     forward.assert_quiet();
     forward.set_frozen(false);
-    assert_eq!(forward.event(), Event::Received(b"hello".to_vec()));
+    drop(server);
+    assert_eq!(forward.received_until_closed(), "hello");
 }
 
 #[test]
@@ -495,7 +510,7 @@ fn thawed_before_the_answer_is_not_frozen() {
     forward.set_frozen(false);
     answer(id, "127.0.0.1", ANY);
     accept(&listener).write_all(b"hello").unwrap();
-    assert_eq!(forward.event(), Event::Received(b"hello".to_vec()));
+    assert_eq!(forward.received_until_closed(), "hello");
 }
 
 /// An IPv4 address asked for as IPv6, which no resolver has to be asked about.
