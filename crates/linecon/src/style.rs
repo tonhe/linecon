@@ -118,6 +118,9 @@ impl Chrome {
         // Muted text also sits on controls and on the selected row, and so does a light
         // theme's tinted text.
         let tinted: &[Color32] = if theme.light { &every } else { &plain };
+        // Folder names and a row's transfer mark are accent text on the selected row.
+        let marked = [color(bg), sidebar, raised, hover, selected];
+        let accented: &[Color32] = if theme.light { &every } else { &marked };
         Self {
             sidebar,
             raised,
@@ -127,7 +130,7 @@ impl Chrome {
             border: mix(bg, fg, 0.20),
             text: aa(mix(bg, fg, 0.92), &every),
             muted: aa(mix(bg, fg, 0.60), &every),
-            accent: aa(color(theme.ansi[4]), tinted),
+            accent: aa(color(theme.ansi[4]), accented),
             danger: aa(color(theme.ansi[1]), tinted),
             success: aa(color(theme.ansi[2]), tinted),
             warning: aa(color(theme.ansi[3]), tinted),
@@ -403,6 +406,13 @@ mod main_button_tests {
             ] {
                 need(format!("muted on {under_name}"), chrome.muted, under, 4.5);
             }
+            // Folder names and a row's transfer mark are drawn in the accent colour.
+            need(
+                "accent on selected".into(),
+                chrome.accent,
+                chrome.selected,
+                4.5,
+            );
             let idle = scroll_thumb(&theme, false);
             let active = scroll_thumb(&theme, true);
             need("the idle scroll thumb".into(), idle, bg, 3.0);
