@@ -336,6 +336,19 @@ unsafe extern "C" fn hostkey_store(
     store.store(&host, port, &keytype, &key);
 }
 
+unsafe extern "C" fn lookup_start(
+    _ctx: *mut c_void,
+    id: u64,
+    host: *const c_char,
+    family: c_int,
+) -> c_int {
+    crate::lookup::start(id, CStr::from_ptr(host).to_owned(), family) as c_int
+}
+
+unsafe extern "C" fn lookup_cancel(_ctx: *mut c_void, id: u64) {
+    crate::lookup::cancel(id);
+}
+
 fn engine() -> &'static Arc<EngineShared> {
     ENGINE.get_or_init(|| {
         let shared = Arc::new(EngineShared {
@@ -352,6 +365,8 @@ fn engine() -> &'static Arc<EngineShared> {
                     on_drain,
                     hostkey_check,
                     hostkey_store,
+                    lookup_start,
+                    lookup_cancel,
                     ctx: state as *mut c_void,
                 };
                 let status = unsafe { sys::lc_engine_init(&callbacks) };
@@ -363,6 +378,11 @@ fn engine() -> &'static Arc<EngineShared> {
         ready_rx.recv().expect("engine thread died during startup");
         shared
     })
+}
+
+/// Runs something on the engine thread that needs none of its state.
+pub(crate) fn run_on_engine(task: impl FnOnce() + Send + 'static) {
+    post(Box::new(move |_| task()));
 }
 
 fn post(cmd: Command) {
@@ -405,6 +425,16 @@ pub fn random_pool_live() -> bool {
 #[doc(hidden)]
 pub fn stall_for_test(time: Duration) {
     let _ = on_engine(move || std::thread::sleep(time));
+}
+
+/// How long the SSH agent may take to accept a request, to list its keys and to do anything
+/// else. `None` goes back to the usual limits. For tests.
+#[doc(hidden)]
+pub fn agent_limits_for_test(limits: Option<[Duration; 3]>) {
+    let [send, list, answer] = limits
+        .unwrap_or_default()
+        .map(|limit| limit.as_millis() as c_int);
+    on_engine(move || unsafe { sys::lc_agent_limits(send, list, answer) });
 }
 
 /// Says whether this key file is one PuTTY has to have converted.

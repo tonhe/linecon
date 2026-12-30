@@ -18806,6 +18806,20 @@ fn settings_with_imported_scheme(tag: &str) -> (Harness<'static, App>, Id, PathB
     (h, id, dir)
 }
 
+/// The file in the themes folder can be imported like any other, and stays as it was (#873).
+#[test]
+fn importing_a_scheme_from_the_themes_folder_keeps_its_file() {
+    let (mut h, _, dir) = settings_with_imported_scheme("own-file");
+    let own = h.state().themes_dir_for_test().join("Campbell.json");
+    h.input_mut()
+        .dropped_files
+        .push(std::sync::Arc::new(Dropped(own.clone())));
+    h.run_steps(3);
+    assert_eq!(std::fs::read_to_string(&own).unwrap(), CAMPBELL_SCHEME);
+    assert_eq!(h.state().error_for_test(), None);
+    let _ = std::fs::remove_dir_all(dir);
+}
+
 /// An imported scheme nobody uses is removed with one click, and its file goes too (#287).
 #[test]
 fn an_unused_imported_scheme_can_be_removed_from_the_global_settings() {
