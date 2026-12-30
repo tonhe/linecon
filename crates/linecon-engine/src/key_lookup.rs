@@ -63,26 +63,19 @@ pub(crate) fn look_up(
 
 fn answer(store: &dyn HostKeyStore, mut prompt: HostKeyPrompt) -> (bool, HostKeyPrompt) {
     let looked = catch_unwind(AssertUnwindSafe(|| {
-        let (host, port) = (&prompt.host, prompt.port);
-        // First, as the others read what is remembered again.
-        let found = store.check(host, port, &prompt.key_type, &prompt.key);
-        if found == HostKeyLookup::Match {
-            return (found, Vec::new(), false);
-        }
-        let mut types = store.known_types(host, port);
-        types.retain(|known| *known != prompt.key_type);
-        (found, types, store.forgotten(host, port))
+        store.facts(&prompt.host, prompt.port, &prompt.key_type, &prompt.key)
     }));
     match looked {
-        Ok((HostKeyLookup::Match, ..)) => return (true, prompt),
-        Ok((found, known_types, forgotten)) => {
-            prompt.changed = found == HostKeyLookup::Changed;
-            prompt.known_types = known_types;
-            prompt.forgotten = forgotten;
+        Ok(facts) if facts.found == HostKeyLookup::Match => return (true, prompt),
+        Ok(facts) => {
+            prompt.changed = facts.found == HostKeyLookup::Changed;
+            prompt.known_types = facts.known_types;
+            prompt.known_types.retain(|known| *known != prompt.key_type);
+            prompt.forgotten = facts.forgotten;
+            prompt.unread = facts.unread;
         }
-        // Nothing is known about the host, not even that it is new. It is asked about even
-        // where a new host would not be.
-        Err(_) => prompt.forgotten = true,
+        // Nothing is known about the host, not even that it is new.
+        Err(_) => prompt.unread = true,
     }
     if prompt.changed {
         prompt.description = warn_of_change(&prompt.description);
@@ -134,6 +127,7 @@ mod tests {
             known_types: Vec::new(),
             changed: false,
             forgotten: false,
+            unread: false,
         }
     }
 
@@ -143,6 +137,27 @@ mod tests {
         let (known, prompt) = answer(&Broken, prompt());
         assert!(!known);
         assert!(!prompt.is_new_host());
+    }
+
+    /// The key may be in the part of the file that could not be read. Another copy of linecon can
+    /// have remembered a different one there.
+    #[test]
+    fn a_known_hosts_file_that_cannot_be_read_still_asks() {
+        let dir = std::env::temp_dir().join(format!("linecon-hkl-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("known_hosts");
+        let store = crate::hostkeys::KnownHostsFile::open(&path).unwrap();
+        let (known, missing) = answer(&store, prompt());
+        assert!(!known);
+        assert!(missing.is_new_host(), "no file yet means a new host");
+
+        // Reading a folder as a file is an error on every system.
+        std::fs::create_dir(&path).unwrap();
+        let (known, unread) = answer(&store, prompt());
+        assert!(!known);
+        assert!(unread.unread && !unread.is_new_host());
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]
