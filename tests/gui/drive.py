@@ -14,6 +14,7 @@ import subprocess
 import sys
 import time
 import traceback
+from concurrent.futures import ThreadPoolExecutor
 
 OUT = "/out"
 HOME = "/tmp/h"
@@ -37,20 +38,37 @@ def shot(name):
     return path
 
 
-def words(scale=3, box=(90, 57, 1100, 700), psm=6):
-    """Visible words with screen positions, from OCR of `box` (left, top, width, height).
+# How bright a pixel must be to count as text, in percent. No single value reads every screen:
+# a word plain to the eye can be lost at one and read at the next. The usual one comes first.
+CUT_OFFS = (45, 40, 35, 50, 55)
+
+
+def grab():
+    """The screen as it is now, as a PNG."""
+    return pipe("import", "-window", "root", "png:-")
+
+
+def pipe(*args, data=None):
+    """What a command prints. A failure stops the step: read as an empty screen, it would let
+    every check that something is gone pass."""
+    # One thread each for tesseract, since several of these run side by side.
+    env = dict(os.environ, OMP_THREAD_LIMIT="1")
+    return subprocess.run(args, input=data, capture_output=True, env=env, check=True).stdout
+
+
+def read_words(picture, cut_off, box=(90, 57, 1100, 700), psm=6, scale=3):
+    """Words in `picture` with screen positions, from OCR of `box` (left, top, width, height).
 
     psm 6 reads a block of text; psm 7 reads one line, which is what works on a thin strip.
     """
     left, top, width, height = box
-    sh("import", "-window", "root", "/tmp/s.png")
     # Upscaled and inverted: light text on dark reads far better this way.
-    sh(
-        "convert", "/tmp/s.png", "-crop", f"{width}x{height}+{left}+{top}", "+repage",
-        "-colorspace", "Gray", "-resize", f"{scale * 100}%", "-threshold", "45%", "-negate",
-        "/tmp/o.png",
+    page = pipe(
+        "convert", "png:-", "-crop", f"{width}x{height}+{left}+{top}", "+repage",
+        "-colorspace", "Gray", "-resize", f"{scale * 100}%", "-threshold", f"{cut_off}%",
+        "-negate", "png:-", data=picture,
     )
-    out = sh("tesseract", "/tmp/o.png", "-", "--psm", str(psm), "tsv").stdout
+    out = pipe("tesseract", "-", "-", "--psm", str(psm), "tsv", data=page).decode(errors="replace")
     found = []
     for row in csv.DictReader(io.StringIO(out), delimiter="\t", quoting=csv.QUOTE_NONE):
         text = (row.get("text") or "").strip()
@@ -61,27 +79,53 @@ def words(scale=3, box=(90, 57, 1100, 700), psm=6):
     return found
 
 
+def readings(picture=None, **how):
+    """One picture of the screen read at every cut-off: a list of words for each.
+
+    They are never joined up. A phrase has to be read whole at one cut-off.
+    """
+    picture = picture or grab()
+    with ThreadPoolExecutor(len(CUT_OFFS)) as pool:
+        return list(pool.map(lambda c: read_words(picture, c, **how), CUT_OFFS))
+
+
+def joined(found):
+    return " ".join(w[0] for w in found)
+
+
+def words(**how):
+    """The screen read once, at the usual cut-off."""
+    return read_words(grab(), CUT_OFFS[0], **how)
+
+
 def screen_text():
-    return " ".join(w[0] for w in words())
+    """For messages. To check for a word use on_screen, which reads at every cut-off."""
+    return joined(words())
+
+
+def on_screen(text, picture=None, **how):
+    """Whether `text` is read at any cut-off. Any one of several, separated by |.
+
+    So `not on_screen(text)` holds only when no cut-off reads it.
+    """
+    options = [o.lower() for o in text.split("|")]
+    return any(o in joined(found).lower() for found in readings(picture, **how) for o in options)
 
 
 def wait(text, timeout=25):
-    """Waits until `text` is on screen. Any word of several, separated by |."""
+    """Waits until `text` is on screen. Any one of several, separated by |."""
     deadline = time.time() + timeout
-    options = [o.lower() for o in text.split("|")]
-    last = ""
     while time.time() < deadline:
-        last = screen_text().lower()
-        if any(o in last for o in options):
+        if on_screen(text):
             return True
         time.sleep(0.5)
-    raise AssertionError(f"never saw {text!r}; screen: {last[:400]}")
+    raise AssertionError(f"never saw {text!r}; screen: {screen_text().lower()[:400]}")
 
 
 def gone(text, timeout=10):
     deadline = time.time() + timeout
     while time.time() < deadline:
-        if text.lower() not in screen_text().lower():
+        if not on_screen(text):
             return True
         time.sleep(0.4)
     raise AssertionError(f"still showing {text!r}")
@@ -97,9 +141,10 @@ def click_xy(x, y, button=1, repeat=1):
 def locate(text, nth=-1, timeout=12):
     deadline = time.time() + timeout
     while time.time() < deadline:
-        hits = [w for w in words() if text.lower() in w[0].lower()]
-        if hits:
-            return hits[nth]
+        for found in readings():
+            hits = [w for w in found if text.lower() in w[0].lower()]
+            if hits:
+                return hits[nth]
         time.sleep(0.5)
     raise AssertionError(f"could not find {text!r} to click; screen: {screen_text()[:300]}")
 
@@ -183,7 +228,7 @@ def first_login():
 
 @step("saving the password asks for a passphrase where there is no OS store")
 def passphrase():
-    if "passphrase" in screen_text().lower():
+    if on_screen("passphrase"):
         shot("passphrase")
         typed("lab-passphrase")
         # A new passphrase is asked twice (#658). The second field sits just under its label.
@@ -235,7 +280,7 @@ def control_keys():
     typed("show clock")
     key("Return")
     wait("UTC|PDT|EST|PST")
-    assert "Invalid" not in screen_text()
+    assert not on_screen("Invalid")
     shot("keys")
 
 
@@ -268,7 +313,7 @@ def second_tab():
     typed(EOS[2])
     key("Return")
     time.sleep(1)
-    assert "Continue" not in screen_text(), "stopped on a card after the password"
+    assert not on_screen("Continue"), "stopped on a card after the password"
     wait("eos")
     time.sleep(1)
     shot("two-tabs")
@@ -450,7 +495,10 @@ def whole_screen_text():
 def wait_whole_screen(text, present=True, timeout=15):
     deadline = time.time() + timeout
     while time.time() < deadline:
-        if (text.lower() in whole_screen_text()) == present:
+        seen = text.lower() in whole_screen_text()
+        if not present:
+            seen = seen or on_screen(text)
+        if seen == present:
             return
         time.sleep(0.4)
     raise AssertionError(f"{text!r} {'never appeared' if present else 'never went away'}")
@@ -657,6 +705,9 @@ def right_click_paste():
     gone("Paste 2 lines")
 
 
+SEARCH_BAR = (865, 80, 320, 90)
+
+
 @step("search finds text in scrollback")
 def search():
     key("ctrl+shift+f")
@@ -665,8 +716,8 @@ def search():
     # it garble a whole-screen read, so read just the bar: the top right of the pane, which
     # sits higher when the tab row is hidden.
     deadline = time.time() + 15
-    while "scroll" not in search_bar_text():
-        assert time.time() < deadline, f"never saw the search bar; bar: {search_bar_text()}"
+    while not on_screen("scroll", box=SEARCH_BAR):
+        assert time.time() < deadline, f"never saw the search bar; bar: {joined(words(box=SEARCH_BAR))}"
         time.sleep(0.5)
     typed("Cisco")
     time.sleep(1)
@@ -681,13 +732,17 @@ def search():
     key("Return")
     wait("UTC|PDT|EST|PST")
     # The bar sits at the top right of the pane (or its bottom right when a match is under
-    # it). Its box would still hold the word, and its case button reads "Aa".
-    assert "Aa" not in [w[0] for w in words() if w[1] > 870], "search bar still open"
-    assert "cisco" not in search_bar_text(), "search bar still open"
+    # it). Its box would still hold the word, and its case button reads "Aa". Read alone, the
+    # button is plain at every cut-off, while the word in the box can come out as "Ciscd".
+    right = [w[0] for found in readings() for w in found if w[1] > 870]
+    assert "Aa" not in right, "search bar still open"
+    assert not case_button(), "search bar still open"
+    assert not on_screen("cisco", box=SEARCH_BAR), "search bar still open"
 
 
-def search_bar_text():
-    return " ".join(w[0] for w in words(box=(865, 80, 320, 90))).lower()
+def case_button(picture=None):
+    """Whether the search bar's "Aa" button is read at any cut-off."""
+    return any(w[0] == "Aa" for found in readings(picture, box=SEARCH_BAR) for w in found)
 
 
 @step("deleting asks first, and Keep keeps it")
@@ -724,13 +779,12 @@ def restart():
     shot("restarted")
     click("core-router", 0, repeat=2)
     wait("Unlock|osxe", 15)
-    if "unlock" in screen_text().lower():
+    if on_screen("unlock"):
         shot("unlock")
         typed("lab-passphrase")
         key("Return")
     wait("osxe", 25)
-    text = screen_text().lower()
-    assert "continue" not in text, "asked for the password again"
+    assert not on_screen("continue"), "asked for the password again"
     shot("reconnected")
 
 

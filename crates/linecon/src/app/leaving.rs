@@ -39,6 +39,8 @@ pub(super) struct Leaving {
     tried: bool,
     /// The question whose Try again began this wait.
     again: Option<UnsavedAsk>,
+    /// Whether a hidden window has been opened again for the dialog.
+    brought_up: bool,
 }
 
 /// The question shown when leaving would lose changes that could not be written.
@@ -129,6 +131,7 @@ impl App {
                     since: Instant::now(),
                     tried: false,
                     again,
+                    brought_up: false,
                 });
             }
         }
@@ -136,6 +139,7 @@ impl App {
         if saved {
             self.leaving = None;
         }
+        self.leaving_unanswered = !saved;
         saved
     }
 
@@ -147,20 +151,36 @@ impl App {
             since: Instant::now(),
             tried: false,
             again: Some(ask),
+            brought_up: false,
         });
+        self.leaving_unanswered = true;
     }
 
     /// Leaves once everything is saved. Run every frame, and while the window is hidden.
     pub(super) fn continue_leaving(&mut self, ctx: &egui::Context) {
-        if self.leaving.is_none() {
-            return;
-        }
-        if self.all_saved() {
-            if let Some(leaving) = self.leaving.take() {
-                self.finish_leaving(ctx, leaving.leave);
+        if self.leaving.is_some() {
+            if self.all_saved() {
+                if let Some(leaving) = self.leaving.take() {
+                    self.leaving_unanswered = false;
+                    self.finish_leaving(ctx, leaving.leave);
+                }
+            } else if self.leaving.is_some() {
+                ctx.request_repaint_after(Duration::from_millis(100));
             }
-        } else if self.leaving.is_some() {
-            ctx.request_repaint_after(Duration::from_millis(100));
+        }
+        self.show_the_wait(ctx);
+    }
+
+    /// Opens the main window, if it is hidden, once the wait has something to show there. That
+    /// is its dialog, and then the question or the error that ended it.
+    fn show_the_wait(&mut self, ctx: &egui::Context) {
+        let shown = self.leaving_shown();
+        let news = match &mut self.leaving {
+            Some(leaving) => shown && !std::mem::replace(&mut leaving.brought_up, shown),
+            None => std::mem::take(&mut self.leaving_unanswered),
+        };
+        if news {
+            menus::show_again(ctx, egui::ViewportId::ROOT);
         }
     }
 
@@ -224,13 +244,17 @@ impl App {
         self.finish_leaving(ctx, leave);
     }
 
+    /// Whether the wait to quit has gone on for long enough to show its dialog.
+    pub(super) fn leaving_shown(&self) -> bool {
+        self.leaving
+            .as_ref()
+            .is_some_and(|leaving| leaving.since.elapsed() >= SHOW_AFTER)
+    }
+
     pub(super) fn leaving_overlay(&mut self, ctx: &egui::Context, chrome: &Chrome) {
-        let Some(leaving) = &self.leaving else {
+        let Some(leaving) = self.leaving.as_ref().filter(|_| self.leaving_shown()) else {
             return;
         };
-        if leaving.since.elapsed() < SHOW_AFTER {
-            return;
-        }
         let leave = leaving.leave;
         let waiting_for = if self.secrets.pending() {
             "Waiting for the saved passwords to be stored.".to_string()

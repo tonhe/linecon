@@ -1,6 +1,7 @@
 //! The file transfer panel.
 
 use super::*;
+use crate::style::scrolling_menu;
 
 pub(super) use crate::sftp_pane::{human_size, progress_text};
 
@@ -282,6 +283,7 @@ pub(super) fn files_body(ui: &mut Ui, pane: super::PaneId, sftp: &mut SftpPane, 
         }
     }
 
+    sftp.ask_about_held_uploads();
     // The forms sit below the list, so opening one never moves a row from under the pointer.
     let any_form = sftp.new_folder.is_some()
         || sftp.renaming.is_some()
@@ -521,34 +523,36 @@ pub(super) fn files_body(ui: &mut Ui, pane: super::PaneId, sftp: &mut SftpPane, 
                     }
                 }
                 popup.show(|ui| {
-                    if is_dir {
-                        if ui.button("Open").clicked() {
-                            sftp.list(&linecon_engine::sftp::join(&path, &entry.name));
+                    scrolling_menu(ui, |ui| {
+                        if is_dir {
+                            if ui.button("Open").clicked() {
+                                sftp.list(&linecon_engine::sftp::join(&path, &entry.name));
+                                ui.close();
+                            }
+                            if ui.button("Download").clicked() {
+                                sftp.download_folder(&entry.name, &downloads_dir());
+                                ui.close();
+                            }
+                        } else if ui.button("Download").clicked() {
+                            sftp.download(&entry.name, &downloads_dir());
                             ui.close();
                         }
-                        if ui.button("Download").clicked() {
-                            sftp.download_folder(&entry.name, &downloads_dir());
+                        if ui.button("Download to...").clicked() {
+                            sftp.pick_folder = Some((entry.name.clone(), is_dir));
                             ui.close();
                         }
-                    } else if ui.button("Download").clicked() {
-                        sftp.download(&entry.name, &downloads_dir());
-                        ui.close();
-                    }
-                    if ui.button("Download to...").clicked() {
-                        sftp.pick_folder = Some((entry.name.clone(), is_dir));
-                        ui.close();
-                    }
-                    if ui.button("Rename").clicked() {
-                        sftp.open_rename(&entry.name);
-                        ui.close();
-                    }
-                    if ui
-                        .button(RichText::new("Delete").color(chrome.danger))
-                        .clicked()
-                    {
-                        sftp.ask_delete(&entry.name, is_dir);
-                        ui.close();
-                    }
+                        if ui.button("Rename").clicked() {
+                            sftp.open_rename(&entry.name);
+                            ui.close();
+                        }
+                        if ui
+                            .button(RichText::new("Delete").color(chrome.danger))
+                            .clicked()
+                        {
+                            sftp.ask_delete(&entry.name, is_dir);
+                            ui.close();
+                        }
+                    })
                 });
             }
         });
@@ -644,15 +648,16 @@ fn files_forms(
             }
         });
     }
-    if let Some(local) = sftp.confirm_overwrite.clone() {
-        let name = local
+    if let Some(replacement) = sftp.confirm_overwrite.clone() {
+        let name = replacement
+            .local
             .file_name()
             .and_then(|n| n.to_str())
             .unwrap_or("this file");
         ui.label(RichText::new(format!("Replace {name} on the device?")).color(chrome.warning));
         ui.horizontal(|ui| {
             if ui.button("Replace").clicked() {
-                sftp.upload(&local);
+                sftp.replace(replacement);
                 sftp.confirm_overwrite = None;
             }
             if ui.button("Keep").clicked() {
