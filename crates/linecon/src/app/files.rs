@@ -101,6 +101,10 @@ pub(super) fn files_body(ui: &mut Ui, pane: super::PaneId, sftp: &mut SftpPane, 
         )
     };
 
+    let _held_back = question.as_ref().map(|question| {
+        super::cards::hold_back_answer_keys(ui.ctx(), ui.scope_id(), &format!("{question:?}"))
+    });
+
     match &question {
         Some(Question::HostKey(key)) => {
             let who = host_key_who(&sftp.host, key);
