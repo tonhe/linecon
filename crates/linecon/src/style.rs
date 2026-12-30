@@ -307,14 +307,17 @@ pub fn install_fonts(ctx: &egui::Context, term: Option<&crate::fonts::TermFaces>
 pub(crate) fn scrolling_menu<R>(ui: &mut egui::Ui, items: impl FnOnce(&mut egui::Ui) -> R) -> R {
     let frame = ui.spacing().menu_margin.sum().y + 2.0 * ui.visuals().window_stroke.width;
     let room = ui.ctx().content_rect().height() - frame;
-    let mut area = egui::ScrollArea::vertical().max_height(room);
+    // As tall as the window allows, also when the menu opens low in it and moves up to fit.
+    let mut area = egui::ScrollArea::vertical()
+        .max_height(room)
+        .min_scrolled_height(room);
     let opening = ui.is_sizing_pass();
     if opening {
         area = area.vertical_scroll_offset(0.0);
     }
     area.show(ui, |ui| {
         let out = items(ui);
-        let last = ui.id().with("menu-focus");
+        let last = ui.scope_id().with("menu-focus");
         if opening {
             ui.data_mut(|d| d.remove::<egui::Id>(last));
         }
