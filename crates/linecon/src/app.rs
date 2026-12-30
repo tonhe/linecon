@@ -2607,6 +2607,12 @@ impl App {
     /// An import error stays long enough to read, then goes, unless something replaced it.
     fn expire_error(&mut self, ctx: &egui::Context) {
         const SHOWN_FOR: Duration = Duration::from_secs(30);
+        // A question about another file of the same import covers it: its time starts after.
+        if !self.pending_import.is_empty() {
+            if let Some((_, since)) = &mut self.error_expires {
+                *since = Instant::now();
+            }
+        }
         let Some((message, since)) = &self.error_expires else {
             return;
         };
