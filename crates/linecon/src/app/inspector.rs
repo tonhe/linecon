@@ -172,6 +172,9 @@ pub(super) fn target_editor(
                     .size(12.0)
                     .color(chrome.muted),
             );
+        } else {
+            // What comes after keeps its id, and the keyboard, when the line shows.
+            ui.skip_ahead_auto_ids(1);
         }
         changed |= ui
             .add(
