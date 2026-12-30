@@ -492,8 +492,10 @@ impl App {
             (chrome.muted, Stroke::new(1.0, chrome.border))
         };
         painter.hline(strip.x_range(), strip.bottom() - line.width / 2.0, line);
-        // The name stops short of the drag handle in the middle.
-        let room = (strip.center().x - 30.0 - strip.left() - 8.0).max(0.0);
+        // The name has the whole strip, less the "Zoomed" word at its end. The drag handle
+        // is drawn above the letters.
+        let zoomed = self.current_tab().is_some_and(|t| t.zoom() == Some(id));
+        let room = (strip.width() - 16.0 - if zoomed { 48.0 } else { 0.0 }).max(0.0);
         let mut job = egui::text::LayoutJob::simple_singleline(
             name.to_owned(),
             FontId::proportional(12.0),
@@ -532,7 +534,10 @@ impl App {
                 chrome.muted
             };
             ui.painter().rect_filled(
-                Rect::from_center_size(place.center(), vec2(32.0, 4.0)),
+                Rect::from_center_size(
+                    egui::pos2(place.center().x, rect.top() + 2.5),
+                    vec2(32.0, 3.0),
+                ),
                 CornerRadius::same(2),
                 color,
             );
