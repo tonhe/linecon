@@ -66,15 +66,21 @@ fn keep_in_view(ui: &mut Ui, window: u64, tab: Rect, changed: bool) {
     let place = tab.translate(-ui.min_rect().min.to_vec2()).x_range();
     let view = ui.clip_rect().x_range().expand(4.0);
     let in_view = view.min <= tab.min.x && tab.max.x <= view.max;
-    let seen = ui.data_mut(|d| d.get_temp::<(egui::Rangef, bool)>(id));
-    let moved = seen.is_some_and(|(was, followed)| {
+    let by_hand = ui.rect_contains_pointer(ui.clip_rect())
+        && ui.input(|i| i.smooth_scroll_delta() != egui::Vec2::ZERO);
+    // Where the tab was, whether it is followed, and whether a scroll to it is still under way.
+    let seen = ui.data_mut(|d| d.get_temp::<(egui::Rangef, bool, bool)>(id));
+    let moved = seen.is_some_and(|(was, followed, _)| {
         followed && ((was.min - place.min).abs() > 0.5 || (was.max - place.max).abs() > 0.5)
     });
-    if changed || (moved && !in_view) {
+    let ask = changed || (moved && !in_view);
+    if ask {
         ui.scroll_to_rect(tab, None);
     }
-    // Still followed on the frame that asks for the scroll, before it has happened.
-    ui.data_mut(|d| d.insert_temp(id, (place, in_view || changed || moved)));
+    // The scroll takes several frames, and the tab stays followed until it gets there.
+    let coming = !by_hand && !in_view && (ask || seen.is_some_and(|(.., coming)| coming));
+    let followed = !by_hand && (in_view || coming);
+    ui.data_mut(|d| d.insert_temp(id, (place, followed, coming)));
 }
 
 /// An entry in a tab's right-click menu.
