@@ -1438,6 +1438,19 @@ fn bundle_keys(config: &Config) -> std::collections::HashSet<SessionKey> {
     keys
 }
 
+/// True for a bundle that would add an empty folder. A damaged one is not empty: importing
+/// it says what is wrong.
+pub fn bundle_is_empty(config: &Config, text: &str) -> bool {
+    let mut trial = config.clone();
+    let Ok(added) = import_bundle(&mut trial, text) else {
+        return false;
+    };
+    matches!(
+        trial.find(added.folder),
+        Some(Node::Folder(f)) if f.children.is_empty() && f.snippets.is_empty()
+    )
+}
+
 /// The names of the sessions in a bundle that an earlier import of one already added.
 pub fn bundle_already_imported(config: &Config, text: &str) -> Result<Vec<String>, String> {
     let mut trial = config.clone();

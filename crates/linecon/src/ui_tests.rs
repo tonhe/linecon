@@ -25116,3 +25116,40 @@ fn skipping_existing_counts_what_it_skipped_when_answered() {
         std::fs::remove_file(path).unwrap();
     }
 }
+
+#[test]
+fn an_import_file_with_nothing_in_it_says_so_and_adds_nothing() {
+    let export = std::env::temp_dir().join(format!("linecon-nothing-{}.toml", std::process::id()));
+    let snippets = export.with_extension("snippets.toml");
+    let mut source = App::new(location());
+    source.choose_export_path_for_test(&export);
+    source.export_sessions_for_test(false);
+    std::fs::write(
+        &snippets,
+        "format = \"linecon-snippets-1\"\nsnippets = []\n",
+    )
+    .unwrap();
+
+    let mut h = harness(App::new(location()));
+    for file in [&export, &snippets] {
+        choose_import(&mut h, file);
+        let name = file.file_name().unwrap().to_string_lossy().into_owned();
+        assert_eq!(
+            h.state().error_for_test(),
+            Some(format!("Nothing to import in {name}.")),
+        );
+        assert!(top_folders(&h).is_empty());
+        std::fs::remove_file(file).unwrap();
+    }
+
+    let one = "format = \"linecon-snippets-1\"\n[[snippets]]\nname = \"v\"\ntext = \"sh ver\"\n";
+    std::fs::write(&snippets, one).unwrap();
+    choose_import(&mut h, &snippets);
+    assert_eq!(h.state().info_for_test(), Some("Added 1 snippet"));
+    choose_import(&mut h, &snippets);
+    assert_eq!(
+        h.state().info_for_test(),
+        Some("No new snippets: all of them are here already.")
+    );
+    std::fs::remove_file(&snippets).unwrap();
+}

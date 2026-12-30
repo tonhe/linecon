@@ -352,7 +352,10 @@ impl App {
         };
         let added = linecon_config::import::merge_snippets(list, snippets);
         self.dirty = true;
-        self.info = Some(format!("Added {}", counted(added, "snippet")));
+        self.info = Some(match added {
+            0 => "No new snippets: all of them are here already.".to_string(),
+            n => format!("Added {}", counted(n, "snippet")),
+        });
     }
 
     pub(super) fn finish_import(&mut self, result: linecon_config::import::ImportResult) {
@@ -563,7 +566,12 @@ impl App {
                 }
             };
             let text = linecon_config::import::decode_text(&data);
+            let nothing = || Some(format!("Nothing to import in {name}."));
             if linecon_config::import::is_bundle(&text) {
+                if linecon_config::import::bundle_is_empty(&self.config, &text) {
+                    self.error = nothing();
+                    return false;
+                }
                 match self.add_bundle(&text) {
                     Ok(notice) => self.info = notice,
                     Err(e) => self.error = Some(format!("Can't import {name}: {e}")),
@@ -571,7 +579,11 @@ impl App {
                 return false;
             }
             if let Some(snippets) = linecon_config::import::parse_snippets(&text) {
-                self.import_snippets(snippets);
+                if snippets.is_empty() {
+                    self.error = nothing();
+                } else {
+                    self.import_snippets(snippets);
+                }
                 return false;
             }
         }
