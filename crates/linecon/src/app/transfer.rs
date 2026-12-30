@@ -57,17 +57,7 @@ fn drop_report(
     successes: &[String],
     failures: &[(std::path::PathBuf, String, bool)],
 ) -> (Option<String>, Option<(String, String)>) {
-    let info = match successes {
-        [] => None,
-        [one] => Some(one.clone()),
-        many => Some(
-            many.iter()
-                .map(|s| s.trim_end_matches('.'))
-                .collect::<Vec<_>>()
-                .join(". ")
-                + ".",
-        ),
-    };
+    let info = join_notices(successes);
     let error = match failures {
         [] => None,
         [(path, message, _)] => Some((message.clone(), path.display().to_string())),
@@ -90,6 +80,21 @@ fn drop_report(
         }
     };
     (info, error)
+}
+
+/// Makes one notice of several, each its own sentence.
+pub(super) fn join_notices(notices: &[String]) -> Option<String> {
+    match notices {
+        [] => None,
+        [one] => Some(one.clone()),
+        many => Some(
+            many.iter()
+                .map(|s| s.trim_end_matches('.'))
+                .collect::<Vec<_>>()
+                .join(". ")
+                + ".",
+        ),
+    }
 }
 
 /// What dropping the held files would do, told from their names and from `is_dir`.
@@ -132,11 +137,34 @@ fn drop_hint(
     Some(first.unwrap_or("Can't use this file here").to_string())
 }
 
+/// An import waiting to be told what to do with sessions that are here already.
+pub(super) enum PendingImport {
+    /// Another program's sessions, and the positions of the ones here already.
+    Found(linecon_config::import::ImportResult, Vec<usize>),
+    /// A session export, and the names of its sessions that are here already.
+    Export { text: String, here: Vec<String> },
+}
+
 /// What an open export save dialog is for.
 #[derive(Clone, Copy)]
 pub(super) enum ExportKind {
     Sessions { root: Option<Id>, with_logins: bool },
     Snippets,
+}
+
+/// The sentences saying what an import of a session export did not bring in.
+fn left_out(result: &linecon_config::import::BundleImport) -> String {
+    let forwards = match result.removed_forwards {
+        0 => String::new(),
+        1 => " 1 port forward was left out: add it if you want it.".to_string(),
+        n => format!(" {n} port forwards were left out: add any you want."),
+    };
+    forwards
+        + &match result.removed_share_paths {
+            0 => String::new(),
+            1 => " 1 path on a network share was left out.".to_string(),
+            n => format!(" {n} paths on a network share were left out."),
+        }
 }
 
 impl App {
@@ -153,9 +181,11 @@ impl App {
         let text = linecon_config::import::export_bundle(&self.config, root, with_logins);
         let file = path.to_path_buf();
         self.start_export(path, move || {
-            text.and_then(|text| std::fs::write(&file, text).map_err(|e| e.to_string()))
-                .map(|()| format!("Exported to {}", file.display()))
-                .map_err(|e| format!("Could not export: {e}"))
+            text.and_then(|text| {
+                crate::replace_file::replace_file(&file, &text).map_err(|e| e.to_string())
+            })
+            .map(|()| format!("Exported to {}", file.display()))
+            .map_err(|e| format!("Could not export: {e}"))
         });
     }
 
@@ -285,28 +315,58 @@ impl App {
         }
     }
 
-    /// Adds the sessions in an export and says what came in.
-    pub(super) fn add_bundle(&mut self, text: &str) -> Result<String, String> {
-        linecon_config::import::import_bundle(&mut self.config, text)
-            .map(|result| {
-                self.selected_node = Some(result.folder);
-                self.dirty = true;
-                format!(
-                    "Imported {} and {}. Passwords do not travel.{}",
-                    counted(result.sessions, "session"),
-                    counted(result.new_logins, "login"),
-                    match result.removed_forwards {
-                        0 => String::new(),
-                        1 => " 1 port forward was left out: add it if you want it.".to_string(),
-                        n => format!(" {n} port forwards were left out: add any you want."),
-                    },
-                ) + &match result.removed_share_paths {
-                    0 => String::new(),
-                    1 => " 1 path on a network share was left out.".to_string(),
-                    n => format!(" {n} paths on a network share were left out."),
+    /// Adds the sessions in an export and says what came in. Gives `None` when some are
+    /// here already, and it has to be asked first.
+    pub(super) fn add_bundle(&mut self, text: &str) -> Result<Option<String>, String> {
+        let here = linecon_config::import::bundle_already_imported(&self.config, text)?;
+        if !here.is_empty() {
+            self.pending_import.push_back(PendingImport::Export {
+                text: text.to_string(),
+                here,
+            });
+            return Ok(None);
+        }
+        let added = linecon_config::import::import_bundle(&mut self.config, text)?;
+        Ok(Some(self.took_bundle(&added)))
+    }
+
+    /// Imports an export that was asked about, with or without what is here already.
+    pub(super) fn answer_bundle(&mut self, text: &str, skip_existing: bool) {
+        let added = if skip_existing {
+            linecon_config::import::import_bundle_skipping_existing(&mut self.config, text)
+        } else {
+            linecon_config::import::import_bundle(&mut self.config, text)
+                .map(|added| (0, Some(added)))
+        };
+        match added {
+            Ok((skipped, Some(added))) => {
+                let mut notice = self.took_bundle(&added);
+                if skipped > 0 {
+                    notice += &format!(" {skipped} already here.");
                 }
-            })
-            .map_err(|e| e.to_string())
+                self.info = Some(notice);
+                self.error = None;
+            }
+            Ok((skipped, None)) => {
+                self.info = Some(format!(
+                    "Nothing new from the session export, {skipped} already here"
+                ));
+                self.error = None;
+            }
+            Err(e) => self.error = Some(format!("Could not import: {e}")),
+        }
+    }
+
+    /// Selects what an export added, and gives the notice about it.
+    fn took_bundle(&mut self, result: &linecon_config::import::BundleImport) -> String {
+        self.selected_node = Some(result.folder);
+        self.dirty = true;
+        format!(
+            "Imported {} and {}. Passwords do not travel.{}",
+            counted(result.sessions, "session"),
+            counted(result.new_logins, "login"),
+            left_out(result),
+        )
     }
 
     pub(super) fn snippet_scope(&self) -> Option<Id> {
@@ -337,8 +397,10 @@ impl App {
         let text = linecon_config::import::export_snippets(&snippets);
         let path = path.to_path_buf();
         self.start_export(&path.clone(), move || {
-            text.and_then(|text| std::fs::write(&path, text).map_err(|e| plain_io_reason(&e)))
-                .map_err(|e| format!("Could not export snippets to {}: {e}.", path.display()))?;
+            text.and_then(|text| {
+                crate::replace_file::replace_file(&path, &text).map_err(|e| plain_io_reason(&e))
+            })
+            .map_err(|e| format!("Could not export snippets to {}: {e}.", path.display()))?;
             let file = path
                 .file_name()
                 .map_or_else(String::new, |n| n.to_string_lossy().into_owned());
@@ -367,10 +429,15 @@ impl App {
         };
         let added = linecon_config::import::merge_snippets(list, snippets);
         self.dirty = true;
-        self.info = Some(format!("Added {}", counted(added, "snippet")));
+        self.info = Some(match added {
+            0 => "No new snippets: all of them are here already.".to_string(),
+            n => format!("Added {}", counted(n, "snippet")),
+        });
     }
 
     pub(super) fn finish_import(&mut self, result: linecon_config::import::ImportResult) {
+        // A new import starts its own report, which an answer to its question adds to.
+        self.info = None;
         self.finish_import_from(result, None);
     }
 
@@ -390,7 +457,8 @@ impl App {
             self.complete_import(result, 0);
         } else {
             // A queue: files dropped together are asked about one after another.
-            self.pending_import.push_back((result, existing));
+            self.pending_import
+                .push_back(PendingImport::Found(result, existing));
         }
     }
 
@@ -622,6 +690,7 @@ impl App {
     /// Adds what the file at `path` held, leaving its notice or error in place.
     fn add_found(&mut self, found: Found, path: &std::path::Path) {
         let name = short_name(path);
+        let nothing = || Some(format!("Nothing to import in {name}."));
         match found {
             Found::Theme(theme) => {
                 let (theme, replaced) = self.add_theme(theme);
@@ -632,10 +701,24 @@ impl App {
                 self.config.settings.theme = Some(theme);
                 self.dirty = true;
             }
-            Found::Bundle(text) => match self.add_bundle(&text) {
-                Ok(notice) => self.info = Some(notice),
-                Err(e) => self.error = Some(format!("Can't import {name}: {e}")),
-            },
+            Found::Bundle(text) => {
+                if let Some(kept) =
+                    linecon_config::import::bundle_keeps_nothing(&self.config, &text)
+                {
+                    let left = left_out(&kept);
+                    self.error = if left.is_empty() {
+                        nothing()
+                    } else {
+                        Some(format!("Nothing to add from {name}.{left}"))
+                    };
+                    return;
+                }
+                match self.add_bundle(&text) {
+                    Ok(notice) => self.info = notice,
+                    Err(e) => self.error = Some(format!("Can't import {name}: {e}")),
+                }
+            }
+            Found::Snippets(snippets) if snippets.is_empty() => self.error = nothing(),
             Found::Snippets(snippets) => self.import_snippets(snippets),
             Found::Sessions(result) => {
                 self.imported_passwords.file =
