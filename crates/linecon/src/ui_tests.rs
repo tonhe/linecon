@@ -26052,6 +26052,151 @@ fn tab_walks_two_jump_host_suggestions_both_ways() {
     assert!(next.starts_with("Port forwards"), "past the last: {next:?}");
 }
 
+/// Where each painted text reading exactly `text` is.
+fn painted_at(h: &Harness<'static, App>, text: &str) -> Vec<egui::Rect> {
+    fn walk(shape: &egui::Shape, text: &str, out: &mut Vec<egui::Rect>) {
+        match shape {
+            egui::Shape::Vec(shapes) => shapes.iter().for_each(|s| walk(s, text, out)),
+            egui::Shape::Text(t) if t.galley.text() == text => {
+                out.push(t.visual_bounding_rect());
+            }
+            _ => {}
+        }
+    }
+    let mut out = Vec::new();
+    for clipped in &h.output().shapes {
+        walk(&clipped.shape, text, &mut out);
+    }
+    out
+}
+
+/// The word that says a pane is broadcasting stays off the terminal, whose last row is
+/// usually the prompt. In a split each pane says it on its strip.
+#[test]
+fn the_broadcast_word_does_not_cover_the_terminal() {
+    for split in [false, true] {
+        let mut app = App::new(location());
+        app.add_demo_tab("core-sw1", None, b"");
+        if split {
+            app.split_demo_named("core-sw2", b"");
+        }
+        let mut h = harness(app);
+        h.run_steps(3);
+        let ctx = h.ctx.clone();
+        h.state_mut()
+            .run_command_for_test(&ctx, crate::app::Command::BroadcastAll);
+        h.run_steps(3);
+        let terminals: Vec<egui::Rect> = h
+            .state()
+            .window_pane_rects_for_test(0)
+            .iter()
+            .map(|(id, _)| h.state().terminal_rect_for_test(&h.ctx, *id).unwrap())
+            .collect();
+        assert_eq!(terminals.len(), if split { 2 } else { 1 });
+        let words = painted_at(&h, "broadcast");
+        for terminal in &terminals {
+            assert!(
+                !words.iter().any(|w| w.intersects(*terminal)),
+                "split {split}: the word is over the terminal"
+            );
+        }
+        if split {
+            for terminal in &terminals {
+                // The strip sits directly on the terminal it names.
+                let strip = egui::Rect::from_min_max(
+                    egui::pos2(terminal.left(), terminal.top() - 24.0),
+                    egui::pos2(terminal.right(), terminal.top()),
+                );
+                assert!(
+                    words.iter().any(|w| strip.contains(w.center())),
+                    "a pane's strip does not say broadcast: {words:?} {strip:?}"
+                );
+            }
+        }
+    }
+}
+
+/// A zoomed pane's strip has "Zoomed" at its end already: "broadcast" goes to the left of it.
+/// The strip's accessible name says it too, since the painted word is not read out.
+#[test]
+fn a_zoomed_pane_says_broadcast_beside_zoomed() {
+    let mut app = App::new(location());
+    app.add_demo_tab("core-sw1", None, b"");
+    app.split_demo_named("core-sw2", b"");
+    let mut h = harness(app);
+    h.run_steps(3);
+    h.key_press_modifiers(zoom_mods(), egui::Key::Z);
+    h.run_steps(3);
+    assert!(h.state().zoomed_for_test());
+    let ctx = h.ctx.clone();
+    h.state_mut()
+        .run_command_for_test(&ctx, crate::app::Command::BroadcastAll);
+    h.run_steps(3);
+    let pane = h.state().focused_pane_for_test().unwrap();
+    let terminal = h.state().terminal_rect_for_test(&h.ctx, pane).unwrap();
+    // The tab says broadcast too: only the strip's words are looked at.
+    let strip = h.get_by_label_contains(" pane, broadcast").rect();
+    let on_strip = |text| {
+        let mut found = painted_at(&h, text);
+        found.retain(|r| strip.contains(r.center()));
+        found
+    };
+    let broadcast = on_strip("broadcast");
+    let zoomed = on_strip("Zoomed");
+    assert_eq!((broadcast.len(), zoomed.len()), (1, 1));
+    let (broadcast, zoomed) = (broadcast[0], zoomed[0]);
+    assert!(
+        broadcast.right() < zoomed.left(),
+        "the words overlap: {broadcast:?} {zoomed:?}"
+    );
+    for word in [broadcast, zoomed] {
+        assert!(!word.intersects(terminal), "{word:?} is over the terminal");
+    }
+    assert!(h.query_by_label_contains(" pane, broadcast").is_some());
+}
+
+/// Splits in the smallest window have no room for a long name, "broadcast" and the drag
+/// handle side by side: the name is cut, the word stays whole and clear of the name, and the
+/// handle sits above both.
+#[test]
+fn a_narrow_split_cuts_the_name_and_keeps_the_broadcast_word() {
+    let mut app = App::new(location());
+    let name = "distribution-switch-building-7-floor-3";
+    app.add_demo_tab(name, None, b"");
+    app.split_demo_named("core-sw2", b"");
+    let mut h = harness(app);
+    h.set_size(egui::vec2(420.0, 260.0));
+    h.run_steps(3);
+    let ctx = h.ctx.clone();
+    h.state_mut()
+        .run_command_for_test(&ctx, crate::app::Command::BroadcastAll);
+    h.run_steps(3);
+    let strip = h.get_by_label(&format!("{name} pane, broadcast")).rect();
+    // Over that pane, so that its handle shows.
+    h.hover_at(egui::pos2(strip.center().x, strip.bottom() + 60.0));
+    h.run_steps(3);
+    let word = painted_at(&h, "broadcast")
+        .into_iter()
+        .find(|w| strip.contains(w.center()))
+        .expect("the word is on the strip");
+    assert!(
+        strip.contains_rect(word),
+        "{word:?} is cut off by {strip:?}"
+    );
+    let letters = painted_at(&h, name)
+        .into_iter()
+        .find(|r| strip.contains(r.center()))
+        .expect("the name is on the strip");
+    assert!(
+        letters.right() < word.left(),
+        "the name {letters:?} runs into the word {word:?}"
+    );
+    // The handle's bar is in the top 4 points of the strip.
+    for text in [word, letters] {
+        assert!(text.top() > strip.top() + 4.0, "{text:?} meets the handle");
+    }
+}
+
 /// The words on the open tab, each with its colour and the fill painted behind it.
 fn open_tab_words(h: &Harness<'static, App>, title: &str) -> Vec<(String, f32)> {
     fn flat<'a>(shape: &'a egui::Shape, out: &mut Vec<&'a egui::Shape>) {
