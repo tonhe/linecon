@@ -13,7 +13,10 @@ mod store;
 pub mod system_tool;
 
 pub use model::*;
-pub use paths::{ConfigLocation, Mode, PORTABLE_MARKER};
+pub use paths::{
+    note_seen, note_unseen, winget_copy, winget_note, ConfigLocation, Mode, NO_USER_FOLDER,
+    PORTABLE_MARKER,
+};
 pub use resolve::{
     Inherited, Resolved, Source, DEFAULT_LOG_LINE_PREFIX, DEFAULT_LOG_NAME,
     DEFAULT_TELNET_PASSWORD_PROMPTS, DEFAULT_TELNET_USER_PROMPTS, FONT_SIZE_RANGE, KEEPALIVE_RANGE,

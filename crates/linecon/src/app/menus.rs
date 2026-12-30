@@ -2,6 +2,7 @@
 //! native menu on Linux would need GTK, and the program has to stay a single portable file.
 
 use super::*;
+use crate::style::scrolling_menu_below;
 
 pub(super) const RELEASES: &str = "https://github.com/tonhe/linecon/releases";
 pub(super) const ISSUES: &str = "https://github.com/tonhe/linecon/issues";
@@ -179,7 +180,9 @@ pub(super) fn menu_columns(updates: bool, passphrase: bool) -> Vec<MenuColumn> {
     if updates {
         app.push(item("Check for Updates…", None, Command::CheckForUpdates));
     }
-    app.push(None);
+    if !app.is_empty() {
+        app.push(None);
+    }
     // Current Macs call this item Settings; elsewhere it is named like the sidebar button and the palette entry.
     app.push(if cfg!(target_os = "macos") {
         item(
@@ -550,61 +553,74 @@ impl App {
         let tear_off_problem = self.tear_off_problem(self.current);
         let targets = self.menu_move_targets(self.current);
         let mut enter = self.menu_keys.enter;
+        let mut submenu = None;
         let mut titles = Vec::new();
         let mut popups = Vec::new();
+        let keyboard_only =
+            self.menu_keys.active.is_some() && ctx.input(|i| i.pointer.delta() == egui::Vec2::ZERO);
         // egui's menu bar draws plain titles: no border or fill until hovered or open.
         for (row_number, row) in rows.iter().enumerate() {
             egui::MenuBar::new().ui(ui, |ui| {
                 for &index in row {
                     let (title, entries) = &columns[index];
+                    // Where the title was last frame: a menu can't open before its title is drawn.
+                    let opener = (self.menu_keys.titles.get(titles.len()))
+                        .and_then(|id| ctx.read_response(*id))
+                        .map_or(ui.max_rect(), |title| title.interact_rect);
+                    if keyboard_only {
+                        forget_open_menu(ui);
+                    }
                     let shown = ui.menu_button(*title, |ui| {
-                        // Wide enough that a shortcut is pushed to the right edge, clear of its label.
-                        ui.set_min_width(260.0);
-                        let mut first = None;
-                        for entry in entries {
-                            match entry {
-                                None => {
-                                    ui.separator();
-                                }
-                                Some(entry) => {
-                                    let checked = self.menu_checked(&entry.command);
-                                    let enabled = self.menu_enabled(&entry.command);
-                                    let off = (entry.command == Command::MoveTabToNewWindow)
-                                        .then_some(tear_off_problem)
-                                        .flatten();
-                                    let mut response = check_row(ui, entry, checked, enabled);
-                                    if let Some(why) = off {
-                                        response = response.on_disabled_hover_text(why);
+                        scrolling_menu_below(ui, opener, |ui| {
+                            // Wide enough that a shortcut is pushed to the right edge, clear of its label.
+                            ui.set_min_width(260.0);
+                            let mut first = None;
+                            for entry in entries {
+                                match entry {
+                                    None => {
+                                        ui.separator();
                                     }
-                                    if response.clicked() {
-                                        chosen = Some(entry.command.clone());
-                                        ui.close();
-                                    }
-                                    if enabled && first.is_none() {
-                                        first = Some(response);
+                                    Some(entry) => {
+                                        let checked = self.menu_checked(&entry.command);
+                                        let enabled = self.menu_enabled(&entry.command);
+                                        let off = (entry.command == Command::MoveTabToNewWindow)
+                                            .then_some(tear_off_problem)
+                                            .flatten();
+                                        let mut response = check_row(ui, entry, checked, enabled);
+                                        if let Some(why) = off {
+                                            response = response.on_disabled_hover_text(why);
+                                        }
+                                        if response.clicked() {
+                                            chosen = Some(entry.command.clone());
+                                            ui.close();
+                                        }
+                                        if enabled && first.is_none() {
+                                            first = Some(response);
+                                        }
                                     }
                                 }
                             }
-                        }
-                        if *title == "Window" && !targets.is_empty() {
-                            ui.menu_button("Move Tab to Window", |ui| {
-                                for (key, name) in &targets {
-                                    if ui.button(name).clicked() {
-                                        chosen = Some(Command::MoveTabToWindow(*key));
-                                        ui.close();
+                            if *title == "Window" && !targets.is_empty() {
+                                let shown = ui.menu_button("Move Tab to Window", |ui| {
+                                    for (key, name) in &targets {
+                                        if ui.button(name).clicked() {
+                                            chosen = Some(Command::MoveTabToWindow(*key));
+                                            ui.close();
+                                        }
                                     }
-                                }
-                            });
-                        }
-                        // Opened from the keyboard: its first item takes the keyboard once the
-                        // menu is really drawn (egui sizes a new popup invisibly first).
-                        if enter == Some(index) && !ui.is_sizing_pass() {
-                            match first {
-                                Some(first) if first.has_focus() => enter = None,
-                                Some(first) => first.request_focus(),
-                                None => enter = None,
+                                });
+                                submenu = Some((shown.response.id, shown.inner.is_some()));
                             }
-                        }
+                            // Opened from the keyboard: its first item takes the keyboard once the
+                            // menu is really drawn (egui sizes a new popup invisibly first).
+                            if enter == Some(index) && !ui.is_sizing_pass() {
+                                match first {
+                                    Some(first) if first.has_focus() => enter = None,
+                                    Some(first) => first.request_focus(),
+                                    None => enter = None,
+                                }
+                            }
+                        })
                     });
                     let popup = egui::Popup::default_response_id(&shown.response);
                     // Enter on a focused title opens its menu: go on to the first item.
@@ -627,6 +643,7 @@ impl App {
             });
         }
         self.menu_keys.enter = enter;
+        self.menu_keys.submenu = submenu;
         self.menu_keys.titles = titles;
         self.menu_keys.popups = popups;
         self.menu_keys_after_drawing(&ctx, chosen.is_some());
@@ -636,7 +653,8 @@ impl App {
     }
 
     /// F10 or an Alt tap enters the menu row (or leaves it, when already there); on a title,
-    /// Left and Right move between titles and Down opens the menu.
+    /// Left and Right move between titles and Down opens the menu. In an open menu, however it
+    /// was opened, Left and Right open the one beside it.
     fn menu_keys_before_drawing(&mut self, ctx: &egui::Context, summoned: bool) {
         let keys = &mut self.menu_keys;
         let focused = ctx.memory(|m| m.focused());
@@ -654,14 +672,25 @@ impl App {
             }
             return;
         }
-        let Some(index) = focused.and_then(|f| keys.titles.iter().position(|t| *t == f)) else {
+        let on_title = focused.and_then(|f| keys.titles.iter().position(|t| *t == f));
+        let opened = keys
+            .popups
+            .iter()
+            .position(|p| egui::Popup::is_id_open(ctx, *p));
+        let Some(index) = on_title.or(opened) else {
             return;
         };
         let count = keys.titles.len();
-        let open = keys.popups.iter().any(|p| egui::Popup::is_id_open(ctx, *p));
-        let step = if take_plain_key(ctx, Key::ArrowRight) {
+        let open = opened.is_some();
+        // egui opens an item's own menu on Right and leaves it on Left.
+        let (left, right) = match keys.submenu {
+            Some((item, _)) if on_title.is_none() && focused == Some(item) => (true, false),
+            Some((_, true)) if on_title.is_none() => (false, false),
+            _ => (true, true),
+        };
+        let step = if right && take_plain_key(ctx, Key::ArrowRight) {
             Some(1)
-        } else if take_plain_key(ctx, Key::ArrowLeft) {
+        } else if left && take_plain_key(ctx, Key::ArrowLeft) {
             Some(count - 1)
         } else {
             None
@@ -672,7 +701,18 @@ impl App {
                 m.move_focus(egui::FocusDirection::None);
                 m.request_focus(keys.titles[next]);
             });
-            keys.enter = None;
+            // From one of a menu's items the keyboard goes on to an item, not to the title.
+            let in_window = |f: &egui::Id| {
+                ctx.read_response(*f)
+                    .is_some_and(|r| r.layer_id.order == egui::Order::Background)
+            };
+            let outside = focused.filter(in_window);
+            let on_item = on_title.is_none() && focused.is_some() && outside.is_none();
+            keys.enter = on_item.then_some(next);
+            if keys.active.is_none() {
+                keys.active = Some(outside.filter(|_| on_title.is_none()));
+            }
+            keys.last_focus = Some(keys.titles[next]);
             if open {
                 egui::Popup::open_id(ctx, keys.popups[next]);
             }
@@ -866,8 +906,10 @@ pub(super) struct MenuKeys {
     /// The menu opened from the keyboard whose first item still has to take the keyboard.
     enter: Option<usize>,
     /// Last frame's titles and their menus' popup ids, in order.
-    titles: Vec<egui::Id>,
-    popups: Vec<egui::Id>,
+    pub(super) titles: Vec<egui::Id>,
+    pub(super) popups: Vec<egui::Id>,
+    /// The item in the open menu that has a menu of its own, and whether that is open too.
+    submenu: Option<(egui::Id, bool)>,
     /// Alt went down on its own and nothing has happened since.
     alt_armed: bool,
     /// The modifiers held after the last event seen.
@@ -898,11 +940,31 @@ impl MenuKeys {
                 egui::Event::PointerMoved(_)
                 | egui::Event::MouseMoved(_)
                 | egui::Event::PointerGone => {}
+                // Alt itself also arrives as a key, next to the change of modifiers.
+                egui::Event::Key {
+                    key: Key::AltLeft | Key::AltRight,
+                    ..
+                } => {}
+                // Leaving the window reports Alt as released first. That was Alt+Tab.
+                egui::Event::WindowFocused(false) => {
+                    self.alt_armed = false;
+                    tapped = false;
+                }
                 _ => self.alt_armed = false,
             }
         }
         tapped
     }
+}
+
+/// Makes egui forget which menu of this bar is open, until that menu is drawn again. While
+/// one is open, egui opens any other title under the pointer, even when the pointer only
+/// rests there and the menu was opened from the keyboard. The name is egui's own.
+fn forget_open_menu(ui: &Ui) {
+    let open = egui::containers::menu::find_menu_root(ui)
+        .unique_id
+        .with("egui_menu_bar_open_menu");
+    ui.data_mut(|d| d.remove::<egui::Id>(open));
 }
 
 /// Takes a press of `key` with no modifier at all. egui's `consume_key` would also take it
@@ -940,7 +1002,9 @@ fn check_row(ui: &mut Ui, entry: &MenuEntry, checked: bool, enabled: bool) -> eg
     let mut button = egui::Button::new((
         egui::Atom::custom(salt, egui::vec2(side, side)),
         entry.label,
-    ));
+    ))
+    // The menu grows to fit its longest item, also beside a scroll bar.
+    .wrap_mode(egui::TextWrapMode::Extend);
     if let Some(chord) = entry.shortcut {
         button = button.shortcut_text(chord.text());
         label = format!("{label} {}", chord.text());
@@ -951,7 +1015,9 @@ fn check_row(ui: &mut Ui, entry: &MenuEntry, checked: bool, enabled: bool) -> eg
             let color = if enabled {
                 ui.visuals().strong_text_color()
             } else {
-                ui.visuals().weak_text_color()
+                // Fainter than a shortcut, like the label beside it.
+                let visuals = ui.visuals();
+                visuals.text_color().gamma_multiply(visuals.weak_text_alpha)
             };
             paint_check(ui, rect, color);
         }
@@ -981,7 +1047,7 @@ fn paint_check(ui: &Ui, rect: egui::Rect, color: egui::Color32) {
 }
 
 /// Opens a window that is minimized or covered, and gives it the keyboard.
-fn show_again(ctx: &egui::Context, viewport: egui::ViewportId) {
+pub(super) fn show_again(ctx: &egui::Context, viewport: egui::ViewportId) {
     let hidden = ctx.input(|i| {
         let info = i.raw.viewports.get(&viewport);
         info.and_then(egui::ViewportInfo::visible) == Some(false)
@@ -1003,6 +1069,25 @@ mod tests {
             .flatten()
             .filter_map(|e| e.shortcut.map(|chord| (e.label, chord)))
             .collect()
+    }
+
+    #[test]
+    fn no_menu_starts_or_ends_with_a_separator_or_has_two_together() {
+        for (updates, passphrase) in [(false, false), (false, true), (true, false), (true, true)] {
+            for (title, entries) in menu_columns(updates, passphrase) {
+                let edges = [entries.first(), entries.last()];
+                assert!(
+                    edges.iter().flatten().all(|entry| entry.is_some()),
+                    "{title} with updates {updates}"
+                );
+                assert!(
+                    !entries
+                        .windows(2)
+                        .any(|pair| pair[0].is_none() && pair[1].is_none()),
+                    "{title} with updates {updates}"
+                );
+            }
+        }
     }
 
     #[test]

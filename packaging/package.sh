@@ -81,6 +81,8 @@ case "$name" in
     # for shells sits next to it (#462).
     cp target/release/linecon.exe "dist/linecon-$name.exe"
     cp target/release/linecon-cli.exe "dist/linecon-$name-cli.exe"
+    # Both again in one zip, which is what winget installs (#6).
+    python packaging/winget-zip.py dist "$name"
     ;;
   macos-*)
     # CFBundleVersion only allows digits and dots, so no prerelease suffix.
