@@ -1438,6 +1438,27 @@ fn bundle_keys(config: &Config) -> std::collections::HashSet<SessionKey> {
     keys
 }
 
+/// What importing this bundle would report, when it would keep nothing from it: no session,
+/// folder, snippet, login or setting. `None` when it keeps something, or cannot be read. The
+/// counts say what the file held and an import leaves out.
+pub fn bundle_keeps_nothing(config: &Config, text: &str) -> Option<BundleImport> {
+    let mut trial = config.clone();
+    let added = import_bundle(&mut trial, text).ok()?;
+    let Some(Node::Folder(f)) = trial.find(added.folder) else {
+        return None;
+    };
+    // The "no login" the import puts on the folder is not something the file held.
+    let mut settings = f.settings.clone();
+    if settings.identity == Some(0) {
+        settings.identity = None;
+    }
+    let nothing = f.children.is_empty()
+        && f.snippets.is_empty()
+        && added.new_logins == 0
+        && settings == Overrides::default();
+    nothing.then_some(added)
+}
+
 /// The names of the sessions in a bundle that an earlier import of one already added.
 pub fn bundle_already_imported(config: &Config, text: &str) -> Result<Vec<String>, String> {
     let mut trial = config.clone();
