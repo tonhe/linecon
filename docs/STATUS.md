@@ -234,6 +234,7 @@
 - The login prompt card stays inside the window: a long banner scrolls, many fields scroll, and Continue and Cancel stay in view.
 - A port forward that fails to start (a port already in use, or a remote forward the server refuses) shows a notice in the terminal. Other engine log lines stay out.
 - A slow name lookup for a remote forward no longer holds up the other sessions. The lookup runs on its own thread, and what the other side sends meanwhile is kept and delivered in order. At most 4 lookups run at once and 64 wait, for all sessions together; a connection beyond that is refused, and the event log says why.
+- A key file or certificate on a drive that is slow or gone holds up only the session that uses it (#793). Other sessions and the window carry on, and the tab can be closed or disconnected at once. After 30 seconds the login goes on without the file, and the event log says so. In a tab or the SFTP window it takes about 60, since the key is first looked at before connecting. The file is read again for each connection, and wiped from memory once the login is over.
 - An SSH agent that is busy or has stopped answering no longer holds up the other sessions, and closing the session that is waiting for it works at once. The agent gets 20 seconds to take a request, 60 to list its keys and 120 to sign. On Windows the 20 seconds cover only the wait for a free thread. After that the login goes on to its next method and the event log says so.
 - Opening an SSH session or converting a key no longer stalls the other open sessions for seconds on a machine with a large temp folder. The random pool PuTTY builds for SSH is now built once per run, on the first SSH connect or key conversion, not again each time the last SSH session closes (#536).
 - Saving or forgetting a host key no longer stalls the window or the other open sessions while another copy of linecon holds the known hosts file. The connection whose key is being saved goes on once it is saved (#794).
@@ -288,7 +289,7 @@
 - A key passphrase that opened a key is kept in memory until linecon0 quits, so later tabs and splits on the same key
   don't ask again. It is never written to disk, and it is dropped when the key file changes. The file browser uses it
   too, or the saved one, and sends it once before asking. It also converts OpenSSH keys, and a passphrase typed there
-  is kept for later tabs.
+  is kept for later tabs. Keeping it does not wait for the drive the key file is on (#835).
 - PuTTY does not read ~/.ssh/config. Use the import command.
 - Windows and macOS do not run the Docker legacy test, because hosted runners lack a Linux
   container runtime. They run the loopback tests, and the protocol code is shared.
