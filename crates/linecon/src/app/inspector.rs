@@ -2486,8 +2486,21 @@ impl App {
             .filter(|n| !built_in.contains(n))
             .collect();
         // A button pressed from the keyboard is gone in the next frame, so what takes its place
-        // is given the keyboard then.
-        let focus = self.scheme_focus.take();
+        // is given the keyboard then. The buttons on the rows can't take it while a scheme is
+        // being renamed or removed, so it waits for that, unless the user is typing elsewhere.
+        let held = self.theme_change.is_some()
+            && matches!(
+                self.scheme_focus,
+                Some(SchemeFocus::Rename(_) | SchemeFocus::Remove(_))
+            );
+        let focus = if !held {
+            self.scheme_focus.take()
+        } else {
+            if ui.ctx().text_edit_focused() {
+                self.scheme_focus = None;
+            }
+            None
+        };
         ui.add_space(8.0);
         ui.separator();
         flow_row(ui, |ui| {
@@ -2636,14 +2649,14 @@ impl App {
                 self.scheme_focus = Some(focus);
             }
         }
-        if self.scheme_focus.is_some() {
+        if self.scheme_focus.is_some() && self.theme_change.is_none() {
             ui.ctx().request_repaint();
         }
         false
     }
 
     /// Where the keyboard goes once the scheme `name` was asked to go. Its row is still there
-    /// if the file could not be removed.
+    /// until the file is gone, and `finish_theme_removal` moves the keyboard on then.
     fn focus_after_removing(&self, name: &str) -> SchemeFocus {
         if self.themes.iter().any(|t| t.name == name) {
             SchemeFocus::Remove(name.to_string())

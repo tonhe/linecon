@@ -27589,6 +27589,43 @@ fn removing_a_scheme_does_not_wait_for_the_drive() {
     assert!(!file.exists());
 }
 
+/// The row's buttons come back when the files are done, and the keyboard with them.
+#[cfg(unix)]
+#[test]
+fn a_scheme_renamed_in_the_background_keeps_the_keyboard_on_its_row() {
+    let (mut h, _, stuck) = settings_with_stuck_themes("stuck-rename-keys");
+    press_button_by_keyboard(&mut h, "Rename");
+    h.input_mut()
+        .events
+        .push(egui::Event::Text("Console".into()));
+    h.run_steps(3);
+    press_with(&mut h, egui::Modifiers::NONE, egui::Key::Enter);
+    h.run_steps(3);
+    assert!(h.query_by_label("Renaming…").is_some());
+    stuck.answer();
+    step_until(&mut h, "never renamed", |h| {
+        info_has(h, "Renamed the theme")
+    });
+    h.run_steps(3);
+    assert_eq!(focused_name(&h), "Rename");
+}
+
+#[cfg(unix)]
+#[test]
+fn a_scheme_removed_in_the_background_keeps_the_keyboard_in_the_list() {
+    let (mut h, _, stuck) = settings_with_stuck_themes("stuck-remove-keys");
+    press_button_by_keyboard(&mut h, "Remove");
+    press_button_by_keyboard(&mut h, "Remove scheme");
+    h.run_steps(3);
+    assert!(h.query_by_label("Removing…").is_some());
+    stuck.answer();
+    step_until(&mut h, "never removed", |h| {
+        info_has(h, "Removed the theme")
+    });
+    h.run_steps(3);
+    assert_eq!(focused_name(&h), "Open themes folder");
+}
+
 /// Settings that still named the old theme would point at nothing the next time.
 #[cfg(unix)]
 #[test]

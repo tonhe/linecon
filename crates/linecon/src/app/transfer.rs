@@ -863,6 +863,9 @@ impl App {
         for t in self.themes.iter_mut().filter(|t| t.name == old) {
             t.name = new.to_string();
         }
+        if self.scheme_focus == Some(inspector::SchemeFocus::Rename(old.to_string())) {
+            self.scheme_focus = Some(inspector::SchemeFocus::Rename(new.to_string()));
+        }
         rename_theme_users(&mut self.config.nodes, old, new);
         if self.config.settings.theme.as_deref() == Some(old) {
             self.config.settings.theme = Some(new.to_string());
@@ -901,6 +904,9 @@ impl App {
         }
         let (sessions, folders, global) = self.theme_users(name);
         self.themes.retain(|t| t.name != name);
+        if self.scheme_focus == Some(inspector::SchemeFocus::Remove(name.to_string())) {
+            self.scheme_focus = Some(inspector::SchemeFocus::Folder);
+        }
         clear_theme_users(&mut self.config.nodes, name);
         if global {
             self.config.settings.theme = None;
