@@ -19,6 +19,7 @@ mod fonts;
 mod highlight;
 mod key_passphrases;
 mod keys;
+mod log_writer;
 mod mcp;
 mod native_menu;
 mod notify;

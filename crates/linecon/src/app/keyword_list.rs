@@ -5,6 +5,7 @@ use egui::text::{LayoutJob, TextFormat};
 use egui::{Color32, FontId, RichText, Ui};
 use linecon_config::{CustomKeyword, Inherited, KeywordGroup, Keywords};
 
+use super::inspector::flow_row;
 use crate::highlight::{self, Matcher, Tone};
 use crate::style::Chrome;
 
@@ -221,7 +222,7 @@ fn add_word(ui: &mut Ui, current: &mut Keywords, chrome: &Chrome) {
     );
     let field = field.labelled_by(label.id);
     let entered = field.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter));
-    ui.horizontal(|ui| {
+    flow_row(ui, |ui| {
         for (value, text) in [
             (KeywordGroup::Good, "Good"),
             (KeywordGroup::Warn, "Warning"),

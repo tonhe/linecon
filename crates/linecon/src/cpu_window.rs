@@ -397,7 +397,7 @@ pub fn run(
         last_normal: None,
     };
     event_loop.run_app(&mut runner).map_err(|e| e.to_string())?;
-    runner.app.save_before_exit();
+    runner.app.finish_before_exit();
     if let Some(saving) = &runner.saving_place {
         let _ = saving.recv_timeout(crate::window_place::EXIT_WAIT);
     }
