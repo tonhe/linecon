@@ -36,9 +36,13 @@ use crate::themes::{self, Theme};
 use crate::update;
 
 mod agent;
+mod agent_files;
 mod cards;
+mod choosers;
 mod closed_tabs;
+mod file_jobs;
 pub(crate) mod files;
+mod folder_open;
 mod imported_passwords;
 mod inspector;
 mod key_check;
@@ -70,7 +74,6 @@ pub use test_hooks::{cached_log_folder_problem_for_test, log_folder_problem_for_
 
 use agent::*;
 use cards::*;
-#[cfg(not(test))]
 use files::*;
 use imported_passwords::*;
 use leaving::*;
@@ -78,8 +81,10 @@ use logins::*;
 use overlays::*;
 use secret_field::*;
 use updates::*;
+use waits::SHOW_AFTER;
 mod transfer;
 mod updates;
+mod waits;
 mod windows;
 use windows::{focus_gained, pressed_in, DropTarget, TabDrag};
 
@@ -721,6 +726,8 @@ pub struct App {
     /// The clock time of the first save that failed since one worked, as `14:02`.
     unsaved_since: Option<String>,
     saver: saver::Saver,
+    file_jobs: file_jobs::FileJobs,
+    waits: waits::Waits,
     secrets: saved_secrets::SavedSecrets,
     /// Logs of closed tabs that may still be writing.
     closing_logs: Vec<LogWriter>,
@@ -739,9 +746,16 @@ pub struct App {
     vault: Arc<Mutex<Vault>>,
     agent_view: Arc<AgentView>,
     agent_server: Option<McpServer>,
+    /// Agent access is on and the disk has not answered yet.
+    agent_starting: Option<std::sync::mpsc::Receiver<agent_files::Started>>,
     /// Passphrase being typed, with the session to open once it is settled.
     unlock: Option<Unlock>,
     change_passphrase: Option<overlays::ChangePassphrase>,
+    /// The passphrase is to be changed once it's known whether there is one.
+    change_passphrase_asked: Option<(
+        Instant,
+        std::sync::mpsc::Receiver<Result<bool, linecon_config::secrets::SecretError>>,
+    )>,
     /// The login a Delete is waiting on an answer for.
     delete_login_ask: Option<Id>,
     /// A typed password that closing the settings sheet would drop: the login it is for, and
@@ -981,6 +995,8 @@ pub struct App {
     tree_row_due: Option<(egui::Id, Id)>,
     /// An imported colour scheme the owner asked to remove while sessions or folders use it.
     pending_theme_removal: Option<String>,
+    /// The imported scheme whose files are being changed, one at a time.
+    theme_change: Option<(String, transfer::ThemeChange)>,
     /// The snippet just deleted from the settings, kept a few seconds for Undo.
     removed_snippet: Option<RemovedSnippet>,
     /// Counts the times snippet rows have moved. It goes into the ids of their boxes, so a
@@ -1005,6 +1021,8 @@ pub struct App {
     /// What was last opened with the system, in tests, where nothing is.
     #[cfg(test)]
     revealed: Option<std::path::PathBuf>,
+    /// Folders about to be opened, once the disk has answered.
+    folder_opens: folder_open::FolderOpens,
     /// The folder last picked in "Download to...", kept for the rest of the run.
     last_download_dir: Option<std::path::PathBuf>,
     /// How many bells asked for a sound, counted for tests.
@@ -1045,6 +1063,8 @@ pub struct App {
     folder_pick: Option<(InspectTarget, std::sync::mpsc::Receiver<std::path::PathBuf>)>,
     #[cfg(test)]
     folder_pick_asked: bool,
+    #[cfg(test)]
+    choosers: choosers::Choosers,
     /// An agent's proposal being changed before it is approved, and the text so far.
     proposal_edit: Option<(u64, String)>,
     /// The proposal whose text has been scrolled to the end, so it can be approved.
@@ -1333,6 +1353,8 @@ impl App {
             last_failed_save: None,
             unsaved_since: None,
             saver: saver::Saver::default(),
+            file_jobs: file_jobs::FileJobs::default(),
+            waits: waits::Waits::default(),
             secrets: saved_secrets::SavedSecrets::default(),
             closing_logs: Vec::new(),
             _instance_lock: instance_lock.flatten(),
@@ -1451,6 +1473,7 @@ impl App {
             tree_row_next: None,
             tree_row_due: None,
             pending_theme_removal: None,
+            theme_change: None,
             removed_snippet: None,
             snippet_moves: 0,
             renaming_theme: None,
@@ -1462,6 +1485,7 @@ impl App {
             copied_rows: None,
             #[cfg(test)]
             revealed: None,
+            folder_opens: Default::default(),
             last_download_dir: None,
             bell_sounds: 0,
             word_notices: 0,
@@ -1481,6 +1505,8 @@ impl App {
             folder_pick: None,
             #[cfg(test)]
             folder_pick_asked: false,
+            #[cfg(test)]
+            choosers: Default::default(),
             proposal_edit: None,
             proposal_end_seen: None,
             proposal_scroll_end: false,
@@ -1493,8 +1519,10 @@ impl App {
             vault,
             agent_view: Arc::default(),
             agent_server: None,
+            agent_starting: None,
             unlock: None,
             change_passphrase: None,
+            change_passphrase_asked: None,
             delete_login_ask: None,
             unsaved_password_ask: None,
             known_hosts,
@@ -1726,6 +1754,7 @@ impl App {
     /// Takes in how the newest save went.
     fn check_saved(&mut self) {
         self.check_secrets();
+        self.check_change_passphrase();
         match self.saver.take_finished() {
             Some(Ok(())) => self.save_recovered(),
             Some(Err(e)) => self.save_failed(e),
@@ -1937,42 +1966,23 @@ impl App {
 
     /// Opens the system's folder chooser for the log folder of `target`. It runs on its own
     /// thread so the window keeps drawing; `take_picked_log_folder` collects the answer.
-    fn browse_log_folder(
-        &mut self,
-        ctx: &egui::Context,
-        target: InspectTarget,
-        resolved: &linecon_config::Resolved,
-    ) {
+    fn browse_log_folder(&mut self, target: InspectTarget, resolved: &linecon_config::Resolved) {
         if self.folder_pick.is_some() {
             return;
         }
         #[cfg(test)]
         {
-            let _ = (ctx, resolved);
             self.folder_pick_asked = true;
-            let _ = target;
         }
-        #[cfg(not(test))]
-        {
-            let start = if resolved.log_dir.value.is_empty() {
-                self.location.logs_dir()
-            } else {
-                resolved.log_dir.value.clone().into()
-            };
-            let (tx, rx) = std::sync::mpsc::channel();
-            let ctx = ctx.clone();
-            std::thread::spawn(move || {
-                let mut dialog = rfd::FileDialog::new().set_title("Log folder");
-                if start.is_dir() {
-                    dialog = dialog.set_directory(&start);
-                }
-                if let Some(path) = dialog.pick_folder() {
-                    let _ = tx.send(path);
-                }
-                ctx.request_repaint();
-            });
-            self.folder_pick = Some((target, rx));
-        }
+        let start = if resolved.log_dir.value.is_empty() {
+            self.location.logs_dir()
+        } else {
+            resolved.log_dir.value.clone().into()
+        };
+        let picked = self.open_chooser(vec![start], |start| {
+            choosers::dialog("Log folder", start).pick_folder()
+        });
+        self.folder_pick = picked.map(|rx| (target, rx));
     }
 
     /// Stores the folder the chooser returned, if it has returned one. Called every frame,
@@ -2694,8 +2704,7 @@ impl App {
             Command::ToggleLogging => self.toggle_logging(),
             Command::OpenLogFolder => {
                 let dir = self.log_folder();
-                let _ = std::fs::create_dir_all(&dir);
-                self.reveal(&dir);
+                self.open_folder(dir);
             }
             Command::OpenCurrentLog => {
                 match focused
@@ -2720,15 +2729,13 @@ impl App {
             Command::ImportSshConfig => {
                 let path =
                     directories::BaseDirs::new().map(|d| d.home_dir().join(".ssh").join("config"));
-                match path.map(|p| {
-                    linecon_config::import::read_limited(&p)
-                        .map_err(|e| format!("{}: {e}", p.display()))
-                }) {
-                    Some(Ok(data)) => {
-                        let text = linecon_config::import::decode_text(&data);
-                        self.finish_import(linecon_config::import::parse_ssh_config(&text));
+                match path {
+                    Some(path) => {
+                        let says = format!("Reading {}\u{2026}", path.display());
+                        self.start_file_job(Some(says), move || {
+                            file_jobs::Done::SshConfig(file_jobs::read_ssh_config(&path))
+                        });
                     }
-                    Some(Err(e)) => self.error = Some(e),
                     None => self.error = Some("no home directory".to_string()),
                 }
             }
@@ -3030,14 +3037,27 @@ impl App {
 
     /// Saves everything the program would lose by stopping.
     fn save_all_by(&mut self, deadline: Instant) {
+        // First, so the disk works on them during the wait for the saves.
+        let agent_files = self.end_agent_files();
         let save_by = if self.leave_unsaved {
             deadline.min(Instant::now() + LAST_MOMENT)
         } else {
             deadline
         };
+        self.take_file_jobs();
         self.save_by(save_by);
         self.save_remembered(with_a_moment(save_by));
+        let changing_theme = self.theme_change.is_some();
+        if !self.file_jobs.wait_unfinished(with_a_moment(save_by)) {
+            eprintln!("linecon: quit before an export or a colour scheme was finished");
+        }
+        self.take_file_jobs();
+        if changing_theme && self.theme_change.is_none() && self.dirty {
+            // The settings have to name the scheme as its file now does.
+            self.save_by(with_a_moment(save_by));
+        }
         self.finish_forgets(deadline);
+        self.finish_agent_files(agent_files, deadline);
     }
 
     /// Saves, ends every session and waits for their logs. A drive that does not answer gets
@@ -3072,6 +3092,12 @@ impl App {
             .data_mut(|d| d.remove_temp::<String>(inspector::theme_preview_id()));
         self.take_picked_log_folder(ui.ctx());
         self.tree_row_due = self.tree_row_next.take();
+        self.take_picked_download_folder(ui.ctx());
+        self.frame_ctx = Some(ui.ctx().clone());
+        self.take_picked_export_path(ui.ctx());
+        self.take_picked_import_paths(ui.ctx());
+        self.take_picked_key_file(ui.ctx());
+        self.take_picked_upload_file(ui.ctx());
         let started = Instant::now();
         self.show_frame(ui);
         #[cfg(test)]
@@ -3147,6 +3173,7 @@ impl App {
             self.open_on_start(&what);
         }
         self.check_saved();
+        self.open_answered_folders();
         self.continue_leaving(ctx);
         self.check_logs();
         self.continue_reopening();
@@ -3168,6 +3195,7 @@ impl App {
         self.commit_logins();
         self.ring_bells(ctx);
         self.sync_agent_server(ctx);
+        self.take_file_jobs();
         self.poll_imported_passwords();
         self.window_close_request_while_hidden(ctx);
         self.poll_native_menu_while_hidden(ctx);
@@ -3216,6 +3244,7 @@ impl App {
         }
         self.keep_focus_under_dialogs(&ctx);
         self.check_saved();
+        self.open_answered_folders();
         self.check_logs();
         if self.front() == 0 {
             // Shown inside this window, the manager has the keys unless a terminal has them.
@@ -3226,6 +3255,7 @@ impl App {
             // A command may have moved a tab out, which makes the new window current.
             self.current = 0;
         }
+        self.take_file_jobs();
         self.import_dropped_themes(&ctx);
         self.show_drop_hint(&ctx, &chrome);
         self.continue_reopening();
@@ -3360,6 +3390,9 @@ impl App {
         }
         self.commit_logins();
         self.expire_info(&ctx);
+        if let Some(due) = self.waits.tidy() {
+            ctx.request_repaint_after(due);
+        }
         self.expire_error(&ctx);
         self.select_all_on_focus(&ctx);
         self.sync_agent_server(&ctx);
@@ -3525,12 +3558,6 @@ impl eframe::App for App {
     }
 
     fn ui(&mut self, ui: &mut Ui, _frame: &mut eframe::Frame) {
-        self.take_picked_download_folder(ui.ctx());
-        self.frame_ctx = Some(ui.ctx().clone());
-        self.take_picked_export_path(ui.ctx());
-        self.take_picked_import_paths(ui.ctx());
-        self.take_picked_key_file(ui.ctx());
-        self.take_picked_upload_file(ui.ctx());
         self.show(ui);
     }
 

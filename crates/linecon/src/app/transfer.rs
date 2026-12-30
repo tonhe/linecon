@@ -1,5 +1,7 @@
 //! Moving sessions, snippets and themes in and out.
 
+use super::choosers::dialog;
+use super::file_jobs::{read_import, Done, DroppedOnFiles, Found, Kind, Read};
 use super::*;
 
 /// The system's reason for an I/O failure, as a lowercase phrase without the
@@ -24,11 +26,20 @@ pub(super) fn counted(n: usize, noun: &str) -> String {
 }
 
 /// What a dropped file can be, for a file nothing could import.
-const IMPORTABLE: &str = "linecon0 imports SSH config files, PuTTY and KiTTY sessions, SecureCRT \
+pub(super) const IMPORTABLE: &str =
+    "linecon0 imports SSH config files, PuTTY and KiTTY sessions, SecureCRT \
      sessions, linecon0 session exports, snippet files and colour schemes (.itermcolors, .json).";
 
+/// What the window says while a slow drive is read.
+fn reading(paths: &[std::path::PathBuf]) -> String {
+    match paths {
+        [one] => format!("Reading {}\u{2026}", short_name(one)),
+        many => format!("Reading {} files\u{2026}", many.len()),
+    }
+}
+
 /// A file's name, cut in the middle when long, so a message about it stays short.
-fn short_name(path: &std::path::Path) -> String {
+pub(super) fn short_name(path: &std::path::Path) -> String {
     let name = path.file_name().map_or_else(
         || path.display().to_string(),
         |n| n.to_string_lossy().into_owned(),
@@ -95,9 +106,13 @@ pub(super) fn join_notices(notices: &[String]) -> Option<String> {
     }
 }
 
-/// What dropping the held files would do, told from their names.
+/// What dropping the held files would do, told from their names and from `is_dir`.
 /// `upload_to` is the remote folder when a file browser has focus.
-fn drop_hint(hovered: &[Option<std::path::PathBuf>], upload_to: Option<&str>) -> Option<String> {
+fn drop_hint(
+    hovered: &[Option<std::path::PathBuf>],
+    upload_to: Option<&str>,
+    is_dir: impl Fn(&std::path::Path) -> bool,
+) -> Option<String> {
     if hovered.is_empty() {
         return None;
     }
@@ -107,13 +122,13 @@ fn drop_hint(hovered: &[Option<std::path::PathBuf>], upload_to: Option<&str>) ->
         return Some("Drop to import or upload".to_string());
     };
     if let Some(folder) = upload_to {
-        if paths.iter().any(|p| !p.is_dir()) {
+        if paths.iter().any(|p| !is_dir(p)) {
             return Some(format!("Upload to {folder}"));
         }
         return Some("Folders can't be uploaded yet".to_string());
     }
     let kind = |p: &std::path::Path| {
-        if p.is_dir() {
+        if is_dir(p) {
             return Some("Import sessions");
         }
         let extension = p
@@ -172,16 +187,106 @@ impl App {
     }
 
     fn export_sessions_to(&mut self, root: Option<Id>, with_logins: bool, path: &std::path::Path) {
-        let written = linecon_config::import::export_bundle(&self.config, root, with_logins)
-            .and_then(|text| {
-                crate::replace_file::replace_file(path, &text).map_err(|e| e.to_string())
-            });
-        match written {
-            Ok(()) => {
+        let text = linecon_config::import::export_bundle(&self.config, root, with_logins);
+        let file = path.to_path_buf();
+        self.start_export(path, move || {
+            text.and_then(|text| {
+                crate::replace_file::replace_file(&file, &text).map_err(|e| e.to_string())
+            })
+            .map(|()| format!("Exported to {}", file.display()))
+            .map_err(|e| format!("Could not export: {e}"))
+        });
+    }
+
+    /// Writes an export on its own thread. `write` gives the notice, or the error. Quitting
+    /// waits for it.
+    fn start_export(
+        &mut self,
+        path: &std::path::Path,
+        write: impl FnOnce() -> Result<String, String> + Send + 'static,
+    ) {
+        #[cfg(test)]
+        if !self.file_jobs.in_background {
+            self.finish_file_job(Done::Exported(write()));
+            return;
+        }
+        let repaint = self.job_repaint();
+        let waited = self
+            .waits
+            .begin(format!("Exporting to {}\u{2026}", path.display()));
+        self.file_jobs
+            .start_export(repaint, waited, path, move || Done::Exported(write()));
+    }
+
+    /// Reads files on a thread of its own. `finish_file_job` acts on what it gives. When it
+    /// takes long, the window says `says` meanwhile.
+    pub(super) fn start_file_job(
+        &mut self,
+        says: Option<String>,
+        work: impl FnOnce() -> Done + Send + 'static,
+    ) {
+        #[cfg(test)]
+        if !self.file_jobs.in_background {
+            self.finish_file_job(work());
+            return;
+        }
+        let repaint = self.job_repaint();
+        let waited = says.map(|says| self.waits.begin(says));
+        self.file_jobs.start(repaint, waited, work);
+    }
+
+    /// Changes the files of the imported scheme `name` on a thread of its own.
+    fn start_theme_change(
+        &mut self,
+        name: &str,
+        change: ThemeChange,
+        work: impl FnOnce() -> Done + Send + 'static,
+    ) {
+        self.theme_change = Some((name.to_string(), change));
+        #[cfg(test)]
+        if !self.file_jobs.in_background {
+            self.finish_file_job(work());
+            return;
+        }
+        let repaint = self.job_repaint();
+        self.file_jobs.start_themes_change(repaint, work);
+    }
+
+    fn job_repaint(&self) -> Repaint {
+        self.repaint.clone().unwrap_or_else(|| Arc::new(|| {}))
+    }
+
+    /// Acts on the imports, exports and dropped files whose drives have answered.
+    pub(super) fn take_file_jobs(&mut self) {
+        while let Some(done) = self.file_jobs.take_done() {
+            self.finish_file_job(done);
+        }
+    }
+
+    fn finish_file_job(&mut self, done: Done) {
+        match done {
+            Done::Imported(files) => self.add_imported(files),
+            Done::SshConfig(Ok(result)) => self.finish_import(result),
+            Done::SshConfig(Err(e)) => self.error = Some(e),
+            Done::Exported(Ok(notice)) => {
                 self.error = None;
-                self.info = Some(format!("Exported to {}", path.display()));
+                self.info = Some(notice);
             }
-            Err(e) => self.error = Some(format!("Could not export: {e}")),
+            Done::Exported(Err(e)) => {
+                // Leaving now would close the window before anyone could read this.
+                self.leaving = None;
+                self.error = Some(e);
+            }
+            Done::ThemeRenamed { old, new, result } => self.finish_theme_rename(&old, &new, result),
+            Done::ThemeRemoved { name, result } => self.finish_theme_removal(&name, result),
+            Done::Dropped(dropped) => self.finish_drop_on_files(dropped),
+            Done::Held(answers) => {
+                for (path, is_dir) in answers {
+                    if let Some(held) = self.file_jobs.held.get_mut(&path) {
+                        *held = Some(is_dir);
+                    }
+                }
+            }
         }
     }
 
@@ -192,31 +297,14 @@ impl App {
             return;
         }
         #[cfg(test)]
-        {
-            let _ = (title, name);
-            if let Some(path) = self.chosen_export_path_for_test.take() {
-                self.finish_export(kind, &path);
-            }
+        if let Some(path) = self.chosen_export_path_for_test.take() {
+            self.finish_export(kind, &path);
+            return;
         }
-        #[cfg(not(test))]
-        {
-            let (tx, rx) = std::sync::mpsc::channel();
-            let ctx = self.frame_ctx.clone();
-            std::thread::spawn(move || {
-                let start = downloads_dir();
-                let mut dialog = rfd::FileDialog::new().set_title(title).set_file_name(name);
-                if start.is_dir() {
-                    dialog = dialog.set_directory(&start);
-                }
-                if let Some(path) = dialog.save_file() {
-                    let _ = tx.send(path);
-                }
-                if let Some(ctx) = ctx {
-                    ctx.request_repaint();
-                }
-            });
-            self.export_pick = Some((kind, rx));
-        }
+        let picked = self.open_chooser(vec![downloads_dir()], move |start| {
+            dialog(title, start).set_file_name(name).save_file()
+        });
+        self.export_pick = picked.map(|rx| (kind, rx));
     }
 
     fn finish_export(&mut self, kind: ExportKind, path: &std::path::Path) {
@@ -326,34 +414,28 @@ impl App {
             return;
         }
         let count = snippets.len();
-        let written = linecon_config::import::export_snippets(&snippets).and_then(|text| {
-            crate::replace_file::replace_file(path, &text).map_err(|e| plain_io_reason(&e))
+        let text = linecon_config::import::export_snippets(&snippets);
+        let path = path.to_path_buf();
+        self.start_export(&path.clone(), move || {
+            text.and_then(|text| {
+                crate::replace_file::replace_file(&path, &text).map_err(|e| plain_io_reason(&e))
+            })
+            .map_err(|e| format!("Could not export snippets to {}: {e}.", path.display()))?;
+            let file = path
+                .file_name()
+                .map_or_else(String::new, |n| n.to_string_lossy().into_owned());
+            let folder = path
+                .parent()
+                .and_then(std::path::Path::file_name)
+                .map(|n| n.to_string_lossy().into_owned());
+            Ok(match folder {
+                Some(folder) => format!(
+                    "Exported {} to {file} in {folder}",
+                    counted(count, "snippet")
+                ),
+                None => format!("Exported {} to {file}", counted(count, "snippet")),
+            })
         });
-        match written {
-            Ok(()) => {
-                let file = path
-                    .file_name()
-                    .map_or_else(String::new, |n| n.to_string_lossy().into_owned());
-                let folder = path
-                    .parent()
-                    .and_then(std::path::Path::file_name)
-                    .map(|n| n.to_string_lossy().into_owned());
-                self.error = None;
-                self.info = Some(match folder {
-                    Some(folder) => format!(
-                        "Exported {} to {file} in {folder}",
-                        counted(count, "snippet")
-                    ),
-                    None => format!("Exported {} to {file}", counted(count, "snippet")),
-                });
-            }
-            Err(e) => {
-                self.error = Some(format!(
-                    "Could not export snippets to {}: {e}.",
-                    path.display()
-                ));
-            }
-        }
     }
 
     /// Adds a dropped snippet file to the selected folder, or globally.
@@ -445,7 +527,7 @@ impl App {
     }
 
     /// While a file is held over the window, outlines it and says what a drop will do.
-    pub(super) fn show_drop_hint(&self, ctx: &egui::Context, chrome: &Chrome) {
+    pub(super) fn show_drop_hint(&mut self, ctx: &egui::Context, chrome: &Chrome) {
         let hovered: Vec<Option<std::path::PathBuf>> =
             ctx.input(|i| i.raw.hovered_files.iter().map(|f| f.path.clone()).collect());
         let upload_to = self
@@ -453,7 +535,10 @@ impl App {
             .and_then(|id| self.panes.get(&id))
             .and_then(|e| e.sftp.as_ref())
             .map(|sftp| sftp.state.lock().unwrap().path.clone());
-        let Some(hint) = drop_hint(&hovered, upload_to.as_deref()) else {
+        self.ask_what_is_held(&hovered);
+        let held = &self.file_jobs.held;
+        let is_dir = |p: &std::path::Path| held.get(p).copied().flatten().unwrap_or(false);
+        let Some(hint) = drop_hint(&hovered, upload_to.as_deref(), is_dir) else {
             return;
         };
         let screen = ctx.content_rect();
@@ -481,38 +566,98 @@ impl App {
             });
     }
 
+    /// Finds out which of the held files are folders. Each file is asked about once while it is
+    /// held, and not again while its drive has yet to answer.
+    fn ask_what_is_held(&mut self, hovered: &[Option<std::path::PathBuf>]) {
+        let held = &mut self.file_jobs.held;
+        if hovered.is_empty() {
+            held.retain(|_, is_dir| is_dir.is_none());
+            return;
+        }
+        let mut new = Vec::new();
+        for path in hovered.iter().flatten() {
+            if !held.contains_key(path) {
+                held.insert(path.clone(), None);
+                new.push(path.clone());
+            }
+        }
+        if !new.is_empty() {
+            self.start_file_job(None, move || {
+                let answer = |path: std::path::PathBuf| {
+                    let is_dir = path.is_dir();
+                    (path, is_dir)
+                };
+                Done::Held(new.into_iter().map(answer).collect())
+            });
+        }
+    }
+
     /// Dropping a color scheme makes it current. Dropping session files or a
     /// folder of them imports the sessions.
     pub(super) fn import_dropped_themes(&mut self, ctx: &egui::Context) {
         let dropped = ctx.input(|i| i.raw.dropped_files.clone());
+        let paths: Vec<_> = dropped.iter().map(|f| f.path().to_path_buf()).collect();
+        if paths.is_empty() {
+            return;
+        }
+        let files_pane = self.focused_pane().and_then(|id| {
+            let sftp = self.panes.get(&id)?.sftp.as_ref()?;
+            Some((id, sftp.current_path()))
+        });
+        let Some((pane, folder)) = files_pane else {
+            self.import_paths(paths);
+            return;
+        };
+        // With a file browser open, a dropped file is an upload.
+        self.start_file_job(Some(reading(&paths)), move || {
+            let kind = |path: std::path::PathBuf| {
+                let kind = Kind::of(&path);
+                (path, kind)
+            };
+            Done::Dropped(DroppedOnFiles {
+                pane,
+                folder,
+                paths: paths.into_iter().map(kind).collect(),
+            })
+        });
+    }
+
+    /// Uploads what was dropped on a file browser, unless the browser has closed since.
+    fn finish_drop_on_files(&mut self, dropped: DroppedOnFiles) {
+        let Some(sftp) = self
+            .panes
+            .get_mut(&dropped.pane)
+            .and_then(|e| e.sftp.as_mut())
+        else {
+            return;
+        };
+        let moved = sftp.current_path() != dropped.folder;
         let mut to_import = Vec::new();
-        for path in dropped.into_iter().map(|f| f.path().to_path_buf()) {
-            // With a file browser open, a dropped file is an upload.
-            if let Some(sftp) = self
-                .focused_pane()
-                .and_then(|id| self.panes.get_mut(&id))
-                .and_then(|e| e.sftp.as_mut())
-            {
-                if path.is_file() {
-                    if sftp.question_pending() {
-                        // Say so, or the user would think it is uploading.
-                        sftp.state.lock().unwrap().error =
-                            Some("Answer the question above first, then drop it again.".into());
-                    } else if sftp.would_overwrite(&path) {
+        for (path, kind) in dropped.paths {
+            let refused = match kind {
+                Kind::Neither => {
+                    to_import.push(path);
+                    continue;
+                }
+                Kind::Folder => "Folders can't be uploaded yet. Drop the files inside it.".into(),
+                Kind::File if moved => format!(
+                    "{} was not uploaded because the folder changed. Drop it again.",
+                    short_name(&path)
+                ),
+                // Say so, or the user would think it is uploading.
+                Kind::File if sftp.question_pending() => {
+                    "Answer the question above first, then drop it again.".into()
+                }
+                Kind::File => {
+                    if sftp.would_overwrite(&path) {
                         sftp.ask_overwrite(path);
                     } else {
                         sftp.upload(&path);
                     }
                     continue;
                 }
-                if path.is_dir() {
-                    let mut state = sftp.state.lock().unwrap();
-                    state.error =
-                        Some("Folders can't be uploaded yet. Drop the files inside it.".into());
-                    continue;
-                }
-            }
-            to_import.push(path);
+            };
+            sftp.state.lock().unwrap().error = Some(refused);
         }
         self.import_paths(to_import);
     }
@@ -522,34 +667,27 @@ impl App {
         if paths.is_empty() {
             return;
         }
+        let themes_dir = self.location.themes_dir();
+        let folder = self.file_jobs.themes_folder.clone();
+        self.start_file_job(Some(reading(&paths)), move || {
+            let read = |path| read_import(path, &themes_dir, &folder);
+            Done::Imported(paths.into_iter().map(read).collect())
+        });
+    }
+
+    /// Adds what an import read, in order.
+    fn add_imported(&mut self, files: Vec<Read>) {
         let (mut successes, mut failures) = (Vec::new(), Vec::new());
-        for path in paths {
+        for Read { path, found } in files {
             self.error = None;
             self.info = None;
-            let name = short_name(&path);
-            let extension = path
-                .extension()
-                .and_then(|e| e.to_str())
-                .map(str::to_ascii_lowercase);
             let mut unknown = false;
-            if matches!(extension.as_deref(), Some("itermcolors" | "json")) {
-                match self.import_theme(&path) {
-                    Ok((theme, replaced)) => {
-                        let verb = if replaced { "Updated" } else { "Added" };
-                        self.config.settings.theme = Some(theme.clone());
-                        self.dirty = true;
-                        self.info = Some(format!(
-                            "{verb} the theme \"{theme}\" and made it the global theme."
-                        ));
-                    }
-                    Err(e) => {
-                        self.error = Some(format!(
-                            "{name} is not a colour scheme linecon0 can read ({e})."
-                        ));
-                    }
+            match found {
+                Ok(found) => self.add_found(found, &path),
+                Err((message, nothing_knew_it)) => {
+                    self.error = Some(message);
+                    unknown = nothing_knew_it;
                 }
-            } else {
-                unknown = self.import_dropped_file(&path, &name);
             }
             if let Some(info) = self.info.take() {
                 successes.push(info);
@@ -570,21 +708,29 @@ impl App {
         }
     }
 
-    /// Imports one dropped file or folder that is not a colour scheme, leaving its notice or
-    /// error in place. Gives true when nothing knew what the file was.
-    fn import_dropped_file(&mut self, path: &std::path::Path, name: &str) -> bool {
-        // A folder goes to import_path. A file is read within the import limit first.
-        if path.is_file() {
-            let data = match linecon_config::import::read_limited(path) {
-                Ok(data) => data,
-                Err(e) => {
-                    self.error = Some(format!("Can't import {name}: {e}"));
-                    return false;
-                }
-            };
-            let text = linecon_config::import::decode_text(&data);
-            let nothing = || Some(format!("Nothing to import in {name}."));
-            if linecon_config::import::is_bundle(&text) {
+    /// Adds what the file at `path` held, leaving its notice or error in place.
+    fn add_found(&mut self, found: Found, path: &std::path::Path) {
+        let name = short_name(path);
+        let nothing = || Some(format!("Nothing to import in {name}."));
+        match found {
+            Found::Theme(mut theme, seen) => {
+                let Some(now) = self.file_jobs.themes_folder.name_now(&theme.name, seen) else {
+                    self.error = Some(format!(
+                        "{name} was not imported because the theme \"{}\" was removed meanwhile.",
+                        theme.name
+                    ));
+                    return;
+                };
+                theme.name = now;
+                let (theme, replaced) = self.add_theme(theme);
+                let verb = if replaced { "Updated" } else { "Added" };
+                self.info = Some(format!(
+                    "{verb} the theme \"{theme}\" and made it the global theme."
+                ));
+                self.config.settings.theme = Some(theme);
+                self.dirty = true;
+            }
+            Found::Bundle(text) => {
                 if let Some(kept) =
                     linecon_config::import::bundle_keeps_nothing(&self.config, &text)
                 {
@@ -594,41 +740,19 @@ impl App {
                     } else {
                         Some(format!("Nothing to add from {name}.{left}"))
                     };
-                    return false;
+                    return;
                 }
                 match self.add_bundle(&text) {
                     Ok(notice) => self.info = notice,
                     Err(e) => self.error = Some(format!("Can't import {name}: {e}")),
                 }
-                return false;
             }
-            if let Some(snippets) = linecon_config::import::parse_snippets(&text) {
-                if snippets.is_empty() {
-                    self.error = nothing();
-                } else {
-                    self.import_snippets(snippets);
-                }
-                return false;
-            }
-        }
-        match linecon_config::import::import_path(path) {
-            Ok(Some(result)) => {
+            Found::Snippets(snippets) if snippets.is_empty() => self.error = nothing(),
+            Found::Snippets(snippets) => self.import_snippets(snippets),
+            Found::Sessions(result) => {
                 self.imported_passwords.file =
                     path.file_name().map(|n| n.to_string_lossy().into_owned());
-                self.finish_import_from(result, Some(name));
-                false
-            }
-            Ok(None) if path.is_dir() => {
-                self.error = Some(format!("Nothing to import in \"{name}\""));
-                false
-            }
-            Ok(None) => {
-                self.error = Some(format!("Can't import {name}. {IMPORTABLE}"));
-                true
-            }
-            Err(e) => {
-                self.error = Some(format!("Can't import {name}: {e}"));
-                false
+                self.finish_import_from(result, Some(&name));
             }
         }
     }
@@ -642,27 +766,12 @@ impl App {
         #[cfg(test)]
         if let Some(paths) = self.chosen_import_paths_for_test.take() {
             self.import_paths(paths);
+            return;
         }
-        #[cfg(not(test))]
-        {
-            let (tx, rx) = std::sync::mpsc::channel();
-            let ctx = self.frame_ctx.clone();
-            std::thread::spawn(move || {
-                // No filter: a SecureCRT export or an SSH config often has no extension.
-                let mut dialog = rfd::FileDialog::new().set_title("Import");
-                let start = downloads_dir();
-                if start.is_dir() {
-                    dialog = dialog.set_directory(&start);
-                }
-                if let Some(paths) = dialog.pick_files() {
-                    let _ = tx.send(paths);
-                }
-                if let Some(ctx) = ctx {
-                    ctx.request_repaint();
-                }
-            });
-            self.import_pick = Some(rx);
-        }
+        // No filter: a SecureCRT export or an SSH config often has no extension.
+        self.import_pick = self.open_chooser(vec![downloads_dir()], |start| {
+            dialog("Import", start).pick_files()
+        });
     }
 
     /// Imports what the Import chooser picked, once it has answered. A cancel says nothing.
@@ -682,19 +791,14 @@ impl App {
         }
     }
 
-    /// Adds a colour scheme from a file. Gives its name, and whether it replaced one of that name.
-    pub(super) fn import_theme(
-        &mut self,
-        path: &std::path::Path,
-    ) -> Result<(String, bool), String> {
-        let theme = themes::import_file(path)?;
-        themes::copy_to_dir(path, &self.location.themes_dir())?;
+    /// Adds an imported colour scheme. Gives its name, and whether it replaced one of that name.
+    fn add_theme(&mut self, theme: Theme) -> (String, bool) {
         let name = theme.name.clone();
         let before = self.themes.len();
         self.themes.retain(|t| t.name != name);
         let replaced = self.themes.len() != before;
         self.themes.push(theme);
-        Ok((name, replaced))
+        (name, replaced)
     }
 
     /// What uses the imported scheme `name`: sessions, folders, and the global setting.
@@ -707,6 +811,9 @@ impl App {
 
     /// Gives an imported scheme a new name. Whatever used it follows the new name.
     pub(super) fn rename_imported_theme(&mut self, old: &str, new: &str) {
+        if self.theme_change.is_some() {
+            return;
+        }
         self.renaming_theme = None;
         let new = new.trim();
         if new == old {
@@ -716,12 +823,34 @@ impl App {
             self.error = Some(format!("A theme named \"{new}\" already exists."));
             return;
         }
-        if let Err(e) = themes::rename_in_dir(&self.location.themes_dir(), old, new) {
+        let dir = self.location.themes_dir();
+        let folder = self.file_jobs.themes_folder.clone();
+        let (old, new) = (old.to_string(), new.to_string());
+        self.start_theme_change(&old.clone(), ThemeChange::Rename, move || {
+            let result = change_files(|| themes::rename_in_dir(&dir, &old, &new));
+            if result.is_ok() {
+                folder.changed(&old, Some(&new));
+            }
+            Done::ThemeRenamed { old, new, result }
+        });
+    }
+
+    /// Nothing follows the new name until the files have it.
+    fn finish_theme_rename(&mut self, old: &str, new: &str, result: Result<(), String>) {
+        self.theme_change = None;
+        if let Err(e) = result {
+            // Leaving now would close the window before anyone could read this.
+            self.leaving = None;
             self.error = Some(format!("Could not rename the theme \"{old}\": {e}"));
             return;
         }
+        // One of that name may have been imported meanwhile.
+        self.themes.retain(|t| t.name != new);
         for t in self.themes.iter_mut().filter(|t| t.name == old) {
             t.name = new.to_string();
+        }
+        if self.scheme_focus == Some(inspector::SchemeFocus::Rename(old.to_string())) {
+            self.scheme_focus = Some(inspector::SchemeFocus::Rename(new.to_string()));
         }
         rename_theme_users(&mut self.config.nodes, old, new);
         if self.config.settings.theme.as_deref() == Some(old) {
@@ -735,13 +864,35 @@ impl App {
     /// Deletes an imported scheme. What used it goes back to its inherited theme, and the
     /// global setting back to the default, so no saved name points at nothing.
     pub(super) fn remove_imported_theme(&mut self, name: &str) {
+        if self.theme_change.is_some() {
+            return;
+        }
         self.pending_theme_removal = None;
-        if let Err(e) = themes::remove_from_dir(&self.location.themes_dir(), name) {
+        let dir = self.location.themes_dir();
+        let folder = self.file_jobs.themes_folder.clone();
+        let gone = name.to_string();
+        self.start_theme_change(name, ThemeChange::Remove, move || {
+            let result = change_files(|| themes::remove_from_dir(&dir, &gone));
+            if result.is_ok() {
+                folder.changed(&gone, None);
+            }
+            Done::ThemeRemoved { name: gone, result }
+        });
+    }
+
+    fn finish_theme_removal(&mut self, name: &str, result: Result<(), String>) {
+        self.theme_change = None;
+        if let Err(e) = result {
+            // Leaving now would close the window before anyone could read this.
+            self.leaving = None;
             self.error = Some(format!("Could not remove the theme \"{name}\": {e}"));
             return;
         }
         let (sessions, folders, global) = self.theme_users(name);
         self.themes.retain(|t| t.name != name);
+        if self.scheme_focus == Some(inspector::SchemeFocus::Remove(name.to_string())) {
+            self.scheme_focus = Some(inspector::SchemeFocus::Folder);
+        }
         clear_theme_users(&mut self.config.nodes, name);
         if global {
             self.config.settings.theme = None;
@@ -764,6 +915,38 @@ impl App {
         self.info = Some(note);
         self.error = None;
     }
+}
+
+#[derive(Clone, Copy)]
+pub(super) enum ThemeChange {
+    Rename,
+    Remove,
+}
+
+impl ThemeChange {
+    /// What the settings show next to the scheme meanwhile.
+    pub(super) fn under_way(self) -> &'static str {
+        match self {
+            Self::Rename => "Renaming…",
+            Self::Remove => "Removing…",
+        }
+    }
+
+    pub(super) fn done(self) -> &'static str {
+        match self {
+            Self::Rename => "renamed",
+            Self::Remove => "removed",
+        }
+    }
+}
+
+/// A file that breaks the reader is reported like any other failure, so the change ends.
+fn change_files(
+    work: impl FnOnce() -> Result<usize, String> + std::panic::UnwindSafe,
+) -> Result<(), String> {
+    std::panic::catch_unwind(work)
+        .unwrap_or_else(|_| Err("a file in the themes folder could not be read".to_string()))
+        .map(|_| ())
 }
 
 /// How many sessions and folders have `name` set as their own theme.
@@ -830,23 +1013,23 @@ mod count_tests {
 #[cfg(test)]
 mod drop_hint_tests {
     use super::drop_hint;
-    use std::path::PathBuf;
+    use std::path::{Path, PathBuf};
 
     #[test]
     fn over_a_file_browser_a_file_is_an_upload() {
         let held = [Some(PathBuf::from("/home/sam/notes.txt"))];
         assert_eq!(
-            drop_hint(&held, Some("/var/tmp")).as_deref(),
+            drop_hint(&held, Some("/var/tmp"), Path::is_dir).as_deref(),
             Some("Upload to /var/tmp")
         );
-        assert_eq!(drop_hint(&[], Some("/var/tmp")), None);
+        assert_eq!(drop_hint(&[], Some("/var/tmp"), Path::is_dir), None);
     }
 
     #[test]
     fn over_a_file_browser_a_folder_says_it_cannot_be_uploaded() {
         let held = [Some(std::env::temp_dir())];
         assert_eq!(
-            drop_hint(&held, Some("/var/tmp")).as_deref(),
+            drop_hint(&held, Some("/var/tmp"), Path::is_dir).as_deref(),
             Some("Folders can't be uploaded yet")
         );
     }

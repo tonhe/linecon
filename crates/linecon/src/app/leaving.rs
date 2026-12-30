@@ -4,9 +4,6 @@
 use super::*;
 use std::sync::mpsc;
 
-/// A save that takes no longer than this is not worth a message.
-const SHOW_AFTER: Duration = Duration::from_millis(500);
-
 /// What the program was about to do when it found changes that are not saved yet.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub(super) enum Leave {
@@ -184,15 +181,22 @@ impl App {
         }
     }
 
-    /// Takes the wait one step further. A save that fails ends it with a question.
+    /// Takes the wait one step further. A save that fails ends it with a question, and an
+    /// export or a change to a colour scheme that fails ends it with the error.
     fn all_saved(&mut self) -> bool {
         self.check_saved();
+        // Asked before the results are taken, so none can arrive in between unseen.
+        let unfinished = self.file_jobs.unfinished();
+        self.take_file_jobs();
+        if self.leaving.is_none() {
+            return false;
+        }
         // The settings say which logins have a saved password, so those come first.
         if self.secrets.pending() || self.saver.in_flight() {
             return false;
         }
         if !self.dirty {
-            return true;
+            return !unfinished;
         }
         let can_save = self.can_save();
         let Some(leaving) = &mut self.leaving else {
@@ -251,6 +255,18 @@ impl App {
         let leave = leaving.leave;
         let waiting_for = if self.secrets.pending() {
             "Waiting for the saved passwords to be stored.".to_string()
+        } else if let (false, Some(file)) = (
+            self.dirty || self.saver.in_flight(),
+            self.file_jobs.export_under_way(),
+        ) {
+            format!("Waiting for the export to {} to finish.", file.display())
+        } else if let (false, Some((name, change))) =
+            (self.dirty || self.saver.in_flight(), &self.theme_change)
+        {
+            format!(
+                "Waiting for the colour scheme {name} to be {}.",
+                change.done()
+            )
         } else {
             let file = self.location.config_file();
             format!("Waiting for {} to be written.", file.display())

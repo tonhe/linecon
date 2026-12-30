@@ -494,6 +494,11 @@ impl App {
     }
 
     /// Everything the focused pane has sent to its device.
+    pub fn forget_focused_sent_for_test(&mut self) {
+        let id = self.focused_pane().unwrap();
+        self.panes[&id].pane.shared.sent.lock().unwrap().clear();
+    }
+
     pub fn focused_sent_for_test(&self) -> Vec<u8> {
         let id = self.focused_pane().expect("a focused pane");
         self.panes[&id].pane.shared.sent.lock().unwrap().clone()
@@ -752,6 +757,43 @@ impl App {
         self.location.themes_dir()
     }
 
+    /// Looks at folders to open on a thread, as outside tests, on a disk that answers nothing
+    /// until the returned hold is set to false and notified.
+    pub fn stall_folder_opens_for_test(
+        &mut self,
+    ) -> Arc<(std::sync::Mutex<bool>, std::sync::Condvar)> {
+        self.folder_opens.in_background = true;
+        *self.folder_opens.stalled.0.lock().unwrap() = true;
+        self.folder_opens.stalled.clone()
+    }
+
+    /// Starts choosers as outside tests, on a disk that answers nothing until the returned hold
+    /// is set to false and notified. Each is then cancelled, since tests have no dialog.
+    pub fn stall_choosers_for_test(&mut self) -> Arc<(std::sync::Mutex<bool>, std::sync::Condvar)> {
+        self.choosers.in_background = true;
+        *self.choosers.stalled.0.lock().unwrap() = true;
+        self.choosers.stalled.clone()
+    }
+
+    pub fn ask_upload_file_for_test(&mut self) {
+        let id = self.focused_pane().unwrap();
+        self.upload_chosen_file(id);
+    }
+
+    pub fn ask_import_paths_for_test(&mut self) {
+        self.ask_import_paths();
+    }
+
+    /// Whether an upload, import or export chooser is open.
+    pub fn choosing_for_test(&self) -> bool {
+        self.upload_pick.is_some() || self.import_pick.is_some() || self.export_pick.is_some()
+    }
+
+    /// How many folders to open the disk has not answered about.
+    pub fn folders_waited_for_test(&self) -> usize {
+        self.folder_opens.waiting.len()
+    }
+
     pub fn revealed_for_test(&self) -> Option<std::path::PathBuf> {
         self.revealed.clone()
     }
@@ -779,6 +821,53 @@ impl App {
         let id = self.focused_pane().unwrap();
         sftp.device = self.panes[&id].pane.spec.name.clone();
         self.panes.get_mut(&id).unwrap().sftp = Some(sftp);
+    }
+
+    /// The folder the focused pane's file browser shows.
+    pub fn files_pane_browse(&mut self, path: &str) {
+        let id = self.focused_pane().unwrap();
+        let sftp = self.panes[&id].sftp.as_ref().unwrap();
+        sftp.state.lock().unwrap().path = path.to_string();
+    }
+
+    /// The error the focused pane's file browser shows.
+    pub fn files_pane_error(&self) -> Option<String> {
+        let id = self.focused_pane().unwrap();
+        let sftp = self.panes[&id].sftp.as_ref().unwrap();
+        let error = sftp.state.lock().unwrap().error.clone();
+        error
+    }
+
+    /// Imports and exports run on their own threads, as they do outside tests.
+    pub fn files_in_background_for_test(&mut self) {
+        self.file_jobs.in_background = true;
+    }
+
+    /// While `stalled`, no import, export or dropped file touches the disk.
+    pub fn stall_file_jobs_for_test(&mut self, stalled: bool) {
+        *self.file_jobs.stalled.0.lock().unwrap() = stalled;
+        self.file_jobs.stalled.1.notify_all();
+    }
+
+    /// What the import dialog does with the files picked in it.
+    pub fn import_paths_for_test(&mut self, paths: Vec<std::path::PathBuf>) {
+        self.import_paths(paths);
+    }
+
+    /// True when every job started has been answered and acted on.
+    pub fn file_jobs_idle_for_test(&self) -> bool {
+        self.file_jobs.idle()
+    }
+
+    /// True while a thread is changing the files in the themes folder.
+    #[cfg(unix)]
+    pub fn themes_folder_busy_for_test(&self) -> bool {
+        self.file_jobs.themes_folder.held.try_lock().is_err()
+    }
+
+    #[cfg(unix)]
+    pub fn rename_theme_for_test(&mut self, old: &str, new: &str) {
+        self.rename_imported_theme(old, new);
     }
 
     /// Makes the focused pane's file browser look busy, or idle again.
@@ -1015,6 +1104,22 @@ impl App {
 
     pub fn proposal_target_for_test(&self) -> Option<PaneId> {
         self.proposal_target()
+    }
+
+    /// Holds up the disk with the agent log and the token file until the flag is cleared.
+    pub fn stall_agent_files_for_test(
+        &mut self,
+    ) -> Arc<(std::sync::Mutex<bool>, std::sync::Condvar)> {
+        let files = &self.agent_view.files;
+        files
+            .in_background
+            .store(true, std::sync::atomic::Ordering::SeqCst);
+        *files.stalled.0.lock().unwrap() = true;
+        files.stalled.clone()
+    }
+
+    pub fn agent_access_runs_for_test(&self) -> bool {
+        self.agent_server.is_some()
     }
 
     pub fn agent_log_for_test(&self) -> std::path::PathBuf {

@@ -12417,6 +12417,164 @@ fn the_open_button_never_opens_a_file() {
     assert_eq!(revealed, None, "a file must not be opened");
 }
 
+/// Runs `act` while the disk answers nothing, and checks that it came back before the disk
+/// did. The disk answers when `act` is done, or after ten seconds if `act` waits for it.
+fn acts_on_a_stalled_disk(h: &mut Harness<'static, App>, act: impl FnOnce(&mut Harness<App>)) {
+    let hold = h.state_mut().stall_folder_opens_for_test();
+    let (done, acted) = std::sync::mpsc::channel::<()>();
+    let disk = std::thread::spawn(move || {
+        let in_time = acted
+            .recv_timeout(std::time::Duration::from_secs(10))
+            .is_ok();
+        *hold.0.lock().unwrap() = false;
+        hold.1.notify_all();
+        in_time
+    });
+    act(h);
+    let _ = done.send(());
+    assert!(disk.join().unwrap(), "the window waited for the disk");
+}
+
+/// Runs frames until something was opened or said, for up to ten seconds.
+fn run_until_opened(h: &mut Harness<'static, App>) {
+    let started = std::time::Instant::now();
+    while h.state().revealed_for_test().is_none() && h.state().info_for_test().is_none() {
+        assert!(
+            started.elapsed() < std::time::Duration::from_secs(10),
+            "no answer"
+        );
+        std::thread::sleep(std::time::Duration::from_millis(5));
+        h.step();
+    }
+}
+
+/// A log folder on a drive that has stopped answering does not hold up the window, and opens
+/// once the drive answers (#869).
+#[test]
+fn opening_the_log_folder_does_not_wait_for_its_drive() {
+    let place = location();
+    let logs = place.logs_dir();
+    let mut h = harness(App::new(place));
+    h.run_steps(3);
+    let ctx = h.ctx.clone();
+    acts_on_a_stalled_disk(&mut h, |h| {
+        h.state_mut()
+            .run_command_for_test(&ctx, crate::app::Command::OpenLogFolder);
+        h.run_steps(3);
+        assert_eq!(h.state().revealed_for_test(), None);
+        assert!(!logs.exists());
+    });
+    run_until_opened(&mut h);
+    assert_eq!(h.state().revealed_for_test(), Some(logs.clone()));
+    assert!(logs.is_dir());
+}
+
+/// The same for the Open button in Settings, and a file typed as the folder still is not
+/// opened when the drive answers (#869).
+#[test]
+fn the_open_button_does_not_wait_for_the_drive_and_never_opens_a_file() {
+    let place = location();
+    std::fs::create_dir_all(&place.dir).unwrap();
+    let file = place.dir.join("plain.txt");
+    std::fs::write(&file, b"x").unwrap();
+    let mut app = App::new(place);
+    app.inspect_root_for_test();
+    app.set_root_log_dir_for_test(file.to_str().unwrap());
+    let mut h = harness(app);
+    h.run_steps(3);
+    h.get_by_label("Logging").click();
+    h.run_steps(3);
+    acts_on_a_stalled_disk(&mut h, |h| {
+        h.get_by_label("Open").click();
+        h.run_steps(3);
+        assert_eq!(h.state().info_for_test(), None);
+    });
+    run_until_opened(&mut h);
+    assert_eq!(h.state().revealed_for_test(), None);
+    assert_eq!(
+        h.state().info_for_test(),
+        Some(format!("{} is not a folder.", file.display()).as_str())
+    );
+}
+
+/// The same for the themes folder (#869).
+#[test]
+fn opening_the_themes_folder_does_not_wait_for_its_drive() {
+    let mut h = harness(App::new(location()));
+    h.run_steps(3);
+    let ctx = h.ctx.clone();
+    h.state_mut()
+        .run_command_for_test(&ctx, crate::app::Command::GlobalSettings);
+    h.run_steps(3);
+    h.get_by_label("Terminal").click();
+    h.run_steps(3);
+    h.get_by_label("Open themes folder").scroll_to_me();
+    h.run_steps(3);
+    acts_on_a_stalled_disk(&mut h, |h| {
+        h.get_by_label("Open themes folder").click();
+        h.run_steps(3);
+        assert_eq!(h.state().revealed_for_test(), None);
+    });
+    run_until_opened(&mut h);
+    assert_eq!(
+        h.state().revealed_for_test(),
+        Some(h.state().themes_dir_for_test())
+    );
+}
+
+/// The same for the agent log, which is still selected in its folder (#869).
+#[test]
+fn showing_the_agent_log_does_not_wait_for_its_drive() {
+    let app = App::new(location());
+    let log = app.agent_log_for_test();
+    std::fs::create_dir_all(log.parent().unwrap()).unwrap();
+    std::fs::write(&log, "{}\n").unwrap();
+    let mut h = harness(app);
+    h.run_steps(3);
+    let ctx = h.ctx.clone();
+    acts_on_a_stalled_disk(&mut h, |h| {
+        h.state_mut()
+            .run_command_for_test(&ctx, crate::app::Command::ShowAgentLog);
+        h.run_steps(3);
+        assert_eq!(h.state().revealed_for_test(), None);
+    });
+    run_until_opened(&mut h);
+    assert_eq!(h.state().revealed_for_test(), Some(log));
+}
+
+/// Asking for a folder again while its drive has not answered says so, and the folder opens
+/// once (#869).
+#[test]
+fn asking_twice_for_a_folder_opens_it_once() {
+    let place = location();
+    let logs = place.logs_dir();
+    let mut h = harness(App::new(place));
+    h.run_steps(3);
+    let ctx = h.ctx.clone();
+    acts_on_a_stalled_disk(&mut h, |h| {
+        for _ in 0..2 {
+            h.state_mut()
+                .run_command_for_test(&ctx, crate::app::Command::OpenLogFolder);
+            h.run_steps(2);
+        }
+        assert_eq!(h.state().folders_waited_for_test(), 1);
+        assert_eq!(
+            h.state().info_for_test(),
+            Some(format!("Still waiting for {} to answer.", logs.display()).as_str())
+        );
+    });
+    let started = std::time::Instant::now();
+    while h.state().folders_waited_for_test() > 0 {
+        assert!(
+            started.elapsed() < std::time::Duration::from_secs(10),
+            "no answer"
+        );
+        std::thread::sleep(std::time::Duration::from_millis(5));
+        h.step();
+    }
+    assert_eq!(h.state().revealed_for_test(), Some(logs));
+}
+
 /// The answer about the log folder comes and goes on its own, as a drive drops and returns.
 /// The keyboard stays in the field below it when the line appears or leaves.
 #[test]
@@ -21103,6 +21261,81 @@ fn dropping_a_colour_scheme_says_what_it_did() {
     );
 }
 
+#[test]
+fn two_scheme_files_without_a_name_inside_are_two_schemes() {
+    unnamed_schemes_go_by_their_files("none", "");
+}
+
+#[test]
+fn two_scheme_files_with_a_blank_name_inside_are_two_schemes() {
+    unnamed_schemes_go_by_their_files("blank", r#""name":"  ","#);
+}
+
+/// Drops two schemes that have `name_field` for a name, one of them in the "schemes" list
+/// form, and expects each to be called after its file.
+fn unnamed_schemes_go_by_their_files(tag: &str, name_field: &str) {
+    let dir = std::env::temp_dir().join(format!(
+        "linecon-unnamed-theme-{tag}-{}",
+        std::process::id()
+    ));
+    std::fs::create_dir_all(&dir).unwrap();
+    let colours = [
+        "black",
+        "red",
+        "green",
+        "yellow",
+        "blue",
+        "purple",
+        "cyan",
+        "white",
+        "brightBlack",
+        "brightRed",
+        "brightGreen",
+        "brightYellow",
+        "brightBlue",
+        "brightPurple",
+        "brightCyan",
+        "brightWhite",
+        "foreground",
+        "background",
+    ];
+    let location = location();
+    let themes = location.themes_dir();
+    let mut h = harness(App::new(location));
+    h.run();
+    let mut said = Vec::new();
+    for (file, colour) in [("Harbor.json", "#101010"), ("Meadow.json", "#202020")] {
+        let fields: Vec<_> = colours
+            .iter()
+            .map(|c| format!("\"{c}\":\"{colour}\""))
+            .collect();
+        let path = dir.join(file);
+        let scheme = format!("{{{name_field}{}}}", fields.join(","));
+        let data = if file == "Meadow.json" {
+            format!("{{\"schemes\":[{scheme}]}}")
+        } else {
+            scheme
+        };
+        std::fs::write(&path, data).unwrap();
+        h.input_mut()
+            .dropped_files
+            .push(std::sync::Arc::new(Dropped(path)));
+        h.run();
+        said.push(h.state().info_for_test().map(str::to_owned));
+    }
+    let mut saved: Vec<_> = crate::themes::load_dir(&themes)
+        .into_iter()
+        .map(|t| t.name)
+        .collect();
+    saved.sort();
+    let _ = std::fs::remove_dir_all(&dir);
+    assert_eq!(saved, ["Harbor", "Meadow"]);
+    assert_eq!(
+        said[1].as_deref(),
+        Some("Added the theme \"Meadow\" and made it the global theme.")
+    );
+}
+
 /// With a session in front, the palette offers a theme for it and a global one, and marks
 /// the one each list is using (#285).
 #[test]
@@ -22478,6 +22711,66 @@ fn a_typed_password_says_it_is_not_saved_until_save_password_is_pressed() {
     h.get_by_label("Save password").click();
     h.run_steps(3);
     assert!(h.query_by_label("Not saved yet").is_none());
+}
+
+#[test]
+fn a_password_that_is_slow_to_save_says_so_until_it_is_saved() {
+    let (mut h, _ops, store, key, _) = stall_harness(false, false);
+    store.shut("set", &key);
+    h.get_by_role(egui::accesskit::Role::PasswordInput)
+        .scroll_to_me();
+    h.run_steps(3);
+    h.get_by_role(egui::accesskit::Role::PasswordInput).click();
+    h.get_by_role(egui::accesskit::Role::PasswordInput)
+        .type_text("hunter2");
+    h.run_steps(3);
+    h.get_by_label("Save password").click();
+    h.run_steps(3);
+    store.wait_until_stuck();
+    h.run_steps(3);
+    assert!(
+        h.query_by_label_contains("Saving in ").is_some(),
+        "nothing says the password is being saved"
+    );
+    assert!(
+        h.query_by_label("Save password").is_none(),
+        "the password is asked for again"
+    );
+    let forget = h.get_by_label("Forget").rect();
+    store.assert_still_stuck();
+
+    store.open();
+    step_until(&mut h, "never said the password was saved", |h| {
+        h.query_by_label_contains("Saved in ").is_some()
+    });
+    assert!(h.query_by_label_contains("Saving in ").is_none());
+    let after = h.get_by_label("Forget").rect();
+    assert_eq!(forget.top(), after.top(), "the row moved");
+    assert_eq!(store.value(&key).as_deref(), Some("hunter2"));
+}
+
+#[test]
+fn forget_while_a_password_is_being_saved_leaves_none_behind() {
+    let (mut h, ops, store, key, _) = stall_harness(false, false);
+    store.shut("set", &key);
+    h.state_mut().save_password_for_test(ops, "hunter2");
+    store.wait_until_stuck();
+    h.run_steps(3);
+    h.get_by_label("Forget").scroll_to_me();
+    h.run_steps(3);
+    h.get_by_label("Forget").click();
+    h.run_steps(3);
+    assert!(h.query_by_label("Forget").is_none());
+    assert!(h.query_by_label_contains("Saving in ").is_none());
+
+    store.open();
+    step_until(&mut h, "both are done", |h| {
+        !h.state().secrets_busy_for_test()
+    });
+    h.run_steps(3);
+    assert_eq!(store.value(&key), None);
+    assert!(!ops_login(&h, ops).has_password);
+    assert!(h.query_by_label("Save password").is_some());
 }
 
 fn typed_password_form() -> Harness<'static, App> {
@@ -27000,6 +27293,1000 @@ fn a_serial_port_that_would_not_open_offers_enter() {
     assert!(h.query_by_label("Press Enter to try again").is_some());
 }
 
+/// A file on a drive that has stopped answering, stood in for by a named pipe with nobody at
+/// the other end. Opening it waits until `answer`, or gives up so that a test can fail.
+#[cfg(unix)]
+struct StuckFile {
+    path: PathBuf,
+    answer: std::sync::mpsc::Sender<()>,
+    answered: std::sync::Arc<std::sync::atomic::AtomicBool>,
+    gave_up: std::sync::Arc<std::sync::atomic::AtomicBool>,
+    /// What was written to it.
+    text: std::sync::Arc<std::sync::Mutex<String>>,
+}
+
+#[cfg(unix)]
+impl StuckFile {
+    /// `contents` is what reading it gives. Without any it is a file to write.
+    fn new(path: PathBuf, contents: Option<&'static str>) -> Self {
+        use std::sync::atomic::Ordering::SeqCst;
+        let made = std::process::Command::new("mkfifo").arg(&path).status();
+        assert!(made.unwrap().success());
+        let (answer, wait) = std::sync::mpsc::channel::<()>();
+        let stuck = Self {
+            path: path.clone(),
+            answer,
+            answered: Default::default(),
+            gave_up: Default::default(),
+            text: Default::default(),
+        };
+        let (answered, gave_up) = (stuck.answered.clone(), stuck.gave_up.clone());
+        let written = stuck.text.clone();
+        std::thread::spawn(move || {
+            if wait
+                .recv_timeout(std::time::Duration::from_secs(10))
+                .is_err()
+            {
+                gave_up.store(true, SeqCst);
+            }
+            answered.store(true, SeqCst);
+            match contents {
+                Some(contents) => {
+                    let _ = std::fs::write(&path, contents);
+                }
+                None => {
+                    while let Ok(text) = std::fs::read_to_string(&path) {
+                        written.lock().unwrap().push_str(&text);
+                    }
+                }
+            }
+        });
+        stuck
+    }
+
+    fn answer(&self) {
+        let _ = self.answer.send(());
+    }
+
+    fn answered(&self) -> bool {
+        self.answered.load(std::sync::atomic::Ordering::SeqCst)
+    }
+
+    /// Panics if anything waited for the file.
+    #[track_caller]
+    fn nobody_waited(&self) {
+        assert!(
+            !self.gave_up.load(std::sync::atomic::Ordering::SeqCst),
+            "the window waited for the drive"
+        );
+    }
+
+    fn text(&self) -> String {
+        self.text.lock().unwrap().clone()
+    }
+}
+
+const ONE_SSH_HOST: &str = "Host edge1\n  HostName 192.0.2.9\n";
+
+fn drop_files(h: &mut Harness<'static, App>, paths: &[&std::path::Path]) {
+    for path in paths {
+        h.input_mut()
+            .dropped_files
+            .push(std::sync::Arc::new(Dropped(path.to_path_buf())));
+    }
+    h.run_steps(3);
+}
+
+fn info_has(h: &Harness<'static, App>, text: &str) -> bool {
+    h.state().info_for_test().is_some_and(|i| i.contains(text))
+}
+
+/// #864: a drive that has stopped answering must not hold up the window.
+#[cfg(unix)]
+#[test]
+fn a_stuck_import_does_not_hold_up_the_window() {
+    let stuck = StuckFile::new(drop_dir("stuck-import").join("config"), Some(ONE_SSH_HOST));
+    let mut h = harness(App::new(location()));
+    h.run_steps(2);
+    h.state_mut().files_in_background_for_test();
+    drop_files(&mut h, &[&stuck.path]);
+    stuck.nobody_waited();
+    assert!(h.state().info_for_test().is_none());
+    stuck.answer();
+    step_until(&mut h, "never imported", |h| {
+        info_has(h, "Imported 1 session")
+    });
+}
+
+#[cfg(unix)]
+#[test]
+fn a_stuck_colour_scheme_does_not_hold_up_the_window() {
+    let stuck = StuckFile::new(
+        drop_dir("stuck-theme").join("Campbell.json"),
+        Some(CAMPBELL_SCHEME),
+    );
+    let location = location();
+    let themes_dir = location.themes_dir();
+    let mut h = harness(App::new(location));
+    h.run_steps(2);
+    h.state_mut().files_in_background_for_test();
+    drop_files(&mut h, &[&stuck.path]);
+    stuck.nobody_waited();
+    assert!(h.state().error_for_test().is_none());
+    stuck.answer();
+    step_until(&mut h, "never read", |h| info_has(h, "Added the theme"));
+    assert!(h.state().error_for_test().is_none());
+    let saved = themes_dir.join("Campbell.json");
+    assert_eq!(std::fs::read_to_string(saved).unwrap(), CAMPBELL_SCHEME);
+}
+
+#[cfg(unix)]
+#[test]
+fn a_stuck_export_does_not_hold_up_the_window() {
+    let stuck = StuckFile::new(drop_dir("stuck-export").join("out.toml"), None);
+    let mut h = harness(sample().app);
+    h.run_steps(2);
+    h.state_mut().files_in_background_for_test();
+    h.state_mut().choose_export_path_for_test(&stuck.path);
+    h.state_mut().export_sessions_for_test(false);
+    h.run_steps(3);
+    stuck.nobody_waited();
+    assert!(!info_has(&h, "Exported"), "said so before it was written");
+    // The export holds the sessions as they were when it was asked for.
+    h.state_mut()
+        .config
+        .add_session(None, "late-sw", target("192.0.2.7"))
+        .unwrap();
+    stuck.answer();
+    step_until(&mut h, "never exported", |h| info_has(h, "Exported to"));
+    step_until(&mut h, "never written", |_| {
+        stuck.text().contains("core-sw1")
+    });
+    assert!(!stuck.text().contains("late-sw"));
+}
+
+#[cfg(unix)]
+#[test]
+fn a_stuck_snippet_export_does_not_hold_up_the_window() {
+    let stuck = StuckFile::new(drop_dir("stuck-snippets").join("out.toml"), None);
+    let mut h = harness(App::new(location()));
+    h.run_steps(2);
+    h.state_mut().config.snippets = vec![snippet("show ver")];
+    h.state_mut().files_in_background_for_test();
+    h.state_mut().export_snippets_to_for_test(&stuck.path);
+    h.run_steps(3);
+    stuck.nobody_waited();
+    stuck.answer();
+    step_until(&mut h, "never exported", |h| {
+        info_has(h, "Exported 1 snippet")
+    });
+}
+
+/// Two exports to one file: it ends up holding the last one asked for.
+#[cfg(unix)]
+#[test]
+fn exports_to_one_file_are_written_in_order() {
+    let stuck = StuckFile::new(drop_dir("export-twice").join("out.toml"), None);
+    let mut h = harness(sample().app);
+    h.run_steps(2);
+    h.state_mut().files_in_background_for_test();
+    h.state_mut().choose_export_path_for_test(&stuck.path);
+    h.state_mut().export_sessions_for_test(false);
+    h.state_mut()
+        .config
+        .add_session(None, "late-sw", target("192.0.2.7"))
+        .unwrap();
+    h.state_mut().choose_export_path_for_test(&stuck.path);
+    h.state_mut().export_sessions_for_test(false);
+    h.run_steps(3);
+    stuck.nobody_waited();
+    stuck.answer();
+    step_until(&mut h, "never written twice", |_| {
+        stuck.text().matches("core-sw1").count() >= 2 && stuck.text().contains("late-sw")
+    });
+    let text = stuck.text();
+    assert_eq!(text.matches("late-sw").count(), 1);
+    // Only the second export has it, at its end.
+    assert!(text.rfind("late-sw") > text.rfind("core-sw1"), "{text}");
+}
+
+/// Files dropped together keep their order and get one report, however slow the first is.
+/// A file dropped later does not wait for them.
+#[cfg(unix)]
+#[test]
+fn a_stuck_file_keeps_its_place_in_the_drop() {
+    let dir = drop_dir("stuck-order");
+    let stuck = StuckFile::new(dir.join("config"), Some(ONE_SSH_HOST));
+    let theme = dir.join("Campbell.json");
+    std::fs::write(&theme, CAMPBELL_SCHEME).unwrap();
+    let other = dir.join("other");
+    std::fs::write(
+        &other,
+        "Host a\n  HostName 192.0.2.1\nHost b\n  HostName 192.0.2.2\n",
+    )
+    .unwrap();
+    let mut h = harness(App::new(location()));
+    h.run_steps(2);
+    h.state_mut().files_in_background_for_test();
+    drop_files(&mut h, &[&stuck.path, &theme]);
+    stuck.nobody_waited();
+    assert!(h.state().info_for_test().is_none());
+
+    drop_files(&mut h, &[&other]);
+    step_until(&mut h, "the second drop waited", |h| {
+        info_has(h, "Imported 2 sessions")
+    });
+    stuck.nobody_waited();
+
+    stuck.answer();
+    step_until(&mut h, "never imported", |h| {
+        info_has(h, "Imported 1 session ")
+    });
+    let info = h.state().info_for_test().unwrap().to_string();
+    assert!(
+        info.find("Imported 1 session").unwrap() < info.find("Added the theme").unwrap(),
+        "{info}"
+    );
+}
+
+/// The program waits for an export under way before it stops.
+#[cfg(unix)]
+#[test]
+fn quitting_waits_for_an_export() {
+    let stuck = StuckFile::new(drop_dir("stuck-quit").join("out.toml"), None);
+    let mut h = harness(sample().app);
+    h.run_steps(2);
+    h.state_mut().files_in_background_for_test();
+    h.state_mut().choose_export_path_for_test(&stuck.path);
+    h.state_mut().export_sessions_for_test(false);
+    h.run_steps(3);
+    stuck.nobody_waited();
+    let answer = stuck.answer.clone();
+    std::thread::spawn(move || {
+        std::thread::sleep(std::time::Duration::from_millis(300));
+        let _ = answer.send(());
+    });
+    h.state_mut().save_before_exit();
+    assert!(
+        stuck.answered(),
+        "the program stopped before the export was written"
+    );
+}
+
+/// Closing the window says that an export is still being written, and quits once it is.
+#[cfg(unix)]
+#[test]
+fn quitting_says_that_it_waits_for_an_export() {
+    let stuck = StuckFile::new(drop_dir("stuck-leave").join("out.toml"), None);
+    let mut h = harness(sample().app);
+    h.run_steps(2);
+    h.state_mut().files_in_background_for_test();
+    h.state_mut().choose_export_path_for_test(&stuck.path);
+    h.state_mut().export_sessions_for_test(false);
+    h.run_steps(3);
+    ask_to_close_window(&mut h);
+    assert!(h.state().leaving_for_test(), "it did not wait");
+    let says = format!("Waiting for the export to {}", stuck.path.display());
+    step_until(&mut h, "it says what it waits for", |h| {
+        h.query_by_label_contains(&says).is_some()
+    });
+    stuck.nobody_waited();
+    assert!(!h.state().quitting_for_test());
+    stuck.answer();
+    step_until(&mut h, "it quits once the export is written", |h| {
+        h.state().quitting_for_test()
+    });
+    stuck.nobody_waited();
+}
+
+/// An export that fails while the program waits to quit keeps it open, to say so.
+#[test]
+fn an_export_that_fails_during_the_quit_is_told() {
+    let mut h = harness(sample().app);
+    h.run_steps(2);
+    h.state_mut().files_in_background_for_test();
+    h.state_mut().stall_file_jobs_for_test(true);
+    let missing = drop_dir("failed-leave").join("gone").join("out.toml");
+    h.state_mut().choose_export_path_for_test(&missing);
+    h.state_mut().export_sessions_for_test(false);
+    ask_to_close_window(&mut h);
+    assert!(h.state().leaving_for_test(), "it did not wait");
+    h.state_mut().stall_file_jobs_for_test(false);
+    step_until(&mut h, "the export has failed", |h| {
+        h.state().error_for_test().is_some()
+    });
+    h.run_steps(5);
+    let error = h.state().error_for_test().unwrap().to_string();
+    assert!(error.starts_with("Could not export: "), "{error}");
+    assert!(!h.state().quitting_for_test());
+    assert!(!h.state().leaving_for_test());
+    // Asked again, there is nothing left to wait for.
+    ask_to_close_window(&mut h);
+    assert!(!h.state().leaving_for_test());
+}
+
+/// Quit anyway gives an export that is stuck only a last moment.
+#[test]
+fn quitting_anyway_does_not_wait_long_for_an_export() {
+    let mut h = harness(sample().app);
+    h.run_steps(2);
+    h.state_mut().files_in_background_for_test();
+    h.state_mut().stall_file_jobs_for_test(true);
+    let path = drop_dir("anyway-leave").join("out.toml");
+    h.state_mut().choose_export_path_for_test(&path);
+    h.state_mut().export_sessions_for_test(false);
+    ask_to_close_window(&mut h);
+    assert!(h.state().leaving_for_test(), "it did not wait");
+    step_until(&mut h, "it offers to quit anyway", |h| {
+        h.query_by_label("Quit anyway").is_some()
+    });
+    h.get_by_label("Quit anyway").click();
+    h.run_steps(3);
+    assert!(h.state().quitting_for_test());
+    let started = std::time::Instant::now();
+    h.state_mut().finish_before_exit();
+    let took = started.elapsed();
+    h.state_mut().stall_file_jobs_for_test(false);
+    assert!(took < std::time::Duration::from_secs(7), "{took:?}");
+}
+
+/// Whether a dropped file is a folder is not known until its drive answers.
+#[test]
+fn a_drop_on_a_file_browser_does_not_wait_for_the_drive() {
+    let file = drop_dir("browser-drop").join("running-config.txt");
+    std::fs::write(&file, "hostname a").unwrap();
+    let question = "Replace running-config.txt on the device?";
+    let stalled = || {
+        let mut h = files_harness();
+        h.state_mut().files_in_background_for_test();
+        h.state_mut().stall_file_jobs_for_test(true);
+        drop_files(&mut h, &[&file]);
+        assert!(
+            h.query_by_label_contains(question).is_none(),
+            "the window asked the drive itself"
+        );
+        h
+    };
+
+    let mut h = stalled();
+    h.state_mut().stall_file_jobs_for_test(false);
+    step_until(&mut h, "never asked", |h| {
+        h.query_by_label_contains(question).is_some()
+    });
+
+    // The browser shows another folder by the time the answer comes.
+    let mut h = stalled();
+    h.state_mut().files_pane_browse("/var/tmp");
+    h.state_mut().stall_file_jobs_for_test(false);
+    step_until(&mut h, "said nothing", |h| {
+        h.state().files_pane_error().is_some()
+    });
+    assert_eq!(
+        h.state().files_pane_error().as_deref(),
+        Some("running-config.txt was not uploaded because the folder changed. Drop it again.")
+    );
+    assert!(h.query_by_label_contains(question).is_none());
+}
+
+/// Acts, then expects the window to say `says` within half a second or so and no sooner, since
+/// a notice for a disk that answers at once would only flicker.
+fn says_what_it_waits_for(h: &mut Harness<'static, App>, says: &str, act: impl FnOnce(&mut App)) {
+    let started = std::time::Instant::now();
+    act(h.state_mut());
+    h.step();
+    let shown = h.query_by_label(says).is_some();
+    // On a busy machine the first frame may itself be late.
+    if started.elapsed() < std::time::Duration::from_millis(400) {
+        assert!(!shown, "said at once");
+    }
+    step_until(h, &format!("never said \"{says}\""), |h| {
+        h.query_by_label(says).is_some()
+    });
+}
+
+/// While the program waits to quit, or asks about changes it can't save, typing is for the
+/// dialog. None of it goes to the device behind it.
+#[test]
+fn typing_while_it_waits_to_quit_does_not_reach_the_device() {
+    let mut h = terminal_with_keyboard();
+    h.state_mut().config.skip_close_confirm = true;
+    h.state_mut().files_in_background_for_test();
+    h.state_mut().stall_file_jobs_for_test(true);
+    let path = drop_dir("typed-leave").join("out.toml");
+    h.state_mut().choose_export_path_for_test(&path);
+    h.state_mut().export_sessions_for_test(false);
+    ask_to_close_window(&mut h);
+    step_until(&mut h, "it says what it waits for", |h| {
+        h.query_by_label("Quit anyway").is_some()
+    });
+    h.state_mut().forget_focused_sent_for_test();
+    h.event(egui::Event::Text("reload".into()));
+    h.run_steps(3);
+    // A click on the text of the dialog takes the keyboard from its button.
+    h.get_by_label("Saving your changes").click();
+    h.run_steps(2);
+    h.event(egui::Event::Text("reload".into()));
+    h.run_steps(3);
+    let sent = h.state().focused_sent_for_test();
+    h.state_mut().stall_file_jobs_for_test(false);
+    assert!(sent.is_empty(), "{sent:?}");
+}
+
+/// #897: typing while the question about unsaved settings is open stays out of the session behind
+/// it, also once a click on the question's text has taken the keyboard from its button.
+#[test]
+fn typing_while_it_asks_about_unsaved_settings_does_not_reach_the_device() {
+    let (mut app, _place) = app_that_cannot_save();
+    app.config.skip_close_confirm = true;
+    app.add_demo_tab("core-sw1", None, b"");
+    app.set_focused_live_for_test(true);
+    let mut h = harness(app);
+    h.run_steps(3);
+    assert!(h.state().keyboard_on_terminal_for_test(&h.ctx));
+    ask_to_close_window(&mut h);
+    wait_for_the_unsaved_question(&mut h);
+    h.state_mut().forget_focused_sent_for_test();
+    h.get_by_label("Your latest changes could not be saved")
+        .click();
+    h.run_steps(2);
+    h.event(egui::Event::Text("reload".into()));
+    h.run_steps(3);
+    let sent = h.state().focused_sent_for_test();
+    assert!(sent.is_empty(), "{sent:?}");
+}
+
+/// #895: a folder on a slow drive opens seconds after it was asked for.
+#[test]
+fn a_folder_that_is_slow_to_open_says_so() {
+    let place = location();
+    let logs = place.logs_dir();
+    let mut h = harness(App::new(place));
+    h.run_steps(3);
+    let ctx = h.ctx.clone();
+    let hold = h.state_mut().stall_folder_opens_for_test();
+    let open = crate::app::Command::OpenLogFolder;
+    let says = format!("Still waiting for {} to answer.", logs.display());
+    says_what_it_waits_for(&mut h, &says, |app| app.run_command_for_test(&ctx, open));
+    // Asked again, it says so once.
+    h.state_mut()
+        .run_command_for_test(&ctx, crate::app::Command::OpenLogFolder);
+    h.run_steps(2);
+    assert_eq!(h.query_all_by_label(&says).count(), 1);
+    *hold.0.lock().unwrap() = false;
+    hold.1.notify_all();
+    step_until(&mut h, "never opened", |h| {
+        h.state().revealed_for_test().is_some()
+    });
+    h.run_steps(2);
+    assert!(h.query_by_label(&says).is_none(), "still says it waits");
+}
+
+/// #895: the same for files to import, from one drop or the import dialog.
+#[test]
+fn an_import_from_a_slow_drive_says_so() {
+    let dir = drop_dir("slow-import");
+    let (one, two) = (dir.join("one.toml"), dir.join("two.toml"));
+    for file in [&one, &two] {
+        std::fs::write(file, "not a bundle").unwrap();
+    }
+    let mut h = harness(sample().app);
+    h.run_steps(2);
+    h.state_mut().files_in_background_for_test();
+    for (files, says) in [
+        (vec![one.clone()], "Reading one.toml\u{2026}"),
+        (vec![one, two], "Reading 2 files\u{2026}"),
+    ] {
+        h.state_mut().stall_file_jobs_for_test(true);
+        says_what_it_waits_for(&mut h, says, |app| app.import_paths_for_test(files));
+        h.state_mut().stall_file_jobs_for_test(false);
+        step_until(&mut h, "never read", |h| {
+            h.state().file_jobs_idle_for_test()
+        });
+        h.run_steps(2);
+        assert!(h.query_by_label(says).is_none(), "still says it reads");
+    }
+}
+
+/// #895: the same for the SSH config, whose home folder can be on a network drive.
+#[test]
+fn a_slow_ssh_config_says_so() {
+    let mut h = harness(sample().app);
+    h.run_steps(2);
+    let ctx = h.ctx.clone();
+    h.state_mut().files_in_background_for_test();
+    // Never let go, so the test does not read the config of whoever runs it.
+    h.state_mut().stall_file_jobs_for_test(true);
+    let config = directories::BaseDirs::new()
+        .unwrap()
+        .home_dir()
+        .join(".ssh")
+        .join("config");
+    let says = format!("Reading {}\u{2026}", config.display());
+    says_what_it_waits_for(&mut h, &says, |app| {
+        app.run_command_for_test(&ctx, crate::app::Command::ImportSshConfig)
+    });
+}
+
+/// #895: the same for an export.
+#[test]
+fn an_export_to_a_slow_drive_says_so() {
+    let path = drop_dir("slow-export").join("out.toml");
+    let mut h = harness(sample().app);
+    h.run_steps(2);
+    h.state_mut().files_in_background_for_test();
+    h.state_mut().stall_file_jobs_for_test(true);
+    h.state_mut().choose_export_path_for_test(&path);
+    let says = format!("Exporting to {}\u{2026}", path.display());
+    says_what_it_waits_for(&mut h, &says, |app| app.export_sessions_for_test(false));
+    h.state_mut().stall_file_jobs_for_test(false);
+    step_until(&mut h, "never exported", |h| info_has(h, "Exported to"));
+    h.run_steps(2);
+    assert!(h.query_by_label(&says).is_none(), "still says it exports");
+}
+
+/// #895: the same for a file dropped on a file browser, before it asks or uploads.
+#[test]
+fn a_drop_on_a_file_browser_from_a_slow_drive_says_so() {
+    let file = drop_dir("slow-drop").join("running-config.txt");
+    std::fs::write(&file, "hostname a").unwrap();
+    let mut h = files_harness();
+    h.state_mut().files_in_background_for_test();
+    h.state_mut().stall_file_jobs_for_test(true);
+    drop_files(&mut h, &[&file]);
+    let says = "Reading running-config.txt\u{2026}";
+    step_until(&mut h, "never said what it waits for", |h| {
+        h.query_by_label(says).is_some()
+    });
+    h.state_mut().stall_file_jobs_for_test(false);
+    step_until(&mut h, "never asked", |h| {
+        h.query_by_label_contains("Replace running-config.txt on the device?")
+            .is_some()
+    });
+    h.run_steps(2);
+    assert!(h.query_by_label(says).is_none(), "still says it reads");
+}
+
+/// #900: a file or folder chooser starts in a folder it looks for first. While that is slow
+/// to answer nothing opens, so the window says why.
+#[test]
+fn a_chooser_that_is_slow_to_open_says_so() {
+    let mut h = files_harness();
+    let dir = std::path::PathBuf::from("/mnt/slow/projects");
+    h.state_mut().choose_download_folder_for_test(&dir);
+    h.get_by_label("vlan.dat").click_secondary();
+    h.run_steps(3);
+    h.get_by_label("Download to...").click();
+    h.run_steps(3);
+    let hold = h.state_mut().stall_choosers_for_test();
+    let downloads = directories::UserDirs::new()
+        .and_then(|d| d.download_dir().map(ToOwned::to_owned))
+        .or_else(|| directories::BaseDirs::new().map(|d| d.home_dir().to_owned()))
+        .unwrap();
+    type Act = fn(&mut App);
+    let asks: [(&std::path::Path, Act); 3] = [
+        (&dir, |app| app.ask_upload_file_for_test()),
+        (&downloads, |app| app.ask_import_paths_for_test()),
+        (&downloads, |app| app.export_sessions_for_test(false)),
+    ];
+    for (folder, act) in asks {
+        *hold.0.lock().unwrap() = true;
+        let says = format!("Still waiting for {} to answer.", folder.display());
+        says_what_it_waits_for(&mut h, &says, act);
+        // A second click opens no second chooser.
+        act(h.state_mut());
+        h.step();
+        assert_eq!(h.query_all_by_label(&says).count(), 1);
+        *hold.0.lock().unwrap() = false;
+        hold.1.notify_all();
+        step_until(&mut h, "still says it waits", |h| {
+            h.query_by_label(&says).is_none()
+        });
+        // Closed again, so the next one can open.
+        step_until(&mut h, "the chooser never closed", |h| {
+            !h.state().choosing_for_test()
+        });
+    }
+}
+
+/// #900: forgetting a host key waits for the file of remembered keys.
+#[test]
+fn a_slow_forget_says_so() {
+    let mut s = sample();
+    let path = remember_keys(&s.app, &format!("10.20.0.2 22 ssh-ed25519 {ED25519_KEY}\n"));
+    s.app.inspect(s.core_sw);
+    let mut h = harness(s.app);
+    h.run_steps(3);
+    h.get_all_by_label("SSH").next().unwrap().click();
+    h.run_steps(3);
+    h.get_by_label("Forget host key").scroll_to_me();
+    h.run();
+    h.get_by_label("Forget host key").click();
+    h.run_steps(3);
+    let lock = std::fs::File::create(path.with_extension("lock")).unwrap();
+    lock.lock().unwrap();
+    h.get_by_label("Forget key").click();
+    let says = "Forgetting the host key for 10.20.0.2:22\u{2026}";
+    says_what_it_waits_for(&mut h, says, |_| {});
+    drop(lock);
+    wait_for_forget(&mut h, "Forgot the host key for 10.20.0.2:22.");
+    h.run_steps(2);
+    assert!(h.query_by_label(says).is_none(), "still says it forgets");
+}
+
+#[cfg(unix)]
+const SLOW_SCHEME: &str = r##"{"name":"Slow","foreground":"#CCCCCC","background":"#0C0C0C",
+      "black":"#0C0C0C","red":"#C50F1F","green":"#13A10E","yellow":"#C19C00","blue":"#0037DA",
+      "purple":"#881798","cyan":"#3A96DD","white":"#CCCCCC","brightBlack":"#767676",
+      "brightRed":"#E74856","brightGreen":"#16C60C","brightYellow":"#F9F1A5","brightBlue":"#3B78FF",
+      "brightPurple":"#B4009E","brightCyan":"#61D6D6","brightWhite":"#F2F2F2"}"##;
+
+/// Clicks a button of the settings sheet, scrolled into sight first.
+#[cfg(unix)]
+fn click_in_sheet(h: &mut Harness<'static, App>, label: &str) {
+    h.get_by_label(label).scroll_to_me();
+    h.run_steps(3);
+    h.get_by_label(label).click();
+    h.run_steps(3);
+}
+
+/// The settings with Campbell imported, and another file in the themes folder that is stuck.
+#[cfg(unix)]
+fn settings_with_stuck_themes(tag: &str) -> (Harness<'static, App>, Id, StuckFile) {
+    let (mut h, id, dir) = settings_with_imported_scheme(tag);
+    let _ = std::fs::remove_dir_all(&dir);
+    h.state_mut().config.overrides_mut(id).unwrap().theme = Some("Campbell".into());
+    h.state_mut().files_in_background_for_test();
+    let stuck = StuckFile::new(
+        h.state().themes_dir_for_test().join("slow.json"),
+        Some(SLOW_SCHEME),
+    );
+    (h, id, stuck)
+}
+
+#[cfg(unix)]
+fn rename_campbell_to_console(h: &mut Harness<'static, App>) {
+    click_in_sheet(h, "Rename");
+    h.get_by_label("New name for Campbell").focus();
+    h.run_steps(2);
+    h.key_press_modifiers(egui::Modifiers::COMMAND, egui::Key::A);
+    h.get_by_label("New name for Campbell").type_text("Console");
+    h.run_steps(2);
+    h.get_by_label("Save name").click();
+    h.run_steps(3);
+}
+
+/// #872: a themes folder that has stopped answering must not hold up the window.
+#[cfg(unix)]
+#[test]
+fn renaming_a_scheme_does_not_wait_for_the_drive() {
+    let (mut h, id, stuck) = settings_with_stuck_themes("stuck-rename");
+    rename_campbell_to_console(&mut h);
+    stuck.nobody_waited();
+    assert!(h.query_by_label("Renaming…").is_some());
+    // Until the file has its new name, so do the settings.
+    assert_eq!(h.state().config.settings.theme.as_deref(), Some("Campbell"));
+    stuck.answer();
+    step_until(&mut h, "never renamed", |h| {
+        info_has(h, "Renamed the theme")
+    });
+    assert!(h.query_by_label("Renaming…").is_none());
+    assert_eq!(h.state().config.settings.theme.as_deref(), Some("Console"));
+    assert_eq!(h.state().config.resolve(id).unwrap().theme.value, "Console");
+    let file = h.state().themes_dir_for_test().join("Campbell.json");
+    assert!(std::fs::read_to_string(file).unwrap().contains("Console"));
+}
+
+#[cfg(unix)]
+#[test]
+fn removing_a_scheme_does_not_wait_for_the_drive() {
+    let (mut h, id, stuck) = settings_with_stuck_themes("stuck-remove");
+    click_in_sheet(&mut h, "Remove");
+    click_in_sheet(&mut h, "Remove scheme");
+    stuck.nobody_waited();
+    assert!(h.query_by_label("Removing…").is_some());
+    assert_eq!(h.state().config.settings.theme.as_deref(), Some("Campbell"));
+    stuck.answer();
+    step_until(&mut h, "never removed", |h| {
+        info_has(h, "Removed the theme \"Campbell\". 1 session went back")
+    });
+    assert!(h.query_by_label("Removing…").is_none());
+    assert_eq!(h.state().config.settings.theme, None);
+    assert_eq!(h.state_mut().config.overrides_mut(id).unwrap().theme, None);
+    let file = h.state().themes_dir_for_test().join("Campbell.json");
+    assert!(!file.exists());
+}
+
+/// The row's buttons come back when the files are done, and the keyboard with them.
+#[cfg(unix)]
+#[test]
+fn a_scheme_renamed_in_the_background_keeps_the_keyboard_on_its_row() {
+    let (mut h, _, stuck) = settings_with_stuck_themes("stuck-rename-keys");
+    press_button_by_keyboard(&mut h, "Rename");
+    h.input_mut()
+        .events
+        .push(egui::Event::Text("Console".into()));
+    h.run_steps(3);
+    press_with(&mut h, egui::Modifiers::NONE, egui::Key::Enter);
+    h.run_steps(3);
+    assert!(h.query_by_label("Renaming…").is_some());
+    stuck.answer();
+    step_until(&mut h, "never renamed", |h| {
+        info_has(h, "Renamed the theme")
+    });
+    h.run_steps(3);
+    assert_eq!(focused_name(&h), "Rename");
+}
+
+/// Renames a scheme from the keyboard on a stuck drive, lets the user do `meanwhile`, and
+/// says what had the keyboard before and after the rename finished.
+#[cfg(unix)]
+fn keyboard_around_a_slow_rename(
+    tag: &str,
+    meanwhile: impl Fn(&mut Harness<'static, App>),
+) -> (String, String) {
+    let (mut h, _, stuck) = settings_with_stuck_themes(tag);
+    press_button_by_keyboard(&mut h, "Rename");
+    h.input_mut()
+        .events
+        .push(egui::Event::Text("Console".into()));
+    h.run_steps(3);
+    press_with(&mut h, egui::Modifiers::NONE, egui::Key::Enter);
+    h.run_steps(3);
+    meanwhile(&mut h);
+    h.run_steps(3);
+    assert!(h.query_by_label("Renaming…").is_some());
+    let before = focused_name(&h);
+    stuck.answer();
+    step_until(&mut h, "never renamed", |h| {
+        info_has(h, "Renamed the theme")
+    });
+    h.run_steps(3);
+    (before, focused_name(&h))
+}
+
+/// The next Space or Enter would press the button on the row.
+#[cfg(unix)]
+#[test]
+fn a_slow_rename_leaves_the_keyboard_where_the_user_took_it() {
+    let (before, after) = keyboard_around_a_slow_rename("stuck-rename-tab", |h| {
+        press_with(h, egui::Modifiers::NONE, egui::Key::Tab);
+    });
+    assert_ne!(before, "");
+    assert_eq!(after, before, "Tab");
+    let (before, after) = keyboard_around_a_slow_rename("stuck-rename-click", |h| {
+        h.get_by_label("Imported colour schemes").click();
+    });
+    assert_eq!(after, before, "a click");
+}
+
+#[cfg(unix)]
+#[test]
+fn a_slow_rename_leaves_the_keyboard_alone_in_settings_opened_again() {
+    let (before, after) = keyboard_around_a_slow_rename("stuck-rename-reopen", |h| {
+        press_with(h, egui::Modifiers::NONE, egui::Key::Escape);
+        h.run_steps(3);
+        assert_eq!(h.state().settings_open_for_test(), None);
+        h.state_mut().inspect_root_for_test();
+    });
+    assert_eq!(after, before);
+}
+
+#[cfg(unix)]
+#[test]
+fn a_scheme_removed_in_the_background_keeps_the_keyboard_in_the_list() {
+    let (mut h, _, stuck) = settings_with_stuck_themes("stuck-remove-keys");
+    press_button_by_keyboard(&mut h, "Remove");
+    press_button_by_keyboard(&mut h, "Remove scheme");
+    h.run_steps(3);
+    assert!(h.query_by_label("Removing…").is_some());
+    stuck.answer();
+    step_until(&mut h, "never removed", |h| {
+        info_has(h, "Removed the theme")
+    });
+    h.run_steps(3);
+    assert_eq!(focused_name(&h), "Open themes folder");
+}
+
+/// Settings that still named the old theme would point at nothing the next time.
+#[cfg(unix)]
+#[test]
+fn quitting_waits_for_a_scheme_to_be_renamed() {
+    let (mut h, _, stuck) = settings_with_stuck_themes("stuck-rename-quit");
+    rename_campbell_to_console(&mut h);
+    stuck.nobody_waited();
+    h.state_mut().set_update_checks(Some(false));
+    h.state_mut().mark_dirty_for_test();
+    let config = h.state().config_file_for_test();
+    let saved = move || std::fs::read_to_string(&config).unwrap_or_default();
+    let saved_first = std::thread::spawn({
+        let (saved, answer) = (saved.clone(), stuck.answer.clone());
+        move || {
+            std::thread::sleep(std::time::Duration::from_millis(500));
+            let first = saved().contains("update_checks");
+            let _ = answer.send(());
+            first
+        }
+    });
+    h.state_mut().save_before_exit();
+    assert!(
+        saved_first.join().unwrap(),
+        "the other settings waited for the drive"
+    );
+    let text = saved();
+    assert!(text.contains("Console"), "{text}");
+    assert!(!text.contains("Campbell"), "{text}");
+}
+
+/// Another change to the themes folder waits its turn.
+#[cfg(unix)]
+#[test]
+fn only_one_scheme_changes_at_a_time() {
+    let (mut h, _, dir) = settings_with_imported_scheme("one-change");
+    let other = dir.join("Other.json");
+    std::fs::write(&other, CAMPBELL_SCHEME.replace("Campbell", "Other")).unwrap();
+    drop_files(&mut h, &[&other]);
+    h.state_mut().files_in_background_for_test();
+    h.state_mut().stall_file_jobs_for_test(true);
+    let rename = |h: &mut Harness<'static, App>| {
+        h.state_mut().rename_theme_for_test("Campbell", "Console");
+        h.run_steps(3);
+    };
+    rename(&mut h);
+    h.get_by_label("Renaming…");
+    for label in ["Rename", "Remove"] {
+        assert!(is_disabled(&h, label), "{label}");
+    }
+    h.state_mut().stall_file_jobs_for_test(false);
+    step_until(&mut h, "never renamed", |h| {
+        info_has(h, "Renamed the theme")
+    });
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// A scheme imported while another is renamed is copied once the rename is done, so the
+/// rename can't change the new file.
+#[cfg(unix)]
+#[test]
+fn a_scheme_imported_during_a_rename_keeps_its_name() {
+    let (mut h, _, stuck) = settings_with_stuck_themes("rename-import");
+    rename_campbell_to_console(&mut h);
+    step_until(&mut h, "never started", |h| {
+        h.state().themes_folder_busy_for_test()
+    });
+    let dir = drop_dir("rename-import-again");
+    let again = dir.join("Again.json");
+    std::fs::write(&again, CAMPBELL_SCHEME).unwrap();
+    drop_files(&mut h, &[&again]);
+    std::thread::sleep(std::time::Duration::from_millis(200));
+    h.run_steps(2);
+    let copy = h.state().themes_dir_for_test().join("Again.json");
+    assert!(!copy.exists(), "copied in the middle of the rename");
+    stuck.answer();
+    step_until(&mut h, "never finished", |h| {
+        h.state().file_jobs_idle_for_test()
+    });
+    assert!(std::fs::read_to_string(copy).unwrap().contains("Campbell"));
+    let labels = h.state().palette_labels_for_test();
+    for name in ["Campbell", "Console"] {
+        let label = format!("Global theme: {name}");
+        assert!(labels.iter().any(|l| l.starts_with(&label)), "{name}");
+    }
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// The settings with Campbell imported, and an import that has copied it again and now waits
+/// for its second file.
+#[cfg(unix)]
+fn importing_campbell_again(tag: &str) -> (Harness<'static, App>, Id, StuckFile) {
+    let (mut h, id, dir) = settings_with_imported_scheme(tag);
+    let _ = std::fs::remove_dir_all(&dir);
+    h.state_mut().files_in_background_for_test();
+    let dir = drop_dir(&format!("{tag}-again"));
+    let again = dir.join("Again.json");
+    std::fs::write(&again, CAMPBELL_SCHEME).unwrap();
+    let stuck = StuckFile::new(dir.join("slow.json"), Some(SLOW_SCHEME));
+    drop_files(&mut h, &[&again, &dir.join("slow.json")]);
+    let copy = h.state().themes_dir_for_test().join("Again.json");
+    step_until(&mut h, "never copied", |_| copy.exists());
+    // The copy exists a moment before it is written and the folder is let go.
+    step_until(&mut h, "never let go of the folder", |h| {
+        std::fs::read_to_string(&copy).is_ok_and(|text| text == CAMPBELL_SCHEME)
+            && !h.state().themes_folder_busy_for_test()
+    });
+    (h, id, stuck)
+}
+
+#[cfg(unix)]
+fn finish_import(h: &mut Harness<'static, App>, stuck: StuckFile) {
+    stuck.answer();
+    step_until(h, "never finished", |h| h.state().file_jobs_idle_for_test());
+    h.run_steps(2);
+}
+
+#[cfg(unix)]
+fn global_themes(h: &Harness<'static, App>) -> Vec<String> {
+    let labels = h.state().palette_labels_for_test();
+    let global = labels.iter().filter(|l| l.starts_with("Global theme: "));
+    global.cloned().collect()
+}
+
+/// #872: an import that ends after its scheme was removed must not bring the scheme back.
+#[cfg(unix)]
+#[test]
+fn a_scheme_removed_during_its_import_stays_removed() {
+    let (mut h, _, stuck) = importing_campbell_again("import-remove");
+    click_in_sheet(&mut h, "Remove");
+    click_in_sheet(&mut h, "Remove scheme");
+    step_until(&mut h, "never removed", |h| {
+        info_has(h, "Removed the theme \"Campbell\"")
+    });
+    finish_import(&mut h, stuck);
+    let themes = global_themes(&h);
+    assert!(themes.iter().any(|l| l.contains("Slow")), "{themes:?}");
+    assert!(!themes.iter().any(|l| l.contains("Campbell")), "{themes:?}");
+    assert_eq!(h.state().config.settings.theme.as_deref(), Some("Slow"));
+    let error = h.state().error_for_test().unwrap_or_default().to_string();
+    assert!(error.contains("Again.json"), "{error}");
+}
+
+/// The imported file has the new name by then, so the import goes by it too.
+#[cfg(unix)]
+#[test]
+fn a_scheme_renamed_during_its_import_keeps_the_new_name() {
+    let (mut h, _, stuck) = importing_campbell_again("import-rename");
+    rename_campbell_to_console(&mut h);
+    step_until(&mut h, "never renamed", |h| {
+        info_has(h, "Renamed the theme")
+    });
+    finish_import(&mut h, stuck);
+    let themes = global_themes(&h);
+    assert!(!themes.iter().any(|l| l.contains("Campbell")), "{themes:?}");
+    let console = themes.iter().filter(|l| l.contains("Console")).count();
+    assert_eq!(console, 1, "{themes:?}");
+    assert!(info_has(&h, "Updated the theme \"Console\""));
+}
+
+/// A drop on a file browser whose tab has closed since is neither uploaded nor imported.
+#[test]
+fn a_drop_on_a_closed_file_browser_does_nothing() {
+    let dir = drop_dir("browser-closed");
+    let file = dir.join("config");
+    std::fs::write(&file, ONE_SSH_HOST).unwrap();
+    let mut h = files_harness();
+    h.state_mut().files_in_background_for_test();
+    h.state_mut().stall_file_jobs_for_test(true);
+    drop_files(&mut h, &[&file]);
+    h.state_mut().close_tab_for_test(0);
+    h.run_steps(2);
+    h.state_mut().stall_file_jobs_for_test(false);
+    step_until(&mut h, "never answered", |h| {
+        h.state().file_jobs_idle_for_test()
+    });
+    h.run_steps(2);
+    assert!(h.state().info_for_test().is_none());
+    assert!(h.state().error_for_test().is_none());
+    let names = format!("{:?}", h.state().config.nodes);
+    assert!(!names.contains("edge1"));
+}
+
+/// The hint goes by a held file's name until its drive says whether it is a folder.
+#[test]
+fn the_drop_hint_does_not_wait_for_the_drive() {
+    let dir = drop_dir("held-folder");
+    let mut h = files_harness();
+    h.state_mut().files_in_background_for_test();
+    h.state_mut().stall_file_jobs_for_test(true);
+    hover(&mut h, dir.to_str());
+    assert!(
+        h.query_by_label_contains("Upload to").is_some(),
+        "the window asked the drive itself"
+    );
+    h.state_mut().stall_file_jobs_for_test(false);
+    step_until(&mut h, "never learned it is a folder", |h| {
+        h.query_by_label("Folders can't be uploaded yet").is_some()
+    });
+}
+
 /// A system store that has stopped answering one kind of call for one key, as when it waits
 /// for the user to unlock it. Every other call works.
 #[derive(Clone, Default)]
@@ -27110,6 +28397,72 @@ fn stall_harness(
     h.state_mut().use_vault(Box::new(store.clone()));
     h.state_mut().save_secrets_in_background();
     (h, ops, store, password_key, phrase_key)
+}
+
+/// The keyboard stays on the password's line while it is saved and once it has been.
+#[test]
+fn a_password_saved_in_the_background_keeps_the_keyboard_on_its_line() {
+    for held in [false, true] {
+        let (mut h, ops, store, key, _) = stall_harness(false, false);
+        store.shut("set", &key);
+        h.get_by_role(egui::accesskit::Role::PasswordInput)
+            .scroll_to_me();
+        h.run_steps(3);
+        h.get_by_role(egui::accesskit::Role::PasswordInput).focus();
+        h.get_by_role(egui::accesskit::Role::PasswordInput)
+            .type_text("hunter2");
+        h.run_steps(3);
+        if held {
+            enter_event(&mut h, true);
+        } else {
+            press_with(&mut h, egui::Modifiers::NONE, egui::Key::Enter);
+        }
+        store.wait_until_stuck();
+        h.run_steps(2);
+        // The line already shows the button while the password is on its way.
+        assert_eq!(focused_name(&h), "Forget");
+        if held {
+            for _ in 0..8 {
+                enter_event(&mut h, true);
+            }
+            assert_eq!(focused_name(&h), "Forget");
+        }
+        store.open();
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(20);
+        while !ops_login(&h, ops).has_password {
+            assert!(std::time::Instant::now() < deadline, "never saved");
+            if held {
+                enter_event(&mut h, true);
+            } else {
+                h.step();
+            }
+        }
+        if held {
+            hold_enter(&mut h);
+        }
+        h.run_steps(4);
+        assert_eq!(store.value(&key).as_deref(), Some("hunter2"));
+        assert_eq!(focused_name(&h), "Forget", "held: {held}");
+    }
+}
+
+/// Forgetting one that first had to be unlocked finishes later too.
+#[test]
+fn forgetting_in_the_background_after_an_unlock_keeps_the_keyboard() {
+    for (button, after) in [
+        ("Forget", "Password"),
+        ("Forget passphrase", "Use SSH agent"),
+    ] {
+        let (mut h, _) = login_form_harness(true, true, true);
+        h.state_mut().save_secrets_in_background();
+        press_button_by_keyboard(&mut h, button);
+        unlock_with_right(&mut h);
+        step_until(&mut h, "it is forgotten", |h| {
+            !h.state().secrets_busy_for_test() && h.query_by_label(button).is_none()
+        });
+        h.run_steps(4);
+        assert_eq!(focused_name(&h), after, "after {button}");
+    }
 }
 
 #[test]
@@ -27584,6 +28937,27 @@ fn closing_a_minimized_window_that_saves_in_time_does_not_open_it() {
     assert!(saved_settings(&place).contains("lab-sw9"));
 }
 
+/// An export that fails ends the wait with an error, which has to be seen too.
+#[test]
+fn a_minimized_window_opens_when_a_failed_export_stops_the_quit() {
+    let mut h = harness(sample().app);
+    h.run_steps(2);
+    h.state_mut().files_in_background_for_test();
+    h.state_mut().stall_file_jobs_for_test(true);
+    let missing = drop_dir("failed-minimized").join("gone").join("out.toml");
+    h.state_mut().choose_export_path_for_test(&missing);
+    h.state_mut().export_sessions_for_test(false);
+    let asked = tick_minimized(&mut h, vec![egui::ViewportEvent::Close]);
+    assert_eq!(asked, [egui::ViewportCommand::CancelClose]);
+    assert!(h.state().leaving_for_test(), "it did not wait");
+    h.state_mut().stall_file_jobs_for_test(false);
+    assert!(
+        opened_again_once(&mut h, |app| !app.leaving_for_test()),
+        "the error is behind a minimized window"
+    );
+    assert!(!h.state().quitting_for_test());
+}
+
 /// With nothing to lose there is no question, so the window stays down and the app closes.
 #[test]
 fn closing_a_minimized_window_with_nothing_connected_just_closes() {
@@ -27756,6 +29130,721 @@ fn enter_in_a_torn_off_window_reaches_its_session() {
         );
     }
     assert_eq!(seen, b"ls\t\r");
+}
+
+/// Runs `act` while the disk behind `hold` answers nothing, and checks that it came back
+/// before the disk did. The disk answers when `act` is done, or after ten seconds if `act`
+/// waits for it.
+fn acts_before_the_disk<T>(
+    hold: std::sync::Arc<(std::sync::Mutex<bool>, std::sync::Condvar)>,
+    act: impl FnOnce() -> T,
+) -> T {
+    let (done, acted) = std::sync::mpsc::channel::<()>();
+    let disk = std::thread::spawn(move || {
+        let in_time = acted
+            .recv_timeout(std::time::Duration::from_secs(10))
+            .is_ok();
+        *hold.0.lock().unwrap() = false;
+        hold.1.notify_all();
+        in_time
+    });
+    let result = act();
+    let _ = done.send(());
+    assert!(disk.join().unwrap(), "the window waited for the disk");
+    result
+}
+
+/// The same with the disk that has the agent log and the token file.
+fn acts_while_agent_files_stall(
+    h: &mut Harness<'static, App>,
+    act: impl FnOnce(&mut Harness<App>),
+) {
+    let hold = h.state_mut().stall_agent_files_for_test();
+    acts_before_the_disk(hold, || act(h));
+}
+
+/// Runs frames until `ready`, for up to ten seconds.
+fn run_frames_until(
+    h: &mut Harness<'static, App>,
+    what: &str,
+    ready: impl Fn(&Harness<App>) -> bool,
+) {
+    let started = std::time::Instant::now();
+    while !ready(h) {
+        assert!(
+            started.elapsed() < std::time::Duration::from_secs(10),
+            "never happened: {what}"
+        );
+        std::thread::sleep(std::time::Duration::from_millis(5));
+        h.step();
+    }
+}
+
+fn agent_log_events(log: &std::path::Path) -> Vec<String> {
+    std::fs::read_to_string(log)
+        .unwrap_or_default()
+        .lines()
+        .map(|line| {
+            let entry: serde_json::Value = serde_json::from_str(line).unwrap();
+            entry["event"].as_str().unwrap().to_string()
+        })
+        .collect()
+}
+
+/// Turning agent access on with its log on a drive that has stopped answering leaves the
+/// window running, and access starts once the drive answers (#870).
+#[test]
+fn starting_agent_access_does_not_wait_for_the_disk() {
+    let mut s = sample();
+    s.app.add_demo_tab("core-sw1", Some(s.core_sw), b"");
+    s.app.set_focused_live_for_test(true);
+    let log = s.app.agent_log_for_test();
+    let token = log.with_file_name("mcp.token");
+    let mut h = harness(s.app);
+    h.run_steps(3);
+    acts_while_agent_files_stall(&mut h, |h| {
+        h.state_mut().config.mcp_enabled = true;
+        h.state_mut()
+            .set_focused_agent_access(crate::mcp::Access::Read);
+        h.run_steps(3);
+        assert!(!log.exists() && !token.exists());
+        // Nothing listens yet, so nothing says an agent can read.
+        h.get_by_label("Agent access is starting");
+        assert_eq!(h.state().focused_agent_mark_for_test(), None);
+    });
+    run_frames_until(&mut h, "agent access started", |h| {
+        h.state().agent_access_runs_for_test()
+    });
+    h.run_steps(2);
+    h.get_by_label("Agent access on");
+    assert_eq!(
+        h.state().focused_agent_mark_for_test(),
+        Some("agent can read this")
+    );
+    assert!(token.exists());
+    assert_eq!(agent_log_events(&log), ["access_on"]);
+}
+
+/// A log line the disk will not take holds up the agent that asked, and never the window or
+/// a person's answer (#870).
+#[test]
+fn a_stuck_agent_log_holds_up_the_agent_and_not_the_window() {
+    use serde_json::json;
+    let (mut h, host, id) = live_agent_pane();
+    agent_call(
+        host.as_ref(),
+        "send_text",
+        json!({ "session": id, "text": "reload\n" }),
+    );
+    h.run_steps(3);
+    let log = h.state().agent_log_for_test();
+    let before = agent_log_events(&log).len();
+    let (answered, answer) = std::sync::mpsc::channel();
+    acts_while_agent_files_stall(&mut h, |h| {
+        let agent = host.clone();
+        std::thread::spawn(move || {
+            let read = agent_call(agent.as_ref(), "read_screen", json!({ "session": id }));
+            let _ = answered.send(read);
+        });
+        // The call has to reach the log before the window does.
+        std::thread::sleep(std::time::Duration::from_millis(300));
+        h.get_by_label_contains("Deny").click();
+        h.run_steps(3);
+        assert!(h
+            .query_by_label("An agent wants to send this to core-sw1")
+            .is_none());
+        assert!(
+            answer.try_recv().is_err(),
+            "the screen was read before the log had it"
+        );
+    });
+    let (error, text) = answer
+        .recv_timeout(std::time::Duration::from_secs(10))
+        .expect("the agent was never answered");
+    assert!(!error, "{text}");
+    run_frames_until(&mut h, "both lines written", |_| {
+        agent_log_events(&log).len() == before + 2
+    });
+    assert_eq!(agent_log_events(&log)[before..], ["read_screen", "answer"]);
+}
+
+/// Turning access off takes it from the agent at once, whatever the disk does (#870).
+#[test]
+fn turning_agent_access_off_does_not_wait_for_the_disk() {
+    use serde_json::json;
+    let (mut h, host, _) = live_agent_pane();
+    let log = h.state().agent_log_for_test();
+    let token = log.with_file_name("mcp.token");
+    assert!(token.exists());
+    acts_while_agent_files_stall(&mut h, |h| {
+        h.state_mut().config.mcp_enabled = false;
+        h.run_steps(3);
+        assert!(!h.state().agent_access_runs_for_test());
+        assert!(host.panes().is_empty());
+        assert!(token.exists());
+    });
+    run_frames_until(&mut h, "the end of access is in the log", |_| {
+        agent_log_events(&log).last().unwrap() == "access_off"
+    });
+    assert!(!token.exists());
+    // The log is closed: nothing more goes in it.
+    agent_call(host.as_ref(), "list_sessions", json!({}));
+    assert_eq!(agent_log_events(&log).last().unwrap(), "access_off");
+}
+
+/// Access turned off before the disk let it start does not start afterwards (#870).
+#[test]
+fn agent_access_turned_off_while_it_starts_stays_off() {
+    let s = sample();
+    let log = s.app.agent_log_for_test();
+    let token = log.with_file_name("mcp.token");
+    let mut h = harness(s.app);
+    h.run_steps(3);
+    acts_while_agent_files_stall(&mut h, |h| {
+        h.state_mut().config.mcp_enabled = true;
+        h.run_steps(3);
+        h.state_mut().config.mcp_enabled = false;
+        h.run_steps(3);
+    });
+    run_frames_until(&mut h, "the end of access is in the log", |_| {
+        agent_log_events(&log) == ["access_on", "access_off"]
+    });
+    h.run_steps(3);
+    assert!(!h.state().agent_access_runs_for_test());
+    assert!(!token.exists(), "the token file was left behind");
+}
+
+/// A log that turns out not to open keeps agent access off and says why, also when the
+/// answer comes later, and gives no pane away (#870).
+#[test]
+fn an_agent_log_that_fails_to_open_late_keeps_access_off() {
+    let mut s = sample();
+    s.app.add_demo_tab("core-sw1", Some(s.core_sw), b"");
+    s.app.set_focused_live_for_test(true);
+    let host = s.app.agent_host();
+    // A folder where the log should be cannot be opened as a file.
+    std::fs::create_dir_all(s.app.agent_log_for_test()).unwrap();
+    let mut h = harness(s.app);
+    h.run_steps(3);
+    acts_while_agent_files_stall(&mut h, |h| {
+        h.state_mut().config.mcp_enabled = true;
+        h.state_mut()
+            .set_focused_agent_access(crate::mcp::Access::Control);
+        h.run_steps(3);
+        assert!(h.state().config.mcp_enabled);
+    });
+    run_frames_until(&mut h, "access turned off again", |h| {
+        !h.state().config.mcp_enabled
+    });
+    let error = h.state().error_for_test().unwrap();
+    assert!(
+        error.starts_with("Could not open the agent log, so agent access stays off"),
+        "{error}"
+    );
+    assert!(host.panes().is_empty());
+    assert_eq!(
+        h.state().focused_agent_access_for_test(),
+        crate::mcp::Access::None
+    );
+}
+
+/// Looking for a token file an earlier run left does not hold up the first frames (#870).
+#[test]
+fn removing_a_leftover_token_file_does_not_wait_for_the_disk() {
+    let mut s = sample();
+    let file = s.app.agent_log_for_test().with_file_name("mcp.token");
+    std::fs::create_dir_all(file.parent().unwrap()).unwrap();
+    std::fs::write(&file, "4000 stale").unwrap();
+    let hold = s.app.stall_agent_files_for_test();
+    // Making the harness draws the first frame.
+    let mut h = acts_before_the_disk(hold, || {
+        let mut h = harness(s.app);
+        h.run_steps(3);
+        assert!(file.exists());
+        h
+    });
+    run_frames_until(&mut h, "the leftover file is gone", |_| !file.exists());
+}
+
+/// Quitting gives the log its last lines and removes the token file, and a disk that does
+/// not answer does not keep linecon from quitting (#870).
+#[test]
+fn quitting_finishes_the_agent_files_and_does_not_wait_forever() {
+    let (mut h, _host, _) = live_agent_pane();
+    let token = h.state().agent_log_for_test().with_file_name("mcp.token");
+    // A disk that works, used from the thread.
+    let hold = h.state_mut().stall_agent_files_for_test();
+    *hold.0.lock().unwrap() = false;
+    hold.1.notify_all();
+    h.state_mut().save_before_exit();
+    assert!(!token.exists(), "the token file was left behind");
+
+    let (mut h, _host, _) = live_agent_pane();
+    acts_while_agent_files_stall(&mut h, |h| h.state_mut().save_before_exit());
+}
+
+/// The agent files share the time that quitting gives the disk, and do not add to it (#870).
+#[test]
+fn stuck_agent_files_do_not_outlast_the_wait_at_quit() {
+    use std::time::{Duration, Instant};
+    let (mut h, _host, _) = live_agent_pane();
+    acts_while_agent_files_stall(&mut h, |h| {
+        let started = Instant::now();
+        h.state_mut()
+            .quit_within_for_test(Duration::from_millis(300));
+        let took = started.elapsed();
+        assert!(took < Duration::from_millis(1500), "quitting took {took:?}");
+    });
+}
+
+/// Makes an agent's call while the disk with the log is stuck, runs `meanwhile`, lets the
+/// disk answer and gives what the agent was told.
+fn agent_call_held_by_the_disk(
+    h: &mut Harness<'static, App>,
+    host: &std::sync::Arc<dyn crate::mcp::Host>,
+    name: &'static str,
+    arguments: serde_json::Value,
+    meanwhile: impl FnOnce(&mut Harness<App>),
+) -> (bool, String) {
+    let (answered, answer) = std::sync::mpsc::channel();
+    acts_while_agent_files_stall(h, |h| {
+        let agent = host.clone();
+        std::thread::spawn(move || {
+            let _ = answered.send(agent_call(agent.as_ref(), name, arguments));
+        });
+        // The call has to wait for the log before access changes.
+        std::thread::sleep(std::time::Duration::from_millis(300));
+        assert!(answer.try_recv().is_err(), "the call did not wait");
+        meanwhile(h);
+    });
+    let told = answer
+        .recv_timeout(std::time::Duration::from_secs(10))
+        .expect("the agent was never answered");
+    h.run_steps(3);
+    told
+}
+
+fn agent_access_off_and_on(h: &mut Harness<App>, access: crate::mcp::Access) {
+    h.state_mut().config.mcp_enabled = false;
+    h.run_steps(3);
+    h.state_mut().config.mcp_enabled = true;
+    h.run_steps(3);
+    h.state_mut().set_focused_agent_access(access);
+    h.run_steps(3);
+}
+
+/// Access given again is for what the agent asks from then on. A call that began before it
+/// was taken away is refused (#870).
+#[test]
+fn a_call_from_before_agent_access_was_turned_off_is_refused() {
+    use crate::mcp::Access;
+    use serde_json::json;
+    let (mut h, host, id) = live_agent_pane();
+    for (access, name, arguments) in [
+        (
+            Access::Control,
+            "send_text",
+            json!({ "session": id, "text": "reload\n" }),
+        ),
+        (
+            Access::Ask,
+            "send_text",
+            json!({ "session": id, "text": "reload\n" }),
+        ),
+        (Access::Read, "read_screen", json!({ "session": id })),
+    ] {
+        h.state_mut().set_focused_agent_access(access);
+        h.run_steps(3);
+        let (error, text) =
+            agent_call_held_by_the_disk(&mut h, &host, name, arguments.clone(), |h| {
+                agent_access_off_and_on(h, access);
+            });
+        let sent = h.state().focused_sent_for_test();
+        assert!(sent.is_empty(), "{access:?}: the device got {sent:?}");
+        assert!(error, "{access:?}: {text}");
+        assert!(h
+            .query_by_label("An agent wants to send this to core-sw1")
+            .is_none());
+        // What it asks now is allowed.
+        let (error, text) = agent_call(host.as_ref(), name, arguments);
+        assert!(!error, "{access:?}: {text}");
+        h.run_steps(3);
+        if access == Access::Control {
+            assert_eq!(h.state().focused_sent_for_test(), b"reload\r");
+            h.state_mut().forget_focused_sent_for_test();
+        } else if access == Access::Ask {
+            h.get_by_label_contains("Deny").click();
+            h.run_steps(3);
+        }
+    }
+}
+
+/// The same when only this pane's access was taken away and given again (#870).
+#[test]
+fn a_call_from_before_a_pane_was_taken_from_the_agent_is_refused() {
+    use crate::mcp::Access;
+    use serde_json::json;
+    let (mut h, host, id) = live_agent_pane();
+    h.state_mut().set_focused_agent_access(Access::Control);
+    h.run_steps(3);
+    let arguments = json!({ "session": id, "text": "reload\n" });
+    let (error, text) = agent_call_held_by_the_disk(&mut h, &host, "send_text", arguments, |h| {
+        for access in [Access::Read, Access::Control] {
+            h.state_mut().set_focused_agent_access(access);
+            h.run_steps(3);
+        }
+    });
+    let sent = h.state().focused_sent_for_test();
+    assert!(sent.is_empty(), "the device got {sent:?}");
+    assert!(error, "{text}");
+}
+
+/// Input that was waiting for the window when access went off is dropped (#870).
+#[test]
+fn turning_agent_access_off_drops_waiting_input() {
+    use crate::mcp::Access;
+    use serde_json::json;
+    let (mut h, host, id) = live_agent_pane();
+    h.state_mut().set_focused_agent_access(Access::Control);
+    h.run_steps(3);
+    agent_call(
+        host.as_ref(),
+        "send_text",
+        json!({ "session": id, "text": "reload\n" }),
+    );
+    // No frame has run since, so the text is still waiting.
+    agent_access_off_and_on(&mut h, Access::Control);
+    let sent = h.state().focused_sent_for_test();
+    assert!(sent.is_empty(), "the device got {sent:?}");
+}
+
+/// A config folder with a saved passwords file whose passphrase is "right", and one login
+/// with a password saved in it.
+fn app_with_a_passwords_file() -> (App, ConfigLocation, Id) {
+    use linecon_config::secrets::{EncryptedFile, SecretStore};
+    let place = location();
+    std::fs::create_dir_all(&place.dir).unwrap();
+    let mut app = App::new(place.clone());
+    let who = app.config.add_identity("lab", "lab");
+    let login = app.config.identity_mut(who).unwrap();
+    login.has_password = true;
+    let key = login.secret_key();
+    let mut made = EncryptedFile::open(&place.secrets_file(), "right").expect("create");
+    made.set(&key, "pw").unwrap();
+    app.mark_dirty_for_test();
+    app.save_secrets_in_background();
+    (app, place, who)
+}
+
+/// The unlock box after a wrong passphrase, asking whether to start again.
+fn asking_to_remove_saved_passwords() -> (Harness<'static, App>, ConfigLocation, Id) {
+    let (mut app, place, who) = app_with_a_passwords_file();
+    app.open_unlock_for_test();
+    let mut h = harness(app);
+    type_a_passphrase(&mut h, "wrong");
+    step_until(&mut h, "no error shown", |h| {
+        h.query_by_label("Forgot the passphrase?").is_some()
+    });
+    h.get_by_label("Forgot the passphrase?").click();
+    h.run_steps(2);
+    (h, place, who)
+}
+
+/// The unlock box is drawn before it's known whether there is a file to unlock. The field comes
+/// after that.
+fn wait_for_the_passphrase_field(h: &mut Harness<'static, App>) {
+    step_until(h, "never asked for the passphrase", |h| {
+        h.query_by_role(egui::accesskit::Role::PasswordInput)
+            .is_some()
+    });
+}
+
+fn type_a_passphrase(h: &mut Harness<'static, App>, text: &str) {
+    wait_for_the_passphrase_field(h);
+    h.get_by_role(egui::accesskit::Role::PasswordInput)
+        .type_text(text);
+    h.run_steps(1);
+    h.get_by_label("Unlock").click();
+    h.run_steps(2);
+}
+
+fn has_password(h: &Harness<'static, App>, who: Id) -> bool {
+    h.state().config.identity(who).unwrap().has_password
+}
+
+#[test]
+fn the_unlock_box_does_not_wait_for_the_drive() {
+    use crate::session_log::gate;
+    let (app, place, _) = app_with_a_passwords_file();
+    let mut h = harness(app);
+    h.run_steps(2);
+    let drive = gate::stall(&place.secrets_file(), gate::Step::Look);
+    without_a_freeze(&mut h, |h| {
+        h.state_mut().open_unlock_for_test();
+        h.run_steps(3);
+    });
+    assert!(drive.holds_someone());
+    h.get_by_label_contains("Looking for the saved passwords file");
+    assert!(h.query_by_label("Choose a passphrase").is_none());
+    // Nor is it known that there is one to enter (#896).
+    assert!(h.query_by_label("Unlock saved passwords").is_none());
+    assert!(h
+        .query_by_label_contains("until you enter the passphrase")
+        .is_none());
+    // Nobody has to wait for it.
+    h.get_by_label("Skip").click();
+    h.run_steps(3);
+    assert!(!h.state().unlock_open_for_test());
+
+    h.state_mut().open_unlock_for_test();
+    h.run_steps(3);
+    drop(drive);
+    type_a_passphrase(&mut h, "right");
+    step_until(&mut h, "never unlocked", |h| {
+        !h.state().vault_locked_for_test()
+    });
+}
+
+#[test]
+fn changing_the_passphrase_does_not_wait_for_the_drive() {
+    use crate::session_log::gate;
+    let (app, place, _) = app_with_a_passwords_file();
+    let mut h = harness(app);
+    h.run_steps(2);
+    let drive = gate::stall(&place.secrets_file(), gate::Step::Look);
+    without_a_freeze(&mut h, |h| {
+        let ctx = h.ctx.clone();
+        h.state_mut()
+            .run_command_for_test(&ctx, crate::app::Command::ChangePassphrase);
+        h.run_steps(3);
+    });
+    assert!(drive.holds_someone());
+    assert_eq!(h.state().info_for_test(), None);
+    // It says so in the dialog, which opens before the drive answers (#896). Opening once it
+    // did would take the keyboard from whatever is being typed by then.
+    step_until(&mut h, "never said what it waits for", |h| {
+        h.query_by_label("Looking for the saved passwords file\u{2026}")
+            .is_some()
+    });
+    assert!(h.query_by_label("Change passphrase").is_some());
+    assert!(h.query_by_label("Current passphrase").is_none());
+    drop(drive);
+    step_until(&mut h, "the dialog never opened", |h| {
+        h.state().change_passphrase_open_for_test()
+    });
+    h.run_steps(2);
+    assert!(h.query_by_label_contains("Looking for the saved").is_none());
+    assert_eq!(h.state().info_for_test(), None);
+}
+
+/// #896: Cancel while the drive has not answered means the dialog does not open once it does.
+#[test]
+fn changing_the_passphrase_can_be_given_up_while_the_drive_is_slow() {
+    use crate::session_log::gate;
+    let (app, place, _) = app_with_a_passwords_file();
+    let mut h = harness(app);
+    h.run_steps(2);
+    let drive = gate::stall(&place.secrets_file(), gate::Step::Look);
+    let ctx = h.ctx.clone();
+    h.state_mut()
+        .run_command_for_test(&ctx, crate::app::Command::ChangePassphrase);
+    step_until(&mut h, "no way to give up", |h| {
+        h.query_by_label("Cancel").is_some()
+    });
+    h.get_by_label("Cancel").click();
+    h.run_steps(3);
+    assert!(h.query_by_label("Change passphrase").is_none());
+    drop(drive);
+    for _ in 0..20 {
+        std::thread::sleep(std::time::Duration::from_millis(10));
+        h.step();
+    }
+    assert!(!h.state().change_passphrase_open_for_test());
+}
+
+/// #896: a drive that answers soon opens the dialog with nothing shown before it.
+#[test]
+fn changing_the_passphrase_shows_no_notice_on_a_quick_drive() {
+    let (app, _place, _) = app_with_a_passwords_file();
+    let mut h = harness(app);
+    h.run_steps(2);
+    let ctx = h.ctx.clone();
+    h.state_mut()
+        .run_command_for_test(&ctx, crate::app::Command::ChangePassphrase);
+    assert_eq!(h.state().info_for_test(), None);
+    step_until(&mut h, "the dialog never opened", |h| {
+        assert_eq!(h.state().info_for_test(), None);
+        h.state().change_passphrase_open_for_test()
+    });
+}
+
+#[test]
+fn removing_saved_passwords_does_not_wait_for_the_drive() {
+    use crate::session_log::gate;
+    let (mut h, place, who) = asking_to_remove_saved_passwords();
+    let drive = gate::stall(&place.secrets_file(), gate::Step::Move);
+    without_a_freeze(&mut h, |h| {
+        h.get_by_label("Remove saved passwords").click();
+        h.run_steps(3);
+    });
+    assert!(drive.holds_someone());
+    h.get_by_label_contains("Removing saved passwords");
+    assert!(place.secrets_file().exists());
+    assert!(has_password(&h, who), "the file is still there");
+    drop(drive);
+    step_until(&mut h, "never removed", |h| {
+        !h.state().unlock_open_for_test()
+    });
+    assert!(!has_password(&h, who));
+    assert!(!place.secrets_file().exists());
+    assert!(place.dir.join("secrets.bin.old1").exists());
+    let info = h.state().info_for_test().unwrap_or_default();
+    assert!(info.contains("secrets.bin.old1"), "{info}");
+}
+
+/// Quitting in the middle must not leave the settings saying a password is saved when the
+/// file holding it was moved.
+#[test]
+fn quitting_waits_for_saved_passwords_being_removed() {
+    use crate::session_log::gate;
+    let (mut h, place, _) = asking_to_remove_saved_passwords();
+    let drive = gate::stall(&place.secrets_file(), gate::Step::Move);
+    without_a_freeze(&mut h, |h| {
+        h.get_by_label("Remove saved passwords").click();
+        h.run_steps(3);
+        h.get_by_label("Skip").click();
+        h.run_steps(3);
+        ask_to_close_window(h);
+    });
+    assert!(!h.state().quitting_for_test());
+    drop(drive);
+    step_until(&mut h, "never quit", |h| h.state().quitting_for_test());
+    assert!(!place.secrets_file().exists());
+    let saved = saved_settings(&place);
+    assert!(saved.contains("lab"), "{saved}");
+    assert!(!saved.contains("has_password = true"), "{saved}");
+}
+
+#[test]
+fn saved_passwords_that_could_not_be_removed_are_kept() {
+    use crate::session_log::gate;
+    let denied = std::io::ErrorKind::PermissionDenied;
+    for skipped in [false, true] {
+        let (mut h, place, who) = asking_to_remove_saved_passwords();
+        let slow = std::time::Duration::from_secs(1);
+        let _slow = gate::slow(&place.secrets_file(), gate::Step::Move, slow);
+        let _fail = gate::fail(&place.secrets_file(), gate::Step::Move, denied);
+        h.get_by_label("Remove saved passwords").click();
+        h.run_steps(3);
+        if skipped {
+            h.get_by_label("Skip").click();
+            h.run_steps(3);
+        }
+        step_until(&mut h, "never said it failed", |h| {
+            h.query_by_label_contains("Could not move the").is_some()
+        });
+        assert_eq!(h.state().unlock_open_for_test(), !skipped);
+        assert!(has_password(&h, who));
+        assert!(place.secrets_file().exists());
+    }
+}
+
+/// A passphrase typed once opens a file and never makes one, since a slip in it would lock
+/// away what is saved there.
+#[test]
+fn a_passwords_file_that_went_missing_is_not_made_again_unasked() {
+    let (mut app, place, _) = app_with_a_passwords_file();
+    app.open_unlock_for_test();
+    let mut h = harness(app);
+    wait_for_the_passphrase_field(&mut h);
+    let away = place.dir.join("elsewhere.bin");
+    std::fs::rename(place.secrets_file(), &away).unwrap();
+    h.get_by_role(egui::accesskit::Role::PasswordInput)
+        .type_text("rihgt");
+    h.run_steps(1);
+    if let Some(button) = h.query_by_label("Unlock") {
+        button.click();
+    }
+    step_until(&mut h, "never asked for a new passphrase", |h| {
+        h.query_by_label("Choose a passphrase").is_some()
+    });
+    assert!(!place.secrets_file().exists());
+    assert!(h.state().vault_locked_for_test());
+}
+
+/// Puts something in the file's place that only gives an error, and keeps the file elsewhere.
+#[cfg(unix)]
+fn make_unreadable(file: &std::path::Path) -> std::path::PathBuf {
+    let away = file.with_file_name("elsewhere.bin");
+    std::fs::rename(file, &away).unwrap();
+    // A link to itself.
+    std::os::unix::fs::symlink(file, file).unwrap();
+    assert!(file.try_exists().is_err());
+    away
+}
+
+/// Not being able to look is no sign that nothing was saved yet.
+#[cfg(unix)]
+#[test]
+fn an_error_looking_for_the_passwords_file_asks_for_no_new_passphrase() {
+    let (mut app, place, _) = app_with_a_passwords_file();
+    let file = place.secrets_file();
+    let away = make_unreadable(&file);
+    app.open_unlock_for_test();
+    let mut h = harness(app);
+    step_until(&mut h, "never said what is wrong", |h| {
+        assert!(h.query_by_label("Choose a passphrase").is_none());
+        h.query_by_label_contains("Could not read the saved passwords file")
+            .is_some()
+    });
+    h.run_steps(3);
+    assert!(h
+        .query_by_role(egui::accesskit::Role::PasswordInput)
+        .is_none());
+
+    std::fs::rename(&away, &file).unwrap();
+    h.get_by_label("Try again").click();
+    type_a_passphrase(&mut h, "right");
+    step_until(&mut h, "never unlocked", |h| {
+        !h.state().vault_locked_for_test()
+    });
+}
+
+#[cfg(unix)]
+#[test]
+fn an_error_while_unlocking_asks_for_no_new_passphrase() {
+    let (mut app, place, _) = app_with_a_passwords_file();
+    app.open_unlock_for_test();
+    let mut h = harness(app);
+    wait_for_the_passphrase_field(&mut h);
+    make_unreadable(&place.secrets_file());
+    type_a_passphrase(&mut h, "right");
+    step_until(&mut h, "never said what is wrong", |h| {
+        assert!(h.query_by_label("Choose a passphrase").is_none());
+        h.query_by_label("Try again").is_some()
+    });
+    h.get_by_label_contains("Could not read the saved passwords file");
+}
+
+#[cfg(unix)]
+#[test]
+fn changing_the_passphrase_says_when_the_file_cannot_be_read() {
+    let (app, place, _) = app_with_a_passwords_file();
+    make_unreadable(&place.secrets_file());
+    let mut h = harness(app);
+    let ctx = h.ctx.clone();
+    h.state_mut()
+        .run_command_for_test(&ctx, crate::app::Command::ChangePassphrase);
+    step_until(&mut h, "never answered", |h| {
+        h.state().error_for_test().is_some()
+    });
+    assert_eq!(h.state().info_for_test(), None);
+    assert!(!h.state().change_passphrase_open_for_test());
+    let error = h.state().error_for_test().unwrap_or_default();
+    assert!(
+        error.contains("Could not read the saved passwords file"),
+        "{error}"
+    );
 }
 
 /// A card's name, what puts it up, and its answers.

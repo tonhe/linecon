@@ -2450,7 +2450,7 @@ impl App {
         // The New session dialog draws rows too, and they keep their tags.
         ui.data_mut(|d| d.remove::<bool>(rows_untagged_id()));
         match folder_action {
-            Some(LogFolderAction::Browse) => self.browse_log_folder(ui.ctx(), target, resolved),
+            Some(LogFolderAction::Browse) => self.browse_log_folder(target, resolved),
             Some(LogFolderAction::Open) => {
                 let own = match target {
                     InspectTarget::Root => self.config.settings.log_dir.clone(),
@@ -2465,18 +2465,37 @@ impl App {
                 } else {
                     dir.into()
                 };
-                let _ = std::fs::create_dir_all(&dir);
-                // Only a folder is shown: a typed path that names a file would otherwise
-                // be opened by whatever program handles that kind of file.
-                if dir.is_dir() {
-                    self.reveal(&dir);
-                } else {
-                    self.info = Some(format!("{} is not a folder.", dir.display()));
-                }
+                self.open_folder(dir);
             }
             None => {}
         }
         changed
+    }
+
+    /// The buttons on the rows can't take the keyboard while a scheme is being renamed or
+    /// removed, so it waits for that.
+    fn scheme_focus_waits(&self) -> bool {
+        self.theme_change.is_some()
+            && matches!(
+                self.scheme_focus,
+                Some(SchemeFocus::Rename(_) | SchemeFocus::Remove(_))
+            )
+    }
+
+    /// Forgets which row was to get the keyboard once the user has gone on to something else.
+    /// Called at the start of every frame of the settings, and while they are closed. The key
+    /// press or click that started the change is from an earlier frame.
+    pub(super) fn drop_stale_scheme_focus(&mut self, ctx: &egui::Context) {
+        if self.scheme_focus.is_none() {
+            return;
+        }
+        let elsewhere = self.inspector != Some(InspectTarget::Root);
+        let moved_on = self.scheme_focus_waits()
+            && (ctx.input(|i| i.pointer.any_pressed() || i.key_pressed(Key::Tab))
+                || ctx.text_edit_focused());
+        if elsewhere || moved_on {
+            self.scheme_focus = None;
+        }
     }
 
     /// The imported colour schemes, each with a Remove button, and a way to the themes folder.
@@ -2494,7 +2513,11 @@ impl App {
             .collect();
         // A button pressed from the keyboard is gone in the next frame, so what takes its place
         // is given the keyboard then.
-        let focus = self.scheme_focus.take();
+        let focus = if self.scheme_focus_waits() {
+            None
+        } else {
+            self.scheme_focus.take()
+        };
         ui.add_space(8.0);
         ui.separator();
         flow_row(ui, |ui| {
@@ -2505,8 +2528,7 @@ impl App {
             });
             if open.clicked() {
                 let dir = self.location.themes_dir();
-                let _ = std::fs::create_dir_all(&dir);
-                self.reveal(&dir);
+                self.open_folder(dir);
             }
         });
         if imported.is_empty() {
@@ -2532,7 +2554,8 @@ impl App {
                 used.join(", ")
             ));
             ui.horizontal(|ui| {
-                let yes = ui.button("Remove scheme");
+                let idle = self.theme_change.is_none();
+                let yes = ui.add_enabled(idle, egui::Button::new("Remove scheme"));
                 if yes.clicked() {
                     self.remove_imported_theme(&name);
                     if yes.has_focus() {
@@ -2549,6 +2572,7 @@ impl App {
                 }
             });
         }
+        let idle = self.theme_change.is_none();
         let mut remove = None;
         let mut rename = None;
         let mut save = None;
@@ -2577,8 +2601,8 @@ impl App {
                             )
                         });
                         let enter = field.lost_focus() && ui.input(|i| i.key_pressed(Key::Enter));
-                        let save_name = ui.button("Save name");
-                        if save_name.clicked() || enter {
+                        let save_name = ui.add_enabled(idle, egui::Button::new("Save name"));
+                        if save_name.clicked() || (enter && idle) {
                             let keyboard = enter || save_name.has_focus();
                             save = Some((name.clone(), typed.clone(), keyboard));
                         }
@@ -2593,16 +2617,21 @@ impl App {
                     }
                 } else {
                     ui.label(name);
+                    if let Some((_, change)) = self.theme_change.as_ref().filter(|(n, _)| n == name)
+                    {
+                        ui.label(RichText::new(change.under_way()).color(chrome.muted));
+                        return;
+                    }
                     let wanted = matches!(&focus, Some(SchemeFocus::Rename(n)) if n == name);
                     let button = add_with_focus(ui, ("rename scheme", name), wanted, |ui| {
-                        ui.button("Rename")
+                        ui.add_enabled(idle, egui::Button::new("Rename"))
                     });
                     if button.clicked() {
                         rename = Some((name.clone(), button.has_focus()));
                     }
                     let wanted = matches!(&focus, Some(SchemeFocus::Remove(n)) if n == name);
                     let button = add_with_focus(ui, ("remove scheme", name), wanted, |ui| {
-                        ui.button("Remove")
+                        ui.add_enabled(idle, egui::Button::new("Remove"))
                     });
                     if button.clicked() {
                         remove = Some((name.clone(), button.has_focus()));
@@ -2637,14 +2666,14 @@ impl App {
                 self.scheme_focus = Some(focus);
             }
         }
-        if self.scheme_focus.is_some() {
+        if self.scheme_focus.is_some() && self.theme_change.is_none() {
             ui.ctx().request_repaint();
         }
         false
     }
 
     /// Where the keyboard goes once the scheme `name` was asked to go. Its row is still there
-    /// if the file could not be removed.
+    /// until the file is gone, and `finish_theme_removal` moves the keyboard on then.
     fn focus_after_removing(&self, name: &str) -> SchemeFocus {
         if self.themes.iter().any(|t| t.name == name) {
             SchemeFocus::Remove(name.to_string())
@@ -3195,40 +3224,20 @@ impl App {
         if self.key_pick.is_some() {
             return;
         }
-        let _ = current;
         #[cfg(test)]
         if let Some(path) = self.chosen_key_file_for_test.take() {
             self.key_picked = Some((id, path.to_string_lossy().into_owned()));
+            return;
         }
-        #[cfg(not(test))]
-        {
-            let (tx, rx) = std::sync::mpsc::channel();
-            let ctx = self.frame_ctx.clone();
-            let current = current.to_string();
-            std::thread::spawn(move || {
-                // Looked up here, since the folder may be on a share that does not answer.
-                let start = std::path::Path::new(&current)
-                    .parent()
-                    .filter(|p| !current.is_empty() && p.is_dir())
-                    .map(|p| p.to_path_buf())
-                    .or_else(|| {
-                        directories::BaseDirs::new()
-                            .map(|d| d.home_dir().join(".ssh"))
-                            .filter(|p| p.is_dir())
-                    });
-                let mut dialog = rfd::FileDialog::new().set_title("Key file");
-                if let Some(start) = start {
-                    dialog = dialog.set_directory(&start);
-                }
-                if let Some(path) = dialog.pick_file() {
-                    let _ = tx.send(path);
-                }
-                if let Some(ctx) = ctx {
-                    ctx.request_repaint();
-                }
-            });
-            self.key_pick = Some((id, rx));
-        }
+        let beside = std::path::Path::new(current)
+            .parent()
+            .filter(|p| !p.as_os_str().is_empty())
+            .map(|p| p.to_path_buf());
+        let ssh = directories::BaseDirs::new().map(|d| d.home_dir().join(".ssh"));
+        let picked = self.open_chooser(beside.into_iter().chain(ssh).collect(), |start| {
+            super::choosers::dialog("Key file", start).pick_file()
+        });
+        self.key_pick = picked.map(|rx| (id, rx));
     }
 
     /// Puts the picked key file into its login once the chooser has answered.
@@ -3379,8 +3388,10 @@ impl App {
             let key_gone =
                 secret_changed_under_keyboard(ui, key_place, identity.has_key_passphrase);
             let password_place = ("password", id);
+            let saving = self.secrets.saving(&identity.secret_key());
+            let password_shown = identity.has_password || saving;
             let password_changed =
-                secret_changed_under_keyboard(ui, password_place, identity.has_password);
+                secret_changed_under_keyboard(ui, password_place, password_shown);
             let mut forget_key = false;
             if identity.has_key_passphrase {
                 ui.horizontal(|ui| {
@@ -3413,10 +3424,14 @@ impl App {
                 .label(RichText::new("Password").size(12.0).color(chrome.muted))
                 .id;
             let mut forget = false;
-            if identity.has_password {
+            if password_shown {
                 ui.horizontal(|ui| {
                     let location = self.vault.lock().unwrap().location();
-                    ui.label(RichText::new(format!("Saved in {location}")).color(chrome.success));
+                    ui.label(if identity.has_password {
+                        RichText::new(format!("Saved in {location}")).color(chrome.success)
+                    } else {
+                        RichText::new(format!("Saving in {location}…")).color(chrome.muted)
+                    });
                     let wanted = password_changed || focus == Some(SecretLine::Password);
                     let button = add_with_focus(ui, ("forget password", id), wanted, |ui| {
                         ui.button("Forget")
@@ -3842,9 +3857,15 @@ impl App {
         }
         let (tx, rx) = std::sync::mpsc::channel();
         let ctx = self.frame_ctx.clone();
+        let waited = self.waits.begin(format!(
+            "Forgetting the host key for {}:{}\u{2026}",
+            key.host, key.port
+        ));
         self.forgetting.push((key.clone(), rx));
         std::thread::spawn(move || {
-            let _ = tx.send(store.forget(&key));
+            let forgot = store.forget(&key);
+            drop(waited);
+            let _ = tx.send(forgot);
             if let Some(ctx) = ctx {
                 ctx.request_repaint();
             }

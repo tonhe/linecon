@@ -116,6 +116,30 @@ impl OpenStore {
     }
 }
 
+/// Whether a file is there. An error looking for it is reported, since it says nothing about
+/// what was saved.
+pub fn is_there(file: &Path) -> Result<bool, SecretError> {
+    file.try_exists().map_err(SecretError::Io)
+}
+
+/// Moves an encrypted file to a new name beside it, as `Vault::set_aside` does, for a caller
+/// that can't hold the vault meanwhile. Gives the new name.
+pub fn set_aside(file: &Path) -> Result<PathBuf, SecretError> {
+    let name = file
+        .file_name()
+        .map(|n| n.to_string_lossy().into_owned())
+        .unwrap_or_default();
+    for n in 1u32.. {
+        let to = file.with_file_name(format!("{name}.old{n}"));
+        if is_there(&to)? {
+            continue;
+        }
+        std::fs::rename(file, &to).map_err(SecretError::Io)?;
+        return Ok(to);
+    }
+    unreachable!("ran out of numbers")
+}
+
 /// Changes the passphrase, with what `EncryptedFile::prepare_passphrase_change` returned.
 /// An open store keeps its own entries, in case one was saved meanwhile. With none open,
 /// the file comes back open with the new passphrase, unless it changed since it was read:
@@ -277,7 +301,7 @@ impl EncryptedFile {
         current: &str,
         new: &str,
     ) -> Result<(Self, NewPassphrase), SecretError> {
-        if !path.exists() {
+        if !is_there(path)? {
             return Err(SecretError::Unavailable(
                 "no passphrase has been chosen yet".to_string(),
             ));
@@ -563,8 +587,8 @@ impl Vault {
     }
 
     /// True if unlocking will create a new file, so the passphrase is being chosen.
-    pub fn is_new(&self) -> bool {
-        !self.file.exists()
+    pub fn is_new(&self) -> Result<bool, SecretError> {
+        Ok(!is_there(&self.file)?)
     }
 
     pub fn unlock(&mut self, passphrase: &str) -> Result<(), SecretError> {
@@ -583,20 +607,7 @@ impl Vault {
     /// The old file is kept, never deleted. Afterwards `is_new` is true, so the next
     /// unlock chooses a fresh passphrase.
     pub fn set_aside(&self) -> Result<PathBuf, SecretError> {
-        let name = self
-            .file
-            .file_name()
-            .map(|n| n.to_string_lossy().into_owned())
-            .unwrap_or_default();
-        for n in 1u32.. {
-            let to = self.file.with_file_name(format!("{name}.old{n}"));
-            if to.exists() {
-                continue;
-            }
-            std::fs::rename(&self.file, &to).map_err(SecretError::Io)?;
-            return Ok(to);
-        }
-        unreachable!("ran out of numbers")
+        set_aside(&self.file)
     }
 
     pub fn unlock_with(&mut self, opened: EncryptedFile) {
@@ -699,7 +710,7 @@ mod tests {
     fn portable_vault_starts_locked_and_unlocks() {
         let path = temp_path("vault");
         let mut vault = Vault::new(true, path.clone());
-        assert!(vault.is_locked() && vault.is_new());
+        assert!(vault.is_locked() && vault.is_new().unwrap());
         assert_eq!(vault.location(), "an encrypted file");
         assert!(vault.get("k").is_none());
         assert!(vault.set("k", "v").is_err());
@@ -707,7 +718,7 @@ mod tests {
         vault.set("k", "v").unwrap();
         assert_eq!(vault.get("k").unwrap().as_str(), "v");
         let mut again = Vault::new(true, path);
-        assert!(!again.is_new());
+        assert!(!again.is_new().unwrap());
         assert!(matches!(
             again.unlock("nope"),
             Err(SecretError::BadPassphrase)
@@ -723,7 +734,7 @@ mod tests {
         vault.set("k", "v").unwrap();
         let before = fs::read(&path).unwrap();
         let first = vault.set_aside().unwrap();
-        assert!(vault.is_new());
+        assert!(vault.is_new().unwrap());
         assert_eq!(fs::read(&first).unwrap(), before);
         // A second round goes to another name and does not overwrite the first.
         let mut again = Vault::new(true, path.clone());
@@ -732,6 +743,35 @@ mod tests {
         let second = again.set_aside().unwrap();
         assert_ne!(first, second);
         assert_eq!(fs::read(&first).unwrap(), before);
+    }
+
+    /// A name that gives an error may well be taken, and moving onto it could replace a file.
+    #[cfg(unix)]
+    #[test]
+    fn set_aside_does_not_use_a_name_it_cannot_look_at() {
+        let path = temp_path("aside-loop");
+        fs::create_dir_all(path.parent().unwrap()).unwrap();
+        fs::write(&path, "saved").unwrap();
+        let mut taken = path.clone().into_os_string();
+        taken.push(".old1");
+        let taken = PathBuf::from(taken);
+        std::os::unix::fs::symlink(&taken, &taken).unwrap();
+        assert!(matches!(set_aside(&path), Err(SecretError::Io(_))));
+        assert_eq!(fs::read(&path).unwrap(), b"saved");
+        assert!(fs::symlink_metadata(&taken).unwrap().is_symlink());
+        fs::remove_file(&taken).unwrap();
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn changing_the_passphrase_of_an_unreadable_file_says_so() {
+        let path = temp_path("change-loop");
+        fs::create_dir_all(path.parent().unwrap()).unwrap();
+        std::os::unix::fs::symlink(&path, &path).unwrap();
+        let error = EncryptedFile::prepare_passphrase_change(&path, "a", "b").err();
+        assert!(matches!(error, Some(SecretError::Io(_))), "{error:?}");
+        assert!(Vault::new(true, path.clone()).is_new().is_err());
+        fs::remove_file(&path).unwrap();
     }
 
     /// The Windows store works on a hosted runner. Linux has `tests/secret_service.rs`,
