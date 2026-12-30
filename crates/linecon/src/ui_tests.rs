@@ -5755,6 +5755,31 @@ fn remembered_host_keys_are_listed_searched_and_forgotten() {
     assert!(h.query_by_label("10.20.0.2:22").is_none());
 }
 
+/// The writing end of a pipe, once somebody has opened the pipe to read it.
+#[cfg(unix)]
+fn open_once_read(pipe: &std::path::Path) -> std::fs::File {
+    use std::os::unix::fs::OpenOptionsExt;
+    let end = std::time::Instant::now() + std::time::Duration::from_secs(10);
+    loop {
+        // Without this flag it would wait for a reader for ever. With it, having none is an error.
+        let opened = std::fs::OpenOptions::new()
+            .write(true)
+            .custom_flags(libc::O_NONBLOCK)
+            .open(pipe);
+        match opened {
+            Ok(opened) => return opened,
+            Err(e) if e.raw_os_error() == Some(libc::ENXIO) => {}
+            Err(e) => panic!("could not open {}: {e}", pipe.display()),
+        }
+        assert!(
+            std::time::Instant::now() < end,
+            "nobody opened {} to read it",
+            pipe.display()
+        );
+        std::thread::sleep(std::time::Duration::from_millis(5));
+    }
+}
+
 /// The list is read from a file that can be slow to answer. The window must not wait for it.
 #[cfg(unix)]
 #[test]
@@ -5782,10 +5807,12 @@ fn the_window_keeps_drawing_while_the_remembered_host_keys_are_read() {
                 gave_up.store(true, Ordering::SeqCst);
             }
             let line = format!("10.20.0.2 22 ssh-ed25519 {ED25519_KEY}\n");
-            let pipe = path.with_extension("pipe");
-            std::fs::rename(&path, &pipe).unwrap();
-            std::fs::write(&path, &line).unwrap();
-            let mut pipe = std::fs::OpenOptions::new().write(true).open(pipe).unwrap();
+            // Only once it is being read. Whoever came after the change would find the file, and
+            // nobody would read the pipe. Later reads get the same from the file.
+            let mut pipe = open_once_read(&path);
+            let file = path.with_extension("new");
+            std::fs::write(&file, &line).unwrap();
+            std::fs::rename(&file, &path).unwrap();
             pipe.write_all(line.as_bytes()).unwrap();
         }
     });
