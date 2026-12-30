@@ -592,19 +592,24 @@ def start(exe, steps):
     if front != "linecon":
         app.kill()
         raise Unusable(f"{front!r} stays in front of the app, so keys would go to it")
-    # Attached only once the window is up: attached during startup, the app left with 0.
+    # Attached just before the minimize loop: attached earlier, the checks before it failed.
+    global attach_trace
     if os.environ.get("LINECON_DESKTOP_LLDB"):
-        trace(app.pid)
+        def attach_trace():
+            trace(app.pid)
 
-        def poll():
-            if not alive(app.pid):
-                app.returncode = -signal.SIGKILL  # not known here; see lldb.log
-            return app.returncode
+            def poll():
+                if not alive(app.pid):
+                    app.returncode = -signal.SIGKILL  # not known here; see lldb.log
+                return app.returncode
 
-        app.poll = poll
-        steps.check("the app is running under the debugger", app.poll() is None,
-                    "the program running", f"it exited with {app.returncode}")
+            app.poll = poll
+            steps.check("the app is running under the debugger", app.poll() is None,
+                        "the program running", f"it exited with {app.returncode}")
     return app
+
+
+attach_trace = None
 
 
 def state(pid, label):
@@ -681,6 +686,8 @@ def window_menu(pid, steps):
     seen = wait_for(lambda: menu_items(pid).get(title, ("",))[0], "Window")
     steps.check("the Window menu lists the Session Manager window", seen == "Window",
                 f"'{title}' in Window", f"in {seen or 'no menu'}")
+    if attach_trace:
+        attach_trace()
     for turn in range(int(os.environ.get("LINECON_DESKTOP_MINIMIZE") or 1)):
         print(f"minimize {turn + 1}", flush=True)
         check_running()
