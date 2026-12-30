@@ -22,10 +22,10 @@ jobs:
       - run: |
           python3 -m venv "$RUNNER_TEMP/venv"
           "$RUNNER_TEMP/venv/bin/pip" install --quiet pillow pyobjc-framework-Quartz
-      - name: Minimize and restore 150 times
+      - name: Minimize and restore 300 times
         timeout-minutes: 50
         env:
-          LINECON_DESKTOP_MINIMIZE: "150"
+          LINECON_DESKTOP_MINIMIZE: "300"
           LINECON_DESKTOP_LLDB: "1"
           LINECON_DESKTOP_NO_AX_READ: "1"
         run: '"$RUNNER_TEMP/venv/bin/python" tests/desktop/mac_menus.py target/release/linecon menus-screen.png'

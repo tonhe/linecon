@@ -554,21 +554,19 @@ def trace(pid):
                  "-[NSWindow _cacheAndSetPropertiesForCollectionBehavior:]",
                  "-[NSWindow(NSFullScreen) canEnterFullScreenMode]",
                  "-[NSWindow showsFullScreenButton]",
+                 "-[NSWindow _currentlyAllowsFullScreenMode]",
+                 "-[NSWindow _implicitlyAllowsFullScreenPrimary]",
+                 "-[NSWindow _implicitlyTileable]",
+                 "-[NSWindow _implicitlyDisallowTiling]",
+                 "-[NSWindow _defaultCollectionBehavior]",
                  "-[NSThemeFrame _updateButtons]"):
         commands.append(f'disassemble -n "{name}"')
-    window = ('expr -l objc -O -- (id)[NSString stringWithFormat:@"window %p [%@] behaviour %lx style %lx '
-              'level %ld visible %d mini %d main %d key %d space %d parent %p min %@ max %@ frame %@", '
-              '(id)$rdi, (id)[(id)$rdi title], (long)[(id)$rdi collectionBehavior], (long)[(id)$rdi styleMask], '
-              '(long)[(id)$rdi level], (int)(BOOL)[(id)$rdi isVisible], (int)(BOOL)[(id)$rdi isMiniaturized], '
-              '(int)(BOOL)[(id)$rdi isMainWindow], (int)(BOOL)[(id)$rdi isKeyWindow], '
-              '(int)(BOOL)[(id)$rdi isOnActiveSpace], (id)[(id)$rdi parentWindow], '
-              '(id)[(id)$rdi valueForKey:@"contentMinSize"], (id)[(id)$rdi valueForKey:@"contentMaxSize"], '
-              '(id)[(id)$rdi valueForKey:@"frame"]]')
-    for selector, frames in (("_cacheAndSetPropertiesForCollectionBehavior:", 30), ("setStyleMask:", 12),
-                             ("setLevel:", 12), ("setCollectionBehavior:", 12), ("setContentMinSize:", 12),
-                             ("setContentMaxSize:", 12), ("miniaturize:", 12), ("deminiaturize:", 12)):
-        commands.append(f'breakpoint set -n "-[NSWindow {selector}]" -G true -C "register read rdi rdx" '
-                        f"-C '{window}' -C \"bt {frames}\"")
+    # Only where the value differs from the last one: 53 bytes in, past the "same as before" return.
+    # rbx is the window, rax the old value, r14 the new one.
+    commands.append('breakpoint set -n "-[NSWindow _cacheAndSetPropertiesForCollectionBehavior:]" -K false -R 53 '
+                    '-G true -C "register read rbx rax r14" -C "bt 45" -C "po (id)[(id)$rbx title]" '
+                    '-C "p/x (unsigned long)[(id)$rbx styleMask]" -C "p (long)[(id)$rbx level]" '
+                    '-C "p (BOOL)[(id)$rbx isMiniaturized]" -C "p (BOOL)[(id)$rbx isVisible]"')
     tree = 'expr -l objc -O -- [[NSApp windows] valueForKeyPath:@"contentView.superview._subtreeDescription"]'
     commands.append('breakpoint set -n objc_exception_throw -G true -C "po (id)$rdi" -C "bt 60" '
                     f"-C '{tree}'")
