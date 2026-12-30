@@ -237,7 +237,7 @@ impl App {
         // which was for the field. Only these keys do that. Anything else typed once a field
         // is gone, closed by a click say, is for the device.
         let keyboard_was_elsewhere = self
-            .focus_last_frame
+            .focus_last_frame(&ctx)
             .is_some_and(|last| last != terminal_id(id));
         let leaving_key = ctx.input(|i| {
             [Key::Enter, Key::Tab, Key::Escape]

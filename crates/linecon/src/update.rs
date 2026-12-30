@@ -558,6 +558,21 @@ pub(crate) fn old_path(exe: &Path) -> PathBuf {
     exe.with_file_name(name)
 }
 
+/// Every name a replaced program can be moved aside to: [`old_path`], then numbered ones for
+/// when a copy that is still running holds the earlier names.
+fn old_paths(exe: &Path) -> impl Iterator<Item = PathBuf> {
+    let first = old_path(exe);
+    let numbered = (2..=9).map({
+        let first = first.clone();
+        move |n| {
+            let mut name = first.clone().into_os_string();
+            name.push(n.to_string());
+            PathBuf::from(name)
+        }
+    });
+    std::iter::once(first).chain(numbered)
+}
+
 /// Where this program was started from. Asking again later gives the wrong answer: once an
 /// update has moved the running file aside, the system reports that old copy instead.
 pub fn program_path() -> io::Result<PathBuf> {
@@ -575,9 +590,9 @@ pub fn program_path() -> io::Result<PathBuf> {
 pub fn clean_up_after_update() -> std::thread::JoinHandle<()> {
     let mut leftovers = Vec::new();
     if let Ok(exe) = program_path() {
-        leftovers.push(old_path(&exe));
+        leftovers.extend(old_paths(&exe));
         if let Some(other) = companion_path(&exe) {
-            leftovers.push(old_path(&other));
+            leftovers.extend(old_paths(&other));
         }
     }
     std::thread::spawn(move || {
@@ -704,16 +719,18 @@ fn swap_files(files: &[(&[u8], &Path)], version: &str) -> io::Result<()> {
         for path in &staged {
             require_version(path, version)?;
         }
-        let mut replaced: Vec<&Path> = Vec::new();
+        let mut replaced: Vec<(&Path, PathBuf)> = Vec::new();
         for ((_, exe), new) in files.iter().zip(&staged) {
-            if let Err(e) = replace(new, exe) {
-                for exe in replaced.iter().rev() {
-                    let _ = fs::remove_file(exe);
-                    let _ = fs::rename(old_path(exe), exe);
+            match replace(new, exe) {
+                Ok(old) => replaced.push((exe, old)),
+                Err(e) => {
+                    for (exe, old) in replaced.iter().rev() {
+                        let _ = fs::remove_file(exe);
+                        let _ = fs::rename(old, exe);
+                    }
+                    return Err(e);
                 }
-                return Err(e);
             }
-            replaced.push(exe);
         }
         Ok(())
     })();
@@ -723,16 +740,23 @@ fn swap_files(files: &[(&[u8], &Path)], version: &str) -> io::Result<()> {
     result
 }
 
-/// Moves `exe` aside and `new` into its place, or leaves `exe` as it was.
-fn replace(new: &Path, exe: &Path) -> io::Result<()> {
-    let old = old_path(exe);
-    let _ = fs::remove_file(&old);
+/// Moves `exe` aside and `new` into its place, or leaves `exe` as it was. Returns where the
+/// old program went.
+fn replace(new: &Path, exe: &Path) -> io::Result<PathBuf> {
+    // The first name that is free, or can be made free.
+    let old = old_paths(exe)
+        .find(|old| {
+            let _ = fs::remove_file(old);
+            // A failed check is not a free name: the file may be held or half deleted.
+            matches!(old.try_exists(), Ok(false))
+        })
+        .unwrap_or_else(|| old_path(exe));
     fs::rename(exe, &old)?;
     if let Err(e) = fs::rename(new, exe) {
         let _ = fs::rename(&old, exe);
         return Err(e);
     }
-    Ok(())
+    Ok(old)
 }
 
 #[cfg(target_os = "macos")]
@@ -1261,6 +1285,40 @@ pub(crate) mod tests {
             .contains("development"));
     }
 
+    /// A copy started before the last update is still running from `linecon.exe.old`.
+    #[cfg(windows)]
+    #[test]
+    fn a_running_old_copy_does_not_stop_the_update() {
+        use std::process::{Command, Stdio};
+        let dir = std::env::temp_dir().join(format!("linecon-held-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(&dir).unwrap();
+        let exe = dir.join("linecon.exe");
+        let new = dir.join("linecon.exe.new");
+        fs::write(&exe, b"installed").unwrap();
+        fs::write(&new, b"update").unwrap();
+        // The command prompt stands in for that copy. It waits for input until it is killed.
+        let held = old_path(&exe);
+        fs::copy(std::env::var_os("ComSpec").unwrap(), &held).unwrap();
+        let mut running = Command::new(&held)
+            .args(["/d", "/q", "/k"])
+            .stdin(Stdio::piped())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .spawn()
+            .unwrap();
+
+        let result = replace(&new, &exe);
+        let still_running = running.try_wait().unwrap().is_none();
+        let _ = running.kill();
+        let _ = running.wait();
+
+        assert!(still_running);
+        assert_ne!(result.unwrap(), held);
+        assert_eq!(fs::read(&exe).unwrap(), b"update");
+        let _ = fs::remove_dir_all(&dir);
+    }
+
     #[cfg(unix)]
     mod replacing {
         use super::*;
@@ -1279,6 +1337,24 @@ pub(crate) mod tests {
             use std::os::unix::fs::PermissionsExt;
             fs::set_permissions(&exe, fs::Permissions::from_mode(0o755)).unwrap();
             exe
+        }
+
+        /// Windows keeps the file of a program that is still running, such as a second copy
+        /// started before the last update. A folder stands in for it here: neither can be
+        /// removed or renamed over.
+        #[test]
+        fn an_old_copy_that_cannot_be_removed_does_not_stop_the_update() {
+            let exe = installed("held", "0.0.1");
+            let held = old_path(&exe);
+            fs::create_dir(&held).unwrap();
+            fs::write(held.join("held"), b"in use").unwrap();
+            let new = exe.with_file_name("linecon.new");
+            fs::write(&new, script("0.0.2")).unwrap();
+
+            replace(&new, &exe).unwrap();
+
+            assert_eq!(fs::read(&exe).unwrap(), script("0.0.2"));
+            let _ = fs::remove_dir_all(exe.parent().unwrap());
         }
 
         /// A Windows update offer for `program`, with `other` as the second program.
