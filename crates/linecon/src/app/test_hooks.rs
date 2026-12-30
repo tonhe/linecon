@@ -703,6 +703,15 @@ impl App {
         self.folder_pick_asked
     }
 
+    /// As if a log folder chooser for every session were open. What is sent is its answer.
+    pub fn open_log_folder_chooser_for_test(
+        &mut self,
+    ) -> std::sync::mpsc::Sender<std::path::PathBuf> {
+        let (tx, rx) = std::sync::mpsc::channel();
+        self.folder_pick = Some((InspectTarget::Root, rx));
+        tx
+    }
+
     pub fn set_root_log_dir_for_test(&mut self, dir: &str) {
         self.set_log_dir(InspectTarget::Root, dir.to_string());
     }
