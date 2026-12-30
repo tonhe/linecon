@@ -9,7 +9,7 @@ use std::sync::mpsc::{self, Receiver, Sender};
 use std::sync::{Arc, Mutex};
 
 use linecon_engine::settings::Settings;
-use linecon_engine::sftp::{self, Auth, DirEntry, Sftp};
+use linecon_engine::sftp::{self, printable, Auth, DirEntry, Sftp};
 use linecon_engine::{HostKeyPrompt, HostKeyVerdict, Prompt};
 
 use zeroize::Zeroizing;
@@ -427,7 +427,7 @@ impl SftpPane {
             }),
             None => {
                 self.state.lock().unwrap().error =
-                    Some(format!("Refused an unsafe file name: {name}"));
+                    Some(format!("Refused an unsafe file name: {}", printable(name)));
             }
         }
     }
@@ -442,7 +442,7 @@ impl SftpPane {
             }),
             None => {
                 self.state.lock().unwrap().error =
-                    Some(format!("Refused an unsafe file name: {name}"));
+                    Some(format!("Refused an unsafe file name: {}", printable(name)));
             }
         }
     }
@@ -780,7 +780,7 @@ fn saved_folder_notice(local: &Path, count: usize) -> String {
 
 fn uploaded_notice(remote: &str, size: u64) -> String {
     let name = remote.rsplit('/').next().unwrap_or(remote);
-    format!("Uploaded {name} ({})", human_size(size))
+    format!("Uploaded {} ({})", printable(name), human_size(size))
 }
 
 fn finish(state: &Mutex<State>, repaint: &Repaint) {
@@ -930,7 +930,7 @@ fn plan_children(dest: &Path, entries: &[DirEntry]) -> io::Result<Vec<TreeItem>>
         let Some(local) = safe_local_name(&entry.name).filter(|_| !unsafe_name) else {
             return Err(io::Error::new(
                 io::ErrorKind::InvalidInput,
-                format!("Refused an unsafe file name: {}", entry.name),
+                format!("Refused an unsafe file name: {}", printable(&entry.name)),
             ));
         };
         let local = numbered_unless_taken(&local, &mut taken);
@@ -1012,10 +1012,11 @@ pub fn shown_date(secs: u32) -> String {
 
 /// The name as a row shows it: folders end in a slash, so colour is not the only mark.
 pub fn shown_name(entry: &DirEntry) -> String {
+    let name = printable(&entry.name);
     if entry.attrs.is_dir() {
-        format!("{}/", entry.name)
+        format!("{name}/")
     } else {
-        entry.name.clone()
+        name.into_owned()
     }
 }
 

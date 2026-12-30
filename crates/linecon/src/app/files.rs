@@ -338,7 +338,7 @@ fn transfer_progress(ui: &mut Ui, sftp: &mut SftpPane, progress: &crate::sftp_pa
         .total
         .filter(|t| *t > 0)
         .map(|t| progress.done as f32 / t as f32);
-    ui.label(RichText::new(&progress.name).size(12.0));
+    ui.label(RichText::new(linecon_engine::sftp::printable(&progress.name)).size(12.0));
     let elapsed = progress.started.map(|t| t.elapsed()).unwrap_or_default();
     let text = progress_text(progress.upload, progress.done, progress.total, elapsed);
     let bar = egui::ProgressBar::new(fraction.unwrap_or(0.0)).animate(true);
@@ -653,7 +653,7 @@ fn files_listing(ui: &mut Ui, sftp: &mut SftpPane, chrome: &Chrome, listing: Lis
                 color,
             );
             let row = if cut {
-                row.on_hover_text(&entry.name)
+                row.on_hover_text(linecon_engine::sftp::printable(&entry.name))
             } else {
                 row
             };
@@ -777,9 +777,12 @@ fn files_forms(
                 .x;
         let label = ui
             .label(
-                RichText::new(format!("Rename {}", fit_name(ui, from, &font, room)))
-                    .font(font)
-                    .color(chrome.muted),
+                RichText::new(format!(
+                    "Rename {}",
+                    fit_name(ui, &linecon_engine::sftp::printable(from), &font, room)
+                ))
+                .font(font)
+                .color(chrome.muted),
             )
             .id;
         let response = ui
@@ -814,14 +817,15 @@ fn files_forms(
     }
     // Deleting and replacing files on a device cannot be undone, so they ask first.
     if let Some((name, is_dir)) = sftp.confirm_delete.clone() {
+        let shown = linecon_engine::sftp::printable(&name);
         let what = if is_dir {
             format!(
-                "Delete the folder \"{name}\" from {}? Only an empty folder can be deleted. This can't be undone.",
+                "Delete the folder \"{shown}\" from {}? Only an empty folder can be deleted. This can't be undone.",
                 sftp.device
             )
         } else {
             format!(
-                "Delete the file \"{name}\" from {}? This can't be undone.",
+                "Delete the file \"{shown}\" from {}? This can't be undone.",
                 sftp.device
             )
         };
@@ -840,7 +844,13 @@ fn files_forms(
             .file_name()
             .and_then(|n| n.to_str())
             .unwrap_or("this file");
-        ui.label(RichText::new(format!("Replace {name} on the device?")).color(chrome.warning));
+        ui.label(
+            RichText::new(format!(
+                "Replace {} on the device?",
+                linecon_engine::sftp::printable(name)
+            ))
+            .color(chrome.warning),
+        );
         let asked = rename_key.with("question");
         if let Some(replace) = question_buttons(ui, asked, "Replace", "Keep") {
             if replace {

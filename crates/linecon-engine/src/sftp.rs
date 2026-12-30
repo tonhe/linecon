@@ -231,6 +231,25 @@ pub trait Auth {
     fn weak_crypto(&mut self, description: &str) -> bool;
 }
 
+/// A file name as text on screen: a new line, a tab or any other control character shows
+/// as a mark (`\n`, `\t`), so a name stays on one line and cannot pass for the text
+/// around it.
+pub fn printable(name: &str) -> std::borrow::Cow<'_, str> {
+    if !name.contains(char::is_control) {
+        return name.into();
+    }
+    name.chars()
+        .map(|c| {
+            if c.is_control() {
+                c.escape_default().to_string()
+            } else {
+                c.to_string()
+            }
+        })
+        .collect::<String>()
+        .into()
+}
+
 /// An upload that failed and left a file behind that may not be whole. It is the inner
 /// error of the `io::Error` that `upload` returns.
 #[derive(Debug)]
@@ -246,7 +265,7 @@ impl PartialUpload {
     /// The state the file on the device is in.
     pub fn left(&self) -> String {
         let is = if self.all_sent { "may be" } else { "is now" };
-        format!("{} on the device {is} incomplete", self.name)
+        format!("{} on the device {is} incomplete", printable(&self.name))
     }
 }
 
