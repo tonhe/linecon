@@ -988,6 +988,10 @@ impl App {
         self.vault.lock().unwrap().unlock(passphrase).unwrap();
     }
 
+    pub fn menu_checked_for_test(&self, command: &Command) -> bool {
+        self.menu_checked(command)
+    }
+
     pub fn vault_locked_for_test(&self) -> bool {
         self.vault.lock().unwrap().is_locked()
     }

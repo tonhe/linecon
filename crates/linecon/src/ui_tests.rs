@@ -8252,6 +8252,22 @@ fn a_log_that_is_still_starting_can_be_stopped_and_is_said_once_it_is_on() {
     assert!(drive.holds_someone());
     assert_eq!(h.state().focused_log_for_test(), (false, None));
     let ctx = h.ctx.clone();
+    let log_session_is_marked = |h: &Harness<'_, App>| {
+        h.state()
+            .menu_checked_for_test(&crate::app::Command::ToggleLogging)
+    };
+    assert!(
+        log_session_is_marked(&h),
+        "choosing it stops the log, so it carries the mark"
+    );
+    let palette_has = |h: &Harness<'_, App>, label: &str| {
+        h.state()
+            .palette_labels_for_test()
+            .iter()
+            .any(|l| l == label)
+    };
+    assert!(palette_has(&h, "Stop logging this pane"));
+    assert!(drive.holds_someone());
     let toggle = |h: &mut Harness<'static, App>| {
         h.state_mut()
             .run_command_for_test(&ctx, crate::app::Command::ToggleLogging);
@@ -8259,6 +8275,8 @@ fn a_log_that_is_still_starting_can_be_stopped_and_is_said_once_it_is_on() {
     };
     toggle(&mut h);
     h.get_by_label_contains("Stopped logging this pane.");
+    assert!(!log_session_is_marked(&h));
+    assert!(palette_has(&h, "Start logging this pane"));
     toggle(&mut h);
     assert!(h.query_by_label_contains("Logging to").is_none());
     drop(drive);
