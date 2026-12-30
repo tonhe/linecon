@@ -27219,7 +27219,7 @@ fn tab_goes_round_the_unsaved_settings_question() {
     let mut h = harness(app);
     h.run_steps(2);
     ask_to_close_window(&mut h);
-    assert!(h.state().unsaved_ask_pending_for_test());
+    wait_for_the_unsaved_question(&mut h);
     h.run_steps(4);
     // The field is read out by what is in it, which depends on where the test runs.
     assert_eq!(focused_name(&h), "Try again");
@@ -27283,7 +27283,7 @@ fn the_unsaved_question_keeps_keys_from_the_session_behind_it() {
     h.get_by_role_and_label(egui::accesskit::Role::Button, "Quit")
         .click();
     h.run_steps(3);
-    assert!(h.state().unsaved_ask_pending_for_test());
+    wait_for_the_unsaved_question(&mut h);
     let before = h.state().focused_sent_for_test().len();
 
     // Tab to a button, then click on the question's own text: none of its buttons holds
