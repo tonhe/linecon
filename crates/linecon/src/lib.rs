@@ -39,6 +39,8 @@ mod ui_tests;
 mod update;
 #[cfg(feature = "update-test-feed")]
 mod update_test;
+#[cfg(any(not(target_os = "macos"), test))]
+mod window_place;
 #[cfg(windows)]
 mod windows_cli;
 
