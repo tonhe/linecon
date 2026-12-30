@@ -349,3 +349,4 @@
 - The search bar shows which match you are on and how many there are ("2 of 17") or "No matches", and its buttons have tooltips and names: Previous match (Shift+Enter), Next match (Enter), Close search (Esc) (#125).
 - In a small window, long warnings and errors in the file browser scroll instead of pushing the buttons out of the panel (#888).
 - The file list no longer draws over the Delete question and the other file browser forms in a narrow window (#889).
+- A transfer's speed and time left are written under its progress bar, where they are no longer cut off (#890).

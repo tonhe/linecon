@@ -371,8 +371,6 @@ struct Listing {
 const SHORT_PANEL: f32 = 300.0;
 /// The height an open form takes, with a long name in a narrow panel.
 const FORM_ROOM: f32 = 200.0;
-/// A progress bar narrower than this has no room for its own text.
-const BAR_TEXT_WIDTH: f32 = 240.0;
 
 /// The transfer under way: the file, how far it is, and a way to stop it.
 fn transfer_progress(
@@ -390,13 +388,9 @@ fn transfer_progress(
     let text = progress_text(progress.upload, progress.done, progress.total, elapsed);
     // Not animated: the animation draws a spinning arc over the words on the bar.
     let bar = egui::ProgressBar::new(fraction.unwrap_or(0.0));
-    // A narrow bar would cut its own text off, so the text goes under it.
-    if ui.available_width() < BAR_TEXT_WIDTH {
-        ui.add(bar);
-        ui.label(RichText::new(text).size(12.0));
-    } else {
-        ui.add(bar.text(text));
-    }
+    // The words go under the bar, where they wrap: on the bar they are cut off at the end.
+    ui.add(bar);
+    ui.label(RichText::new(text).size(12.0));
     // The speed and time left change with the clock, not only with the data.
     ui.ctx()
         .request_repaint_after(std::time::Duration::from_millis(500));

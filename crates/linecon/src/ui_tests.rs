@@ -23462,3 +23462,26 @@ fn the_file_list_stays_clear_of_the_delete_question() {
         }
     }
 }
+
+/// The panel at its usual width shows all of a transfer's numbers, time left included.
+#[test]
+fn a_transfer_shows_its_time_left_in_the_usual_panel() {
+    let mut h = files_harness();
+    let pane = crate::sftp_pane::SftpPane::demo("/home/netops", Vec::new());
+    pane.state.lock().unwrap().progress = Some(crate::sftp_pane::Progress {
+        name: "image.bin".into(),
+        done: 400_000_000,
+        total: Some(1_900_000_000),
+        upload: false,
+        started: std::time::Instant::now().checked_sub(std::time::Duration::from_secs(100)),
+    });
+    h.state_mut().demo_files(pane);
+    h.run_steps(3);
+    let drawn = drawn_text(&h, "Downloading ");
+    assert_eq!(drawn.len(), 1, "{drawn:?}");
+    let (whole, seen) = drawn[0];
+    assert!(
+        seen.width() >= whole.width() - 1.0,
+        "{whole:?} cut to {seen:?}"
+    );
+}
