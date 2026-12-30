@@ -149,7 +149,31 @@ pub(super) fn window_dialog(ctx: &egui::Context, id: egui::Id) -> egui::Modal {
             )
         });
     });
+    let asking = asking_id(ctx.viewport_id());
+    ctx.data_mut(|d| d.insert_temp(asking, true));
     window_sheet(ctx, id)
+}
+
+fn asking_id(window: egui::ViewportId) -> egui::Id {
+    egui::Id::unique(("linecon-dialog-drawn", window))
+}
+
+/// What a dialog takes the keyboard from in one window.
+#[derive(Default)]
+pub(super) struct UnderDialog {
+    /// The control that had the keyboard, if it wasn't a terminal, and the terminal in front,
+    /// before the dialog opened.
+    control: Option<egui::Id>,
+    pane: Option<PaneId>,
+    /// A dialog is up, or egui still has a closed one in front.
+    covered: bool,
+}
+
+impl UnderDialog {
+    /// A session has taken the keyboard, so no control gets it back.
+    pub(super) fn forget_control(&mut self) {
+        self.control = None;
+    }
 }
 
 /// A dialog for the whole window: centred in what is below the menu bar, never over it, with
@@ -183,6 +207,73 @@ pub(super) fn settle_window_dialogs(ctx: &egui::Context) {
         let fits = rect.width() <= room.width() && rect.height() <= room.height();
         if fits && (rect.center() - room.center()).length() > 0.5 {
             ctx.request_discard("a dialog changed size");
+        }
+    }
+}
+
+impl App {
+    /// Gives the keyboard back to the control that had it before a dialog opened, once the
+    /// dialog has closed. Called as a window's frame starts, before anything is drawn in it.
+    ///
+    /// The keyboard stays where the dialog's answer put it: on another control, or in a
+    /// terminal that has come to the front.
+    pub(super) fn keep_focus_under_dialogs(&mut self, ctx: &egui::Context) {
+        let window = ctx.viewport_id();
+        let drawn = ctx.data_mut(|d| d.remove_temp::<bool>(asking_id(window)));
+        let pane = self.focused_pane();
+        let focused = ctx.memory(|m| m.focused());
+        let on_terminal = self.terminal_has_keyboard(ctx);
+        // Menus and the palette only pass the keyboard on to a dialog they open. The settings
+        // sheet gives the keyboard back itself.
+        let passing =
+            self.menu_keys_active() || self.palette.is_some() || egui::Popup::is_any_open(ctx);
+        let sheet = self.sheet_open;
+        let moved = self.claim_keyboard.is_some() || sheet;
+        let under = self.under_dialog.entry(window).or_default();
+        if drawn.is_some() || under.covered {
+            // egui keeps a closed dialog in front for one more frame, and nothing under it can
+            // have the keyboard until then.
+            under.covered = drawn.is_some() || ctx.memory(|m| m.top_modal_layer()).is_some();
+            let elsewhere = drawn.is_none()
+                && (ctx.input(|i| i.pointer.any_pressed())
+                    || (!under.covered && focused.is_some()));
+            if moved || elsewhere || pane != under.pane {
+                under.control = None;
+            }
+            if under.covered {
+                return;
+            }
+            let back = under.control.filter(|c| ctx.read_response(*c).is_some());
+            if let Some(control) = back {
+                ctx.memory_mut(|m| m.request_focus(control));
+                if window == egui::ViewportId::ROOT {
+                    // Not a move to the field, which would select what is in it.
+                    self.last_focus = Some(control);
+                }
+                return;
+            }
+        }
+        if !passing {
+            under.control = focused.filter(|_| !sheet && !on_terminal);
+            under.pane = pane;
+        }
+    }
+
+    /// Whether a control is to get the keyboard back once the dialog in this window has
+    /// closed. The terminal leaves the keyboard alone until then.
+    pub(super) fn owes_keyboard(&self, ctx: &egui::Context) -> bool {
+        self.under_dialog
+            .get(&ctx.viewport_id())
+            .is_some_and(|under| under.covered && under.control.is_some())
+    }
+
+    /// Called once a window's dialogs are drawn. With the last of them closed the keyboard is
+    /// given back next frame, which nothing else may ask for.
+    pub(super) fn settle_focus_under_dialogs(&self, ctx: &egui::Context) {
+        let asking = asking_id(ctx.viewport_id());
+        let drawn = ctx.data(|d| d.get_temp::<bool>(asking));
+        if drawn.is_none() && self.owes_keyboard(ctx) {
+            ctx.request_repaint();
         }
     }
 }

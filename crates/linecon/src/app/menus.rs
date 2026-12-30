@@ -631,6 +631,7 @@ impl App {
         self.menu_keys.popups = popups;
         self.menu_keys_after_drawing(&ctx, chosen.is_some());
         if let Some(command) = chosen {
+            spend_choosing_key(&ctx);
             self.run_command(&ctx, command);
         }
     }
@@ -681,6 +682,11 @@ impl App {
             egui::Popup::open_id(ctx, keys.popups[index]);
             keys.enter = Some(index);
         }
+    }
+
+    /// Whether the keyboard is in the menu row or a menu opened from it.
+    pub(super) fn menu_keys_active(&self) -> bool {
+        self.menu_keys.active.is_some()
     }
 
     /// Once the keyboard leaves the menus, it goes back where it came from: on Esc, when a
@@ -757,13 +763,14 @@ impl App {
             ctx.data_mut(|d| d.remove_temp::<u64>(seen));
             return;
         }
-        // Close is the only answer, so Enter means it as much as Escape does. The key that
-        // opened the dialog, Enter on its menu item, is not an answer to it.
+        // Close is the only answer, so Enter means it as much as Escape does, unless the
+        // keyboard is on Diagnostics, which Enter opens. The key that opened the dialog, Enter
+        // on its menu item, is not an answer to it.
         let frame = ctx.cumulative_frame_nr();
         let opened_at = ctx.data_mut(|d| *d.get_temp_mut_or_insert_with(seen, || frame));
         let opened_now = opened_at == frame;
-        let mut close =
-            !opened_now && ctx.input(|i| i.key_pressed(Key::Escape) || i.key_pressed(Key::Enter));
+        let mut close = !opened_now && ctx.input(|i| i.key_pressed(Key::Escape));
+        let mut enter = !opened_now && ctx.input(|i| i.key_pressed(Key::Enter));
         super::overlays::window_dialog(ctx, id)
             .frame(Frame::NONE)
             .show(ctx, |ui| {
@@ -783,7 +790,7 @@ impl App {
                         if !self.renderer_info.is_empty() {
                             ui.label(RichText::new(&self.renderer_info).color(chrome.muted));
                         }
-                        egui::CollapsingHeader::new("Diagnostics")
+                        let diagnostics = egui::CollapsingHeader::new("Diagnostics")
                             .default_open(false)
                             .show(ui, |ui| {
                                 ui.label(
@@ -801,6 +808,7 @@ impl App {
                                     );
                                 }
                             });
+                        enter &= !diagnostics.header_response.has_focus();
                         ui.add_space(6.0);
                         ui.label(
                             RichText::new(
@@ -815,7 +823,7 @@ impl App {
                         }
                     });
             });
-        if close {
+        if close || enter {
             self.about_open = false;
         }
     }
@@ -881,6 +889,20 @@ fn take_plain_key(ctx: &egui::Context, key: Key) -> bool {
         });
         i.events.len() != before
     })
+}
+
+/// Takes the Enter or Space that picked a menu item, so that what has the keyboard again in
+/// the same frame does not act on it too.
+fn spend_choosing_key(ctx: &egui::Context) {
+    ctx.input_mut(|i| {
+        i.events.retain(|event| match event {
+            egui::Event::Key { key, pressed, .. } => {
+                !*pressed || !matches!(key, Key::Enter | Key::Space)
+            }
+            egui::Event::Text(text) => text != " ",
+            _ => true,
+        });
+    });
 }
 
 /// Gives the keyboard back to `back`, or takes it off the menus when it came from nowhere.
