@@ -992,7 +992,7 @@ fn paint_check(ui: &Ui, rect: egui::Rect, color: egui::Color32) {
 }
 
 /// Opens a window that is minimized or covered, and gives it the keyboard.
-fn show_again(ctx: &egui::Context, viewport: egui::ViewportId) {
+pub(super) fn show_again(ctx: &egui::Context, viewport: egui::ViewportId) {
     let hidden = ctx.input(|i| {
         let info = i.raw.viewports.get(&viewport);
         info.and_then(egui::ViewportInfo::visible) == Some(false)

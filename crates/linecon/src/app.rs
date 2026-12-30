@@ -43,6 +43,7 @@ mod imported_passwords;
 mod inspector;
 mod key_check;
 mod keyword_list;
+mod leaving;
 mod logins;
 mod manager;
 mod menus;
@@ -57,6 +58,7 @@ pub(crate) use overlays::fit_place_for_test;
 pub(crate) use overlays::unlock_error_text;
 mod panes;
 mod remembered;
+mod saved_secrets;
 mod saver;
 mod secret_field;
 mod sheet;
@@ -71,6 +73,7 @@ use cards::*;
 #[cfg(not(test))]
 use files::*;
 use imported_passwords::*;
+use leaving::*;
 use logins::*;
 use overlays::*;
 use secret_field::*;
@@ -591,6 +594,12 @@ pub(crate) enum Command {
 const SAVE_RETRY: Duration = Duration::from_secs(5);
 /// How long quitting waits for the disk, for the settings and the session logs together.
 const EXIT_WAIT: Duration = Duration::from_secs(10);
+/// What the settings get when something else used up the whole wait.
+const LAST_MOMENT: Duration = Duration::from_secs(2);
+
+fn with_a_moment(deadline: Instant) -> Instant {
+    deadline.max(Instant::now() + LAST_MOMENT)
+}
 /// How often a window that could not take the settings asks again.
 const LOCK_RECHECK: Duration = Duration::from_secs(3);
 /// A taken lock is asked for this many times, this far apart, before another window is believed to hold it.
@@ -691,11 +700,19 @@ pub struct App {
     config_error: Option<ConfigProblem>,
     save_error: Option<String>,
     /// Set while the settings could not be saved and the program is about to stop.
-    unsaved: Option<overlays::UnsavedAsk>,
+    unsaved: Option<UnsavedAsk>,
+    /// Set while the program waits for the last changes to be saved before it stops.
+    leaving: Option<Leaving>,
+    /// Set until the end of that wait has been acted on. When it ends without the program
+    /// stopping, the window has something to show.
+    leaving_unanswered: bool,
+    /// Set when the person chose to stop without the changes that are not saved.
+    leave_unsaved: bool,
     last_failed_save: Option<Instant>,
     /// The clock time of the first save that failed since one worked, as `14:02`.
     unsaved_since: Option<String>,
     saver: saver::Saver,
+    secrets: saved_secrets::SavedSecrets,
     /// Logs of closed tabs that may still be writing.
     closing_logs: Vec<LogWriter>,
     /// Held for as long as this window owns the config folder.
@@ -1268,9 +1285,13 @@ impl App {
             config_error,
             save_error: None,
             unsaved: None,
+            leaving: None,
+            leaving_unanswered: false,
+            leave_unsaved: false,
             last_failed_save: None,
             unsaved_since: None,
             saver: saver::Saver::default(),
+            secrets: saved_secrets::SavedSecrets::default(),
             closing_logs: Vec::new(),
             _instance_lock: instance_lock.flatten(),
             held_elsewhere,
@@ -1599,6 +1620,7 @@ impl App {
 
     /// Takes in how the newest save went.
     fn check_saved(&mut self) {
+        self.check_secrets();
         match self.saver.take_finished() {
             Some(Ok(())) => self.save_recovered(),
             Some(Err(e)) => self.save_failed(e),
@@ -1625,25 +1647,35 @@ impl App {
         });
     }
 
-    /// Saves and waits for the disk, for when the program is about to stop or restart.
+    /// Saves and waits for the disk.
+    #[cfg(test)]
     fn save_now(&mut self) {
         self.save_by(Instant::now() + EXIT_WAIT);
     }
 
+    /// Saves and waits for the disk, for when the program is about to stop. A drive that does
+    /// not answer does not keep it from stopping.
     fn save_by(&mut self, deadline: Instant) {
-        let limit = deadline.saturating_duration_since(Instant::now());
-        if let Some(Err(e)) = self.saver.wait(limit) {
-            self.save_failed(e);
-        }
-        if !self.dirty || !self.can_save() {
-            return;
-        }
-        match linecon_config::save(&self.location.config_file(), &self.config) {
-            Ok(()) => {
-                self.dirty = false;
-                self.save_recovered();
+        // First, since the settings say which logins have a saved password.
+        self.finish_secrets(deadline);
+        let deadline = with_a_moment(deadline);
+        // A save under way can still fail, and is then tried once more.
+        for _ in 0..2 {
+            if self.dirty {
+                self.save_now_or_retry();
             }
-            Err(e) => self.save_failed(e.to_string()),
+            let left = deadline.saturating_duration_since(Instant::now());
+            match self.saver.wait(left) {
+                Some(Ok(())) => self.save_recovered(),
+                Some(Err(e)) => self.save_failed(e),
+                None => {}
+            }
+            if !self.dirty {
+                break;
+            }
+        }
+        if self.saver.in_flight() {
+            eprintln!("linecon: quit before the settings were saved");
         }
     }
 
@@ -2049,26 +2081,19 @@ impl App {
             accept_weak: r.legacy_algorithms.value,
             // Without the file every host looks new, a changed one too, so none is trusted unasked.
             trust_new_host_keys: self.config.trust_new_host_keys && self.known_hosts.is_some(),
+            // The login is marked once its secret is stored. Until then it is still being saved.
             password: r
                 .identity(&self.config)
-                .filter(|i| i.has_password)
-                .map(|identity| {
-                    let vault = self.vault.clone();
-                    let key = identity.secret_key();
-                    let lookup: crate::pane::PasswordLookup =
-                        Arc::new(move || vault.lock().unwrap().get(&key));
-                    lookup
-                }),
+                .filter(|i| i.has_password || self.secrets.saving(&i.secret_key()))
+                .map(|identity| self.secret_lookup(identity.secret_key())),
             key_passphrase: r
                 .identity(&self.config)
-                .filter(|i| i.uses_saved_key_passphrase())
-                .map(|identity| {
-                    let vault = self.vault.clone();
-                    let key = identity.key_passphrase_secret_key();
-                    let lookup: crate::pane::PasswordLookup =
-                        Arc::new(move || vault.lock().unwrap().get(&key));
-                    lookup
-                }),
+                .filter(|i| {
+                    let key = i.key_passphrase_secret_key();
+                    i.uses_saved_key_passphrase()
+                        || (!i.key_file.is_empty() && self.secrets.saving(&key))
+                })
+                .map(|identity| self.secret_lookup(identity.key_passphrase_secret_key())),
         }
     }
 
@@ -2895,8 +2920,13 @@ impl App {
 
     /// Saves everything the program would lose by stopping.
     fn save_all_by(&mut self, deadline: Instant) {
-        self.save_by(deadline);
-        self.save_remembered();
+        let save_by = if self.leave_unsaved {
+            deadline.min(Instant::now() + LAST_MOMENT)
+        } else {
+            deadline
+        };
+        self.save_by(save_by);
+        self.save_remembered(with_a_moment(save_by));
         self.finish_forgets(deadline);
     }
 
@@ -2907,10 +2937,11 @@ impl App {
     }
 
     fn finish_by(&mut self, deadline: Instant) {
-        self.save_all_by(deadline);
+        // First, so the logs are finished during the wait for the saves.
         for entry in self.panes.values() {
             entry.pane.begin_close();
         }
+        self.save_all_by(deadline);
         for (_, entry) in std::mem::take(&mut self.panes) {
             self.closing_logs.push(entry.pane.log_writer().clone());
         }
@@ -2932,6 +2963,10 @@ impl App {
         self.take_picked_log_folder(ui.ctx());
         let started = Instant::now();
         self.show_frame(ui);
+        #[cfg(test)]
+        if !self.secrets.in_background {
+            self.finish_secrets(Instant::now() + EXIT_WAIT);
+        }
         self.frame_stats.building += started.elapsed();
         // Input arriving faster than this is drawn together, instead of each mouse move
         // costing a whole window painted by the processor.
@@ -3001,6 +3036,7 @@ impl App {
             self.open_on_start(&what);
         }
         self.check_saved();
+        self.continue_leaving(ctx);
         self.check_logs();
         self.continue_reopening();
         for entry in self.panes.values_mut() {
@@ -3229,6 +3265,7 @@ impl App {
             ctx.request_repaint();
         }
         self.poll_imported_passwords();
+        self.continue_leaving(&ctx);
         self.window_close_request(&ctx);
         if self.current == 0 {
             self.front_overlays_b(&ctx, &chrome);
@@ -3323,6 +3360,7 @@ impl App {
         self.forget_key_overlay(ctx, chrome);
         self.close_ask_overlay(ctx, chrome);
         self.unsaved_overlay(ctx, chrome);
+        self.leaving_overlay(ctx, chrome);
         self.about_overlay(ctx, chrome);
         if self
             .new_session
