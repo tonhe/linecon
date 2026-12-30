@@ -117,6 +117,8 @@
 - A disconnected session is no longer counted or named in a broadcast paste. A paste made into a disconnected pane says so: it names how many other panes get it, or that it goes nowhere. A snippet run in a disconnected pane says it was not sent to it. (#818)
 - After "Stop retrying" the card says auto reconnect stopped for the tab, and its buttons wrap onto a second row in a narrow pane (#267, #268).
 - While the window is minimized or covered, sessions still reconnect, agent input still reaches its pane, changes are still saved and update checks still finish (#601).
+- Closing a minimized or covered window, from the taskbar for example, asks about connected sessions and unsaved settings like the window's own close button. The window opens again to show the question. (#1040)
+- On macOS the menu bar works while the window is minimized. Quit quits, and any other command opens the window and runs there. (#1041)
 - Edit has "Reset Terminal" (also in the palette and the terminal menu, Cmd+Option+R on a Mac, Ctrl+Shift+Alt+R elsewhere). It puts character sets, modes, colours, the cursor and tab stops back to the start and clears the screen, keeps the scrollback and sends nothing to the device (#702).
 - Telnet and raw sessions show a small "not encrypted" tag on their tab (and in the pane header of a split). Hovering it says everything on the session, passwords too, crosses the network in clear. It takes no terminal rows and changes no behaviour. SSH and serial show nothing new (#701).
 - Edit has "Clear Scrollback" and "Clear Screen and Scrollback" (also in the palette), with no shortcut. They empty the pane locally, send nothing to the device and leave the log alone (#246).
