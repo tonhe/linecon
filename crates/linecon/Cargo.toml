@@ -32,6 +32,8 @@ getrandom = "0.4"
 zeroize = "1"
 time = { version = "0.3", features = ["formatting", "local-offset", "macros"] }
 fontdb = { version = "0.24", default-features = false, features = ["std", "fs", "fontconfig"] }
+# Reads a variable font's weights. egui draws with it already.
+skrifa = { version = "0.44", default-features = false, features = ["std"] }
 notify-rust = { version = "4", default-features = false, features = ["z"] }
 
 [dev-dependencies]
