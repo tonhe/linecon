@@ -1004,6 +1004,11 @@ impl App {
                                 .iter()
                                 .any(|e| matches!(e, egui::Event::PointerMoved(_)))
                         });
+                        // The list follows the highlight only when the highlight or the text
+                        // changes, so the wheel can scroll it in between.
+                        let followed = egui::Id::unique("linecon-palette-followed");
+                        let now = (query.clone(), selected);
+                        let follow = ui.data(|d| d.get_temp(followed)) != Some(now);
                         egui::ScrollArea::vertical()
                             .max_height(list_height)
                             // Otherwise it starts at the size the last, shorter list left it.
@@ -1079,11 +1084,12 @@ impl App {
                                     if row.clicked() {
                                         chosen = Some(item.command.clone());
                                     }
-                                    if is_selected {
+                                    if is_selected && follow {
                                         row.scroll_to_me(None);
                                     }
                                 }
                             });
+                        ui.data_mut(|d| d.insert_temp(followed, (query.clone(), selected)));
                     });
             });
         // Any edit to the text puts the highlight back on the first match.
@@ -1095,6 +1101,10 @@ impl App {
             close = true;
         }
         if close {
+            // The next opening starts by showing its highlight again.
+            ctx.data_mut(|d| {
+                d.remove::<(String, usize)>(egui::Id::unique("linecon-palette-followed"))
+            });
             self.set_picking_new_tab(false);
             ctx.memory_mut(|m| m.surrender_focus(egui::Id::unique("linecon-palette-input")));
         } else {

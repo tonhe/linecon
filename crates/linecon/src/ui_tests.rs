@@ -24986,3 +24986,45 @@ fn every_tab_stop_in_the_sidebar_is_a_control_with_a_name() {
         assert!(reached_the_end, "{what}: Tab did not get past the sidebar");
     }
 }
+
+#[test]
+fn the_mouse_wheel_scrolls_the_palette_list() {
+    let mut app = sample().app;
+    app.open_palette("");
+    let mut h = harness(app);
+    h.run_steps(3);
+    h.get_by_label("Split down").hover();
+    h.run_steps(3);
+    let before = h.get_by_label("Split down").rect().top();
+    h.event(egui::Event::MouseWheel {
+        unit: egui::MouseWheelUnit::Point,
+        delta: egui::vec2(0.0, -600.0),
+        modifiers: egui::Modifiers::NONE,
+        phase: egui::TouchPhase::Move,
+        source: egui::MouseWheelSource::Unknown,
+    });
+    h.run_steps(8);
+    let after = h.get_by_label("Split down").rect().top();
+    assert!(
+        after < before - 100.0,
+        "the list did not stay scrolled: {before} then {after}"
+    );
+}
+
+#[test]
+fn the_palette_list_still_follows_the_arrow_keys() {
+    let mut app = sample().app;
+    app.open_palette("");
+    let mut h = harness(app);
+    h.run_steps(3);
+    let first = h.get_by_label("Split down").rect().top();
+    for _ in 0..25 {
+        h.key_press(egui::Key::ArrowDown);
+        h.run_steps(1);
+    }
+    h.run_steps(8);
+    assert!(
+        h.get_by_label("Split down").rect().top() < first - 100.0,
+        "the list did not follow the highlight down"
+    );
+}
