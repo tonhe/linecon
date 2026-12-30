@@ -382,6 +382,7 @@
 - A running transfer reads like `Downloading 393.2 MB of 1.9 GB (20%), 4.1 MB/s, about 6 min left`, and the bar animates when the size is not known (#214).
 - A transfer also shows on its session's row in the sidebar, and a transfer that ends in a tab you are not looking at reads `transfer done` or `transfer failed` there until you look (#226).
 - Choosing a file with Upload while the file browser is asking a question no longer replaces that question: it says to answer first, as a dropped file does.
+- An upload asks before it replaces a file that reached the device after the folder was listed. Before, only files already in the list were asked about. Replace always goes to the folder the question was about, even if another one is open by then (#1088).
 - A file browser question goes away the moment it is answered. Before, a second click on Continue, or on a host key button, while the connection was still picking up the first answer could queue a stray answer for the next question.
 - Session > Previous Tab (Ctrl+Shift+Tab, Control on a Mac too) goes back one tab, round from the first to the last, and is in the command palette. Ctrl+Shift+Tab used to go forward (#163).
 - A session that ends shows "Disconnected: <reason>" with Reconnect and Close as one bar along the bottom of the pane, so the output above it stays readable. Failures and questions still use the card (#184). A long reason gets rows of its own above the buttons and scrolls, so the buttons stay in the window at any size.
