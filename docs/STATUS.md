@@ -353,3 +353,4 @@
 - On Windows and Linux the menu titles are plain text with a highlight on hover, not bordered buttons (#109)
 - On Windows and Linux, About is the last item of Help, Import SSH Config ends in an ellipsis like the other chooser items, Quit shows Ctrl+Shift+Q and works, and the menus are wide enough to keep shortcuts clear of their labels (#110)
 - The search bar shows which match you are on and how many there are ("2 of 17") or "No matches", and its buttons have tooltips and names: Previous match (Shift+Enter), Next match (Enter), Close search (Esc) (#125).
+- Tab walks the search bar from the field rightwards, and Esc closes it from any of its controls (#828).
