@@ -427,6 +427,16 @@ pub fn stall_for_test(time: Duration) {
     let _ = on_engine(move || std::thread::sleep(time));
 }
 
+/// How long the SSH agent may take to accept a request, to list its keys and to do anything
+/// else. `None` goes back to the usual limits. For tests.
+#[doc(hidden)]
+pub fn agent_limits_for_test(limits: Option<[Duration; 3]>) {
+    let [send, list, answer] = limits
+        .unwrap_or_default()
+        .map(|limit| limit.as_millis() as c_int);
+    on_engine(move || unsafe { sys::lc_agent_limits(send, list, answer) });
+}
+
 /// Says whether this key file is one PuTTY has to have converted.
 pub fn key_format(path: &str) -> KeyFormat {
     let Ok(path) = CString::new(path) else {
