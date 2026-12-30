@@ -1547,9 +1547,7 @@ impl App {
         let had_edits = self.dirty;
         match linecon_config::load(&self.location.config_file()) {
             Ok(config) => {
-                self.config = config;
-                self.dirty = false;
-                self.inspector = None;
+                self.replace_config(config);
                 self.takeover_note = Some(if had_edits {
                     "The other window has closed. Settings were read again from the file, and \
                      changes made here before this were not saved."
@@ -1562,16 +1560,61 @@ impl App {
         }
     }
 
+    /// Puts the settings from the file in place of the ones here. Whatever this window added
+    /// since took its numbers from its own count, and the file can use the same numbers for
+    /// something else. So nothing that points at a session or login by number is carried
+    /// over, except a tab whose session goes to the same place in both.
+    fn replace_config(&mut self, config: Config) {
+        // A window gets here only from being unable to save, when it stores and removes no
+        // secrets. So none can finish later and be put down to a login in the new settings.
+        debug_assert!(!self.secrets.unsettled());
+        let old = std::mem::replace(&mut self.config, config);
+        self.dirty = false;
+        self.inspector = None;
+        let new = &self.config;
+        let same = |id: Id| {
+            old.session(id)
+                .zip(new.session(id))
+                .is_some_and(|(a, b)| a.target == b.target)
+        };
+        for entry in self.panes.values_mut() {
+            entry.pane.spec.session_id = entry.pane.spec.session_id.filter(|id| same(*id));
+        }
+        self.closed_tabs
+            .retain(|tab| tab.session_ids().into_iter().all(same));
+        self.reopening.retain(|id| same(*id));
+        self.last_focused_session = self.last_focused_session.filter(|id| same(*id));
+        self.password_drafts.clear();
+        self.fresh_logins.clear();
+        self.stale_key_passphrases.clear();
+        self.imported_passwords = ImportedPasswords::default();
+        self.delete_login_ask = None;
+        self.unsaved_password_ask = None;
+        self.key_pick = None;
+        self.key_picked = None;
+        self.focus_new_login = None;
+        self.pending_delete = None;
+        self.pending_connect_all = None;
+        self.renaming = None;
+        self.selected_node = None;
+        self.scroll_to_node = None;
+        self.marked.clear();
+        self.copied_rows = None;
+        if let Some(unlock) = &mut self.unlock {
+            unlock.then_open = None;
+            unlock.then_save = None;
+            unlock.then_forget = None;
+        }
+    }
+
     /// Reads the settings file again after the person has repaired it. Edits made while it
     /// could not be read are not kept, as keeping them would replace what is in the file.
     pub(super) fn retry_config(&mut self) {
         match linecon_config::load(&self.location.config_file()) {
             Ok(config) => {
                 let had_edits = self.dirty;
-                self.config = config;
+                self.replace_config(config);
                 self.config_error = None;
-                self.dirty = false;
-                self.inspector = None;
                 self.takeover_note = Some(if had_edits {
                     "The settings file was read. Changes made before this were not saved."
                         .to_string()

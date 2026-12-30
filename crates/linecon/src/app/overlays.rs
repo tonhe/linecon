@@ -1365,7 +1365,12 @@ impl App {
                     ui.label(RichText::new(skip_note).color(chrome.muted));
                 });
             });
-        if reset && self.secrets.busy() {
+        let read_only = self.passwords_read_only().filter(|_| reset);
+        if let Some(why) = read_only {
+            // The file holds the passwords of logins this window may not know about.
+            unlock.confirm_reset = false;
+            unlock.error = Some(format!("Saved passwords were not removed, because {why}."));
+        } else if reset && self.secrets.busy() {
             // Done now, it could leave the password in a new file.
             unlock.confirm_reset = false;
             unlock.error = Some("A password is still being saved. Try again shortly.".to_string());

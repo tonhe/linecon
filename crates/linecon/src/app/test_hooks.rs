@@ -1368,6 +1368,11 @@ impl App {
         self.vault = Arc::new(Mutex::new(Vault::with_store(store)));
     }
 
+    /// Reads the settings file again, as "Try again" does.
+    pub fn retry_config_for_test(&mut self) {
+        self.retry_config();
+    }
+
     /// Stops a test's frames from waiting for the store, as the program's never do.
     pub fn save_secrets_in_background(&mut self) {
         self.secrets.in_background = true;
