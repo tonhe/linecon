@@ -25640,6 +25640,174 @@ fn a_key_the_port_box_cannot_take_leaves_the_number_in_it() {
     assert_eq!(type_in("5"), "65535");
 }
 
+/// Port 0 cannot be connected to, so the Port box does not take it (#945).
+#[test]
+fn the_port_box_does_not_take_port_zero() {
+    let mut s = sample();
+    s.app.start_new_session_in_selection_for_test();
+    let mut h = harness(s.app);
+    h.run_steps(4);
+    let port = || {
+        egui_kittest::kittest::By::new()
+            .role(egui::accesskit::Role::TextInput)
+            .label("Port")
+    };
+    h.get(port()).focus();
+    h.run_steps(2);
+    use egui_kittest::kittest::NodeT;
+    let mut type_in = |text: &str| {
+        h.event(egui::Event::Text(text.into()));
+        h.run_steps(2);
+        h.get(port()).accesskit_node().value().unwrap_or_default()
+    };
+    assert_eq!(type_in("0"), "");
+    assert_eq!(type_in("2"), "2");
+    assert_eq!(type_in("0"), "20");
+}
+
+/// A refused key leaves the cursor where it was, so the next digit goes where the last
+/// one would have (#945).
+#[test]
+fn a_key_the_port_box_refuses_does_not_move_the_cursor() {
+    let mut s = sample();
+    s.app.start_new_session_in_selection_for_test();
+    let mut h = harness(s.app);
+    h.run_steps(4);
+    let port = || {
+        egui_kittest::kittest::By::new()
+            .role(egui::accesskit::Role::TextInput)
+            .label("Port")
+    };
+    h.get(port()).focus();
+    h.run_steps(2);
+    h.event(egui::Event::Text("22".into()));
+    h.run_steps(2);
+    h.key_press(egui::Key::ArrowLeft);
+    h.run_steps(2);
+    for text in ["a", "1"] {
+        h.event(egui::Event::Text(text.into()));
+        h.run_steps(2);
+    }
+    use egui_kittest::kittest::NodeT;
+    assert_eq!(
+        h.get(port()).accesskit_node().value().unwrap_or_default(),
+        "212"
+    );
+}
+
+fn port_box() -> egui_kittest::kittest::By<'static> {
+    egui_kittest::kittest::By::new()
+        .role(egui::accesskit::Role::TextInput)
+        .label("Port")
+}
+
+fn port_box_shows(h: &Harness<'_, App>) -> String {
+    use egui_kittest::kittest::NodeT;
+    h.get(port_box())
+        .accesskit_node()
+        .value()
+        .unwrap_or_default()
+}
+
+fn port_box_type(h: &mut Harness<'_, App>, text: &str) {
+    h.event(egui::Event::Text(text.into()));
+    h.run_steps(2);
+}
+
+fn port_box_press(h: &mut Harness<'_, App>, key: egui::Key, times: usize) {
+    for _ in 0..times {
+        h.key_press(key);
+        h.run_steps(2);
+    }
+}
+
+fn focus_port_box(h: &mut Harness<'_, App>) {
+    h.get(port_box()).focus();
+    h.run_steps(2);
+}
+
+fn leave_port_box(h: &mut Harness<'_, App>) {
+    h.get(
+        egui_kittest::kittest::By::new()
+            .label("Host")
+            .role(egui::accesskit::Role::TextInput),
+    )
+    .focus();
+    h.run_steps(3);
+}
+
+fn new_session_port_box() -> Harness<'static, App> {
+    let mut s = sample();
+    s.app.start_new_session_in_selection_for_test();
+    let mut h = harness(s.app);
+    h.run_steps(4);
+    focus_port_box(&mut h);
+    h
+}
+
+/// Taking the 1 out of 1022 leaves "022" in the box while it is being edited, so a 2
+/// typed in the same place makes 2022 (#945).
+#[test]
+fn the_port_box_keeps_leading_zeros_while_it_is_edited() {
+    let mut h = new_session_port_box();
+    port_box_type(&mut h, "1022");
+    port_box_press(&mut h, egui::Key::ArrowLeft, 3);
+    port_box_press(&mut h, egui::Key::Backspace, 1);
+    assert_eq!(port_box_shows(&h), "022");
+    port_box_type(&mut h, "2");
+    assert_eq!(port_box_shows(&h), "2022");
+    leave_port_box(&mut h);
+    assert_eq!(port_box_shows(&h), "2022");
+}
+
+/// A deletion is taken even when it leaves no port number (#945).
+#[test]
+fn the_port_box_takes_a_deletion_that_leaves_only_a_zero() {
+    let mut h = new_session_port_box();
+    port_box_type(&mut h, "10");
+    port_box_press(&mut h, egui::Key::ArrowLeft, 1);
+    port_box_press(&mut h, egui::Key::Backspace, 1);
+    assert_eq!(port_box_shows(&h), "0");
+    port_box_type(&mut h, "2");
+    assert_eq!(port_box_shows(&h), "20");
+    leave_port_box(&mut h);
+    assert_eq!(port_box_shows(&h), "20");
+}
+
+#[test]
+fn leaving_the_port_box_on_a_zero_brings_the_number_back() {
+    let mut h = new_session_port_box();
+    port_box_type(&mut h, "10");
+    port_box_press(&mut h, egui::Key::ArrowLeft, 1);
+    port_box_press(&mut h, egui::Key::Backspace, 1);
+    assert_eq!(port_box_shows(&h), "0");
+    leave_port_box(&mut h);
+    assert_eq!(port_box_shows(&h), "10");
+}
+
+#[test]
+fn half_typed_text_in_one_sessions_port_box_stays_with_that_session() {
+    let mut app = sample().app;
+    let first = session_named(&app, "core-sw1").unwrap();
+    let second = session_named(&app, "core-sw2").unwrap();
+    for id in [first, second] {
+        if let Some(linecon_config::Node::Session(session)) = app.config.find_mut(id) {
+            session.target.port = Some(10);
+        }
+    }
+    app.inspect(first);
+    let mut h = harness(app);
+    h.run_steps(3);
+    focus_port_box(&mut h);
+    port_box_press(&mut h, egui::Key::End, 1);
+    port_box_press(&mut h, egui::Key::ArrowLeft, 1);
+    port_box_press(&mut h, egui::Key::Backspace, 1);
+    assert_eq!(port_box_shows(&h), "0");
+    h.state_mut().inspect(second);
+    h.run_steps(3);
+    assert_eq!(port_box_shows(&h), "10");
+}
+
 #[test]
 fn the_mouse_wheel_scrolls_the_palette_list() {
     let mut app = sample().app;
