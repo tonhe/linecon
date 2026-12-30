@@ -6643,6 +6643,109 @@ fn escape_in_the_other_pane_leaves_a_host_key_question() {
     assert!(h.query_by_label("Trust and remember").is_some());
 }
 
+/// A pane at a host key question with the keyboard nowhere, as it is when the question
+/// arrives with no terminal typing.
+fn asking_with_the_keyboard_nowhere() -> Harness<'static, App> {
+    let mut s = sample();
+    s.app.add_demo_tab("core-sw1", Some(s.core_sw), b"");
+    s.app
+        .demo_pending(Pending::HostKey(host_key_prompt(Vec::new(), false)));
+    let mut h = harness(s.app);
+    h.run_steps(3);
+    h.ctx.memory_mut(|m| {
+        if let Some(id) = m.focused() {
+            m.surrender_focus(id);
+        }
+    });
+    h.run_steps(2);
+    h
+}
+
+/// Escape goes to what lies over the pane, and the question behind it stays.
+fn escape_closes_only_what_is_on_top(h: &mut Harness<'static, App>, on_top: &str) {
+    assert!(h.query_by_label(on_top).is_some(), "{on_top} is up");
+    h.key_press(egui::Key::Escape);
+    h.run_steps(3);
+    assert!(h.query_by_label(on_top).is_none(), "{on_top} closed");
+    assert!(
+        h.query_by_label("Trust and remember").is_some(),
+        "the question under {on_top} stays"
+    );
+}
+
+// macOS shows its menus outside the window; the row menu test covers the rule there.
+#[cfg(not(target_os = "macos"))]
+#[test]
+fn escape_on_a_menu_over_a_question_closes_only_the_menu() {
+    let mut h = asking_with_the_keyboard_nowhere();
+    h.get_by_label("View").click();
+    h.run_steps(3);
+    assert!(egui::Popup::is_any_open(&h.ctx));
+    h.key_press(egui::Key::Escape);
+    h.run_steps(3);
+    assert!(!egui::Popup::is_any_open(&h.ctx));
+    assert!(h.query_by_label("Trust and remember").is_some());
+    // With the menu gone, the next Escape is for the question.
+    h.key_press(egui::Key::Escape);
+    h.run_steps(3);
+    assert!(h.query_by_label("Trust and remember").is_none());
+}
+
+#[test]
+fn escape_on_a_row_menu_over_a_question_closes_only_the_menu() {
+    let mut h = asking_with_the_keyboard_nowhere();
+    h.get_by_label("edge-rtr1").click_secondary();
+    h.run_steps(3);
+    assert!(egui::Popup::is_any_open(&h.ctx));
+    h.key_press(egui::Key::Escape);
+    h.run_steps(3);
+    assert!(!egui::Popup::is_any_open(&h.ctx));
+    assert!(h.query_by_label("Trust and remember").is_some());
+}
+
+/// With the settings open the question is drawn over them, so Escape is its own.
+#[test]
+fn escape_on_a_question_over_the_settings_answers_only_the_question() {
+    let mut h = asking_with_the_keyboard_nowhere();
+    let ctx = h.ctx.clone();
+    h.state_mut()
+        .run_command_for_test(&ctx, crate::app::Command::GlobalSettings);
+    h.run_steps(3);
+    assert!(h.query_by_label("Trust and remember").is_some());
+    h.key_press(egui::Key::Escape);
+    h.run_steps(3);
+    assert!(h.query_by_label("Trust and remember").is_none());
+    assert!(h.state().settings_open_for_test().is_some());
+}
+
+#[test]
+fn escape_on_about_over_a_question_closes_only_about() {
+    let mut h = asking_with_the_keyboard_nowhere();
+    h.state_mut().open_about_for_test();
+    h.run_steps(3);
+    escape_closes_only_what_is_on_top(&mut h, "By Tony Mattke");
+}
+
+#[test]
+fn escape_on_the_close_question_leaves_the_question_under_it() {
+    let mut h = asking_with_the_keyboard_nowhere();
+    h.state_mut()
+        .run_command_for_test(&egui::Context::default(), crate::app::Command::ClosePane);
+    h.run_steps(3);
+    escape_closes_only_what_is_on_top(&mut h, "Don't ask again");
+}
+
+#[test]
+fn escape_in_the_palette_over_a_question_closes_only_the_palette() {
+    let mut h = asking_with_the_keyboard_nowhere();
+    h.state_mut().open_palette("");
+    h.run_steps(3);
+    h.key_press(egui::Key::Escape);
+    h.run_steps(3);
+    assert!(!h.state().palette_open_for_test());
+    assert!(h.query_by_label("Trust and remember").is_some());
+}
+
 #[test]
 fn escape_in_a_field_outside_a_password_prompt_leaves_it() {
     let mut s = sample();
