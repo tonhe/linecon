@@ -15820,6 +15820,22 @@ fn serial_settings_stay_quiet_when_the_adapter_is_there() {
 }
 
 #[test]
+fn unplugging_the_serial_adapter_leaves_the_keyboard_where_it_was() {
+    crate::serial_ports::set_ports_for_test(Some(vec![port("/dev/ttyUSB0", "/dev/ttyUSB0")]));
+    let (mut s, id) = serial_session("/dev/ttyUSB0");
+    s.app.inspect(id);
+    let mut h = harness(s.app);
+    h.run_steps(3);
+    h.get_by_label("Reconnect automatically").focus();
+    h.run_steps(3);
+    assert_eq!(focused_name(&h), "Reconnect automatically");
+    crate::serial_ports::set_ports_for_test(Some(Vec::new()));
+    h.run_steps(3);
+    h.get_by_label("/dev/ttyUSB0 is not plugged in.");
+    assert_eq!(focused_name(&h), "Reconnect automatically");
+}
+
+#[test]
 fn choosing_a_described_adapter_saves_the_device_name() {
     crate::serial_ports::set_ports_for_test(Some(vec![
         port("/dev/ttyUSB0", "FTDI FT232R, /dev/ttyUSB0"),
