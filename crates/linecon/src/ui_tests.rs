@@ -22799,6 +22799,34 @@ fn the_log_file_name_shows_an_example_of_what_it_makes() {
 }
 
 #[test]
+fn the_session_manager_scrolls_to_the_row_the_keyboard_moves_to() {
+    let mut s = sample();
+    let c = &mut s.app.config;
+    let lab = c.add_folder(None, "Lab").unwrap();
+    for n in 0..100 {
+        c.add_session(Some(lab), &format!("lab-{n:03}"), target("10.30.0.1"))
+            .unwrap();
+    }
+    let mut h = harness(s.app);
+    h.state_mut().open_manager_for_test();
+    h.run_steps(4);
+    h.key_press(egui::Key::ArrowDown);
+    h.run_steps(3);
+    h.key_press(egui::Key::End);
+    h.run_steps(30);
+    // Both lists have the row: the sidebar's and the manager's.
+    let rows: Vec<_> = h.query_all_by_label("lab-099").collect();
+    assert_eq!(rows.len(), 2);
+    for row in rows {
+        assert!(
+            h.ctx.content_rect().contains_rect(row.rect()),
+            "a list did not scroll to the row: {:?}",
+            row.rect()
+        );
+    }
+}
+
+#[test]
 fn the_session_manager_labels_its_search_and_quick_connect_boxes() {
     let s = sample();
     let mut h = harness(s.app);

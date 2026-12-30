@@ -326,6 +326,8 @@ impl App {
                 if query.is_empty() {
                     self.session_tree(ui, chrome, true);
                 } else {
+                    // No tree here to scroll, and left alone the sidebar would be held there.
+                    self.scroll_to_node = None;
                     self.search_results(ui, &query, chrome);
                 }
             });
