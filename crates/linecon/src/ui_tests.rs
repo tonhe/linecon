@@ -22560,3 +22560,100 @@ fn a_serial_port_that_would_not_open_offers_enter() {
     });
     assert!(h.query_by_label("Press Enter to try again").is_some());
 }
+
+/// The search bar's widgets, left to right.
+const SEARCH_BAR: [&str; 6] = [
+    "Search scrollback",
+    "Aa",
+    ".*",
+    "Previous match (Shift+Enter)",
+    "Next match (Enter)",
+    "Close search (Esc)",
+];
+
+fn open_search() -> Harness<'static, App> {
+    let mut h = harness(App::new(location()));
+    h.run_steps(3);
+    h.state_mut().add_demo_tab("s", None, b"up\r\nup\r\n");
+    h.run_steps(3);
+    let ctx = h.ctx.clone();
+    h.state_mut()
+        .run_command_for_test(&ctx, crate::app::Command::Search);
+    h.run_steps(3);
+    h
+}
+
+fn search_bar_key(h: &mut Harness<'static, App>, modifiers: egui::Modifiers, key: egui::Key) {
+    h.key_press_modifiers(modifiers, key);
+    h.run_steps(4);
+}
+
+fn search_bar_focus(h: &Harness<'static, App>) -> String {
+    use egui_kittest::kittest::NodeT;
+    h.query_all(egui_kittest::kittest::By::new().predicate(|n| n.is_focused()))
+        .next()
+        .and_then(|n| n.accesskit_node().label())
+        .unwrap_or_default()
+}
+
+#[test]
+fn tab_walks_the_search_bar_from_left_to_right() {
+    let mut h = open_search();
+    assert_eq!(search_bar_focus(&h), SEARCH_BAR[0]);
+    for name in &SEARCH_BAR[1..] {
+        search_bar_key(&mut h, egui::Modifiers::NONE, egui::Key::Tab);
+        assert_eq!(search_bar_focus(&h), *name);
+    }
+    for name in SEARCH_BAR[..5].iter().rev() {
+        search_bar_key(&mut h, egui::Modifiers::SHIFT, egui::Key::Tab);
+        assert_eq!(search_bar_focus(&h), *name);
+    }
+}
+
+#[test]
+fn the_search_bar_lies_in_one_row_in_the_order_it_is_walked() {
+    let mut h = open_search();
+    for found in [true, false] {
+        if !found {
+            h.state_mut().search_for_test("zzz");
+            h.run_steps(3);
+            h.get_by_label("No matches");
+        }
+        for pair in SEARCH_BAR.windows(2) {
+            let (left, right) = (
+                h.get_by_label(pair[0]).rect(),
+                h.get_by_label(pair[1]).rect(),
+            );
+            assert!(left.right() <= right.left(), "{pair:?}: {left:?} {right:?}");
+            assert!((left.center().y - right.center().y).abs() < 1.0, "{pair:?}");
+        }
+    }
+}
+
+#[test]
+fn escape_on_any_part_of_the_search_bar_closes_it() {
+    for name in SEARCH_BAR {
+        let mut h = open_search();
+        // Forwards, and failing that backwards, so this holds whatever the Tab order is.
+        for modifiers in [egui::Modifiers::NONE, egui::Modifiers::SHIFT] {
+            for _ in 0..SEARCH_BAR.len() {
+                if search_bar_focus(&h) == name {
+                    break;
+                }
+                search_bar_key(&mut h, modifiers, egui::Key::Tab);
+            }
+            if search_bar_focus(&h) == name {
+                break;
+            }
+            h = open_search();
+        }
+        assert_eq!(search_bar_focus(&h), name);
+        search_bar_key(&mut h, egui::Modifiers::NONE, egui::Key::Escape);
+        assert!(!h.state().search_open_for_test(), "Esc on {name}");
+        assert!(h.state().focused_sent_for_test().is_empty(), "{name}");
+        h.key_press(egui::Key::A);
+        h.event(egui::Event::Text("a".into()));
+        h.run_steps(3);
+        assert_eq!(h.state().focused_sent_for_test(), b"a", "after {name}");
+    }
+}

@@ -1,6 +1,7 @@
 //! Tabs, splits and the panes in them.
 
 use super::*;
+use egui::{TextStyle, TextWrapMode, WidgetText};
 
 /// The search box of a pane. It has to be the same id every frame, or nothing can ask for
 /// the keyboard on it.
@@ -591,69 +592,113 @@ impl App {
                 // The bar keeps its width whatever it says, so nothing is pushed out of the
                 // pane: the buttons stay put and the text box gives way.
                 ui.set_width((area.width() - 18.0).max(0.0));
-                ui.with_layout(egui::Layout::right_to_left(Align::Center), |ui| {
-                    // A text field gives up focus on Escape before this runs.
-                    let escape = ui.input(|i| i.key_pressed(Key::Escape));
-                    let named = |ui: &mut Ui, text: &str, name: &str| {
-                        let response = ui.button(text).on_hover_text(name);
-                        ui.ctx()
-                            .accesskit_node_builder(response.id, |node| node.set_label(name));
-                        response.clicked()
-                    };
-                    let close = named(ui, "×", "Close search (Esc)");
-                    let down = named(ui, "↓", "Next match (Enter)");
-                    let up = named(ui, "↑", "Previous match (Shift+Enter)");
-                    let mut toggled = false;
-                    for (flag, text, hint) in [
-                        (&mut entry.search.regex, ".*", "Read as a pattern"),
-                        (&mut entry.search.match_case, "Aa", "Match case"),
-                    ] {
-                        if ui
-                            .selectable_label(*flag, text)
-                            .on_hover_text(hint)
-                            .clicked()
-                        {
-                            *flag = !*flag;
-                            toggled = true;
-                        }
+                // Tab goes round in the order widgets are added, so they are added from left
+                // to right. The room for the right-hand ones is measured first.
+                let height = ui.spacing().interact_size.y;
+                let (row, _) = ui
+                    .allocate_exact_size(egui::vec2(ui.available_width(), height), Sense::hover());
+                let gap = ui.spacing().item_spacing.x;
+                let padding = ui.spacing().button_padding.x * 2.0;
+                let width = |ui: &Ui, text: RichText, style: TextStyle| {
+                    WidgetText::from(text)
+                        .into_galley(ui, Some(TextWrapMode::Extend), f32::INFINITY, style)
+                        .size()
+                        .x
+                };
+                let status = if entry.search.bad_pattern {
+                    Some(RichText::new("bad pattern").color(chrome.danger).small())
+                } else if entry.search.no_match {
+                    Some(RichText::new("No matches").color(chrome.danger).small())
+                } else {
+                    let found = entry.search.position;
+                    found.map(|(index, total)| RichText::new(format!("{index} of {total}")).small())
+                };
+                let texts = ["Aa", ".*", "↑", "↓", "×"];
+                let widths =
+                    texts.map(|text| width(ui, RichText::new(text), TextStyle::Button) + padding);
+                let status_width = status.clone().map(|text| width(ui, text, TextStyle::Small));
+                // Each place is cut from the right end of what is left of the row.
+                let mut right = row.right();
+                let mut take = |wide: f32| {
+                    let place = Rect::from_min_max(
+                        egui::pos2(right - wide, row.top()),
+                        egui::pos2(right, row.bottom()),
+                    );
+                    right -= wide + gap;
+                    place
+                };
+                let close_at = take(widths[4]);
+                let down_at = take(widths[3]);
+                let up_at = take(widths[2]);
+                let regex_at = take(widths[1]);
+                let case_at = take(widths[0]);
+                let status_at = status_width.map(&mut take);
+                let field_at = Rect::from_min_max(
+                    row.min,
+                    egui::pos2(right.max(row.left() + 20.0), row.bottom()),
+                );
+
+                // A text field gives up focus on Escape before this runs.
+                let escape = ui.input(|i| i.key_pressed(Key::Escape));
+                let edit = TextEdit::singleline(&mut entry.search.query)
+                    .id(search_field_id(id))
+                    .hint_text("Search scrollback")
+                    .desired_width(field_at.width())
+                    .align(egui::Align2::LEFT_CENTER)
+                    .frame(Frame::new());
+                let field = ui.put(field_at, edit);
+                ui.ctx()
+                    .accesskit_node_builder(field.id, |node| node.set_label("Search scrollback"));
+                if let (Some(text), Some(place)) = (status, status_at) {
+                    ui.put(place, egui::Label::new(text).extend());
+                }
+                // Whether the keyboard was on the bar when Escape was pressed.
+                let mut held = field.has_focus() || field.lost_focus();
+                let mut toggled = false;
+                for (flag, text, hint, place) in [
+                    (&mut entry.search.match_case, "Aa", "Match case", case_at),
+                    (&mut entry.search.regex, ".*", "Read as a pattern", regex_at),
+                ] {
+                    let response = ui
+                        .put(place, egui::Button::selectable(*flag, text))
+                        .on_hover_text(hint);
+                    held |= response.has_focus() || response.lost_focus();
+                    if response.clicked() {
+                        *flag = !*flag;
+                        toggled = true;
                     }
-                    if entry.search.bad_pattern {
-                        ui.label(RichText::new("bad pattern").color(chrome.danger).small());
-                    } else if entry.search.no_match {
-                        ui.label(RichText::new("No matches").color(chrome.danger).small());
-                    } else if let Some((index, total)) = entry.search.position {
-                        ui.label(RichText::new(format!("{index} of {total}")).small());
-                    }
-                    let edit = TextEdit::singleline(&mut entry.search.query)
-                        .id(search_field_id(id))
-                        .hint_text("Search scrollback")
-                        .desired_width(ui.available_width().max(20.0))
-                        .frame(Frame::new());
-                    let response = ui.add(edit);
-                    ui.ctx().accesskit_node_builder(response.id, |node| {
-                        node.set_label("Search scrollback")
-                    });
-                    let enter = response.lost_focus() && ui.input(|i| i.key_pressed(Key::Enter));
-                    if response.changed() || toggled {
-                        entry.search.current = None;
-                        terminal_view::search_step(&entry.pane, &mut entry.search, false);
-                    }
-                    if enter {
-                        let back = ui.input(|i| i.modifiers.shift);
-                        terminal_view::search_step(&entry.pane, &mut entry.search, back);
-                        response.request_focus();
-                    }
-                    if up {
-                        terminal_view::search_step(&entry.pane, &mut entry.search, false);
-                    }
-                    if down {
-                        terminal_view::search_step(&entry.pane, &mut entry.search, true);
-                    }
-                    if close || (escape && (response.has_focus() || response.lost_focus())) {
-                        entry.search.open = false;
-                        entry.search.current = None;
-                    }
-                });
+                }
+                let mut named = |ui: &mut Ui, place: Rect, text: &str, name: &str| {
+                    let response = ui.put(place, egui::Button::new(text)).on_hover_text(name);
+                    ui.ctx()
+                        .accesskit_node_builder(response.id, |node| node.set_label(name));
+                    held |= response.has_focus() || response.lost_focus();
+                    response.clicked()
+                };
+                let up = named(ui, up_at, "↑", "Previous match (Shift+Enter)");
+                let down = named(ui, down_at, "↓", "Next match (Enter)");
+                let close = named(ui, close_at, "×", "Close search (Esc)");
+
+                let enter = field.lost_focus() && ui.input(|i| i.key_pressed(Key::Enter));
+                if field.changed() || toggled {
+                    entry.search.current = None;
+                    terminal_view::search_step(&entry.pane, &mut entry.search, false);
+                }
+                if enter {
+                    let back = ui.input(|i| i.modifiers.shift);
+                    terminal_view::search_step(&entry.pane, &mut entry.search, back);
+                    field.request_focus();
+                }
+                if up {
+                    terminal_view::search_step(&entry.pane, &mut entry.search, false);
+                }
+                if down {
+                    terminal_view::search_step(&entry.pane, &mut entry.search, true);
+                }
+                if close || (escape && held) {
+                    entry.search.open = false;
+                    entry.search.current = None;
+                }
             });
     }
 
