@@ -25057,15 +25057,13 @@ fn the_enter_that_opens_a_session_answers_no_question() {
         keep_holding(&mut h, egui::Key::Enter);
         assert_unanswered(&h, from);
     };
+    // Each opens for real, so each dials a device that stays quiet: a connection that ends
+    // takes the question down with it.
     for (what, question) in answerable_questions() {
         // The connection finder.
-        let mut s = sample();
-        s.app
-            .config
-            .add_session(None, "edge-fw", target("127.0.0.1"))
-            .unwrap();
-        s.app.open_connection_finder_with("edge-fw");
-        let mut h = harness(s.app);
+        let (mut app, _, name) = open_focus_app();
+        app.open_connection_finder_with(name);
+        let mut h = harness(app);
         h.run_steps(3);
         held(h, &format!("finder, {what}"), question.clone());
 
@@ -25080,11 +25078,12 @@ fn the_enter_that_opens_a_session_answers_no_question() {
         held(h, &format!("quick connect, {what}"), question.clone());
 
         // The session manager.
-        let mut h = harness(sample().app);
+        let (app, _, name) = open_focus_app();
+        let mut h = harness(app);
         h.run_steps(2);
         h.key_press_modifiers(app_shortcut(), egui::Key::O);
         h.run_steps(3);
-        h.event(egui::Event::Text("core-sw".into()));
+        h.event(egui::Event::Text(name.into()));
         h.run_steps(3);
         h.key_press(egui::Key::ArrowDown);
         h.run_steps(3);
