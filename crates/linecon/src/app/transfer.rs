@@ -241,24 +241,25 @@ impl App {
     }
 
     /// Imports an export that was asked about, with or without what is here already.
-    pub(super) fn answer_bundle(&mut self, text: &str, here: usize, skip_existing: bool) {
+    pub(super) fn answer_bundle(&mut self, text: &str, skip_existing: bool) {
         let added = if skip_existing {
             linecon_config::import::import_bundle_skipping_existing(&mut self.config, text)
         } else {
-            linecon_config::import::import_bundle(&mut self.config, text).map(Some)
+            linecon_config::import::import_bundle(&mut self.config, text)
+                .map(|added| (0, Some(added)))
         };
         match added {
-            Ok(Some(added)) => {
+            Ok((skipped, Some(added))) => {
                 let mut notice = self.took_bundle(&added);
-                if skip_existing {
-                    notice += &format!(" {here} already here.");
+                if skipped > 0 {
+                    notice += &format!(" {skipped} already here.");
                 }
                 self.info = Some(notice);
                 self.error = None;
             }
-            Ok(None) => {
+            Ok((skipped, None)) => {
                 self.info = Some(format!(
-                    "Nothing new from the session export, {here} already here"
+                    "Nothing new from the session export, {skipped} already here"
                 ));
                 self.error = None;
             }

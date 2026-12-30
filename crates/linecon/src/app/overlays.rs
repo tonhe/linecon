@@ -1556,8 +1556,8 @@ impl App {
         };
         let (mut result, existing) = match self.pending_import.pop_front() {
             Some(PendingImport::Found(result, existing)) => (result, existing),
-            Some(PendingImport::Export { text, here }) => {
-                self.answer_bundle(&text, here.len(), skip_existing);
+            Some(PendingImport::Export { text, .. }) => {
+                self.answer_bundle(&text, skip_existing);
                 return;
             }
             None => return,

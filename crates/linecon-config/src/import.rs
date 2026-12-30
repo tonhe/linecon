@@ -1229,6 +1229,58 @@ pub struct BundleImport {
 /// Adds a bundle under a new folder, with fresh ids. Nothing existing changes, and
 /// logins matching an existing username and key file are shared.
 pub fn import_bundle(config: &mut Config, text: &str) -> Result<BundleImport, String> {
+    add_bundle(config, text, &Default::default()).map(|(added, _)| added)
+}
+
+/// Drops the sessions of a bundle that `keys` names, and any folder that this empties.
+/// Gives how many sessions went.
+fn drop_sessions(
+    nodes: &mut Vec<Node>,
+    logins: &[BundleIdentity],
+    keys: &std::collections::HashSet<SessionKey>,
+) -> usize {
+    let mut dropped = 0;
+    nodes.retain_mut(|node| match node {
+        Node::Session(s) => {
+            let user = s
+                .settings
+                .identity
+                .and_then(|id| logins.iter().find(|i| i.id == id))
+                .map(|i| i.username.clone())
+                .unwrap_or_default();
+            // A line on a network share is left out on the way in, so it was added blank.
+            let line = if is_share_path(&s.target.line) {
+                String::new()
+            } else {
+                s.target.line.clone()
+            };
+            let here = keys.contains(&(
+                s.target.protocol,
+                s.name.clone(),
+                s.target.host.clone(),
+                s.target.port,
+                line,
+                user,
+            ));
+            dropped += usize::from(here);
+            !here
+        }
+        Node::Folder(f) => {
+            let had = !f.children.is_empty();
+            dropped += drop_sessions(&mut f.children, logins, keys);
+            !(had && f.children.is_empty())
+        }
+    });
+    dropped
+}
+
+/// `import_bundle` without the sessions `leave_out` names. Also gives how many it left out.
+/// What the result counts belongs to what was added.
+fn add_bundle(
+    config: &mut Config,
+    text: &str,
+    leave_out: &std::collections::HashSet<SessionKey>,
+) -> Result<(BundleImport, usize), String> {
     if !is_bundle(text) {
         return Err("this is not a session bundle".to_string());
     }
@@ -1239,6 +1291,16 @@ pub fn import_bundle(config: &mut Config, text: &str) -> Result<BundleImport, St
             "this bundle is format {}, and this version reads {BUNDLE_FORMAT}. Update linecon0.",
             bundle.format
         ));
+    }
+    let skipped = drop_sessions(&mut bundle.nodes, &bundle.identities, leave_out);
+    if skipped > 0 {
+        // A login only a session that was left out used is not brought in.
+        let mut used = std::collections::HashSet::new();
+        used.extend(bundle.settings.identity);
+        walk_nodes(&mut bundle.nodes, &mut |node| {
+            used.extend(node_settings(node).identity);
+        });
+        bundle.identities.retain(|i| used.contains(&i.id));
     }
     let mut logins = HashMap::new();
     let mut new_logins = 0;
@@ -1324,13 +1386,14 @@ pub fn import_bundle(config: &mut Config, text: &str) -> Result<BundleImport, St
         target.snippets = bundle.snippets;
         target.children = bundle.nodes;
     }
-    Ok(BundleImport {
+    let added = BundleImport {
         folder,
         sessions,
         new_logins,
         removed_forwards,
         removed_share_paths,
-    })
+    };
+    Ok((added, skipped))
 }
 
 /// What identifies a session of an imported export, as `imported_key` does.
@@ -1391,55 +1454,19 @@ pub fn bundle_already_imported(config: &Config, text: &str) -> Result<Vec<String
     Ok(names)
 }
 
-/// Drops the sessions `here` names, and any folder that this empties.
-fn drop_sessions(nodes: &mut Vec<Node>, here: &std::collections::HashSet<Id>) {
-    nodes.retain_mut(|node| match node {
-        Node::Session(s) => !here.contains(&s.id),
-        Node::Folder(f) => {
-            let had = !f.children.is_empty();
-            drop_sessions(&mut f.children, here);
-            !(had && f.children.is_empty())
-        }
-    });
-}
-
-/// As `import_bundle`, leaving out the sessions an earlier import already added. Gives
-/// `None`, and changes nothing, when that leaves no session.
+/// As `import_bundle`, leaving out the sessions an earlier import already added. Gives how
+/// many that was, and `None`, changing nothing, when it leaves no session.
 pub fn import_bundle_skipping_existing(
     config: &mut Config,
     text: &str,
-) -> Result<Option<BundleImport>, String> {
-    let keys = bundle_keys(config);
+) -> Result<(usize, Option<BundleImport>), String> {
     let mut next = config.clone();
-    let mut added = import_bundle(&mut next, text)?;
-    let mut here = std::collections::HashSet::new();
-    if let Some(Node::Folder(f)) = next.find(added.folder) {
-        for_each_session(&f.children, &mut |s| {
-            if keys.contains(&session_key(&next, s)) {
-                here.insert(s.id);
-            }
-        });
+    let (added, skipped) = add_bundle(&mut next, text, &bundle_keys(config))?;
+    if skipped > 0 && added.sessions == 0 {
+        return Ok((skipped, None));
     }
-    let Some(Node::Folder(folder)) = next.find_mut(added.folder) else {
-        return Err("could not add a folder".to_string());
-    };
-    drop_sessions(&mut folder.children, &here);
-    added.sessions -= here.len();
-    if added.sessions == 0 {
-        return Ok(None);
-    }
-    // A login made only for a session that was left out is not kept.
-    let mut used = std::collections::HashSet::new();
-    if let Some(node) = next.find_mut(added.folder) {
-        walk_nodes(std::slice::from_mut(node), &mut |n| {
-            used.extend(node_settings(n).identity);
-        });
-    }
-    next.identities
-        .retain(|i| used.contains(&i.id) || config.identity(i.id).is_some());
-    added.new_logins = next.identities.len() - config.identities.len();
     *config = next;
-    Ok(Some(added))
+    Ok((skipped, Some(added)))
 }
 
 // ------------------------------------------------------------------- Snippets
@@ -1508,10 +1535,9 @@ mod bundle_tests {
         let mut c = Config::default();
         import_bundle(&mut c, &first).unwrap();
         assert_eq!(bundle_already_imported(&c, &second).unwrap(), ["old"]);
-        let took = import_bundle_skipping_existing(&mut c, &second)
-            .unwrap()
-            .unwrap();
-        assert_eq!((took.sessions, took.new_logins), (1, 1));
+        let (skipped, took) = import_bundle_skipping_existing(&mut c, &second).unwrap();
+        let took = took.unwrap();
+        assert_eq!((skipped, took.sessions, took.new_logins), (1, 1, 1));
         let mut names = Vec::new();
         if let Some(Node::Folder(f)) = c.find(took.folder) {
             assert_eq!(f.name, "Imported sessions 2");
@@ -1520,7 +1546,10 @@ mod bundle_tests {
         assert_eq!(names, ["new"]);
 
         let before = c.clone();
-        assert_eq!(import_bundle_skipping_existing(&mut c, &second), Ok(None));
+        assert_eq!(
+            import_bundle_skipping_existing(&mut c, &second),
+            Ok((2, None))
+        );
         assert_eq!(c, before);
     }
 
