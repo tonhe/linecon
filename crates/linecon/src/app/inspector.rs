@@ -1,6 +1,7 @@
 //! The settings panel, where each value shows where it came from.
 
 use super::*;
+use linecon_engine::hostkeys::type_label;
 
 /// Telnet and Raw use the login only for a jump host.
 const LOGIN_JUMP_ONLY: &str = "Used for the jump host only.";
@@ -19,7 +20,7 @@ fn protocol_choice(ui: &mut Ui, current: &mut Protocol, label: egui::Id) -> bool
     ];
     let mut changed = false;
     let group = egui::UiBuilder::new().accessibility_role(egui::accesskit::Role::RadioGroup);
-    ui.horizontal(|ui| {
+    flow_row(ui, |ui| {
         ui.scope_builder(group, |ui| {
             ui.ctx().accesskit_node_builder(ui.unique_id(), |node| {
                 node.push_labelled_by(label.accesskit_id())
@@ -218,6 +219,15 @@ fn rows_untagged_id() -> egui::Id {
     egui::Id::unique("linecon-settings-rows-untagged")
 }
 
+/// A row of controls that carries on to the next line when the column is too narrow for
+/// it. Each control moves whole: its own words are not broken up.
+pub(super) fn flow_row<R>(ui: &mut Ui, add: impl FnOnce(&mut Ui) -> R) -> egui::InnerResponse<R> {
+    ui.horizontal_wrapped(|ui| {
+        ui.style_mut().wrap_mode = Some(egui::TextWrapMode::Extend);
+        add(ui)
+    })
+}
+
 /// One row: label, where the value comes from, and a way back to inheriting.
 pub(super) fn row_header<T>(
     ui: &mut Ui,
@@ -263,37 +273,61 @@ fn row_with<T>(
     let mut label_id = egui::Id::NULL;
     let untagged = ui.data(|d| d.get_temp::<bool>(rows_untagged_id()).unwrap_or(false));
     ui.add_space(4.0);
-    ui.horizontal(|ui| {
-        label_id = left(ui).id;
-        ui.with_layout(UiLayout::right_to_left(Align::Center), |ui| {
-            if untagged {
-                // A changed global value can still go back to linecon's own default.
-                if is_own
-                    && ui
-                        .small_button("×")
-                        .on_hover_text("Go back to the default")
-                        .clicked()
-                {
-                    clear = true;
-                }
-            } else if is_own {
-                if ui
-                    .small_button("×")
-                    .on_hover_text("Stop overriding, inherit instead")
-                    .clicked()
-                {
-                    clear = true;
-                }
-                ui.label(RichText::new("set here").size(11.0).color(chrome.accent));
-            } else {
-                let text = match &inherited.source {
-                    Source::Own => "set here".to_string(),
-                    other => other.describe(),
-                };
-                ui.label(RichText::new(text).size(11.0).color(chrome.muted));
+    // In a narrow column the name wraps and the tag goes under it; side by side, the
+    // name is cut off at the edge.
+    let narrow = ui.available_width() < 300.0;
+    let tag = if !untagged {
+        Some(if is_own {
+            RichText::new("set here").color(chrome.accent)
+        } else {
+            let text = match &inherited.source {
+                Source::Own => "set here".to_string(),
+                other => other.describe(),
+            };
+            RichText::new(text).color(chrome.muted)
+        })
+    } else {
+        None
+    };
+    // A changed global value can still go back to linecon's own default.
+    let hover = if untagged {
+        "Go back to the default"
+    } else {
+        "Stop overriding, inherit instead"
+    };
+    let mut source = |ui: &mut Ui| {
+        let mut cross = |ui: &mut Ui| {
+            if is_own && ui.small_button("×").on_hover_text(hover).clicked() {
+                clear = true;
+            }
+        };
+        // The "×" is last to the eye in both directions.
+        if !narrow {
+            cross(ui);
+        }
+        if let Some(tag) = &tag {
+            ui.label(tag.clone().size(11.0));
+        }
+        if narrow {
+            cross(ui);
+        }
+    };
+    if narrow {
+        ui.vertical(|ui| {
+            label_id = left(ui).id;
+            // No line at all when there is nothing to put on it.
+            if tag.is_some() || is_own {
+                ui.horizontal(&mut source);
             }
         });
-    });
+    } else {
+        ui.horizontal(|ui| {
+            label_id = left(ui).id;
+            let size = vec2(ui.available_width(), ui.spacing().interact_size.y);
+            let layout = UiLayout::right_to_left(Align::Center);
+            ui.allocate_ui_with_layout(size, layout, &mut source);
+        });
+    }
     RowHeader {
         clear,
         label: label_id,
@@ -737,11 +771,12 @@ fn font_row(ui: &mut Ui, font: FontRow, chrome: &Chrome) -> bool {
     // The note sits beside the list, not under it: the fonts arrive from a thread at any
     // moment, and a line that comes and goes would move everything below it under the pointer.
     let (combo, picked) = ui
-        .horizontal(|ui| {
+        .horizontal_wrapped(|ui| {
+            let available = ui.available_width();
             let shown = pick_list(
                 ui,
                 "terminal-font",
-                |c| c.selected_text(&shown).width(220.0),
+                |c| c.selected_text(&shown).width(220.0_f32.min(available)),
                 &labels,
                 at,
             );
@@ -791,10 +826,11 @@ fn terminal_rows(
     let current = o.theme.clone().unwrap_or_else(|| r.theme.value.clone());
     let theme_names: Vec<&str> = themes.iter().map(|t| t.name.as_str()).collect();
     let at = theme_names.iter().position(|name| *name == current);
+    let available = ui.available_width();
     let (combo, picked) = pick_list_rows(
         ui,
         "theme",
-        |c| c.selected_text(&current).width(220.0),
+        |c| c.selected_text(&current).width(220.0_f32.min(available)),
         &theme_names,
         at,
         |ui, index, selected, text| theme_entry(ui, &themes[index], selected, text),
@@ -855,7 +891,7 @@ fn terminal_rows(
         changed = true;
     }
     let right_click = o.right_click.unwrap_or(r.right_click.value);
-    ui.horizontal(|ui| {
+    flow_row(ui, |ui| {
         for (value, text) in [
             (linecon_config::RightClick::Paste, "Paste"),
             (linecon_config::RightClick::Menu, "Menu"),
@@ -880,7 +916,7 @@ fn terminal_rows(
         changed = true;
     }
     let backspace = o.backspace_key.unwrap_or(r.backspace_key.value);
-    ui.horizontal(|ui| {
+    flow_row(ui, |ui| {
         for (value, text) in [
             (linecon_config::BackspaceKey::Delete, "Delete (^?)"),
             (linecon_config::BackspaceKey::CtrlH, "Ctrl+H (^H)"),
@@ -1138,7 +1174,7 @@ fn log_folder_row(
         o.log_dir = Some(text.clone());
         changed = true;
     }
-    ui.horizontal(|ui| {
+    flow_row(ui, |ui| {
         if ui.button("Browse...").clicked() {
             *action = Some(LogFolderAction::Browse);
         }
@@ -1191,14 +1227,16 @@ fn logging_rows(
         .size(12.0)
         .color(chrome.muted),
     );
+    // One field and its meaning to a row where two do not fit side by side.
+    let per_row = if ui.available_width() < 300.0 { 1 } else { 2 };
     egui::Grid::new("linecon-log-tokens")
-        .num_columns(4)
+        .num_columns(per_row * 2)
         .spacing([12.0, 2.0])
         .show(ui, |ui| {
             for (n, (token, meaning)) in crate::session_log::FIELDS.iter().enumerate() {
                 ui.label(RichText::new(*token).monospace().size(11.0));
                 ui.label(RichText::new(*meaning).size(11.0).color(chrome.muted));
-                if n % 2 == 1 {
+                if (n + 1) % per_row == 0 {
                     ui.end_row();
                 }
             }
@@ -1260,7 +1298,7 @@ fn logging_rows(
         changed = true;
     }
     let rotate = o.log_rotate.unwrap_or(r.log_rotate.value);
-    ui.horizontal(|ui| {
+    flow_row(ui, |ui| {
         for (value, text) in [
             (linecon_config::LogRotate::Never, "Never"),
             (linecon_config::LogRotate::Daily, "Each day"),
@@ -1598,12 +1636,13 @@ fn serial_rows(ui: &mut Ui, r: &Resolved, o: &mut Overrides, chrome: &Chrome) ->
         });
         let presets = &crate::serial_ports::CONSOLE_PRESETS;
         let labels: Vec<&str> = presets.iter().map(|p| p.label).collect();
+        let available = ui.available_width();
         let (preset, picked) = pick_list(
             ui,
             "console-preset",
             |c| {
                 c.selected_text(current.map_or("Custom", |i| presets[i].label))
-                    .width(260.0)
+                    .width(260.0_f32.min(available))
             },
             &labels,
             current,
@@ -1634,7 +1673,7 @@ fn serial_rows(ui: &mut Ui, r: &Resolved, o: &mut Overrides, chrome: &Chrome) ->
         let (mut text, mut problem): (String, Option<&'static str>) = ui
             .data(|d| d.get_temp(state_id))
             .unwrap_or((baud.to_string(), None));
-        ui.horizontal(|ui| {
+        flow_row(ui, |ui| {
             let edit = ui.add(
                 egui::TextEdit::singleline(&mut text)
                     .id_salt("baud")
@@ -1697,7 +1736,7 @@ fn serial_rows(ui: &mut Ui, r: &Resolved, o: &mut Overrides, chrome: &Chrome) ->
             changed = true;
         }
         let data_bits = o.serial_data_bits.unwrap_or(r.serial_data_bits.value);
-        ui.horizontal(|ui| {
+        flow_row(ui, |ui| {
             for value in 5u8..=8 {
                 if ui
                     .selectable_label(data_bits == value, value.to_string())
@@ -1724,7 +1763,7 @@ fn serial_rows(ui: &mut Ui, r: &Resolved, o: &mut Overrides, chrome: &Chrome) ->
         let stop = o
             .serial_stop_half_bits
             .unwrap_or(r.serial_stop_half_bits.value);
-        ui.horizontal(|ui| {
+        flow_row(ui, |ui| {
             for (value, text) in [(2u8, "1"), (3, "1.5"), (4, "2")] {
                 if ui.selectable_label(stop == value, text).clicked()
                     && o.serial_stop_half_bits != Some(value)
@@ -1746,7 +1785,7 @@ fn serial_rows(ui: &mut Ui, r: &Resolved, o: &mut Overrides, chrome: &Chrome) ->
             changed = true;
         }
         let parity = o.serial_parity.unwrap_or(r.serial_parity.value);
-        ui.horizontal(|ui| {
+        flow_row(ui, |ui| {
             for (value, text) in [
                 (Parity::None, "None"),
                 (Parity::Odd, "Odd"),
@@ -1772,7 +1811,7 @@ fn serial_rows(ui: &mut Ui, r: &Resolved, o: &mut Overrides, chrome: &Chrome) ->
             changed = true;
         }
         let flow = o.serial_flow.unwrap_or(r.serial_flow.value);
-        ui.horizontal(|ui| {
+        flow_row(ui, |ui| {
             for (value, text) in [
                 (FlowControl::None, "None"),
                 (FlowControl::XonXoff, "XON/XOFF"),
@@ -2075,7 +2114,7 @@ impl App {
                     );
                 }
                 ui.separator();
-                ui.horizontal(|ui| {
+                flow_row(ui, |ui| {
                     ui.label("Terminal bell");
                     changed |= ui
                         .radio_value(&mut self.config.bell, Bell::Visual, "Flash")
@@ -2168,7 +2207,7 @@ impl App {
             // no inherited value and no "x" to clear.
             ui.add_space(4.0);
             ui.label(RichText::new("Window appearance").size(13.0));
-            ui.horizontal(|ui| {
+            flow_row(ui, |ui| {
                 for (value, text) in [
                     (Appearance::Auto, "Follow theme"),
                     (Appearance::Light, "Light"),
@@ -2226,7 +2265,7 @@ impl App {
             .collect();
         ui.add_space(8.0);
         ui.separator();
-        ui.horizontal(|ui| {
+        flow_row(ui, |ui| {
             ui.label(RichText::new("Imported colour schemes").strong());
             if ui.button("Open themes folder").clicked() {
                 let dir = self.location.themes_dir();
@@ -2396,6 +2435,7 @@ impl App {
                         combo.labelled_by(folder_label);
                         ui.add_space(4.0);
                         self.new_session_login(ui, draft, chrome);
+                        super::sheet::follow_focus(ui, "new session");
                     });
                 ui.add_space(12.0);
                 let ready = match draft.target.protocol {
@@ -2684,7 +2724,8 @@ impl App {
             .iter()
             .find(|(id, _)| *id == current)
             .map_or(NONE_LABEL, |(_, n)| n.as_str());
-        ui.horizontal(|ui| {
+        flow_row(ui, |ui| {
+            let available = ui.available_width();
             // Id 0 is no login, which also stops one being inherited.
             let ids: Vec<Id> = std::iter::once(0)
                 .chain(names.iter().map(|(id, _)| *id))
@@ -2696,7 +2737,7 @@ impl App {
             let (combo, picked) = pick_list(
                 ui,
                 "login",
-                |c| c.selected_text(selected).width(190.0),
+                |c| c.selected_text(selected).width(190.0_f32.min(available)),
                 &labels,
                 at,
             );
@@ -2813,20 +2854,6 @@ impl App {
                 .inner_margin(Margin::same(10))
                 .show(ui, |ui| self.identity_form(ui, id, chrome));
         }
-    }
-
-    /// What is wrong with a key file path, looked up at most every couple of seconds.
-    fn key_file_check(&mut self, path: &str) -> Option<&'static str> {
-        const FRESH: std::time::Duration = std::time::Duration::from_secs(2);
-        if let Some((when, found)) = self.key_checks.get(path) {
-            if when.elapsed() < FRESH {
-                return *found;
-            }
-        }
-        let found = super::logins::key_file_problem(path);
-        self.key_checks
-            .insert(path.to_string(), (std::time::Instant::now(), found));
-        found
     }
 
     /// Opens the system file chooser for a login's key file, starting in `~/.ssh`.
@@ -2980,7 +3007,7 @@ impl App {
                         .color(chrome.muted),
                 )
                 .id;
-            ui.horizontal(|ui| {
+            flow_row(ui, |ui| {
                 let browse = ui.button("Browse…");
                 changed |= ui
                     .add(
@@ -2994,8 +3021,11 @@ impl App {
                     self.ask_key_file(id, &edited.key_file);
                 }
             });
-            if let Some(problem) = self.key_file_check(&edited.key_file) {
-                ui.label(RichText::new(problem).color(chrome.warning));
+            if !edited.key_file.trim().is_empty() {
+                // The answer comes later, so its line is kept free. Otherwise the buttons below
+                // would move as somebody goes to click one.
+                let problem = self.key_checks.problem(&edited.key_file, ui.ctx());
+                ui.label(RichText::new(problem.unwrap_or_default()).color(chrome.warning));
             }
             let mut forget_key = false;
             if identity.has_key_passphrase {
@@ -3199,22 +3229,37 @@ impl App {
         self.forget_login(id);
     }
 
-    /// The remembered keys, read again at most every couple of seconds while shown.
-    fn remembered_keys(&mut self) -> Vec<linecon_engine::hostkeys::RememberedKey> {
-        let Some(store) = &self.known_hosts else {
-            return Vec::new();
-        };
-        let fresh = self
-            .host_key_list
-            .as_ref()
-            .is_some_and(|(at, _)| at.elapsed() < Duration::from_secs(2));
-        if !fresh {
-            self.host_key_list = Some((Instant::now(), store.entries()));
+    /// The remembered keys, read again every couple of seconds while shown. They are read away
+    /// from the window, as the disk can be slow to answer: `None` until it has answered once.
+    fn remembered_keys(&mut self) -> Option<Vec<linecon_engine::hostkeys::RememberedKey>> {
+        use std::sync::mpsc::TryRecvError;
+        match self.host_key_read.as_ref().map(|rx| rx.try_recv()) {
+            Some(Ok(list)) => {
+                self.host_key_list = Some(list);
+                self.host_key_read = None;
+                self.host_key_read_at = Some(Instant::now());
+            }
+            Some(Err(TryRecvError::Disconnected)) => {
+                self.host_key_read = None;
+                self.host_key_read_at = Some(Instant::now());
+            }
+            Some(Err(TryRecvError::Empty)) | None => {}
         }
-        self.host_key_list
-            .as_ref()
-            .map(|(_, list)| list.clone())
-            .unwrap_or_default()
+        let fresh = self
+            .host_key_read_at
+            .is_some_and(|at| at.elapsed() < Duration::from_secs(2));
+        if let (Some(store), None, false) = (&self.known_hosts, &self.host_key_read, fresh) {
+            let (tx, rx) = std::sync::mpsc::channel();
+            let (store, ctx) = (store.clone(), self.frame_ctx.clone());
+            self.host_key_read = Some(rx);
+            std::thread::spawn(move || {
+                let _ = tx.send(store.entries());
+                if let Some(ctx) = ctx {
+                    ctx.request_repaint();
+                }
+            });
+        }
+        self.host_key_list.clone()
     }
 
     /// The host keys remembered from earlier connections: every one in the global SSH
@@ -3245,16 +3290,22 @@ impl App {
         let Some(path) = self.known_hosts.as_ref().map(|s| s.path().to_path_buf()) else {
             return;
         };
-        let keys = self.remembered_keys();
+        let read = self.remembered_keys();
         ui.separator();
         ui.label(RichText::new("Remembered host keys").size(13.0));
+        // Until it has answered, it would be wrong to say that there are none.
+        let reading = read.is_none();
+        if reading {
+            ui.label(RichText::new("Reading the known hosts file.").color(chrome.muted));
+        }
+        let keys = read.unwrap_or_default();
         let row = |ui: &mut Ui, key: &linecon_engine::hostkeys::RememberedKey| {
             ui.label(format!("{}:{}", key.host, key.port));
             let fingerprint = key
                 .fingerprint()
                 .unwrap_or_else(|| "fingerprint unknown".to_string());
             ui.label(
-                RichText::new(format!("{} {fingerprint}", key.type_name()))
+                RichText::new(format!("{} {fingerprint}", type_label(&key.key_type)))
                     .monospace()
                     .color(chrome.muted),
             );
@@ -3265,7 +3316,7 @@ impl App {
                 .iter()
                 .filter(|k| k.port == port && k.host.eq_ignore_ascii_case(&host))
                 .collect();
-            if mine.is_empty() {
+            if mine.is_empty() && !reading {
                 ui.label(
                     RichText::new(format!(
                         "No host key is remembered for {host}:{port}. The next connection \
@@ -3281,8 +3332,10 @@ impl App {
                 }
             }
         } else {
-            ui.horizontal(|ui| {
-                ui.label(RichText::new(format!("Kept in {}", path.display())).color(chrome.muted));
+            flow_row(ui, |ui| {
+                let kept = RichText::new(format!("Kept in {}", path.display())).color(chrome.muted);
+                // The path wraps, so a long one is read whole.
+                ui.add(egui::Label::new(kept).wrap());
                 if ui.button("Show in folder").clicked() {
                     self.reveal_selecting(&path);
                 }
@@ -3300,14 +3353,18 @@ impl App {
                 .iter()
                 .filter(|k| {
                     needle.is_empty()
-                        || format!("{}:{}", k.host, k.port)
-                            .to_lowercase()
-                            .contains(&needle)
+                        || [
+                            format!("{}:{}", k.host, k.port).as_str(),
+                            type_label(&k.key_type),
+                            k.type_name(),
+                        ]
+                        .iter()
+                        .any(|text| text.to_lowercase().contains(&needle))
                 })
                 .collect();
-            if keys.is_empty() {
+            if keys.is_empty() && !reading {
                 ui.label(RichText::new("No host keys are remembered yet.").color(chrome.muted));
-            } else if shown.is_empty() {
+            } else if shown.is_empty() && !reading {
                 ui.label(RichText::new("No remembered host matches.").color(chrome.muted));
             }
             for key in shown {
@@ -3396,6 +3453,13 @@ impl App {
         });
     }
 
+    /// Says that a host key could not be saved. The connection it is for goes on without a word.
+    pub(super) fn poll_unsaved_host_key(&mut self) {
+        if let Some(notice) = self.known_hosts.as_ref().and_then(|s| s.take_notice()) {
+            self.error = Some(notice);
+        }
+    }
+
     /// Says what became of each forget that has finished.
     pub(super) fn poll_forgets(&mut self, ctx: &egui::Context) {
         use std::sync::mpsc::TryRecvError;
@@ -3411,9 +3475,14 @@ impl App {
                     Err(std::io::Error::other("it stopped before it was done"))
                 }
             };
-            self.host_key_list = None;
+            // A read still under way can have begun before the forget.
+            self.host_key_read = None;
+            self.host_key_read_at = None;
             match result {
                 Ok(true) => {
+                    if let Some(list) = &mut self.host_key_list {
+                        list.retain(|k| *k != key);
+                    }
                     self.info = Some(format!(
                         "Forgot the host key for {}:{}.",
                         key.host, key.port

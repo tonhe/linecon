@@ -8,6 +8,7 @@ pub mod algorithms;
 pub mod certs;
 mod engine;
 pub mod hostkeys;
+mod key_lookup;
 mod key_save;
 pub mod negotiation;
 pub mod private_files;
