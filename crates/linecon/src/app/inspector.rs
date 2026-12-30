@@ -1423,8 +1423,8 @@ fn ssh_rows(
         o.jump_host = Some(jump.clone());
         changed = true;
     }
-    // The suggestions stay up while the field has focus, and for the click that takes the
-    // focus away from it.
+    // The suggestions stay up while the field or one of them has focus (Tab goes from one to
+    // the next), and for the click that takes the focus away.
     let open_id = field.id.with("jump-suggestions");
     let mut open = ui.data(|d| d.get_temp::<bool>(open_id)).unwrap_or(false);
     if field.has_focus() {
@@ -1433,6 +1433,7 @@ fn ssh_rows(
     if open {
         let typed = jump.trim().to_lowercase();
         let mut picked = None;
+        let mut on_suggestion = false;
         for (label, value) in jump_choices
             .iter()
             .filter(|(label, value)| {
@@ -1440,7 +1441,9 @@ fn ssh_rows(
             })
             .take(6)
         {
-            if ui.selectable_label(false, label).clicked() {
+            let r = ui.selectable_label(false, label);
+            on_suggestion |= r.has_focus();
+            if r.clicked() {
                 picked = Some(value.clone());
             }
         }
@@ -1448,8 +1451,12 @@ fn ssh_rows(
             jump = value;
             o.jump_host = Some(jump.clone());
             changed = true;
+            // The picked row goes away: the keyboard goes back to the field.
+            if on_suggestion {
+                field.request_focus();
+            }
         }
-        if !field.has_focus() && !ui.input(|i| i.pointer.any_down()) {
+        if !field.has_focus() && !on_suggestion && !ui.input(|i| i.pointer.any_down()) {
             open = false;
         }
     }

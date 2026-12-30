@@ -303,6 +303,7 @@
 - Snippet export and program import notices name what was counted and where it went, a failed export names the file and the reason, and the export item is hidden when there are no snippets.
 - Exporting sessions or snippets opens the system save dialog, starting in Downloads with the usual file name. Cancelling writes nothing and shows no message.
 - The Jump host field shows `user@host:port` as its hint, says user and port are optional, and explains a mistake in a sentence.
+- The keyboard reaches the Jump host suggestions: Tab walks them, Enter picks one, and Tab goes on to the rest of the sheet (#916).
 - Tabs shortened to fit keep what tells them apart: a host name shows its first label whole (`core-switch-01` for `core-switch-01.example.net`), and other long names lose their middle, so the end still shows (#291).
 - Import errors name the file, not its whole path (the path is in the tooltip), and a file nothing can import says what can be. A .json file that is not a colour scheme says which colour was missing or that it is not valid JSON. Several files dropped together get one report that names every file that failed. An SSH config with only wildcard entries says so. Import errors have a Dismiss button and go by themselves after 30 seconds (#190 to #194, #196).
 - File, Import… opens a file chooser for anything a drop can import, and several files can be picked at once. Find or Connect has the same item ("Import from a file…"). On Windows, File also has Import PuTTY Sessions and Import KiTTY Sessions, from the registry (#232, #234).

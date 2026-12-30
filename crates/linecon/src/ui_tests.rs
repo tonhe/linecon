@@ -24986,3 +24986,47 @@ fn every_tab_stop_in_the_sidebar_is_a_control_with_a_name() {
         assert!(reached_the_end, "{what}: Tab did not get past the sidebar");
     }
 }
+
+/// Tab from the jump host field goes into its suggestions, Enter picks one, and Tab goes on
+/// through the rest of the sheet to Done.
+#[test]
+fn tab_walks_the_jump_host_suggestions_and_goes_on_to_done() {
+    let mut s = sample();
+    let id = s.core_sw;
+    s.app
+        .config
+        .add_session(None, "bastion", target("bastion.example"))
+        .unwrap();
+    s.app.inspect(id);
+    let mut h = harness(s.app);
+    h.run_steps(3);
+    h.get_all_by_label("SSH").next().unwrap().click();
+    h.run_steps(3);
+    h.get_by_label("Jump host").click();
+    h.run_steps(2);
+    h.get_by_label("Jump host").type_text("bas");
+    h.run_steps(3);
+    let first = tab_through(&mut h, false, 1);
+    assert!(first[0].starts_with("bastion ("), "Tab went to {first:?}");
+    press_with(&mut h, egui::Modifiers::NONE, egui::Key::Enter);
+    h.run_steps(3);
+    let jump = h
+        .state()
+        .config
+        .session(id)
+        .unwrap()
+        .settings
+        .jump_host
+        .clone();
+    assert!(
+        jump.as_deref()
+            .is_some_and(|j| j.contains("bastion.example")),
+        "nothing picked: {jump:?}"
+    );
+    assert_eq!(focused_name(&h), "Jump host", "after picking");
+    let walk = tab_through(&mut h, false, 6);
+    assert!(
+        walk.iter().any(|n| n == "Done"),
+        "Done is not reached: {walk:?}"
+    );
+}
