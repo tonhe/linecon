@@ -195,16 +195,21 @@ pub fn apply(ctx: &egui::Context, theme: &Theme) {
     visuals.window_corner_radius = CornerRadius::same(10);
     visuals.menu_corner_radius = CornerRadius::same(8);
     visuals.override_text_color = Some(chrome.text);
-    if theme.light {
-        // Left alone, faint text is the text at 60%, which is hard to read on a light theme.
-        // It stays fainter than muted text, so a shortcut doesn't look like part of its label.
-        visuals.weak_text_color = Some(readable(
-            mix(theme.background, theme.foreground, 0.60),
-            &[visuals.panel_fill, visuals.window_fill, chrome.sidebar],
-            4.5,
-            true,
-        ));
-    }
+    // The toolkit's faint text is the text at 60%, which is hard to read on many themes, so it
+    // gets as much of the text as it needs. It stays see-through, so it also gains on the row
+    // under the pointer, and fainter than muted text, so a shortcut doesn't look like part of
+    // its label.
+    let backgrounds = [visuals.panel_fill, visuals.window_fill, chrome.sidebar];
+    let usual = (visuals.weak_text_alpha * 100.0).round() as u8;
+    let readable_faint = (usual..=100)
+        .map(|percent| chrome.text.gamma_multiply(f32::from(percent) / 100.0))
+        .find(|faint| {
+            backgrounds
+                .iter()
+                .all(|b| contrast(b.blend(*faint), *b) >= 4.5)
+        });
+    // On a mid-grey background even the full text can fall short. It is still the best there is.
+    visuals.weak_text_color = Some(readable_faint.unwrap_or(chrome.text));
     visuals.selection.bg_fill = chrome.selected;
     visuals.selection.stroke = Stroke::new(1.0, chrome.accent);
     visuals.hyperlink_color = chrome.accent;
@@ -461,9 +466,9 @@ mod main_button_tests {
     /// The toolkit's faint text is the shortcut beside a menu item, a field's hint and the
     /// small notes.
     #[test]
-    fn faint_text_is_readable_in_light_themes() {
+    fn faint_text_is_readable_in_every_theme() {
         let mut low = Vec::new();
-        for theme in crate::themes::builtin().into_iter().filter(|t| t.light) {
+        for theme in crate::themes::builtin() {
             let ctx = egui::Context::default();
             apply(&ctx, &theme);
             let visuals = ctx.global_style().visuals.clone();
@@ -484,9 +489,9 @@ mod main_button_tests {
 
     /// Faint text still has to look fainter than a label, and what is disabled fainter again.
     #[test]
-    fn labels_faint_text_and_disabled_items_look_different_in_light_themes() {
+    fn labels_faint_text_and_disabled_items_look_different_in_every_theme() {
         let mut close = Vec::new();
-        for theme in crate::themes::builtin().into_iter().filter(|t| t.light) {
+        for theme in crate::themes::builtin() {
             let ctx = egui::Context::default();
             apply(&ctx, &theme);
             let visuals = ctx.global_style().visuals.clone();
@@ -513,15 +518,67 @@ mod main_button_tests {
         assert!(close.is_empty(), "too alike:\n{}", close.join("\n"));
     }
 
+    /// The row under the pointer has its own background, and must not lose what a menu gains.
     #[test]
-    fn dark_themes_keep_the_toolkits_faint_text() {
-        for theme in crate::themes::builtin().into_iter().filter(|t| !t.light) {
+    fn faint_text_on_the_row_under_the_pointer_is_never_fainter_than_the_toolkits() {
+        let mut low = Vec::new();
+        for theme in crate::themes::builtin() {
             let ctx = egui::Context::default();
             apply(&ctx, &theme);
             let visuals = ctx.global_style().visuals.clone();
+            let row = visuals.widgets.hovered.weak_bg_fill;
             let usual = visuals.text_color().gamma_multiply(visuals.weak_text_alpha);
-            assert_eq!(visuals.weak_text_color(), usual, "{}", theme.name);
+            let before = contrast(over(usual, row), row);
+            let got = contrast(over(visuals.weak_text_color(), row), row);
+            if got < before {
+                low.push(format!("{}: {got:.2}, was {before:.2}", theme.name));
+            }
         }
+        assert!(low.is_empty(), "fainter:\n{}", low.join("\n"));
+    }
+
+    /// On a mid-grey background even white or black text can stay under the mark, so nothing may
+    /// be taken off it.
+    #[test]
+    fn faint_text_that_cannot_be_readable_gets_the_full_text_colour() {
+        let mut faint = Vec::new();
+        for (light, grey, text) in [(false, 128, 255), (true, 110, 0)] {
+            let mut theme = crate::themes::builtin()
+                .into_iter()
+                .find(|t| t.light == light)
+                .expect("a theme of each kind");
+            theme.background = Rgb8(grey, grey, grey);
+            theme.foreground = Rgb8(text, text, text);
+            let ctx = egui::Context::default();
+            apply(&ctx, &theme);
+            let visuals = ctx.global_style().visuals.clone();
+            let full = visuals.text_color();
+            assert!(contrast(full, visuals.panel_fill) < 4.5, "light {light}");
+            if visuals.weak_text_color() != full {
+                faint.push(format!("light {light}: {:?}", visuals.weak_text_color()));
+            }
+        }
+        assert!(
+            faint.is_empty(),
+            "weaker than the text:\n{}",
+            faint.join("\n")
+        );
+    }
+
+    /// A theme whose faint text already reads well keeps it as it is.
+    #[test]
+    fn faint_text_that_is_readable_already_is_left_alone() {
+        let mut theme = crate::themes::builtin()
+            .into_iter()
+            .find(|t| !t.light)
+            .expect("a dark theme");
+        theme.background = Rgb8(0, 0, 0);
+        theme.foreground = Rgb8(255, 255, 255);
+        let ctx = egui::Context::default();
+        apply(&ctx, &theme);
+        let visuals = ctx.global_style().visuals.clone();
+        let usual = visuals.text_color().gamma_multiply(visuals.weak_text_alpha);
+        assert_eq!(visuals.weak_text_color(), usual);
     }
 
     #[test]
