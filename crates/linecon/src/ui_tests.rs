@@ -10806,6 +10806,47 @@ fn the_open_button_never_opens_a_file() {
     assert_eq!(revealed, None, "a file must not be opened");
 }
 
+/// The answer about the log folder comes and goes on its own, as a drive drops and returns.
+/// The keyboard stays in the field below it when the line appears or leaves.
+#[test]
+fn the_keyboard_stays_when_the_log_folder_warning_comes_and_goes() {
+    let dir = std::env::temp_dir().join(format!("linecon-warning-focus-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    let path = dir.join("logs");
+    std::fs::write(&path, b"x").unwrap();
+    let mut app = App::new(location());
+    app.inspect_root_for_test();
+    app.set_root_log_dir_for_test(path.to_str().unwrap());
+    let mut h = harness(app);
+    h.run_steps(3);
+    h.get_by_label("Logging").click();
+    h.run_steps(3);
+    // The check runs on a thread and is asked again after ten seconds of the window's time.
+    let until = |h: &mut Harness<'static, App>, shown: bool| {
+        for _ in 0..500 {
+            if h.query_by_label_contains("is not a folder").is_some() == shown {
+                h.run_steps(3);
+                return;
+            }
+            h.step();
+            std::thread::sleep(std::time::Duration::from_millis(5));
+        }
+        panic!("the warning never became shown={shown}");
+    };
+    until(&mut h, true);
+    h.get_by_label("File name").click();
+    h.run_steps(3);
+    assert_eq!(focused_name(&h), "File name");
+    std::fs::remove_file(&path).unwrap();
+    until(&mut h, false);
+    assert_eq!(focused_name(&h), "File name", "the warning left");
+    std::fs::write(&path, b"x").unwrap();
+    until(&mut h, true);
+    let _ = std::fs::remove_dir_all(&dir);
+    assert_eq!(focused_name(&h), "File name", "the warning came back");
+}
+
 /// The folder check touches the disk, so it runs off the UI thread and once per path.
 #[test]
 fn the_log_folder_check_runs_in_the_background_once_per_path() {

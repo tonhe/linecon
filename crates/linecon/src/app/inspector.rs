@@ -1186,8 +1186,13 @@ fn log_folder_row(
     // The whole path, wrapped, so a long one is never cut off by the field.
     ui.add(egui::Label::new(RichText::new(shown).size(12.0).weak()).wrap());
     let id = egui::Id::unique("linecon-log-folder-problem");
-    if let Some(problem) = cached_log_folder_problem(ui.ctx(), id, shown, log_folder_problem) {
-        ui.label(RichText::new(problem).size(12.0).color(chrome.danger));
+    // The answer comes and goes on its own. Without it the line's id is still taken, so the
+    // rows below keep theirs, and the keyboard with them.
+    match cached_log_folder_problem(ui.ctx(), id, shown, log_folder_problem) {
+        Some(problem) => {
+            ui.label(RichText::new(problem).size(12.0).color(chrome.danger));
+        }
+        None => ui.skip_ahead_auto_ids(1),
     }
     changed
 }
