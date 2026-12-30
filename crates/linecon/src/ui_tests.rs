@@ -14429,6 +14429,99 @@ fn exporting_sessions_writes_to_the_path_the_save_dialog_answers() {
     std::fs::remove_dir_all(dir).unwrap();
 }
 
+/// The export ran out of room part way. A file size limit stands in for the full disk, in a
+/// process of its own because it holds for the whole process.
+#[cfg(unix)]
+#[test]
+fn an_export_that_runs_out_of_room_keeps_the_file_it_was_replacing() {
+    const DIR: &str = "LINECON_TEST_EXPORT_DIR";
+    let sessions = "sessions.toml";
+    let snippets = "snippets.toml";
+    if let Some(dir) = std::env::var_os(DIR).map(std::path::PathBuf::from) {
+        let mut app = App::new(location());
+        for i in 0..2000 {
+            let name = format!("sw{i}");
+            app.config
+                .add_session(None, &name, target("10.20.0.2"))
+                .unwrap();
+        }
+        app.choose_export_path_for_test(&dir.join(sessions));
+        app.export_sessions_for_test(false);
+        let error = app.error_for_test().expect("the export fails").to_string();
+        assert!(error.starts_with("Could not export: "), "{error}");
+        let many = (0..2000).map(|i| snippet(&format!("snippet {i}")));
+        app.import_snippets_for_test(many.collect());
+        app.export_snippets_to_for_test(&dir.join(snippets));
+        let error = app.error_for_test().unwrap().to_string();
+        assert!(
+            error.starts_with("Could not export snippets to "),
+            "{error}"
+        );
+        return;
+    }
+    let dir = std::env::temp_dir().join(format!("linecon-export-full-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    for name in [sessions, snippets] {
+        std::fs::write(dir.join(name), "last month's export").unwrap();
+    }
+    let out = std::process::Command::new("sh")
+        .args(["-c", "trap '' XFSZ; ulimit -f 32; exec \"$0\" \"$@\""])
+        .arg(std::env::current_exe().unwrap())
+        .args([
+            "--exact",
+            "ui_tests::an_export_that_runs_out_of_room_keeps_the_file_it_was_replacing",
+        ])
+        .env(DIR, &dir)
+        .output()
+        .unwrap();
+    let said = String::from_utf8_lossy(&out.stdout);
+    assert!(out.status.success(), "{said}");
+    assert!(said.contains("1 passed"), "{said}");
+    for name in [sessions, snippets] {
+        assert_eq!(
+            std::fs::read_to_string(dir.join(name)).unwrap(),
+            "last month's export",
+            "{name}"
+        );
+    }
+    let left = std::fs::read_dir(&dir).unwrap().count();
+    assert_eq!(left, 2, "nothing half written is left behind");
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+/// Replacing the file must not change who can read it, or turn a link into a plain file.
+#[cfg(unix)]
+#[test]
+fn an_export_over_a_link_writes_the_linked_file_and_keeps_its_permissions() {
+    use std::os::unix::fs::PermissionsExt;
+    let dir = std::env::temp_dir().join(format!("linecon-export-link-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let real = dir.join("real.toml");
+    let link = dir.join("link.toml");
+    std::fs::write(&real, "old").unwrap();
+    std::fs::set_permissions(&real, std::fs::Permissions::from_mode(0o640)).unwrap();
+    std::os::unix::fs::symlink(&real, &link).unwrap();
+    let mut app = App::new(location());
+    app.import_snippets_for_test(vec![snippet("a")]);
+    app.export_snippets_to_for_test(&link);
+    assert_eq!(app.error_for_test(), None);
+    assert!(std::fs::symlink_metadata(&link).unwrap().is_symlink());
+    assert_ne!(std::fs::read_to_string(&real).unwrap(), "old");
+    let mode = std::fs::metadata(&real).unwrap().permissions().mode();
+    assert_eq!(mode & 0o777, 0o640);
+
+    std::fs::set_permissions(&real, std::fs::Permissions::from_mode(0o440)).unwrap();
+    let before = std::fs::read(&real).unwrap();
+    app.import_snippets_for_test(vec![snippet("b")]);
+    // Root may write anywhere, so only a normal user is refused.
+    if std::fs::OpenOptions::new().write(true).open(&real).is_err() {
+        app.export_snippets_to_for_test(&link);
+        assert!(app.error_for_test().is_some(), "a read-only file is kept");
+        assert_eq!(std::fs::read(&real).unwrap(), before);
+    }
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
 #[test]
 fn cancelling_the_export_dialog_writes_nothing_and_says_nothing() {
     let mut app = App::new(location());
