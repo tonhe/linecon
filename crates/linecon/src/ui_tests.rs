@@ -18624,6 +18624,58 @@ fn removing_a_scheme_from_the_keyboard_keeps_it_in_the_list() {
     let _ = std::fs::remove_dir_all(dir);
 }
 
+/// Saving a password with Enter, and forgetting it again, both keep the keyboard on that line.
+#[test]
+fn saving_and_forgetting_a_password_from_the_keyboard_keeps_it_there() {
+    let mut h = typed_password_form();
+    h.get_by_role(egui::accesskit::Role::PasswordInput).focus();
+    h.run_steps(3);
+    press_with(&mut h, egui::Modifiers::NONE, egui::Key::Enter);
+    assert_eq!(focused_name(&h), "Forget");
+    press_with(&mut h, egui::Modifiers::NONE, egui::Key::Enter);
+    assert!(h.query_by_label("Forget").is_none());
+    assert_eq!(focused_name(&h), "Password");
+}
+
+/// Forgetting a key passphrase takes its line away, and the box below it gets the keyboard.
+#[test]
+fn forgetting_a_key_passphrase_from_the_keyboard_moves_to_the_agent_box() {
+    let (mut h, _) = login_form_harness(true, true, false);
+    press_button_by_keyboard(&mut h, "Forget passphrase");
+    assert!(h.query_by_label("Forget passphrase").is_none());
+    assert_eq!(focused_name(&h), "Use SSH agent");
+}
+
+/// With saved passwords locked, the keyboard goes to the question first and back to the form after.
+#[test]
+fn forgetting_while_locked_from_the_keyboard_comes_back_to_the_form() {
+    for (button, after) in [
+        ("Forget", "Password"),
+        ("Forget passphrase", "Use SSH agent"),
+    ] {
+        let (mut h, _) = login_form_harness(true, true, true);
+        press_button_by_keyboard(&mut h, button);
+        assert!(h.state().unlock_open_for_test());
+        unlock_with_right(&mut h);
+        h.run_steps(4);
+        assert!(h.query_by_label(button).is_none());
+        assert_eq!(focused_name(&h), after, "after {button}");
+    }
+}
+
+/// Cancelling that question leaves the secret saved, and the keyboard on its button.
+#[test]
+fn cancelling_the_unlock_goes_back_to_the_forget_button() {
+    for button in ["Forget", "Forget passphrase"] {
+        let (mut h, _) = login_form_harness(true, true, true);
+        press_button_by_keyboard(&mut h, button);
+        assert!(h.state().unlock_open_for_test());
+        press_with(&mut h, egui::Modifiers::NONE, egui::Key::Escape);
+        assert!(!h.state().unlock_open_for_test());
+        assert_eq!(focused_name(&h), button);
+    }
+}
+
 /// One in use asks first and says how many. Removing it sends them back to what they inherit.
 #[test]
 fn removing_a_scheme_in_use_asks_and_falls_back_to_the_default() {

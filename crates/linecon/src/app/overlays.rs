@@ -1448,6 +1448,9 @@ impl App {
                 m.surrender_focus(egui::Id::unique("linecon-unlock-input"));
                 m.surrender_focus(egui::Id::unique("linecon-unlock-repeat"));
             });
+            if self.secret_focus.is_some() {
+                ctx.request_repaint();
+            }
             let unlocked = !self.vault.lock().unwrap().is_locked();
             if unlocked {
                 for key in std::mem::take(&mut self.stale_key_passphrases) {

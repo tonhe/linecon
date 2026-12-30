@@ -724,6 +724,8 @@ pub struct App {
     stale_key_passphrases: Vec<String>,
     /// Passwords being typed into identity forms, by identity.
     password_drafts: HashMap<Id, Zeroizing<String>>,
+    /// The login whose saved secret was just saved or forgotten from the keyboard, and which one.
+    secret_focus: Option<(Id, inspector::SecretLine)>,
     error: Option<String>,
     /// More about `error` for its tooltip, such as a file's whole path, kept with the message
     /// it belongs to so a later error does not show it.
@@ -1398,6 +1400,7 @@ impl App {
             focus_new_login: None,
             stale_key_passphrases: Vec::new(),
             password_drafts: HashMap::new(),
+            secret_focus: None,
         };
         let remembered = remembered::load(&app.location);
         app.restore_remembered(remembered);

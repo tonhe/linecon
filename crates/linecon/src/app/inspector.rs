@@ -1931,6 +1931,13 @@ pub(super) enum SchemeFocus {
     Keep,
 }
 
+/// The line of a saved secret in a login's form.
+#[derive(PartialEq)]
+pub(super) enum SecretLine {
+    Password,
+    KeyPassphrase,
+}
+
 /// Gives `response` the keyboard and brings it into view, if `wanted`.
 fn focus_if(response: &egui::Response, wanted: bool) {
     if wanted {
@@ -3104,6 +3111,14 @@ impl App {
                 let problem = self.key_checks.problem(&edited.key_file, ui.ctx());
                 ui.label(RichText::new(problem.unwrap_or_default()).color(chrome.warning));
             }
+            // A saved secret's line changes once it is saved or forgotten, so what is there by then
+            // gets the keyboard. A question about the vault's passphrase comes first.
+            let focus = if self.unlock.is_none() {
+                self.secret_focus.take_if(|(login, _)| *login == id)
+            } else {
+                None
+            };
+            let focus = focus.map(|(_, line)| line);
             let mut forget_key = false;
             if identity.has_key_passphrase {
                 ui.horizontal(|ui| {
@@ -3112,12 +3127,21 @@ impl App {
                         RichText::new(format!("Key passphrase saved in {location}"))
                             .color(chrome.success),
                     );
-                    forget_key = ui.button("Forget passphrase").clicked();
+                    let button = ui.button("Forget passphrase");
+                    focus_if(&button, focus == Some(SecretLine::KeyPassphrase));
+                    forget_key = button.clicked();
+                    if forget_key && button.has_focus() {
+                        self.secret_focus = Some((id, SecretLine::KeyPassphrase));
+                    }
                 });
             }
-            changed |= ui
-                .checkbox(&mut edited.use_agent, "Use SSH agent")
-                .changed();
+            let agent = ui.checkbox(&mut edited.use_agent, "Use SSH agent");
+            // Its line goes with the passphrase, and this is the next thing below it.
+            focus_if(
+                &agent,
+                focus == Some(SecretLine::KeyPassphrase) && !identity.has_key_passphrase,
+            );
+            changed |= agent.changed();
             let label = ui
                 .label(RichText::new("Password").size(12.0).color(chrome.muted))
                 .id;
@@ -3126,7 +3150,12 @@ impl App {
                 ui.horizontal(|ui| {
                     let location = self.vault.lock().unwrap().location();
                     ui.label(RichText::new(format!("Saved in {location}")).color(chrome.success));
-                    forget = ui.button("Forget").clicked();
+                    let button = ui.button("Forget");
+                    focus_if(&button, focus == Some(SecretLine::Password));
+                    forget = button.clicked();
+                    if forget && button.has_focus() {
+                        self.secret_focus = Some((id, SecretLine::Password));
+                    }
                 });
             } else {
                 let draft = self.password_drafts.entry(id).or_default();
@@ -3138,6 +3167,7 @@ impl App {
                             .desired_width(f32::INFINITY),
                     )
                     .labelled_by(label);
+                focus_if(&response, focus == Some(SecretLine::Password));
                 let enter = response.lost_focus() && ui.input(|i| i.key_pressed(Key::Enter));
                 let can_save = !draft.is_empty();
                 let mut save = egui::Button::new("Save password");
@@ -3145,17 +3175,27 @@ impl App {
                     save = save.fill(chrome.accent);
                 }
                 let pressed = ui.horizontal(|ui| {
-                    let pressed = ui.add_enabled(can_save, save).clicked();
+                    let button = ui.add_enabled(can_save, save);
+                    let pressed = button.clicked();
+                    if pressed && button.has_focus() {
+                        self.secret_focus = Some((id, SecretLine::Password));
+                    }
                     if can_save {
                         ui.label(RichText::new("Not saved yet").color(chrome.warning));
                     }
                     pressed
                 });
+                if enter && can_save {
+                    self.secret_focus = Some((id, SecretLine::Password));
+                }
                 if pressed.inner || (enter && can_save) {
                     if let Some(password) = self.password_drafts.remove(&id) {
                         self.save_password(id, password, None);
                     }
                 }
+            }
+            if self.secret_focus.is_some() {
+                ui.ctx().request_repaint();
             }
             if forget {
                 if self.vault.lock().unwrap().is_locked() {
