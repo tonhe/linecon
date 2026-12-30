@@ -25628,6 +25628,123 @@ fn a_typed_baud_rate_is_kept_when_another_section_is_clicked() {
     assert_eq!(h.state().settings_section_for_test(), "Terminal");
 }
 
+/// The global settings' Terminal section, with 5000 lines of scrollback set.
+fn number_harness() -> Harness<'static, App> {
+    let mut s = sample();
+    s.app.config.settings.scrollback_lines = Some(5000);
+    s.app.inspect_root_for_test();
+    let mut h = harness(s.app);
+    h.run_steps(3);
+    h.get_by_label("Terminal").click();
+    h.run_steps(3);
+    h
+}
+
+fn number_box<'a>(h: &'a Harness<'static, App>, label: &'a str) -> egui_kittest::Node<'a> {
+    row_control(h, egui::accesskit::Role::SpinButton, label)
+}
+
+/// Clicks a number box and replaces what it holds, one key at a time.
+fn type_number(h: &mut Harness<'static, App>, label: &str, text: &str) {
+    number_box(h, label).click();
+    h.run_steps(2);
+    h.key_press_modifiers(egui::Modifiers::COMMAND, egui::Key::A);
+    h.key_press(egui::Key::Backspace);
+    h.run_steps(1);
+    for c in text.chars() {
+        h.event(egui::Event::Text(c.to_string()));
+        h.run_steps(1);
+    }
+}
+
+#[test]
+fn an_emptied_number_box_goes_back_to_the_number_it_had() {
+    let mut h = number_harness();
+    number_box(&h, "Scrollback lines").click();
+    h.run_steps(2);
+    h.key_press(egui::Key::End);
+    for _ in 0..4 {
+        h.key_press(egui::Key::Backspace);
+        h.run_steps(1);
+    }
+    h.key_press(egui::Key::Tab);
+    h.run_steps(3);
+    assert_eq!(
+        h.state().config_for_test().settings.scrollback_lines,
+        Some(5000)
+    );
+}
+
+#[test]
+fn a_number_is_not_applied_while_it_is_being_typed() {
+    let mut h = number_harness();
+    let before = h.state().config_for_test().settings.font_size;
+    type_number(&mut h, "Font size", "1");
+    assert_eq!(h.state().config_for_test().settings.font_size, before);
+    h.event(egui::Event::Text("6".into()));
+    h.run_steps(1);
+    h.key_press(egui::Key::Enter);
+    h.run_steps(3);
+    assert_eq!(h.state().config_for_test().settings.font_size, Some(16));
+}
+
+#[test]
+fn a_typed_number_is_kept_however_it_is_left() {
+    type Leave = fn(&mut Harness<'static, App>);
+    let ways: [(&str, Leave); 6] = [
+        ("Tab", |h| h.key_press(egui::Key::Tab)),
+        ("Enter", |h| h.key_press(egui::Key::Enter)),
+        ("Escape", |h| h.key_press(egui::Key::Escape)),
+        ("Close settings", |h| {
+            h.get_by_label("Close settings").click();
+        }),
+        ("Done", |h| h.get_by_label("Done").click()),
+        ("Connection", |h| h.get_by_label("Connection").click()),
+    ];
+    let mut lost = Vec::new();
+    for (way, leave) in ways {
+        let mut h = number_harness();
+        type_number(&mut h, "Scrollback lines", "7000");
+        leave(&mut h);
+        h.run_steps(4);
+        let stored = h.state().config_for_test().settings.scrollback_lines;
+        if stored != Some(7000) {
+            lost.push((way, stored));
+        }
+    }
+    assert!(lost.is_empty(), "{lost:?}");
+}
+
+#[test]
+fn a_typed_number_is_kept_when_the_window_is_closed() {
+    let mut h = number_harness();
+    type_number(&mut h, "Scrollback lines", "7000");
+    h.input_mut()
+        .viewports
+        .get_mut(&egui::ViewportId::ROOT)
+        .unwrap()
+        .events
+        .push(egui::ViewportEvent::Close);
+    h.run_steps(1);
+    assert_eq!(
+        h.state().config_for_test().settings.scrollback_lines,
+        Some(7000)
+    );
+}
+
+#[test]
+fn dragging_still_changes_a_number_at_once() {
+    let mut h = number_harness();
+    let from = number_box(&h, "Scrollback lines").rect().center();
+    h.drag_at(from);
+    h.run_steps(1);
+    h.hover_at(from + egui::vec2(60.0, 0.0));
+    h.run_steps(1);
+    assert!(h.state().config_for_test().settings.scrollback_lines > Some(5000));
+    h.drop_at(from + egui::vec2(60.0, 0.0));
+    h.run_steps(3);
+}
+
 #[test]
 fn enter_in_the_port_forwards_box_starts_a_second_forward() {
     let mut s = sample();

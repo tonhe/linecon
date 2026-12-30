@@ -162,6 +162,18 @@ impl App {
         // Read first: the modal takes Escape for itself. A list that is open gets it instead.
         let list_open = egui::Popup::is_any_open(ctx);
         let escape = !list_open && ctx.input(|i| i.key_pressed(Key::Escape));
+        if escape {
+            super::inspector::keep_typed_number(ctx);
+        }
+        // Quitting: a box that saves when it loses the keyboard loses it now, while it can
+        // still be drawn.
+        if ctx.input(|i| i.viewport().close_requested()) {
+            ctx.memory_mut(|m| {
+                if let Some(held) = m.focused() {
+                    m.surrender_focus(held);
+                }
+            });
+        }
         // The sheet keeps its margin inside the part of the window below the menus.
         let screen = super::overlays::below_menus(ctx);
         let size = vec2(
