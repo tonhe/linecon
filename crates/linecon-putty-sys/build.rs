@@ -43,7 +43,7 @@ fn names(object: &[u8], symbol: &str) -> bool {
 }
 
 /// Fails the build unless every call in `renamed` was really renamed. A PuTTY update that moves
-/// one would otherwise quietly bring back the lookups and file reads that hold up every session.
+/// one would otherwise quietly bring back the waits that hold up every session.
 fn check_renamed(build: &Path, stem: &str, renamed: &[(&str, &str)]) {
     let mut found = Vec::new();
     objects(build, stem, &mut found);
@@ -157,12 +157,27 @@ fn main() {
             ("rsa1_load_f", "linecon_rsa1_load"),
         ],
     );
-    if windows {
+    for (stem, query) in [
+        ("login1", "linecon_agent_login_query"),
+        ("userauth2-client", "linecon_agent_login_query"),
+        ("agentf", "linecon_agent_forward_query"),
+    ] {
         check_renamed(
             &build,
-            "network",
-            &[("win_strerror", "linecon_win_error_text")],
+            stem,
+            &[
+                ("agent_query", query),
+                ("agent_cancel_query", "linecon_agent_cancel"),
+            ],
         );
+    }
+    if windows {
+        for stem in ["connection1-client", "connection2-client"] {
+            check_renamed(&build, stem, &[("agent_connect", "linecon_agent_connect")]);
+        }
+        for stem in ["network", "named-pipe-client"] {
+            check_renamed(&build, stem, &[("win_strerror", "linecon_win_error_text")]);
+        }
     }
 
     // PuTTY puts some libraries in subdirectories, and multi-config generators
@@ -207,6 +222,9 @@ fn main() {
         .file("shim/shim_storage.c")
         .file("shim/forward_lookup.c")
         .file("shim/key_load.c")
+        .file("shim/agent_query.c")
+        .file("shim/agent_query_unix.c")
+        .file("shim/agent_query_win.c")
         .file(putty.join("stubs/no-lineedit.c"))
         // Reading OpenSSH key files. Plink does not need it, so its build leaves it out.
         .file(putty.join("import.c"))
