@@ -69,6 +69,18 @@ impl App {
         tab.layout.split(focused, new, false);
     }
 
+    /// The same, with the new pane below the focused one.
+    pub fn split_demo_below(&mut self, name: &str, output: &[u8]) {
+        let focused = self.focused_pane().unwrap();
+        let mut spec = self.panes[&focused].pane.spec.clone();
+        spec.name = name.to_string();
+        let pane = Pane::offline(spec, Arc::new(|| {}));
+        pane.shared.core.lock().unwrap().feed(output);
+        let new = self.add_pane(pane);
+        let tab = self.current_tab_mut().expect("a tab in front");
+        tab.layout.split(focused, new, true);
+    }
+
     /// Where pane `pane` drew its terminal last frame.
     pub fn terminal_rect_for_test(&self, ctx: &egui::Context, pane: PaneId) -> Option<egui::Rect> {
         ctx.read_response(super::terminal_id(pane)).map(|r| r.rect)
