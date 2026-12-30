@@ -1254,8 +1254,11 @@ impl App {
                     if delete.clicked() {
                         actions.push(TreeAction::Delete(id));
                     }
-                    // Enter takes the harmless answer.
-                    if ui.memory(|m| m.focused().is_none()) {
+                    // Enter takes the harmless answer. Tab leaves nothing focused for a moment
+                    // on its way to the next button.
+                    if ui.memory(|m| m.focused().is_none())
+                        && !ui.input(|i| i.key_pressed(Key::Tab))
+                    {
                         keep.request_focus();
                     }
                     if keep.clicked() || keep_key {
@@ -1284,7 +1287,7 @@ impl App {
                     actions.push(TreeAction::ConnectAllNow(id));
                 }
                 // Enter takes the harmless answer.
-                if ui.memory(|m| m.focused().is_none()) {
+                if ui.memory(|m| m.focused().is_none()) && !ui.input(|i| i.key_pressed(Key::Tab)) {
                     cancel.request_focus();
                 }
                 if cancel.clicked() || keep_key {
