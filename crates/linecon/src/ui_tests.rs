@@ -4349,6 +4349,80 @@ fn a_failed_save_is_tried_again() {
     assert!(saved.contains("kept"));
 }
 
+/// With nothing happening in the window, the app itself has to ask for the frame that tries
+/// the save again.
+#[test]
+fn a_failed_save_is_tried_again_while_the_window_is_idle() {
+    use std::time::{Duration, Instant};
+    let (mut app, place) = app_that_cannot_save();
+    app.save_for_test();
+    assert!(app.save_error_for_test().is_some());
+    std::fs::remove_dir_all(place.config_file()).unwrap();
+    let mut h = harness(app);
+    let deadline = Instant::now() + Duration::from_secs(30);
+    for frames in 0.. {
+        assert!(frames < 100, "the window redraws nonstop while it waits");
+        h.step();
+        if !h.state().is_dirty_for_test() {
+            break;
+        }
+        assert!(Instant::now() < deadline, "the save was never tried again");
+        // Draws only when asked to, as a window left alone does.
+        let next = h.output().viewport_output[&egui::ViewportId::ROOT].repaint_delay;
+        assert!(
+            next < Duration::from_secs(60),
+            "the window went idle with a change that is not saved"
+        );
+        std::thread::sleep(next);
+    }
+    // The saver asks for a frame of its own once the file is written.
+    while h.state().save_error_for_test().is_some() {
+        assert!(Instant::now() < deadline, "the save did not finish");
+        std::thread::sleep(Duration::from_millis(5));
+        h.step();
+    }
+    let saved = std::fs::read_to_string(place.config_file()).unwrap();
+    assert!(saved.contains("lab-sw9"));
+}
+
+/// The same with the window minimized, when only the app's logic runs.
+#[test]
+fn a_failed_save_is_tried_again_while_the_window_is_minimized() {
+    use std::sync::{Arc, Mutex};
+    use std::time::{Duration, Instant};
+    let (mut app, place) = app_that_cannot_save();
+    app.save_for_test();
+    assert!(app.save_error_for_test().is_some());
+    std::fs::remove_dir_all(place.config_file()).unwrap();
+    let mut h = harness(app);
+    h.run_steps(3);
+    let asked = Arc::new(Mutex::new(Duration::MAX));
+    let heard = asked.clone();
+    h.ctx.set_request_repaint_callback(move |info| {
+        let mut soonest = heard.lock().unwrap();
+        *soonest = info.delay.min(*soonest);
+    });
+    let deadline = Instant::now() + Duration::from_secs(30);
+    for ticks in 0.. {
+        assert!(ticks < 100, "the window wakes nonstop while it waits");
+        *asked.lock().unwrap() = Duration::MAX;
+        tick_minimized(&mut h, Vec::new());
+        if !h.state().is_dirty_for_test() {
+            break;
+        }
+        assert!(Instant::now() < deadline, "the save was never tried again");
+        let next = *asked.lock().unwrap();
+        assert!(
+            next < Duration::from_secs(60),
+            "the window went idle with a change that is not saved"
+        );
+        std::thread::sleep(next);
+    }
+    h.state_mut().wait_for_save_for_test();
+    let saved = std::fs::read_to_string(place.config_file()).unwrap();
+    assert!(saved.contains("lab-sw9"));
+}
+
 /// An app whose settings cannot be written, with a change waiting to be saved.
 fn app_that_cannot_save() -> (App, ConfigLocation) {
     let place = location();
