@@ -363,15 +363,37 @@ macro_rules! number_row {
             $changed = true;
         }
         let mut value = $over.unwrap_or($resolved.value);
-        if $ui
-            .add(egui::DragValue::new(&mut value).range($range))
-            .labelled_by(header.label)
-            .changed()
-        {
+        // Typed text is applied when the box is left, not at each key: 14 would pass
+        // through 1, and an emptied box would keep whatever it passed through last.
+        let drag = egui::DragValue::new(&mut value)
+            .range($range)
+            .update_while_editing(false);
+        let response = $ui.add(drag).labelled_by(header.label);
+        if response.has_focus() {
+            let pass = $ui.ctx().cumulative_pass_nr();
+            $ui.data_mut(|d| d.insert_temp(number_box_key(), pass));
+        }
+        if response.changed() {
             $over = Some(value);
             $changed = true;
         }
     }};
+}
+
+/// Where the last pass in which a number box had the keyboard is remembered.
+fn number_box_key() -> egui::Id {
+    egui::Id::unique("linecon-number-box")
+}
+
+/// egui's number box throws away what was typed when Escape is what leaves it. Nothing
+/// else in the settings does, so the key is taken from it in that case. The caller reads
+/// the key first, to close the sheet.
+pub(super) fn keep_typed_number(ctx: &egui::Context) {
+    let held = ctx.data(|d| d.get_temp::<u64>(number_box_key()));
+    // Escape has already taken the keyboard away, so this asks about the pass before.
+    if held.is_some_and(|pass| pass + 1 == ctx.cumulative_pass_nr()) {
+        ctx.input_mut(|i| i.consume_key(egui::Modifiers::NONE, egui::Key::Escape));
+    }
 }
 
 /// A drop-down list that stays beside its box and ends on a whole row. It is as tall as the
