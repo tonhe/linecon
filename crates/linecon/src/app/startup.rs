@@ -255,6 +255,8 @@ impl Opening {
         }
     }
 
+    /// For the window painted by the processor, which macOS never uses.
+    #[cfg(any(test, not(target_os = "macos")))]
     pub fn show(&mut self, ui: &mut Ui) {
         match self.app() {
             Some(app) => app.show(ui),
