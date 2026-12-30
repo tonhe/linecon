@@ -422,7 +422,7 @@ impl SessionLog {
             named,
             path: file.path,
             out: file.out,
-            in_use: vec![file.in_use],
+            in_use: file.in_use.into_iter().collect(),
             opened: at,
             size: file.size,
             at_line_start: true,
@@ -485,13 +485,20 @@ impl SessionLog {
             // The name has nothing new in it, so the next file is numbered.
             open_numbered(&path, self.options.append)?
         } else {
-            let file = open(&path, self.options.append)?;
+            let append = self.options.append;
+            let file = if self.in_use.iter().any(|f| f.is_for(&path)) {
+                // The name has come round again, such as the same hour a day later. The file is
+                // this log's own, so it is used again, and stays claimed if it can't be opened.
+                OpenFile::new(&path, append, None)?
+            } else {
+                open(&path, append)?
+            };
             self.named = path;
             file
         };
         self.path = file.path;
         self.out = file.out;
-        self.in_use.push(file.in_use);
+        self.in_use.extend(file.in_use);
         self.size = file.size;
         self.opened = at;
         Ok(())
@@ -601,10 +608,18 @@ fn in_use() -> MutexGuard<'static, BTreeMap<String, Writers>> {
 struct InUse(String);
 
 impl InUse {
+    /// Windows and macOS take names that differ only in case as one file.
+    fn key(path: &Path) -> String {
+        path.to_string_lossy().to_lowercase()
+    }
+
+    fn is_for(&self, path: &Path) -> bool {
+        self.0 == Self::key(path)
+    }
+
     /// None if another log is writing to the file, unless both only add to it.
     fn claim(path: &Path, append: bool) -> Option<Self> {
-        // Windows and macOS take names that differ only in case as one file.
-        let key = path.to_string_lossy().to_lowercase();
+        let key = Self::key(path);
         let mut files = in_use();
         match files.get_mut(&key) {
             Some(Writers::Adding(count)) if append => *count += 1,
@@ -637,12 +652,13 @@ impl Drop for InUse {
 struct OpenFile {
     path: PathBuf,
     out: BufWriter<File>,
-    in_use: InUse,
+    /// None if the log had claimed the file already.
+    in_use: Option<InUse>,
     size: u64,
 }
 
 impl OpenFile {
-    fn new(path: &Path, append: bool, in_use: InUse) -> io::Result<Self> {
+    fn new(path: &Path, append: bool, in_use: Option<InUse>) -> io::Result<Self> {
         let (out, size) = open_at(path, append)?;
         Ok(Self {
             path: path.to_path_buf(),
@@ -656,7 +672,7 @@ impl OpenFile {
 /// Opens the file, or a numbered one beside it if another log is still writing to it.
 fn open(path: &Path, append: bool) -> io::Result<OpenFile> {
     match InUse::claim(path, append) {
-        Some(in_use) => OpenFile::new(path, append, in_use),
+        Some(in_use) => OpenFile::new(path, append, Some(in_use)),
         None => open_numbered(path, append),
     }
 }
@@ -673,7 +689,7 @@ fn open_numbered(path: &Path, append: bool) -> io::Result<OpenFile> {
             (!p.exists()).then_some((p, in_use))
         })
         .expect("a free name");
-    OpenFile::new(&path, append, in_use)
+    OpenFile::new(&path, append, Some(in_use))
 }
 
 /// Output that is written together fits in here, so it is one write to the disk.
@@ -1076,6 +1092,49 @@ mod tests {
         let path = SessionLog::create(o).unwrap().finish().unwrap();
         assert_eq!(path, earlier[0]);
         assert_eq!(fs::read(path).unwrap(), b"");
+        fs::remove_dir_all(dir).unwrap();
+    }
+
+    /// A name with only the hour in it asks for a day of files that replace themselves. That goes
+    /// for the log's own files, and never for another log's.
+    #[test]
+    fn a_name_that_comes_round_again_replaces_the_logs_own_file() {
+        let dir = temp("round-again");
+        let mut o = options(&dir);
+        o.name = "%h".into();
+        o.line_prefix = String::new();
+        o.append = false;
+        o.rotate = LogRotate::Hourly;
+        let start = time::macros::datetime!(2026-11-26 10:00:00 UTC);
+        let hour = |n: i64| start + time::Duration::hours(n);
+        let read = |name: &str| fs::read_to_string(dir.join(name)).unwrap();
+        let mut log = SessionLog::create_at(o.clone(), start).unwrap();
+        for n in 0..24 {
+            log.write_at(format!("hour {n}\n").as_bytes(), hour(n))
+                .unwrap();
+        }
+        log.flush().unwrap();
+        assert_eq!(read("10.log"), "hour 0\n");
+
+        // A file that can't be opened again is still this log's.
+        let drive = gate::fail(&dir, gate::Step::Open, io::ErrorKind::PermissionDenied);
+        assert!(log.write_at(b"lost\n", hour(24)).is_err());
+        drop(drive);
+        let other = SessionLog::create_at(o.clone(), hour(24)).unwrap();
+        assert_eq!(other.finish_at(hour(24)).unwrap(), dir.join("10-2.log"));
+        assert_eq!(read("10.log"), "hour 0\n");
+        fs::remove_file(dir.join("10-2.log")).unwrap();
+
+        log.write_at(b"hour 24\n", hour(24)).unwrap();
+        log.flush().unwrap();
+        assert_eq!(log.path(), dir.join("10.log"));
+        assert_eq!(read("10.log"), "hour 24\n");
+        assert!(!dir.join("10-2.log").exists());
+
+        let other = SessionLog::create_at(o, hour(24)).unwrap();
+        assert_eq!(other.finish_at(hour(24)).unwrap(), dir.join("10-2.log"));
+        log.finish_at(hour(24)).unwrap();
+        assert_eq!(read("10.log"), "hour 24\n");
         fs::remove_dir_all(dir).unwrap();
     }
 
