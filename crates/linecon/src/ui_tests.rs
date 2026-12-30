@@ -25000,3 +25000,44 @@ fn every_tab_stop_in_the_sidebar_is_a_control_with_a_name() {
         assert!(reached_the_end, "{what}: Tab did not get past the sidebar");
     }
 }
+
+#[test]
+fn picking_a_console_preset_drops_a_refused_baud_entry() {
+    let (mut h, id) = baud_harness();
+    h.get_by_label("Baud rate").click();
+    h.key_press_modifiers(egui::Modifiers::COMMAND, egui::Key::A);
+    h.get_by_label("Baud rate").type_text("fast");
+    h.key_press(egui::Key::Enter);
+    h.run_steps(4);
+    h.get_by_label("Console preset").click();
+    h.run_steps(3);
+    h.get_by_label("115200 8N1: MikroTik, Ubiquiti, Linux")
+        .click();
+    h.run_steps(4);
+    assert_eq!(stored_baud(&h, id), Some(115_200));
+    assert_eq!(
+        h.get_by_label("Baud rate").value().as_deref(),
+        Some("115200")
+    );
+    assert!(h.query_by_label_contains("Type the baud rate").is_none());
+}
+
+#[test]
+fn clearing_the_baud_override_drops_a_refused_entry() {
+    let (mut h, id) = baud_harness();
+    h.get_by_label("Console preset").click();
+    h.run_steps(3);
+    h.get_by_label("115200 8N1: MikroTik, Ubiquiti, Linux")
+        .click();
+    h.run_steps(4);
+    h.get_by_label("Baud rate").click();
+    h.key_press_modifiers(egui::Modifiers::COMMAND, egui::Key::A);
+    h.get_by_label("Baud rate").type_text("fast");
+    h.key_press(egui::Key::Enter);
+    h.run_steps(4);
+    clear_button_of_row(&h, "Baud rate").click();
+    h.run_steps(4);
+    assert_eq!(stored_baud(&h, id), None);
+    assert_eq!(h.get_by_label("Baud rate").value().as_deref(), Some("9600"));
+    assert!(h.query_by_label_contains("Type the baud rate").is_none());
+}

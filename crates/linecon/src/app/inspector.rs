@@ -1618,6 +1618,11 @@ fn reconnect_row(ui: &mut Ui, r: &Resolved, o: &mut Overrides, chrome: &Chrome) 
 fn serial_rows(ui: &mut Ui, r: &Resolved, o: &mut Overrides, chrome: &Chrome) -> bool {
     let mut changed = false;
     {
+        // What was typed in the baud box, and why it was refused.
+        let state_id = ui.make_persistent_id("baud-typed");
+        let forget_typed = |ui: &Ui| {
+            ui.data_mut(|d| d.remove::<(String, Option<&'static str>)>(state_id));
+        };
         let preset_label = ui.label(RichText::new("Console preset").size(13.0)).id;
         // The preset whose line settings are the ones in force, "Custom" when none is.
         let baud = o.serial_baud.unwrap_or(r.serial_baud.value);
@@ -1654,6 +1659,7 @@ fn serial_rows(ui: &mut Ui, r: &Resolved, o: &mut Overrides, chrome: &Chrome) ->
             o.serial_stop_half_bits = Some(2);
             o.serial_flow = Some(FlowControl::None);
             changed = true;
+            forget_typed(ui);
         }
         preset.labelled_by(preset_label);
         let header = row_header(
@@ -1666,10 +1672,10 @@ fn serial_rows(ui: &mut Ui, r: &Resolved, o: &mut Overrides, chrome: &Chrome) ->
         if header.clear {
             o.serial_baud = None;
             changed = true;
+            forget_typed(ui);
         }
         let baud = o.serial_baud.unwrap_or(r.serial_baud.value);
         // Typed, with the usual rates in a list beside it. What is stored is the same number.
-        let state_id = ui.make_persistent_id("baud-typed");
         let (mut text, mut problem): (String, Option<&'static str>) = ui
             .data(|d| d.get_temp(state_id))
             .unwrap_or((baud.to_string(), None));
