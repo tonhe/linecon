@@ -5774,6 +5774,8 @@ fn escape_closes_only_what_is_on_top(h: &mut Harness<'static, App>, on_top: &str
     );
 }
 
+// macOS shows its menus outside the window; the row menu test covers the rule there.
+#[cfg(not(target_os = "macos"))]
 #[test]
 fn escape_on_a_menu_over_a_question_closes_only_the_menu() {
     let mut h = asking_with_the_keyboard_nowhere();
