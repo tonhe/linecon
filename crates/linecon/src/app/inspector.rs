@@ -20,7 +20,7 @@ fn protocol_choice(ui: &mut Ui, current: &mut Protocol, label: egui::Id) -> bool
     ];
     let mut changed = false;
     let group = egui::UiBuilder::new().accessibility_role(egui::accesskit::Role::RadioGroup);
-    ui.horizontal(|ui| {
+    flow_row(ui, |ui| {
         ui.scope_builder(group, |ui| {
             ui.ctx().accesskit_node_builder(ui.unique_id(), |node| {
                 node.push_labelled_by(label.accesskit_id())
@@ -219,6 +219,15 @@ fn rows_untagged_id() -> egui::Id {
     egui::Id::unique("linecon-settings-rows-untagged")
 }
 
+/// A row of controls that carries on to the next line when the column is too narrow for
+/// it. Each control moves whole: its own words are not broken up.
+pub(super) fn flow_row<R>(ui: &mut Ui, add: impl FnOnce(&mut Ui) -> R) -> egui::InnerResponse<R> {
+    ui.horizontal_wrapped(|ui| {
+        ui.style_mut().wrap_mode = Some(egui::TextWrapMode::Extend);
+        add(ui)
+    })
+}
+
 /// One row: label, where the value comes from, and a way back to inheriting.
 pub(super) fn row_header<T>(
     ui: &mut Ui,
@@ -264,37 +273,61 @@ fn row_with<T>(
     let mut label_id = egui::Id::NULL;
     let untagged = ui.data(|d| d.get_temp::<bool>(rows_untagged_id()).unwrap_or(false));
     ui.add_space(4.0);
-    ui.horizontal(|ui| {
-        label_id = left(ui).id;
-        ui.with_layout(UiLayout::right_to_left(Align::Center), |ui| {
-            if untagged {
-                // A changed global value can still go back to linecon's own default.
-                if is_own
-                    && ui
-                        .small_button("×")
-                        .on_hover_text("Go back to the default")
-                        .clicked()
-                {
-                    clear = true;
-                }
-            } else if is_own {
-                if ui
-                    .small_button("×")
-                    .on_hover_text("Stop overriding, inherit instead")
-                    .clicked()
-                {
-                    clear = true;
-                }
-                ui.label(RichText::new("set here").size(11.0).color(chrome.accent));
-            } else {
-                let text = match &inherited.source {
-                    Source::Own => "set here".to_string(),
-                    other => other.describe(),
-                };
-                ui.label(RichText::new(text).size(11.0).color(chrome.muted));
+    // In a narrow column the name wraps and the tag goes under it; side by side, the
+    // name is cut off at the edge.
+    let narrow = ui.available_width() < 300.0;
+    let tag = if !untagged {
+        Some(if is_own {
+            RichText::new("set here").color(chrome.accent)
+        } else {
+            let text = match &inherited.source {
+                Source::Own => "set here".to_string(),
+                other => other.describe(),
+            };
+            RichText::new(text).color(chrome.muted)
+        })
+    } else {
+        None
+    };
+    // A changed global value can still go back to linecon's own default.
+    let hover = if untagged {
+        "Go back to the default"
+    } else {
+        "Stop overriding, inherit instead"
+    };
+    let mut source = |ui: &mut Ui| {
+        let mut cross = |ui: &mut Ui| {
+            if is_own && ui.small_button("×").on_hover_text(hover).clicked() {
+                clear = true;
+            }
+        };
+        // The "×" is last to the eye in both directions.
+        if !narrow {
+            cross(ui);
+        }
+        if let Some(tag) = &tag {
+            ui.label(tag.clone().size(11.0));
+        }
+        if narrow {
+            cross(ui);
+        }
+    };
+    if narrow {
+        ui.vertical(|ui| {
+            label_id = left(ui).id;
+            // No line at all when there is nothing to put on it.
+            if tag.is_some() || is_own {
+                ui.horizontal(&mut source);
             }
         });
-    });
+    } else {
+        ui.horizontal(|ui| {
+            label_id = left(ui).id;
+            let size = vec2(ui.available_width(), ui.spacing().interact_size.y);
+            let layout = UiLayout::right_to_left(Align::Center);
+            ui.allocate_ui_with_layout(size, layout, &mut source);
+        });
+    }
     RowHeader {
         clear,
         label: label_id,
@@ -738,11 +771,12 @@ fn font_row(ui: &mut Ui, font: FontRow, chrome: &Chrome) -> bool {
     // The note sits beside the list, not under it: the fonts arrive from a thread at any
     // moment, and a line that comes and goes would move everything below it under the pointer.
     let (combo, picked) = ui
-        .horizontal(|ui| {
+        .horizontal_wrapped(|ui| {
+            let available = ui.available_width();
             let shown = pick_list(
                 ui,
                 "terminal-font",
-                |c| c.selected_text(&shown).width(220.0),
+                |c| c.selected_text(&shown).width(220.0_f32.min(available)),
                 &labels,
                 at,
             );
@@ -792,10 +826,11 @@ fn terminal_rows(
     let current = o.theme.clone().unwrap_or_else(|| r.theme.value.clone());
     let theme_names: Vec<&str> = themes.iter().map(|t| t.name.as_str()).collect();
     let at = theme_names.iter().position(|name| *name == current);
+    let available = ui.available_width();
     let (combo, picked) = pick_list_rows(
         ui,
         "theme",
-        |c| c.selected_text(&current).width(220.0),
+        |c| c.selected_text(&current).width(220.0_f32.min(available)),
         &theme_names,
         at,
         |ui, index, selected, text| theme_entry(ui, &themes[index], selected, text),
@@ -856,7 +891,7 @@ fn terminal_rows(
         changed = true;
     }
     let right_click = o.right_click.unwrap_or(r.right_click.value);
-    ui.horizontal(|ui| {
+    flow_row(ui, |ui| {
         for (value, text) in [
             (linecon_config::RightClick::Paste, "Paste"),
             (linecon_config::RightClick::Menu, "Menu"),
@@ -881,7 +916,7 @@ fn terminal_rows(
         changed = true;
     }
     let backspace = o.backspace_key.unwrap_or(r.backspace_key.value);
-    ui.horizontal(|ui| {
+    flow_row(ui, |ui| {
         for (value, text) in [
             (linecon_config::BackspaceKey::Delete, "Delete (^?)"),
             (linecon_config::BackspaceKey::CtrlH, "Ctrl+H (^H)"),
@@ -1139,7 +1174,7 @@ fn log_folder_row(
         o.log_dir = Some(text.clone());
         changed = true;
     }
-    ui.horizontal(|ui| {
+    flow_row(ui, |ui| {
         if ui.button("Browse...").clicked() {
             *action = Some(LogFolderAction::Browse);
         }
@@ -1192,14 +1227,16 @@ fn logging_rows(
         .size(12.0)
         .color(chrome.muted),
     );
+    // One field and its meaning to a row where two do not fit side by side.
+    let per_row = if ui.available_width() < 300.0 { 1 } else { 2 };
     egui::Grid::new("linecon-log-tokens")
-        .num_columns(4)
+        .num_columns(per_row * 2)
         .spacing([12.0, 2.0])
         .show(ui, |ui| {
             for (n, (token, meaning)) in crate::session_log::FIELDS.iter().enumerate() {
                 ui.label(RichText::new(*token).monospace().size(11.0));
                 ui.label(RichText::new(*meaning).size(11.0).color(chrome.muted));
-                if n % 2 == 1 {
+                if (n + 1) % per_row == 0 {
                     ui.end_row();
                 }
             }
@@ -1261,7 +1298,7 @@ fn logging_rows(
         changed = true;
     }
     let rotate = o.log_rotate.unwrap_or(r.log_rotate.value);
-    ui.horizontal(|ui| {
+    flow_row(ui, |ui| {
         for (value, text) in [
             (linecon_config::LogRotate::Never, "Never"),
             (linecon_config::LogRotate::Daily, "Each day"),
@@ -1599,12 +1636,13 @@ fn serial_rows(ui: &mut Ui, r: &Resolved, o: &mut Overrides, chrome: &Chrome) ->
         });
         let presets = &crate::serial_ports::CONSOLE_PRESETS;
         let labels: Vec<&str> = presets.iter().map(|p| p.label).collect();
+        let available = ui.available_width();
         let (preset, picked) = pick_list(
             ui,
             "console-preset",
             |c| {
                 c.selected_text(current.map_or("Custom", |i| presets[i].label))
-                    .width(260.0)
+                    .width(260.0_f32.min(available))
             },
             &labels,
             current,
@@ -1635,7 +1673,7 @@ fn serial_rows(ui: &mut Ui, r: &Resolved, o: &mut Overrides, chrome: &Chrome) ->
         let (mut text, mut problem): (String, Option<&'static str>) = ui
             .data(|d| d.get_temp(state_id))
             .unwrap_or((baud.to_string(), None));
-        ui.horizontal(|ui| {
+        flow_row(ui, |ui| {
             let edit = ui.add(
                 egui::TextEdit::singleline(&mut text)
                     .id_salt("baud")
@@ -1698,7 +1736,7 @@ fn serial_rows(ui: &mut Ui, r: &Resolved, o: &mut Overrides, chrome: &Chrome) ->
             changed = true;
         }
         let data_bits = o.serial_data_bits.unwrap_or(r.serial_data_bits.value);
-        ui.horizontal(|ui| {
+        flow_row(ui, |ui| {
             for value in 5u8..=8 {
                 if ui
                     .selectable_label(data_bits == value, value.to_string())
@@ -1725,7 +1763,7 @@ fn serial_rows(ui: &mut Ui, r: &Resolved, o: &mut Overrides, chrome: &Chrome) ->
         let stop = o
             .serial_stop_half_bits
             .unwrap_or(r.serial_stop_half_bits.value);
-        ui.horizontal(|ui| {
+        flow_row(ui, |ui| {
             for (value, text) in [(2u8, "1"), (3, "1.5"), (4, "2")] {
                 if ui.selectable_label(stop == value, text).clicked()
                     && o.serial_stop_half_bits != Some(value)
@@ -1747,7 +1785,7 @@ fn serial_rows(ui: &mut Ui, r: &Resolved, o: &mut Overrides, chrome: &Chrome) ->
             changed = true;
         }
         let parity = o.serial_parity.unwrap_or(r.serial_parity.value);
-        ui.horizontal(|ui| {
+        flow_row(ui, |ui| {
             for (value, text) in [
                 (Parity::None, "None"),
                 (Parity::Odd, "Odd"),
@@ -1773,7 +1811,7 @@ fn serial_rows(ui: &mut Ui, r: &Resolved, o: &mut Overrides, chrome: &Chrome) ->
             changed = true;
         }
         let flow = o.serial_flow.unwrap_or(r.serial_flow.value);
-        ui.horizontal(|ui| {
+        flow_row(ui, |ui| {
             for (value, text) in [
                 (FlowControl::None, "None"),
                 (FlowControl::XonXoff, "XON/XOFF"),
@@ -2076,7 +2114,7 @@ impl App {
                     );
                 }
                 ui.separator();
-                ui.horizontal(|ui| {
+                flow_row(ui, |ui| {
                     ui.label("Terminal bell");
                     changed |= ui
                         .radio_value(&mut self.config.bell, Bell::Visual, "Flash")
@@ -2169,7 +2207,7 @@ impl App {
             // no inherited value and no "x" to clear.
             ui.add_space(4.0);
             ui.label(RichText::new("Window appearance").size(13.0));
-            ui.horizontal(|ui| {
+            flow_row(ui, |ui| {
                 for (value, text) in [
                     (Appearance::Auto, "Follow theme"),
                     (Appearance::Light, "Light"),
@@ -2234,7 +2272,7 @@ impl App {
             .collect();
         ui.add_space(8.0);
         ui.separator();
-        ui.horizontal(|ui| {
+        flow_row(ui, |ui| {
             ui.label(RichText::new("Imported colour schemes").strong());
             if ui.button("Open themes folder").clicked() {
                 let dir = self.location.themes_dir();
@@ -2682,7 +2720,8 @@ impl App {
             .iter()
             .find(|(id, _)| *id == current)
             .map_or(NONE_LABEL, |(_, n)| n.as_str());
-        ui.horizontal(|ui| {
+        flow_row(ui, |ui| {
+            let available = ui.available_width();
             // Id 0 is no login, which also stops one being inherited.
             let ids: Vec<Id> = std::iter::once(0)
                 .chain(names.iter().map(|(id, _)| *id))
@@ -2694,7 +2733,7 @@ impl App {
             let (combo, picked) = pick_list(
                 ui,
                 "login",
-                |c| c.selected_text(selected).width(190.0),
+                |c| c.selected_text(selected).width(190.0_f32.min(available)),
                 &labels,
                 at,
             );
@@ -2975,7 +3014,7 @@ impl App {
                         .color(chrome.muted),
                 )
                 .id;
-            ui.horizontal(|ui| {
+            flow_row(ui, |ui| {
                 let browse = ui.button("Browse…");
                 changed |= ui
                     .add(
@@ -3285,8 +3324,10 @@ impl App {
                 }
             }
         } else {
-            ui.horizontal(|ui| {
-                ui.label(RichText::new(format!("Kept in {}", path.display())).color(chrome.muted));
+            flow_row(ui, |ui| {
+                let kept = RichText::new(format!("Kept in {}", path.display())).color(chrome.muted);
+                // The path wraps, so a long one is read whole.
+                ui.add(egui::Label::new(kept).wrap());
                 if ui.button("Show in folder").clicked() {
                     self.reveal_selecting(&path);
                 }

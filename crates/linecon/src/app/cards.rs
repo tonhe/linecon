@@ -343,9 +343,9 @@ pub(super) fn cert_card(
             "The certificate's issuer is not one this computer trusts.",
         ),
     };
-    ui.label(RichText::new(heading).color(color).size(15.0));
-    ui.add_space(4.0);
     let details = |ui: &mut Ui| {
+        ui.label(RichText::new(heading).color(color).size(15.0));
+        ui.add_space(4.0);
         ui.label(text);
         ui.add_space(4.0);
         ui.label(RichText::new("Public key (SHA-256)").color(chrome.muted));
@@ -1116,9 +1116,11 @@ impl App {
                     (Some(Pending::HostKey(key)), _) => {
                         let who = host_key_who(&entry.pane.spec.name, key);
                         let (heading, color) = host_key_heading(key, &who, chrome);
-                        ui.label(RichText::new(heading).color(color).size(15.0));
-                        ui.add_space(4.0);
+                        // The heading scrolls with the text: a long name wraps it onto
+                        // lines a small window needs for the answers.
                         let text = |ui: &mut Ui| {
+                            ui.label(RichText::new(heading).color(color).size(15.0));
+                            ui.add_space(4.0);
                             host_key_details(
                                 ui,
                                 key,
