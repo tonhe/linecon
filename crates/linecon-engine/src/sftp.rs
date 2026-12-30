@@ -244,6 +244,8 @@ pub struct Sftp {
     held: VecDeque<Event>,
     framer: Framer,
     next_id: u32,
+    /// Why the connection can no longer be used, once that is so.
+    lost: Option<String>,
 }
 
 impl Sftp {
@@ -266,6 +268,7 @@ impl Sftp {
             held: VecDeque::new(),
             framer: Framer::default(),
             next_id: 1,
+            lost: None,
         };
         sftp.wait_ready(auth)?;
         let mut init = Vec::new();
@@ -351,7 +354,21 @@ impl Sftp {
         self.session.send(&packet);
     }
 
+    /// Why the connection can no longer be used: it closed, stopped answering or
+    /// answered out of turn. Every later request fails, so a new `Sftp` is needed.
+    pub fn lost(&self) -> Option<&str> {
+        self.lost.as_deref()
+    }
+
     fn read_packet(&mut self) -> io::Result<(u8, Vec<u8>)> {
+        let packet = self.next_packet();
+        if let Err(e) = &packet {
+            self.lost = Some(e.to_string());
+        }
+        packet
+    }
+
+    fn next_packet(&mut self) -> io::Result<(u8, Vec<u8>)> {
         loop {
             if let Some(packet) = self.framer.next()? {
                 return Ok(packet);
@@ -363,7 +380,12 @@ impl Sftp {
                 }) => self.framer.feed(&data),
                 Ok(Event::Closed { reason, .. }) => {
                     let reason = reason.unwrap_or_else(|| {
-                        "the server closed the connection; it may not offer SFTP".to_string()
+                        // Before the first request, a server without SFTP is the likely cause.
+                        if self.next_id == 1 {
+                            "the server closed the connection; it may not offer SFTP".to_string()
+                        } else {
+                            "the server closed the connection".to_string()
+                        }
                     });
                     return Err(io::Error::new(io::ErrorKind::ConnectionAborted, reason));
                 }
@@ -381,6 +403,12 @@ impl Sftp {
 
     /// Sends a request and returns the reply matching its id.
     fn request(&mut self, kind: u8, build: impl FnOnce(&mut Vec<u8>)) -> io::Result<(u8, Vec<u8>)> {
+        if let Some(reason) = &self.lost {
+            return Err(io::Error::new(
+                io::ErrorKind::ConnectionAborted,
+                reason.clone(),
+            ));
+        }
         let id = self.next_id;
         self.next_id = self.next_id.wrapping_add(1);
         let mut body = Vec::new();
@@ -389,8 +417,16 @@ impl Sftp {
         self.send_packet(kind, &body);
         let (reply, body) = self.read_packet()?;
         let mut reader = Reader(&body);
-        if reader.u32()? != id {
-            return Err(bad("reply to the wrong request"));
+        let answered = reader.u32().and_then(|got| {
+            if got == id {
+                Ok(())
+            } else {
+                Err(bad("reply to the wrong request"))
+            }
+        });
+        if let Err(e) = answered {
+            self.lost = Some(e.to_string());
+            return Err(e);
         }
         let rest = reader.0.to_vec();
         Ok((reply, rest))

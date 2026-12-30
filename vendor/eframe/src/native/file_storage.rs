@@ -2,6 +2,8 @@ use std::{
     collections::HashMap,
     io::Write as _,
     path::{Path, PathBuf},
+    sync::mpsc,
+    time::{Duration, Instant},
 };
 
 /// The folder where `eframe` will store its state.
@@ -101,21 +103,29 @@ pub struct FileStorage {
     ron_filepath: PathBuf,
     kv: HashMap<String, String>,
     dirty: bool,
-    last_save_join_handle: Option<std::thread::JoinHandle<()>>,
+
+    /// Disconnects once the last save has finished.
+    last_save: Option<mpsc::Receiver<()>>,
 }
+
+/// How long closing the window waits for saves to a drive that may have stopped answering.
+const CLOSE_WAIT: Duration = Duration::from_secs(2);
 
 impl Drop for FileStorage {
     fn drop(&mut self) {
-        if let Some(join_handle) = self.last_save_join_handle.take() {
-            profiling::scope!("wait_for_save");
-            join_handle.join().ok();
+        profiling::scope!("wait_for_save");
+        let deadline = Instant::now() + CLOSE_WAIT;
+        if self.wait_for_save(deadline) {
+            // Writes what changed while the last save was still going.
+            crate::Storage::flush(self);
+            self.wait_for_save(deadline);
         }
     }
 }
 
 impl FileStorage {
     /// Store the state in this .ron file.
-    pub(crate) fn from_ron_filepath(ron_filepath: impl Into<PathBuf>) -> Self {
+    pub fn from_ron_filepath(ron_filepath: impl Into<PathBuf>) -> Self {
         profiling::function_scope!();
         let ron_filepath: PathBuf = ron_filepath.into();
         log::debug!("Loading app state from {}…", ron_filepath.display());
@@ -123,8 +133,20 @@ impl FileStorage {
             kv: read_ron(&ron_filepath).unwrap_or_default(),
             ron_filepath,
             dirty: false,
-            last_save_join_handle: None,
+            last_save: None,
         }
+    }
+
+    /// Waits for the last save, and says whether it has finished.
+    fn wait_for_save(&mut self, deadline: Instant) -> bool {
+        if let Some(saved) = &self.last_save {
+            let left = deadline.saturating_duration_since(Instant::now());
+            if saved.recv_timeout(left) == Err(mpsc::RecvTimeoutError::Timeout) {
+                return false;
+            }
+            self.last_save = None;
+        }
+        true
     }
 
     /// Find a good place to put the files that the OS likes.
@@ -165,26 +187,24 @@ impl crate::Storage for FileStorage {
     }
 
     fn flush(&mut self) {
-        if self.dirty {
+        // While the last save is still going this one waits its turn: the next flush writes it.
+        if self.dirty && self.wait_for_save(Instant::now()) {
             profiling::scope!("FileStorage::flush");
             self.dirty = false;
 
             let file_path = self.ron_filepath.clone();
             let kv = self.kv.clone();
 
-            if let Some(join_handle) = self.last_save_join_handle.take() {
-                // wait for previous save to complete.
-                join_handle.join().ok();
-            }
-
+            let (done, saved) = mpsc::channel::<()>();
             let result = std::thread::Builder::new()
                 .name("eframe_persist".to_owned())
                 .spawn(move || {
                     save_to_disk(&file_path, &kv);
+                    drop(done);
                 });
             match result {
-                Ok(join_handle) => {
-                    self.last_save_join_handle = Some(join_handle);
+                Ok(_) => {
+                    self.last_save = Some(saved);
                 }
                 Err(err) => {
                     log::warn!("Failed to spawn thread to save app state: {err}");

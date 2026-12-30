@@ -16,6 +16,7 @@ the key type used, so the check uses Homebrew's `openssl@3` when it is installed
 
     python3 tests/update/self_update.py
     python3 tests/update/self_update.py --case update --keep
+    python3 tests/update/self_update.py --versions 0.0.1-alpha.40 0.1.0
 
 It prints one line, such as `self-update linux-x64: 4 of 4 cases passed`, and exits 0. On a
 failure it names the step and the case, for example
@@ -23,6 +24,8 @@ failure it names the step and the case, for example
 and exits 1.
 
 - `--case NAME` runs only that case. Give it more than once for several.
+- `--versions OLD NEW` updates from and to other versions, for example from an alpha to a
+  stable release.
 - `--keep` keeps the scratch folder and prints where it is. The keys are always removed.
 - `--skip-build OLD NEW` uses two folders that already hold test builds of 0.0.1-alpha.1 and
   0.0.1-alpha.2, instead of building them (two release builds take a few minutes).

@@ -60,6 +60,8 @@ struct Runner {
     /// Where the window's size and place are kept between runs.
     place_file: Option<std::path::PathBuf>,
     placed: Option<WindowSettings>,
+    /// Disconnects once the size and place are written.
+    saving_place: Option<std::sync::mpsc::Receiver<()>>,
     /// Size and place before maximizing, to come back to.
     last_normal: Option<WindowGeometry>,
 }
@@ -80,20 +82,18 @@ fn load_place(file: &std::path::Path) -> Option<WindowSettings> {
 }
 
 impl Runner {
-    fn remember_place(&self) {
+    fn remember_place(&mut self) {
+        // Closing can report more than once, and two saves would share a temporary file.
+        if self.saving_place.is_some() {
+            return;
+        }
         let (Some(file), Some(open)) = (&self.place_file, &self.open) else {
             return;
         };
         let settings =
             WindowSettings::from_window(self.ctx.zoom_factor(), &open.window, self.last_normal);
         if let Ok(text) = serde_json::to_vec(&settings) {
-            if let Some(dir) = file.parent() {
-                let _ = linecon_engine::private_files::create_dir(dir);
-            }
-            let tmp = file.with_extension("json.tmp");
-            if std::fs::write(&tmp, text).is_ok() {
-                let _ = std::fs::rename(tmp, file);
-            }
+            self.saving_place = Some(crate::window_place::save(file.clone(), text));
         }
     }
 
@@ -393,10 +393,14 @@ pub fn run(
         error: None,
         place_file,
         placed: None,
+        saving_place: None,
         last_normal: None,
     };
     event_loop.run_app(&mut runner).map_err(|e| e.to_string())?;
     runner.app.finish_before_exit();
+    if let Some(saving) = &runner.saving_place {
+        let _ = saving.recv_timeout(crate::window_place::EXIT_WAIT);
+    }
     let _ = &runner.proxy;
     match runner.error {
         Some(e) => Err(e),
