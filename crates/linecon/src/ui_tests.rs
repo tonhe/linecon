@@ -6601,6 +6601,45 @@ fn a_new_session_can_pick_its_login() {
     assert_eq!(h.state().config.identities.len(), before);
 }
 
+/// A serial line logs in to nothing, so the box hides the login once Serial is picked.
+#[test]
+fn a_new_serial_session_takes_no_login_picked_before_the_protocol() {
+    let mut s = sample();
+    let ops = s.app.config.add_identity("ops", "admin");
+    s.app.start_new_session_in_selection_for_test();
+    let before = s.app.config.identities.len();
+    let mut h = harness(s.app);
+    h.run_steps(4);
+    for (line, made) in [("/dev/ttyUSB7", true), ("/dev/ttyUSB8", false)] {
+        if made {
+            h.get_by_label("Add login").click();
+        } else {
+            h.state_mut().start_new_session_in_selection_for_test();
+            h.run_steps(3);
+            h.get_by_label("Login").click();
+            h.run_steps(2);
+            h.get_by_label("ops").click();
+        }
+        h.run_steps(8);
+        h.get_by_label("Serial").click();
+        h.run_steps(3);
+        h.get_by_label("Serial device").click();
+        h.run_steps(1);
+        h.event(egui::Event::Text(line.into()));
+        h.run_steps(2);
+        h.get_by_label("Save").click();
+        h.run_steps(3);
+        let id = session_named(h.state(), line).unwrap();
+        assert_eq!(
+            h.state().config.session(id).unwrap().settings.identity,
+            None,
+            "{line} was saved with a login"
+        );
+        assert_eq!(h.state().config.identities.len(), before, "{line}");
+    }
+    assert!(h.state().config.identity(ops).is_some());
+}
+
 /// The first key after closing a field belongs to the device. Losing it turned `exit` into
 /// `xit` on a real switch. That needed a window idling between frames, so the window checks
 /// are what catch that case: here the harness always draws the frame that hid it.

@@ -2483,9 +2483,13 @@ impl App {
                 }
             }
             Some(choice) => {
+                // A serial line logs in to nothing, whatever was picked before the protocol.
+                let login = draft
+                    .login
+                    .filter(|_| draft.target.protocol != Protocol::Serial);
                 // Logins made here and then not chosen are not wanted either.
                 for id in &draft.made_logins {
-                    if draft.login != Some(*id) {
+                    if login != Some(*id) {
                         self.forget_login(*id);
                     }
                 }
@@ -2499,7 +2503,7 @@ impl App {
                 };
                 if let Some(id) = self.config.add_session(draft.parent, &name, draft.target) {
                     if let Some(o) = self.config.overrides_mut(id) {
-                        o.identity = draft.login;
+                        o.identity = login;
                     }
                     self.reveal_in_tree(id);
                     self.dirty = true;
