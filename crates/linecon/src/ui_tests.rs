@@ -5273,7 +5273,7 @@ fn remembered_host_keys_are_listed_searched_and_forgotten() {
     h.get_by_label("SSH").click();
     h.run_steps(3);
     h.get_by_label("Remembered host keys");
-    h.get_by_label("10.20.0.2:22");
+    wait_for_label(&mut h, "10.20.0.2:22");
     h.get_by_label("edge-rtr1:2222");
     h.get_by_label_contains(ED25519_FINGERPRINT);
     // Where the file is, and a way to it.
@@ -5329,6 +5329,62 @@ fn remembered_host_keys_are_listed_searched_and_forgotten() {
     assert!(h.query_by_label("10.20.0.2:22").is_none());
 }
 
+/// The list is read from a file that can be slow to answer. The window must not wait for it.
+#[cfg(unix)]
+#[test]
+fn the_window_keeps_drawing_while_the_remembered_host_keys_are_read() {
+    use std::io::Write;
+    use std::sync::atomic::{AtomicBool, Ordering};
+
+    let mut app = App::new(location());
+    let path = remember_keys(&app, "");
+    // A pipe: whoever opens it to read waits for somebody to write.
+    std::fs::remove_file(&path).unwrap();
+    let made = std::process::Command::new("mkfifo").arg(&path).status();
+    assert!(made.unwrap().success());
+    // The file answers when the test says so. If the window is waiting for it, the test can't,
+    // so it answers by itself in the end and that is what fails.
+    let (answer, told) = std::sync::mpsc::channel::<()>();
+    let gave_up = std::sync::Arc::new(AtomicBool::new(false));
+    let disk = std::thread::spawn({
+        let (path, gave_up) = (path.clone(), gave_up.clone());
+        move || {
+            if told
+                .recv_timeout(std::time::Duration::from_secs(20))
+                .is_err()
+            {
+                gave_up.store(true, Ordering::SeqCst);
+            }
+            let line = format!("10.20.0.2 22 ssh-ed25519 {ED25519_KEY}\n");
+            let pipe = path.with_extension("pipe");
+            std::fs::rename(&path, &pipe).unwrap();
+            std::fs::write(&path, &line).unwrap();
+            let mut pipe = std::fs::OpenOptions::new().write(true).open(pipe).unwrap();
+            pipe.write_all(line.as_bytes()).unwrap();
+        }
+    });
+
+    app.inspect_root_for_test();
+    let mut h = harness(app);
+    h.run_steps(3);
+    h.get_by_label("SSH").click();
+    h.run_steps(3);
+    assert!(
+        !gave_up.load(Ordering::SeqCst),
+        "the window waited for the known hosts file"
+    );
+    h.get_by_label("Remembered host keys");
+    // Not known yet, so it must not say there are none.
+    h.get_by_label("Reading the known hosts file.");
+    assert!(h
+        .query_by_label("No host keys are remembered yet.")
+        .is_none());
+    answer.send(()).unwrap();
+    disk.join().unwrap();
+    wait_for_label(&mut h, "10.20.0.2:22");
+    assert!(h.query_by_label("Reading the known hosts file.").is_none());
+}
+
 /// A session's SSH settings show the key remembered for its own host, with a way to forget it.
 #[test]
 fn a_session_can_forget_its_own_host_key() {
@@ -5344,6 +5400,7 @@ fn a_session_can_forget_its_own_host_key() {
     // The first is the section; the protocol picker has one too.
     h.get_all_by_label("SSH").next().unwrap().click();
     h.run_steps(3);
+    wait_for_label(&mut h, "Forget host key");
     h.get_by_label_contains(ED25519_FINGERPRINT);
     // Only this session's host.
     assert!(h.query_by_label("10.20.0.3:22").is_none());
@@ -5374,6 +5431,7 @@ fn the_window_keeps_drawing_while_a_forget_waits_for_the_lock() {
     h.run_steps(3);
     h.get_all_by_label("SSH").next().unwrap().click();
     h.run_steps(3);
+    wait_for_label(&mut h, "Forget host key");
     h.get_by_label("Forget host key").scroll_to_me();
     h.run();
     h.get_by_label("Forget host key").click();
@@ -5409,6 +5467,7 @@ fn a_forget_under_way_is_finished_before_linecon_quits() {
     h.run_steps(3);
     h.get_all_by_label("SSH").next().unwrap().click();
     h.run_steps(3);
+    wait_for_label(&mut h, "Forget host key");
     h.get_by_label("Forget host key").scroll_to_me();
     h.run();
     h.get_by_label("Forget host key").click();
@@ -5432,6 +5491,16 @@ fn wait_for_forget(h: &mut Harness<'_, App>, message: &str) {
     let end = std::time::Instant::now() + std::time::Duration::from_secs(10);
     while h.query_by_label_contains(message).is_none() {
         assert!(std::time::Instant::now() < end, "never said {message:?}");
+        std::thread::sleep(std::time::Duration::from_millis(5));
+        h.run_steps(1);
+    }
+}
+
+/// Waits for something that is read away from the window.
+fn wait_for_label(h: &mut Harness<'_, App>, label: &str) {
+    let end = std::time::Instant::now() + std::time::Duration::from_secs(10);
+    while h.query_all_by_label_contains(label).next().is_none() {
+        assert!(std::time::Instant::now() < end, "never showed {label:?}");
         std::thread::sleep(std::time::Duration::from_millis(5));
         h.run_steps(1);
     }

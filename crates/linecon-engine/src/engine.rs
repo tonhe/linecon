@@ -9,6 +9,7 @@ use zeroize::Zeroizing;
 use linecon_putty_sys as sys;
 
 use crate::hostkeys::{HostKeyLookup, HostKeyStore, MemoryHostKeys};
+use crate::key_lookup;
 use crate::key_save::{self, Question};
 use crate::settings::Settings;
 
@@ -154,6 +155,7 @@ type Command = Box<dyn FnOnce(&mut EngineState) + Send>;
 type Queued = (Event, c_int);
 
 struct SessionShared {
+    id: u64,
     events: Sender<Queued>,
     backlog: AtomicUsize,
 }
@@ -170,6 +172,20 @@ struct EngineState {
 impl EngineState {
     fn find(&self, id: u64) -> Option<*mut sys::lc_session> {
         self.sessions.iter().find(|s| s.0 == id).map(|s| s.1)
+    }
+
+    /// Goes on with a connection whose host key turned out to be known, and asks about it
+    /// otherwise. Does nothing if the connection has ended since.
+    fn key_looked_up(&mut self, id: u64, question: c_int, known: bool, prompt: HostKeyPrompt) {
+        let Some(&(_, session, shared)) = self.sessions.iter().find(|s| s.0 == id) else {
+            return;
+        };
+        // Both live until the session is taken out of `sessions`, on this thread.
+        unsafe {
+            if sys::lc_session_hostkey_checked(session, question, known as c_int) != 0 {
+                let _ = (*shared).events.send((Event::HostKey(prompt), question));
+            }
+        }
     }
 }
 
@@ -236,27 +252,25 @@ unsafe extern "C" fn on_event(ev: *const sys::lc_event) -> usize {
             })
         }
         sys::LC_EV_HOSTKEY => {
-            let key_type = opt_string(ev.str1).unwrap_or_default();
-            let host = opt_string(ev.host).unwrap_or_default();
-            let store = current_hostkey_store();
-            let mut known_types = store.known_types(&host, ev.arg);
-            known_types.retain(|known| *known != key_type);
-            let key = opt_string(ev.str2).unwrap_or_default();
-            let changed = matches!(
-                store.check(&host, ev.arg, &key_type, &key),
-                HostKeyLookup::Changed
-            );
-            let forgotten = store.forgotten(&host, ev.arg);
-            Event::HostKey(HostKeyPrompt {
-                host,
-                key_type,
-                key,
+            let prompt = HostKeyPrompt {
+                host: opt_string(ev.host).unwrap_or_default(),
+                key_type: opt_string(ev.str1).unwrap_or_default(),
+                key: opt_string(ev.str2).unwrap_or_default(),
                 port: ev.arg,
                 description: opt_string(ev.text).unwrap_or_default(),
-                known_types,
-                changed,
-                forgotten,
-            })
+                known_types: Vec::new(),
+                changed: false,
+                forgotten: false,
+            };
+            // Only memory was asked so far. The connection waits while the file is read, and
+            // the user is asked if the key isn't there either.
+            let (id, question) = (shared.id, ev.question);
+            key_lookup::look_up(prompt, move |known, prompt| {
+                post(Box::new(move |state| {
+                    state.key_looked_up(id, question, known, prompt)
+                }));
+            });
+            return 0;
         }
         sys::LC_EV_WEAK_CRYPTO => Event::WeakCrypto {
             description: opt_string(ev.text).unwrap_or_default(),
@@ -296,7 +310,8 @@ unsafe extern "C" fn hostkey_check(
     let keytype = CStr::from_ptr(keytype).to_string_lossy();
     let key = CStr::from_ptr(key).to_string_lossy();
     let store = current_hostkey_store();
-    match store.check(&host, port, &keytype, &key) {
+    // Every session waits for this answer. `on_event` looks further if it is no match.
+    match store.recall(&host, port, &keytype, &key) {
         HostKeyLookup::Match => 0,
         HostKeyLookup::Unknown => 1,
         HostKeyLookup::Changed => 2,
@@ -525,6 +540,7 @@ impl Session {
         let id = NEXT_ID.fetch_add(1, Ordering::Relaxed);
         let (events_tx, events) = mpsc::channel();
         let shared = Arc::new(SessionShared {
+            id,
             events: events_tx,
             backlog: AtomicUsize::new(0),
         });
@@ -540,6 +556,7 @@ impl Session {
                 ))),
             })
             .collect::<Result<Vec<(CString, CString)>, OpenError>>()?;
+        key_lookup::refresh();
         let raw_user = Arc::into_raw(shared.clone());
         let user_addr = raw_user as usize;
 

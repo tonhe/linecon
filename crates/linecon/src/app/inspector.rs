@@ -3202,22 +3202,37 @@ impl App {
         self.forget_login(id);
     }
 
-    /// The remembered keys, read again at most every couple of seconds while shown.
-    fn remembered_keys(&mut self) -> Vec<linecon_engine::hostkeys::RememberedKey> {
-        let Some(store) = &self.known_hosts else {
-            return Vec::new();
-        };
-        let fresh = self
-            .host_key_list
-            .as_ref()
-            .is_some_and(|(at, _)| at.elapsed() < Duration::from_secs(2));
-        if !fresh {
-            self.host_key_list = Some((Instant::now(), store.entries()));
+    /// The remembered keys, read again every couple of seconds while shown. They are read away
+    /// from the window, as the disk can be slow to answer: `None` until it has answered once.
+    fn remembered_keys(&mut self) -> Option<Vec<linecon_engine::hostkeys::RememberedKey>> {
+        use std::sync::mpsc::TryRecvError;
+        match self.host_key_read.as_ref().map(|rx| rx.try_recv()) {
+            Some(Ok(list)) => {
+                self.host_key_list = Some(list);
+                self.host_key_read = None;
+                self.host_key_read_at = Some(Instant::now());
+            }
+            Some(Err(TryRecvError::Disconnected)) => {
+                self.host_key_read = None;
+                self.host_key_read_at = Some(Instant::now());
+            }
+            Some(Err(TryRecvError::Empty)) | None => {}
         }
-        self.host_key_list
-            .as_ref()
-            .map(|(_, list)| list.clone())
-            .unwrap_or_default()
+        let fresh = self
+            .host_key_read_at
+            .is_some_and(|at| at.elapsed() < Duration::from_secs(2));
+        if let (Some(store), None, false) = (&self.known_hosts, &self.host_key_read, fresh) {
+            let (tx, rx) = std::sync::mpsc::channel();
+            let (store, ctx) = (store.clone(), self.frame_ctx.clone());
+            self.host_key_read = Some(rx);
+            std::thread::spawn(move || {
+                let _ = tx.send(store.entries());
+                if let Some(ctx) = ctx {
+                    ctx.request_repaint();
+                }
+            });
+        }
+        self.host_key_list.clone()
     }
 
     /// The host keys remembered from earlier connections: every one in the global SSH
@@ -3248,9 +3263,15 @@ impl App {
         let Some(path) = self.known_hosts.as_ref().map(|s| s.path().to_path_buf()) else {
             return;
         };
-        let keys = self.remembered_keys();
+        let read = self.remembered_keys();
         ui.separator();
         ui.label(RichText::new("Remembered host keys").size(13.0));
+        // Until it has answered, it would be wrong to say that there are none.
+        let reading = read.is_none();
+        if reading {
+            ui.label(RichText::new("Reading the known hosts file.").color(chrome.muted));
+        }
+        let keys = read.unwrap_or_default();
         let row = |ui: &mut Ui, key: &linecon_engine::hostkeys::RememberedKey| {
             ui.label(format!("{}:{}", key.host, key.port));
             let fingerprint = key
@@ -3268,7 +3289,7 @@ impl App {
                 .iter()
                 .filter(|k| k.port == port && k.host.eq_ignore_ascii_case(&host))
                 .collect();
-            if mine.is_empty() {
+            if mine.is_empty() && !reading {
                 ui.label(
                     RichText::new(format!(
                         "No host key is remembered for {host}:{port}. The next connection \
@@ -3308,9 +3329,9 @@ impl App {
                             .contains(&needle)
                 })
                 .collect();
-            if keys.is_empty() {
+            if keys.is_empty() && !reading {
                 ui.label(RichText::new("No host keys are remembered yet.").color(chrome.muted));
-            } else if shown.is_empty() {
+            } else if shown.is_empty() && !reading {
                 ui.label(RichText::new("No remembered host matches.").color(chrome.muted));
             }
             for key in shown {
@@ -3414,9 +3435,14 @@ impl App {
                     Err(std::io::Error::other("it stopped before it was done"))
                 }
             };
-            self.host_key_list = None;
+            // A read still under way can have begun before the forget.
+            self.host_key_read = None;
+            self.host_key_read_at = None;
             match result {
                 Ok(true) => {
+                    if let Some(list) = &mut self.host_key_list {
+                        list.retain(|k| *k != key);
+                    }
                     self.info = Some(format!(
                         "Forgot the host key for {}:{}.",
                         key.host, key.port

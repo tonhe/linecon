@@ -5,7 +5,7 @@ use std::collections::{BTreeSet, HashMap};
 use std::fs;
 use std::io::Write;
 use std::path::{Path, PathBuf};
-use std::sync::Mutex;
+use std::sync::{Mutex, MutexGuard};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum HostKeyLookup {
@@ -15,6 +15,14 @@ pub enum HostKeyLookup {
 }
 
 pub trait HostKeyStore: Send + Sync {
+    /// What `check` would say from memory alone. The engine thread asks this one, so it must
+    /// not read a file or wait. `Unknown` means that `check` has to be asked.
+    fn recall(&self, _host: &str, _port: i32, _key_type: &str, _key: &str) -> HostKeyLookup {
+        HostKeyLookup::Unknown
+    }
+    /// Takes keys that were remembered elsewhere into memory, for `recall`. This may wait.
+    fn refresh(&self) {}
+    /// This may wait, as may the others below.
     fn check(&self, host: &str, port: i32, key_type: &str, key: &str) -> HostKeyLookup;
     fn store(&self, host: &str, port: i32, key_type: &str, key: &str);
     /// The key types already known for this host.
@@ -87,6 +95,8 @@ type Keys = HashMap<(String, i32, String), String>;
 struct Known {
     keys: Keys,
     forgotten: BTreeSet<(String, i32)>,
+    /// Goes up with every change in memory, so that a slow read can tell that it is out of date.
+    generation: u64,
 }
 
 /// The key type field of a forgotten host's line, which has no key field.
@@ -107,6 +117,10 @@ pub struct MemoryHostKeys {
 }
 
 impl HostKeyStore for MemoryHostKeys {
+    fn recall(&self, host: &str, port: i32, key_type: &str, key: &str) -> HostKeyLookup {
+        self.check(host, port, key_type, key)
+    }
+
     fn check(&self, host: &str, port: i32, key_type: &str, key: &str) -> HostKeyLookup {
         let keys = self.keys.lock().unwrap();
         lookup(
@@ -364,8 +378,7 @@ impl KnownHostsFile {
     /// Every remembered key, including those another process remembered since, sorted by
     /// host, port and type.
     pub fn entries(&self) -> Vec<RememberedKey> {
-        let mut known = self.known.lock().unwrap();
-        self.refresh(&mut known);
+        let known = self.reread();
         let mut list: Vec<RememberedKey> = known
             .keys
             .iter()
@@ -396,41 +409,77 @@ impl KnownHostsFile {
         on_disk.keys.remove(&id);
         on_disk.forgotten.insert((entry.host.clone(), entry.port));
         self.save(&on_disk)?;
-        *self.known.lock().unwrap() = on_disk;
+        self.replace(on_disk);
         Ok(true)
     }
 
     /// Picks up keys another process remembered since this one last looked, and which
     /// hosts are marked as forgotten now.
-    fn refresh(&self, known: &mut Known) {
-        if let Ok(on_disk) = Self::read(&self.path) {
-            known.keys.extend(on_disk.keys);
+    fn reread(&self) -> MutexGuard<'_, Known> {
+        self.merge(|known, on_disk| known.keys.extend(on_disk))
+    }
+
+    /// Reads the file, and has `keys` take in the keys it holds. `known` is free during the
+    /// read: the engine thread needs it, and the disk can be slow to answer.
+    fn merge(&self, keys: impl Fn(&mut Known, Keys)) -> MutexGuard<'_, Known> {
+        loop {
+            let before = self.known.lock().unwrap().generation;
+            let on_disk = Self::read(&self.path);
+            let mut known = self.known.lock().unwrap();
+            let Ok(on_disk) = on_disk else {
+                return known;
+            };
+            // What was read can be older than what is in memory now.
+            if known.generation != before {
+                continue;
+            }
+            known.generation += 1;
             known.forgotten = on_disk.forgotten;
+            keys(&mut known, on_disk.keys);
+            return known;
         }
+    }
+
+    /// Puts what was just saved in memory.
+    fn replace(&self, mut saved: Known) {
+        let mut known = self.known.lock().unwrap();
+        saved.generation = known.generation + 1;
+        *known = saved;
     }
 }
 
 impl HostKeyStore for KnownHostsFile {
-    fn check(&self, host: &str, port: i32, key_type: &str, key: &str) -> HostKeyLookup {
+    fn recall(&self, host: &str, port: i32, key_type: &str, key: &str) -> HostKeyLookup {
         let id = (host.to_string(), port, key_type.to_string());
-        let mut known = self.known.lock().unwrap();
+        lookup(self.known.lock().unwrap().keys.get(&id), key)
+    }
+
+    fn refresh(&self) {
+        // A key in memory stays: it can be one that was accepted here and could not be saved.
+        drop(self.merge(|known, on_disk| {
+            for (id, key) in on_disk {
+                known.keys.entry(id).or_insert(key);
+            }
+        }));
+    }
+
+    fn check(&self, host: &str, port: i32, key_type: &str, key: &str) -> HostKeyLookup {
         // Unknown here may only mean another process remembered it since.
-        if !known.keys.contains_key(&id) {
-            self.refresh(&mut known);
+        match self.recall(host, port, key_type, key) {
+            HostKeyLookup::Unknown => {
+                let id = (host.to_string(), port, key_type.to_string());
+                lookup(self.reread().keys.get(&id), key)
+            }
+            found => found,
         }
-        lookup(known.keys.get(&id), key)
     }
 
     fn known_types(&self, host: &str, port: i32) -> Vec<String> {
-        let mut known = self.known.lock().unwrap();
-        self.refresh(&mut known);
-        types_for(&known.keys, host, port)
+        types_for(&self.reread().keys, host, port)
     }
 
     fn forgotten(&self, host: &str, port: i32) -> bool {
-        let mut known = self.known.lock().unwrap();
-        self.refresh(&mut known);
-        known.forgotten.contains(&(host.to_string(), port))
+        self.reread().forgotten.contains(&(host.to_string(), port))
     }
 
     fn store(&self, host: &str, port: i32, key_type: &str, key: &str) {
@@ -441,6 +490,7 @@ impl HostKeyStore for KnownHostsFile {
             let id = (host.to_string(), port, key_type.to_string());
             known.keys.insert(id, key.to_string());
             known.forgotten.remove(&(host.to_string(), port));
+            known.generation += 1;
         };
         // The same order as `forget`: the file lock first, and held until `known` has changed.
         let held = self.lock();
@@ -448,7 +498,7 @@ impl HostKeyStore for KnownHostsFile {
             Ok(_) => Self::read(&self.path).map(|mut on_disk| {
                 remember(&mut on_disk);
                 let saved = self.save(&on_disk);
-                *self.known.lock().unwrap() = on_disk;
+                self.replace(on_disk);
                 saved
             }),
             Err(e) => Err(std::io::Error::new(e.kind(), e.to_string())),
@@ -931,5 +981,98 @@ mod forget_tests {
             changing.join().unwrap();
             lock.try_lock().unwrap();
         }
+    }
+
+    /// A known hosts file on a disk that does not answer: a pipe in its place. Returns once
+    /// `read` has begun to read it, with the end to answer through.
+    #[cfg(unix)]
+    fn stuck<T: Send + 'static>(
+        path: &Path,
+        read: impl FnOnce() -> T + Send + 'static,
+    ) -> (fs::File, std::thread::JoinHandle<T>) {
+        let _ = fs::remove_file(path);
+        let made = std::process::Command::new("mkfifo").arg(path).status();
+        assert!(made.unwrap().success());
+        let reader = std::thread::spawn(read);
+        // Opening it to write waits for whoever reads.
+        let pipe = fs::OpenOptions::new().write(true).open(path).unwrap();
+        (pipe, reader)
+    }
+
+    /// The engine thread recalls keys, and every session runs there.
+    #[cfg(unix)]
+    #[test]
+    fn a_key_is_recalled_while_the_file_does_not_answer() {
+        let path = temp("recall");
+        fs::write(&path, "sw1 22 ssh-ed25519 a\n").unwrap();
+        let store = std::sync::Arc::new(KnownHostsFile::open(&path).unwrap());
+        let (pipe, reader) = stuck(&path, {
+            let store = store.clone();
+            move || store.entries()
+        });
+        let (tx, rx) = std::sync::mpsc::channel();
+        std::thread::spawn(move || {
+            let _ = tx.send([
+                store.recall("sw1", 22, "ssh-ed25519", "a"),
+                store.recall("sw1", 22, "ssh-ed25519", "b"),
+                store.recall("sw2", 22, "ssh-ed25519", "a"),
+            ]);
+        });
+        let found = rx.recv_timeout(std::time::Duration::from_secs(5));
+        drop(pipe);
+        reader.join().unwrap();
+        assert_eq!(
+            found.expect("it waited for the file"),
+            [
+                HostKeyLookup::Match,
+                HostKeyLookup::Changed,
+                HostKeyLookup::Unknown
+            ]
+        );
+    }
+
+    /// Otherwise the key just accepted would look changed at the next connection.
+    #[cfg(unix)]
+    #[test]
+    fn a_slow_read_does_not_bring_back_an_older_key() {
+        let path = temp("slow-read");
+        let old = "sw1 22 ssh-ed25519 a\n";
+        fs::write(&path, old).unwrap();
+        let store = std::sync::Arc::new(KnownHostsFile::open(&path).unwrap());
+        let (mut pipe, reader) = stuck(&path, {
+            let store = store.clone();
+            move || store.entries()
+        });
+        fs::remove_file(&path).unwrap();
+        fs::write(&path, old).unwrap();
+        store.store("sw1", 22, "ssh-ed25519", "b");
+        pipe.write_all(old.as_bytes()).unwrap();
+        drop(pipe);
+        assert_eq!(
+            reader.join().unwrap(),
+            [entry("sw1", 22, "ssh-ed25519", "b")]
+        );
+        assert_eq!(
+            store.recall("sw1", 22, "ssh-ed25519", "b"),
+            HostKeyLookup::Match
+        );
+    }
+
+    /// An accepted key that could not be saved holds until linecon closes.
+    #[test]
+    fn a_refresh_adds_keys_and_keeps_the_ones_in_memory() {
+        let path = temp("refresh");
+        fs::write(&path, "sw1 22 ssh-ed25519 a\n").unwrap();
+        let store = KnownHostsFile::open(&path).unwrap();
+        fs::write(&path, "sw1 22 ssh-ed25519 b\nsw2 22 ssh-ed25519 c\n").unwrap();
+        store.refresh();
+        assert_eq!(
+            store.recall("sw1", 22, "ssh-ed25519", "a"),
+            HostKeyLookup::Match
+        );
+        assert_eq!(
+            store.recall("sw2", 22, "ssh-ed25519", "c"),
+            HostKeyLookup::Match
+        );
     }
 }
