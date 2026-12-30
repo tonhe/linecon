@@ -30,8 +30,6 @@ fn focus_form_field(
     }
 }
 
-/// A short plain sentence for the failures people meet most, so the panel says what to
-/// do about it. The server's own words stay in the hover text.
 /// True when Esc is pressed with the keyboard on one of these buttons.
 fn escape_on(ui: &mut Ui, buttons: [&egui::Response; 2]) -> bool {
     let Some(button) = buttons.into_iter().find(|b| b.has_focus()) else {
@@ -93,6 +91,8 @@ fn question_buttons(ui: &mut Ui, asked: egui::Id, answer: &str, keep: &str) -> O
     chosen
 }
 
+/// A short plain sentence for the failures people meet most, so the panel says what to
+/// do about it. The server's own words stay in the hover text.
 fn friendly_error(error: &str) -> Option<&'static str> {
     let lower = error.to_lowercase();
     if lower.contains("subsystem") {
