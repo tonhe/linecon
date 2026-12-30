@@ -25335,3 +25335,82 @@ fn a_passwords_file_that_went_missing_is_not_made_again_unasked() {
     assert!(!place.secrets_file().exists());
     assert!(h.state().vault_locked_for_test());
 }
+
+/// Puts something in the file's place that only gives an error, and keeps the file elsewhere.
+#[cfg(unix)]
+fn make_unreadable(file: &std::path::Path) -> std::path::PathBuf {
+    let away = file.with_file_name("elsewhere.bin");
+    std::fs::rename(file, &away).unwrap();
+    // A link to itself.
+    std::os::unix::fs::symlink(file, file).unwrap();
+    assert!(file.try_exists().is_err());
+    away
+}
+
+/// Not being able to look is no sign that nothing was saved yet.
+#[cfg(unix)]
+#[test]
+fn an_error_looking_for_the_passwords_file_asks_for_no_new_passphrase() {
+    let (mut app, place, _) = app_with_a_passwords_file();
+    let file = place.secrets_file();
+    let away = make_unreadable(&file);
+    app.open_unlock_for_test();
+    let mut h = harness(app);
+    step_until(&mut h, "never said what is wrong", |h| {
+        assert!(h.query_by_label("Choose a passphrase").is_none());
+        h.query_by_label_contains("Could not read the saved passwords file")
+            .is_some()
+    });
+    h.run_steps(3);
+    assert!(h
+        .query_by_role(egui::accesskit::Role::PasswordInput)
+        .is_none());
+
+    std::fs::rename(&away, &file).unwrap();
+    h.get_by_label("Try again").click();
+    type_a_passphrase(&mut h, "right");
+    step_until(&mut h, "never unlocked", |h| {
+        !h.state().vault_locked_for_test()
+    });
+}
+
+#[cfg(unix)]
+#[test]
+fn an_error_while_unlocking_asks_for_no_new_passphrase() {
+    let (mut app, place, _) = app_with_a_passwords_file();
+    app.open_unlock_for_test();
+    let mut h = harness(app);
+    step_until(&mut h, "never asked for the passphrase", |h| {
+        h.query_by_label("Unlock saved passwords").is_some()
+    });
+    make_unreadable(&place.secrets_file());
+    type_a_passphrase(&mut h, "right");
+    step_until(&mut h, "never said what is wrong", |h| {
+        assert!(h.query_by_label("Choose a passphrase").is_none());
+        h.query_by_label("Try again").is_some()
+    });
+    h.get_by_label_contains("Could not read the saved passwords file");
+}
+
+#[cfg(unix)]
+#[test]
+fn changing_the_passphrase_says_when_the_file_cannot_be_read() {
+    let (app, place, _) = app_with_a_passwords_file();
+    make_unreadable(&place.secrets_file());
+    let mut h = harness(app);
+    let ctx = h.ctx.clone();
+    h.state_mut()
+        .run_command_for_test(&ctx, crate::app::Command::ChangePassphrase);
+    step_until(&mut h, "never answered", |h| {
+        h.state()
+            .info_for_test()
+            .is_none_or(|i| !i.contains("Looking"))
+    });
+    assert_eq!(h.state().info_for_test(), None);
+    assert!(!h.state().change_passphrase_open_for_test());
+    let error = h.state().error_for_test().unwrap_or_default();
+    assert!(
+        error.contains("Could not read the saved passwords file"),
+        "{error}"
+    );
+}

@@ -48,7 +48,10 @@ pub(super) struct Unlock {
     /// that is known.
     pub(super) is_new: Option<bool>,
     /// The answer to that on its way.
-    pub(super) asking: Option<std::sync::mpsc::Receiver<bool>>,
+    pub(super) asking:
+        Option<std::sync::mpsc::Receiver<Result<bool, linecon_config::secrets::SecretError>>>,
+    /// The drive gave an error instead, and `error` says which.
+    pub(super) look_failed: bool,
     /// The file being moved out of the way, to start again.
     pub(super) removing: bool,
     /// That worked, so the question goes away.
@@ -1059,10 +1062,10 @@ impl App {
             return;
         };
         let is_new = match asked.try_recv() {
-            Ok(is_new) => is_new,
+            Ok(looked) => looked,
             Err(TryRecvError::Empty) => return,
             // The dialog finds out by itself.
-            Err(TryRecvError::Disconnected) => false,
+            Err(TryRecvError::Disconnected) => Ok(false),
         };
         self.change_passphrase_asked = None;
         if self.info.as_deref() == Some(LOOKING_FOR_FILE) {
@@ -1071,13 +1074,15 @@ impl App {
         if !self.vault.lock().unwrap().uses_file() {
             return;
         }
-        if is_new {
-            self.info = Some(
-                "There is no passphrase yet. One is chosen when the first password is saved."
-                    .to_string(),
-            );
-        } else {
-            self.change_passphrase = Some(ChangePassphrase::default());
+        match is_new {
+            Ok(true) => {
+                self.info = Some(
+                    "There is no passphrase yet. One is chosen when the first password is saved."
+                        .to_string(),
+                );
+            }
+            Ok(false) => self.change_passphrase = Some(ChangePassphrase::default()),
+            Err(e) => self.error = Some(unlock_error_text(&e)),
         }
     }
 
@@ -1225,14 +1230,21 @@ impl App {
                 }
             }
         }
-        if unlock.is_new.is_none() && unlock.asking.is_none() {
+        if unlock.is_new.is_none() && unlock.asking.is_none() && !unlock.look_failed {
             unlock.asking = Some(self.ask_whether_new());
         }
         if let Some(asking) = &unlock.asking {
             match asking.try_recv() {
-                Ok(is_new) => {
+                Ok(Ok(is_new)) => {
                     unlock.is_new = Some(is_new);
+                    unlock.look_failed = false;
                     unlock.asking = None;
+                }
+                Ok(Err(e)) => {
+                    unlock.is_new = None;
+                    unlock.asking = None;
+                    unlock.look_failed = true;
+                    unlock.error = Some(unlock_error_text(&e));
                 }
                 Err(std::sync::mpsc::TryRecvError::Empty) => {
                     ctx.request_repaint_after(Duration::from_millis(50));
@@ -1295,6 +1307,24 @@ impl App {
                             unlock.why.as_str()
                         };
                         ui.label(RichText::new(why).color(chrome.muted));
+                    }
+                    if unlock.look_failed {
+                        if let Some(error) = &unlock.error {
+                            ui.label(RichText::new(error).color(chrome.danger));
+                        }
+                        ui.horizontal(|ui| {
+                            if chrome.add_main_button(ui, "Try again").clicked() {
+                                unlock.look_failed = false;
+                                unlock.error = None;
+                            }
+                            cancel = cancel
+                                || ui.button("Skip").clicked()
+                                || ui.input(|i| i.key_pressed(Key::Escape));
+                        });
+                        if !unlock.skip_note.is_empty() {
+                            ui.label(RichText::new(&unlock.skip_note).color(chrome.muted));
+                        }
+                        return;
                     }
                     // Nothing can be typed until it's known which passphrase is asked for.
                     let waiting = if unlock.removing {

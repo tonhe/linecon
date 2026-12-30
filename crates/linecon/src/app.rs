@@ -699,7 +699,8 @@ pub struct App {
     unlock: Option<Unlock>,
     change_passphrase: Option<overlays::ChangePassphrase>,
     /// The passphrase is to be changed once it's known whether there is one.
-    change_passphrase_asked: Option<std::sync::mpsc::Receiver<bool>>,
+    change_passphrase_asked:
+        Option<std::sync::mpsc::Receiver<Result<bool, linecon_config::secrets::SecretError>>>,
     /// The login a Delete is waiting on an answer for.
     delete_login_ask: Option<Id>,
     /// A typed password that closing the settings sheet would drop: the login it is for, and

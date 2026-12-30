@@ -5,7 +5,7 @@ use super::overlays::ThenForget;
 use super::*;
 #[cfg(test)]
 use crate::session_log::gate;
-use linecon_config::secrets::{EncryptedFile, NewPassphrase, OpenStore, SecretError};
+use linecon_config::secrets::{is_there, EncryptedFile, NewPassphrase, OpenStore, SecretError};
 use std::collections::VecDeque;
 use std::panic::AssertUnwindSafe;
 use std::sync::{mpsc, Condvar};
@@ -43,7 +43,7 @@ enum Work {
         answer: mpsc::Sender<Result<EncryptedFile, SecretError>>,
     },
     /// Whether a passphrase is still to be chosen, as no file is there.
-    IsNew(PathBuf, mpsc::Sender<bool>),
+    IsNew(PathBuf, mpsc::Sender<Result<bool, SecretError>>),
     SetAside(PathBuf),
 }
 
@@ -81,17 +81,18 @@ impl Work {
                 is_new,
                 answer,
             } => {
-                let opened = if is_new || file.exists() {
-                    EncryptedFile::open(&file, &passphrase)
-                } else {
-                    Err(SecretError::Unavailable("their file is missing".into()))
+                let there = if is_new { Ok(true) } else { is_there(&file) };
+                let opened = match there {
+                    Ok(true) => EncryptedFile::open(&file, &passphrase),
+                    Ok(false) => Err(SecretError::Unavailable("their file is missing".into())),
+                    Err(e) => Err(e),
                 };
                 let _ = answer.send(opened);
             }
             Work::IsNew(file, answer) => {
                 #[cfg(test)]
                 gate::pass(&file, gate::Step::Look).map_err(SecretError::Io)?;
-                let _ = answer.send(!file.exists());
+                let _ = answer.send(is_there(&file).map(|there| !there));
             }
             Work::SetAside(file) => {
                 #[cfg(test)]
@@ -389,7 +390,7 @@ impl App {
 
     /// Finds out whether a passphrase is still to be chosen. That looks at the drive, which
     /// may not answer.
-    pub(super) fn ask_whether_new(&mut self) -> mpsc::Receiver<bool> {
+    pub(super) fn ask_whether_new(&mut self) -> mpsc::Receiver<Result<bool, SecretError>> {
         let file = self.vault.lock().unwrap().file().to_path_buf();
         let repaint = self.repaint_or_nothing();
         let (tx, rx) = mpsc::channel();
@@ -592,5 +593,30 @@ impl App {
             }
         }
         self.check_secrets();
+    }
+}
+
+#[cfg(all(test, unix))]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_passwords_file_that_cannot_be_read_is_not_called_missing() {
+        let dir = std::env::temp_dir().join(format!("linecon-open-loop-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let file = dir.join("secrets.bin");
+        std::os::unix::fs::symlink(&file, &file).unwrap();
+        let (answer, opened) = mpsc::channel();
+        let work = Work::Open {
+            file,
+            passphrase: Zeroizing::new("right".to_string()),
+            is_new: false,
+            answer,
+        };
+        assert!(work.run().is_ok());
+        let error = opened.recv().unwrap().err();
+        assert!(matches!(error, Some(SecretError::Io(_))), "{error:?}");
+        std::fs::remove_dir_all(&dir).unwrap();
     }
 }
