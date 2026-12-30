@@ -1,10 +1,10 @@
-//! Saving a host key waits for the lock other copies of linecon share. Only the session that
-//! asked may wait for it.
+//! Saving a host key waits for the lock other copies of linecon share, and looking one up reads
+//! a file that can be slow to answer. Only the session that asked may wait for either.
 #![cfg(unix)]
 
 use linecon_engine::algorithms::AlgorithmPolicy;
 use linecon_engine::hostkeys::{HostKeyLookup, HostKeyStore, KnownHostsFile, MemoryHostKeys};
-use linecon_engine::settings::Settings;
+use linecon_engine::settings::{JumpHost, Settings};
 use linecon_engine::*;
 use std::fs::File;
 use std::io::{Read, Write};
@@ -99,24 +99,48 @@ impl Server {
 
     /// The same, with something in between that listens on `port`.
     fn asks_through(&self, port: u16) -> (Session, HostKeyPrompt) {
+        asked(&self.settings(port))
+    }
+
+    /// The same, where the server at `port` is a jump host and its key is the one in question.
+    fn asks_as_jump_host(&self, port: u16) -> (Session, HostKeyPrompt) {
+        let mut target = self.settings(self.port);
+        let jump = JumpHost {
+            user: self.user(),
+            host: "127.0.0.1".into(),
+            port,
+        };
+        target.via_jump_host(&jump, &self.settings(port));
+        asked(&target)
+    }
+
+    fn user(&self) -> String {
         let id = Command::new("id").arg("-un").output().unwrap();
-        let user = String::from_utf8(id.stdout).unwrap();
-        let mut settings = Settings::ssh("127.0.0.1", port, user.trim());
+        String::from_utf8(id.stdout).unwrap().trim().into()
+    }
+
+    fn settings(&self, port: u16) -> Settings {
+        let mut settings = Settings::ssh("127.0.0.1", port, &self.user());
         settings
             .algorithms(&AlgorithmPolicy::legacy())
             .set("TryAgent", 0)
             .set("PublicKeyFile", self.path("id.ppk"));
-        let session = Session::open(&settings).unwrap();
-        let end = Instant::now() + TIMEOUT;
-        while Instant::now() < end {
-            match session.recv_timeout(Duration::from_millis(100)) {
-                Ok(Event::HostKey(prompt)) => return (session, prompt),
-                Ok(Event::Closed { reason, .. }) => panic!("closed: {reason:?}"),
-                _ => {}
-            }
-        }
-        panic!("the host key was not asked about");
+        settings
     }
+}
+
+/// Opens a session and waits for its host key question.
+fn asked(settings: &Settings) -> (Session, HostKeyPrompt) {
+    let session = Session::open(settings).unwrap();
+    let end = Instant::now() + TIMEOUT;
+    while Instant::now() < end {
+        match session.recv_timeout(Duration::from_millis(100)) {
+            Ok(Event::HostKey(prompt)) => return (session, prompt),
+            Ok(Event::Closed { reason, .. }) => panic!("closed: {reason:?}"),
+            _ => {}
+        }
+    }
+    panic!("the host key was not asked about");
 }
 
 #[derive(Debug, PartialEq)]
@@ -391,4 +415,312 @@ fn cancel_ends_the_connection_while_its_key_is_saved() {
     session.answer_hostkey(HostKeyVerdict::Reject);
     assert_eq!(outcome(&session, Duration::from_secs(4)), Outcome::Closed);
     store.let_go();
+}
+
+const HUNG_UP: &str = "Remote side unexpectedly closed network connection";
+
+/// Why the session closed, if it did within `time`.
+fn close_reason(session: &Session, time: Duration) -> Option<String> {
+    let end = Instant::now() + time;
+    while Instant::now() < end {
+        if let Ok(Event::Closed { reason, .. }) = session.recv_timeout(Duration::from_millis(20)) {
+            return Some(reason.unwrap_or_default());
+        }
+    }
+    None
+}
+
+#[test]
+fn a_server_that_hangs_up_during_the_question_ends_the_connection() {
+    let _turn = turn();
+    let Some(server) = server("hangup") else {
+        return;
+    };
+    set_hostkey_store(Arc::new(MemoryHostKeys::default()));
+    let other = echo_session();
+    let (port, hang_up) = relay(server.port);
+    let (session, _) = server.asks_through(port);
+    // The question waits for as long as the server does.
+    assert_eq!(outcome(&session, A_WHILE), Outcome::Waiting);
+    hang_up();
+    let reason = close_reason(&session, Duration::from_secs(4));
+    assert_eq!(reason.as_deref(), Some(HUNG_UP));
+    // An answer that was already on its way has nothing left to answer.
+    session.answer_hostkey(HostKeyVerdict::AcceptOnce);
+    assert!(echoes(&other, "after\n", TIMEOUT));
+}
+
+#[test]
+fn a_server_that_hangs_up_during_the_save_ends_the_connection() {
+    let _turn = turn();
+    let Some(server) = server("hangup-save") else {
+        return;
+    };
+    let store = SlowStore::install();
+    let other = echo_session();
+    let (port, hang_up) = relay(server.port);
+    let (session, _) = server.asks_through(port);
+    session.answer_hostkey(HostKeyVerdict::AcceptAndStore);
+    store.wait_for_save();
+    hang_up();
+    let reason = close_reason(&session, Duration::from_secs(4));
+    assert_eq!(reason.as_deref(), Some(HUNG_UP));
+    store.let_go();
+    std::thread::sleep(A_WHILE);
+    assert!(echoes(&other, "after\n", TIMEOUT));
+}
+
+#[test]
+fn a_jump_host_that_hangs_up_during_its_question_ends_the_connection() {
+    let _turn = turn();
+    let Some(server) = server("hangup-jump") else {
+        return;
+    };
+    set_hostkey_store(Arc::new(MemoryHostKeys::default()));
+    let other = echo_session();
+    let (port, hang_up) = relay(server.port);
+    let (session, prompt) = server.asks_as_jump_host(port);
+    assert_eq!(prompt.port, i32::from(port));
+    assert_eq!(outcome(&session, A_WHILE), Outcome::Waiting);
+    hang_up();
+    let reason = close_reason(&session, Duration::from_secs(4)).expect("still open");
+    assert!(reason.contains(HUNG_UP), "{reason}");
+    session.answer_hostkey(HostKeyVerdict::AcceptOnce);
+    assert!(echoes(&other, "after\n", TIMEOUT));
+}
+
+/// A key store that takes its time to look anything up, until it is let go. It lets go by itself
+/// 8 seconds after the first lookup, so that one on the wrong thread fails the test and doesn't
+/// hang it.
+#[derive(Default)]
+struct SlowLookups {
+    keys: MemoryHostKeys,
+    /// When the first lookup began, and whether lookups may finish.
+    state: Mutex<(Option<Instant>, bool)>,
+    changed: Condvar,
+}
+
+impl SlowLookups {
+    fn install() -> Arc<SlowLookups> {
+        let store = Arc::new(SlowLookups::default());
+        set_hostkey_store(store.clone());
+        store
+    }
+
+    fn hold(&self) {
+        let mut state = self.state.lock().unwrap();
+        let began = *state.0.get_or_insert_with(Instant::now);
+        self.changed.notify_all();
+        let left = Duration::from_secs(8).saturating_sub(began.elapsed());
+        let _ = self
+            .changed
+            .wait_timeout_while(state, left, |s| !s.1)
+            .unwrap();
+    }
+
+    fn wait_for_lookup(&self) {
+        let state = self.state.lock().unwrap();
+        let (state, _) = self
+            .changed
+            .wait_timeout_while(state, TIMEOUT, |s| s.0.is_none())
+            .unwrap();
+        assert!(state.0.is_some(), "nothing was looked up");
+    }
+
+    fn let_go(&self) {
+        self.state.lock().unwrap().1 = true;
+        self.changed.notify_all();
+    }
+}
+
+impl HostKeyStore for SlowLookups {
+    fn check(&self, host: &str, port: i32, key_type: &str, key: &str) -> HostKeyLookup {
+        self.hold();
+        self.keys.check(host, port, key_type, key)
+    }
+    fn store(&self, host: &str, port: i32, key_type: &str, key: &str) {
+        self.keys.store(host, port, key_type, key);
+    }
+    fn known_types(&self, host: &str, port: i32) -> Vec<String> {
+        self.hold();
+        self.keys.known_types(host, port)
+    }
+    fn forgotten(&self, host: &str, port: i32) -> bool {
+        self.hold();
+        self.keys.forgotten(host, port)
+    }
+}
+
+/// The key `server` shows, asked about once and turned down.
+fn key_of(server: &Server) -> HostKeyPrompt {
+    set_hostkey_store(Arc::new(MemoryHostKeys::default()));
+    let (session, prompt) = server.asks();
+    session.answer_hostkey(HostKeyVerdict::Reject);
+    prompt
+}
+
+/// The question about the host key, if it comes within `time`.
+fn question(session: &Session, time: Duration) -> Option<HostKeyPrompt> {
+    let end = Instant::now() + time;
+    while Instant::now() < end {
+        match session.recv_timeout(Duration::from_millis(20)) {
+            Ok(Event::HostKey(prompt)) => return Some(prompt),
+            Ok(Event::Started | Event::SendOk) => panic!("connected without asking"),
+            Ok(Event::Closed { reason, .. }) => panic!("closed: {reason:?}"),
+            _ => {}
+        }
+    }
+    None
+}
+
+#[test]
+fn other_sessions_keep_going_while_a_key_is_looked_up() {
+    let _turn = turn();
+    let Some(server) = server("lookup") else {
+        return;
+    };
+    let store = SlowLookups::install();
+    let other = echo_session();
+    let session = Session::open(&server.settings(server.port)).unwrap();
+    store.wait_for_lookup();
+    assert!(
+        echoes(&other, "during\n", Duration::from_secs(4)),
+        "the other session got nothing while the key was looked up"
+    );
+    // The connection being made waits for its answer.
+    assert!(question(&session, A_WHILE).is_none());
+    store.let_go();
+    let prompt = question(&session, TIMEOUT).expect("not asked about");
+    assert!(prompt.is_new_host());
+    session.answer_hostkey(HostKeyVerdict::AcceptOnce);
+    assert_eq!(outcome(&session, TIMEOUT), Outcome::Connected);
+}
+
+#[test]
+fn a_known_key_connects_without_a_question_once_it_is_looked_up() {
+    let _turn = turn();
+    let Some(server) = server("lookup-known") else {
+        return;
+    };
+    let key = key_of(&server);
+    let store = SlowLookups::install();
+    store.store(&key.host, key.port, &key.key_type, &key.key);
+    let other = echo_session();
+    let session = Session::open(&server.settings(server.port)).unwrap();
+    store.wait_for_lookup();
+    assert!(echoes(&other, "during\n", Duration::from_secs(4)));
+    assert_eq!(outcome(&session, A_WHILE), Outcome::Waiting);
+    store.let_go();
+    // `outcome` fails if there is a question.
+    assert_eq!(outcome(&session, TIMEOUT), Outcome::Connected);
+    assert!(echoes(&session, "through", TIMEOUT));
+}
+
+#[test]
+fn a_changed_key_is_warned_about_once_it_is_looked_up() {
+    let _turn = turn();
+    let Some(server) = server("lookup-changed") else {
+        return;
+    };
+    let key = key_of(&server);
+    let store = SlowLookups::install();
+    store.store(&key.host, key.port, &key.key_type, "0x1,0x2");
+    let other = echo_session();
+    let session = Session::open(&server.settings(server.port)).unwrap();
+    store.wait_for_lookup();
+    assert!(echoes(&other, "during\n", Duration::from_secs(4)));
+    assert!(question(&session, A_WHILE).is_none());
+    store.let_go();
+    let prompt = question(&session, TIMEOUT).expect("not asked about");
+    assert!(prompt.changed);
+    // The command line shows only this text.
+    assert!(
+        prompt
+            .description
+            .contains("WARNING - POTENTIAL SECURITY BREACH"),
+        "{}",
+        prompt.description
+    );
+    session.answer_hostkey(HostKeyVerdict::Reject);
+    assert_eq!(outcome(&session, TIMEOUT), Outcome::Closed);
+}
+
+#[test]
+fn a_server_that_hangs_up_during_the_lookup_ends_the_connection() {
+    let _turn = turn();
+    let Some(server) = server("lookup-hangup") else {
+        return;
+    };
+    let store = SlowLookups::install();
+    let other = echo_session();
+    let (port, hang_up) = relay(server.port);
+    let session = Session::open(&server.settings(port)).unwrap();
+    store.wait_for_lookup();
+    hang_up();
+    let reason = close_reason(&session, Duration::from_secs(4));
+    assert_eq!(reason.as_deref(), Some(HUNG_UP));
+    store.let_go();
+    // There is nobody left to ask about.
+    assert!(question(&session, A_WHILE).is_none());
+    assert!(echoes(&other, "after\n", TIMEOUT));
+}
+
+#[test]
+fn closing_during_the_lookup_harms_no_other() {
+    let _turn = turn();
+    let Some(server) = server("lookup-close") else {
+        return;
+    };
+    let store = SlowLookups::install();
+    let other = echo_session();
+    let session = Session::open(&server.settings(server.port)).unwrap();
+    store.wait_for_lookup();
+    drop(session);
+    assert!(echoes(&other, "closed\n", Duration::from_secs(4)));
+    store.let_go();
+    std::thread::sleep(A_WHILE);
+    assert!(echoes(&other, "after\n", TIMEOUT));
+}
+
+/// The known hosts file itself, on a disk that does not answer: a pipe, which whoever opens it
+/// to read waits for.
+#[test]
+fn other_sessions_keep_going_while_the_known_hosts_file_does_not_answer() {
+    let _turn = turn();
+    let Some(server) = server("stuck") else {
+        return;
+    };
+    let key = key_of(&server);
+    let path = server.dir.join("known_hosts");
+    set_hostkey_store(Arc::new(KnownHostsFile::open(&path).unwrap()));
+    let other = echo_session();
+    assert!(echoes(&other, "before\n", TIMEOUT));
+
+    let made = Command::new("mkfifo").arg(&path).status().unwrap();
+    assert!(made.success());
+    let (answer, told) = std::sync::mpsc::channel::<()>();
+    let disk = std::thread::spawn({
+        let (path, pipe) = (path.clone(), server.dir.join("pipe"));
+        // Another copy of linecon remembered the key since this one last looked.
+        let line = format!("{} {} {} {}\n", key.host, key.port, key.key_type, key.key);
+        move || {
+            let _ = told.recv_timeout(Duration::from_secs(8));
+            // Later reads find a file. The one that waits gets the same from the pipe.
+            std::fs::rename(&path, &pipe).unwrap();
+            std::fs::write(&path, &line).unwrap();
+            let mut pipe = std::fs::OpenOptions::new().write(true).open(pipe).unwrap();
+            pipe.write_all(line.as_bytes()).unwrap();
+        }
+    });
+
+    let session = Session::open(&server.settings(server.port)).unwrap();
+    assert_eq!(outcome(&session, A_WHILE), Outcome::Waiting);
+    assert!(
+        echoes(&other, "during\n", Duration::from_secs(4)),
+        "the other session got nothing while the file did not answer"
+    );
+    assert_eq!(outcome(&session, A_WHILE), Outcome::Waiting);
+    answer.send(()).unwrap();
+    disk.join().unwrap();
+    assert_eq!(outcome(&session, TIMEOUT), Outcome::Connected);
 }

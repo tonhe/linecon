@@ -92,9 +92,18 @@ impl App {
         self.location.known_hosts_file()
     }
 
+    /// The store that the sessions save host keys in.
+    pub fn host_key_store_for_test(&self) -> Arc<linecon_engine::hostkeys::KnownHostsFile> {
+        self.known_hosts.clone().unwrap()
+    }
+
     /// The theme the open Theme list is previewing, if any.
     pub fn theme_preview_for_test(&self) -> Option<&str> {
         self.theme_preview.as_deref()
+    }
+
+    pub fn host_key_search_for_test(&mut self, needle: &str) {
+        self.host_key_search = needle.to_string();
     }
 
     pub fn inspect_root_for_test(&mut self) {
@@ -421,6 +430,28 @@ impl App {
         self.menu_enabled(command)
     }
 
+    /// Everything this pane has sent to its device.
+    pub fn pane_sent_for_test(&self, id: PaneId) -> Vec<u8> {
+        self.panes[&id].pane.shared.sent.lock().unwrap().clone()
+    }
+
+    pub fn set_pane_live_for_test(&self, id: PaneId) {
+        *self.panes[&id].pane.shared.status.lock().unwrap() = Status::Live;
+    }
+
+    pub fn set_pane_closed_for_test(&self, id: PaneId) {
+        *self.panes[&id].pane.shared.status.lock().unwrap() = Status::Closed { reason: None };
+    }
+
+    /// Connects the pane again, as an automatic reconnect does.
+    pub fn reconnect_pane_for_test(&mut self, id: PaneId) {
+        self.panes.get_mut(&id).unwrap().pane.connect();
+    }
+
+    pub fn set_pane_connecting_for_test(&self, id: PaneId) {
+        *self.panes[&id].pane.shared.status.lock().unwrap() = Status::Connecting;
+    }
+
     /// Everything the focused pane has sent to its device.
     pub fn forget_focused_sent_for_test(&mut self) {
         let id = self.focused_pane().unwrap();
@@ -527,6 +558,13 @@ impl App {
     pub fn demo_pending(&mut self, pending: Pending) {
         let id = self.focused_pane().unwrap();
         *self.panes[&id].pane.shared.pending.lock().unwrap() = Some(pending);
+    }
+
+    /// The answers the focused pane's host key questions have been given.
+    #[cfg(test)]
+    pub fn focused_verdicts_for_test(&self) -> Vec<linecon_engine::HostKeyVerdict> {
+        let id = self.focused_pane().unwrap();
+        self.panes[&id].pane.shared.verdicts.lock().unwrap().clone()
     }
 
     /// Puts a pending question on pane `id`.
