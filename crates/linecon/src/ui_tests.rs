@@ -25556,6 +25556,91 @@ fn every_tab_stop_in_the_sidebar_is_a_control_with_a_name() {
     }
 }
 
+/// The words on the open tab, each with its colour and the fill painted behind it.
+fn open_tab_words(h: &Harness<'static, App>, title: &str) -> Vec<(String, f32)> {
+    fn flat<'a>(shape: &'a egui::Shape, out: &mut Vec<&'a egui::Shape>) {
+        match shape {
+            egui::Shape::Vec(shapes) => shapes.iter().for_each(|s| flat(s, out)),
+            other => out.push(other),
+        }
+    }
+    let mut shapes = Vec::new();
+    for clipped in &h.output().shapes {
+        flat(&clipped.shape, &mut shapes);
+    }
+    let centre = |t: &egui::epaint::TextShape| t.visual_bounding_rect().center();
+    // The tab row is above everything else that names the session.
+    let at = shapes
+        .iter()
+        .filter_map(|s| match s {
+            egui::Shape::Text(t) if t.galley.text() == title => Some(centre(t)),
+            _ => None,
+        })
+        .min_by(|a, b| a.y.total_cmp(&b.y))
+        .unwrap_or_else(|| {
+            let painted: Vec<_> = shapes
+                .iter()
+                .filter_map(|s| match s {
+                    egui::Shape::Text(t) => Some((t.galley.text(), centre(t))),
+                    _ => None,
+                })
+                .collect();
+            panic!("no title {title:?} among {painted:?}")
+        });
+    let (tab, fill) = shapes
+        .iter()
+        .filter_map(|s| match s {
+            egui::Shape::Rect(r) if r.rect.contains(at) && r.fill.a() == 255 => {
+                Some((r.rect, r.fill))
+            }
+            _ => None,
+        })
+        .next_back()
+        .expect("a fill behind the title");
+    shapes
+        .iter()
+        .filter_map(|s| match s {
+            egui::Shape::Text(t) if tab.contains(centre(t)) => {
+                let format = &t.galley.job.sections[0].format;
+                let colour = t.override_text_color.unwrap_or(match format.color {
+                    egui::Color32::PLACEHOLDER => t.fallback_color,
+                    set => set,
+                });
+                Some((
+                    t.galley.text().to_string(),
+                    crate::style::contrast(colour, fill),
+                ))
+            }
+            _ => None,
+        })
+        .collect()
+}
+
+/// The open tab takes its terminal's background, so what is written on it has to read on that,
+/// also when the window is set to Light or Dark and the session's theme is the other one.
+#[test]
+fn the_open_tab_reads_when_the_window_and_the_terminal_differ() {
+    for (appearance, theme) in [
+        (linecon_config::Appearance::Light, "One Dark"),
+        (linecon_config::Appearance::Dark, "Catppuccin Latte"),
+    ] {
+        let mut app = App::new(location());
+        app.config.appearance = appearance;
+        app.config.settings.theme = Some(theme.into());
+        app.add_demo_tab("core-sw1", None, b"");
+        let mut h = harness(app);
+        h.run_steps(3);
+        let words = open_tab_words(&h, "core-sw1");
+        assert!(words.iter().any(|(w, _)| w == "core-sw1"), "{words:?}");
+        for (word, ratio) in &words {
+            assert!(
+                *ratio >= 4.5,
+                "{appearance:?} window, {theme}: {word:?} on the open tab is {ratio:.1}:1"
+            );
+        }
+    }
+}
+
 /// A menu with more items than the window is tall scrolls, so that its last item can still be
 /// reached with the mouse: in the menu row, on the terminal, on a tab and on a sidebar row.
 #[test]
