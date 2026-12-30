@@ -27335,15 +27335,16 @@ impl StuckFile {
                         crate::test_pipe::answer(pipe, &path, contents.as_bytes());
                     }
                 }
-                // Each piece is kept as it comes. On macOS the end of the file may only show
-                // once somebody else writes to it, see `test_pipe`.
+                // The pipe stays open from the first write to the last. Closing it in between
+                // would throw away what the next export had already written. Each piece is kept
+                // as it comes, and `_open` keeps the end of one export from ending the reading.
                 None => {
                     use std::io::Read as _;
+                    let mut pipe = std::fs::File::open(&path).unwrap();
+                    let _open = std::fs::OpenOptions::new().write(true).open(&path).unwrap();
                     let mut piece = [0; 4096];
-                    while let Ok(mut pipe) = std::fs::File::open(&path) {
-                        while let Ok(got @ 1..) = pipe.read(&mut piece) {
-                            written.lock().unwrap().extend_from_slice(&piece[..got]);
-                        }
+                    while let Ok(got @ 1..) = pipe.read(&mut piece) {
+                        written.lock().unwrap().extend_from_slice(&piece[..got]);
                     }
                 }
             }
