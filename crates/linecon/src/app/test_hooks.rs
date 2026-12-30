@@ -247,9 +247,20 @@ impl App {
             url: String::new(),
             sha256: String::new(),
             can_install,
+            winget: false,
             page: String::new(),
             companion: None,
         });
+    }
+
+    /// An offer as a winget copy gets it.
+    pub fn offer_winget_update(&mut self, version: &str) {
+        self.offer_update(version, true);
+        if let UpdateState::Offered(offer) =
+            std::mem::replace(&mut self.update_state, UpdateState::Idle)
+        {
+            self.update_state = UpdateState::Offered(offer.left_to_winget());
+        }
     }
 
     /// Delivers what an update check found, as the check thread would.
