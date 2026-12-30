@@ -1507,7 +1507,7 @@ impl App {
         match self.add_bundle(text) {
             Ok(notice) => {
                 self.error = None;
-                self.info = Some(notice);
+                self.info = notice;
             }
             Err(e) => self.error = Some(format!("Could not import: {e}")),
         }
