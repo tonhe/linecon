@@ -25746,6 +25746,22 @@ fn dragging_still_changes_a_number_at_once() {
 }
 
 #[test]
+fn the_arrow_keys_step_a_number_box_by_one() {
+    let mut h = number_harness();
+    number_box(&h, "Scrollback lines").click();
+    h.run_steps(2);
+    let stored = |h: &Harness<'_, App>| h.state().config_for_test().settings.scrollback_lines;
+    h.key_press(egui::Key::ArrowUp);
+    h.run_steps(3);
+    assert_eq!(stored(&h), Some(5001));
+    h.key_press(egui::Key::ArrowDown);
+    h.run_steps(3);
+    h.key_press(egui::Key::ArrowDown);
+    h.run_steps(3);
+    assert_eq!(stored(&h), Some(4999));
+}
+
+#[test]
 fn enter_in_the_port_forwards_box_starts_a_second_forward() {
     let mut s = sample();
     let id = s.core_sw;
