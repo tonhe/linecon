@@ -768,8 +768,9 @@ fn serial_open_card(
             action = CardAction::Reconnect;
         }
         if open.problem == OpenProblem::Missing {
-            for port in crate::serial_ports::list_ports()
+            for port in crate::serial_ports::list_ports(ui.ctx())
                 .into_iter()
+                .flatten()
                 .filter(|p| p.name != open.port)
                 .take(3)
             {
