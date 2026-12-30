@@ -253,6 +253,7 @@
 - Converting an OpenSSH key that is slow to decrypt (one saved with a high round count, such as `ssh-keygen -a 500`) no longer pauses the other open sessions (#620). Loading a slow .ppk key at login still does.
 - Opening several tabs at once on OpenSSH keys that need converting no longer makes some of the conversions fail with "unable to create key data structure" (#654).
 - On Linux each SSH connection no longer leaves about 153 bytes of memory behind. The system's Kerberos library now stays open after the first SSH connection instead of being opened and closed for each one (#805).
+- The open tab stays readable when the window is set to Light or Dark and the session's terminal theme is the other (#883).
 - A converted OpenSSH key is written under a temporary name and moved into place once whole. One left half written by an older version (a full disk, the app closed during the conversion) is converted again instead of failing every login until the key changes (#661).
 - The Terminal page of global settings no longer jumps when the installed fonts finish loading: the "Looking for installed fonts" note sits beside the font list, so a click aimed a moment earlier still lands (#538).
 - A terminal font that comes as one variable file now draws bold text in bold. It was drawn at the same weight as plain text.

@@ -756,13 +756,17 @@ impl App {
             })
             .collect();
         // The open tab takes its terminal's background, so it reads as the top of what shows below.
-        let open_fill = self
+        // What is written on it takes that theme's colours too: the window may be set to Light
+        // or Dark while the terminal is the other.
+        let open_theme = self
             .tabs()
             .get(self.active_tab())
             .and_then(|tab| self.panes.get(&tab.focused))
-            .map_or(chrome.raised, |entry| {
-                crate::style::color(self.pane_theme(&entry.pane).background)
-            });
+            .map(|entry| self.pane_theme(&entry.pane));
+        let open_fill = open_theme
+            .as_ref()
+            .map_or(chrome.raised, |t| crate::style::color(t.background));
+        let open_chrome = open_theme.as_ref().map(Chrome::from_theme);
         // Tabs behind the front one that have printed since they were last shown.
         let tab_news: Vec<bool> = (0..self.tabs().len())
             .map(|index| index != self.active_tab() && self.tab_has_new_output(&self.tabs()[index]))
@@ -971,6 +975,10 @@ impl App {
                                         ui.add_space(gap);
                                     }
                                     let selected = index == active_tab && !picking_new_tab;
+                                    let chrome = match &open_chrome {
+                                        Some(open) if selected => open,
+                                        _ => chrome,
+                                    };
                                     let short = labels[index].clone();
                                     let cut = short != *title;
                                     let short = if self.tabs()[index].zoom().is_some() {
@@ -1251,9 +1259,15 @@ scrolling_menu(ui, |ui| {
                                     }
                                     places.push(whole);
                                     // Always on the open tab, and on the others under the pointer.
+                                    let cross = RichText::new("×");
+                                    let cross = if selected {
+                                        cross.color(chrome.text)
+                                    } else {
+                                        cross
+                                    };
                                     if (selected || hovered)
                                         && ui
-                                            .put(slot, egui::Button::new("×").frame(false))
+                                            .put(slot, egui::Button::new(cross).frame(false))
                                             .on_hover_text("Close this tab")
                                             .clicked()
                                     {
