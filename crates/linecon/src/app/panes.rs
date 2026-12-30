@@ -58,6 +58,31 @@ pub(super) fn tab_labels(titles: &[String], max: usize) -> Vec<String> {
         .collect()
 }
 
+/// Scrolls the row to the open tab when it `changed`, and again when marks or titles move it
+/// out of a view it was in. A row the user has scrolled elsewhere stays where it is.
+fn keep_in_view(ui: &mut Ui, window: u64, tab: Rect, changed: bool) {
+    let id = egui::Id::unique("linecon-tab-bar-place").with(window);
+    // Where the tab is in the row, which scrolling does not change.
+    let place = tab.translate(-ui.min_rect().min.to_vec2()).x_range();
+    let view = ui.clip_rect().x_range().expand(4.0);
+    let in_view = view.min <= tab.min.x && tab.max.x <= view.max;
+    let by_hand = ui.rect_contains_pointer(ui.clip_rect())
+        && ui.input(|i| i.smooth_scroll_delta() != egui::Vec2::ZERO);
+    // Where the tab was, whether it is followed, and whether a scroll to it is still under way.
+    let seen = ui.data_mut(|d| d.get_temp::<(egui::Rangef, bool, bool)>(id));
+    let moved = seen.is_some_and(|(was, followed, _)| {
+        followed && ((was.min - place.min).abs() > 0.5 || (was.max - place.max).abs() > 0.5)
+    });
+    let ask = changed || (moved && !in_view);
+    if ask {
+        ui.scroll_to_rect(tab, None);
+    }
+    // The scroll takes several frames, and the tab stays followed until it gets there.
+    let coming = !by_hand && !in_view && (ask || seen.is_some_and(|(.., coming)| coming));
+    let followed = !by_hand && (in_view || coming);
+    ui.data_mut(|d| d.insert_temp(id, (place, followed, coming)));
+}
+
 /// An entry in a tab's right-click menu.
 #[derive(Clone, Copy)]
 enum TabAction {
@@ -115,7 +140,19 @@ impl App {
                 b,
             } => {
                 const GAP: f32 = 1.0;
-                let mut ratio = *ratio;
+                // A stacked pane keeps its name strip and a line of terminal: typing still
+                // goes to it. A window too small for that keeps the plain shares.
+                let floor = |id| self.pane_floor(ui, id);
+                let lo = a.least_height(&floor, GAP) + GAP / 2.0;
+                let hi = rect.height() - b.least_height(&floor, GAP) - GAP / 2.0;
+                let floored = |ratio: f32| {
+                    if *vertical && lo <= hi {
+                        (rect.height() * ratio).clamp(lo, hi) / rect.height()
+                    } else {
+                        ratio
+                    }
+                };
+                let mut ratio = floored(*ratio);
                 let (first, second, handle) = if *vertical {
                     let y = rect.top() + rect.height() * ratio;
                     (
@@ -164,6 +201,7 @@ impl App {
                         (pos.x - rect.left()) / rect.width()
                     }
                     .clamp(0.1, 0.9);
+                    ratio = floored(ratio);
                 }
                 let color = if response.hovered() {
                     chrome.accent
@@ -192,6 +230,28 @@ impl App {
         }
     }
 
+    fn pane_settings(&self, pane: &Pane) -> linecon_config::Resolved {
+        pane.spec
+            .session_id
+            .and_then(|s| self.config.resolve(s))
+            .unwrap_or_else(|| self.config.resolve_root())
+    }
+
+    /// The text size a pane is drawn at in this window.
+    fn text_size(&self, resolved: &linecon_config::Resolved) -> f32 {
+        let delta = self.windows.get(self.current).map_or(0, |w| w.text_delta);
+        (resolved.font_size.value as f32 + f32::from(delta)).clamp(MIN_TEXT, MAX_TEXT)
+    }
+
+    /// The least height of a stacked pane at its own text size.
+    fn pane_floor(&self, ui: &Ui, id: PaneId) -> f32 {
+        let Some(entry) = self.panes.get(&id) else {
+            return PANE_FLOOR;
+        };
+        let size = self.text_size(&self.pane_settings(&entry.pane));
+        PANE_FLOOR.max(PANE_STRIP + terminal_view::line_height(ui, size))
+    }
+
     pub(super) fn draw_pane(&mut self, ui: &mut Ui, id: PaneId, rect: Rect, chrome: &Chrome) {
         let ctx = ui.ctx().clone();
         let Some(entry) = self.panes.get(&id) else {
@@ -199,15 +259,8 @@ impl App {
         };
         let theme = self.pane_theme(&entry.pane);
         // Followed live, so a change in settings shows at once.
-        let resolved = entry
-            .pane
-            .spec
-            .session_id
-            .and_then(|s| self.config.resolve(s))
-            .unwrap_or_else(|| self.config.resolve_root());
-        let delta = self.windows.get(self.current).map_or(0, |w| w.text_delta);
-        let font_size =
-            (resolved.font_size.value as f32 + f32::from(delta)).clamp(MIN_TEXT, MAX_TEXT);
+        let resolved = self.pane_settings(&entry.pane);
+        let font_size = self.text_size(&resolved);
         // Highlighting is colour too, so it waits while colour is off.
         let highlight = (resolved.highlight_keywords.value && !resolved.plain_colours.value)
             .then(|| crate::highlight::Matcher::new(&resolved.highlight_words.value));
@@ -450,8 +503,10 @@ impl App {
             )
             .on_hover_cursor(egui::CursorIcon::Default);
         // Named apart from the tab, which shows the same name.
+        // The painted word is not read out, so the strip's name says it too.
+        let said = if broadcasting { ", broadcast" } else { "" };
         response.widget_info(|| {
-            egui::WidgetInfo::labeled(egui::Role::Button, true, format!("{name} pane"))
+            egui::WidgetInfo::labeled(egui::Role::Button, true, format!("{name} pane{said}"))
         });
         let painter = ui.painter_at(strip);
         painter.rect_filled(strip, CornerRadius::ZERO, chrome.sidebar);
@@ -461,19 +516,22 @@ impl App {
             (chrome.muted, Stroke::new(1.0, chrome.border))
         };
         painter.hline(strip.x_range(), strip.bottom() - line.width / 2.0, line);
-        // Colour alone is not enough to say a pane is broadcasting.
-        let mut name_end = strip.center().x - 30.0;
+        // The name has the whole strip, less the words at its end: "Zoomed", which the
+        // window paints, and "broadcast" to the left of it, since colour alone is not enough
+        // to say a pane is broadcasting. The drag handle is drawn above the letters. In a
+        // pane too narrow for both, the name is cut and the words stay.
+        let zoomed = self.current_tab().is_some_and(|t| t.zoom() == Some(id));
+        let mut name_end = strip.right() - 8.0 - if zoomed { 48.0 } else { 0.0 };
         if broadcasting {
             let word = painter.text(
-                strip.right_center() - vec2(8.0, 0.0),
+                egui::pos2(name_end, strip.center().y),
                 Align2::RIGHT_CENTER,
                 "broadcast",
                 FontId::proportional(12.0),
                 chrome.danger,
             );
-            name_end = name_end.min(word.left() - 8.0);
+            name_end = word.left() - 8.0;
         }
-        // The name stops short of the drag handle in the middle, and of the word above.
         let room = (name_end - strip.left() - 8.0).max(0.0);
         let mut job = egui::text::LayoutJob::simple_singleline(
             name.to_owned(),
@@ -513,7 +571,10 @@ impl App {
                 chrome.muted
             };
             ui.painter().rect_filled(
-                Rect::from_center_size(place.center(), vec2(32.0, 4.0)),
+                Rect::from_center_size(
+                    egui::pos2(place.center().x, rect.top() + 2.5),
+                    vec2(32.0, 3.0),
+                ),
                 CornerRadius::same(2),
                 color,
             );
@@ -842,6 +903,7 @@ impl App {
             seen.is_none_or(|(tab, was)| tab != active_tab || (was - room).abs() > 0.5)
         };
         let picking_new_tab = self.picking_new_tab();
+        let current_key = self.window().key;
         ui.horizontal_centered(|ui| {
             // The new-tab and all-tabs buttons stay put at the right; the tabs scroll beside them.
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
@@ -1248,8 +1310,8 @@ impl App {
                                         );
                                     }
                                     // The title and its close button come into view together.
-                                    if index == active_tab && active_changed {
-                                        ui.scroll_to_rect(whole, None);
+                                    if index == active_tab {
+                                        keep_in_view(ui, current_key, whole, active_changed);
                                     }
                                     places.push(whole);
                                     // Always on the open tab, and on the others under the pointer.

@@ -97,6 +97,21 @@ pub enum Layout {
 }
 
 impl Layout {
+    /// The least height that still gives every pane its own `leaf` height, `gap` apart.
+    fn least_height(&self, leaf: &dyn Fn(PaneId) -> f32, gap: f32) -> f32 {
+        match self {
+            Layout::Leaf(id) => leaf(*id),
+            Layout::Split { vertical, a, b, .. } => {
+                let (a, b) = (a.least_height(leaf, gap), b.least_height(leaf, gap));
+                if *vertical {
+                    a + gap + b
+                } else {
+                    a.max(b)
+                }
+            }
+        }
+    }
+
     fn panes(&self, out: &mut Vec<PaneId>) {
         match self {
             Layout::Leaf(id) => out.push(*id),
@@ -336,6 +351,26 @@ impl Layout {
                 b.equal_parts(dir);
             }
             _ => self.make_equal(),
+        }
+    }
+
+    /// The pane next to `target` among those that take over its space when it goes.
+    fn heir(&self, target: PaneId) -> Option<PaneId> {
+        let Layout::Split { a, b, .. } = self else {
+            return None;
+        };
+        let mut before = Vec::new();
+        a.panes(&mut before);
+        let mut after = Vec::new();
+        b.panes(&mut after);
+        if matches!(**a, Layout::Leaf(id) if id == target) {
+            after.first().copied()
+        } else if matches!(**b, Layout::Leaf(id) if id == target) {
+            before.last().copied()
+        } else if before.contains(&target) {
+            a.heir(target)
+        } else {
+            b.heir(target)
         }
     }
 
@@ -1031,6 +1066,9 @@ impl FrameStats {
 }
 /// Height of the strip that names each pane of a split.
 const PANE_STRIP: f32 = 20.0;
+/// The least height of a stacked pane: its strip and one line of terminal. Large text needs
+/// more, as `App::pane_floor` works out.
+const PANE_FLOOR: f32 = PANE_STRIP + 26.0;
 /// The text sizes the shortcuts keep to.
 const MIN_TEXT: f32 = 6.0;
 const MAX_TEXT: f32 = 72.0;
@@ -2181,12 +2219,11 @@ impl App {
                 let mut panes = Vec::new();
                 tab.layout.panes(&mut panes);
                 if panes.contains(&id) {
+                    let heir = tab.layout.heir(id);
                     if !tab.layout.remove(id) {
                         empty = Some((w, index));
                     } else if tab.focused == id {
-                        let mut left = Vec::new();
-                        tab.layout.panes(&mut left);
-                        tab.focused = left[0];
+                        tab.focused = heir.expect("a pane left in the split");
                     }
                 }
             }
