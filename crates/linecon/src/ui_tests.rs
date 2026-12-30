@@ -25345,6 +25345,43 @@ fn mouse_button(
     h.step();
 }
 
+/// Every item of a menu stays on one line. The scroll bar of a menu that's taller than the
+/// window took room from the longest item, whose name broke in two.
+#[cfg(not(target_os = "macos"))]
+#[test]
+fn a_menu_keeps_each_item_on_one_line() {
+    use egui::accesskit::Role;
+    use egui_kittest::kittest::NodeT;
+    let mut wrong = Vec::new();
+    for size in [egui::vec2(1100.0, 1400.0), egui::vec2(1100.0, 720.0)] {
+        let titles = live_session_in(size, 1.0).state().menu_titles_for_test();
+        for (index, title) in titles.iter().enumerate() {
+            let mut h = live_session_in(size, 1.0);
+            off_tab_row_menu(&h, title).click();
+            h.run_steps(6);
+            let (_, popup) = h.state().menu_popups_for_test()[index];
+            let menu = h.ctx.memory(|m| m.area_rect(popup)).unwrap();
+            let rows: Vec<_> = h
+                .query_all_by_role(Role::Button)
+                // The tab behind the menu has a close button, which starts further right.
+                .filter(|n| menu.contains(n.rect().left_center()))
+                .filter(|n| n.rect().left() < menu.left() + 12.0)
+                .map(|n| (n.accesskit_node().label().unwrap_or_default(), n.rect()))
+                .collect();
+            assert!(!rows.is_empty(), "{title} shows no items at {size:?}");
+            let one_line = rows.iter().map(|r| r.1.height()).fold(f32::MAX, f32::min);
+            for (label, rect) in rows {
+                if rect.height() > one_line + 1.0 || rect.right() > menu.right() {
+                    wrong.push(format!(
+                        "{title} at {size:?}: {label:?} {rect:?} in {menu:?}"
+                    ));
+                }
+            }
+        }
+    }
+    assert!(wrong.is_empty(), "{wrong:#?}");
+}
+
 /// A menu opens below the row of titles and stays there, scrolling when there's no room for
 /// all of it. It used to move up over the row.
 #[cfg(not(target_os = "macos"))]
