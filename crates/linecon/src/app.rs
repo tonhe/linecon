@@ -40,6 +40,7 @@ mod closed_tabs;
 pub(crate) mod files;
 mod imported_passwords;
 mod inspector;
+mod key_check;
 mod keyword_list;
 mod logins;
 mod manager;
@@ -702,9 +703,8 @@ pub struct App {
     /// Logins made from the settings sheet this visit. A blank one is dropped when the sheet
     /// closes or another is made, so stray "New login" entries do not pile up.
     fresh_logins: Vec<Id>,
-    /// What the last look at each key file path found, and when, so the login form does not
-    /// read the file every frame.
-    key_checks: std::collections::HashMap<String, (std::time::Instant, Option<&'static str>)>,
+    /// What the last look at each key file path found, for the login form.
+    key_checks: key_check::KeyChecks,
     /// A key file chooser that is open, and the login it will fill in.
     key_pick: Option<(Id, std::sync::mpsc::Receiver<std::path::PathBuf>)>,
     /// A key file the chooser picked, waiting for its login form to take it.
@@ -1381,7 +1381,7 @@ impl App {
             forget_key_ask: None,
             forgetting: Vec::new(),
             fresh_logins: Vec::new(),
-            key_checks: std::collections::HashMap::new(),
+            key_checks: key_check::KeyChecks::default(),
             key_pick: None,
             key_picked: None,
             #[cfg(test)]
@@ -2588,9 +2588,17 @@ impl App {
             .replace("\r\n", "\r")
             .replace('\n', "\r");
         bytes.push('\r');
+        if let Some(entry) = self.panes.get(&focused) {
+            if matches!(entry.pane.status(), crate::pane::Status::Closed { .. }) {
+                self.info = Some(format!(
+                    "{} is disconnected. The snippet was not sent to it.",
+                    entry.pane.spec.name
+                ));
+            }
+        }
         let broadcasting = self.panes.get(&focused).is_some_and(|e| e.broadcast);
         for (id, entry) in &self.panes {
-            if *id == focused || (broadcasting && entry.broadcast) {
+            if *id == focused || (broadcasting && overlays::takes_broadcast(focused, *id, entry)) {
                 entry.pane.send(bytes.as_bytes());
             }
         }
@@ -2682,6 +2690,7 @@ impl App {
             || self.pending_connect_all.is_some()
             || !self.pending_import.is_empty()
             || self.close_ask.is_some()
+            || self.unsaved.is_some()
         {
             return;
         }

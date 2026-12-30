@@ -253,6 +253,9 @@ pub struct PaneShared {
     /// Everything sent to the device, so tests can check exactly what went out.
     #[cfg(test)]
     pub sent: Mutex<Vec<u8>>,
+    /// The answers given to host key questions, so tests can tell refusing from trusting.
+    #[cfg(test)]
+    pub verdicts: Mutex<Vec<HostKeyVerdict>>,
     /// The user has typed or pasted into this connection, so no automatic sign-in follows.
     pub typed: AtomicBool,
     pub stop: AtomicBool,
@@ -317,6 +320,8 @@ impl PaneShared {
             encoding: Mutex::new(linecon_config::Encoding::Utf8),
             #[cfg(test)]
             sent: Mutex::new(Vec::new()),
+            #[cfg(test)]
+            verdicts: Mutex::new(Vec::new()),
             typed: AtomicBool::new(false),
             stop: AtomicBool::new(false),
             ever_live: AtomicBool::new(false),
@@ -883,6 +888,11 @@ impl Pane {
         self.shared.saved_key_failed.load(Ordering::SeqCst)
     }
 
+    /// Changes each time the pane connects again or is disconnected.
+    pub fn connection(&self) -> u64 {
+        self.lookup_generation
+    }
+
     pub fn send(&self, data: &[u8]) {
         self.shared.typed.store(true, Ordering::SeqCst);
         let encoding = *self.shared.encoding.lock().unwrap();
@@ -959,6 +969,8 @@ impl Pane {
     }
 
     pub fn answer_hostkey(&self, verdict: HostKeyVerdict) {
+        #[cfg(test)]
+        self.shared.verdicts.lock().unwrap().push(verdict);
         *self.shared.pending.lock().unwrap() = None;
         if let Some(session) = &self.session {
             session.answer_hostkey(verdict);
