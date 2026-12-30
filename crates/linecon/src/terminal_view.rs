@@ -1448,15 +1448,27 @@ fn follow<T>(term: &alacritty_terminal::Term<T>, search: &mut Search) {
     let moved = (0..=(start.line.0 - top).max(0))
         .chain((start.line.0 - bottom..0).rev())
         .map(|up| (raised(start, up), raised(end, up)))
-        .find(|&(start, end)| {
-            match_text(term, start, end).is_some_and(|text| {
-                // The oldest line has lost the one above it.
-                text == search.current_text
-                    || (start.line.0 == top && search.current_text.ends_with(&text))
-            })
-        });
-    search.current = moved;
-    if moved.is_none() {
+        .find(|&(start, end)| match_text(term, start, end).as_ref() == Some(&search.current_text));
+    if moved.is_some() {
+        search.current = moved;
+        return;
+    }
+    // Only the line above was redrawn, such as a progress line or a clock.
+    let own_row = |text: &str| text.split_once('\n').map(|(_, row)| row.to_owned());
+    if let Some(text) = match_text(term, start, end) {
+        if own_row(&text) == own_row(&search.current_text) {
+            search.current_text = text;
+            return;
+        }
+    }
+    // The oldest line of a full scrollback has lost the one above it.
+    let oldest = |point: Point| raised(point, start.line.0 - top);
+    let (first, last) = (oldest(start), oldest(end));
+    let lost_above = |text: String| search.current_text.ends_with(&text);
+    if top < 0 && match_text(term, first, last).is_some_and(lost_above) {
+        search.current = Some((first, last));
+    } else {
+        search.current = None;
         search.position = None;
     }
 }

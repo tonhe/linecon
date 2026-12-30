@@ -754,8 +754,8 @@ impl App {
                     held |= response.has_focus() || response.lost_focus();
                     response.clicked()
                 };
-                let up = named(ui, up_at, "↑", "Previous match (Shift+Enter)");
-                let down = named(ui, down_at, "↓", "Next match (Enter)");
+                let up = named(ui, up_at, "↑", "Previous match (Enter)");
+                let down = named(ui, down_at, "↓", "Next match (Shift+Enter)");
                 let close = named(ui, close_at, "×", "Close search (Esc)");
 
                 let enter = field.lost_focus() && ui.input(|i| i.key_pressed(Key::Enter));

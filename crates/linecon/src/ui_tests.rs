@@ -1397,18 +1397,48 @@ fn the_search_bar_counts_matches_and_names_its_buttons() {
     // Search starts from the newest output, so the last match comes first.
     h.get_by_label("3 of 3");
     h.get_by_label("Close search (Esc)");
-    h.get_by_label("Previous match (Shift+Enter)").click();
+    h.get_by_label("Previous match (Enter)").click();
     h.run_steps(3);
     h.get_by_label("2 of 3");
-    h.get_by_label("Next match (Enter)").click();
+    h.get_by_label("Next match (Shift+Enter)").click();
     h.run_steps(3);
     h.get_by_label("3 of 3");
-    h.get_by_label("Next match (Enter)").click();
+    h.get_by_label("Next match (Shift+Enter)").click();
     h.run_steps(3);
     h.get_by_label("1 of 3");
     h.state_mut().search_for_test("zzz");
     h.run_steps(3);
     h.get_by_label("No matches");
+}
+
+/// The key each search arrow names in its hint does what clicking that arrow does.
+#[test]
+fn the_search_arrows_name_the_keys_that_do_the_same() {
+    use egui_kittest::kittest::By;
+    for (hint, modifiers) in [
+        ("(Enter)", egui::Modifiers::NONE),
+        ("(Shift+Enter)", egui::Modifiers::SHIFT),
+    ] {
+        let mut h = open_search();
+        // Three matches, so that going one way differs from going the other.
+        h.state_mut().feed_focused_for_test(b"up\r\n");
+        h.state_mut().search_for_test("up");
+        h.run_steps(3);
+        // The key first, while the keyboard is still in the search box.
+        search_bar_key(&mut h, modifiers, egui::Key::Enter);
+        let keyed = h.state().search_position_for_test();
+        h.state_mut().search_for_test("up");
+        h.run_steps(3);
+        h.query_all(By::new().predicate(move |n| {
+            n.label()
+                .is_some_and(|l| l.contains("match") && l.contains(hint))
+        }))
+        .next()
+        .expect("an arrow naming the key")
+        .click();
+        h.run_steps(3);
+        assert_eq!(h.state().search_position_for_test(), keyed, "{hint}");
+    }
 }
 
 #[test]
@@ -1442,6 +1472,38 @@ fn the_current_match_follows_its_text_as_output_arrives() {
         "after the window grew"
     );
     // Text that is gone takes its highlight with it.
+    h.state_mut().feed_focused_for_test(b"\x1b[H\x1b[2J\x1b[3J");
+    h.run_steps(3);
+    assert_eq!(h.state().current_match_for_test(), None);
+}
+
+/// A progress line or a clock redrawn just above the current match leaves it where it is.
+#[test]
+fn the_current_match_stays_when_only_the_line_above_it_changes() {
+    let mut h = harness(App::new(location()));
+    h.run_steps(3);
+    h.state_mut()
+        .add_demo_tab("s", None, b"needle old\r\n 10%\r\nneedle one\r\n");
+    h.run_steps(3);
+    h.state_mut().search_for_test("needle");
+    h.run_steps(3);
+    let found = h.state().search_position_for_test();
+    let drawn = h.state().search_rects_for_test().1;
+    // Redraw the second line, twice so that the first redraw is what the next one is
+    // compared with.
+    for percent in ["50%", "90%"] {
+        h.state_mut()
+            .feed_focused_for_test(format!("\x1b7\x1b[2;1H {percent}\x1b8").as_bytes());
+        h.run_steps(3);
+        assert_eq!(
+            h.state().current_match_for_test().as_deref(),
+            Some("needle"),
+            "{percent}"
+        );
+        assert_eq!(h.state().search_position_for_test(), found, "{percent}");
+        // Not the same word on another line.
+        assert_eq!(h.state().search_rects_for_test().1, drawn, "{percent}");
+    }
     h.state_mut().feed_focused_for_test(b"\x1b[H\x1b[2J\x1b[3J");
     h.run_steps(3);
     assert_eq!(h.state().current_match_for_test(), None);
@@ -26677,8 +26739,8 @@ const SEARCH_BAR: [&str; 6] = [
     "Search scrollback",
     "Aa",
     ".*",
-    "Previous match (Shift+Enter)",
-    "Next match (Enter)",
+    "Previous match (Enter)",
+    "Next match (Shift+Enter)",
     "Close search (Esc)",
 ];
 
