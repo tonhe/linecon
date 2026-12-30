@@ -617,6 +617,10 @@ pub(crate) mod gate {
         Open,
         Write,
         Close,
+        /// Finding out whether a file is there.
+        Look,
+        /// Giving a file another name.
+        Move,
     }
 
     #[derive(Clone, Copy)]

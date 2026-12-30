@@ -3,6 +3,8 @@
 
 use super::overlays::ThenForget;
 use super::*;
+#[cfg(test)]
+use crate::session_log::gate;
 use linecon_config::secrets::{EncryptedFile, NewPassphrase, OpenStore, SecretError};
 use std::collections::VecDeque;
 use std::panic::AssertUnwindSafe;
@@ -22,6 +24,8 @@ pub(super) enum After {
     },
     Forgot(ThenForget),
     PassphraseChanged,
+    /// The encrypted file was moved out of the way.
+    FileSetAside,
     Nothing,
 }
 
@@ -30,16 +34,30 @@ enum Work {
     Remove(OpenStore, String),
     RemoveIfThere(OpenStore, Vec<String>),
     ChangePassphrase(Arc<Mutex<Vault>>, Box<(EncryptedFile, NewPassphrase)>),
-    Open(
-        std::path::PathBuf,
-        Zeroizing<String>,
-        mpsc::Sender<Result<EncryptedFile, SecretError>>,
-    ),
+    Open {
+        file: PathBuf,
+        passphrase: Zeroizing<String>,
+        /// Whether to make the file. One that should be there is never made anew, since its
+        /// passphrase was typed only once.
+        is_new: bool,
+        answer: mpsc::Sender<Result<EncryptedFile, SecretError>>,
+    },
+    /// Whether a passphrase is still to be chosen, as no file is there.
+    IsNew(PathBuf, mpsc::Sender<bool>),
+    SetAside(PathBuf),
+}
+
+/// What a finished write leaves for the window to take in.
+enum Outcome {
+    Done,
+    /// The file, opened by changing its passphrase.
+    Opened(EncryptedFile),
+    /// Where the file is now.
+    Moved(PathBuf),
 }
 
 impl Work {
-    /// The file comes back open when changing its passphrase opened it.
-    fn run(self) -> Result<Option<EncryptedFile>, SecretError> {
+    fn run(self) -> Result<Outcome, SecretError> {
         match self {
             Work::Set(store, key, value) => store.set(&key, &value)?,
             Work::Remove(store, key) => store.remove(&key)?,
@@ -53,13 +71,35 @@ impl Work {
             Work::ChangePassphrase(vault, change) => {
                 let store = vault.lock().unwrap().opened();
                 let (opened, new) = *change;
-                return linecon_config::secrets::change_passphrase(store.as_ref(), opened, new);
+                let opened =
+                    linecon_config::secrets::change_passphrase(store.as_ref(), opened, new)?;
+                return Ok(opened.map_or(Outcome::Done, Outcome::Opened));
             }
-            Work::Open(file, passphrase, answer) => {
-                let _ = answer.send(EncryptedFile::open(&file, &passphrase));
+            Work::Open {
+                file,
+                passphrase,
+                is_new,
+                answer,
+            } => {
+                let opened = if is_new || file.exists() {
+                    EncryptedFile::open(&file, &passphrase)
+                } else {
+                    Err(SecretError::Unavailable("their file is missing".into()))
+                };
+                let _ = answer.send(opened);
+            }
+            Work::IsNew(file, answer) => {
+                #[cfg(test)]
+                gate::pass(&file, gate::Step::Look).map_err(SecretError::Io)?;
+                let _ = answer.send(!file.exists());
+            }
+            Work::SetAside(file) => {
+                #[cfg(test)]
+                gate::pass(&file, gate::Step::Move).map_err(SecretError::Io)?;
+                return linecon_config::secrets::set_aside(&file).map(Outcome::Moved);
             }
         }
-        Ok(None)
+        Ok(Outcome::Done)
     }
 }
 
@@ -75,7 +115,7 @@ struct Done {
     number: u64,
     key: Option<String>,
     after: After,
-    result: Result<Option<EncryptedFile>, String>,
+    result: Result<Outcome, String>,
 }
 
 /// The newest write asked for under a key. Kept until the window has taken in its result.
@@ -332,13 +372,44 @@ impl App {
     pub(super) fn open_secrets_file(
         &mut self,
         passphrase: Zeroizing<String>,
+        is_new: bool,
         repaint: Repaint,
     ) -> mpsc::Receiver<Result<EncryptedFile, SecretError>> {
         let file = self.vault.lock().unwrap().file().to_path_buf();
-        let (tx, rx) = mpsc::channel();
-        self.secrets
-            .send(Work::Open(file, passphrase, tx), None, repaint);
+        let (answer, rx) = mpsc::channel();
+        let work = Work::Open {
+            file,
+            passphrase,
+            is_new,
+            answer,
+        };
+        self.secrets.send(work, None, repaint);
         rx
+    }
+
+    /// Finds out whether a passphrase is still to be chosen. That looks at the drive, which
+    /// may not answer.
+    pub(super) fn ask_whether_new(&mut self) -> mpsc::Receiver<bool> {
+        let file = self.vault.lock().unwrap().file().to_path_buf();
+        let repaint = self.repaint_or_nothing();
+        let (tx, rx) = mpsc::channel();
+        self.secrets.send(Work::IsNew(file, tx), None, repaint);
+        #[cfg(test)]
+        if !self.secrets.in_background {
+            let (tx, now) = mpsc::channel();
+            tx.send(rx.recv_timeout(Duration::from_secs(20)).unwrap())
+                .unwrap();
+            return now;
+        }
+        rx
+    }
+
+    /// Moves the encrypted file out of the way, for a forgotten passphrase.
+    pub(super) fn remove_secrets_file(&mut self) {
+        let file = self.vault.lock().unwrap().file().to_path_buf();
+        let repaint = self.repaint_or_nothing();
+        let after = Some((None, After::FileSetAside));
+        self.secrets.send(Work::SetAside(file), after, repaint);
     }
 
     pub(super) fn apply_new_passphrase(&mut self, opened: EncryptedFile, new: NewPassphrase) {
@@ -360,6 +431,7 @@ impl App {
                 }
                 After::Forgot(what) => self.secret_forgotten(what, done.result.err()),
                 After::PassphraseChanged => self.passphrase_changed(done.result),
+                After::FileSetAside => self.secrets_file_removed(done.result),
                 After::Nothing => {}
             }
         }
@@ -445,9 +517,9 @@ impl App {
         }
     }
 
-    fn passphrase_changed(&mut self, result: Result<Option<EncryptedFile>, String>) {
+    fn passphrase_changed(&mut self, result: Result<Outcome, String>) {
         let result = result.map(|opened| {
-            if let Some(opened) = opened {
+            if let Outcome::Opened(opened) = opened {
                 self.vault.lock().unwrap().unlock_with(opened);
                 self.remove_leftover_secrets();
             }
@@ -468,6 +540,41 @@ impl App {
                 }
                 None => self.error = Some(format!("Could not change the passphrase: {e}")),
             },
+        }
+    }
+
+    fn secrets_file_removed(&mut self, result: Result<Outcome, String>) {
+        let dialog = self.unlock.as_mut().filter(|u| u.removing);
+        match result {
+            Ok(outcome) => {
+                if let Some(unlock) = dialog {
+                    unlock.removed = true;
+                }
+                for identity in &mut self.config.identities {
+                    identity.has_password = false;
+                    identity.has_key_passphrase = false;
+                }
+                // The file holding them is gone, so there is nothing left to remove.
+                self.stale_key_passphrases.clear();
+                self.dirty = true;
+                let name = match &outcome {
+                    Outcome::Moved(to) => to.file_name().unwrap_or_default().to_string_lossy(),
+                    _ => Default::default(),
+                };
+                self.info = Some(format!(
+                    "Saved passwords removed. The old file is kept as {name}."
+                ));
+            }
+            Err(e) => {
+                let why = format!("Could not move the file aside: {e}");
+                match dialog {
+                    Some(unlock) => {
+                        unlock.removing = false;
+                        unlock.error = Some(why);
+                    }
+                    None => self.error = Some(format!("Saved passwords were not removed. {why}")),
+                }
+            }
         }
     }
 

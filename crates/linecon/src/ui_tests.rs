@@ -25067,3 +25067,199 @@ fn turning_agent_access_off_drops_waiting_input() {
     let sent = h.state().focused_sent_for_test();
     assert!(sent.is_empty(), "the device got {sent:?}");
 }
+
+/// A config folder with a saved passwords file whose passphrase is "right", and one login
+/// with a password saved in it.
+fn app_with_a_passwords_file() -> (App, ConfigLocation, Id) {
+    use linecon_config::secrets::{EncryptedFile, SecretStore};
+    let place = location();
+    std::fs::create_dir_all(&place.dir).unwrap();
+    let mut app = App::new(place.clone());
+    let who = app.config.add_identity("lab", "lab");
+    let login = app.config.identity_mut(who).unwrap();
+    login.has_password = true;
+    let key = login.secret_key();
+    let mut made = EncryptedFile::open(&place.secrets_file(), "right").expect("create");
+    made.set(&key, "pw").unwrap();
+    app.mark_dirty_for_test();
+    app.save_secrets_in_background();
+    (app, place, who)
+}
+
+/// The unlock box after a wrong passphrase, asking whether to start again.
+fn asking_to_remove_saved_passwords() -> (Harness<'static, App>, ConfigLocation, Id) {
+    let (mut app, place, who) = app_with_a_passwords_file();
+    app.open_unlock_for_test();
+    let mut h = harness(app);
+    type_a_passphrase(&mut h, "wrong");
+    step_until(&mut h, "no error shown", |h| {
+        h.query_by_label("Forgot the passphrase?").is_some()
+    });
+    h.get_by_label("Forgot the passphrase?").click();
+    h.run_steps(2);
+    (h, place, who)
+}
+
+fn type_a_passphrase(h: &mut Harness<'static, App>, text: &str) {
+    step_until(h, "never asked for the passphrase", |h| {
+        h.query_by_role(egui::accesskit::Role::PasswordInput)
+            .is_some()
+    });
+    h.get_by_role(egui::accesskit::Role::PasswordInput)
+        .type_text(text);
+    h.run_steps(1);
+    h.get_by_label("Unlock").click();
+    h.run_steps(2);
+}
+
+fn has_password(h: &Harness<'static, App>, who: Id) -> bool {
+    h.state().config.identity(who).unwrap().has_password
+}
+
+#[test]
+fn the_unlock_box_does_not_wait_for_the_drive() {
+    use crate::session_log::gate;
+    let (app, place, _) = app_with_a_passwords_file();
+    let mut h = harness(app);
+    h.run_steps(2);
+    let drive = gate::stall(&place.secrets_file(), gate::Step::Look);
+    without_a_freeze(&mut h, |h| {
+        h.state_mut().open_unlock_for_test();
+        h.run_steps(3);
+    });
+    assert!(drive.holds_someone());
+    h.get_by_label_contains("Looking for the saved passwords file");
+    assert!(h.query_by_label("Choose a passphrase").is_none());
+    // Nobody has to wait for it.
+    h.get_by_label("Skip").click();
+    h.run_steps(3);
+    assert!(!h.state().unlock_open_for_test());
+
+    h.state_mut().open_unlock_for_test();
+    h.run_steps(3);
+    drop(drive);
+    type_a_passphrase(&mut h, "right");
+    step_until(&mut h, "never unlocked", |h| {
+        !h.state().vault_locked_for_test()
+    });
+}
+
+#[test]
+fn changing_the_passphrase_does_not_wait_for_the_drive() {
+    use crate::session_log::gate;
+    let (app, place, _) = app_with_a_passwords_file();
+    let mut h = harness(app);
+    h.run_steps(2);
+    let drive = gate::stall(&place.secrets_file(), gate::Step::Look);
+    without_a_freeze(&mut h, |h| {
+        let ctx = h.ctx.clone();
+        h.state_mut()
+            .run_command_for_test(&ctx, crate::app::Command::ChangePassphrase);
+        h.run_steps(3);
+    });
+    assert!(drive.holds_someone());
+    assert!(!h.state().change_passphrase_open_for_test());
+    let looking = "Looking for the saved passwords file\u{2026}";
+    assert_eq!(h.state().info_for_test().as_deref(), Some(looking));
+    drop(drive);
+    step_until(&mut h, "the dialog never opened", |h| {
+        h.state().change_passphrase_open_for_test()
+    });
+    assert_eq!(h.state().info_for_test(), None);
+}
+
+#[test]
+fn removing_saved_passwords_does_not_wait_for_the_drive() {
+    use crate::session_log::gate;
+    let (mut h, place, who) = asking_to_remove_saved_passwords();
+    let drive = gate::stall(&place.secrets_file(), gate::Step::Move);
+    without_a_freeze(&mut h, |h| {
+        h.get_by_label("Remove saved passwords").click();
+        h.run_steps(3);
+    });
+    assert!(drive.holds_someone());
+    h.get_by_label_contains("Removing saved passwords");
+    assert!(place.secrets_file().exists());
+    assert!(has_password(&h, who), "the file is still there");
+    drop(drive);
+    step_until(&mut h, "never removed", |h| {
+        !h.state().unlock_open_for_test()
+    });
+    assert!(!has_password(&h, who));
+    assert!(!place.secrets_file().exists());
+    assert!(place.dir.join("secrets.bin.old1").exists());
+    let info = h.state().info_for_test().unwrap_or_default();
+    assert!(info.contains("secrets.bin.old1"), "{info}");
+}
+
+/// Quitting in the middle must not leave the settings saying a password is saved when the
+/// file holding it was moved.
+#[test]
+fn quitting_waits_for_saved_passwords_being_removed() {
+    use crate::session_log::gate;
+    let (mut h, place, _) = asking_to_remove_saved_passwords();
+    let drive = gate::stall(&place.secrets_file(), gate::Step::Move);
+    without_a_freeze(&mut h, |h| {
+        h.get_by_label("Remove saved passwords").click();
+        h.run_steps(3);
+        h.get_by_label("Skip").click();
+        h.run_steps(3);
+        ask_to_close_window(h);
+    });
+    assert!(!h.state().quitting_for_test());
+    drop(drive);
+    step_until(&mut h, "never quit", |h| h.state().quitting_for_test());
+    assert!(!place.secrets_file().exists());
+    let saved = saved_settings(&place);
+    assert!(saved.contains("lab"), "{saved}");
+    assert!(!saved.contains("has_password = true"), "{saved}");
+}
+
+#[test]
+fn saved_passwords_that_could_not_be_removed_are_kept() {
+    use crate::session_log::gate;
+    let denied = std::io::ErrorKind::PermissionDenied;
+    for skipped in [false, true] {
+        let (mut h, place, who) = asking_to_remove_saved_passwords();
+        let slow = std::time::Duration::from_secs(1);
+        let _slow = gate::slow(&place.secrets_file(), gate::Step::Move, slow);
+        let _fail = gate::fail(&place.secrets_file(), gate::Step::Move, denied);
+        h.get_by_label("Remove saved passwords").click();
+        h.run_steps(3);
+        if skipped {
+            h.get_by_label("Skip").click();
+            h.run_steps(3);
+        }
+        step_until(&mut h, "never said it failed", |h| {
+            h.query_by_label_contains("Could not move the").is_some()
+        });
+        assert_eq!(h.state().unlock_open_for_test(), !skipped);
+        assert!(has_password(&h, who));
+        assert!(place.secrets_file().exists());
+    }
+}
+
+/// A passphrase typed once opens a file and never makes one, since a slip in it would lock
+/// away what is saved there.
+#[test]
+fn a_passwords_file_that_went_missing_is_not_made_again_unasked() {
+    let (mut app, place, _) = app_with_a_passwords_file();
+    app.open_unlock_for_test();
+    let mut h = harness(app);
+    step_until(&mut h, "never asked for the passphrase", |h| {
+        h.query_by_label("Unlock saved passwords").is_some()
+    });
+    let away = place.dir.join("elsewhere.bin");
+    std::fs::rename(place.secrets_file(), &away).unwrap();
+    h.get_by_role(egui::accesskit::Role::PasswordInput)
+        .type_text("rihgt");
+    h.run_steps(1);
+    if let Some(button) = h.query_by_label("Unlock") {
+        button.click();
+    }
+    step_until(&mut h, "never asked for a new passphrase", |h| {
+        h.query_by_label("Choose a passphrase").is_some()
+    });
+    assert!(!place.secrets_file().exists());
+    assert!(h.state().vault_locked_for_test());
+}

@@ -116,6 +116,24 @@ impl OpenStore {
     }
 }
 
+/// Moves an encrypted file to a new name beside it, as `Vault::set_aside` does, for a caller
+/// that can't hold the vault meanwhile. Gives the new name.
+pub fn set_aside(file: &Path) -> Result<PathBuf, SecretError> {
+    let name = file
+        .file_name()
+        .map(|n| n.to_string_lossy().into_owned())
+        .unwrap_or_default();
+    for n in 1u32.. {
+        let to = file.with_file_name(format!("{name}.old{n}"));
+        if to.exists() {
+            continue;
+        }
+        std::fs::rename(file, &to).map_err(SecretError::Io)?;
+        return Ok(to);
+    }
+    unreachable!("ran out of numbers")
+}
+
 /// Changes the passphrase, with what `EncryptedFile::prepare_passphrase_change` returned.
 /// An open store keeps its own entries, in case one was saved meanwhile. With none open,
 /// the file comes back open with the new passphrase, unless it changed since it was read:
@@ -583,20 +601,7 @@ impl Vault {
     /// The old file is kept, never deleted. Afterwards `is_new` is true, so the next
     /// unlock chooses a fresh passphrase.
     pub fn set_aside(&self) -> Result<PathBuf, SecretError> {
-        let name = self
-            .file
-            .file_name()
-            .map(|n| n.to_string_lossy().into_owned())
-            .unwrap_or_default();
-        for n in 1u32.. {
-            let to = self.file.with_file_name(format!("{name}.old{n}"));
-            if to.exists() {
-                continue;
-            }
-            std::fs::rename(&self.file, &to).map_err(SecretError::Io)?;
-            return Ok(to);
-        }
-        unreachable!("ran out of numbers")
+        set_aside(&self.file)
     }
 
     pub fn unlock_with(&mut self, opened: EncryptedFile) {

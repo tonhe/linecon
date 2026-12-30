@@ -44,6 +44,15 @@ pub(super) struct Unlock {
     pub(super) then_save: Option<ThenSave>,
     /// A saved secret waiting to be removed once the vault is open.
     pub(super) then_forget: Option<ThenForget>,
+    /// Whether a passphrase is being chosen for a file that isn't there yet. Nothing until
+    /// that is known.
+    pub(super) is_new: Option<bool>,
+    /// The answer to that on its way.
+    pub(super) asking: Option<std::sync::mpsc::Receiver<bool>>,
+    /// The file being moved out of the way, to start again.
+    pub(super) removing: bool,
+    /// That worked, so the question goes away.
+    pub(super) removed: bool,
     /// The vault file being opened. Deriving its key takes a deliberate second or so.
     pub(super) opening: Option<
         std::sync::mpsc::Receiver<
@@ -90,6 +99,8 @@ pub(super) struct ChangePassphrase {
     pub(super) applying: bool,
     pub(super) done: bool,
 }
+
+const LOOKING_FOR_FILE: &str = "Looking for the saved passwords file\u{2026}";
 
 /// What the unlock prompt says when opening the saved passwords fails.
 pub(crate) fn unlock_error_text(e: &linecon_config::secrets::SecretError) -> String {
@@ -1026,22 +1037,48 @@ impl App {
         }
     }
 
-    /// Opens the change passphrase dialog, or says why there is nothing to change yet.
+    /// Opens the change passphrase dialog, or says why there is nothing to change yet. The
+    /// file is looked for first, which can take a while on a slow drive.
     pub(super) fn ask_to_change_passphrase(&mut self) {
-        let vault = self.vault.lock().unwrap();
-        if !vault.uses_file() {
+        if !self.vault.lock().unwrap().uses_file() {
             return;
         }
-        if vault.is_new() {
-            drop(vault);
+        self.info = Some(LOOKING_FOR_FILE.to_string());
+        self.change_passphrase_asked = Some(self.ask_whether_new());
+        self.check_change_passphrase();
+    }
+
+    /// Opens the dialog once the file has been looked for.
+    pub(super) fn check_change_passphrase(&mut self) {
+        use std::sync::mpsc::TryRecvError;
+        // One question at a time.
+        if self.unlock.is_some() {
+            return;
+        }
+        let Some(asked) = &self.change_passphrase_asked else {
+            return;
+        };
+        let is_new = match asked.try_recv() {
+            Ok(is_new) => is_new,
+            Err(TryRecvError::Empty) => return,
+            // The dialog finds out by itself.
+            Err(TryRecvError::Disconnected) => false,
+        };
+        self.change_passphrase_asked = None;
+        if self.info.as_deref() == Some(LOOKING_FOR_FILE) {
+            self.info = None;
+        }
+        if !self.vault.lock().unwrap().uses_file() {
+            return;
+        }
+        if is_new {
             self.info = Some(
                 "There is no passphrase yet. One is chosen when the first password is saved."
                     .to_string(),
             );
-            return;
+        } else {
+            self.change_passphrase = Some(ChangePassphrase::default());
         }
-        drop(vault);
-        self.change_passphrase = Some(ChangePassphrase::default());
     }
 
     pub(super) fn change_passphrase_overlay(&mut self, ctx: &egui::Context, chrome: &Chrome) {
@@ -1162,9 +1199,8 @@ impl App {
         let Some(mut unlock) = self.unlock.take() else {
             return;
         };
-        let is_new = self.vault.lock().unwrap().is_new();
         let mut submit = false;
-        let mut cancel = false;
+        let mut cancel = unlock.removed;
         if let Some(opening) = &unlock.opening {
             match opening.try_recv() {
                 Ok(Ok(file)) => {
@@ -1177,6 +1213,8 @@ impl App {
                     unlock.passphrase.clear();
                     unlock.repeat.clear();
                     unlock.opening = None;
+                    // The file may have come or gone.
+                    unlock.asking = Some(self.ask_whether_new());
                 }
                 Err(std::sync::mpsc::TryRecvError::Empty) => {
                     ctx.request_repaint_after(Duration::from_millis(50));
@@ -1187,6 +1225,26 @@ impl App {
                 }
             }
         }
+        if unlock.is_new.is_none() && unlock.asking.is_none() {
+            unlock.asking = Some(self.ask_whether_new());
+        }
+        if let Some(asking) = &unlock.asking {
+            match asking.try_recv() {
+                Ok(is_new) => {
+                    unlock.is_new = Some(is_new);
+                    unlock.asking = None;
+                }
+                Err(std::sync::mpsc::TryRecvError::Empty) => {
+                    ctx.request_repaint_after(Duration::from_millis(50));
+                }
+                // Opening it says what is wrong.
+                Err(std::sync::mpsc::TryRecvError::Disconnected) => {
+                    unlock.is_new.get_or_insert(false);
+                    unlock.asking = None;
+                }
+            }
+        }
+        let is_new = unlock.is_new == Some(true);
         let working = unlock.opening.is_some();
         let saved_count = self
             .config
@@ -1237,6 +1295,27 @@ impl App {
                             unlock.why.as_str()
                         };
                         ui.label(RichText::new(why).color(chrome.muted));
+                    }
+                    // Nothing can be typed until it's known which passphrase is asked for.
+                    let waiting = if unlock.removing {
+                        Some("Removing saved passwords\u{2026}")
+                    } else if unlock.is_new.is_none() {
+                        Some(LOOKING_FOR_FILE)
+                    } else {
+                        None
+                    };
+                    if let Some(waiting) = waiting {
+                        ui.horizontal(|ui| {
+                            ui.spinner();
+                            ui.label(RichText::new(waiting).color(chrome.muted));
+                            cancel = cancel
+                                || ui.button("Skip").clicked()
+                                || ui.input(|i| i.key_pressed(Key::Escape));
+                        });
+                        if !unlock.skip_note.is_empty() {
+                            ui.label(RichText::new(&unlock.skip_note).color(chrome.muted));
+                        }
+                        return;
                     }
                     let label = ui.label("Passphrase").id;
                     let response = secret_edit(
@@ -1310,30 +1389,10 @@ impl App {
             unlock.confirm_reset = false;
             unlock.error = Some("A password is still being saved. Try again shortly.".to_string());
         } else if reset {
-            let moved = self.vault.lock().unwrap().set_aside();
-            match moved {
-                Ok(to) => {
-                    for identity in &mut self.config.identities {
-                        identity.has_password = false;
-                        identity.has_key_passphrase = false;
-                    }
-                    // The file holding them is gone, so there is nothing left to remove.
-                    self.stale_key_passphrases.clear();
-                    self.dirty = true;
-                    let name = to
-                        .file_name()
-                        .map(|n| n.to_string_lossy().into_owned())
-                        .unwrap_or_default();
-                    self.info = Some(format!(
-                        "Saved passwords removed. The old file is kept as {name}."
-                    ));
-                    cancel = true;
-                }
-                Err(e) => {
-                    unlock.confirm_reset = false;
-                    unlock.error = Some(format!("Could not move the file aside: {e}"));
-                }
-            }
+            self.remove_secrets_file();
+            unlock.confirm_reset = false;
+            unlock.error = None;
+            unlock.removing = true;
         }
         let mistyped = is_new && *unlock.passphrase != *unlock.repeat;
         if submit && !working && !unlock.passphrase.is_empty() && !mistyped {
@@ -1341,6 +1400,7 @@ impl App {
             let repaint = ctx.clone();
             let opening = self.open_secrets_file(
                 unlock.passphrase.clone(),
+                is_new,
                 Arc::new(move || repaint.request_repaint()),
             );
             unlock.opening = Some(opening);
