@@ -4,7 +4,7 @@
 
 use linecon_engine::algorithms::AlgorithmPolicy;
 use linecon_engine::hostkeys::{HostKeyLookup, HostKeyStore, KnownHostsFile, MemoryHostKeys};
-use linecon_engine::settings::Settings;
+use linecon_engine::settings::{JumpHost, Settings};
 use linecon_engine::*;
 use std::fs::File;
 use std::io::{Read, Write};
@@ -99,24 +99,48 @@ impl Server {
 
     /// The same, with something in between that listens on `port`.
     fn asks_through(&self, port: u16) -> (Session, HostKeyPrompt) {
+        asked(&self.settings(port))
+    }
+
+    /// The same, where the server at `port` is a jump host and its key is the one in question.
+    fn asks_as_jump_host(&self, port: u16) -> (Session, HostKeyPrompt) {
+        let mut target = self.settings(self.port);
+        let jump = JumpHost {
+            user: self.user(),
+            host: "127.0.0.1".into(),
+            port,
+        };
+        target.via_jump_host(&jump, &self.settings(port));
+        asked(&target)
+    }
+
+    fn user(&self) -> String {
         let id = Command::new("id").arg("-un").output().unwrap();
-        let user = String::from_utf8(id.stdout).unwrap();
-        let mut settings = Settings::ssh("127.0.0.1", port, user.trim());
+        String::from_utf8(id.stdout).unwrap().trim().into()
+    }
+
+    fn settings(&self, port: u16) -> Settings {
+        let mut settings = Settings::ssh("127.0.0.1", port, &self.user());
         settings
             .algorithms(&AlgorithmPolicy::legacy())
             .set("TryAgent", 0)
             .set("PublicKeyFile", self.path("id.ppk"));
-        let session = Session::open(&settings).unwrap();
-        let end = Instant::now() + TIMEOUT;
-        while Instant::now() < end {
-            match session.recv_timeout(Duration::from_millis(100)) {
-                Ok(Event::HostKey(prompt)) => return (session, prompt),
-                Ok(Event::Closed { reason, .. }) => panic!("closed: {reason:?}"),
-                _ => {}
-            }
-        }
-        panic!("the host key was not asked about");
+        settings
     }
+}
+
+/// Opens a session and waits for its host key question.
+fn asked(settings: &Settings) -> (Session, HostKeyPrompt) {
+    let session = Session::open(settings).unwrap();
+    let end = Instant::now() + TIMEOUT;
+    while Instant::now() < end {
+        match session.recv_timeout(Duration::from_millis(100)) {
+            Ok(Event::HostKey(prompt)) => return (session, prompt),
+            Ok(Event::Closed { reason, .. }) => panic!("closed: {reason:?}"),
+            _ => {}
+        }
+    }
+    panic!("the host key was not asked about");
 }
 
 #[derive(Debug, PartialEq)]
@@ -391,4 +415,76 @@ fn cancel_ends_the_connection_while_its_key_is_saved() {
     session.answer_hostkey(HostKeyVerdict::Reject);
     assert_eq!(outcome(&session, Duration::from_secs(4)), Outcome::Closed);
     store.let_go();
+}
+
+const HUNG_UP: &str = "Remote side unexpectedly closed network connection";
+
+/// Why the session closed, if it did within `time`.
+fn close_reason(session: &Session, time: Duration) -> Option<String> {
+    let end = Instant::now() + time;
+    while Instant::now() < end {
+        if let Ok(Event::Closed { reason, .. }) = session.recv_timeout(Duration::from_millis(20)) {
+            return Some(reason.unwrap_or_default());
+        }
+    }
+    None
+}
+
+#[test]
+fn a_server_that_hangs_up_during_the_question_ends_the_connection() {
+    let _turn = turn();
+    let Some(server) = server("hangup") else {
+        return;
+    };
+    set_hostkey_store(Arc::new(MemoryHostKeys::default()));
+    let other = echo_session();
+    let (port, hang_up) = relay(server.port);
+    let (session, _) = server.asks_through(port);
+    // The question waits for as long as the server does.
+    assert_eq!(outcome(&session, A_WHILE), Outcome::Waiting);
+    hang_up();
+    let reason = close_reason(&session, Duration::from_secs(4));
+    assert_eq!(reason.as_deref(), Some(HUNG_UP));
+    // An answer that was already on its way has nothing left to answer.
+    session.answer_hostkey(HostKeyVerdict::AcceptOnce);
+    assert!(echoes(&other, "after\n", TIMEOUT));
+}
+
+#[test]
+fn a_server_that_hangs_up_during_the_save_ends_the_connection() {
+    let _turn = turn();
+    let Some(server) = server("hangup-save") else {
+        return;
+    };
+    let store = SlowStore::install();
+    let other = echo_session();
+    let (port, hang_up) = relay(server.port);
+    let (session, _) = server.asks_through(port);
+    session.answer_hostkey(HostKeyVerdict::AcceptAndStore);
+    store.wait_for_save();
+    hang_up();
+    let reason = close_reason(&session, Duration::from_secs(4));
+    assert_eq!(reason.as_deref(), Some(HUNG_UP));
+    store.let_go();
+    std::thread::sleep(A_WHILE);
+    assert!(echoes(&other, "after\n", TIMEOUT));
+}
+
+#[test]
+fn a_jump_host_that_hangs_up_during_its_question_ends_the_connection() {
+    let _turn = turn();
+    let Some(server) = server("hangup-jump") else {
+        return;
+    };
+    set_hostkey_store(Arc::new(MemoryHostKeys::default()));
+    let other = echo_session();
+    let (port, hang_up) = relay(server.port);
+    let (session, prompt) = server.asks_as_jump_host(port);
+    assert_eq!(prompt.port, i32::from(port));
+    assert_eq!(outcome(&session, A_WHILE), Outcome::Waiting);
+    hang_up();
+    let reason = close_reason(&session, Duration::from_secs(4)).expect("still open");
+    assert!(reason.contains(HUNG_UP), "{reason}");
+    session.answer_hostkey(HostKeyVerdict::AcceptOnce);
+    assert!(echoes(&other, "after\n", TIMEOUT));
 }
