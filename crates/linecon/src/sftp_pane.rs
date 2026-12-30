@@ -69,18 +69,31 @@ struct Unfinished {
 
 impl Unfinished {
     /// Gives the whole file its name, or the next free one if something else took it since.
+    /// If that fails the file stays under its `.part` name, and the error says so.
     fn finish(self, dir: &Path, name: &str) -> io::Result<PathBuf> {
         drop(self.file);
-        if !is_taken(&self.local) {
-            std::fs::rename(&self.part, &self.local)?;
-            return Ok(self.local);
-        }
-        let next = start_file(dir, name)?;
-        drop(next.file);
-        std::fs::rename(&self.part, &next.part)?;
-        std::fs::rename(&next.part, &next.local)?;
-        Ok(next.local)
+        name_finished(&self.part, self.local, dir, name).map_err(|e| {
+            io::Error::other(format!(
+                "The file was downloaded but couldn't be renamed. It's saved as {}. ({e})",
+                self.part.display()
+            ))
+        })
     }
+}
+
+/// Moves `part` to `local`, or to the next of `name`'s numbered names that is free. If it
+/// fails, `part` is still there.
+fn name_finished(part: &Path, local: PathBuf, dir: &Path, name: &str) -> io::Result<PathBuf> {
+    if !is_taken(&local) {
+        std::fs::rename(part, &local)?;
+        return Ok(local);
+    }
+    // Its own empty `.part` file holds the new name until the whole file has it.
+    let next = start_file(dir, name)?;
+    drop(next.file);
+    let renamed = std::fs::rename(part, &next.local);
+    let _ = std::fs::remove_file(&next.part);
+    renamed.map(|()| next.local)
 }
 
 /// Starts a file in `dir` under the first of `name`'s numbered names that is free. The
@@ -1370,6 +1383,34 @@ mod tests {
         assert_eq!(std::fs::read(first).unwrap(), b"first");
         assert_eq!(std::fs::read(second).unwrap(), b"second");
         assert_eq!(std::fs::read_dir(&dir).unwrap().count(), 2);
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    /// The whole file has arrived by then, so the message says where it is.
+    #[test]
+    fn a_download_that_cannot_get_its_name_says_where_the_file_is() {
+        let dir = std::env::temp_dir().join(format!("linecon-nameless-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let gone = dir.join("gone");
+        let check = |started: Unfinished, dir: &Path, name: &str| {
+            let mut started = started;
+            started.file.write_all(b"whole").unwrap();
+            let part = started.part.clone();
+            let error = started.finish(dir, name).unwrap_err().to_string();
+            assert!(error.contains("was downloaded"), "{error}");
+            assert!(error.contains(&part.display().to_string()), "{error}");
+            assert_eq!(std::fs::read(part).unwrap(), b"whole");
+        };
+        // The name is free, but the file can't be given it.
+        let mut started = start_file(&dir, "a.bin").unwrap();
+        started.local = gone.join("a.bin");
+        check(started, &dir, "a.bin");
+        // The name was taken meanwhile, and no other can be had.
+        let started = start_file(&dir, "b.bin").unwrap();
+        std::fs::write(&started.local, "other").unwrap();
+        check(started, &gone, "b.bin");
+        assert_eq!(std::fs::read(dir.join("b.bin")).unwrap(), b"other");
+        assert_eq!(std::fs::read_dir(&dir).unwrap().count(), 3);
         std::fs::remove_dir_all(dir).unwrap();
     }
 
