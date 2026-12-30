@@ -601,13 +601,7 @@ fn connect(settings: &Settings, policy: &AlgorithmPolicy) -> i32 {
             }
             Ok(Event::HostKey(key)) => {
                 if !key.known_types.is_empty() {
-                    say(&format!(
-                        "WARNING: this host is known with a different key ({}), and is now \
-                         offering {}. This is also what someone intercepting the connection \
-                         would do.\n",
-                        key.known_types.join(", "),
-                        key.key_type
-                    ));
+                    say(&other_type_warning(&key.known_types, &key.key_type));
                 }
                 if key.unread {
                     say(
@@ -695,6 +689,18 @@ fn report_failure(reason: &str, settings: &Settings, policy: &AlgorithmPolicy) {
         .unwrap_or(22);
     let offer = negotiation::probe(host, port, Duration::from_secs(5)).ok();
     eprint!("{}", NegotiationFailure::new(reason, policy, offer));
+}
+
+/// Said when a host offers a key of a type other than the ones trusted for it before.
+fn other_type_warning(known: &[String], offered: &str) -> String {
+    use linecon_engine::hostkeys::type_label;
+    let known: Vec<_> = known.iter().map(|t| type_label(t)).collect();
+    format!(
+        "WARNING: this host is known with a different key ({}), and is now offering {}. This \
+         is also what someone intercepting the connection would do.\n",
+        known.join(", "),
+        type_label(offered)
+    )
 }
 
 #[cfg(test)]
@@ -810,6 +816,16 @@ fn version_line() -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_different_key_type_warning_keeps_the_ecdsa_size() {
+        let known = ["ecdsa-sha2-nistp256".to_string(), "rsa2".to_string()];
+        let said = other_type_warning(&known, "ecdsa-sha2-nistp384");
+        assert!(
+            said.contains("(ECDSA 256, RSA), and is now offering ECDSA 384."),
+            "{said}"
+        );
+    }
 
     fn run(e: &mut Escapes, bytes: &[u8]) -> String {
         let mut text = String::new();

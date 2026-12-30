@@ -1,6 +1,7 @@
 //! The questions and failures shown on a pane.
 
 use super::*;
+use linecon_engine::hostkeys::type_label;
 
 /// Who a host key question is for: the tab's name and the host the engine asked about, so
 /// with several tabs connecting at once it is clear which one is asking.
@@ -69,8 +70,12 @@ pub(super) fn host_key_details(
                 "This host is known with a different key. You have trusted its {} key before, \
                  and it is now offering {}. Only continue if you know why this changed: this \
                  is also what someone intercepting the connection would do.",
-                key.known_types.join(", "),
-                key.key_type
+                key.known_types
+                    .iter()
+                    .map(|t| type_label(t))
+                    .collect::<Vec<_>>()
+                    .join(", "),
+                type_label(&key.key_type)
             ))
             .color(chrome.danger),
         );
@@ -93,7 +98,7 @@ pub(super) fn host_key_details(
     // arrives must not cost the user's field its keyboard focus on that pass.
     ui.horizontal_wrapped(|ui| {
         ui.label(RichText::new("Key type").color(chrome.muted));
-        ui.label(RichText::new(&key.key_type).monospace());
+        ui.label(RichText::new(type_label(&key.key_type)).monospace());
     });
     if let Some(fingerprint) = fingerprint {
         ui.horizontal_wrapped(|ui| {
@@ -125,6 +130,137 @@ pub(super) fn host_key_details(
     }
 }
 
+/// The tallest the text of a card grows before it scrolls.
+const CARD_TEXT_MAX: f32 = 420.0;
+
+/// A card's text over its buttons. The text scrolls and the buttons stay put, however small
+/// the pane is.
+fn text_over_buttons<R>(
+    ui: &mut Ui,
+    id: egui::Id,
+    text: impl FnOnce(&mut Ui),
+    buttons: impl FnOnce(&mut Ui) -> R,
+) -> R {
+    // What the buttons took last time. They can wrap, so it is measured rather than assumed.
+    let below = ui.data(|d| d.get_temp::<f32>(id)).unwrap_or(80.0);
+    let room = (ui.available_height() - below).clamp(36.0, CARD_TEXT_MAX);
+    egui::ScrollArea::vertical()
+        .id_salt(id)
+        .max_height(room)
+        .min_scrolled_height(room)
+        .auto_shrink([false, true])
+        .show(ui, text);
+    let top = ui.cursor().top();
+    let answer = buttons(ui);
+    let taken = ui.min_rect().bottom() - top;
+    if (taken - below).abs() > 0.5 {
+        ui.data_mut(|d| d.insert_temp(id, taken));
+        ui.ctx().request_repaint();
+    }
+    answer
+}
+
+/// Tab from a card's last answer goes back to its first rather than out of the card, and
+/// Shift+Tab still goes to the answer before it.
+fn keep_tab_on_answers(ui: &mut Ui, answers: &[&egui::Response]) {
+    let [first, .., last] = answers else {
+        return;
+    };
+    if !last.has_focus() {
+        return;
+    }
+    // The filter takes hold from the frame after the one that brought the focus here.
+    if last.gained_focus() {
+        ui.ctx().request_repaint();
+        return;
+    }
+    ui.memory_mut(|m| {
+        m.set_focus_lock_filter(
+            last.id,
+            egui::EventFilter {
+                tab: true,
+                ..Default::default()
+            },
+        );
+    });
+    let (tab, back) = ui.input(|i| (i.key_pressed(Key::Tab), i.modifiers.shift));
+    if tab {
+        let next = if back {
+            answers[answers.len() - 2]
+        } else {
+            first
+        };
+        next.request_focus();
+    }
+}
+
+/// How long a question must have been on screen before Enter or Space can answer it.
+const ANSWER_KEYS_SETTLE: f64 = 0.5;
+
+/// Enter and Space, out of the input while a question draws its buttons. Dropping this puts
+/// them back for whatever is drawn afterwards, such as a terminal in the other half of a split.
+pub(super) struct HeldBackKeys {
+    ctx: egui::Context,
+    events: Vec<egui::Event>,
+}
+
+impl Drop for HeldBackKeys {
+    fn drop(&mut self) {
+        let events = std::mem::take(&mut self.events);
+        self.ctx.input_mut(|i| i.events = events);
+    }
+}
+
+/// The one rule for every question a key can answer (host key, certificate, password and
+/// the rest): a key answers only when it is pressed after the question appeared. The repeats
+/// of a key already down never count, and neither does a press in the first moment, which was
+/// meant for whatever had the keyboard before. `id` is where the question is asked and
+/// `question` tells one question there from the next.
+pub(super) fn hold_back_answer_keys(
+    ctx: &egui::Context,
+    id: egui::Id,
+    question: &str,
+) -> HeldBackKeys {
+    let pass = ctx.cumulative_pass_nr();
+    let (now, returned) = ctx.input(|i| {
+        let returned = i
+            .events
+            .iter()
+            .any(|e| matches!(e, egui::Event::WindowFocused(true)));
+        (i.time, returned)
+    });
+    let state = id.with(("linecon-answer-keys", question));
+    let since = ctx.data_mut(|d| {
+        let since = match d.get_temp::<(f64, u64)>(state) {
+            // Still on screen since the last pass.
+            Some((since, last)) if pass <= last + 1 && !returned => since,
+            _ => now,
+        };
+        d.insert_temp(state, (since, pass));
+        since
+    });
+    let settling = now - since < ANSWER_KEYS_SETTLE;
+    let events = ctx.input_mut(|i| {
+        let events = i.events.clone();
+        i.events.retain(|event| {
+            !matches!(
+                event,
+                egui::Event::Key {
+                    key: Key::Enter | Key::Space,
+                    pressed: true,
+                    repeat,
+                    ..
+                } if *repeat || settling
+            )
+        });
+        events
+    });
+    HeldBackKeys {
+        ctx: ctx.clone(),
+        events,
+    }
+}
+
 /// The three answers. Enter takes the highlighted one: trusting a host never seen before, or
 /// backing out of a key that contradicts what is remembered. That one takes a deliberate click.
 /// `terminal` may be typing when the question arrives; any other field keeps the keyboard.
@@ -145,7 +281,8 @@ pub(super) fn host_key_buttons(
         if trust.clicked() {
             answer = Some(HostKeyVerdict::AcceptAndStore);
         }
-        if ui.button("Connect once").clicked() {
+        let once = ui.button("Connect once");
+        if once.clicked() {
             answer = Some(HostKeyVerdict::AcceptOnce);
         }
         let cancel = if new_host {
@@ -155,6 +292,10 @@ pub(super) fn host_key_buttons(
         };
         if cancel.clicked() || ui.input(|i| i.key_pressed(Key::Escape)) {
             answer = Some(HostKeyVerdict::Reject);
+        }
+        // The file browser's question sits in a panel, which Tab moves through as usual.
+        if terminal.is_some() {
+            keep_tab_on_answers(ui, &[&trust, &once, &cancel]);
         }
         let idle = ui
             .ctx()
@@ -211,48 +352,53 @@ pub(super) fn cert_card(
             "The certificate's issuer is not one this computer trusts.",
         ),
     };
-    ui.label(RichText::new(heading).color(color).size(15.0));
-    ui.add_space(4.0);
-    ui.label(text);
-    ui.add_space(4.0);
-    ui.label(RichText::new("Public key (SHA-256)").color(chrome.muted));
-    ui.label(RichText::new(&decision.spki).monospace());
-    ui.label(RichText::new("Certificate (SHA-256)").color(chrome.muted));
-    ui.label(RichText::new(&decision.cert).monospace());
-    if let Some(previous) = &decision.previous {
-        ui.label(RichText::new("Previously trusted public key (SHA-256)").color(chrome.muted));
-        ui.label(RichText::new(previous).monospace());
-    }
-    ui.add_space(8.0);
+    let details = |ui: &mut Ui| {
+        ui.label(RichText::new(heading).color(color).size(15.0));
+        ui.add_space(4.0);
+        ui.label(text);
+        ui.add_space(4.0);
+        ui.label(RichText::new("Public key (SHA-256)").color(chrome.muted));
+        ui.label(RichText::new(&decision.spki).monospace());
+        ui.label(RichText::new("Certificate (SHA-256)").color(chrome.muted));
+        ui.label(RichText::new(&decision.cert).monospace());
+        if let Some(previous) = &decision.previous {
+            ui.label(RichText::new("Previously trusted public key (SHA-256)").color(chrome.muted));
+            ui.label(RichText::new(previous).monospace());
+        }
+    };
     let first_sight = decision.reason == Reason::Unknown;
     let mut answer = None;
-    ui.horizontal_wrapped(|ui| {
-        let trust = if first_sight {
-            chrome.add_main_button(ui, "Trust and remember")
-        } else {
-            ui.button("Trust and remember")
-        };
-        if trust.clicked() {
-            answer = Some(true);
-        }
-        let cancel = if first_sight {
-            ui.button("Cancel")
-        } else {
-            chrome.add_main_button(ui, "Cancel")
-        };
-        if cancel.clicked() || ui.input(|i| i.key_pressed(Key::Escape)) {
-            answer = Some(false);
-        }
-        let idle = ui
-            .ctx()
-            .memory(|m| m.focused().is_none_or(|f| f == terminal));
-        if idle && answer.is_none() {
-            if first_sight {
-                trust.request_focus();
+    text_over_buttons(ui, terminal.with("linecon-cert-text"), details, |ui| {
+        ui.add_space(8.0);
+        ui.horizontal_wrapped(|ui| {
+            let trust = if first_sight {
+                chrome.add_main_button(ui, "Trust and remember")
             } else {
-                cancel.request_focus();
+                ui.button("Trust and remember")
+            };
+            if trust.clicked() {
+                answer = Some(true);
             }
-        }
+            let cancel = if first_sight {
+                ui.button("Cancel")
+            } else {
+                chrome.add_main_button(ui, "Cancel")
+            };
+            if cancel.clicked() || ui.input(|i| i.key_pressed(Key::Escape)) {
+                answer = Some(false);
+            }
+            keep_tab_on_answers(ui, &[&trust, &cancel]);
+            let idle = ui
+                .ctx()
+                .memory(|m| m.focused().is_none_or(|f| f == terminal));
+            if idle && answer.is_none() {
+                if first_sight {
+                    trust.request_focus();
+                } else {
+                    cancel.request_focus();
+                }
+            }
+        });
     });
     answer
 }
@@ -510,94 +656,95 @@ pub(super) fn failure_card(
             .color(chrome.danger)
             .size(15.0),
     );
-    ui.label(format!(
-        "{name} only offers older encryption that linecon0 does not use by default."
-    ));
-    let unusable = failure.unusable();
-    if !unusable.is_empty() {
-        ui.add_space(2.0);
-        for (kind, names) in &unusable {
-            ui.label(RichText::new(format!("{kind}: {names}")).monospace());
+    let details = |ui: &mut Ui| {
+        ui.label(format!(
+            "{name} only offers older encryption that linecon0 does not use by default."
+        ));
+        let unusable = failure.unusable();
+        if !unusable.is_empty() {
+            ui.add_space(2.0);
+            for (kind, names) in &unusable {
+                ui.label(RichText::new(format!("{kind}: {names}")).monospace());
+            }
         }
-    }
-    ui.add_space(4.0);
-    let empty = linecon_engine::negotiation::ServerOffer::default();
-    let offer = failure.offer.as_ref().unwrap_or(&empty);
-    // Leaves room under the list for the buttons, so a short pane scrolls the list instead.
-    let list_height = (ui.available_height() - 90.0).clamp(60.0, 260.0);
-    egui::CollapsingHeader::new("Details")
-        .id_salt(salt.with("failure-details"))
-        .show(ui, |ui| {
-            egui::ScrollArea::vertical()
-                .max_height(list_height)
-                .show(ui, |ui| {
-                    ui.label(RichText::new(&failure.reason).color(chrome.muted));
-                    match &failure.offer {
-                        Some(offer) => ui.label(
-                            RichText::new(&offer.banner)
-                                .monospace()
-                                .size(12.0)
-                                .color(chrome.muted),
-                        ),
-                        None => ui.label(
-                            RichText::new("The device's full offer could not be read.")
-                                .color(chrome.muted),
-                        ),
+        ui.add_space(4.0);
+        let empty = linecon_engine::negotiation::ServerOffer::default();
+        let offer = failure.offer.as_ref().unwrap_or(&empty);
+        egui::CollapsingHeader::new("Details")
+            .id_salt(salt.with("failure-details"))
+            .show(ui, |ui| {
+                ui.label(RichText::new(&failure.reason).color(chrome.muted));
+                match &failure.offer {
+                    Some(offer) => ui.label(
+                        RichText::new(&offer.banner)
+                            .monospace()
+                            .size(12.0)
+                            .color(chrome.muted),
+                    ),
+                    None => ui.label(
+                        RichText::new("The device's full offer could not be read.")
+                            .color(chrome.muted),
+                    ),
+                };
+                ui.add_space(4.0);
+                let rows = [
+                    ("Key exchange", &offer.kex, &failure.allowed_kex),
+                    ("Host key", &offer.host_keys, &failure.allowed_host_keys),
+                    ("Cipher", &offer.ciphers_c2s, &failure.allowed_ciphers),
+                    ("MAC", &offer.macs_c2s, &failure.allowed_macs),
+                ];
+                for (label, offered, allowed) in rows {
+                    ui.label(RichText::new(label).size(13.0));
+                    let mut job = egui::text::LayoutJob::default();
+                    let mono = FontId::monospace(11.5);
+                    let mut push = |text: &str, color: Color32| {
+                        job.append(text, 0.0, egui::TextFormat::simple(mono.clone(), color));
                     };
-                    ui.add_space(4.0);
-                    let rows = [
-                        ("Key exchange", &offer.kex, &failure.allowed_kex),
-                        ("Host key", &offer.host_keys, &failure.allowed_host_keys),
-                        ("Cipher", &offer.ciphers_c2s, &failure.allowed_ciphers),
-                        ("MAC", &offer.macs_c2s, &failure.allowed_macs),
-                    ];
-                    for (label, offered, allowed) in rows {
-                        ui.label(RichText::new(label).size(13.0));
-                        let mut job = egui::text::LayoutJob::default();
-                        let mono = FontId::monospace(11.5);
-                        let mut push = |text: &str, color: Color32| {
-                            job.append(text, 0.0, egui::TextFormat::simple(mono.clone(), color));
-                        };
-                        push("device  ", chrome.muted);
-                        if offered.is_empty() {
-                            push("(not read)", chrome.muted);
-                        }
-                        for (index, name) in offered.iter().enumerate() {
-                            if index > 0 {
-                                push(", ", chrome.muted);
-                            }
-                            if allowed.contains(name) {
-                                push(&format!("{name} (ok)"), chrome.success);
-                            } else {
-                                push(&format!("{name} (not allowed)"), chrome.danger);
-                            }
-                        }
-                        push("\nallowed ", chrome.muted);
-                        push(&allowed.join(", "), chrome.muted);
-                        ui.label(job);
-                        ui.add_space(4.0);
+                    push("device  ", chrome.muted);
+                    if offered.is_empty() {
+                        push("(not read)", chrome.muted);
                     }
-                });
+                    for (index, name) in offered.iter().enumerate() {
+                        if index > 0 {
+                            push(", ", chrome.muted);
+                        }
+                        if allowed.contains(name) {
+                            push(&format!("{name} (ok)"), chrome.success);
+                        } else {
+                            push(&format!("{name} (not allowed)"), chrome.danger);
+                        }
+                    }
+                    push("\nallowed ", chrome.muted);
+                    push(&allowed.join(", "), chrome.muted);
+                    ui.label(job);
+                    ui.add_space(4.0);
+                }
+            });
+    };
+    text_over_buttons(ui, salt.with("failure-text"), details, |ui| {
+        ui.add_space(6.0);
+        // Wraps, so in a narrow pane Close goes under the retry button rather than off the edge.
+        ui.horizontal_wrapped(|ui| {
+            let allow = ui.button("Allow for this session and retry");
+            if allow.clicked() {
+                action = CardAction::EnableLegacy;
+            }
+            let close = chrome.add_main_button(ui, "Close");
+            if close.clicked() {
+                action = CardAction::Close;
+            }
+            keep_tab_on_answers(ui, &[&allow, &close]);
         });
-    ui.add_space(6.0);
-    // Wraps, so in a narrow pane Close goes under the retry button rather than off the edge.
-    ui.horizontal_wrapped(|ui| {
-        if ui.button("Allow for this session and retry").clicked() {
-            action = CardAction::EnableLegacy;
-        }
-        if chrome.add_main_button(ui, "Close").clicked() {
-            action = CardAction::Close;
-        }
+        ui.label(
+            RichText::new(if saved {
+                "This turns on Legacy algorithms in this session's saved settings."
+            } else {
+                "This applies to this connection only."
+            })
+            .color(chrome.muted)
+            .size(12.0),
+        );
     });
-    ui.label(
-        RichText::new(if saved {
-            "This turns on Legacy algorithms in this session's saved settings."
-        } else {
-            "This applies to this connection only."
-        })
-        .color(chrome.muted)
-        .size(12.0),
-    );
     action
 }
 
@@ -691,10 +838,16 @@ impl App {
             )
         } else {
             let wide = (rect.width() - 40.0).clamp(200.0_f32.min(rect.width() - 20.0), 560.0);
+            // A short pane gives up the space around the card so the card has it.
+            let (above, below) = if rect.height() < 260.0 {
+                (8.0, 8.0)
+            } else {
+                (24.0, 16.0)
+            };
             (
                 Rect::from_min_size(
-                    pos2(rect.center().x - wide / 2.0, rect.top() + 24.0),
-                    vec2(wide, (rect.height() - 40.0).max(40.0)),
+                    pos2(rect.center().x - wide / 2.0, rect.top() + above),
+                    vec2(wide, (rect.height() - above - below).max(40.0)),
                 ),
                 wide,
             )
@@ -875,6 +1028,7 @@ impl App {
                 .backdrop_color(Color32::TRANSPARENT)
                 .show(ctx, |ui| {
                     ui.set_max_width(card_rect.width());
+                    ui.set_max_height(card_rect.height());
                     self.card_contents(ui, id, card_rect.width(), chrome);
                 });
         }
@@ -901,6 +1055,12 @@ impl App {
 
         let mut action = CardAction::None;
         let shadow = ui.visuals().popup_shadow;
+        let held_back = match (&pending, &failure) {
+            (Some(question), _) => Some(format!("{question:?}")),
+            (None, Some(failure)) => Some(failure.reason.clone()),
+            (None, None) => None,
+        }
+        .map(|question| hold_back_answer_keys(ui.ctx(), terminal_id(id), &question));
         Frame::new()
             .fill(chrome.raised)
             .stroke(Stroke::new(1.0, chrome.border))
@@ -965,27 +1125,27 @@ impl App {
                     (Some(Pending::HostKey(key)), _) => {
                         let who = host_key_who(&entry.pane.spec.name, key);
                         let (heading, color) = host_key_heading(key, &who, chrome);
-                        ui.label(RichText::new(heading).color(color).size(15.0));
-                        ui.add_space(4.0);
-                        // Only the text scrolls, so a small window never pushes a button off
-                        // the card.
-                        let room = (ui.available_height() - 80.0).clamp(40.0, 320.0);
-                        egui::ScrollArea::vertical()
-                            .id_salt(("linecon-hostkey-text", terminal_id(id)))
-                            .max_height(room)
-                            .auto_shrink([false, true])
-                            .show(ui, |ui| {
-                                host_key_details(
-                                    ui,
-                                    key,
-                                    terminal_id(id).with("linecon-hostkey"),
-                                    chrome,
-                                );
-                            });
-                        ui.add_space(8.0);
-                        if let Some(verdict) = host_key_buttons(ui, key, Some(terminal_id(id)), chrome) {
-                            action = CardAction::HostKey(verdict);
-                        }
+                        // The heading scrolls with the text: a long name wraps it onto
+                        // lines a small window needs for the answers.
+                        let text = |ui: &mut Ui| {
+                            ui.label(RichText::new(heading).color(color).size(15.0));
+                            ui.add_space(4.0);
+                            host_key_details(
+                                ui,
+                                key,
+                                terminal_id(id).with("linecon-hostkey"),
+                                chrome,
+                            );
+                        };
+                        let salt = terminal_id(id).with("linecon-hostkey-text");
+                        text_over_buttons(ui, salt, text, |ui| {
+                            ui.add_space(8.0);
+                            if let Some(verdict) =
+                                host_key_buttons(ui, key, Some(terminal_id(id)), chrome)
+                            {
+                                action = CardAction::HostKey(verdict);
+                            }
+                        });
                     }
                     (Some(Pending::Cert(decision)), _) => {
                         let who = entry.pane.spec.name.clone();
@@ -1055,6 +1215,8 @@ impl App {
                     _ => {}
                 }
             });
+
+        drop(held_back);
 
         let session_id = entry.pane.spec.session_id;
         match action {

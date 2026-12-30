@@ -193,6 +193,22 @@ impl RememberedKey {
     }
 }
 
+/// The key type for showing to a person, named as `ssh-keygen -l` names it, except that ECDSA
+/// carries its size here: each curve is a separate key type. Takes PuTTY's names and SSH's.
+/// A type it does not know is returned as it is.
+pub fn type_label(key_type: &str) -> &str {
+    match key_type {
+        "rsa2" | "ssh-rsa" => "RSA",
+        "dss" | "ssh-dss" => "DSA",
+        "ssh-ed25519" => "ED25519",
+        "ssh-ed448" => "ED448",
+        "ecdsa-sha2-nistp256" => "ECDSA 256",
+        "ecdsa-sha2-nistp384" => "ECDSA 384",
+        "ecdsa-sha2-nistp521" => "ECDSA 521",
+        other => other,
+    }
+}
+
 /// The SHA256 fingerprint of a key stored the way PuTTY stores it: comma separated hex
 /// numbers, with the curve name first for ECDSA. `None` for a type or a value it cannot read.
 pub fn fingerprint(key_type: &str, key: &str) -> Option<String> {
