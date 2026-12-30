@@ -77,6 +77,13 @@ void lc_shim_hostkey_store(const char *host, int port, const char *keytype,
     g_cb.hostkey_store(g_cb.ctx, host, port, keytype, key);
 }
 
+bool lc_shim_lookup_start(uint64_t id, const char *host, int family)
+{
+    return g_cb.lookup_start(g_cb.ctx, id, host, family) != 0;
+}
+
+void lc_shim_lookup_cancel(uint64_t id) { g_cb.lookup_cancel(g_cb.ctx, id); }
+
 static size_t emit(const lc_event *ev) { return g_cb.on_event(ev); }
 
 static void emit_text(lc_session *s, lc_event_kind kind, int arg,
