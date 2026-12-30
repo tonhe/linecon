@@ -3022,6 +3022,10 @@ impl App {
                 // would move as somebody goes to click one.
                 let problem = self.key_checks.problem(&edited.key_file, ui.ctx());
                 ui.label(RichText::new(problem.unwrap_or_default()).color(chrome.warning));
+            } else {
+                // Without the line its id is still taken, so the rows below keep theirs,
+                // and the keyboard with them.
+                ui.skip_ahead_auto_ids(1);
             }
             let mut forget_key = false;
             if identity.has_key_passphrase {
@@ -3033,6 +3037,8 @@ impl App {
                     );
                     forget_key = ui.button("Forget passphrase").clicked();
                 });
+            } else {
+                ui.skip_ahead_auto_ids(1);
             }
             changed |= ui
                 .checkbox(&mut edited.use_agent, "Use SSH agent")
