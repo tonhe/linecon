@@ -1627,11 +1627,24 @@ fn docker(args: &[&str]) -> Option<String> {
 }
 
 /// Waits for the browser to finish what it is doing: whether it is connected, and its error.
+/// One that never does is reported with the line that waited and the state it was left in.
+#[track_caller]
 fn wait_idle(pane: &mut crate::sftp_pane::SftpPane) -> (bool, Option<String>) {
     use crate::sftp_pane::Question;
     let mut patience = crate::test_wait::Patience::new(std::time::Duration::from_secs(30));
     loop {
-        assert!(patience.left(), "the browser never settled");
+        if !patience.left() {
+            let s = pane.state.lock().unwrap();
+            panic!(
+                "the browser never settled: busy {}, connected {}, error {:?}, sent {:?}, \
+                 asking {}",
+                s.busy,
+                s.connected,
+                s.error,
+                s.progress.as_ref().map(|p| (p.done, p.total)),
+                s.question.is_some(),
+            );
+        }
         let question = pane.state.lock().unwrap().question.clone();
         if let Some(Question::HostKey(_)) = question {
             pane.answer_host_key(linecon_engine::HostKeyVerdict::AcceptOnce);
