@@ -912,7 +912,9 @@ fn check_row(ui: &mut Ui, entry: &MenuEntry, checked: bool, enabled: bool) -> eg
     let mut button = egui::Button::new((
         egui::Atom::custom(salt, egui::vec2(side, side)),
         entry.label,
-    ));
+    ))
+    // The menu grows to fit its longest item, also beside a scroll bar.
+    .wrap_mode(egui::TextWrapMode::Extend);
     if let Some(chord) = entry.shortcut {
         button = button.shortcut_text(chord.text());
         label = format!("{label} {}", chord.text());
