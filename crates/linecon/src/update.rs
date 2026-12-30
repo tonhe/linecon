@@ -204,12 +204,25 @@ pub struct Offer {
     pub asset: Asset,
     pub url: String,
     pub sha256: String,
-    /// False where this platform needs a by-hand download instead.
+    /// False where this platform needs a by-hand download instead, or winget does it.
     pub can_install: bool,
+    /// winget installed this copy, so only winget may replace it.
+    pub winget: bool,
     pub page: String,
     /// The other Windows program of the same release, installed alongside when it sits
     /// next to this one.
     pub companion: Option<Download>,
+}
+
+impl Offer {
+    /// The same release, to be had with `winget upgrade` and never installed from here.
+    pub(crate) fn left_to_winget(self) -> Self {
+        Self {
+            can_install: false,
+            winget: true,
+            ..self
+        }
+    }
 }
 
 /// One more file of a release, with its signed hash.
@@ -349,11 +362,12 @@ pub fn check(
         let manifest = verified_manifest(&text, &signature, key)?;
         let offered =
             Version::parse(&manifest.version).ok_or("the update names an unusable version")?;
-        if offered <= current {
-            return Ok(None);
-        }
-        // From the signed version, as the listing's prerelease flag can be altered in transit.
+        // From the signed version, as the listing's prerelease flag can be altered in transit
+        // or left unset. A stable release may be listed after it.
         if offered.is_prerelease() && !current.is_prerelease() {
+            continue;
+        }
+        if offered <= current {
             return Ok(None);
         }
         let sha256 = manifest
@@ -379,6 +393,7 @@ pub fn check(
             url,
             sha256: sha256.clone(),
             can_install: asset != Asset::MacApp || manifest.notarized,
+            winget: false,
             page: release_page(release["html_url"].as_str()),
             companion,
         }));
@@ -400,7 +415,11 @@ fn release_page(url: Option<&str>) -> String {
 
 pub fn check_github(key: &[u8; 32]) -> Result<Option<Offer>, String> {
     let exe = program_path().map_err(|e| e.to_string())?;
-    check(&feed(), key, linecon_engine::VERSION, &exe)
+    let offer = check(&feed(), key, linecon_engine::VERSION, &exe)?;
+    Ok(offer.map(|offer| match linecon_config::winget_copy() {
+        true => offer.left_to_winget(),
+        false => offer,
+    }))
 }
 
 /// How far an install has got, reported while it runs.
@@ -1103,6 +1122,40 @@ pub(crate) mod tests {
         base
     }
 
+    /// A release also carries a zip for package managers (#6). The updater goes by the exact
+    /// name, so it still takes the bare program, even with the zip listed first.
+    #[test]
+    fn a_zip_in_the_release_is_not_taken_for_the_program() {
+        let (name, _) = this_platform(fake_exe()).unwrap();
+        let os = std::env::consts::OS;
+        let zip = format!("linecon-{os}-x64.zip");
+        let text = manifest("0.0.2", &[(&zip, "cc"), (&name, "aa")]);
+        let signature = sign(&text);
+        let served = serve_files(vec![
+            ("/m".to_string(), text.into_bytes()),
+            ("/s".to_string(), signature),
+        ]);
+        let listing = serde_json::json!([{
+            "draft": false,
+            "prerelease": false,
+            "assets": [
+                {"name": zip, "browser_download_url": format!("{served}/z")},
+                {"name": MANIFEST_NAME, "browser_download_url": format!("{served}/m")},
+                {"name": SIGNATURE_NAME, "browser_download_url": format!("{served}/s")},
+                {"name": name, "browser_download_url": format!("{served}/a")},
+            ],
+        }])
+        .to_string();
+        let api = serve_files(vec![("/api".to_string(), listing.into_bytes())]);
+        let offer = check(&format!("{api}/api"), &key(), "0.0.1", fake_exe())
+            .unwrap()
+            .expect("an offer");
+        assert_eq!(
+            (offer.url, offer.sha256.as_str()),
+            (format!("{served}/a"), "aa")
+        );
+    }
+
     #[test]
     fn the_two_windows_programs_pair_up_by_name() {
         for (one, other) in [
@@ -1248,6 +1301,54 @@ pub(crate) mod tests {
         assert_eq!(check(&api, &key(), "1.0.0", fake_exe()).unwrap(), None);
     }
 
+    /// Releases as GitHub lists them, newest first, none flagged as a prerelease.
+    fn serve_releases(versions: &[&str]) -> String {
+        let (asset_name, _) = this_platform(fake_exe()).unwrap();
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let base = format!("http://{}", listener.local_addr().unwrap());
+        let mut files = Vec::new();
+        let mut listing = Vec::new();
+        for (i, version) in versions.iter().enumerate() {
+            let text = manifest(version, &[(&asset_name, "aa")]);
+            files.push((format!("/{i}/s"), sign(&text)));
+            files.push((format!("/{i}/m"), text.into_bytes()));
+            listing.push(serde_json::json!({
+                "draft": false,
+                "prerelease": false,
+                "assets": [
+                    {"name": MANIFEST_NAME, "browser_download_url": format!("{base}/{i}/m")},
+                    {"name": SIGNATURE_NAME, "browser_download_url": format!("{base}/{i}/s")},
+                    {"name": asset_name, "browser_download_url": format!("{base}/{i}/a")},
+                ],
+            }));
+        }
+        let listing = serde_json::Value::from(listing).to_string();
+        files.push(("/api".to_string(), listing.into_bytes()));
+        std::thread::spawn(move || {
+            for stream in listener.incoming().flatten() {
+                let files = files.clone();
+                std::thread::spawn(move || answer(stream, &files));
+            }
+        });
+        format!("{base}/api")
+    }
+
+    #[test]
+    fn a_stable_build_finds_the_stable_release_listed_after_a_newer_alpha() {
+        let api = serve_releases(&["0.2.0-alpha.1", "0.1.1", "0.1.0"]);
+        let offer = check(&api, &key(), "0.1.0", fake_exe()).unwrap();
+        assert_eq!(offer.map(|o| o.version), Some("0.1.1".to_string()));
+    }
+
+    #[test]
+    fn an_alpha_is_offered_the_stable_release_and_then_no_later_alpha() {
+        let api = serve_releases(&["0.1.0", "0.0.1-alpha.41"]);
+        let offer = check(&api, &key(), "0.0.1-alpha.41", fake_exe()).unwrap();
+        assert_eq!(offer.map(|o| o.version), Some("0.1.0".to_string()));
+        let api = serve_releases(&["0.1.1-alpha.1", "0.1.0"]);
+        assert_eq!(check(&api, &key(), "0.1.0", fake_exe()).unwrap(), None);
+    }
+
     #[test]
     fn the_download_page_can_only_be_our_own() {
         let ours = "https://github.com/tonhe/linecon/releases/tag/v1";
@@ -1370,6 +1471,7 @@ pub(crate) mod tests {
                 url: format!("{base}/a"),
                 sha256: hash(program),
                 can_install: true,
+                winget: false,
                 page: String::new(),
                 companion: Some(Download {
                     url: format!("{base}/c"),

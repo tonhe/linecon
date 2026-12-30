@@ -225,6 +225,11 @@ impl SavedSecrets {
         state.newest.get(key).is_some_and(|n| n.value.is_some())
     }
 
+    /// True while a secret is on its way in or out, or its result has not been taken in.
+    pub(super) fn unsettled(&self) -> bool {
+        !self.shared.state.lock().unwrap().newest.is_empty()
+    }
+
     pub(super) fn busy(&self) -> bool {
         self.shared.state.lock().unwrap().waiting > 0
     }
@@ -296,8 +301,12 @@ impl App {
         })
     }
 
-    /// Asks for a secret to be stored. The vault must be open.
+    /// Asks for a secret to be stored. The vault must be open. Does nothing while saved
+    /// passwords must stay as they are, which callers check first so they can say so.
     pub(super) fn store_secret(&mut self, key: String, value: Zeroizing<String>, after: After) {
+        if self.passwords_read_only().is_some() {
+            return;
+        }
         let Some(store) = self.vault.lock().unwrap().opened() else {
             return;
         };
@@ -306,7 +315,11 @@ impl App {
         self.secrets.send(work, Some((Some(key), after)), repaint);
     }
 
+    /// Like `store_secret`, does nothing while saved passwords must stay as they are.
     fn remove_secret(&mut self, key: String, after: After) {
+        if self.passwords_read_only().is_some() {
+            return;
+        }
         let Some(store) = self.vault.lock().unwrap().opened() else {
             // Removed once saved passwords are unlocked.
             if !self.stale_key_passphrases.contains(&key) {
@@ -326,6 +339,10 @@ impl App {
 
     /// Removes a login's saved password or key passphrase. The vault must be open.
     pub(super) fn forget_secret(&mut self, what: ThenForget) {
+        if let Some(why) = self.passwords_read_only() {
+            self.error = Some(format!("The saved secret was not removed, because {why}."));
+            return;
+        }
         let (ThenForget::Password(id) | ThenForget::KeyPassphrase(id)) = what;
         let Some(identity) = self.config.identity(id) else {
             return;
@@ -352,6 +369,9 @@ impl App {
     /// A key passphrase stays in the vault only while its login still uses it. One can be
     /// left behind when the key file changed while locked and the app quit before an unlock.
     fn remove_unused_key_passphrases(&mut self) {
+        if self.passwords_read_only().is_some() {
+            return;
+        }
         let Some(store) = self.vault.lock().unwrap().opened() else {
             return;
         };
