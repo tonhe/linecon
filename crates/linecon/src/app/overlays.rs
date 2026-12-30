@@ -40,6 +40,8 @@ pub(super) struct Unlock {
     pub(super) then_open: Option<Id>,
     /// Asking whether to start again with no saved passwords.
     pub(super) confirm_reset: bool,
+    /// Whether the passphrase field has been given the keyboard.
+    pub(super) shown: bool,
     /// A secret waiting to be stored once the vault is open.
     pub(super) then_save: Option<ThenSave>,
     /// A saved secret waiting to be removed once the vault is open.
@@ -132,9 +134,28 @@ pub(super) fn below_menus(ctx: &egui::Context) -> egui::Rect {
     )
 }
 
-/// A dialog for the whole window: centred in what is below the menu bar, never over it, with
-/// the window dimmed behind it.
+/// A dialog that asks something. A key held down since before it opened must not answer it.
 pub(super) fn window_dialog(ctx: &egui::Context, id: egui::Id) -> egui::Modal {
+    ctx.input_mut(|i| {
+        i.events.retain(|event| {
+            !matches!(
+                event,
+                egui::Event::Key {
+                    key: Key::Enter | Key::Space,
+                    pressed: true,
+                    repeat: true,
+                    ..
+                }
+            )
+        });
+    });
+    window_sheet(ctx, id)
+}
+
+/// A dialog for the whole window: centred in what is below the menu bar, never over it, with
+/// the window dimmed behind it. Held keys repeat in it, as they must where text is typed, so
+/// use `window_dialog` for one that asks something.
+pub(super) fn window_sheet(ctx: &egui::Context, id: egui::Id) -> egui::Modal {
     // An anchored area is placed within the rectangle it is kept to.
     let area = egui::Modal::default_area(id)
         .anchor(egui::Align2::CENTER_CENTER, vec2(0.0, 0.0))
@@ -187,6 +208,22 @@ pub(super) fn confirm_buttons(
         }
     })
     .inner
+}
+
+/// Only a live pane takes what is typed elsewhere. A pane at a login or other question is
+/// left out, or a command would be typed into a password prompt. One still connecting would
+/// hold what it is given and run it after login, long after it was typed. A disconnected one
+/// sends nothing on, so it must not be counted.
+pub(super) fn takes_broadcast(source: PaneId, id: PaneId, peer: &PaneEntry) -> bool {
+    peer.broadcast
+        && id != source
+        && peer.pane.shared.pending.lock().unwrap().is_none()
+        && *peer.pane.shared.status.lock().unwrap() == Status::Live
+}
+
+/// Whether the pane's session is down, so that what it is sent goes nowhere.
+fn disconnected(entry: &PaneEntry) -> bool {
+    matches!(entry.pane.status(), Status::Closed { .. })
 }
 
 impl App {
@@ -387,7 +424,9 @@ impl App {
         let mut confirmed = false;
         let mut cancelled = cancel_key;
         // The keyboard may still be in a terminal, which lets go of it while this is open.
-        let idle = !self.other_widget_has_focus(ctx);
+        // A terminal had the keyboard when the question was asked.
+        let from_terminal =
+            ctx.memory(|m| m.focused().is_some()) && !self.other_widget_has_focus(ctx);
         window_dialog(ctx, egui::Id::unique("linecon-close-ask")).show(ctx, |ui| {
             ui.set_width(340.0);
             ui.label(RichText::new(question).size(15.0));
@@ -408,7 +447,7 @@ impl App {
                 confirmed = true;
             }
             // Enter takes the harmless answer.
-            if idle {
+            if from_terminal || ui.memory(|m| m.focused().is_none()) {
                 cancel.request_focus();
             }
             if cancel.clicked() {
@@ -595,7 +634,7 @@ impl App {
         let logging = self
             .focused_pane()
             .and_then(|id| self.panes.get(&id))
-            .is_some_and(|e| e.pane.is_logging());
+            .is_some_and(|e| e.pane.is_log_active());
         if logging {
             add("Stop logging this pane", "", Command::ToggleLogging);
         } else {
@@ -1303,10 +1342,19 @@ impl App {
                         )
                         .labelled_by(label)
                     });
-                    // Keep the keyboard in the dialog, but let the second field have it.
-                    let repeat_focused = repeat.is_some_and(|r| r.has_focus());
-                    if !working && !repeat_focused {
+                    // Enter in a field answers. On a button or the link it does only what
+                    // that says.
+                    let in_field = [Some(&response), repeat.as_ref()]
+                        .into_iter()
+                        .flatten()
+                        .any(|r| r.has_focus() || r.lost_focus());
+                    // The keyboard starts in the field, and comes back to it from nowhere.
+                    // Tab leaves nothing focused for a moment on its way to the next one.
+                    let nowhere = ui.memory(|m| m.focused().is_none())
+                        && !ui.input(|i| i.key_pressed(Key::Tab));
+                    if !working && (!unlock.shown || nowhere) {
                         response.request_focus();
+                        unlock.shown = true;
                     }
                     let differ = is_new && *unlock.passphrase != *unlock.repeat;
                     if differ && !unlock.repeat.is_empty() {
@@ -1336,7 +1384,7 @@ impl App {
                             let unlock_button = ui.add_enabled(ready, chrome.main_button(name));
                             crate::style::mark_main(ui, &unlock_button);
                             submit = unlock_button.clicked()
-                                || (ready && ui.input(|i| i.key_pressed(Key::Enter)));
+                                || (ready && in_field && ui.input(|i| i.key_pressed(Key::Enter)));
                         }
                         cancel = cancel
                             || ui.button("Skip").clicked()
@@ -1439,26 +1487,18 @@ impl App {
         }
     }
 
-    /// Other panes in the broadcast group, leaving out any at a login or other question,
-    /// where a command would be typed into a password prompt.
+    /// Other panes in the broadcast group that would take what is typed now.
     pub(super) fn broadcast_peers(&self, source: PaneId) -> impl Iterator<Item = &PaneEntry> {
-        self.panes.iter().filter_map(move |(id, peer)| {
-            let ready = peer.broadcast
-                && *id != source
-                && peer.pane.shared.pending.lock().unwrap().is_none();
-            ready.then_some(peer)
-        })
+        self.panes
+            .iter()
+            .filter_map(move |(id, peer)| takes_broadcast(source, *id, peer).then_some(peer))
     }
 
     /// The panes a broadcast from `source` also reaches.
     fn broadcast_peer_ids(&self, source: PaneId) -> Vec<PaneId> {
         self.panes
             .iter()
-            .filter(|(id, peer)| {
-                peer.broadcast
-                    && **id != source
-                    && peer.pane.shared.pending.lock().unwrap().is_none()
-            })
+            .filter(|(id, peer)| takes_broadcast(source, **id, peer))
             .map(|(id, _)| *id)
             .collect()
     }
@@ -1553,10 +1593,17 @@ impl App {
         } else {
             Vec::new()
         };
-        let heading = match others.len() {
-            0 => format!("Paste {lines} into {target}?"),
-            1 => format!("Paste {lines} into {target} and 1 other pane?"),
-            n => format!("Paste {lines} into {target} and {n} other panes?"),
+        let down = self.panes.get(&id).is_some_and(disconnected);
+        let nowhere = down && others.is_empty();
+        let heading = match (down, others.len()) {
+            (false, 0) => format!("Paste {lines} into {target}?"),
+            (false, 1) => format!("Paste {lines} into {target} and 1 other pane?"),
+            (false, n) => format!("Paste {lines} into {target} and {n} other panes?"),
+            (true, 0) => format!("{target} is disconnected. This paste goes nowhere."),
+            (true, 1) => format!("{target} is disconnected. Paste {lines} into 1 other pane?"),
+            (true, n) => {
+                format!("{target} is disconnected. Paste {lines} into {n} other panes?")
+            }
         };
         window_dialog(ctx, egui::Id::unique("linecon-paste"))
             .frame(Frame::NONE)
@@ -1567,7 +1614,7 @@ impl App {
                     .show(ui, |ui| {
                         ui.set_width(460.0);
                         let mut title = RichText::new(heading).size(15.0);
-                        if !others.is_empty() {
+                        if down || !others.is_empty() {
                             title = title.color(chrome.warning);
                         }
                         ui.label(title);
@@ -1608,12 +1655,13 @@ impl App {
                             });
                         ui.add_space(8.0);
                         ui.horizontal(|ui| {
-                            if chrome.add_main_button(ui, "Paste").clicked()
+                            let yes = if nowhere { "OK" } else { "Paste" };
+                            if chrome.add_main_button(ui, yes).clicked()
                                 || ui.input(|i| i.key_pressed(Key::Enter))
                             {
-                                decision = Some(true);
+                                decision = Some(!nowhere);
                             }
-                            if ui.button("Cancel").clicked()
+                            if !nowhere && ui.button("Cancel").clicked()
                                 || ui.input(|i| i.key_pressed(Key::Escape))
                             {
                                 decision = Some(false);
@@ -1630,10 +1678,13 @@ impl App {
     }
 }
 
+/// One pane's part of a line, and which of the pane's connections it was pasted into.
+type PasteLine = (PaneId, u64, Vec<u8>);
+
 /// A paste sent a line at a time, so a slow device can keep up.
 pub(super) struct PasteJob {
     /// What goes out at each step: one line for each pane it is going to.
-    steps: std::collections::VecDeque<Vec<(PaneId, Vec<u8>)>>,
+    steps: std::collections::VecDeque<Vec<PasteLine>>,
     total: usize,
     delay: std::time::Duration,
     pub(super) due: std::time::Instant,
@@ -1646,7 +1697,10 @@ impl App {
         let Some(entry) = self.panes.get(&id) else {
             return;
         };
-        let mut targets = vec![id];
+        let mut targets = Vec::new();
+        if !disconnected(entry) {
+            targets.push(id);
+        }
         // Goes everywhere a single line would have gone.
         if entry.broadcast {
             targets.extend(self.broadcast_peer_ids(id));
@@ -1660,7 +1714,7 @@ impl App {
         let delay = std::time::Duration::from_millis(u64::from(resolved.paste_delay_ms.value));
         let normalised = text.replace("\r\n", "\r").replace('\n', "\r");
         let lines: Vec<&str> = normalised.split_inclusive('\r').collect();
-        let mut steps: Vec<Vec<(PaneId, Vec<u8>)>> = Vec::new();
+        let mut steps: Vec<Vec<PasteLine>> = Vec::new();
         for (n, line) in lines.iter().enumerate() {
             let mut step = Vec::new();
             for target in &targets {
@@ -1668,16 +1722,17 @@ impl App {
                     continue;
                 };
                 let mode = e.pane.shared.core.lock().unwrap().mode();
+                let connection = e.pane.connection();
                 if delay.is_zero()
                     || lines.len() < 2
                     || mode.contains(alacritty_terminal::term::TermMode::BRACKETED_PASTE)
                 {
                     // One piece: the device is told it is a paste, or there is nothing to space.
                     if n == 0 {
-                        step.push((*target, keys::encode_paste(text, mode)));
+                        step.push((*target, connection, keys::encode_paste(text, mode)));
                     }
                 } else {
-                    step.push((*target, line.as_bytes().to_vec()));
+                    step.push((*target, connection, line.as_bytes().to_vec()));
                 }
             }
             if !step.is_empty() {
@@ -1693,11 +1748,7 @@ impl App {
         }
         // The first line goes now.
         if let Some(first) = steps.pop_front() {
-            for (target, bytes) in first {
-                if let Some(e) = self.panes.get(&target) {
-                    e.pane.send(&bytes);
-                }
-            }
+            self.send_paste_step(first);
         }
         if !steps.is_empty() {
             self.paste_job = Some(PasteJob {
@@ -1710,6 +1761,24 @@ impl App {
         }
     }
 
+    /// The pane a part of a paste can still go to. A pane that has dropped, or has connected
+    /// again since the paste was made, gets no more of it: the rest was not meant for the new
+    /// session.
+    fn paste_target(&self, (target, connection, _): &PasteLine) -> Option<&PaneEntry> {
+        self.panes
+            .get(target)
+            .filter(|e| e.pane.connection() == *connection && !disconnected(e))
+    }
+
+    /// Sends one line of a paste.
+    fn send_paste_step(&self, step: Vec<PasteLine>) {
+        for line in step {
+            if let Some(e) = self.paste_target(&line) {
+                e.pane.send(&line.2);
+            }
+        }
+    }
+
     /// Sends the next line of a paste in progress when it is due, and shows how far it is
     /// with a way to stop it.
     fn paste_job_tick(&mut self, ctx: &egui::Context, chrome: &Chrome) {
@@ -1718,16 +1787,16 @@ impl App {
         };
         let now = std::time::Instant::now();
         if now >= job.due {
-            if let Some(step) = job.steps.pop_front() {
-                for (target, bytes) in step {
-                    if let Some(e) = self.panes.get(&target) {
-                        e.pane.send(&bytes);
-                    }
-                }
-            }
             job.due = now + job.delay;
+            if let Some(step) = job.steps.pop_front() {
+                self.send_paste_step(step);
+            }
         }
-        if job.steps.is_empty() {
+        let Some(job) = &self.paste_job else {
+            return;
+        };
+        let mut left = job.steps.iter().flatten();
+        if !left.any(|line| self.paste_target(line).is_some()) {
             self.paste_job = None;
             return;
         }

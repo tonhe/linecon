@@ -485,7 +485,8 @@ impl App {
     }
 
     /// Whether a menu item carries a mark: where the sessions are shown, whether the sidebar is
-    /// open, whether the focused session is being logged.
+    /// open, whether the focused session is logged. A log still being opened counts, since the item
+    /// stops that one too.
     pub(super) fn menu_checked(&self, command: &Command) -> bool {
         match command {
             Command::ShowSessionsInSidebar => !self.config.use_session_manager,
@@ -494,7 +495,7 @@ impl App {
             Command::ToggleLogging => self
                 .focused_pane()
                 .and_then(|id| self.panes.get(&id))
-                .is_some_and(|e| e.pane.is_logging()),
+                .is_some_and(|e| e.pane.is_log_active()),
             _ => false,
         }
     }

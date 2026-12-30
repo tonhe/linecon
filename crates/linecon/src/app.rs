@@ -26,6 +26,7 @@ use linecon_engine::HostKeyVerdict;
 use zeroize::Zeroizing;
 
 use crate::keys;
+use crate::log_writer::LogWriter;
 use crate::mcp::{Access, Host, McpServer, PaneInfo};
 use crate::pane::{Pane, PaneSpec, Pending, Refusal, Repaint, Status};
 use crate::sftp_pane::{Question, SftpPane};
@@ -40,6 +41,7 @@ mod closed_tabs;
 pub(crate) mod files;
 mod imported_passwords;
 mod inspector;
+mod key_check;
 mod keyword_list;
 mod logins;
 mod manager;
@@ -552,6 +554,8 @@ pub(crate) enum Command {
 }
 
 const SAVE_RETRY: Duration = Duration::from_secs(5);
+/// How long quitting waits for the disk, for the settings and the session logs together.
+const EXIT_WAIT: Duration = Duration::from_secs(10);
 /// How often a window that could not take the settings asks again.
 const LOCK_RECHECK: Duration = Duration::from_secs(3);
 /// A taken lock is asked for this many times, this far apart, before another window is believed to hold it.
@@ -657,6 +661,8 @@ pub struct App {
     /// The clock time of the first save that failed since one worked, as `14:02`.
     unsaved_since: Option<String>,
     saver: saver::Saver,
+    /// Logs of closed tabs that may still be writing.
+    closing_logs: Vec<LogWriter>,
     /// Held for as long as this window owns the config folder.
     _instance_lock: Option<InstanceLock>,
     /// Another window owns the settings, so this one cannot save.
@@ -684,9 +690,13 @@ pub struct App {
     /// The certificates trusted for telnet over TLS. A file that cannot be read becomes an
     /// empty store that forgets, so every certificate is asked about and none is trusted unasked.
     cert_store: Arc<dyn linecon_engine::certs::CertStore>,
-    /// The remembered keys as last read, and when, so the list does not read the file on
-    /// every frame.
-    host_key_list: Option<(Instant, Vec<linecon_engine::hostkeys::RememberedKey>)>,
+    /// The remembered keys as last read. `None` until the file has answered once.
+    host_key_list: Option<Vec<linecon_engine::hostkeys::RememberedKey>>,
+    /// The read of the remembered keys under way, and where the list arrives.
+    host_key_read: Option<std::sync::mpsc::Receiver<Vec<linecon_engine::hostkeys::RememberedKey>>>,
+    /// When the last read ended. `None` when the list is out of date, and so is what a read
+    /// under way brings.
+    host_key_read_at: Option<Instant>,
     host_key_search: String,
     /// The remembered key a Forget is waiting on an answer for.
     forget_key_ask: Option<linecon_engine::hostkeys::RememberedKey>,
@@ -698,9 +708,8 @@ pub struct App {
     /// Logins made from the settings sheet this visit. A blank one is dropped when the sheet
     /// closes or another is made, so stray "New login" entries do not pile up.
     fresh_logins: Vec<Id>,
-    /// What the last look at each key file path found, and when, so the login form does not
-    /// read the file every frame.
-    key_checks: std::collections::HashMap<String, (std::time::Instant, Option<&'static str>)>,
+    /// What the last look at each key file path found, for the login form.
+    key_checks: key_check::KeyChecks,
     /// A key file chooser that is open, and the login it will fill in.
     key_pick: Option<(Id, std::sync::mpsc::Receiver<std::path::PathBuf>)>,
     /// A key file the chooser picked, waiting for its login form to take it.
@@ -1220,6 +1229,7 @@ impl App {
             last_failed_save: None,
             unsaved_since: None,
             saver: saver::Saver::default(),
+            closing_logs: Vec::new(),
             _instance_lock: instance_lock.flatten(),
             held_elsewhere,
             reload_waiting: false,
@@ -1371,11 +1381,13 @@ impl App {
             known_hosts,
             cert_store,
             host_key_list: None,
+            host_key_read: None,
+            host_key_read_at: None,
             host_key_search: String::new(),
             forget_key_ask: None,
             forgetting: Vec::new(),
             fresh_logins: Vec::new(),
-            key_checks: std::collections::HashMap::new(),
+            key_checks: key_check::KeyChecks::default(),
             key_pick: None,
             key_picked: None,
             #[cfg(test)]
@@ -1542,9 +1554,33 @@ impl App {
         }
     }
 
+    /// Takes in how logs started by hand went, and the logs of tabs that are gone.
+    fn check_logs(&mut self) {
+        for entry in self.panes.values() {
+            match entry.pane.take_log_started() {
+                Some(Ok(path)) => self.info = Some(format!("Logging to {}", path.display())),
+                Some(Err(e)) => self.error = Some(format!("Could not start the log: {e}")),
+                None => {}
+            }
+        }
+        let error = &mut self.error;
+        self.closing_logs.retain(|log| {
+            let done = log.is_done();
+            if let Some(failure) = log.take_late_failure() {
+                *error = Some(failure);
+            }
+            !done
+        });
+    }
+
     /// Saves and waits for the disk, for when the program is about to stop or restart.
     fn save_now(&mut self) {
-        if let Some(Err(e)) = self.saver.wait(Duration::from_secs(10)) {
+        self.save_by(Instant::now() + EXIT_WAIT);
+    }
+
+    fn save_by(&mut self, deadline: Instant) {
+        let limit = deadline.saturating_duration_since(Instant::now());
+        if let Some(Err(e)) = self.saver.wait(limit) {
             self.save_failed(e);
         }
         if !self.dirty || !self.can_save() {
@@ -1842,14 +1878,13 @@ impl App {
             self.info = Some("Open a session first.".to_string());
             return;
         };
-        if entry.pane.is_logging() {
+        if entry.pane.is_log_active() {
             entry.pane.stop_log();
             self.info = Some("Stopped logging this pane.".to_string());
             return;
         }
-        match entry.pane.start_log() {
-            Ok(path) => self.info = Some(format!("Logging to {}", path.display())),
-            Err(e) => self.error = Some(format!("Could not start the log: {e}")),
+        if let Err(e) = entry.pane.start_log() {
+            self.error = Some(format!("Could not start the log: {e}"));
         }
     }
 
@@ -2135,7 +2170,9 @@ impl App {
     fn close_pane(&mut self, id: PaneId) {
         self.remember_closed_tab_of(id);
         self.recorded.remove(&id);
-        self.panes.remove(&id);
+        if let Some(entry) = self.panes.remove(&id) {
+            self.closing_logs.push(entry.pane.log_writer().clone());
+        }
         if self.claim_keyboard == Some(id) {
             self.claim_keyboard = None;
         }
@@ -2583,9 +2620,17 @@ impl App {
             .replace("\r\n", "\r")
             .replace('\n', "\r");
         bytes.push('\r');
+        if let Some(entry) = self.panes.get(&focused) {
+            if matches!(entry.pane.status(), crate::pane::Status::Closed { .. }) {
+                self.info = Some(format!(
+                    "{} is disconnected. The snippet was not sent to it.",
+                    entry.pane.spec.name
+                ));
+            }
+        }
         let broadcasting = self.panes.get(&focused).is_some_and(|e| e.broadcast);
         for (id, entry) in &self.panes {
-            if *id == focused || (broadcasting && entry.broadcast) {
+            if *id == focused || (broadcasting && overlays::takes_broadcast(focused, *id, entry)) {
                 entry.pane.send(bytes.as_bytes());
             }
         }
@@ -2677,6 +2722,7 @@ impl App {
             || self.pending_connect_all.is_some()
             || !self.pending_import.is_empty()
             || self.close_ask.is_some()
+            || self.unsaved.is_some()
         {
             return;
         }
@@ -2785,10 +2831,40 @@ impl App {
         self.software_rendering = true;
     }
 
+    #[cfg(test)]
     pub fn save_before_exit(&mut self) {
-        self.save_now();
+        self.save_all_by(Instant::now() + EXIT_WAIT);
+    }
+
+    /// Saves everything the program would lose by stopping.
+    fn save_all_by(&mut self, deadline: Instant) {
+        self.save_by(deadline);
         self.save_remembered();
-        self.finish_forgets();
+        self.finish_forgets(deadline);
+    }
+
+    /// Saves, ends every session and waits for their logs. A drive that does not answer gets
+    /// `EXIT_WAIT` for all of it together.
+    pub fn finish_before_exit(&mut self) {
+        self.finish_by(Instant::now() + EXIT_WAIT);
+    }
+
+    fn finish_by(&mut self, deadline: Instant) {
+        self.save_all_by(deadline);
+        for entry in self.panes.values() {
+            entry.pane.begin_close();
+        }
+        for (_, entry) in std::mem::take(&mut self.panes) {
+            self.closing_logs.push(entry.pane.log_writer().clone());
+        }
+        for log in std::mem::take(&mut self.closing_logs) {
+            if !log.wait_done(deadline) {
+                eprintln!(
+                    "quit before the session log was finished: {}",
+                    log.newest().display()
+                );
+            }
+        }
     }
 
     /// Draws everything. Separate from the eframe trait so tests can drive it.
@@ -2867,6 +2943,7 @@ impl App {
             self.open_on_start(&what);
         }
         self.check_saved();
+        self.check_logs();
         self.continue_reopening();
         for entry in self.panes.values_mut() {
             entry.pane.tick_reconnect();
@@ -2886,6 +2963,7 @@ impl App {
         self.poll_imported_passwords();
         self.poll_updates();
         self.poll_forgets(ctx);
+        self.poll_unsaved_host_key();
         self.save_after_pause(ctx);
     }
 
@@ -2927,6 +3005,7 @@ impl App {
             }
         }
         self.check_saved();
+        self.check_logs();
         if self.front() == 0 {
             // Shown inside this window, the manager has the keys unless a terminal has them.
             if ctx.embed_viewports() && !self.terminal_has_keyboard(&ctx) {
@@ -3092,6 +3171,7 @@ impl App {
         self.poll_native_menu(&ctx);
         self.poll_updates();
         self.poll_forgets(&ctx);
+        self.poll_unsaved_host_key();
         self.save_after_pause(&ctx);
         self.refresh_native_menu();
     }
@@ -3208,7 +3288,7 @@ impl eframe::App for App {
     }
 
     fn on_exit(&mut self, _gl: Option<&eframe::glow::Context>) {
-        self.save_before_exit();
+        self.finish_before_exit();
     }
 
     // Only the window's place is kept, by eframe. Widget state from a past run, such as
