@@ -982,7 +982,10 @@ fn handle_keyboard(ui: &mut Ui, pane: &Pane, prefs: Prefs, output: &mut ViewOutp
                 if ctrl_v && !paste_requested {
                     ctrl_v_sent = true;
                     out.push(0x16);
-                } else if keys::paste_needs_confirmation(&text) {
+                } else if keys::paste_needs_confirmation(&text)
+                    // The box says it goes nowhere, or only to the broadcast peers.
+                    || matches!(pane.status(), crate::pane::Status::Closed { .. })
+                {
                     output.paste_to_confirm = Some(text);
                 } else {
                     out.extend(keys::encode_paste(&text, mode));

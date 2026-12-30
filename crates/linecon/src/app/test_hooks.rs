@@ -434,6 +434,10 @@ impl App {
         *self.panes[&id].pane.shared.status.lock().unwrap() = Status::Live;
     }
 
+    pub fn set_pane_closed_for_test(&self, id: PaneId) {
+        *self.panes[&id].pane.shared.status.lock().unwrap() = Status::Closed { reason: None };
+    }
+
     /// Connects the pane again, as an automatic reconnect does.
     pub fn reconnect_pane_for_test(&mut self, id: PaneId) {
         self.panes.get_mut(&id).unwrap().pane.connect();

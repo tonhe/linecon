@@ -189,14 +189,20 @@ pub(super) fn confirm_buttons(
     .inner
 }
 
-/// A pane at a login or other question is left out, or a command would be typed into a
-/// password prompt. One still connecting would hold what it is given and run it after login,
-/// long after it was typed.
+/// Only a live pane takes what is typed elsewhere. A pane at a login or other question is
+/// left out, or a command would be typed into a password prompt. One still connecting would
+/// hold what it is given and run it after login, long after it was typed. A disconnected one
+/// sends nothing on, so it must not be counted.
 pub(super) fn takes_broadcast(source: PaneId, id: PaneId, peer: &PaneEntry) -> bool {
     peer.broadcast
         && id != source
         && peer.pane.shared.pending.lock().unwrap().is_none()
-        && *peer.pane.shared.status.lock().unwrap() != Status::Connecting
+        && *peer.pane.shared.status.lock().unwrap() == Status::Live
+}
+
+/// Whether the pane's session is down, so that what it is sent goes nowhere.
+fn disconnected(entry: &PaneEntry) -> bool {
+    matches!(entry.pane.status(), Status::Closed { .. })
 }
 
 impl App {
@@ -1555,10 +1561,17 @@ impl App {
         } else {
             Vec::new()
         };
-        let heading = match others.len() {
-            0 => format!("Paste {lines} into {target}?"),
-            1 => format!("Paste {lines} into {target} and 1 other pane?"),
-            n => format!("Paste {lines} into {target} and {n} other panes?"),
+        let down = self.panes.get(&id).is_some_and(disconnected);
+        let nowhere = down && others.is_empty();
+        let heading = match (down, others.len()) {
+            (false, 0) => format!("Paste {lines} into {target}?"),
+            (false, 1) => format!("Paste {lines} into {target} and 1 other pane?"),
+            (false, n) => format!("Paste {lines} into {target} and {n} other panes?"),
+            (true, 0) => format!("{target} is disconnected. This paste goes nowhere."),
+            (true, 1) => format!("{target} is disconnected. Paste {lines} into 1 other pane?"),
+            (true, n) => {
+                format!("{target} is disconnected. Paste {lines} into {n} other panes?")
+            }
         };
         window_dialog(ctx, egui::Id::unique("linecon-paste"))
             .frame(Frame::NONE)
@@ -1569,7 +1582,7 @@ impl App {
                     .show(ui, |ui| {
                         ui.set_width(460.0);
                         let mut title = RichText::new(heading).size(15.0);
-                        if !others.is_empty() {
+                        if down || !others.is_empty() {
                             title = title.color(chrome.warning);
                         }
                         ui.label(title);
@@ -1610,12 +1623,13 @@ impl App {
                             });
                         ui.add_space(8.0);
                         ui.horizontal(|ui| {
-                            if chrome.add_main_button(ui, "Paste").clicked()
+                            let yes = if nowhere { "OK" } else { "Paste" };
+                            if chrome.add_main_button(ui, yes).clicked()
                                 || ui.input(|i| i.key_pressed(Key::Enter))
                             {
-                                decision = Some(true);
+                                decision = Some(!nowhere);
                             }
-                            if ui.button("Cancel").clicked()
+                            if !nowhere && ui.button("Cancel").clicked()
                                 || ui.input(|i| i.key_pressed(Key::Escape))
                             {
                                 decision = Some(false);
@@ -1651,7 +1665,10 @@ impl App {
         let Some(entry) = self.panes.get(&id) else {
             return;
         };
-        let mut targets = vec![id];
+        let mut targets = Vec::new();
+        if !disconnected(entry) {
+            targets.push(id);
+        }
         // Goes everywhere a single line would have gone.
         if entry.broadcast {
             targets.extend(self.broadcast_peer_ids(id));
@@ -1712,14 +1729,20 @@ impl App {
         }
     }
 
-    /// Sends one line of a paste. A pane that has connected again since the paste was made
-    /// gets no more of it: the rest was not meant for the new session.
+    /// The pane a part of a paste can still go to. A pane that has dropped, or has connected
+    /// again since the paste was made, gets no more of it: the rest was not meant for the new
+    /// session.
+    fn paste_target(&self, (target, connection, _): &PasteLine) -> Option<&PaneEntry> {
+        self.panes
+            .get(target)
+            .filter(|e| e.pane.connection() == *connection && !disconnected(e))
+    }
+
+    /// Sends one line of a paste.
     fn send_paste_step(&self, step: Vec<PasteLine>) {
-        for (target, connection, bytes) in step {
-            if let Some(e) = self.panes.get(&target) {
-                if e.pane.connection() == connection {
-                    e.pane.send(&bytes);
-                }
+        for line in step {
+            if let Some(e) = self.paste_target(&line) {
+                e.pane.send(&line.2);
             }
         }
     }
@@ -1737,10 +1760,11 @@ impl App {
                 self.send_paste_step(step);
             }
         }
-        let Some(job) = &mut self.paste_job else {
+        let Some(job) = &self.paste_job else {
             return;
         };
-        if job.steps.is_empty() {
+        let mut left = job.steps.iter().flatten();
+        if !left.any(|line| self.paste_target(line).is_some()) {
             self.paste_job = None;
             return;
         }
