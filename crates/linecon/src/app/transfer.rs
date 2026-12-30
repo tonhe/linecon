@@ -141,6 +141,21 @@ pub(super) enum ExportKind {
     Snippets,
 }
 
+/// The sentences saying what an import of a session export did not bring in.
+fn left_out(result: &linecon_config::import::BundleImport) -> String {
+    let forwards = match result.removed_forwards {
+        0 => String::new(),
+        1 => " 1 port forward was left out: add it if you want it.".to_string(),
+        n => format!(" {n} port forwards were left out: add any you want."),
+    };
+    forwards
+        + &match result.removed_share_paths {
+            0 => String::new(),
+            1 => " 1 path on a network share was left out.".to_string(),
+            n => format!(" {n} paths on a network share were left out."),
+        }
+}
+
 impl App {
     /// Opens the save dialog for a sessions export. Cancelling writes nothing.
     pub(super) fn export_sessions(&mut self, root: Option<Id>, with_logins: bool) {
@@ -275,16 +290,8 @@ impl App {
             "Imported {} and {}. Passwords do not travel.{}",
             counted(result.sessions, "session"),
             counted(result.new_logins, "login"),
-            match result.removed_forwards {
-                0 => String::new(),
-                1 => " 1 port forward was left out: add it if you want it.".to_string(),
-                n => format!(" {n} port forwards were left out: add any you want."),
-            },
-        ) + &match result.removed_share_paths {
-            0 => String::new(),
-            1 => " 1 path on a network share was left out.".to_string(),
-            n => format!(" {n} paths on a network share were left out."),
-        }
+            left_out(result),
+        )
     }
 
     pub(super) fn snippet_scope(&self) -> Option<Id> {
@@ -352,7 +359,10 @@ impl App {
         };
         let added = linecon_config::import::merge_snippets(list, snippets);
         self.dirty = true;
-        self.info = Some(format!("Added {}", counted(added, "snippet")));
+        self.info = Some(match added {
+            0 => "No new snippets: all of them are here already.".to_string(),
+            n => format!("Added {}", counted(n, "snippet")),
+        });
     }
 
     pub(super) fn finish_import(&mut self, result: linecon_config::import::ImportResult) {
@@ -563,7 +573,19 @@ impl App {
                 }
             };
             let text = linecon_config::import::decode_text(&data);
+            let nothing = || Some(format!("Nothing to import in {name}."));
             if linecon_config::import::is_bundle(&text) {
+                if let Some(kept) =
+                    linecon_config::import::bundle_keeps_nothing(&self.config, &text)
+                {
+                    let left = left_out(&kept);
+                    self.error = if left.is_empty() {
+                        nothing()
+                    } else {
+                        Some(format!("Nothing to add from {name}.{left}"))
+                    };
+                    return false;
+                }
                 match self.add_bundle(&text) {
                     Ok(notice) => self.info = notice,
                     Err(e) => self.error = Some(format!("Can't import {name}: {e}")),
@@ -571,7 +593,11 @@ impl App {
                 return false;
             }
             if let Some(snippets) = linecon_config::import::parse_snippets(&text) {
-                self.import_snippets(snippets);
+                if snippets.is_empty() {
+                    self.error = nothing();
+                } else {
+                    self.import_snippets(snippets);
+                }
                 return false;
             }
         }

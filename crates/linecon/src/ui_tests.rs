@@ -25731,6 +25731,95 @@ fn skipping_existing_counts_what_it_skipped_when_answered() {
 }
 
 #[test]
+fn an_import_file_with_nothing_in_it_says_so_and_adds_nothing() {
+    let export = std::env::temp_dir().join(format!("linecon-nothing-{}.toml", std::process::id()));
+    let snippets = export.with_extension("snippets.toml");
+    let mut source = App::new(location());
+    source.choose_export_path_for_test(&export);
+    source.export_sessions_for_test(false);
+    std::fs::write(
+        &snippets,
+        "format = \"linecon-snippets-1\"\nsnippets = []\n",
+    )
+    .unwrap();
+
+    let mut h = harness(App::new(location()));
+    for file in [&export, &snippets] {
+        choose_import(&mut h, file);
+        let name = file.file_name().unwrap().to_string_lossy().into_owned();
+        assert_eq!(
+            h.state().error_for_test(),
+            Some(format!("Nothing to import in {name}.")),
+        );
+        assert!(top_folders(&h).is_empty());
+        std::fs::remove_file(file).unwrap();
+    }
+
+    let one = "format = \"linecon-snippets-1\"\n[[snippets]]\nname = \"v\"\ntext = \"sh ver\"\n";
+    std::fs::write(&snippets, one).unwrap();
+    choose_import(&mut h, &snippets);
+    assert_eq!(h.state().info_for_test(), Some("Added 1 snippet"));
+    choose_import(&mut h, &snippets);
+    assert_eq!(
+        h.state().info_for_test(),
+        Some("No new snippets: all of them are here already.")
+    );
+    std::fs::remove_file(&snippets).unwrap();
+}
+
+#[test]
+fn an_export_holding_only_settings_or_a_login_is_still_imported() {
+    let export = std::env::temp_dir().join(format!("linecon-only-{}.toml", std::process::id()));
+    let mut source = App::new(location());
+    source.config.settings.font_size = Some(19);
+    source.choose_export_path_for_test(&export);
+    source.export_sessions_for_test(false);
+    let mut h = harness(App::new(location()));
+    choose_import(&mut h, &export);
+    assert_eq!(h.state().error_for_test(), None);
+    assert!(matches!(
+        h.state().config.nodes.as_slice(),
+        [linecon_config::Node::Folder(f)] if f.settings.font_size == Some(19)
+    ));
+
+    let mut source = App::new(location());
+    let id = source.config.add_identity("ops", "ops");
+    source.config.settings.identity = Some(id);
+    source.choose_export_path_for_test(&export);
+    source.export_sessions_for_test(true);
+    let mut h = harness(App::new(location()));
+    choose_import(&mut h, &export);
+    assert_eq!(h.state().error_for_test(), None);
+    assert!(h
+        .state()
+        .config
+        .identities
+        .iter()
+        .any(|i| i.username == "ops"));
+    std::fs::remove_file(&export).unwrap();
+}
+
+#[test]
+fn an_export_holding_only_what_is_left_out_says_what_was_left_out() {
+    let export = std::env::temp_dir().join(format!("linecon-left-{}.toml", std::process::id()));
+    let mut source = App::new(location());
+    source.config.settings.port_forwards = Some(vec!["L8080:localhost:80".into()]);
+    source.choose_export_path_for_test(&export);
+    source.export_sessions_for_test(false);
+    let mut h = harness(App::new(location()));
+    choose_import(&mut h, &export);
+    let name = export.file_name().unwrap().to_string_lossy().into_owned();
+    assert_eq!(
+        h.state().error_for_test(),
+        Some(format!(
+            "Nothing to add from {name}. 1 port forward was left out: add it if you want it."
+        )),
+    );
+    assert!(top_folders(&h).is_empty());
+    std::fs::remove_file(&export).unwrap();
+}
+
+#[test]
 fn picking_a_console_preset_drops_a_refused_baud_entry() {
     let (mut h, id) = baud_harness();
     h.get_by_label("Baud rate").click();
