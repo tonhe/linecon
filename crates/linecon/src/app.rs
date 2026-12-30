@@ -80,8 +80,10 @@ use logins::*;
 use overlays::*;
 use secret_field::*;
 use updates::*;
+use waits::SHOW_AFTER;
 mod transfer;
 mod updates;
+mod waits;
 mod windows;
 use windows::{focus_gained, pressed_in, DropTarget, TabDrag};
 
@@ -677,6 +679,7 @@ pub struct App {
     unsaved_since: Option<String>,
     saver: saver::Saver,
     file_jobs: file_jobs::FileJobs,
+    waits: waits::Waits,
     secrets: saved_secrets::SavedSecrets,
     /// Logs of closed tabs that may still be writing.
     closing_logs: Vec<LogWriter>,
@@ -699,8 +702,10 @@ pub struct App {
     unlock: Option<Unlock>,
     change_passphrase: Option<overlays::ChangePassphrase>,
     /// The passphrase is to be changed once it's known whether there is one.
-    change_passphrase_asked:
-        Option<std::sync::mpsc::Receiver<Result<bool, linecon_config::secrets::SecretError>>>,
+    change_passphrase_asked: Option<(
+        Instant,
+        std::sync::mpsc::Receiver<Result<bool, linecon_config::secrets::SecretError>>,
+    )>,
     /// The login a Delete is waiting on an answer for.
     delete_login_ask: Option<Id>,
     /// A typed password that closing the settings sheet would drop: the login it is for, and
@@ -1255,6 +1260,7 @@ impl App {
             unsaved_since: None,
             saver: saver::Saver::default(),
             file_jobs: file_jobs::FileJobs::default(),
+            waits: waits::Waits::default(),
             secrets: saved_secrets::SavedSecrets::default(),
             closing_logs: Vec::new(),
             _instance_lock: instance_lock.flatten(),
@@ -2562,9 +2568,12 @@ impl App {
                 let path =
                     directories::BaseDirs::new().map(|d| d.home_dir().join(".ssh").join("config"));
                 match path {
-                    Some(path) => self.start_file_job(move || {
-                        file_jobs::Done::SshConfig(file_jobs::read_ssh_config(&path))
-                    }),
+                    Some(path) => {
+                        let says = format!("Reading {}\u{2026}", path.display());
+                        self.start_file_job(Some(says), move || {
+                            file_jobs::Done::SshConfig(file_jobs::read_ssh_config(&path))
+                        });
+                    }
                     None => self.error = Some("no home directory".to_string()),
                 }
             }
@@ -3181,6 +3190,9 @@ impl App {
         }
         self.commit_logins();
         self.expire_info(&ctx);
+        if let Some(due) = self.waits.tidy() {
+            ctx.request_repaint_after(due);
+        }
         self.expire_error(&ctx);
         self.select_all_on_focus(&ctx);
         self.sync_agent_server(&ctx);

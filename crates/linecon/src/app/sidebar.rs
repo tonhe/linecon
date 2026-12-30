@@ -1006,10 +1006,21 @@ impl App {
             ui.add_space(4.0);
             ui.label(RichText::new(message).color(chrome.muted).small());
         }
+        for says in self.waits_to_say() {
+            ui.add_space(4.0);
+            ui.label(RichText::new(says).color(chrome.muted).small());
+        }
     }
 
     pub(super) fn has_status_messages(&self) -> bool {
-        self.error.is_some() || self.info.is_some()
+        self.error.is_some() || self.info.is_some() || self.waits_to_say().next().is_some()
+    }
+
+    /// What the window is waiting for, apart from what `info` already says.
+    fn waits_to_say(&self) -> impl Iterator<Item = &str> {
+        self.waits
+            .shown()
+            .filter(|says| self.info.as_deref() != Some(says))
     }
 
     pub(super) fn has_settings_notice(&self) -> bool {

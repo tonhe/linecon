@@ -739,6 +739,11 @@ impl App {
         self.file_jobs.stalled.1.notify_all();
     }
 
+    /// What the import dialog does with the files picked in it.
+    pub fn import_paths_for_test(&mut self, paths: Vec<std::path::PathBuf>) {
+        self.import_paths(paths);
+    }
+
     /// True when every job started has been answered and acted on.
     pub fn file_jobs_idle_for_test(&self) -> bool {
         self.file_jobs.idle()

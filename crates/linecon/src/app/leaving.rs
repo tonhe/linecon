@@ -4,9 +4,6 @@
 use super::*;
 use std::sync::mpsc;
 
-/// A save that takes no longer than this is not worth a message.
-const SHOW_AFTER: Duration = Duration::from_millis(500);
-
 /// What the program was about to do when it found changes that are not saved yet.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub(super) enum Leave {
@@ -224,13 +221,17 @@ impl App {
         self.finish_leaving(ctx, leave);
     }
 
+    /// Whether the wait to quit has gone on for long enough to show its dialog.
+    pub(super) fn leaving_shown(&self) -> bool {
+        self.leaving
+            .as_ref()
+            .is_some_and(|leaving| leaving.since.elapsed() >= SHOW_AFTER)
+    }
+
     pub(super) fn leaving_overlay(&mut self, ctx: &egui::Context, chrome: &Chrome) {
-        let Some(leaving) = &self.leaving else {
+        let Some(leaving) = self.leaving.as_ref().filter(|_| self.leaving_shown()) else {
             return;
         };
-        if leaving.since.elapsed() < SHOW_AFTER {
-            return;
-        }
         let leave = leaving.leave;
         let waiting_for = if self.secrets.pending() {
             "Waiting for the saved passwords to be stored.".to_string()

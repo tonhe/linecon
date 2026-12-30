@@ -1046,8 +1046,7 @@ impl App {
         if !self.vault.lock().unwrap().uses_file() {
             return;
         }
-        self.info = Some(LOOKING_FOR_FILE.to_string());
-        self.change_passphrase_asked = Some(self.ask_whether_new());
+        self.change_passphrase_asked = Some((Instant::now(), self.ask_whether_new()));
         self.check_change_passphrase();
     }
 
@@ -1058,7 +1057,7 @@ impl App {
         if self.unlock.is_some() {
             return;
         }
-        let Some(asked) = &self.change_passphrase_asked else {
+        let Some((_, asked)) = &self.change_passphrase_asked else {
             return;
         };
         let is_new = match asked.try_recv() {
@@ -1068,9 +1067,6 @@ impl App {
             Err(TryRecvError::Disconnected) => Ok(false),
         };
         self.change_passphrase_asked = None;
-        if self.info.as_deref() == Some(LOOKING_FOR_FILE) {
-            self.info = None;
-        }
         if !self.vault.lock().unwrap().uses_file() {
             return;
         }
@@ -1086,7 +1082,51 @@ impl App {
         }
     }
 
+    /// Whether the change passphrase dialog says that it is still looking for the file. It opens
+    /// for that, since opening only once a slow drive has answered would take the keyboard
+    /// from whatever is being typed by then.
+    pub(super) fn passphrase_file_awaited(&self) -> bool {
+        self.unlock.is_none()
+            && self
+                .change_passphrase_asked
+                .as_ref()
+                .is_some_and(|(since, _)| since.elapsed() >= SHOW_AFTER)
+    }
+
+    fn passphrase_file_overlay(&mut self, ctx: &egui::Context, chrome: &Chrome) {
+        if let Some((since, _)) = &self.change_passphrase_asked {
+            if let Some(due) = SHOW_AFTER.checked_sub(since.elapsed()) {
+                ctx.request_repaint_after(due);
+            }
+        }
+        if !self.passphrase_file_awaited() {
+            return;
+        }
+        // Read first, as the modal takes Escape for itself.
+        let mut cancel = ctx.input(|i| i.key_pressed(Key::Escape));
+        window_dialog(ctx, egui::Id::unique("linecon-change-passphrase"))
+            .frame(Frame::NONE)
+            .show(ctx, |ui| {
+                Frame::popup(ui.style())
+                    .fill(chrome.raised)
+                    .inner_margin(Margin::same(14))
+                    .show(ui, |ui| {
+                        ui.set_width(380.0);
+                        ui.label(RichText::new("Change passphrase").size(15.0));
+                        ui.horizontal(|ui| {
+                            ui.spinner();
+                            ui.label(RichText::new(LOOKING_FOR_FILE).color(chrome.muted));
+                            cancel |= ui.button("Cancel").clicked();
+                        });
+                    });
+            });
+        if cancel {
+            self.change_passphrase_asked = None;
+        }
+    }
+
     pub(super) fn change_passphrase_overlay(&mut self, ctx: &egui::Context, chrome: &Chrome) {
+        self.passphrase_file_overlay(ctx, chrome);
         let Some(mut change) = self.change_passphrase.take() else {
             return;
         };
@@ -1294,13 +1334,18 @@ impl App {
                         });
                         return;
                     }
-                    let heading = if is_new { "Choose a passphrase" } else { "Unlock saved passwords" };
+                    let heading = match unlock.is_new {
+                        Some(true) => "Choose a passphrase",
+                        Some(false) => "Unlock saved passwords",
+                        // There may be no passphrase to enter yet.
+                        None => "Saved passwords",
+                    };
                     ui.label(RichText::new(heading).size(15.0));
                     if is_new {
                         ui.label(RichText::new(
                             "Saved passwords are encrypted with this. It cannot be recovered if forgotten.",
                         ).color(chrome.muted));
-                    } else {
+                    } else if unlock.is_new.is_some() || !unlock.why.is_empty() {
                         let why = if unlock.why.is_empty() {
                             "Saved passwords are locked until you enter the passphrase."
                         } else {

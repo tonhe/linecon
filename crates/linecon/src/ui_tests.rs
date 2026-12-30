@@ -23978,6 +23978,184 @@ fn a_drop_on_a_file_browser_does_not_wait_for_the_drive() {
     assert!(h.query_by_label_contains(question).is_none());
 }
 
+/// Acts, then expects the window to say `says` within half a second or so and no sooner, since
+/// a notice for a disk that answers at once would only flicker.
+fn says_what_it_waits_for(h: &mut Harness<'static, App>, says: &str, act: impl FnOnce(&mut App)) {
+    let started = std::time::Instant::now();
+    act(h.state_mut());
+    h.step();
+    let shown = h.query_by_label(says).is_some();
+    // On a busy machine the first frame may itself be late.
+    if started.elapsed() < std::time::Duration::from_millis(400) {
+        assert!(!shown, "said at once");
+    }
+    step_until(h, &format!("never said \"{says}\""), |h| {
+        h.query_by_label(says).is_some()
+    });
+}
+
+/// While the program waits to quit, or asks about changes it can't save, typing is for the
+/// dialog. None of it goes to the device behind it.
+#[test]
+fn typing_while_it_waits_to_quit_does_not_reach_the_device() {
+    let mut h = terminal_with_keyboard();
+    h.state_mut().config.skip_close_confirm = true;
+    h.state_mut().files_in_background_for_test();
+    h.state_mut().stall_file_jobs_for_test(true);
+    let path = drop_dir("typed-leave").join("out.toml");
+    h.state_mut().choose_export_path_for_test(&path);
+    h.state_mut().export_sessions_for_test(false);
+    ask_to_close_window(&mut h);
+    step_until(&mut h, "it says what it waits for", |h| {
+        h.query_by_label("Quit anyway").is_some()
+    });
+    h.state_mut().forget_focused_sent_for_test();
+    h.event(egui::Event::Text("reload".into()));
+    h.run_steps(3);
+    // A click on the text of the dialog takes the keyboard from its button.
+    h.get_by_label("Saving your changes").click();
+    h.run_steps(2);
+    h.event(egui::Event::Text("reload".into()));
+    h.run_steps(3);
+    let sent = h.state().focused_sent_for_test();
+    h.state_mut().stall_file_jobs_for_test(false);
+    assert!(sent.is_empty(), "{sent:?}");
+}
+
+/// #897: typing while the question about unsaved settings is open stays out of the session behind
+/// it, also once a click on the question's text has taken the keyboard from its button.
+#[test]
+fn typing_while_it_asks_about_unsaved_settings_does_not_reach_the_device() {
+    let (mut app, _place) = app_that_cannot_save();
+    app.config.skip_close_confirm = true;
+    app.add_demo_tab("core-sw1", None, b"");
+    app.set_focused_live_for_test(true);
+    let mut h = harness(app);
+    h.run_steps(3);
+    assert!(h.state().keyboard_on_terminal_for_test(&h.ctx));
+    ask_to_close_window(&mut h);
+    wait_for_the_unsaved_question(&mut h);
+    h.state_mut().forget_focused_sent_for_test();
+    h.get_by_label("Your latest changes could not be saved")
+        .click();
+    h.run_steps(2);
+    h.event(egui::Event::Text("reload".into()));
+    h.run_steps(3);
+    let sent = h.state().focused_sent_for_test();
+    assert!(sent.is_empty(), "{sent:?}");
+}
+
+/// #895: a folder on a slow drive opens seconds after it was asked for.
+#[test]
+fn a_folder_that_is_slow_to_open_says_so() {
+    let place = location();
+    let logs = place.logs_dir();
+    let mut h = harness(App::new(place));
+    h.run_steps(3);
+    let ctx = h.ctx.clone();
+    let hold = h.state_mut().stall_folder_opens_for_test();
+    let open = crate::app::Command::OpenLogFolder;
+    let says = format!("Still waiting for {} to answer.", logs.display());
+    says_what_it_waits_for(&mut h, &says, |app| app.run_command_for_test(&ctx, open));
+    // Asked again, it says so once.
+    h.state_mut()
+        .run_command_for_test(&ctx, crate::app::Command::OpenLogFolder);
+    h.run_steps(2);
+    assert_eq!(h.query_all_by_label(&says).count(), 1);
+    *hold.0.lock().unwrap() = false;
+    hold.1.notify_all();
+    step_until(&mut h, "never opened", |h| {
+        h.state().revealed_for_test().is_some()
+    });
+    h.run_steps(2);
+    assert!(h.query_by_label(&says).is_none(), "still says it waits");
+}
+
+/// #895: the same for files to import, from one drop or the import dialog.
+#[test]
+fn an_import_from_a_slow_drive_says_so() {
+    let dir = drop_dir("slow-import");
+    let (one, two) = (dir.join("one.toml"), dir.join("two.toml"));
+    for file in [&one, &two] {
+        std::fs::write(file, "not a bundle").unwrap();
+    }
+    let mut h = harness(sample().app);
+    h.run_steps(2);
+    h.state_mut().files_in_background_for_test();
+    for (files, says) in [
+        (vec![one.clone()], "Reading one.toml\u{2026}"),
+        (vec![one, two], "Reading 2 files\u{2026}"),
+    ] {
+        h.state_mut().stall_file_jobs_for_test(true);
+        says_what_it_waits_for(&mut h, says, |app| app.import_paths_for_test(files));
+        h.state_mut().stall_file_jobs_for_test(false);
+        step_until(&mut h, "never read", |h| {
+            h.state().file_jobs_idle_for_test()
+        });
+        h.run_steps(2);
+        assert!(h.query_by_label(says).is_none(), "still says it reads");
+    }
+}
+
+/// #895: the same for the SSH config, whose home folder can be on a network drive.
+#[test]
+fn a_slow_ssh_config_says_so() {
+    let mut h = harness(sample().app);
+    h.run_steps(2);
+    let ctx = h.ctx.clone();
+    h.state_mut().files_in_background_for_test();
+    // Never let go, so the test does not read the config of whoever runs it.
+    h.state_mut().stall_file_jobs_for_test(true);
+    let config = directories::BaseDirs::new()
+        .unwrap()
+        .home_dir()
+        .join(".ssh")
+        .join("config");
+    let says = format!("Reading {}\u{2026}", config.display());
+    says_what_it_waits_for(&mut h, &says, |app| {
+        app.run_command_for_test(&ctx, crate::app::Command::ImportSshConfig)
+    });
+}
+
+/// #895: the same for an export.
+#[test]
+fn an_export_to_a_slow_drive_says_so() {
+    let path = drop_dir("slow-export").join("out.toml");
+    let mut h = harness(sample().app);
+    h.run_steps(2);
+    h.state_mut().files_in_background_for_test();
+    h.state_mut().stall_file_jobs_for_test(true);
+    h.state_mut().choose_export_path_for_test(&path);
+    let says = format!("Exporting to {}\u{2026}", path.display());
+    says_what_it_waits_for(&mut h, &says, |app| app.export_sessions_for_test(false));
+    h.state_mut().stall_file_jobs_for_test(false);
+    step_until(&mut h, "never exported", |h| info_has(h, "Exported to"));
+    h.run_steps(2);
+    assert!(h.query_by_label(&says).is_none(), "still says it exports");
+}
+
+/// #895: the same for a file dropped on a file browser, before it asks or uploads.
+#[test]
+fn a_drop_on_a_file_browser_from_a_slow_drive_says_so() {
+    let file = drop_dir("slow-drop").join("running-config.txt");
+    std::fs::write(&file, "hostname a").unwrap();
+    let mut h = files_harness();
+    h.state_mut().files_in_background_for_test();
+    h.state_mut().stall_file_jobs_for_test(true);
+    drop_files(&mut h, &[&file]);
+    let says = "Reading running-config.txt\u{2026}";
+    step_until(&mut h, "never said what it waits for", |h| {
+        h.query_by_label(says).is_some()
+    });
+    h.state_mut().stall_file_jobs_for_test(false);
+    step_until(&mut h, "never asked", |h| {
+        h.query_by_label_contains("Replace running-config.txt on the device?")
+            .is_some()
+    });
+    h.run_steps(2);
+    assert!(h.query_by_label(says).is_none(), "still says it reads");
+}
+
 const SLOW_SCHEME: &str = r##"{"name":"Slow","foreground":"#CCCCCC","background":"#0C0C0C",
       "black":"#0C0C0C","red":"#C50F1F","green":"#13A10E","yellow":"#C19C00","blue":"#0037DA",
       "purple":"#881798","cyan":"#3A96DD","white":"#CCCCCC","brightBlack":"#767676",
@@ -25202,6 +25380,11 @@ fn the_unlock_box_does_not_wait_for_the_drive() {
     assert!(drive.holds_someone());
     h.get_by_label_contains("Looking for the saved passwords file");
     assert!(h.query_by_label("Choose a passphrase").is_none());
+    // Nor is it known that there is one to enter (#896).
+    assert!(h.query_by_label("Unlock saved passwords").is_none());
+    assert!(h
+        .query_by_label_contains("until you enter the passphrase")
+        .is_none());
     // Nobody has to wait for it.
     h.get_by_label("Skip").click();
     h.run_steps(3);
@@ -25230,14 +25413,63 @@ fn changing_the_passphrase_does_not_wait_for_the_drive() {
         h.run_steps(3);
     });
     assert!(drive.holds_someone());
-    assert!(!h.state().change_passphrase_open_for_test());
-    let looking = "Looking for the saved passwords file\u{2026}";
-    assert_eq!(h.state().info_for_test(), Some(looking));
+    assert_eq!(h.state().info_for_test(), None);
+    // It says so in the dialog, which opens before the drive answers (#896). Opening once it
+    // did would take the keyboard from whatever is being typed by then.
+    step_until(&mut h, "never said what it waits for", |h| {
+        h.query_by_label("Looking for the saved passwords file\u{2026}")
+            .is_some()
+    });
+    assert!(h.query_by_label("Change passphrase").is_some());
+    assert!(h.query_by_label("Current passphrase").is_none());
     drop(drive);
     step_until(&mut h, "the dialog never opened", |h| {
         h.state().change_passphrase_open_for_test()
     });
+    h.run_steps(2);
+    assert!(h.query_by_label_contains("Looking for the saved").is_none());
     assert_eq!(h.state().info_for_test(), None);
+}
+
+/// #896: Cancel while the drive has not answered means the dialog does not open once it does.
+#[test]
+fn changing_the_passphrase_can_be_given_up_while_the_drive_is_slow() {
+    use crate::session_log::gate;
+    let (app, place, _) = app_with_a_passwords_file();
+    let mut h = harness(app);
+    h.run_steps(2);
+    let drive = gate::stall(&place.secrets_file(), gate::Step::Look);
+    let ctx = h.ctx.clone();
+    h.state_mut()
+        .run_command_for_test(&ctx, crate::app::Command::ChangePassphrase);
+    step_until(&mut h, "no way to give up", |h| {
+        h.query_by_label("Cancel").is_some()
+    });
+    h.get_by_label("Cancel").click();
+    h.run_steps(3);
+    assert!(h.query_by_label("Change passphrase").is_none());
+    drop(drive);
+    for _ in 0..20 {
+        std::thread::sleep(std::time::Duration::from_millis(10));
+        h.step();
+    }
+    assert!(!h.state().change_passphrase_open_for_test());
+}
+
+/// #896: a drive that answers soon opens the dialog with nothing shown before it.
+#[test]
+fn changing_the_passphrase_shows_no_notice_on_a_quick_drive() {
+    let (app, _place, _) = app_with_a_passwords_file();
+    let mut h = harness(app);
+    h.run_steps(2);
+    let ctx = h.ctx.clone();
+    h.state_mut()
+        .run_command_for_test(&ctx, crate::app::Command::ChangePassphrase);
+    assert_eq!(h.state().info_for_test(), None);
+    step_until(&mut h, "the dialog never opened", |h| {
+        assert_eq!(h.state().info_for_test(), None);
+        h.state().change_passphrase_open_for_test()
+    });
 }
 
 #[test]
@@ -25402,9 +25634,7 @@ fn changing_the_passphrase_says_when_the_file_cannot_be_read() {
     h.state_mut()
         .run_command_for_test(&ctx, crate::app::Command::ChangePassphrase);
     step_until(&mut h, "never answered", |h| {
-        h.state()
-            .info_for_test()
-            .is_none_or(|i| !i.contains("Looking"))
+        h.state().error_for_test().is_some()
     });
     assert_eq!(h.state().info_for_test(), None);
     assert!(!h.state().change_passphrase_open_for_test());

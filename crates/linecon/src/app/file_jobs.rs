@@ -14,6 +14,7 @@ use linecon_config::import::{self, ImportResult};
 use linecon_config::Snippet;
 
 use super::transfer::{short_name, IMPORTABLE};
+use super::waits::Waited;
 use super::PaneId;
 use crate::themes::{self, Theme};
 
@@ -183,16 +184,18 @@ impl FileJobs {
     pub(super) fn start(
         &mut self,
         repaint: Repaint,
+        waited: Option<Waited>,
         work: impl FnOnce() -> Done + Send + 'static,
     ) -> JoinHandle<()> {
-        self.spawn(repaint, None, None, work)
+        self.spawn(repaint, waited, None, None, work)
     }
 
-    /// `writing` is dropped once the result can be taken, so an export that is no longer
+    /// `waited` is dropped just before the result can be taken. `writing` is dropped once the result can be taken, so an export that is no longer
     /// counted has its outcome waiting. `folder` is held until then too.
     fn spawn(
         &mut self,
         repaint: Repaint,
+        waited: Option<Waited>,
         writing: Option<Writing>,
         folder: Option<Arc<Mutex<()>>>,
         work: impl FnOnce() -> Done + Send + 'static,
@@ -215,7 +218,9 @@ impl FileJobs {
             let held = folder
                 .as_ref()
                 .map(|f| f.lock().unwrap_or_else(|e| e.into_inner()));
-            let _ = tx.send(work());
+            let done = work();
+            drop(waited);
+            let _ = tx.send(done);
             drop(held);
             drop(writing);
             repaint();
@@ -226,13 +231,14 @@ impl FileJobs {
     pub(super) fn start_export(
         &mut self,
         repaint: Repaint,
+        waited: Waited,
         path: &Path,
         work: impl FnOnce() -> Done + Send + 'static,
     ) {
         self.exports.retain(|_, thread| !thread.is_finished());
         let earlier = self.exports.remove(path);
         let writing = Writing::begin(&self.writing);
-        let thread = self.spawn(repaint, Some(writing), None, move || {
+        let thread = self.spawn(repaint, Some(waited), Some(writing), None, move || {
             if let Some(earlier) = earlier {
                 let _ = earlier.join();
             }
@@ -251,6 +257,7 @@ impl FileJobs {
         let writing = Writing::begin(&self.writing);
         self.spawn(
             repaint,
+            None,
             Some(writing),
             Some(self.themes_folder.held.clone()),
             work,
