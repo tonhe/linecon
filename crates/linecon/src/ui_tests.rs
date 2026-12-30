@@ -19460,6 +19460,17 @@ fn layout_restore_old_file_still_offers_the_list() {
 }
 
 #[test]
+fn add_login_in_new_session_puts_the_keyboard_in_username() {
+    let s = sample();
+    let mut h = harness(s.app);
+    h.run_steps(2);
+    open_new_session(&mut h);
+    h.get_by_label("Add login").click();
+    h.run_steps(8);
+    assert_eq!(focused_name(&h), "Username");
+}
+
+#[test]
 fn a_new_login_with_a_username_is_kept_when_the_settings_close() {
     let mut s = sample();
     let id = s.core_sw;

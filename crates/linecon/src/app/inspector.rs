@@ -2841,6 +2841,7 @@ impl App {
                 let id = self.config.add_identity("New login", "");
                 draft.made_logins.push(id);
                 draft.login = Some(id);
+                self.focus_new_login = Some(id);
                 self.dirty = true;
             }
         });
