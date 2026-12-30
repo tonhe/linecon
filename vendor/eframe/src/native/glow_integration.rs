@@ -1280,6 +1280,8 @@ impl GlutinWindowContext {
         };
         if let Some(window) = &window {
             egui_winit::apply_viewport_builder_to_window(egui_ctx, window, &viewport_builder);
+            #[cfg(target_os = "macos")]
+            super::macos::allow_full_screen(window);
         }
 
         let gl_display = gl_config.display();
