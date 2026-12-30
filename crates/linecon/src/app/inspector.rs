@@ -3636,6 +3636,9 @@ impl App {
         );
         if confirmed {
             self.forget_key_ask = None;
+            // The button that asked goes away once the key is forgotten, so the keyboard goes
+            // to the section list, as it does for any control that is no longer there.
+            self.sheet_focus = self.sheet_focus.map(|_| egui::Id::NULL);
             let Some(store) = self.known_hosts.clone() else {
                 return;
             };
