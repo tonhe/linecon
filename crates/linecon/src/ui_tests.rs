@@ -24367,3 +24367,38 @@ fn a_held_enter_does_not_answer_a_question() {
     assert_eq!(import_folders(h.state()).len(), 2);
     let _ = std::fs::remove_dir_all(file.parent().unwrap());
 }
+
+#[test]
+fn the_unsaved_question_keeps_keys_from_the_session_behind_it() {
+    let (mut app, _place) = app_that_cannot_save();
+    app.add_demo_tab("lab-sw9", None, b"switch# ");
+    let mut h = harness(app);
+    h.run_steps(3);
+    ask_to_close_window(&mut h);
+    // The open session is asked about first.
+    h.get_by_role_and_label(egui::accesskit::Role::Button, "Quit")
+        .click();
+    h.run_steps(3);
+    assert!(h.state().unsaved_ask_pending_for_test());
+    let before = h.state().focused_sent_for_test().len();
+
+    // Tab to a button, then click on the question's own text: none of its buttons holds
+    // the keyboard after that.
+    h.key_press(egui::Key::Tab);
+    h.run_steps(3);
+    h.get_by_label_contains("could not be saved").click();
+    h.event(egui::Event::Text("x".into()));
+    h.run_steps(1);
+    h.event(egui::Event::Text("reload".into()));
+    h.run_steps(3);
+    h.event(egui::Event::Paste("write erase".into()));
+    h.run_steps(3);
+    let sent = h.state().focused_sent_for_test()[before..].to_vec();
+    assert_eq!(String::from_utf8_lossy(&sent), "");
+
+    // Nor do the program's own shortcuts act under it.
+    h.key_press_modifiers(app_shortcut(), egui::Key::K);
+    h.run_steps(3);
+    assert!(!h.state().palette_open_for_test());
+    assert!(h.state().unsaved_ask_pending_for_test());
+}
