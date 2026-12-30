@@ -1103,6 +1103,40 @@ pub(crate) mod tests {
         base
     }
 
+    /// A release also carries a zip for package managers (#6). The updater goes by the exact
+    /// name, so it still takes the bare program, even with the zip listed first.
+    #[test]
+    fn a_zip_in_the_release_is_not_taken_for_the_program() {
+        let (name, _) = this_platform(fake_exe()).unwrap();
+        let os = std::env::consts::OS;
+        let zip = format!("linecon-{os}-x64.zip");
+        let text = manifest("0.0.2", &[(&zip, "cc"), (&name, "aa")]);
+        let signature = sign(&text);
+        let served = serve_files(vec![
+            ("/m".to_string(), text.into_bytes()),
+            ("/s".to_string(), signature),
+        ]);
+        let listing = serde_json::json!([{
+            "draft": false,
+            "prerelease": false,
+            "assets": [
+                {"name": zip, "browser_download_url": format!("{served}/z")},
+                {"name": MANIFEST_NAME, "browser_download_url": format!("{served}/m")},
+                {"name": SIGNATURE_NAME, "browser_download_url": format!("{served}/s")},
+                {"name": name, "browser_download_url": format!("{served}/a")},
+            ],
+        }])
+        .to_string();
+        let api = serve_files(vec![("/api".to_string(), listing.into_bytes())]);
+        let offer = check(&format!("{api}/api"), &key(), "0.0.1", fake_exe())
+            .unwrap()
+            .expect("an offer");
+        assert_eq!(
+            (offer.url, offer.sha256.as_str()),
+            (format!("{served}/a"), "aa")
+        );
+    }
+
     #[test]
     fn the_two_windows_programs_pair_up_by_name() {
         for (one, other) in [
