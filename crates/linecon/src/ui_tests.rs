@@ -24156,6 +24156,73 @@ fn a_drop_on_a_file_browser_from_a_slow_drive_says_so() {
     assert!(h.query_by_label(says).is_none(), "still says it reads");
 }
 
+/// #900: a file or folder chooser starts in a folder it looks for first. While that is slow
+/// to answer nothing opens, so the window says why.
+#[test]
+fn a_chooser_that_is_slow_to_open_says_so() {
+    let mut h = files_harness();
+    let dir = std::path::PathBuf::from("/mnt/slow/projects");
+    h.state_mut().choose_download_folder_for_test(&dir);
+    h.get_by_label("vlan.dat").click_secondary();
+    h.run_steps(3);
+    h.get_by_label("Download to...").click();
+    h.run_steps(3);
+    let hold = h.state_mut().stall_choosers_for_test();
+    let downloads = directories::UserDirs::new()
+        .and_then(|d| d.download_dir().map(ToOwned::to_owned))
+        .or_else(|| directories::BaseDirs::new().map(|d| d.home_dir().to_owned()))
+        .unwrap();
+    type Act = fn(&mut App);
+    let asks: [(&std::path::Path, Act); 3] = [
+        (&dir, |app| app.ask_upload_file_for_test()),
+        (&downloads, |app| app.ask_import_paths_for_test()),
+        (&downloads, |app| app.export_sessions_for_test(false)),
+    ];
+    for (folder, act) in asks {
+        *hold.0.lock().unwrap() = true;
+        let says = format!("Still waiting for {} to answer.", folder.display());
+        says_what_it_waits_for(&mut h, &says, act);
+        // A second click opens no second chooser.
+        act(h.state_mut());
+        h.step();
+        assert_eq!(h.query_all_by_label(&says).count(), 1);
+        *hold.0.lock().unwrap() = false;
+        hold.1.notify_all();
+        step_until(&mut h, "still says it waits", |h| {
+            h.query_by_label(&says).is_none()
+        });
+        // Closed again, so the next one can open.
+        step_until(&mut h, "the chooser never closed", |h| {
+            !h.state().choosing_for_test()
+        });
+    }
+}
+
+/// #900: forgetting a host key waits for the file of remembered keys.
+#[test]
+fn a_slow_forget_says_so() {
+    let mut s = sample();
+    let path = remember_keys(&s.app, &format!("10.20.0.2 22 ssh-ed25519 {ED25519_KEY}\n"));
+    s.app.inspect(s.core_sw);
+    let mut h = harness(s.app);
+    h.run_steps(3);
+    h.get_all_by_label("SSH").next().unwrap().click();
+    h.run_steps(3);
+    h.get_by_label("Forget host key").scroll_to_me();
+    h.run();
+    h.get_by_label("Forget host key").click();
+    h.run_steps(3);
+    let lock = std::fs::File::create(path.with_extension("lock")).unwrap();
+    lock.lock().unwrap();
+    h.get_by_label("Forget key").click();
+    let says = "Forgetting the host key for 10.20.0.2:22\u{2026}";
+    says_what_it_waits_for(&mut h, says, |_| {});
+    drop(lock);
+    wait_for_forget(&mut h, "Forgot the host key for 10.20.0.2:22.");
+    h.run_steps(2);
+    assert!(h.query_by_label(says).is_none(), "still says it forgets");
+}
+
 const SLOW_SCHEME: &str = r##"{"name":"Slow","foreground":"#CCCCCC","background":"#0C0C0C",
       "black":"#0C0C0C","red":"#C50F1F","green":"#13A10E","yellow":"#C19C00","blue":"#0037DA",
       "purple":"#881798","cyan":"#3A96DD","white":"#CCCCCC","brightBlack":"#767676",

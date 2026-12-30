@@ -2188,7 +2188,7 @@ impl App {
         // The New session dialog draws rows too, and they keep their tags.
         ui.data_mut(|d| d.remove::<bool>(rows_untagged_id()));
         match folder_action {
-            Some(LogFolderAction::Browse) => self.browse_log_folder(ui.ctx(), target, resolved),
+            Some(LogFolderAction::Browse) => self.browse_log_folder(target, resolved),
             Some(LogFolderAction::Open) => {
                 let own = match target {
                     InspectTarget::Root => self.config.settings.log_dir.clone(),
@@ -2834,40 +2834,20 @@ impl App {
         if self.key_pick.is_some() {
             return;
         }
-        let _ = current;
         #[cfg(test)]
         if let Some(path) = self.chosen_key_file_for_test.take() {
             self.key_picked = Some((id, path.to_string_lossy().into_owned()));
+            return;
         }
-        #[cfg(not(test))]
-        {
-            let (tx, rx) = std::sync::mpsc::channel();
-            let ctx = self.frame_ctx.clone();
-            let current = current.to_string();
-            std::thread::spawn(move || {
-                // Looked up here because a drive that has stopped answering can hold it up.
-                let start = std::path::Path::new(&current)
-                    .parent()
-                    .filter(|p| !current.is_empty() && p.is_dir())
-                    .map(|p| p.to_path_buf())
-                    .or_else(|| {
-                        directories::BaseDirs::new()
-                            .map(|d| d.home_dir().join(".ssh"))
-                            .filter(|p| p.is_dir())
-                    });
-                let mut dialog = rfd::FileDialog::new().set_title("Key file");
-                if let Some(start) = start {
-                    dialog = dialog.set_directory(&start);
-                }
-                if let Some(path) = dialog.pick_file() {
-                    let _ = tx.send(path);
-                }
-                if let Some(ctx) = ctx {
-                    ctx.request_repaint();
-                }
-            });
-            self.key_pick = Some((id, rx));
-        }
+        let beside = std::path::Path::new(current)
+            .parent()
+            .filter(|p| !p.as_os_str().is_empty())
+            .map(|p| p.to_path_buf());
+        let ssh = directories::BaseDirs::new().map(|d| d.home_dir().join(".ssh"));
+        let picked = self.open_chooser(beside.into_iter().chain(ssh).collect(), |start| {
+            super::choosers::dialog("Key file", start).pick_file()
+        });
+        self.key_pick = picked.map(|rx| (id, rx));
     }
 
     /// Puts the picked key file into its login once the chooser has answered.
@@ -3387,9 +3367,15 @@ impl App {
         }
         let (tx, rx) = std::sync::mpsc::channel();
         let ctx = self.frame_ctx.clone();
+        let waited = self.waits.begin(format!(
+            "Forgetting the host key for {}:{}\u{2026}",
+            key.host, key.port
+        ));
         self.forgetting.push((key.clone(), rx));
         std::thread::spawn(move || {
-            let _ = tx.send(store.forget(&key));
+            let forgot = store.forget(&key);
+            drop(waited);
+            let _ = tx.send(forgot);
             if let Some(ctx) = ctx {
                 ctx.request_repaint();
             }

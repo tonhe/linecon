@@ -44,7 +44,7 @@ pub(super) struct FolderOpens {
     pub(super) stalled: Arc<(Mutex<bool>, Condvar)>,
 }
 
-fn still_waiting(folder: &Path) -> String {
+pub(super) fn still_waiting(folder: &Path) -> String {
     format!("Still waiting for {} to answer.", folder.display())
 }
 
