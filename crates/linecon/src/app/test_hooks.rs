@@ -1334,6 +1334,16 @@ impl App {
         spec.password.expect("the login should have a password")
     }
 
+    pub fn key_passphrase_lookup_for_test(&self, user: &str) -> crate::pane::PasswordLookup {
+        let target = Target {
+            host: "somewhere".to_string(),
+            ..Default::default()
+        };
+        let spec = self.spec_for("somewhere", None, &target, user);
+        spec.key_passphrase
+            .expect("the login should have a key passphrase")
+    }
+
     pub fn secrets_busy_for_test(&self) -> bool {
         self.secrets.busy()
     }
