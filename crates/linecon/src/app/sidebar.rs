@@ -535,7 +535,9 @@ pub(super) fn tree_rows(
             // Half the gap above and below belongs to the row, so no pixel between is dead.
             let reach = rect.expand2(vec2(0.0, ui.spacing().item_spacing.y / 2.0));
             let pointer = ui.input(|i| i.pointer.hover_pos());
-            if let Some(pointer) = pointer.filter(|p| reach.contains(*p)) {
+            // Not a row scrolled out of view, which lies under whatever is drawn there instead.
+            let seen = ui.clip_rect();
+            if let Some(pointer) = pointer.filter(|p| reach.contains(*p) && seen.contains(*p)) {
                 if invalid {
                     ui.ctx().set_cursor_icon(egui::CursorIcon::NotAllowed);
                 } else {
