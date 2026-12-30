@@ -236,7 +236,7 @@ impl App {
         // which was for the field. Only these keys do that. Anything else typed once a field
         // is gone, closed by a click say, is for the device.
         let keyboard_was_elsewhere = self
-            .focus_last_frame
+            .focus_last_frame(&ctx)
             .is_some_and(|last| last != terminal_id(id));
         let leaving_key = ctx.input(|i| {
             [Key::Enter, Key::Tab, Key::Escape]
@@ -301,6 +301,14 @@ impl App {
             let bar = Rect::from_min_size(rect.min, vec2(rect.width(), 30.0));
             rect.min.y += 30.0;
             self.log_bar(ui, id, bar, &problem, chrome);
+        }
+        // Said on time even when nothing else asks for a frame.
+        if let Some(left) = self
+            .panes
+            .get(&id)
+            .and_then(|e| e.pane.log_writer().slow_in())
+        {
+            ctx.request_repaint_after(left);
         }
 
         // Enter on a session that is down reconnects it, as the button does (#770). It is

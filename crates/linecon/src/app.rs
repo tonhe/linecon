@@ -26,6 +26,7 @@ use linecon_engine::HostKeyVerdict;
 use zeroize::Zeroizing;
 
 use crate::keys;
+use crate::log_writer::LogWriter;
 use crate::mcp::{Access, Host, McpServer, PaneInfo};
 use crate::pane::{Pane, PaneSpec, Pending, Refusal, Repaint, Status};
 use crate::sftp_pane::{Question, SftpPane};
@@ -553,6 +554,8 @@ pub(crate) enum Command {
 }
 
 const SAVE_RETRY: Duration = Duration::from_secs(5);
+/// How long quitting waits for the disk, for the settings and the session logs together.
+const EXIT_WAIT: Duration = Duration::from_secs(10);
 /// How often a window that could not take the settings asks again.
 const LOCK_RECHECK: Duration = Duration::from_secs(3);
 /// A taken lock is asked for this many times, this far apart, before another window is believed to hold it.
@@ -659,6 +662,8 @@ pub struct App {
     unsaved_since: Option<String>,
     saver: saver::Saver,
     secrets: saved_secrets::SavedSecrets,
+    /// Logs of closed tabs that may still be writing.
+    closing_logs: Vec<LogWriter>,
     /// Held for as long as this window owns the config folder.
     _instance_lock: Option<InstanceLock>,
     /// Another window owns the settings, so this one cannot save.
@@ -692,6 +697,11 @@ pub struct App {
     host_key_search: String,
     /// The remembered key a Forget is waiting on an answer for.
     forget_key_ask: Option<linecon_engine::hostkeys::RememberedKey>,
+    /// Remembered keys being forgotten, and where each result arrives.
+    forgetting: Vec<(
+        linecon_engine::hostkeys::RememberedKey,
+        std::sync::mpsc::Receiver<std::io::Result<bool>>,
+    )>,
     /// Logins made from the settings sheet this visit. A blank one is dropped when the sheet
     /// closes or another is made, so stray "New login" entries do not pile up.
     fresh_logins: Vec<Id>,
@@ -723,7 +733,7 @@ pub struct App {
     /// development build.
     update_key: Option<[u8; 32]>,
     /// Where the keyboard was when the last frame ended.
-    focus_last_frame: Option<egui::Id>,
+    focus_last_frame: HashMap<egui::ViewportId, egui::Id>,
     /// A session was just opened: the keyboard goes to its terminal as soon as no prompt wants it.
     claim_keyboard: Option<PaneId>,
     /// The claim was made this frame or since the last pane draw, so a press seen now is the
@@ -1218,6 +1228,7 @@ impl App {
             unsaved_since: None,
             saver: saver::Saver::default(),
             secrets: saved_secrets::SavedSecrets::default(),
+            closing_logs: Vec::new(),
             _instance_lock: instance_lock.flatten(),
             held_elsewhere,
             reload_waiting: false,
@@ -1229,7 +1240,7 @@ impl App {
             update_key: update::trusted_key().ok().filter(|_| {
                 !cfg!(test) && update::Version::parse(linecon_engine::VERSION).is_some()
             }),
-            focus_last_frame: None,
+            focus_last_frame: HashMap::new(),
             claim_keyboard: None,
             claim_fresh: false,
             imported_passwords: ImportedPasswords::default(),
@@ -1371,6 +1382,7 @@ impl App {
             host_key_list: None,
             host_key_search: String::new(),
             forget_key_ask: None,
+            forgetting: Vec::new(),
             fresh_logins: Vec::new(),
             key_checks: std::collections::HashMap::new(),
             key_pick: None,
@@ -1540,11 +1552,35 @@ impl App {
         }
     }
 
+    /// Takes in how logs started by hand went, and the logs of tabs that are gone.
+    fn check_logs(&mut self) {
+        for entry in self.panes.values() {
+            match entry.pane.take_log_started() {
+                Some(Ok(path)) => self.info = Some(format!("Logging to {}", path.display())),
+                Some(Err(e)) => self.error = Some(format!("Could not start the log: {e}")),
+                None => {}
+            }
+        }
+        let error = &mut self.error;
+        self.closing_logs.retain(|log| {
+            let done = log.is_done();
+            if let Some(failure) = log.take_late_failure() {
+                *error = Some(failure);
+            }
+            !done
+        });
+    }
+
     /// Saves and waits for the disk, for when the program is about to stop or restart.
     fn save_now(&mut self) {
+        self.save_by(Instant::now() + EXIT_WAIT);
+    }
+
+    fn save_by(&mut self, deadline: Instant) {
         // First, since the settings say which logins have a saved password.
-        self.finish_secrets();
-        if let Some(Err(e)) = self.saver.wait(Duration::from_secs(10)) {
+        self.finish_secrets(deadline);
+        let limit = deadline.saturating_duration_since(Instant::now());
+        if let Some(Err(e)) = self.saver.wait(limit) {
             self.save_failed(e);
         }
         if !self.dirty || !self.can_save() {
@@ -1841,14 +1877,13 @@ impl App {
             self.info = Some("Open a session first.".to_string());
             return;
         };
-        if entry.pane.is_logging() {
+        if entry.pane.is_log_active() {
             entry.pane.stop_log();
             self.info = Some("Stopped logging this pane.".to_string());
             return;
         }
-        match entry.pane.start_log() {
-            Ok(path) => self.info = Some(format!("Logging to {}", path.display())),
-            Err(e) => self.error = Some(format!("Could not start the log: {e}")),
+        if let Err(e) = entry.pane.start_log() {
+            self.error = Some(format!("Could not start the log: {e}"));
         }
     }
 
@@ -2122,7 +2157,9 @@ impl App {
     fn close_pane(&mut self, id: PaneId) {
         self.remember_closed_tab_of(id);
         self.recorded.remove(&id);
-        self.panes.remove(&id);
+        if let Some(entry) = self.panes.remove(&id) {
+            self.closing_logs.push(entry.pane.log_writer().clone());
+        }
         if self.claim_keyboard == Some(id) {
             self.claim_keyboard = None;
         }
@@ -2772,9 +2809,41 @@ impl App {
         self.software_rendering = true;
     }
 
+    #[cfg(test)]
     pub fn save_before_exit(&mut self) {
-        self.save_now();
+        self.save_all_by(Instant::now() + EXIT_WAIT);
+    }
+
+    /// Saves everything the program would lose by stopping.
+    fn save_all_by(&mut self, deadline: Instant) {
+        self.save_by(deadline);
         self.save_remembered();
+        self.finish_forgets(deadline);
+    }
+
+    /// Saves, ends every session and waits for their logs. A drive that does not answer gets
+    /// `EXIT_WAIT` for all of it together.
+    pub fn finish_before_exit(&mut self) {
+        self.finish_by(Instant::now() + EXIT_WAIT);
+    }
+
+    fn finish_by(&mut self, deadline: Instant) {
+        // First, so the logs are finished during the wait for the saves.
+        for entry in self.panes.values() {
+            entry.pane.begin_close();
+        }
+        self.save_all_by(deadline);
+        for (_, entry) in std::mem::take(&mut self.panes) {
+            self.closing_logs.push(entry.pane.log_writer().clone());
+        }
+        for log in std::mem::take(&mut self.closing_logs) {
+            if !log.wait_done(deadline) {
+                eprintln!(
+                    "quit before the session log was finished: {}",
+                    log.newest().display()
+                );
+            }
+        }
     }
 
     /// Draws everything. Separate from the eframe trait so tests can drive it.
@@ -2786,7 +2855,7 @@ impl App {
         self.show_frame(ui);
         #[cfg(test)]
         if !self.secrets.in_background {
-            self.finish_secrets();
+            self.finish_secrets(Instant::now() + EXIT_WAIT);
         }
         self.frame_stats.building += started.elapsed();
         // Input arriving faster than this is drawn together, instead of each mouse move
@@ -2845,8 +2914,8 @@ impl App {
 
     /// The work `show_frame` does that is not drawing, for when there is no ui pass because
     /// the window is hidden. Sessions reconnect, agent input reaches its pane, changes are
-    /// saved and update checks finish. Each of these is safe to run twice in one frame, which
-    /// happens when another window keeps the ui pass running.
+    /// saved, bells are answered and update checks finish. Each of these is safe to run twice in
+    /// one frame, which happens when another window keeps the ui pass running.
     pub(crate) fn tick_while_hidden(&mut self, ctx: &egui::Context) {
         if self.repaint.is_none() {
             let repaint_ctx = ctx.clone();
@@ -2856,6 +2925,7 @@ impl App {
             self.open_on_start(&what);
         }
         self.check_saved();
+        self.check_logs();
         self.continue_reopening();
         for entry in self.panes.values_mut() {
             entry.pane.tick_reconnect();
@@ -2870,9 +2940,11 @@ impl App {
             ctx.request_repaint_after(LOCK_RECHECK);
         }
         self.commit_logins();
+        self.ring_bells(ctx);
         self.sync_agent_server(ctx);
         self.poll_imported_passwords();
         self.poll_updates();
+        self.poll_forgets(ctx);
         self.save_after_pause(ctx);
     }
 
@@ -2914,6 +2986,7 @@ impl App {
             }
         }
         self.check_saved();
+        self.check_logs();
         if self.front() == 0 {
             // Shown inside this window, the manager has the keys unless a terminal has them.
             if ctx.embed_viewports() && !self.terminal_has_keyboard(&ctx) {
@@ -3058,7 +3131,7 @@ impl App {
         if self.current == 0 {
             self.front_overlays_a(&ctx, &chrome);
         }
-        self.focus_last_frame = ctx.memory(|m| m.focused());
+        self.note_focus(&ctx);
         // A field closed by this click or key keeps the keyboard until a frame has been drawn
         // without it. Waiting for the next key to draw that frame would lose the key.
         let acted = ctx.input(|i| {
@@ -3078,6 +3151,7 @@ impl App {
         self.session_manager(&ctx, &chrome);
         self.poll_native_menu(&ctx);
         self.poll_updates();
+        self.poll_forgets(&ctx);
         self.save_after_pause(&ctx);
         self.refresh_native_menu();
     }
@@ -3091,6 +3165,21 @@ const SIDEBAR_WIDTH: f32 = 250.0;
 const SIDEBAR_MIN_COLUMNS: usize = 60;
 
 impl App {
+    /// Notes which widget has the keyboard as this window's frame ends. Each window has a
+    /// focus of its own.
+    pub(super) fn note_focus(&mut self, ctx: &egui::Context) {
+        let window = ctx.viewport_id();
+        match ctx.memory(|m| m.focused()) {
+            Some(id) => self.focus_last_frame.insert(window, id),
+            None => self.focus_last_frame.remove(&window),
+        };
+    }
+
+    /// The widget that had the keyboard in this window when its last frame ended.
+    pub(super) fn focus_last_frame(&self, ctx: &egui::Context) -> Option<egui::Id> {
+        self.focus_last_frame.get(&ctx.viewport_id()).copied()
+    }
+
     /// Whether the sidebar is drawn this frame: wanted, and not giving way to a narrow
     /// window unless it was asked for there.
     pub(super) fn sidebar_showing(&self) -> bool {
@@ -3179,7 +3268,7 @@ impl eframe::App for App {
     }
 
     fn on_exit(&mut self, _gl: Option<&eframe::glow::Context>) {
-        self.save_before_exit();
+        self.finish_before_exit();
     }
 
     // Only the window's place is kept, by eframe. Widget state from a past run, such as

@@ -554,7 +554,7 @@ impl App {
         let logging = self
             .focused_pane()
             .and_then(|id| self.panes.get(&id))
-            .is_some_and(|e| e.pane.is_logging());
+            .is_some_and(|e| e.pane.is_log_active());
         if logging {
             add("Stop logging this pane", "", Command::ToggleLogging);
         } else {
