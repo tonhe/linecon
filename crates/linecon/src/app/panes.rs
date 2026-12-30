@@ -892,9 +892,11 @@ impl App {
                     .any(|p| self.panes.get(p).is_some_and(|e| e.bell_unseen))
             })
             .collect();
+        // A row this narrow has no room for one whole tab beside the buttons.
+        let narrow = ui.available_width() < 450.0;
         // Tabs give up characters before the row has to scroll.
         let per_tab = (ui.available_width() - 90.0) / tabs.len().max(1) as f32;
-        let max_chars = (((per_tab - 70.0) / 7.0) as usize).clamp(14, 24);
+        let max_chars = (((per_tab - 70.0) / 7.0) as usize).clamp(if narrow { 10 } else { 14 }, 24);
         let titles: Vec<String> = tabs.iter().map(|(title, ..)| title.clone()).collect();
         let labels = tab_labels(&titles, max_chars);
         let active_tab = self.active_tab();
@@ -1016,14 +1018,23 @@ impl App {
                 let broadcasting = self.panes.values().filter(|e| e.broadcast).count();
                 if broadcasting > 0 {
                     let word = if broadcasting == 1 { "pane" } else { "panes" };
-                    if ui
+                    let full = format!("Broadcasting to {broadcasting} {word}");
+                    // A narrow row gets the short words, so the open tab and its "×" still fit.
+                    let shown = if narrow {
+                        format!("Broadcast {broadcasting}")
+                    } else {
+                        full.clone()
+                    };
+                    let button = ui
                         .add(egui::Button::new(
-                            RichText::new(format!("Broadcasting to {broadcasting} {word}"))
-                                .color(chrome.danger),
+                            RichText::new(shown).color(chrome.danger),
                         ))
-                        .on_hover_text("Click to turn broadcast off everywhere")
-                        .clicked()
-                    {
+                        .on_hover_text(format!("{full}. Click to turn broadcast off everywhere"));
+                    // Screen readers and tests get the whole sentence at any width.
+                    button.widget_info(|| {
+                        egui::WidgetInfo::labeled(egui::Role::Button, true, &full)
+                    });
+                    if button.clicked() {
                         for entry in self.panes.values_mut() {
                             entry.broadcast = false;
                         }

@@ -23134,6 +23134,29 @@ fn tab_close_buttons(h: &Harness<'static, App>) -> Vec<egui::Rect> {
         .collect()
 }
 
+/// In the smallest window the broadcast button gives the row back to the tabs: the open tab's
+/// "×" stays in sight and a click on it reaches it (#911).
+#[test]
+fn the_open_tab_can_be_closed_while_broadcasting_in_the_smallest_window() {
+    let mut s = sample();
+    s.app.add_demo_tab("core-switch-01", None, b"");
+    s.app.add_demo_tab("core-switch-02", None, b"");
+    let mut h = harness(s.app);
+    h.set_size(egui::vec2(420.0, 260.0));
+    let ctx = h.ctx.clone();
+    h.state_mut()
+        .run_command_for_test(&ctx, crate::app::Command::BroadcastAll);
+    h.run_steps(5);
+    let button = h.get_by_label_contains("Broadcasting to").rect();
+    let closes = tab_close_buttons(&h);
+    assert_eq!(closes.len(), 1, "{closes:?}");
+    assert!(
+        closes[0].right() <= button.left(),
+        "close {:?} is under the broadcast button {button:?}",
+        closes[0]
+    );
+}
+
 /// The open tab stands out and has its "×" right after the title; the others show theirs
 /// only under the pointer (#128).
 #[test]
