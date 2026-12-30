@@ -9,6 +9,10 @@ use linecon_engine::{Event, OpenError, RecvError, Session};
 
 const TIMEOUT: Duration = Duration::from_secs(20);
 
+/// A port nothing listens on. The system only hands out high ones, so unlike a port that was
+/// just freed, no other test can be given it.
+const REFUSED_PORT: u16 = 1;
+
 /// Echoes everything back until the peer closes.
 fn echo_peer() -> u16 {
     let listener = TcpListener::bind("127.0.0.1:0").unwrap();
@@ -82,10 +86,7 @@ fn peer_close_reports_closed() {
 
 #[test]
 fn refused_connection_is_reported() {
-    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
-    let port = listener.local_addr().unwrap().port();
-    drop(listener);
-    match Session::open(&Settings::raw("127.0.0.1", port)) {
+    match Session::open(&Settings::raw("127.0.0.1", REFUSED_PORT)) {
         Err(OpenError::Backend(_)) => {}
         Err(other) => panic!("unexpected: {other:?}"),
         Ok(session) => {

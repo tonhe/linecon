@@ -1,5 +1,6 @@
 //! Saved passwords arriving from another tool.
 
+use super::saved_secrets::After;
 use super::*;
 
 pub(super) type DecryptedPasswords = linecon_config::securecrt_crypto::Decrypted<Id>;
@@ -19,6 +20,8 @@ pub(super) struct ImportedPasswords {
     pub(super) asked_to_unlock: bool,
     pub(super) unreadable: usize,
     pub(super) saved: usize,
+    /// On their way to the store.
+    pub(super) saving: usize,
     /// Waiting for the passphrase these were encrypted with.
     pub(super) locked: Vec<linecon_config::securecrt_crypto::PendingPassword<Id>>,
     pub(super) passphrase: Zeroizing<String>,
@@ -117,6 +120,15 @@ impl App {
             self.report_imported_passwords();
             return;
         }
+        if let Some(why) = self.passwords_read_only() {
+            let dropped = self.imported_passwords.ready.len();
+            self.imported_passwords.ready.clear();
+            self.error = Some(format!(
+                "{} This is because {why}.",
+                unsaved_notice(dropped, "not saved")
+            ));
+            return;
+        }
         if self.vault.lock().unwrap().is_locked() {
             if !self.imported_passwords.asked_to_unlock {
                 self.imported_passwords.asked_to_unlock = true;
@@ -137,17 +149,12 @@ impl App {
             let Some(key) = self.config.identity(identity).map(|i| i.secret_key()) else {
                 continue;
             };
-            let saved = self.vault.lock().unwrap().set(&key, &password);
-            match saved {
-                Ok(()) => {
-                    if let Some(entry) = self.config.identity_mut(identity) {
-                        entry.has_password = true;
-                    }
-                    self.dirty = true;
-                    self.imported_passwords.saved += 1;
-                }
-                Err(e) => self.error = Some(format!("Could not save a password: {e}")),
-            }
+            self.imported_passwords.saving += 1;
+            let after = After::Password {
+                login: identity,
+                imported: true,
+            };
+            self.store_secret(key, password, after);
         }
         self.report_imported_passwords();
     }
@@ -156,6 +163,7 @@ impl App {
     pub(super) fn report_imported_passwords(&mut self) {
         let state = &mut self.imported_passwords;
         if state.running > 0
+            || state.saving > 0
             || !state.ready.is_empty()
             || (!state.locked.is_empty() && !state.dismissed)
         {

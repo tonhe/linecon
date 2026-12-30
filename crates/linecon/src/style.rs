@@ -1,6 +1,7 @@
 //! App chrome derived from the active terminal theme, so the window reads as one
 //! surface rather than a terminal inside a toolbox.
 
+use egui::epaint::text::VariationCoords;
 use egui::{Color32, CornerRadius, FontData, FontDefinitions, FontFamily, Stroke, Visuals};
 
 use crate::themes::{Rgb8, Theme};
@@ -118,6 +119,9 @@ impl Chrome {
         // Muted text also sits on controls and on the selected row, and so does a light
         // theme's tinted text.
         let tinted: &[Color32] = if theme.light { &every } else { &plain };
+        // Folder names and a row's transfer mark are accent text on the selected row.
+        let marked = [color(bg), sidebar, raised, hover, selected];
+        let accented: &[Color32] = if theme.light { &every } else { &marked };
         Self {
             sidebar,
             raised,
@@ -127,7 +131,7 @@ impl Chrome {
             border: mix(bg, fg, 0.20),
             text: aa(mix(bg, fg, 0.92), &every),
             muted: aa(mix(bg, fg, 0.60), &every),
-            accent: aa(color(theme.ansi[4]), tinted),
+            accent: aa(color(theme.ansi[4]), accented),
             danger: aa(color(theme.ansi[1]), tinted),
             success: aa(color(theme.ansi[2]), tinted),
             warning: aa(color(theme.ansi[3]), tinted),
@@ -191,6 +195,21 @@ pub fn apply(ctx: &egui::Context, theme: &Theme) {
     visuals.window_corner_radius = CornerRadius::same(10);
     visuals.menu_corner_radius = CornerRadius::same(8);
     visuals.override_text_color = Some(chrome.text);
+    // The toolkit's faint text is the text at 60%, which is hard to read on many themes, so it
+    // gets as much of the text as it needs. It stays see-through, so it also gains on the row
+    // under the pointer, and fainter than muted text, so a shortcut doesn't look like part of
+    // its label.
+    let backgrounds = [visuals.panel_fill, visuals.window_fill, chrome.sidebar];
+    let usual = (visuals.weak_text_alpha * 100.0).round() as u8;
+    let readable_faint = (usual..=100)
+        .map(|percent| chrome.text.gamma_multiply(f32::from(percent) / 100.0))
+        .find(|faint| {
+            backgrounds
+                .iter()
+                .all(|b| contrast(b.blend(*faint), *b) >= 4.5)
+        });
+    // On a mid-grey background even the full text can fall short. It is still the best there is.
+    visuals.weak_text_color = Some(readable_faint.unwrap_or(chrome.text));
     visuals.selection.bg_fill = chrome.selected;
     visuals.selection.stroke = Stroke::new(1.0, chrome.accent);
     visuals.hyperlink_color = chrome.accent;
@@ -292,6 +311,9 @@ pub fn install_fonts(ctx: &egui::Context, term: Option<&crate::fonts::TermFaces>
             let name = format!("term-{family}");
             let mut data = FontData::from_owned(faces[i].bytes.clone());
             data.index = faces[i].index;
+            if let Some(weight) = faces[i].weight {
+                data.tweak.coords = VariationCoords::new([(b"wght", f32::from(weight))]);
+            }
             fonts.font_data.insert(name.clone(), data.into());
             list.push(name);
         }
@@ -300,6 +322,66 @@ pub fn install_fonts(ctx: &egui::Context, term: Option<&crate::fonts::TermFaces>
         families.insert(FontFamily::Name(family.into()), list);
     }
     ctx.set_fonts(fonts);
+}
+
+/// A menu's items, scrolling where the window is too short to hold them all. The scroll
+/// follows the keyboard, and a menu opens at its top again.
+pub(crate) fn scrolling_menu<R>(ui: &mut egui::Ui, items: impl FnOnce(&mut egui::Ui) -> R) -> R {
+    let room = ui.ctx().content_rect().height() - menu_frame_height(ui);
+    scroll_in(ui, room, items)
+}
+
+/// [`scrolling_menu`] for a menu that opens from a title or a button: it ends at the bottom of
+/// the window and never moves up over `opener`, where a second click would choose an item.
+pub(crate) fn scrolling_menu_below<R>(
+    ui: &mut egui::Ui,
+    opener: egui::Rect,
+    items: impl FnOnce(&mut egui::Ui) -> R,
+) -> R {
+    let room = room_below(ui, opener);
+    scroll_in(ui, room, items)
+}
+
+/// The height a menu's items can take between `opener` and the bottom of the window.
+pub(crate) fn room_below(ui: &egui::Ui, opener: egui::Rect) -> f32 {
+    // A point to spare: egui moves a menu that misses the space by a rounding error.
+    let room = ui.ctx().content_rect().bottom() - opener.bottom() - menu_frame_height(ui) - 1.0;
+    // Half an item can still be clicked in a window with hardly any space left.
+    room.max(ui.spacing().interact_size.y / 2.0)
+}
+
+fn menu_frame_height(ui: &egui::Ui) -> f32 {
+    ui.spacing().menu_margin.sum().y + 2.0 * ui.visuals().window_stroke.width
+}
+
+fn scroll_in<R>(ui: &mut egui::Ui, room: f32, items: impl FnOnce(&mut egui::Ui) -> R) -> R {
+    let mut area = egui::ScrollArea::vertical()
+        .max_height(room)
+        .min_scrolled_height(room);
+    let opening = ui.is_sizing_pass();
+    if opening {
+        area = area.vertical_scroll_offset(0.0);
+    }
+    area.show(ui, |ui| {
+        let out = items(ui);
+        let last = ui.scope_id().with("menu-focus");
+        if opening {
+            ui.data_mut(|d| d.remove::<egui::Id>(last));
+        }
+        let focused = ui
+            .memory(|m| m.focused())
+            .and_then(|id| ui.ctx().read_response(id))
+            .filter(|r| r.layer_id == ui.layer_id());
+        // Only as the keyboard moves, so that the mouse wheel is left alone.
+        if let Some(r) = focused {
+            if ui.data(|d| d.get_temp::<egui::Id>(last)) != Some(r.id) {
+                ui.data_mut(|d| d.insert_temp(last, r.id));
+                ui.scroll_to_rect(r.rect, None);
+            }
+        }
+        out
+    })
+    .inner
 }
 
 #[cfg(test)]
@@ -381,6 +463,124 @@ mod main_button_tests {
         assert!(low.is_empty(), "too faint:\n{}", low.join("\n"));
     }
 
+    /// The toolkit's faint text is the shortcut beside a menu item, a field's hint and the
+    /// small notes.
+    #[test]
+    fn faint_text_is_readable_in_every_theme() {
+        let mut low = Vec::new();
+        for theme in crate::themes::builtin() {
+            let ctx = egui::Context::default();
+            apply(&ctx, &theme);
+            let visuals = ctx.global_style().visuals.clone();
+            for (under_name, under) in [
+                ("a panel", visuals.panel_fill),
+                ("the sidebar", visuals.faint_bg_color),
+                ("a menu", visuals.window_fill),
+                ("a field", visuals.extreme_bg_color),
+            ] {
+                let got = contrast(over(visuals.weak_text_color(), under), under);
+                if got < 4.5 {
+                    low.push(format!("{}: on {under_name} is {got:.2}", theme.name));
+                }
+            }
+        }
+        assert!(low.is_empty(), "too faint:\n{}", low.join("\n"));
+    }
+
+    /// Faint text still has to look fainter than a label, and what is disabled fainter again.
+    #[test]
+    fn labels_faint_text_and_disabled_items_look_different_in_every_theme() {
+        let mut close = Vec::new();
+        for theme in crate::themes::builtin() {
+            let ctx = egui::Context::default();
+            apply(&ctx, &theme);
+            let visuals = ctx.global_style().visuals.clone();
+            let menu = visuals.window_fill;
+            let on_menu = |c: Color32| over(c, menu);
+            let label = visuals.text_color();
+            let faint = visuals.weak_text_color();
+            for (name, strong, weak) in [
+                ("a label and its shortcut", label, faint),
+                ("a label on and off", label, visuals.disable(label)),
+                ("a shortcut on and off", faint, visuals.disable(faint)),
+                (
+                    "a shortcut and a label that is off",
+                    faint,
+                    visuals.disable(label),
+                ),
+            ] {
+                let got = contrast(on_menu(strong), menu) / contrast(on_menu(weak), menu);
+                if got < 1.2 {
+                    close.push(format!("{}: {name} differ by {got:.2}", theme.name));
+                }
+            }
+        }
+        assert!(close.is_empty(), "too alike:\n{}", close.join("\n"));
+    }
+
+    /// The row under the pointer has its own background, and must not lose what a menu gains.
+    #[test]
+    fn faint_text_on_the_row_under_the_pointer_is_never_fainter_than_the_toolkits() {
+        let mut low = Vec::new();
+        for theme in crate::themes::builtin() {
+            let ctx = egui::Context::default();
+            apply(&ctx, &theme);
+            let visuals = ctx.global_style().visuals.clone();
+            let row = visuals.widgets.hovered.weak_bg_fill;
+            let usual = visuals.text_color().gamma_multiply(visuals.weak_text_alpha);
+            let before = contrast(over(usual, row), row);
+            let got = contrast(over(visuals.weak_text_color(), row), row);
+            if got < before {
+                low.push(format!("{}: {got:.2}, was {before:.2}", theme.name));
+            }
+        }
+        assert!(low.is_empty(), "fainter:\n{}", low.join("\n"));
+    }
+
+    /// On a mid-grey background even white or black text can stay under the mark, so nothing may
+    /// be taken off it.
+    #[test]
+    fn faint_text_that_cannot_be_readable_gets_the_full_text_colour() {
+        let mut faint = Vec::new();
+        for (light, grey, text) in [(false, 128, 255), (true, 110, 0)] {
+            let mut theme = crate::themes::builtin()
+                .into_iter()
+                .find(|t| t.light == light)
+                .expect("a theme of each kind");
+            theme.background = Rgb8(grey, grey, grey);
+            theme.foreground = Rgb8(text, text, text);
+            let ctx = egui::Context::default();
+            apply(&ctx, &theme);
+            let visuals = ctx.global_style().visuals.clone();
+            let full = visuals.text_color();
+            assert!(contrast(full, visuals.panel_fill) < 4.5, "light {light}");
+            if visuals.weak_text_color() != full {
+                faint.push(format!("light {light}: {:?}", visuals.weak_text_color()));
+            }
+        }
+        assert!(
+            faint.is_empty(),
+            "weaker than the text:\n{}",
+            faint.join("\n")
+        );
+    }
+
+    /// A theme whose faint text already reads well keeps it as it is.
+    #[test]
+    fn faint_text_that_is_readable_already_is_left_alone() {
+        let mut theme = crate::themes::builtin()
+            .into_iter()
+            .find(|t| !t.light)
+            .expect("a dark theme");
+        theme.background = Rgb8(0, 0, 0);
+        theme.foreground = Rgb8(255, 255, 255);
+        let ctx = egui::Context::default();
+        apply(&ctx, &theme);
+        let visuals = ctx.global_style().visuals.clone();
+        let usual = visuals.text_color().gamma_multiply(visuals.weak_text_alpha);
+        assert_eq!(visuals.weak_text_color(), usual);
+    }
+
     #[test]
     fn muted_text_and_the_idle_thumb_are_readable_in_dark_themes() {
         let mut low = Vec::new();
@@ -403,6 +603,13 @@ mod main_button_tests {
             ] {
                 need(format!("muted on {under_name}"), chrome.muted, under, 4.5);
             }
+            // Folder names and a row's transfer mark are drawn in the accent colour.
+            need(
+                "accent on selected".into(),
+                chrome.accent,
+                chrome.selected,
+                4.5,
+            );
             let idle = scroll_thumb(&theme, false);
             let active = scroll_thumb(&theme, true);
             need("the idle scroll thumb".into(), idle, bg, 3.0);
