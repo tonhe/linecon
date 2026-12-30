@@ -270,6 +270,14 @@ impl App {
                     linecon_engine::VERSION
                 ),
             ),
+            UpdateState::Offered(offer) if offer.winget => (
+                format!("linecon0 {} is available", offer.version),
+                format!(
+                    "You are on {}. winget installed this copy, so run \
+                     `winget upgrade tonhe.linecon0` to update it.",
+                    linecon_engine::VERSION
+                ),
+            ),
             UpdateState::Offered(offer) => (
                 format!("linecon0 {} is available", offer.version),
                 "This one has to be installed by hand from the download page.".to_string(),
@@ -329,7 +337,10 @@ impl App {
                     page: offer.page.clone(),
                 };
                 let mut choices = Vec::new();
-                if offer.can_install {
+                if offer.winget {
+                    // The download page would only lead to a second copy.
+                    choices.push(("What's new", notes, Quiet));
+                } else if offer.can_install {
                     choices.push(("Update", UpdateChoice::Install(offer.clone()), Main));
                     choices.push(("What's new", notes, Quiet));
                     choices.push(("Open download page", page, Quiet));

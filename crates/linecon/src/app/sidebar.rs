@@ -1015,6 +1015,7 @@ impl App {
     pub(super) fn has_settings_notice(&self) -> bool {
         self.held_elsewhere
             || self.takeover_note.is_some()
+            || self.winget_note.is_some()
             || self.config_error.is_some()
             || self.save_error.is_some()
     }
@@ -1095,6 +1096,15 @@ impl App {
                 ui.label(RichText::new(note).color(chrome.muted));
                 if ui.button("Dismiss").clicked() {
                     self.takeover_note = None;
+                }
+            });
+        }
+        if let Some(note) = self.winget_note.clone() {
+            ui.horizontal_wrapped(|ui| {
+                ui.label(RichText::new(&note).color(chrome.muted));
+                if ui.button("Dismiss").clicked() {
+                    linecon_config::note_seen(&self.location, WINGET_NOTE_SEEN, &note);
+                    self.winget_note = None;
                 }
             });
         }

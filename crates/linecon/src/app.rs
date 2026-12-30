@@ -672,6 +672,8 @@ pub struct App {
     reload_waiting: bool,
     /// What happened when this window took over, shown in the top notice until dismissed.
     takeover_note: Option<String>,
+    /// What a winget copy says once about portable files it is not using.
+    winget_note: Option<String>,
     last_lock_try: Instant,
     vault: Arc<Mutex<Vault>>,
     agent_view: Arc<AgentView>,
@@ -1179,6 +1181,9 @@ pub fn quick_connect_problem(text: &str) -> &'static str {
     "Type a host, user@host:port, or a serial port"
 }
 
+/// Holds the winget note once it has been dismissed.
+const WINGET_NOTE_SEEN: &str = "winget-note-shown";
+
 impl App {
     pub fn new(location: ConfigLocation) -> Self {
         let (config, config_error) = match linecon_config::load(&location.config_file()) {
@@ -1236,6 +1241,7 @@ impl App {
             held_elsewhere,
             reload_waiting: false,
             takeover_note: None,
+            winget_note: None,
             last_lock_try: Instant::now(),
             error: known_hosts_error,
             info: None,
@@ -1402,6 +1408,12 @@ impl App {
         let remembered = remembered::load(&app.location);
         app.restore_remembered(remembered);
         app
+    }
+
+    /// Shows the note until it is dismissed, and never again after that.
+    pub fn set_winget_note(&mut self, note: Option<String>) {
+        self.winget_note =
+            note.filter(|note| linecon_config::note_unseen(&self.location, WINGET_NOTE_SEEN, note));
     }
 
     /// What `--open` asked for: a saved session by name, or an `ssh://`, `telnet://` or

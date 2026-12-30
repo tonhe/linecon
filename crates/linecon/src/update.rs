@@ -204,12 +204,25 @@ pub struct Offer {
     pub asset: Asset,
     pub url: String,
     pub sha256: String,
-    /// False where this platform needs a by-hand download instead.
+    /// False where this platform needs a by-hand download instead, or winget does it.
     pub can_install: bool,
+    /// winget installed this copy, so only winget may replace it.
+    pub winget: bool,
     pub page: String,
     /// The other Windows program of the same release, installed alongside when it sits
     /// next to this one.
     pub companion: Option<Download>,
+}
+
+impl Offer {
+    /// The same release, to be had with `winget upgrade` and never installed from here.
+    pub(crate) fn left_to_winget(self) -> Self {
+        Self {
+            can_install: false,
+            winget: true,
+            ..self
+        }
+    }
 }
 
 /// One more file of a release, with its signed hash.
@@ -379,6 +392,7 @@ pub fn check(
             url,
             sha256: sha256.clone(),
             can_install: asset != Asset::MacApp || manifest.notarized,
+            winget: false,
             page: release_page(release["html_url"].as_str()),
             companion,
         }));
@@ -400,7 +414,11 @@ fn release_page(url: Option<&str>) -> String {
 
 pub fn check_github(key: &[u8; 32]) -> Result<Option<Offer>, String> {
     let exe = program_path().map_err(|e| e.to_string())?;
-    check(&feed(), key, linecon_engine::VERSION, &exe)
+    let offer = check(&feed(), key, linecon_engine::VERSION, &exe)?;
+    Ok(offer.map(|offer| match linecon_config::winget_copy() {
+        true => offer.left_to_winget(),
+        false => offer,
+    }))
 }
 
 /// How far an install has got, reported while it runs.
@@ -1370,6 +1388,7 @@ pub(crate) mod tests {
                 url: format!("{base}/a"),
                 sha256: hash(program),
                 can_install: true,
+                winget: false,
                 page: String::new(),
                 companion: Some(Download {
                     url: format!("{base}/c"),
