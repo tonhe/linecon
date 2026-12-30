@@ -398,14 +398,8 @@ impl App {
                 Stroke::new(2.0, chrome.danger),
                 StrokeKind::Inside,
             );
-            // Colour alone is not enough: say it, and keep the keyboard pane marked.
-            ui.painter().text(
-                rect.left_bottom() + vec2(10.0, -8.0),
-                Align2::LEFT_BOTTOM,
-                "broadcast",
-                FontId::proportional(12.0),
-                chrome.danger,
-            );
+            // The words are on the pane's strip and its tab, so nothing covers the terminal
+            // text. The keyboard pane stays marked inside the broadcast edge.
             if multiple && is_focused_pane {
                 ui.painter().rect_stroke(
                     rect.shrink(2.0),
@@ -447,6 +441,7 @@ impl App {
         focused: bool,
         chrome: &Chrome,
     ) -> bool {
+        let broadcasting = self.panes.get(&id).is_some_and(|e| e.broadcast);
         let response = ui
             .interact(
                 strip,
@@ -466,8 +461,20 @@ impl App {
             (chrome.muted, Stroke::new(1.0, chrome.border))
         };
         painter.hline(strip.x_range(), strip.bottom() - line.width / 2.0, line);
-        // The name stops short of the drag handle in the middle.
-        let room = (strip.center().x - 30.0 - strip.left() - 8.0).max(0.0);
+        // Colour alone is not enough to say a pane is broadcasting.
+        let mut name_end = strip.center().x - 30.0;
+        if broadcasting {
+            let word = painter.text(
+                strip.right_center() - vec2(8.0, 0.0),
+                Align2::RIGHT_CENTER,
+                "broadcast",
+                FontId::proportional(12.0),
+                chrome.danger,
+            );
+            name_end = name_end.min(word.left() - 8.0);
+        }
+        // The name stops short of the drag handle in the middle, and of the word above.
+        let room = (name_end - strip.left() - 8.0).max(0.0);
         let mut job = egui::text::LayoutJob::simple_singleline(
             name.to_owned(),
             FontId::proportional(12.0),

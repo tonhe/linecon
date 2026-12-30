@@ -24986,3 +24986,67 @@ fn every_tab_stop_in_the_sidebar_is_a_control_with_a_name() {
         assert!(reached_the_end, "{what}: Tab did not get past the sidebar");
     }
 }
+
+/// Where each painted text reading exactly `text` is.
+fn painted_at(h: &Harness<'static, App>, text: &str) -> Vec<egui::Rect> {
+    fn walk(shape: &egui::Shape, text: &str, out: &mut Vec<egui::Rect>) {
+        match shape {
+            egui::Shape::Vec(shapes) => shapes.iter().for_each(|s| walk(s, text, out)),
+            egui::Shape::Text(t) if t.galley.text() == text => {
+                out.push(t.visual_bounding_rect());
+            }
+            _ => {}
+        }
+    }
+    let mut out = Vec::new();
+    for clipped in &h.output().shapes {
+        walk(&clipped.shape, text, &mut out);
+    }
+    out
+}
+
+/// The word that says a pane is broadcasting stays off the terminal, whose last row is
+/// usually the prompt. In a split each pane says it on its strip.
+#[test]
+fn the_broadcast_word_does_not_cover_the_terminal() {
+    for split in [false, true] {
+        let mut app = App::new(location());
+        app.add_demo_tab("core-sw1", None, b"");
+        if split {
+            app.split_demo_named("core-sw2", b"");
+        }
+        let mut h = harness(app);
+        h.run_steps(3);
+        let ctx = h.ctx.clone();
+        h.state_mut()
+            .run_command_for_test(&ctx, crate::app::Command::BroadcastAll);
+        h.run_steps(3);
+        let terminals: Vec<egui::Rect> = h
+            .state()
+            .window_pane_rects_for_test(0)
+            .iter()
+            .map(|(id, _)| h.state().terminal_rect_for_test(&h.ctx, *id).unwrap())
+            .collect();
+        assert_eq!(terminals.len(), if split { 2 } else { 1 });
+        let words = painted_at(&h, "broadcast");
+        for terminal in &terminals {
+            assert!(
+                !words.iter().any(|w| w.intersects(*terminal)),
+                "split {split}: the word is over the terminal"
+            );
+        }
+        if split {
+            for terminal in &terminals {
+                // The strip sits directly on the terminal it names.
+                let strip = egui::Rect::from_min_max(
+                    egui::pos2(terminal.left(), terminal.top() - 24.0),
+                    egui::pos2(terminal.right(), terminal.top()),
+                );
+                assert!(
+                    words.iter().any(|w| strip.contains(w.center())),
+                    "a pane's strip does not say broadcast: {words:?} {strip:?}"
+                );
+            }
+        }
+    }
+}
