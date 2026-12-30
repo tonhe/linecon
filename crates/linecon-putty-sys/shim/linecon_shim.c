@@ -683,6 +683,16 @@ static void finish_hostkey(lc_session *s, SeatPromptResult spr)
     cb(s->dialog_ctx, spr);
 }
 
+int lc_session_hostkey_checked(lc_session *s, int question, int known)
+{
+    if (!hostkey_question_open(s, question))
+        return 0;
+    if (!known)
+        return 1;
+    finish_hostkey(s, SPR_OK);
+    return 0;
+}
+
 int lc_session_answer_hostkey(lc_session *s, int question, int verdict)
 {
     if (!hostkey_question_open(s, question))

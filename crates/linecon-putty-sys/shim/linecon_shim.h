@@ -94,6 +94,10 @@ void lc_session_unthrottle(lc_session *s, size_t backlog);
 void lc_session_answer_prompt(lc_session *s, const char *const *answers,
                               size_t n);
 void lc_session_cancel_prompt(lc_session *s);
+/* What became of looking up the key LC_EV_HOSTKEY told of. The connection goes on if the key is
+ * known. Returns 1 when the user has to be asked, and 0 when it is known or the question is no
+ * longer open. */
+int lc_session_hostkey_checked(lc_session *s, int question, int known);
 /* verdict: 0 reject, 1 accept once, 2 accept once the key is saved. An answer to any
  * question but the one now open does nothing. Returns 1 when the caller has to save the key
  * and then call lc_session_hostkey_saved. */

@@ -685,9 +685,13 @@ pub struct App {
     /// The certificates trusted for telnet over TLS. A file that cannot be read becomes an
     /// empty store that forgets, so every certificate is asked about and none is trusted unasked.
     cert_store: Arc<dyn linecon_engine::certs::CertStore>,
-    /// The remembered keys as last read, and when, so the list does not read the file on
-    /// every frame.
-    host_key_list: Option<(Instant, Vec<linecon_engine::hostkeys::RememberedKey>)>,
+    /// The remembered keys as last read. `None` until the file has answered once.
+    host_key_list: Option<Vec<linecon_engine::hostkeys::RememberedKey>>,
+    /// The read of the remembered keys under way, and where the list arrives.
+    host_key_read: Option<std::sync::mpsc::Receiver<Vec<linecon_engine::hostkeys::RememberedKey>>>,
+    /// When the last read ended. `None` when the list is out of date, and so is what a read
+    /// under way brings.
+    host_key_read_at: Option<Instant>,
     host_key_search: String,
     /// The remembered key a Forget is waiting on an answer for.
     forget_key_ask: Option<linecon_engine::hostkeys::RememberedKey>,
@@ -1371,6 +1375,8 @@ impl App {
             known_hosts,
             cert_store,
             host_key_list: None,
+            host_key_read: None,
+            host_key_read_at: None,
             host_key_search: String::new(),
             forget_key_ask: None,
             forgetting: Vec::new(),
