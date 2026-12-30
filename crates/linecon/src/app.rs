@@ -1034,6 +1034,8 @@ pub struct App {
     /// The proposal whose text has been scrolled to the end, so it can be approved.
     proposal_end_seen: Option<u64>,
     proposal_scroll_end: bool,
+    /// "Edit text" was just pressed: the text takes the keyboard when it is drawn.
+    proposal_edit_focus: bool,
     /// A decision typed as a chord this frame: `true` approves, `false` denies.
     chord_decision: Option<bool>,
     proposal_area: egui::Rect,
@@ -1457,6 +1459,7 @@ impl App {
             proposal_edit: None,
             proposal_end_seen: None,
             proposal_scroll_end: false,
+            proposal_edit_focus: false,
             chord_decision: None,
             proposal_area: egui::Rect::NOTHING,
             proposal_card_right: 0.0,

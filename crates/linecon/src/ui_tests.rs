@@ -8909,6 +8909,70 @@ fn a_proposal_can_be_changed_before_it_is_sent_and_every_call_is_logged() {
     assert!(read.get("text").is_none(), "{read}");
 }
 
+/// "Edit text" gives the text the keyboard. With the mouse the keyboard was left in the
+/// terminal, so what was typed next went to the device with nobody approving it.
+#[test]
+fn edit_text_puts_the_keyboard_in_the_proposed_text() {
+    use serde_json::json;
+    for by_keyboard in [false, true] {
+        let (mut h, host, id) = live_agent_pane();
+        agent_call(
+            host.as_ref(),
+            "send_text",
+            json!({ "session": id, "text": "show clock" }),
+        );
+        h.run_steps(3);
+        let button = h.get_by_label("Edit text");
+        if by_keyboard {
+            button.focus();
+            h.run_steps(1);
+            h.key_press(egui::Key::Space);
+        } else {
+            button.click();
+        }
+        h.run_steps(3);
+        h.event(egui::Event::Text(" detail".into()));
+        h.run_steps(2);
+        assert_eq!(
+            String::from_utf8(h.state().focused_sent_for_test()).unwrap(),
+            "",
+            "typed at the device, by keyboard: {by_keyboard}"
+        );
+        assert_eq!(
+            h.get_by_role(egui::accesskit::Role::MultilineTextInput)
+                .value()
+                .as_deref(),
+            Some("show clock detail"),
+            "by keyboard: {by_keyboard}"
+        );
+    }
+}
+
+/// Typing starts at the top of a proposal nobody has read to the end, so it does not scroll
+/// past the unread part and turn "Send edited" on.
+#[test]
+fn editing_an_unread_proposal_starts_at_its_top() {
+    use serde_json::json;
+    let (mut h, host, id) = live_agent_pane();
+    let long = format!("show clock\n{}reload\n", "\n".repeat(60));
+    agent_call(
+        host.as_ref(),
+        "send_text",
+        json!({ "session": id, "text": long }),
+    );
+    h.run_steps(3);
+    h.get_by_label("Edit text").click();
+    h.run_steps(3);
+    h.event(egui::Event::Text("x".into()));
+    h.run_steps(3);
+    assert_eq!(
+        h.get_by_role(egui::accesskit::Role::MultilineTextInput)
+            .value(),
+        Some(format!("x{long}"))
+    );
+    h.get_by_label_contains("Scroll to the end to send");
+}
+
 /// The approval box shows about ten lines. A proposal longer than that must not be sent on
 /// a click made before the rest of it has been on screen.
 #[test]
@@ -15863,6 +15927,28 @@ fn serial_settings_say_when_no_adapter_is_found() {
     h.get_by_label("No serial adapters found. Plug one in, or type the device name.");
 }
 
+/// Plugging an adapter in, or pulling one out, moves the others along the list. The keyboard stays
+/// on the adapter it was on, so Space can't pick another one.
+#[test]
+fn the_serial_port_list_keeps_the_keyboard_on_its_adapter() {
+    let usb = |n: u8| port(&format!("/dev/ttyUSB{n}"), &format!("Adapter {n}"));
+    crate::serial_ports::set_ports_for_test(Some(vec![usb(1)]));
+    let (mut s, id) = serial_session("/dev/ttyUSB1");
+    s.app.inspect(id);
+    let mut h = harness(s.app);
+    h.run_steps(3);
+    h.get_by_label("Adapter 1").focus();
+    h.run_steps(2);
+    crate::serial_ports::set_ports_for_test(Some(vec![usb(0), usb(1)]));
+    h.run_steps(3);
+    h.get_by_label("Adapter 0");
+    assert_eq!(focused_name(&h), "Adapter 1", "another came before it");
+    crate::serial_ports::set_ports_for_test(Some(vec![usb(1), usb(2)]));
+    h.run_steps(3);
+    h.get_by_label("Adapter 2");
+    assert_eq!(focused_name(&h), "Adapter 1", "the one before it went");
+}
+
 #[test]
 fn serial_settings_do_not_call_an_adapter_missing_before_they_have_looked() {
     crate::serial_ports::set_ports_for_test(None);
@@ -15972,6 +16058,40 @@ fn a_missing_serial_port_says_so_and_offers_the_others() {
         h.state_mut().focused_serial_line_for_test().as_deref(),
         Some("/dev/ttyUSB1")
     );
+}
+
+/// Plugging an adapter in, or pulling one out, moves "Close" along the row. The keyboard stays with
+/// the button it was on, and a button that has gone hands it to none of the others.
+#[test]
+fn the_serial_card_keeps_the_keyboard_on_its_button_when_the_ports_change() {
+    let one = || Some(vec![port("/dev/ttyUSB1", "FTDI, /dev/ttyUSB1")]);
+    crate::serial_ports::set_ports_for_test(Some(Vec::new()));
+    let mut s = sample();
+    closed_serial_tab(
+        &mut s.app,
+        "unable to open connection: Opening serial port '/dev/ttyUSB7': No such file or directory",
+    );
+    let mut h = harness(s.app);
+    h.run_steps(3);
+    h.get_by_label("Close").focus();
+    h.run_steps(2);
+    assert_eq!(focused_name(&h), "Close");
+
+    crate::serial_ports::set_ports_for_test(one());
+    h.run_steps(3);
+    h.get_by_label("Use /dev/ttyUSB1 instead");
+    assert_eq!(focused_name(&h), "Close", "a port appeared");
+
+    h.get_by_label("Use /dev/ttyUSB1 instead").focus();
+    h.run_steps(2);
+    crate::serial_ports::set_ports_for_test(Some(vec![port("/dev/ttyUSB2", "FTDI, /dev/ttyUSB2")]));
+    h.run_steps(3);
+    let now = focused_name(&h);
+    assert_ne!(
+        now, "Use /dev/ttyUSB2 instead",
+        "another port took its place"
+    );
+    assert_ne!(now, "Close", "the port went");
 }
 
 #[test]
@@ -21453,6 +21573,27 @@ fn stopping_the_retries_says_so_on_the_card() {
         h.query_by_label_contains("Auto reconnect stopped")
             .is_some(),
         "the card does not say retrying was stopped"
+    );
+}
+
+/// "Stop retrying" goes away once it is pressed. "Close" moves into its place and must not
+/// get the keyboard with it, or the Enter the bar offers for reconnecting closes the tab.
+#[test]
+fn enter_after_stop_retrying_does_not_close_the_tab() {
+    let mut h = dropped_with_countdown(egui::vec2(1180.0, 720.0));
+    h.get_by_label("Stop retrying").focus();
+    h.run_steps(1);
+    h.key_press(egui::Key::Enter);
+    h.run_steps(3);
+    assert!(h.query_by_label("Stop retrying").is_none());
+    assert_ne!(focused_name(&h), "Close");
+    h.key_press(egui::Key::Enter);
+    h.run_steps(3);
+    assert_eq!(h.state().tab_count_for_test(), 1, "Enter closed the tab");
+    assert!(
+        h.query_by_label_contains("Auto reconnect stopped")
+            .is_none(),
+        "Enter did not reconnect"
     );
 }
 
