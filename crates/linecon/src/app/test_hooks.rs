@@ -1214,6 +1214,15 @@ impl App {
         self.error.clone()
     }
 
+    pub fn clear_error_for_test(&mut self) {
+        self.error = None;
+    }
+
+    /// Makes this window one that cannot save, as when another has the settings open.
+    pub fn hold_settings_elsewhere_for_test(&mut self) {
+        self.held_elsewhere = true;
+    }
+
     /// The tooltip of the error shown now.
     pub fn error_detail_for_test(&self) -> Option<String> {
         self.error_detail

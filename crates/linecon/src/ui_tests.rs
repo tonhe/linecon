@@ -20729,6 +20729,360 @@ fn an_unused_imported_scheme_can_be_removed_from_the_global_settings() {
     let _ = std::fs::remove_dir_all(&dir);
 }
 
+/// Brings a button into view, gives it the keyboard and presses Enter.
+fn press_button_by_keyboard(h: &mut Harness<'static, App>, label: &str) {
+    h.get_by_label(label).scroll_to_me();
+    h.run_steps(3);
+    h.get_by_label(label).focus();
+    h.run_steps(3);
+    assert_eq!(focused_name(h), label);
+    press_with(h, egui::Modifiers::NONE, egui::Key::Enter);
+}
+
+/// Renaming an imported scheme from the keyboard: the field has it, then the row again.
+#[test]
+fn renaming_a_scheme_from_the_keyboard_keeps_it_on_the_row() {
+    let (mut h, _, dir) = settings_with_imported_scheme("rename-keys");
+    press_button_by_keyboard(&mut h, "Rename");
+    assert_eq!(focused_name(&h), "New name for Campbell");
+    h.input_mut()
+        .events
+        .push(egui::Event::Text("Console".into()));
+    h.run_steps(3);
+    press_with(&mut h, egui::Modifiers::NONE, egui::Key::Enter);
+    assert_eq!(h.state().config.settings.theme.as_deref(), Some("Console"));
+    assert_eq!(focused_name(&h), "Rename");
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+/// A rename that is refused leaves the old row there, and the keyboard goes back to it.
+#[test]
+fn a_refused_scheme_rename_from_the_keyboard_goes_back_to_rename() {
+    let (mut h, _, dir) = settings_with_imported_scheme("refused-keys");
+    press_button_by_keyboard(&mut h, "Rename");
+    assert_eq!(focused_name(&h), "New name for Campbell");
+    press_with(&mut h, egui::Modifiers::COMMAND, egui::Key::A);
+    h.input_mut().events.push(egui::Event::Text("Nord".into()));
+    h.run_steps(3);
+    press_with(&mut h, egui::Modifiers::NONE, egui::Key::Enter);
+    assert!(h
+        .state()
+        .error_for_test()
+        .is_some_and(|e| e.contains("already")));
+    assert!(h.query_by_label("New name for Campbell").is_none());
+    assert_eq!(focused_name(&h), "Rename");
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+/// Cancel gives the keyboard back to Rename.
+#[test]
+fn cancelling_a_scheme_rename_from_the_keyboard_goes_back_to_rename() {
+    let (mut h, _, dir) = settings_with_imported_scheme("cancel-keys");
+    press_button_by_keyboard(&mut h, "Rename");
+    press_button_by_keyboard(&mut h, "Cancel");
+    assert!(h.query_by_label("New name for Campbell").is_none());
+    assert_eq!(focused_name(&h), "Rename");
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+/// The question about a scheme in use takes the keyboard, and Keep gives it back to the row.
+#[test]
+fn the_question_about_a_scheme_in_use_takes_the_keyboard_and_gives_it_back() {
+    let (mut h, _, dir) = settings_with_imported_scheme("question-keys");
+    press_button_by_keyboard(&mut h, "Remove");
+    h.get_by_label("Remove scheme");
+    assert_eq!(focused_name(&h), "Keep");
+    press_with(&mut h, egui::Modifiers::NONE, egui::Key::Enter);
+    assert!(h.query_by_label("Remove scheme").is_none());
+    assert_eq!(focused_name(&h), "Remove");
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+/// Removing a scheme from the keyboard leaves the keyboard in the list of schemes.
+#[test]
+fn removing_a_scheme_from_the_keyboard_keeps_it_in_the_list() {
+    let (mut h, _, dir) = settings_with_imported_scheme("remove-keys");
+    press_button_by_keyboard(&mut h, "Remove");
+    press_button_by_keyboard(&mut h, "Remove scheme");
+    assert!(h.query_by_label("Rename").is_none());
+    assert_eq!(focused_name(&h), "Open themes folder");
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+/// Saving a password with Enter, and forgetting it again, both keep the keyboard on that line.
+#[test]
+fn saving_and_forgetting_a_password_from_the_keyboard_keeps_it_there() {
+    let mut h = typed_password_form();
+    h.get_by_role(egui::accesskit::Role::PasswordInput).focus();
+    h.run_steps(3);
+    press_with(&mut h, egui::Modifiers::NONE, egui::Key::Enter);
+    assert_eq!(focused_name(&h), "Forget");
+    press_with(&mut h, egui::Modifiers::NONE, egui::Key::Enter);
+    assert!(h.query_by_label("Forget").is_none());
+    assert_eq!(focused_name(&h), "Password");
+}
+
+/// Forgetting a key passphrase takes its line away, and the box below it gets the keyboard.
+#[test]
+fn forgetting_a_key_passphrase_from_the_keyboard_moves_to_the_agent_box() {
+    let (mut h, _) = login_form_harness(true, true, false);
+    press_button_by_keyboard(&mut h, "Forget passphrase");
+    assert!(h.query_by_label("Forget passphrase").is_none());
+    assert_eq!(focused_name(&h), "Use SSH agent");
+}
+
+/// With saved passwords locked, the keyboard goes to the question first and back to the form after.
+#[test]
+fn forgetting_while_locked_from_the_keyboard_comes_back_to_the_form() {
+    for (button, after) in [
+        ("Forget", "Password"),
+        ("Forget passphrase", "Use SSH agent"),
+    ] {
+        let (mut h, _) = login_form_harness(true, true, true);
+        press_button_by_keyboard(&mut h, button);
+        assert!(h.state().unlock_open_for_test());
+        unlock_with_right(&mut h);
+        h.run_steps(4);
+        assert!(h.query_by_label(button).is_none());
+        assert_eq!(focused_name(&h), after, "after {button}");
+    }
+}
+
+/// Cancelling that question leaves the secret saved, and the keyboard on its button.
+#[test]
+fn cancelling_the_unlock_goes_back_to_the_forget_button() {
+    for button in ["Forget", "Forget passphrase"] {
+        let (mut h, _) = login_form_harness(true, true, true);
+        press_button_by_keyboard(&mut h, button);
+        assert!(h.state().unlock_open_for_test());
+        press_with(&mut h, egui::Modifiers::NONE, egui::Key::Escape);
+        assert!(!h.state().unlock_open_for_test());
+        assert_eq!(focused_name(&h), button);
+    }
+}
+
+/// A password can turn out saved or forgotten a while after the button was pressed. The line
+/// changes then, and the keyboard stays on it.
+#[test]
+fn a_password_saved_or_forgotten_late_keeps_the_keyboard_on_its_line() {
+    for (saved, before, after) in [(false, "Password", "Forget"), (true, "Forget", "Password")] {
+        let (mut h, ops) = login_form_harness(saved, false, false);
+        if saved {
+            h.get_by_label("Forget").scroll_to_me();
+            h.run_steps(3);
+            h.get_by_label("Forget").focus();
+        } else {
+            h.get_by_role(egui::accesskit::Role::PasswordInput)
+                .scroll_to_me();
+            h.run_steps(3);
+            h.get_by_role(egui::accesskit::Role::PasswordInput).focus();
+        }
+        h.run_steps(8);
+        assert_eq!(focused_name(&h), before);
+        let config = h.state_mut().config_mut_for_test();
+        config.identity_mut(ops).unwrap().has_password = !saved;
+        h.run_steps(4);
+        assert_eq!(focused_name(&h), after);
+    }
+}
+
+/// The same for a key passphrase, whose line goes away.
+#[test]
+fn a_key_passphrase_forgotten_late_moves_the_keyboard_to_the_agent_box() {
+    let (mut h, ops) = login_form_harness(false, true, false);
+    h.get_by_label("Forget passphrase").focus();
+    h.run_steps(8);
+    assert_eq!(focused_name(&h), "Forget passphrase");
+    let config = h.state_mut().config_mut_for_test();
+    config.identity_mut(ops).unwrap().has_key_passphrase = false;
+    h.run_steps(4);
+    assert_eq!(focused_name(&h), "Use SSH agent");
+}
+
+/// A line that changes while the keyboard is somewhere else leaves it there.
+#[test]
+fn a_password_saved_late_does_not_take_the_keyboard_from_another_control() {
+    let (mut h, ops) = login_form_harness(false, false, false);
+    h.get_by_role(egui::accesskit::Role::PasswordInput).focus();
+    h.run_steps(4);
+    h.get_by_label("Use SSH agent").focus();
+    h.run_steps(4);
+    let config = h.state_mut().config_mut_for_test();
+    config.identity_mut(ops).unwrap().has_password = true;
+    h.run_steps(4);
+    assert!(h.query_by_label("Forget").is_some());
+    assert_eq!(focused_name(&h), "Use SSH agent");
+}
+
+/// A window that may not change saved passwords refuses, and the keyboard stays where it was:
+/// on the button for a secret that is still saved, in the box for a password not saved.
+#[test]
+fn a_refused_forget_or_save_from_the_keyboard_keeps_it_on_the_line() {
+    for locked in [false, true] {
+        for button in ["Forget", "Forget passphrase"] {
+            let (mut h, ops) = login_form_harness(true, true, locked);
+            h.state_mut().hold_settings_elsewhere_for_test();
+            h.run_steps(3);
+            // Refused twice: the second press must be answered like the first.
+            for _ in 0..2 {
+                h.state_mut().clear_error_for_test();
+                press_button_by_keyboard(&mut h, button);
+                let error = h.state().error_for_test().unwrap_or_default();
+                assert!(error.contains("was not removed"), "{button}: {error:?}");
+                assert!(!h.state().unlock_open_for_test(), "{button}");
+                assert_eq!(focused_name(&h), button);
+            }
+            let login = ops_login(&h, ops);
+            assert!(login.has_password && login.has_key_passphrase, "{button}");
+        }
+    }
+    let mut h = typed_password_form();
+    h.state_mut().hold_settings_elsewhere_for_test();
+    h.get_by_role(egui::accesskit::Role::PasswordInput).focus();
+    h.run_steps(3);
+    press_with(&mut h, egui::Modifiers::NONE, egui::Key::Enter);
+    let error = h.state().error_for_test().unwrap_or_default();
+    assert!(error.contains("was not saved"), "{error:?}");
+    assert!(h.query_by_label("Forget").is_none());
+    assert_eq!(focused_name(&h), "Password");
+}
+
+/// One Enter event. A key that is already down makes a repeat, as holding it does.
+fn enter_event(h: &mut Harness<'static, App>, pressed: bool) {
+    h.input_mut().events.push(egui::Event::Key {
+        key: egui::Key::Enter,
+        physical_key: None,
+        pressed,
+        repeat: false,
+        modifiers: egui::Modifiers::NONE,
+    });
+    h.step();
+}
+
+/// Holds Enter down for two seconds, repeating all the while, and lets it go.
+fn hold_enter(h: &mut Harness<'static, App>) {
+    for _ in 0..8 {
+        enter_event(h, true);
+    }
+    enter_event(h, false);
+    h.run_steps(4);
+}
+
+/// Presses Enter twice, the second time a quarter of a second after letting go of the first.
+fn press_enter_twice(h: &mut Harness<'static, App>) {
+    for pressed in [true, false, true, false] {
+        enter_event(h, pressed);
+    }
+    h.run_steps(4);
+}
+
+/// The Enter that saves a password must not go on to forget it, held down or pressed twice.
+#[test]
+fn a_held_or_doubled_enter_that_saves_a_password_does_not_forget_it() {
+    for press in [hold_enter, press_enter_twice] {
+        let mut h = typed_password_form();
+        h.get_by_role(egui::accesskit::Role::PasswordInput).focus();
+        h.run_steps(3);
+        press(&mut h);
+        assert!(h.query_by_label("Forget").is_some(), "the password is gone");
+        assert_eq!(focused_name(&h), "Forget");
+        // One pressed on purpose afterwards still forgets it.
+        press_with(&mut h, egui::Modifiers::NONE, egui::Key::Enter);
+        assert!(h.query_by_label("Forget").is_none());
+        assert_eq!(focused_name(&h), "Password");
+    }
+}
+
+/// Types the passphrase and holds Enter down until well after the question has gone.
+fn unlock_with_enter_held(h: &mut Harness<'static, App>) {
+    // The question has the keyboard, and the form behind it has a password field too.
+    h.input_mut().events.push(egui::Event::Text("right".into()));
+    h.run_steps(2);
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(20);
+    while h.state().unlock_open_for_test() {
+        assert!(std::time::Instant::now() < deadline, "never unlocked");
+        enter_event(h, true);
+        std::thread::sleep(std::time::Duration::from_millis(20));
+    }
+    hold_enter(h);
+}
+
+/// Nor does the Enter that answers the vault's question on the way to saving it.
+#[test]
+fn a_held_enter_that_unlocks_does_not_forget_the_password_it_saved() {
+    let (mut h, _) = login_form_harness(false, false, true);
+    h.get_by_role(egui::accesskit::Role::PasswordInput)
+        .scroll_to_me();
+    h.run_steps(3);
+    h.get_by_role(egui::accesskit::Role::PasswordInput).focus();
+    h.get_by_role(egui::accesskit::Role::PasswordInput)
+        .type_text("hunter2");
+    h.run_steps(3);
+    press_with(&mut h, egui::Modifiers::NONE, egui::Key::Enter);
+    assert!(h.state().unlock_open_for_test());
+    unlock_with_enter_held(&mut h);
+    assert!(h.query_by_label("Forget").is_some(), "the password is gone");
+    assert_eq!(focused_name(&h), "Forget");
+}
+
+/// The Enter that unlocks to forget a key passphrase must not go on to tick the box below it.
+#[test]
+fn a_held_enter_that_unlocks_does_not_tick_the_agent_box() {
+    let (mut h, ops) = login_form_harness(false, true, true);
+    let before = h.state().config.identity(ops).unwrap().use_agent;
+    press_button_by_keyboard(&mut h, "Forget passphrase");
+    assert!(h.state().unlock_open_for_test());
+    unlock_with_enter_held(&mut h);
+    assert!(h.query_by_label("Forget passphrase").is_none());
+    assert_eq!(focused_name(&h), "Use SSH agent");
+    let after = h.state().config.identity(ops).unwrap().use_agent;
+    assert_eq!(after, before);
+}
+
+/// While the vault's question waits for an answer, the window does not redraw without end.
+#[test]
+fn the_unlock_question_does_not_keep_the_window_redrawing() {
+    let (mut h, _) = login_form_harness(true, true, true);
+    press_button_by_keyboard(&mut h, "Forget");
+    assert!(h.state().unlock_open_for_test());
+    if let Err(e) = h.try_run() {
+        panic!("{e}");
+    }
+}
+
+/// Enter held down or pressed twice in the list of schemes does one thing, not the next as well.
+#[test]
+fn a_held_or_doubled_enter_in_the_scheme_list_does_one_thing() {
+    for (n, press) in [hold_enter, press_enter_twice].into_iter().enumerate() {
+        let (mut h, _, dir) = settings_with_imported_scheme(&format!("one-thing-{n}"));
+        let focus = |h: &mut Harness<'static, App>, label: &str| {
+            h.get_by_label(label).scroll_to_me();
+            h.run_steps(3);
+            h.get_by_label(label).focus();
+            h.run_steps(3);
+            assert_eq!(focused_name(h), label);
+        };
+        focus(&mut h, "Rename");
+        press(&mut h);
+        assert_eq!(focused_name(&h), "New name for Campbell");
+        h.input_mut()
+            .events
+            .push(egui::Event::Text("Console".into()));
+        h.run_steps(3);
+        press(&mut h);
+        assert!(h.query_by_label("New name for Console").is_none());
+        assert_eq!(focused_name(&h), "Rename");
+        focus(&mut h, "Remove");
+        press(&mut h);
+        assert!(h.query_by_label("Remove scheme").is_some());
+        assert_eq!(focused_name(&h), "Keep");
+        press(&mut h);
+        assert!(h.query_by_label("Remove scheme").is_none());
+        assert_eq!(focused_name(&h), "Remove");
+        let _ = std::fs::remove_dir_all(dir);
+    }
+}
+
 /// One in use asks first and says how many. Removing it sends them back to what they inherit.
 #[test]
 fn removing_a_scheme_in_use_asks_and_falls_back_to_the_default() {

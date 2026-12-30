@@ -793,6 +793,8 @@ pub struct App {
     stale_key_passphrases: Vec<String>,
     /// Passwords being typed into identity forms, by identity.
     password_drafts: HashMap<Id, Zeroizing<String>>,
+    /// The login whose saved secret was just saved or forgotten from the keyboard, and which one.
+    secret_focus: Option<(Id, inspector::SecretLine)>,
     error: Option<String>,
     /// More about `error` for its tooltip, such as a file's whole path, kept with the message
     /// it belongs to so a later error does not show it.
@@ -990,6 +992,8 @@ pub struct App {
     snippet_moves: u64,
     /// The imported scheme being renamed, and the name typed so far.
     renaming_theme: Option<(String, String)>,
+    /// What gets the keyboard in the list of imported schemes the next time it is drawn.
+    scheme_focus: Option<inspector::SchemeFocus>,
     /// Questions to draw over the settings sheet this frame, and where.
     sheet_prompts: Vec<(PaneId, Rect)>,
     /// A folder whose sessions are about to open all at once, waiting on the answer.
@@ -1456,6 +1460,7 @@ impl App {
             removed_snippet: None,
             snippet_moves: 0,
             renaming_theme: None,
+            scheme_focus: None,
             sheet_prompts: Vec::new(),
             pending_connect_all: None,
             marked: Vec::new(),
@@ -1517,6 +1522,7 @@ impl App {
             focus_new_login: None,
             stale_key_passphrases: Vec::new(),
             password_drafts: HashMap::new(),
+            secret_focus: None,
         };
         let remembered = remembered::load(&app.location);
         app.restore_remembered(remembered);
@@ -1648,6 +1654,7 @@ impl App {
         self.reopening.retain(|id| same(*id));
         self.last_focused_session = self.last_focused_session.filter(|id| same(*id));
         self.password_drafts.clear();
+        self.secret_focus = None;
         self.fresh_logins.clear();
         self.stale_key_passphrases.clear();
         self.imported_passwords = ImportedPasswords::default();
