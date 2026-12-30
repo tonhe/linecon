@@ -25,6 +25,7 @@ mod native_menu;
 mod notify;
 mod openssh_keys;
 mod pane;
+mod replace_file;
 mod serial_ports;
 mod session_log;
 mod sftp_pane;
@@ -40,6 +41,8 @@ mod ui_tests;
 mod update;
 #[cfg(feature = "update-test-feed")]
 mod update_test;
+#[cfg(any(not(target_os = "macos"), test))]
+mod window_place;
 #[cfg(windows)]
 mod windows_cli;
 

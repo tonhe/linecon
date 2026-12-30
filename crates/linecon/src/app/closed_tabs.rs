@@ -93,6 +93,13 @@ struct Prune {
 }
 
 impl ClosedTab {
+    /// The saved sessions this tab held.
+    pub(super) fn session_ids(&self) -> Vec<Id> {
+        let mut ids = Vec::new();
+        self.root.sessions(&mut ids);
+        ids
+    }
+
     /// What can still be opened, and how many panes cannot. None if nothing can.
     fn pruned(&self, config: &Config) -> (Option<Self>, usize) {
         let mut p = Prune {
