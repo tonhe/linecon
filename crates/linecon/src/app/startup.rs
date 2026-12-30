@@ -456,12 +456,8 @@ mod tests {
                     if wait.recv_timeout(Duration::from_secs(10)).is_err() {
                         late.store(true, SeqCst);
                     }
-                    // Readers after the first find an ordinary file.
-                    use std::io::Write as _;
-                    let mut pipe = std::fs::OpenOptions::new().write(true).open(&file).unwrap();
-                    let _ = std::fs::remove_file(&file);
-                    let _ = std::fs::write(&file, &contents);
-                    let _ = pipe.write_all(contents.as_bytes());
+                    let pipe = std::fs::OpenOptions::new().write(true).open(&file).unwrap();
+                    crate::test_pipe::answer(pipe, &file, contents.as_bytes());
                 });
                 Self { answer, gave_up }
             }

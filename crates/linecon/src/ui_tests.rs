@@ -4658,7 +4658,7 @@ fn a_key_file_that_does_not_arrive_does_not_hold_up_the_window() {
     // The file arrives after all. The connection that asked for it is gone.
     let before = repaints.load(Ordering::SeqCst);
     writer.write_all(&content).unwrap();
-    drop(writer);
+    crate::test_pipe::hang_up(writer, &key);
     let mut patience = crate::test_wait::Patience::new(Duration::from_secs(20));
     while repaints.load(Ordering::SeqCst) == before {
         assert!(patience.left(), "the read never came back");
@@ -4672,7 +4672,7 @@ fn a_key_file_that_does_not_arrive_does_not_hold_up_the_window() {
     pane.connect();
     let mut writer = reader();
     writer.write_all(&content).unwrap();
-    drop(writer);
+    crate::test_pipe::hang_up(writer, &key);
     let mut patience = crate::test_wait::Patience::new(Duration::from_secs(20));
     while pane.shared.pending.lock().unwrap().is_none() {
         assert!(patience.left(), "no question: {:?}", pane.status());
@@ -4690,7 +4690,7 @@ fn a_key_file_that_does_not_arrive_does_not_hold_up_the_window() {
     let started = Instant::now();
     drop(other);
     quickly("closing", started);
-    drop(writer);
+    crate::test_pipe::hang_up(writer, &key);
     let _ = std::fs::remove_dir_all(&dir);
 }
 
@@ -4738,7 +4738,7 @@ fn a_slow_key_file_is_named_while_the_session_waits() {
     // The file arrives, and the session goes on to connect. Nothing listens on that port.
     let mut writer = std::fs::OpenOptions::new().write(true).open(&key).unwrap();
     writer.write_all(b"not a key\n").unwrap();
-    drop(writer);
+    crate::test_pipe::hang_up(writer, &key);
     let started = Instant::now();
     while !h.state().focused_pane_closed_for_test() {
         let waited = started.elapsed();
@@ -5856,7 +5856,6 @@ fn open_once_read(pipe: &std::path::Path) -> std::fs::File {
 #[cfg(unix)]
 #[test]
 fn the_window_keeps_drawing_while_the_remembered_host_keys_are_read() {
-    use std::io::Write;
     use std::sync::atomic::{AtomicBool, Ordering};
 
     let mut app = App::new(location());
@@ -5881,11 +5880,7 @@ fn the_window_keeps_drawing_while_the_remembered_host_keys_are_read() {
             let line = format!("10.20.0.2 22 ssh-ed25519 {ED25519_KEY}\n");
             // Only once it is being read. Whoever came after the change would find the file, and
             // nobody would read the pipe. Later reads get the same from the file.
-            let mut pipe = open_once_read(&path);
-            let file = path.with_extension("new");
-            std::fs::write(&file, &line).unwrap();
-            std::fs::rename(&file, &path).unwrap();
-            pipe.write_all(line.as_bytes()).unwrap();
+            crate::test_pipe::answer(open_once_read(&path), &path, line.as_bytes());
         }
     });
 
@@ -20171,8 +20166,12 @@ fn editing_a_login_does_not_wait_for_its_key_file() {
             if told.recv_timeout(Duration::from_secs(30)).is_err() {
                 gave_up.store(true, Ordering::SeqCst);
             }
-            let mut file = std::fs::OpenOptions::new().write(true).open(stuck).unwrap();
+            let mut file = std::fs::OpenOptions::new()
+                .write(true)
+                .open(&stuck)
+                .unwrap();
             let _ = file.write_all(b"just some text\n");
+            crate::test_pipe::hang_up(file, &stuck);
         }
     });
 
@@ -20226,12 +20225,9 @@ fn what_is_said_about_a_key_file_does_not_move_the_form() {
     let top = |h: &Harness<'static, App>| h.get_by_label("Delete login").rect().top();
     assert!(h.query_by_label_contains("look like").is_none());
     let before = top(&h);
-    std::fs::OpenOptions::new()
-        .write(true)
-        .open(&slow)
-        .unwrap()
-        .write_all(b"just some text\n")
-        .unwrap();
+    let mut file = std::fs::OpenOptions::new().write(true).open(&slow).unwrap();
+    file.write_all(b"just some text\n").unwrap();
+    crate::test_pipe::hang_up(file, &slow);
     wait_for_line(
         &mut h,
         "This doesn't look like a .ppk or OpenSSH private key.",

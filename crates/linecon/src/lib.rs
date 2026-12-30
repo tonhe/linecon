@@ -32,6 +32,9 @@ mod style;
 mod telnet_login;
 mod terminal;
 mod terminal_view;
+#[cfg(all(test, unix))]
+#[path = "../../linecon-engine/tests/common/pipe.rs"]
+mod test_pipe;
 #[cfg(test)]
 mod test_wait;
 mod themes;

@@ -48,6 +48,15 @@ mod tests {
         assert!(made.unwrap().success());
     }
 
+    /// What a save writes to the pipe. That is little enough for one write, so one read gets all
+    /// of it. Waiting for the end of the file could take for ever on macOS, see `test_pipe`.
+    fn read_pipe(file: &Path) -> String {
+        use std::io::Read as _;
+        let mut text = [0; 4096];
+        let got = std::fs::File::open(file).unwrap().read(&mut text).unwrap();
+        String::from_utf8(text[..got].to_vec()).unwrap()
+    }
+
     /// Runs `step` on its own thread and says whether it came back while the drive was stuck.
     fn comes_back<T: Send + 'static>(
         within: Duration,
@@ -75,7 +84,7 @@ mod tests {
         let mut storage = storage.expect("the window waited for the drive");
 
         // The drive answers. The place that had to wait is written by the next save.
-        assert!(std::fs::read_to_string(&file).unwrap().contains("first"));
+        assert!(read_pipe(&file).contains("first"));
         std::fs::remove_file(&file).unwrap();
         let mut patience = crate::test_wait::Patience::new(Duration::from_secs(10));
         while !std::fs::read_to_string(&file).is_ok_and(|text| text.contains("second")) {
@@ -112,7 +121,7 @@ mod tests {
             storage
         });
         let storage = storage.expect("the window waited for the drive");
-        assert!(std::fs::read_to_string(&file).unwrap().contains("first"));
+        assert!(read_pipe(&file).contains("first"));
         std::fs::remove_file(&file).unwrap();
         drop(storage);
         assert!(std::fs::read_to_string(&file).unwrap().contains("second"));
@@ -130,7 +139,7 @@ mod tests {
         })
         .expect("the window waited for the drive");
         assert_eq!(saved.try_recv(), Err(mpsc::TryRecvError::Empty));
-        assert_eq!(std::fs::read(&tmp).unwrap(), b"here");
+        assert_eq!(read_pipe(&tmp), "here");
         assert_eq!(
             saved.recv_timeout(Duration::from_secs(20)),
             Err(mpsc::RecvTimeoutError::Disconnected)

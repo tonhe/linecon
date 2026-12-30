@@ -827,6 +827,8 @@ mod tests {
 #[cfg(test)]
 mod forget_tests {
     use super::*;
+    #[cfg(unix)]
+    use crate::test_pipe::hang_up;
 
     fn temp(name: &str) -> PathBuf {
         let dir = std::env::temp_dir().join(format!("linecon-hkf-{}-{name}", std::process::id()));
@@ -1172,7 +1174,7 @@ mod forget_tests {
             ]);
         });
         let found = rx.recv_timeout(std::time::Duration::from_secs(5));
-        drop(pipe);
+        hang_up(pipe, &path);
         reader.join().unwrap();
         assert_eq!(
             found.expect("it waited for the file"),
@@ -1196,11 +1198,12 @@ mod forget_tests {
             let store = store.clone();
             move || store.entries()
         });
-        fs::remove_file(&path).unwrap();
+        let aside = path.with_extension("pipe");
+        fs::rename(&path, &aside).unwrap();
         fs::write(&path, old).unwrap();
         store.store("sw1", 22, "ssh-ed25519", "b");
         pipe.write_all(old.as_bytes()).unwrap();
-        drop(pipe);
+        hang_up(pipe, &aside);
         assert_eq!(
             reader.join().unwrap(),
             [entry("sw1", 22, "ssh-ed25519", "b")]
@@ -1227,7 +1230,8 @@ mod forget_tests {
                 let _ = tx.send(store.entries());
             }
         });
-        fs::remove_file(&path).unwrap();
+        let aside = path.with_extension("pipe");
+        fs::rename(&path, &aside).unwrap();
         fs::write(&path, text).unwrap();
         assert_eq!(store.entries().len(), 1);
         // A second read of this one would wait for good.
@@ -1235,10 +1239,11 @@ mod forget_tests {
         let made = std::process::Command::new("mkfifo").arg(&path).status();
         assert!(made.unwrap().success());
         pipe.write_all(text.as_bytes()).unwrap();
-        drop(pipe);
+        hang_up(pipe, &aside);
         let listed = rx.recv_timeout(std::time::Duration::from_secs(5));
         if listed.is_err() {
-            drop(fs::OpenOptions::new().write(true).open(&path).unwrap());
+            let again = fs::OpenOptions::new().write(true).open(&path).unwrap();
+            hang_up(again, &path);
         }
         reader.join().unwrap();
         assert_eq!(
@@ -1260,11 +1265,12 @@ mod forget_tests {
             let store = store.clone();
             move || store.entries()
         });
-        fs::remove_file(&path).unwrap();
+        let aside = path.with_extension("pipe");
+        fs::rename(&path, &aside).unwrap();
         fs::write(&path, text).unwrap();
         assert_eq!(store.entries().len(), 1);
         pipe.write_all(b"sw1 22 ssh-ed25519 b\n").unwrap();
-        drop(pipe);
+        hang_up(pipe, &aside);
         assert_eq!(
             reader.join().unwrap(),
             [entry("sw1", 22, "ssh-ed25519", "a")]
