@@ -2,17 +2,15 @@
 //! LINECON_SCREENSHOT_DIR to also render PNGs, which needs a GPU or a software
 //! Vulkan driver, and is how the README images are produced.
 
-use std::path::PathBuf;
-
+use crate::app::App;
+use crate::pane::Pending;
 use egui_kittest::kittest::Queryable;
 use egui_kittest::Harness;
 use linecon_config::{ConfigLocation, Id, Mode, Protocol, Target};
 use linecon_engine::algorithms::AlgorithmPolicy;
 use linecon_engine::negotiation::{NegotiationFailure, ServerOffer};
-use linecon_engine::{HostKeyPrompt, Prompt, PromptField};
-
-use crate::app::App;
-use crate::pane::Pending;
+use linecon_engine::{HostKeyPrompt, HostKeyVerdict, Prompt, PromptField};
+use std::path::PathBuf;
 
 const SHOW_VERSION: &[u8] = b"\x1b[1;32mcore-sw1#\x1b[0m show version\r\n\
 Cisco IOS Software, C3750E Software (C3750E-UNIVERSALK9-M), Version 15.2(4)E10\r\n\
@@ -65,6 +63,7 @@ fn target(host: &str) -> Target {
 struct Sample {
     app: App,
     core_sw: Id,
+    bench: Id,
 }
 
 fn sample() -> Sample {
@@ -96,17 +95,22 @@ fn sample() -> Sample {
         },
     )
     .unwrap();
-    c.add_session(
-        None,
-        "Bench console",
-        Target {
-            protocol: Protocol::Serial,
-            line: "/dev/ttyUSB0".into(),
-            ..Default::default()
-        },
-    )
-    .unwrap();
-    Sample { app, core_sw }
+    let bench = c
+        .add_session(
+            None,
+            "Bench console",
+            Target {
+                protocol: Protocol::Serial,
+                line: "/dev/ttyUSB0".into(),
+                ..Default::default()
+            },
+        )
+        .unwrap();
+    Sample {
+        app,
+        core_sw,
+        bench,
+    }
 }
 
 /// Toggled and disabled state of the one menu item whose label starts with
@@ -404,7 +408,8 @@ fn a_host_key_question_names_the_session_and_shows_the_fingerprint() {
     s.app.add_demo_tab("core-sw1", Some(s.core_sw), b"");
     s.app.demo_pending(Pending::HostKey(HostKeyPrompt {
         host: "10.20.0.2".into(),
-        key_type: "ssh-rsa".into(),
+        // PuTTY's own name for it, as the engine hands it over.
+        key_type: "rsa2".into(),
         key: "0x10001,0xabc".into(),
         port: 22,
         description: "The host key is not cached for this server:\n  10.20.0.2 (port 22)\n\
@@ -414,12 +419,13 @@ fn a_host_key_question_names_the_session_and_shows_the_fingerprint() {
         known_types: Vec::new(),
         changed: false,
         forgotten: false,
+        unread: false,
     }));
     let mut h = harness(s.app);
     h.run_steps(3);
     h.get_by_label("New host key for core-sw1 (10.20.0.2)");
     h.get_by_label_contains("first connection to this host");
-    h.get_by_label("ssh-rsa");
+    h.get_by_label("RSA");
     h.get_by_label("SHA256:Qm1t9V0mB2Xk7eQe1n3Y");
     // The engine's own text is kept, folded away.
     assert!(h.query_by_label_contains("no guarantee").is_none());
@@ -466,6 +472,7 @@ fn prompts_and_host_keys_appear_as_cards() {
         known_types: Vec::new(),
         changed: false,
         forgotten: false,
+        unread: false,
     }));
     let mut h = harness(s.app);
     h.run_steps(3);
@@ -503,6 +510,7 @@ fn two_panes_asking_for_a_host_key_at_once_do_not_clash() {
             known_types: Vec::new(),
             changed: false,
             forgotten: false,
+            unread: false,
         })
     });
     let mut h = harness(s.app);
@@ -2543,6 +2551,7 @@ fn cancelling_after_a_failed_key_passphrase_keeps_the_old_one() {
         Some("old")
     );
 }
+
 /// A secret store that refuses every write.
 #[derive(Default)]
 struct ReadOnlyStore;
@@ -2608,6 +2617,53 @@ fn enter_answers_the_password_prompt() {
     assert!(
         h.state().focused_pending_is_none(),
         "Enter did not answer the prompt"
+    );
+}
+
+/// An Enter that arrives with the question is held back; the next one answers (#800).
+#[test]
+fn an_enter_pressed_as_the_password_prompt_appears_keeps_what_was_typed() {
+    let mut s = sample();
+    s.app.add_demo_tab("core-sw1", Some(s.core_sw), b"");
+    // Each queued event takes a step, so short steps keep the typing inside the first moment.
+    let mut h = Harness::builder()
+        .with_size(egui::vec2(1180.0, 720.0))
+        .with_step_dt(0.05)
+        .build_ui_state(|ui, app: &mut App| app.show(ui), s.app);
+    h.run_steps(3);
+    h.state_mut().demo_pending(Pending::Prompt(Prompt {
+        name: None,
+        instruction: None,
+        from_server: false,
+        error: None,
+        fields: vec![PromptField {
+            text: "admin@sw1's password: ".into(),
+            echo: false,
+            hover: None,
+        }],
+    }));
+    h.run_steps(1);
+    let typed = |h: &Harness<'_, App>| {
+        h.get_by_role(egui::accesskit::Role::PasswordInput)
+            .value()
+            .map_or(0, |value| value.chars().count())
+    };
+    h.event(egui::Event::Text("secret".into()));
+    h.key_press(egui::Key::Enter);
+    h.run_steps(1);
+    assert!(
+        !h.state().focused_pending_is_none(),
+        "an Enter in the first moment answered the prompt"
+    );
+    assert_eq!(typed(&h), 6, "the typed password left the field");
+
+    h.run_steps(12);
+    assert!(!h.state().focused_pending_is_none());
+    h.key_press(egui::Key::Enter);
+    h.run_steps(2);
+    assert!(
+        h.state().focused_pending_is_none(),
+        "a later Enter did not answer the prompt"
     );
 }
 
@@ -3682,6 +3738,7 @@ fn run_until_passwords_settle(h: &mut Harness<'static, App>) {
 }
 
 const CRT_NO_PASSPHRASE: &str = "02:a946feca74f2916b52e36e1458fa1a6647b1af207ac92ee8b3273d4f6e54f8c85d5a0dcd7431cd38b8cab7f85133bddf";
+
 const CRT_WITH_PASSPHRASE: &str = "02:ada4e6e1709568d558ffc67a7cdd4d24b9e7187c7635b2550da50d6e6fb3acc72cd99789db9b703fd3e9daeb65dd161f";
 
 #[test]
@@ -3835,6 +3892,7 @@ fn a_host_known_with_a_different_key_says_so() {
         known_types: vec!["ssh-ed25519".into()],
         changed: false,
         forgotten: false,
+        unread: false,
     }));
     let mut h = harness(s.app);
     h.run_steps(3);
@@ -5467,6 +5525,7 @@ fn host_key_prompt(known_types: Vec<String>, changed: bool) -> HostKeyPrompt {
         known_types,
         changed,
         forgotten: false,
+        unread: false,
     }
 }
 
@@ -5560,6 +5619,7 @@ fn a_changed_certificate_card_warns_and_enter_never_trusts_it() {
 
 /// A key made with ssh-keygen, as PuTTY stores it, and the fingerprint ssh-keygen gives it.
 const ED25519_KEY: &str = "0x2ed6c25c3d564cbff378acc2643f961ada289a2477c656ad17bfa9b4614f6a5a,0x20a7667929119282d116f059fa3097e5f44f6bcbfd81fdb8d9fb9d219dc746d1";
+
 const ED25519_FINGERPRINT: &str = "SHA256:9LDzacnRwJvKZWDJqqrYNKYmVtzR7XQp0mJs+E702vc";
 
 fn remember_keys(app: &App, lines: &str) -> std::path::PathBuf {
@@ -5610,7 +5670,7 @@ fn remembered_host_keys_are_listed_searched_and_forgotten() {
     h.get_by_label("SSH").click();
     h.run_steps(3);
     h.get_by_label("Remembered host keys");
-    h.get_by_label("10.20.0.2:22");
+    wait_for_label(&mut h, "10.20.0.2:22");
     h.get_by_label("edge-rtr1:2222");
     h.get_by_label_contains(ED25519_FINGERPRINT);
     // Where the file is, and a way to it.
@@ -5666,6 +5726,62 @@ fn remembered_host_keys_are_listed_searched_and_forgotten() {
     assert!(h.query_by_label("10.20.0.2:22").is_none());
 }
 
+/// The list is read from a file that can be slow to answer. The window must not wait for it.
+#[cfg(unix)]
+#[test]
+fn the_window_keeps_drawing_while_the_remembered_host_keys_are_read() {
+    use std::io::Write;
+    use std::sync::atomic::{AtomicBool, Ordering};
+
+    let mut app = App::new(location());
+    let path = remember_keys(&app, "");
+    // A pipe: whoever opens it to read waits for somebody to write.
+    std::fs::remove_file(&path).unwrap();
+    let made = std::process::Command::new("mkfifo").arg(&path).status();
+    assert!(made.unwrap().success());
+    // The file answers when the test says so. If the window is waiting for it, the test can't,
+    // so it answers by itself in the end and that is what fails.
+    let (answer, told) = std::sync::mpsc::channel::<()>();
+    let gave_up = std::sync::Arc::new(AtomicBool::new(false));
+    let disk = std::thread::spawn({
+        let (path, gave_up) = (path.clone(), gave_up.clone());
+        move || {
+            if told
+                .recv_timeout(std::time::Duration::from_secs(20))
+                .is_err()
+            {
+                gave_up.store(true, Ordering::SeqCst);
+            }
+            let line = format!("10.20.0.2 22 ssh-ed25519 {ED25519_KEY}\n");
+            let pipe = path.with_extension("pipe");
+            std::fs::rename(&path, &pipe).unwrap();
+            std::fs::write(&path, &line).unwrap();
+            let mut pipe = std::fs::OpenOptions::new().write(true).open(pipe).unwrap();
+            pipe.write_all(line.as_bytes()).unwrap();
+        }
+    });
+
+    app.inspect_root_for_test();
+    let mut h = harness(app);
+    h.run_steps(3);
+    h.get_by_label("SSH").click();
+    h.run_steps(3);
+    assert!(
+        !gave_up.load(Ordering::SeqCst),
+        "the window waited for the known hosts file"
+    );
+    h.get_by_label("Remembered host keys");
+    // Not known yet, so it must not say there are none.
+    h.get_by_label("Reading the known hosts file.");
+    assert!(h
+        .query_by_label("No host keys are remembered yet.")
+        .is_none());
+    answer.send(()).unwrap();
+    disk.join().unwrap();
+    wait_for_label(&mut h, "10.20.0.2:22");
+    assert!(h.query_by_label("Reading the known hosts file.").is_none());
+}
+
 /// A session's SSH settings show the key remembered for its own host, with a way to forget it.
 #[test]
 fn a_session_can_forget_its_own_host_key() {
@@ -5681,6 +5797,7 @@ fn a_session_can_forget_its_own_host_key() {
     // The first is the section; the protocol picker has one too.
     h.get_all_by_label("SSH").next().unwrap().click();
     h.run_steps(3);
+    wait_for_label(&mut h, "Forget host key");
     h.get_by_label_contains(ED25519_FINGERPRINT);
     // Only this session's host.
     assert!(h.query_by_label("10.20.0.3:22").is_none());
@@ -5700,6 +5817,25 @@ fn a_session_can_forget_its_own_host_key() {
     );
 }
 
+/// The connection goes on with the key it was given, so the window has to say it is not kept.
+#[test]
+fn a_host_key_that_could_not_be_saved_is_reported() {
+    use linecon_engine::hostkeys::HostKeyStore;
+    let app = App::new(location());
+    let path = remember_keys(&app, &format!("10.20.0.2 22 ssh-ed25519 {ED25519_KEY}\n"));
+    let store = app.host_key_store_for_test();
+    store.refresh();
+    std::fs::remove_file(&path).unwrap();
+    let mut h = harness(app);
+    h.run_steps(3);
+    let notice = "The host key for 10.20.0.3:22 was not saved";
+    assert!(h.query_by_label_contains(notice).is_none());
+    store.store("10.20.0.3", 22, "ssh-ed25519", "0x1,0x2");
+    h.run_steps(3);
+    assert!(h.query_by_label_contains(notice).is_some());
+    assert!(!path.exists());
+}
+
 /// Forgetting a key waits for the lock other copies of linecon share. The window must not.
 #[test]
 fn the_window_keeps_drawing_while_a_forget_waits_for_the_lock() {
@@ -5711,6 +5847,7 @@ fn the_window_keeps_drawing_while_a_forget_waits_for_the_lock() {
     h.run_steps(3);
     h.get_all_by_label("SSH").next().unwrap().click();
     h.run_steps(3);
+    wait_for_label(&mut h, "Forget host key");
     h.get_by_label("Forget host key").scroll_to_me();
     h.run();
     h.get_by_label("Forget host key").click();
@@ -5746,6 +5883,7 @@ fn a_forget_under_way_is_finished_before_linecon_quits() {
     h.run_steps(3);
     h.get_all_by_label("SSH").next().unwrap().click();
     h.run_steps(3);
+    wait_for_label(&mut h, "Forget host key");
     h.get_by_label("Forget host key").scroll_to_me();
     h.run();
     h.get_by_label("Forget host key").click();
@@ -5774,6 +5912,16 @@ fn wait_for_forget(h: &mut Harness<'_, App>, message: &str) {
     }
 }
 
+/// Waits for something that is read away from the window.
+fn wait_for_label(h: &mut Harness<'_, App>, label: &str) {
+    let end = std::time::Instant::now() + std::time::Duration::from_secs(10);
+    while h.query_all_by_label_contains(label).next().is_none() {
+        assert!(std::time::Instant::now() < end, "never showed {label:?}");
+        std::thread::sleep(std::time::Duration::from_millis(5));
+        h.run_steps(1);
+    }
+}
+
 /// After a forget, the question says why it is asked, and Enter does not trust the key.
 #[test]
 fn a_forgotten_host_is_asked_about_with_cancel_first() {
@@ -5786,6 +5934,24 @@ fn a_forgotten_host_is_asked_about_with_cancel_first() {
     let mut h = harness(s.app);
     h.run_steps(3);
     h.get_by_label("Forgotten host key for core-sw1 (10.20.0.2)");
+    assert!(has_keyboard(&h, "Cancel"));
+    assert!(!has_keyboard(&h, "Trust and remember"));
+}
+
+/// Without the remembered keys nothing says that the host is new, and Enter does not trust it.
+#[test]
+fn a_host_is_not_called_new_when_the_remembered_keys_cannot_be_read() {
+    let mut s = sample();
+    s.app.add_demo_tab("core-sw1", Some(s.core_sw), b"");
+    s.app.demo_pending(Pending::HostKey(HostKeyPrompt {
+        unread: true,
+        ..host_key_prompt(Vec::new(), false)
+    }));
+    let mut h = harness(s.app);
+    h.run_steps(3);
+    h.get_by_label("Unchecked host key for core-sw1 (10.20.0.2)");
+    h.get_by_label_contains("could not be read");
+    assert!(h.query_by_label_contains("first connection").is_none());
     assert!(has_keyboard(&h, "Cancel"));
     assert!(!has_keyboard(&h, "Trust and remember"));
 }
@@ -11500,6 +11666,137 @@ fn the_baud_rate_controls_are_named() {
     assert!(!combos.iter().any(|l| l == "Parity"), "got {combos:?}");
 }
 
+/// The passphrase dialog over a terminal, for a vault that exists unless `new`.
+fn unlock_by_keyboard(new: bool) -> (Harness<'static, App>, ConfigLocation) {
+    use linecon_config::secrets::SecretStore;
+    let place = location();
+    if !new {
+        std::fs::create_dir_all(&place.dir).unwrap();
+        linecon_config::secrets::EncryptedFile::open(&place.secrets_file(), "right")
+            .expect("create")
+            .set("probe", "value")
+            .unwrap();
+    }
+    let mut app = App::new(place.clone());
+    app.add_demo_tab("core-sw1", None, b"");
+    app.set_all_live_for_test();
+    let mut h = harness(app);
+    h.run_steps(4);
+    h.state_mut().open_unlock_for_test();
+    h.run_steps(4);
+    (h, place)
+}
+
+fn press_with(h: &mut Harness<'static, App>, modifiers: egui::Modifiers, key: egui::Key) {
+    h.key_press_modifiers(modifiers, key);
+    h.run_steps(4);
+}
+
+fn focused_name(h: &Harness<'static, App>) -> String {
+    focused_widget(h).map(|f| f.1).unwrap_or_default()
+}
+
+/// Presses Tab (or Shift+Tab) once for each name, and says where the keyboard went.
+fn tab_through(h: &mut Harness<'static, App>, back: bool, steps: usize) -> Vec<String> {
+    let modifiers = if back {
+        egui::Modifiers::SHIFT
+    } else {
+        egui::Modifiers::NONE
+    };
+    (0..steps)
+        .map(|_| {
+            press_with(h, modifiers, egui::Key::Tab);
+            focused_name(h)
+        })
+        .collect()
+}
+
+#[test]
+fn tab_goes_round_the_passphrase_dialog_both_ways() {
+    let (mut h, _) = unlock_by_keyboard(false);
+    assert_eq!(focused_name(&h), "Passphrase");
+    h.event(egui::Event::Text("abc".into()));
+    h.run_steps(2);
+    assert_eq!(
+        tab_through(&mut h, false, 5),
+        [
+            "Show password",
+            "Unlock",
+            "Skip",
+            "Passphrase",
+            "Show password"
+        ]
+    );
+    assert_eq!(
+        tab_through(&mut h, true, 4),
+        ["Passphrase", "Skip", "Unlock", "Show password"]
+    );
+}
+
+#[test]
+fn tab_reaches_both_fields_of_a_new_passphrase() {
+    let (mut h, _) = unlock_by_keyboard(true);
+    assert_eq!(focused_name(&h), "Passphrase");
+    h.event(egui::Event::Text("abc".into()));
+    h.run_steps(2);
+    assert_eq!(
+        tab_through(&mut h, false, 2),
+        ["Show password", "Type it again"]
+    );
+    h.event(egui::Event::Text("abc".into()));
+    h.run_steps(2);
+    assert_eq!(
+        tab_through(&mut h, false, 4),
+        ["Show password", "Set passphrase", "Skip", "Passphrase"]
+    );
+}
+
+#[test]
+fn enter_on_skip_skips_instead_of_unlocking() {
+    let (mut h, _) = unlock_by_keyboard(false);
+    h.event(egui::Event::Text("right".into()));
+    h.run_steps(2);
+    assert_eq!(
+        tab_through(&mut h, false, 3),
+        ["Show password", "Unlock", "Skip"]
+    );
+    press_with(&mut h, egui::Modifiers::NONE, egui::Key::Enter);
+    assert!(h.query_by_label("Skip").is_none(), "the dialog is gone");
+    assert!(
+        h.state().vault_locked_for_test(),
+        "and nothing was unlocked"
+    );
+}
+
+#[test]
+fn a_forgotten_passphrase_can_be_reset_from_the_keyboard() {
+    let (mut h, _) = unlock_by_keyboard(false);
+    h.event(egui::Event::Text("wrong".into()));
+    h.run_steps(2);
+    press_with(&mut h, egui::Modifiers::NONE, egui::Key::Enter);
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(20);
+    while h.state().unlock_error_for_test().is_none() {
+        assert!(std::time::Instant::now() < deadline, "no error shown");
+        h.step();
+        std::thread::sleep(std::time::Duration::from_millis(20));
+    }
+    h.run_steps(4);
+    assert_eq!(focused_name(&h), "Passphrase", "ready to try again");
+    assert_eq!(
+        tab_through(&mut h, false, 2),
+        ["Show password", "Forgot the passphrase?"]
+    );
+    press_with(&mut h, egui::Modifiers::NONE, egui::Key::Enter);
+    assert!(h
+        .query_by_label("Start again with no saved passwords?")
+        .is_some());
+    let seen = tab_through(&mut h, false, 3);
+    assert!(
+        seen.contains(&"Back".to_string()) && seen.contains(&"Remove saved passwords".to_string()),
+        "got {seen:?}"
+    );
+}
+
 /// After a wrong passphrase, "Forgot the passphrase?" offers to start again: the file is
 /// moved aside (kept), no login says it has a saved password, and sessions stay.
 #[test]
@@ -11650,9 +11947,12 @@ fn the_prompt_card_keeps_its_buttons_with_a_banner_in_a_small_window() {
 /// The paste question says which session gets the text, and how many more with broadcast on.
 #[test]
 fn paste_confirmation_names_its_target_and_the_broadcast_panes() {
+    // Panes that are live without dialling: a connecting one is left out of the count, so the
+    // result would depend on how fast a dial fails.
     let mut app = App::new(location());
-    app.quick_open("raw://127.0.0.1:1");
-    app.quick_open("raw://127.0.0.2:1");
+    app.add_demo_tab("core-sw1", None, b"");
+    app.add_demo_tab("core-sw2", None, b"");
+    app.set_all_live_for_test();
     let name = app.tab_title_for_test().unwrap();
     app.ask_paste_for_test("a\nb\nc");
     let mut h = harness(app);
@@ -11673,7 +11973,8 @@ fn a_paste_with_a_pause_goes_a_line_at_a_time_and_can_be_stopped() {
     let sent = |h: &Harness<'_, App>| String::from_utf8(h.state().focused_sent_for_test()).unwrap();
     // Off: everything goes together.
     let mut app = App::new(location());
-    app.quick_open("raw://127.0.0.1:1");
+    app.add_demo_tab("core-sw1", None, b"");
+    app.set_all_live_for_test();
     app.ask_paste_for_test("a\nb\nc");
     let mut h = harness(app);
     h.step();
@@ -11684,7 +11985,8 @@ fn a_paste_with_a_pause_goes_a_line_at_a_time_and_can_be_stopped() {
     // On: the first line now, the rest as they fall due.
     let mut app = App::new(location());
     app.config_mut_for_test().settings.paste_delay_ms = Some(5000);
-    app.quick_open("raw://127.0.0.1:1");
+    app.add_demo_tab("core-sw1", None, b"");
+    app.set_all_live_for_test();
     app.ask_paste_for_test("a\nb\nc\nd");
     let mut h = harness(app);
     h.step();
@@ -11712,7 +12014,8 @@ fn a_paste_with_a_pause_goes_a_line_at_a_time_and_can_be_stopped() {
 fn a_second_paste_waits_behind_the_one_still_going_out() {
     let mut app = App::new(location());
     app.config_mut_for_test().settings.paste_delay_ms = Some(5000);
-    app.quick_open("raw://127.0.0.1:1");
+    app.add_demo_tab("core-sw1", None, b"");
+    app.set_all_live_for_test();
     app.ask_paste_for_test("a\nb\nc\n");
     let mut h = harness(app);
     h.step();
@@ -11738,7 +12041,8 @@ fn a_second_paste_waits_behind_the_one_still_going_out() {
 #[test]
 fn paste_confirmation_of_one_line_says_it_runs_at_once() {
     let mut app = App::new(location());
-    app.quick_open("raw://127.0.0.1:1");
+    app.add_demo_tab("core-sw1", None, b"");
+    app.set_all_live_for_test();
     let name = app.tab_title_for_test().unwrap();
     app.ask_paste_for_test("show version\n");
     let mut h = harness(app);
@@ -11751,7 +12055,8 @@ fn paste_confirmation_of_one_line_says_it_runs_at_once() {
 #[test]
 fn paste_confirmation_names_ctrl_z_and_shows_it() {
     let mut app = App::new(location());
-    app.quick_open("raw://127.0.0.1:1");
+    app.add_demo_tab("core-sw1", None, b"");
+    app.set_all_live_for_test();
     app.ask_paste_for_test("no ip route 0.0.0.0 0.0.0.0\x1a");
     let mut h = harness(app);
     h.step();
@@ -11763,7 +12068,8 @@ fn paste_confirmation_names_ctrl_z_and_shows_it() {
 #[test]
 fn paste_preview_keeps_a_long_line_on_one_row() {
     let mut app = App::new(location());
-    app.quick_open("raw://127.0.0.1:1");
+    app.add_demo_tab("core-sw1", None, b"");
+    app.set_all_live_for_test();
     let long = format!(
         "access-list 101 permit tcp {}",
         "10.1.1.0 0.0.0.255 ".repeat(9)
@@ -11798,6 +12104,7 @@ fn the_host_key_card_fits_a_small_window() {
         known_types: vec!["ssh-rsa".into()],
         changed: true,
         forgotten: false,
+        unread: false,
     }));
     let size = egui::vec2(560.0, 380.0);
     let mut h = Harness::builder()
@@ -13418,6 +13725,7 @@ fn the_file_browser_host_key_question_fits_a_small_window() {
         known_types: Vec::new(),
         changed: false,
         forgotten: false,
+        unread: false,
     }));
     let mut h = Harness::builder()
         .with_size(egui::vec2(560.0, 380.0))
@@ -18816,6 +19124,7 @@ fn shortened_tab_names_still_tell_tabs_apart() {
         );
     }
 }
+
 /// The fixed-width fonts "installed" for the terminal font tests: JetBrains Mono, regular and
 /// bold, standing in for a font on the system.
 fn installed_fonts() -> crate::fonts::SystemFonts {
@@ -19588,6 +19897,115 @@ fn stopping_the_retries_says_so_on_the_card() {
     );
 }
 
+/// Runs frames until a line holding `text` is there. A key file is read off the window's
+/// thread, so what it says under the field takes a moment.
+fn wait_for_line(h: &mut Harness<'static, App>, text: &str) {
+    let started = std::time::Instant::now();
+    while h.query_by_label_contains(text).is_none() {
+        assert!(
+            started.elapsed() < std::time::Duration::from_secs(20),
+            "{text:?} never showed"
+        );
+        std::thread::sleep(std::time::Duration::from_millis(5));
+        h.run_steps(1);
+    }
+}
+
+/// A key file on a share that has stopped answering holds up its own check, not the window.
+#[cfg(unix)]
+#[test]
+fn editing_a_login_does_not_wait_for_its_key_file() {
+    use std::io::Write;
+    use std::sync::atomic::{AtomicBool, Ordering};
+    use std::time::Duration;
+
+    let dir = std::env::temp_dir().join(format!("linecon-keycheck-stuck-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    // A pipe: whoever opens it to read waits for somebody to write.
+    let stuck = dir.join("id");
+    let made = std::process::Command::new("mkfifo").arg(&stuck).status();
+    assert!(made.unwrap().success());
+    // The file arrives when the test says so. If the window is waiting for it, the test can't,
+    // so it arrives by itself in the end and that is what fails.
+    let (arrive, told) = std::sync::mpsc::channel::<()>();
+    let gave_up = std::sync::Arc::new(AtomicBool::new(false));
+    let writer = std::thread::spawn({
+        let (stuck, gave_up) = (stuck.clone(), gave_up.clone());
+        move || {
+            if told.recv_timeout(Duration::from_secs(30)).is_err() {
+                gave_up.store(true, Ordering::SeqCst);
+            }
+            let mut file = std::fs::OpenOptions::new().write(true).open(stuck).unwrap();
+            let _ = file.write_all(b"just some text\n");
+        }
+    });
+
+    let mut h = key_file_form(&stuck.to_string_lossy());
+    assert!(
+        !gave_up.load(Ordering::SeqCst),
+        "the window waited for the key file"
+    );
+    assert!(h.query_by_label_contains("look like").is_none());
+    wait_for_line(&mut h, "Still waiting for this file.");
+
+    // Another path is looked at meanwhile.
+    let login = h.state().config.identities[0].id;
+    let point_at = |h: &mut Harness<'static, App>, path: &std::path::Path| {
+        h.state_mut().config.identity_mut(login).unwrap().key_file =
+            path.to_string_lossy().into_owned();
+        h.run_steps(2);
+    };
+    point_at(&mut h, &dir.join("does-not-exist.ppk"));
+    wait_for_line(&mut h, "No file at this path.");
+
+    // And what the slow one says shows once it has arrived.
+    point_at(&mut h, &stuck);
+    assert!(h.query_by_label_contains("No file at this path.").is_none());
+    assert!(!gave_up.load(Ordering::SeqCst), "the test took too long");
+    arrive.send(()).unwrap();
+    writer.join().unwrap();
+    wait_for_line(
+        &mut h,
+        "This doesn't look like a .ppk or OpenSSH private key.",
+    );
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// The answer about a key file comes while the form is in use, so it must not move the buttons
+/// below it out from under the pointer.
+#[cfg(unix)]
+#[test]
+fn what_is_said_about_a_key_file_does_not_move_the_form() {
+    use std::io::Write;
+
+    let dir = std::env::temp_dir().join(format!("linecon-keycheck-still-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    // A pipe, so there is no answer until the test writes one.
+    let slow = dir.join("id");
+    let made = std::process::Command::new("mkfifo").arg(&slow).status();
+    assert!(made.unwrap().success());
+
+    let mut h = key_file_form(&slow.to_string_lossy());
+    let top = |h: &Harness<'static, App>| h.get_by_label("Delete login").rect().top();
+    assert!(h.query_by_label_contains("look like").is_none());
+    let before = top(&h);
+    std::fs::OpenOptions::new()
+        .write(true)
+        .open(&slow)
+        .unwrap()
+        .write_all(b"just some text\n")
+        .unwrap();
+    wait_for_line(
+        &mut h,
+        "This doesn't look like a .ppk or OpenSSH private key.",
+    );
+    h.run_steps(2);
+    assert_eq!(top(&h), before, "the form moved when the answer came");
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
 #[test]
 fn a_key_file_that_is_missing_or_not_a_key_is_flagged_under_the_field() {
     let dir = std::env::temp_dir().join(format!("linecon-keycheck-{}", std::process::id()));
@@ -19602,11 +20020,26 @@ fn a_key_file_that_is_missing_or_not_a_key_is_flagged_under_the_field() {
     )
     .unwrap();
 
-    let h = key_file_form(&missing.to_string_lossy());
-    h.get_by_label_contains("No file at this path.");
-    let h = key_file_form(&junk.to_string_lossy());
-    h.get_by_label_contains("This doesn't look like a .ppk or OpenSSH private key.");
-    let h = key_file_form(&good.to_string_lossy());
+    let mut h = key_file_form(&missing.to_string_lossy());
+    wait_for_line(&mut h, "No file at this path.");
+    let mut h = key_file_form(&junk.to_string_lossy());
+    wait_for_line(
+        &mut h,
+        "This doesn't look like a .ppk or OpenSSH private key.",
+    );
+    let mut h = key_file_form(&good.to_string_lossy());
+    let started = std::time::Instant::now();
+    while !h
+        .state()
+        .key_file_looked_at_for_test(&good.to_string_lossy())
+    {
+        assert!(
+            started.elapsed() < std::time::Duration::from_secs(20),
+            "the key file was never looked at"
+        );
+        std::thread::sleep(std::time::Duration::from_millis(5));
+        h.run_steps(1);
+    }
     assert!(h.query_by_label_contains("No file at this path.").is_none());
     assert!(h.query_by_label_contains("look like").is_none());
     let h = key_file_form("");
@@ -22019,6 +22452,7 @@ fn the_sidebar_shows_when_asked_for_in_a_narrow_window() {
         "the saved choice changed"
     );
 }
+
 /// Labels of the sidebar rows the sample shows at the start.
 const SAMPLE_TOP_ROWS: [&str; 3] = ["Datacenter", "Branch office", "Bench console"];
 
@@ -23419,6 +23853,200 @@ fn enter_is_left_to_broadcast_peers() {
     );
 }
 
+/// A session holds what it is given while it connects and runs it after login, so
+/// broadcast leaves a connecting pane out.
+#[test]
+fn broadcast_leaves_a_connecting_pane_out() {
+    let mut app = App::new(location());
+    app.add_demo_tab("core-sw1", None, b"");
+    app.split_demo(b"");
+    app.split_demo(b"");
+    let (panes, focused) = app.window_panes_for_test(0)[0].clone();
+    let mut others = panes.into_iter().filter(|id| *id != focused);
+    let (live, connecting) = (others.next().unwrap(), others.next().unwrap());
+    app.set_pane_connecting_for_test(connecting);
+    let mut h = harness(app);
+    h.run_steps(3);
+    h.state_mut()
+        .run_command_for_test(&egui::Context::default(), crate::app::Command::BroadcastAll);
+    h.run_steps(3);
+    h.event(egui::Event::Text("reload".into()));
+    h.run_steps(2);
+    press(&mut h, egui::Key::Enter);
+    h.event(egui::Event::Paste("write erase".into()));
+    h.run_steps(3);
+    let sent = |h: &Harness<'static, App>, id| {
+        String::from_utf8_lossy(&h.state().pane_sent_for_test(id)).into_owned()
+    };
+    assert_eq!(sent(&h, live), "reload\rwrite erase");
+    assert_eq!(sent(&h, connecting), "");
+}
+
+/// A snippet goes to the panes typing would go to.
+#[test]
+fn a_broadcast_snippet_leaves_out_panes_that_are_not_taking_it() {
+    let mut app = App::new(location());
+    app.add_demo_tab("core-sw1", None, b"");
+    for _ in 0..3 {
+        app.split_demo(b"");
+    }
+    let (panes, focused) = app.window_panes_for_test(0)[0].clone();
+    let others: Vec<_> = panes.into_iter().filter(|id| *id != focused).collect();
+    let [live, connecting, asking] = others[..] else {
+        panic!("three other panes");
+    };
+    app.set_pane_connecting_for_test(connecting);
+    app.demo_pending_on(
+        asking,
+        Pending::Prompt(Prompt {
+            name: None,
+            instruction: None,
+            from_server: false,
+            error: None,
+            fields: vec![PromptField {
+                text: "admin@sw1's password: ".into(),
+                echo: false,
+                hover: None,
+            }],
+        }),
+    );
+    let mut h = harness(app);
+    h.run_steps(3);
+    let ctx = egui::Context::default();
+    h.state_mut()
+        .run_command_for_test(&ctx, crate::app::Command::BroadcastAll);
+    h.state_mut()
+        .run_command_for_test(&ctx, crate::app::Command::RunSnippet("reload".into()));
+    let sent = |id| h.state().pane_sent_for_test(id);
+    assert_eq!(sent(focused), b"reload\r");
+    assert_eq!(sent(live), b"reload\r");
+    assert_eq!(sent(connecting), b"");
+    assert_eq!(sent(asking), b"");
+}
+
+/// The rest of a paced paste is not carried over to a pane's next connection.
+#[test]
+fn a_paced_paste_drops_a_pane_that_reconnects_partway() {
+    let mut app = App::new(location());
+    app.config_mut_for_test().settings.paste_delay_ms = Some(5000);
+    // A device that answers, so the reconnected pane stays up and only the new connection can
+    // keep the rest of the paste from it.
+    app.quick_open(&format!("raw://127.0.0.1:{}", silent_device()));
+    app.split_demo(b"");
+    let (panes, focused) = app.window_panes_for_test(0)[0].clone();
+    let peer = panes.into_iter().find(|id| *id != focused).unwrap();
+    app.set_pane_live_for_test(focused);
+    let mut h = harness(app);
+    h.run_steps(3);
+    h.state_mut()
+        .run_command_for_test(&egui::Context::default(), crate::app::Command::BroadcastAll);
+    h.state_mut().set_pane_live_for_test(peer);
+    h.state_mut().ask_paste_for_test("a\nb\nc");
+    h.run_steps(3);
+    h.get_by_label("Paste").click();
+    h.step();
+    assert_eq!(h.state().pane_sent_for_test(peer), b"a\r");
+    // The session drops, comes back and logs in between two lines.
+    h.state_mut().reconnect_pane_for_test(peer);
+    h.state_mut().set_pane_live_for_test(peer);
+    for _ in 0..2 {
+        assert!(h.state_mut().paste_due_now_for_test());
+        h.step();
+    }
+    assert_eq!(h.state().pane_sent_for_test(focused), b"a\rb\rc");
+    assert_eq!(h.state().pane_sent_for_test(peer), b"a\r");
+}
+
+/// Two live panes side by side with broadcast on, and the ids of the focused one and its peer.
+fn broadcasting_pair() -> (
+    Harness<'static, App>,
+    crate::app::PaneId,
+    crate::app::PaneId,
+) {
+    let mut app = App::new(location());
+    app.add_demo_tab("core-sw1", None, b"");
+    app.split_demo_named("core-sw2", b"");
+    app.set_all_live_for_test();
+    let (panes, focused) = app.window_panes_for_test(0)[0].clone();
+    let peer = panes.into_iter().find(|id| *id != focused).unwrap();
+    let mut h = harness(app);
+    h.run_steps(3);
+    h.state_mut()
+        .run_command_for_test(&egui::Context::default(), crate::app::Command::BroadcastAll);
+    h.run_steps(3);
+    (h, focused, peer)
+}
+
+/// A disconnected pane takes nothing, so a paste neither counts nor names it.
+#[test]
+fn a_disconnected_pane_is_not_counted_or_sent_a_paste() {
+    let (mut h, focused, peer) = broadcasting_pair();
+    let name = h.state().tab_title_for_test().unwrap();
+    h.state().set_pane_closed_for_test(peer);
+    h.state_mut().ask_paste_for_test("a\nb\nc");
+    h.run_steps(3);
+    h.get_by_label(&format!("Paste 3 lines into {name}?"));
+    h.get_by_label("Paste").click();
+    h.run_steps(2);
+    assert_eq!(h.state().pane_sent_for_test(focused), b"a\rb\rc");
+    assert_eq!(h.state().pane_sent_for_test(peer), b"");
+}
+
+#[test]
+fn a_paste_from_a_disconnected_pane_says_it_goes_to_the_others() {
+    let (mut h, focused, peer) = broadcasting_pair();
+    let (down, up) = ("core-sw1", "core-sw2");
+    h.state().set_pane_closed_for_test(focused);
+    h.state_mut().ask_paste_for_test("a\nb\nc");
+    h.run_steps(3);
+    h.get_by_label(&format!(
+        "{down} is disconnected. Paste 3 lines into 1 other pane?"
+    ));
+    h.get_by_label(up);
+    h.get_by_label("Paste").click();
+    h.run_steps(2);
+    assert_eq!(h.state().pane_sent_for_test(focused), b"");
+    assert_eq!(h.state().pane_sent_for_test(peer), b"a\rb\rc");
+}
+
+#[test]
+fn a_paste_into_a_disconnected_pane_says_it_goes_nowhere() {
+    let (mut h, focused, peer) = broadcasting_pair();
+    let name = h.state().tab_title_for_test().unwrap();
+    h.state().set_pane_closed_for_test(focused);
+    h.state().set_pane_closed_for_test(peer);
+    // One line, which a live pane would take without asking.
+    h.event(egui::Event::Paste("reload".into()));
+    h.run_steps(3);
+    h.get_by_label(&format!("{name} is disconnected. This paste goes nowhere."));
+    assert!(h.query_by_label("Paste").is_none(), "nothing to confirm");
+    h.get_by_label("OK").click();
+    h.run_steps(2);
+    assert_eq!(h.state().pane_sent_for_test(focused), b"");
+    assert_eq!(h.state().pane_sent_for_test(peer), b"");
+}
+
+/// The lines left of a paced paste are not shown as going to a pane that has dropped.
+#[test]
+fn a_paced_paste_stops_when_nothing_is_left_to_take_it() {
+    let mut app = App::new(location());
+    app.config_mut_for_test().settings.paste_delay_ms = Some(5000);
+    app.add_demo_tab("core-sw1", None, b"");
+    app.set_all_live_for_test();
+    let id = app.window_panes_for_test(0)[0].1;
+    app.ask_paste_for_test("a\nb\nc");
+    let mut h = harness(app);
+    h.run_steps(3);
+    h.get_by_label("Paste").click();
+    h.step();
+    assert!(h.state().paste_in_progress_for_test());
+    h.state().set_pane_closed_for_test(id);
+    assert!(h.state_mut().paste_due_now_for_test());
+    h.step();
+    assert!(!h.state().paste_in_progress_for_test());
+    assert_eq!(h.state().pane_sent_for_test(id), b"a\r");
+}
+
 /// #770: a serial port that would not open is retried the same way, and its card says so.
 #[test]
 fn a_serial_port_that_would_not_open_offers_enter() {
@@ -24206,6 +24834,27 @@ fn a_store_that_never_answers_does_not_cost_a_log_its_end() {
     assert!(took < std::time::Duration::from_secs(8), "{took:?}");
 }
 
+/// A disconnected pane takes nothing, so running a snippet in one says it went nowhere.
+#[test]
+fn a_snippet_run_in_a_disconnected_pane_says_it_was_not_sent() {
+    let mut app = App::new(location());
+    app.add_demo_tab("core-sw1", None, b"");
+    app.set_all_live_for_test();
+    let focused = app.window_panes_for_test(0)[0].1;
+    app.set_pane_closed_for_test(focused);
+    let mut h = harness(app);
+    h.run_steps(3);
+    let run = crate::app::Command::RunSnippet("show version".into());
+    h.state_mut()
+        .run_command_for_test(&egui::Context::default(), run);
+    h.run_steps(2);
+    assert_eq!(
+        h.state().info_for_test(),
+        Some("core-sw1 is disconnected. The snippet was not sent to it.")
+    );
+    h.get_by_label("core-sw1 is disconnected. The snippet was not sent to it.");
+}
+
 /// A bell rung while the window is minimized is answered then, not when it is opened again.
 #[test]
 fn a_bell_rung_while_the_window_is_minimized_still_sounds() {
@@ -24343,4 +24992,1075 @@ fn enter_in_a_torn_off_window_reaches_its_session() {
         );
     }
     assert_eq!(seen, b"ls\t\r");
+}
+
+/// A card's name, what puts it up, and its answers.
+type AnswerCard = (&'static str, fn(&mut App), Vec<&'static str>);
+
+/// Every question and failure card with answers to choose between.
+fn answer_cards() -> Vec<AnswerCard> {
+    let host = vec!["Trust and remember", "Connect once", "Cancel"];
+    vec![
+        (
+            "new host key",
+            |app| app.demo_pending(Pending::HostKey(host_key_prompt(Vec::new(), false))),
+            host.clone(),
+        ),
+        (
+            "changed host key",
+            |app| app.demo_pending(Pending::HostKey(host_key_prompt(Vec::new(), true))),
+            host,
+        ),
+        (
+            "changed certificate",
+            |app| {
+                app.demo_pending(Pending::Cert(cert_decision(
+                    linecon_engine::tls::Reason::Changed,
+                    Some("ef"),
+                )))
+            },
+            vec!["Trust and remember", "Cancel"],
+        ),
+        (
+            "older algorithms",
+            |app| app.demo_failure(failure()),
+            vec!["Allow for this session and retry", "Close"],
+        ),
+    ]
+}
+
+/// The questions a key press can answer. Each is put on the focused pane.
+fn answerable_questions() -> Vec<(&'static str, Pending)> {
+    let field = |text: &str| PromptField {
+        text: text.into(),
+        echo: false,
+        hover: None,
+    };
+    let prompt = |fields| {
+        Pending::Prompt(Prompt {
+            name: None,
+            instruction: None,
+            from_server: false,
+            error: None,
+            fields,
+        })
+    };
+    vec![
+        (
+            "new host key",
+            Pending::HostKey(host_key_prompt(Vec::new(), false)),
+        ),
+        (
+            "changed host key",
+            Pending::HostKey(host_key_prompt(Vec::new(), true)),
+        ),
+        (
+            "new certificate",
+            Pending::Cert(cert_decision(linecon_engine::tls::Reason::Unknown, None)),
+        ),
+        ("password", prompt(vec![field("admin@sw1's password: ")])),
+        (
+            "keyboard-interactive",
+            prompt(vec![field("Passcode: "), field("Token: ")]),
+        ),
+    ]
+}
+
+/// In the smallest window the app allows, the card's text scrolls and every answer stays on
+/// screen, with Details open too. A long session name wraps the heading onto more lines.
+#[test]
+fn card_answers_stay_on_screen_in_the_smallest_window() {
+    let mut off = Vec::new();
+    let long = "distribution-switch-building-42-floor-3-closet-b";
+    for (name, ask, answers) in answer_cards() {
+        for (tab, details) in [
+            ("core-sw1", false),
+            ("core-sw1", true),
+            (long, false),
+            (long, true),
+        ] {
+            let mut s = sample();
+            s.app.add_demo_tab(tab, Some(s.core_sw), b"");
+            ask(&mut s.app);
+            let size = egui::vec2(420.0, 260.0);
+            let mut h = Harness::builder()
+                .with_size(size)
+                .with_pixels_per_point(2.0)
+                .with_max_steps(8)
+                .build_ui_state(|ui, app: &mut App| app.show(ui), s.app);
+            h.run_steps(6);
+            if details {
+                let Some(header) = h.query_by_label("Details") else {
+                    continue;
+                };
+                header.click_accesskit();
+                h.run_steps(20);
+            }
+            screenshot(
+                &mut h,
+                &format!("small-{}-{details}-{}", name.replace(' ', "-"), tab.len()),
+            );
+            let window = egui::Rect::from_min_size(egui::Pos2::ZERO, size);
+            for answer in &answers {
+                let rect = h.get_by_label(answer).rect();
+                if !window.contains_rect(rect) {
+                    off.push(format!(
+                        "{name}, {tab}, details {details}: {answer} ends at y {}",
+                        rect.max.y
+                    ));
+                }
+            }
+        }
+    }
+    assert!(off.is_empty(), "off screen:\n{}", off.join("\n"));
+}
+
+/// Tab from a card's last answer goes back to its first, not out of the card.
+#[test]
+fn tab_stays_among_a_cards_answers() {
+    for (name, ask, answers) in answer_cards() {
+        let mut s = sample();
+        s.app.add_demo_tab("core-sw1", Some(s.core_sw), b"");
+        ask(&mut s.app);
+        let mut h = harness(s.app);
+        h.run_steps(3);
+        let last = *answers.last().unwrap();
+        off_tab_row(&h, egui_kittest::kittest::By::new().label(last)).focus();
+        h.run_steps(2);
+        assert!(has_keyboard(&h, last), "{name}");
+        for answer in answers.iter().chain([&answers[0]]) {
+            h.key_press(egui::Key::Tab);
+            h.run_steps(2);
+            assert!(has_keyboard(&h, answer), "{name}: Tab to {answer}");
+        }
+        // Round to the last answer again, and one back from it.
+        for _ in 1..answers.len() {
+            h.key_press(egui::Key::Tab);
+            h.run_steps(2);
+        }
+        assert!(has_keyboard(&h, last), "{name}: round to {last}");
+        h.key_press_modifiers(egui::Modifiers::SHIFT, egui::Key::Tab);
+        h.run_steps(2);
+        let before = answers[answers.len() - 2];
+        assert!(has_keyboard(&h, before), "{name}: Shift+Tab to {before}");
+    }
+}
+
+/// A key still down sends more presses. Two seconds of them, past any settling time.
+fn keep_holding(h: &mut Harness<'static, App>, key: egui::Key) {
+    for _ in 0..8 {
+        h.key_down(key);
+        h.run_steps(1);
+    }
+}
+
+fn assert_unanswered(h: &Harness<'static, App>, context: &str) {
+    assert!(
+        !h.state().focused_pending_is_none(),
+        "{context}: the question was answered"
+    );
+    assert_eq!(h.state().focused_verdicts_for_test(), [], "{context}");
+}
+
+#[test]
+fn a_key_held_through_a_reconnect_answers_no_question() {
+    for key in [egui::Key::Enter, egui::Key::Space] {
+        for (what, question) in answerable_questions() {
+            // The held key reconnects for real, so it dials something that stays quiet: a
+            // connection that fails takes the question down with it.
+            let mut app = App::new(location());
+            let mut quiet = target("127.0.0.1");
+            quiet.port = Some(silent_device());
+            let id = app.config.add_session(None, "edge-fw", quiet).unwrap();
+            app.open_saved_for_test(id);
+            app.demo_closed_reason("Connection timed out");
+            let mut h = harness(app);
+            h.run_steps(3);
+            h.key_down(key);
+            h.run_steps(1);
+            h.state_mut().demo_pending(question);
+            keep_holding(&mut h, key);
+            assert_unanswered(&h, &format!("{what}, {key:?}"));
+        }
+    }
+}
+
+/// The same from each place where Enter opens a session.
+#[test]
+fn the_enter_that_opens_a_session_answers_no_question() {
+    let held = |mut h: Harness<'static, App>, from: &str, question: Pending| {
+        h.key_down(egui::Key::Enter);
+        h.run_steps(2);
+        assert_eq!(h.state().tab_count_for_test(), 1, "{from}: nothing opened");
+        h.state_mut().demo_pending(question);
+        keep_holding(&mut h, egui::Key::Enter);
+        assert_unanswered(&h, from);
+    };
+    for (what, question) in answerable_questions() {
+        // The connection finder.
+        let mut s = sample();
+        s.app
+            .config
+            .add_session(None, "edge-fw", target("127.0.0.1"))
+            .unwrap();
+        s.app.open_connection_finder_with("edge-fw");
+        let mut h = harness(s.app);
+        h.run_steps(3);
+        held(h, &format!("finder, {what}"), question.clone());
+
+        // Quick connect.
+        let mut h = harness(App::new(location()));
+        h.run_steps(3);
+        h.get_by_role(egui::accesskit::Role::TextInput).focus();
+        h.run_steps(2);
+        h.get_by_role(egui::accesskit::Role::TextInput)
+            .type_text(&format!("raw://127.0.0.1:{}", silent_device()));
+        h.run_steps(1);
+        held(h, &format!("quick connect, {what}"), question.clone());
+
+        // The session manager.
+        let mut h = harness(sample().app);
+        h.run_steps(2);
+        h.key_press_modifiers(app_shortcut(), egui::Key::O);
+        h.run_steps(3);
+        h.event(egui::Event::Text("core-sw".into()));
+        h.run_steps(3);
+        h.key_press(egui::Key::ArrowDown);
+        h.run_steps(3);
+        held(h, &format!("session manager, {what}"), question.clone());
+
+        // The sidebar.
+        let (app, _, name) = open_focus_app();
+        let mut h = harness(app);
+        h.run();
+        h.get_by_label(name).click();
+        h.run();
+        held(h, &format!("sidebar, {what}"), question);
+    }
+}
+
+/// Someone typing at the terminal as a question appears did not mean it for the question.
+/// Once the card has been up a moment, a new press answers as before.
+#[test]
+fn a_question_takes_keys_only_once_it_has_been_up_a_moment() {
+    for (what, question) in answerable_questions() {
+        let mut s = sample();
+        s.app.add_demo_tab("core-sw1", Some(s.core_sw), b"");
+        let mut h = harness(s.app);
+        h.run_steps(3);
+        h.state_mut().demo_pending(question);
+        h.run_steps(1);
+        h.key_press(egui::Key::Enter);
+        h.run_steps(1);
+        assert_unanswered(&h, what);
+
+        h.run_steps(3);
+        assert_unanswered(&h, what);
+        if what.ends_with("host key") || what == "new certificate" {
+            h.key_press(egui::Key::Enter);
+            h.run_steps(2);
+            assert!(h.state().focused_pending_is_none(), "{what}: not answered");
+            let expected = match what {
+                "new host key" => vec![HostKeyVerdict::AcceptAndStore],
+                "changed host key" => vec![HostKeyVerdict::Reject],
+                _ => Vec::new(),
+            };
+            assert_eq!(h.state().focused_verdicts_for_test(), expected, "{what}");
+        }
+    }
+}
+
+/// The weak-algorithm card has no default button, so a held key finds nothing to press.
+#[test]
+fn a_held_key_does_not_allow_older_algorithms() {
+    for key in [egui::Key::Enter, egui::Key::Space] {
+        let mut s = sample();
+        s.app.add_demo_tab("core-sw1", Some(s.core_sw), b"");
+        s.app.demo_closed_reason("Connection timed out");
+        let mut h = harness(s.app);
+        h.run_steps(3);
+        h.key_down(key);
+        h.run_steps(1);
+        h.state_mut().demo_failure(NegotiationFailure {
+            reason: "Couldn't agree on a key exchange algorithm".into(),
+            offer: None,
+            allowed_kex: Vec::new(),
+            allowed_ciphers: Vec::new(),
+            allowed_macs: Vec::new(),
+            allowed_host_keys: Vec::new(),
+        });
+        keep_holding(&mut h, key);
+        assert!(
+            h.query_by_label("Allow for this session and retry")
+                .is_some(),
+            "{key:?}"
+        );
+    }
+}
+
+/// The file panel asks the same questions, and follows the same rule. Its card takes the
+/// keyboard only when nothing else has it, as after a click on an empty part of the panel.
+#[test]
+fn a_held_key_does_not_answer_the_file_browsers_host_key_question() {
+    use crate::sftp_pane::{Question, SftpPane};
+    for key in [egui::Key::Enter, egui::Key::Space] {
+        let mut h = files_harness();
+        h.key_down(key);
+        h.run_steps(1);
+        let pane = SftpPane::demo("/home/netops", Vec::new());
+        let state = pane.state.clone();
+        state.lock().unwrap().question =
+            Some(Question::HostKey(host_key_prompt(Vec::new(), false)));
+        h.state_mut().demo_files(pane);
+        let focused = h.ctx.memory(|m| m.focused());
+        if let Some(focused) = focused {
+            h.ctx.memory_mut(|m| m.surrender_focus(focused));
+        }
+        keep_holding(&mut h, key);
+        assert!(state.lock().unwrap().question.is_some(), "{key:?}");
+        assert!(has_keyboard(&h, "Trust and remember"), "{key:?}");
+
+        // Let go and press again, and it answers as before.
+        h.key_up(key);
+        h.run_steps(1);
+        h.key_press(key);
+        h.run_steps(2);
+        assert!(state.lock().unwrap().question.is_none(), "{key:?}");
+    }
+}
+
+/// Holding the keys back from a question takes nothing from the terminal beside it.
+#[test]
+fn a_new_question_takes_no_enter_from_the_terminal_beside_it() {
+    let mut s = sample();
+    s.app.add_demo_tab("core-sw1", Some(s.core_sw), b"");
+    let asking = s.app.focused_pane_for_test().unwrap();
+    s.app.split_demo(b"");
+    let mut h = harness(s.app);
+    h.run_steps(3);
+    // The right half, which is drawn after the pane that asks.
+    let pos = egui::pos2(1000.0, 400.0);
+    h.hover_at(pos);
+    h.drag_at(pos);
+    h.drop_at(pos);
+    h.run_steps(3);
+    let typing = h.state().focused_pane_for_test().unwrap();
+    assert_ne!(asking, typing);
+    h.state_mut()
+        .demo_pending_on(asking, Pending::HostKey(host_key_prompt(Vec::new(), false)));
+    h.run_steps(1);
+    h.key_press(egui::Key::Enter);
+    h.run_steps(2);
+    assert_eq!(h.state().focused_sent_for_test(), b"\r");
+    assert!(!h.state().pane_pending_is_none_for_test(asking));
+}
+
+/// What runs past the settings dialog's right edge, a line each.
+fn past_the_settings_edge(h: &Harness<'static, App>, title: &str) -> Vec<String> {
+    use egui::accesskit::Role;
+    use egui_kittest::kittest::{By, NodeT};
+    let right = h.get_by_label("Done").rect().right();
+    h.get(By::new().role(Role::Dialog).label(title))
+        .query_all(By::new().predicate(|_| true))
+        .filter(|n| {
+            let node = n.accesskit_node();
+            !matches!(node.role(), Role::TextRun | Role::Unknown)
+                && node.bounding_box().is_some()
+                && !matches!(node.role(), Role::GenericContainer)
+        })
+        .filter_map(|n| {
+            let rect = n.rect();
+            let node = n.accesskit_node();
+            let name = node.label().or_else(|| node.value()).unwrap_or_default();
+            (rect.right() > right + 1.0)
+                .then(|| format!("{:?} {name:?} ends at x {}", node.role(), rect.right()))
+        })
+        .collect()
+}
+
+/// In the smallest window the app allows, no setting or login field runs off the side of the
+/// settings dialog, where it could not be read or clicked.
+#[test]
+fn settings_fit_across_the_smallest_window() {
+    let mut off = Vec::new();
+    // Global settings, an SSH session, and a serial one for its device field.
+    for (target, title) in ["global", "core-sw1", "Bench console"].into_iter().zip([
+        "Global settings",
+        "core-sw1 settings",
+        "Bench console settings",
+    ]) {
+        let root = target == "global";
+        let mut s = sample();
+        match target {
+            "global" => s.app.inspect_root_for_test(),
+            "core-sw1" => s.app.inspect(s.core_sw),
+            _ => s.app.inspect(s.bench),
+        }
+        let mut h = Harness::builder()
+            .with_size(egui::vec2(420.0, 260.0))
+            .with_pixels_per_point(2.0)
+            .with_max_steps(8)
+            .build_ui_state(|ui, app: &mut App| app.show(ui), s.app);
+        h.run_steps(6);
+        // Every list item: `section_names` leaves out the ones scrolled out of sight.
+        let sections: Vec<String> = {
+            use egui::accesskit::Role;
+            use egui_kittest::kittest::{By, NodeT};
+            h.get(By::new().role(Role::Dialog).label(title))
+                .query_all(By::new().role(Role::ListItem))
+                .filter_map(|n| n.accesskit_node().label())
+                .collect()
+        };
+        let expected = if root { 7 } else { 4 };
+        assert_eq!(sections.len(), expected, "{sections:?}");
+        for section in sections {
+            h.get(
+                egui_kittest::kittest::By::new()
+                    .label(&section)
+                    .role(egui::accesskit::Role::ListItem),
+            )
+            .click_accesskit();
+            h.run_steps(6);
+            screenshot(&mut h, &format!("fit-{target}-{section}"));
+            for line in past_the_settings_edge(&h, title) {
+                off.push(format!("{title}, {section}: {line}"));
+            }
+            if section == "Connection" && target != "Bench console" {
+                h.get_by_label("Add login").click_accesskit();
+                h.run_steps(6);
+                screenshot(&mut h, &format!("fit-{target}-new-login"));
+                for line in past_the_settings_edge(&h, title) {
+                    off.push(format!("{title}, new login: {line}"));
+                }
+            }
+        }
+    }
+    assert!(off.is_empty(), "off the side:\n{}", off.join("\n"));
+}
+
+fn tab_press(h: &mut Harness<'static, App>, modifiers: egui::Modifiers, key: egui::Key) {
+    h.key_press_modifiers(modifiers, key);
+    h.run_steps(4);
+}
+
+/// What a screen reader calls the widget with the keyboard.
+fn keyboard_name(h: &Harness<'static, App>) -> String {
+    use egui_kittest::kittest::NodeT;
+    h.query_all(egui_kittest::kittest::By::new().predicate(|n| n.is_focused()))
+        .next()
+        .and_then(|n| n.accesskit_node().label())
+        .unwrap_or_default()
+}
+
+/// The widget with the keyboard, and whether all of it can be seen.
+fn focus_in_view(h: &Harness<'static, App>) -> Option<(egui::Rect, bool)> {
+    let id = h.ctx.memory(|m| m.focused())?;
+    let response = h.ctx.read_response(id)?;
+    let seen = response.interact_rect.height() >= response.rect.height() - 1.0
+        && h.ctx
+            .content_rect()
+            .contains_rect(response.rect.shrink(1.0));
+    Some((response.rect, seen))
+}
+
+/// Goes through the settings by keyboard and says which stops were left out of sight.
+fn stops_out_of_sight(h: &mut Harness<'static, App>, modifiers: egui::Modifiers) -> Vec<String> {
+    let mut hidden = Vec::new();
+    for _ in 0..60 {
+        tab_press(h, modifiers, egui::Key::Tab);
+        if let Some((rect, false)) = focus_in_view(h) {
+            hidden.push(format!("{} at {rect:?}", keyboard_name(h)));
+        }
+    }
+    hidden
+}
+
+/// Tab and Shift+Tab scroll the settings to what they land on, at the usual size and at 200%.
+#[test]
+fn the_settings_scroll_to_where_the_keyboard_goes() {
+    for size in [egui::vec2(1180.0, 720.0), egui::vec2(590.0, 360.0)] {
+        for modifiers in [egui::Modifiers::NONE, egui::Modifiers::SHIFT] {
+            let app = sample().app;
+            let core_sw = session_named(&app, "core-sw1").unwrap();
+            let mut h = open_sheet_on(Some(core_sw));
+            h.set_size(size);
+            h.run_steps(3);
+            let hidden = stops_out_of_sight(&mut h, modifiers);
+            assert!(hidden.is_empty(), "{size:?} {modifiers:?}: {hidden:#?}");
+        }
+    }
+}
+
+/// The same for the new session form, which scrolls in a short window.
+#[test]
+fn the_new_session_form_scrolls_to_where_the_keyboard_goes() {
+    for modifiers in [egui::Modifiers::NONE, egui::Modifiers::SHIFT] {
+        let mut h = harness(sample().app);
+        h.set_size(egui::vec2(590.0, 360.0));
+        h.run_steps(3);
+        open_new_session(&mut h);
+        h.get_by_label("New session");
+        let hidden = stops_out_of_sight(&mut h, modifiers);
+        assert!(hidden.is_empty(), "{modifiers:?}: {hidden:#?}");
+    }
+}
+
+/// Only a move of the keyboard scrolls: the wheel can leave the focused control behind, and
+/// a click on a control half out of sight leaves it where it is.
+#[test]
+fn the_settings_stay_put_for_the_wheel_and_the_mouse() {
+    let app = sample().app;
+    let core_sw = session_named(&app, "core-sw1").unwrap();
+    let mut h = open_sheet_on(Some(core_sw));
+    h.set_size(egui::vec2(590.0, 360.0));
+    h.run_steps(3);
+    let host = |h: &Harness<'static, App>| h.get_by_label("Host").rect();
+    let top = host(&h).top();
+    tab_press(&mut h, egui::Modifiers::NONE, egui::Key::Tab);
+    tab_press(&mut h, egui::Modifiers::SHIFT, egui::Key::Tab);
+    h.hover_at(egui::pos2(350.0, 180.0));
+    h.event(egui::Event::MouseWheel {
+        unit: egui::MouseWheelUnit::Point,
+        delta: egui::vec2(0.0, -200.0),
+        phase: egui::TouchPhase::Move,
+        source: egui::MouseWheelSource::Unknown,
+        modifiers: egui::Modifiers::NONE,
+    });
+    h.run_steps(20);
+    assert!(host(&h).top() < top - 100.0, "the wheel was undone");
+}
+
+/// A click gives a control the keyboard too, and must not move it from under the pointer.
+#[test]
+fn a_click_on_a_control_half_out_of_sight_does_not_move_it() {
+    let app = sample().app;
+    let core_sw = session_named(&app, "core-sw1").unwrap();
+    let mut h = open_sheet_on(Some(core_sw));
+    h.set_size(egui::vec2(590.0, 360.0));
+    h.run_steps(3);
+    let host = |h: &Harness<'static, App>| h.get_by_label("Host").rect();
+    // Wheel the field until its middle is on the bottom edge of the settings.
+    let edge = h.get_by_label("Done").rect().top() - 16.0;
+    h.hover_at(egui::pos2(350.0, 180.0));
+    h.event(egui::Event::MouseWheel {
+        unit: egui::MouseWheelUnit::Point,
+        delta: egui::vec2(0.0, edge - host(&h).center().y),
+        phase: egui::TouchPhase::Move,
+        source: egui::MouseWheelSource::Unknown,
+        modifiers: egui::Modifiers::NONE,
+    });
+    h.run_steps(30);
+    let before = host(&h);
+    let at = egui::pos2(before.center().x, before.top() + 3.0);
+    h.hover_at(at);
+    h.run_steps(2);
+    for pressed in [true, false] {
+        h.event(egui::Event::PointerButton {
+            pos: at,
+            button: egui::PointerButton::Primary,
+            pressed,
+            modifiers: egui::Modifiers::NONE,
+        });
+        h.run_steps(3);
+    }
+    h.run_steps(20);
+    let id = h
+        .ctx
+        .memory(|m| m.focused())
+        .expect("the field was clicked");
+    let held = h.ctx.read_response(id).unwrap();
+    assert!(held.interact_rect != held.rect, "the field was not cut off");
+    assert_eq!(host(&h), before);
+}
+
+/// Key types are named as `ssh-keygen -l` names them, not by PuTTY's names, and ECDSA keeps
+/// its size, so two curves do not read as one type.
+#[test]
+fn a_different_key_type_is_named_as_ssh_keygen_names_it() {
+    for (known, offered, warning, label) in [
+        (
+            vec!["rsa2".to_string(), "dss".to_string()],
+            "ssh-ed25519",
+            "trusted its RSA, DSA key before, and it is now offering ED25519.",
+            "ED25519",
+        ),
+        (
+            vec!["ecdsa-sha2-nistp256".to_string()],
+            "ecdsa-sha2-nistp384",
+            "trusted its ECDSA 256 key before, and it is now offering ECDSA 384.",
+            "ECDSA 384",
+        ),
+        (
+            vec!["ssh-ed25519".to_string()],
+            "ecdsa-sha2-nistp521",
+            "trusted its ED25519 key before, and it is now offering ECDSA 521.",
+            "ECDSA 521",
+        ),
+    ] {
+        let mut s = sample();
+        s.app.add_demo_tab("core-sw1", Some(s.core_sw), b"");
+        let mut prompt = host_key_prompt(known, false);
+        prompt.key_type = offered.into();
+        s.app.demo_pending(Pending::HostKey(prompt));
+        let mut h = harness(s.app);
+        h.run_steps(3);
+        h.get_by_label_contains(warning);
+        h.get_by_label(label);
+    }
+}
+
+/// The remembered keys in Settings go by the same names as the host key question, and the
+/// search finds a key by that name or by SSH's.
+#[test]
+fn remembered_host_keys_are_named_and_searched_by_type() {
+    let app = App::new(location());
+    remember_keys(
+        &app,
+        &format!(
+            "sw-rsa 22 rsa2 0x10001,0xabc\nsw-ed 22 ssh-ed25519 {ED25519_KEY}\n\
+             sw-ec 22 ecdsa-sha2-nistp384 nistp384,0x1,0x2\n"
+        ),
+    );
+    let mut app = app;
+    app.inspect_root_for_test();
+    let mut h = harness(app);
+    h.run_steps(3);
+    h.get_by_label("SSH").click();
+    h.run_steps(3);
+    h.get_by_label_contains("RSA SHA256:");
+    h.get_by_label_contains("ED25519 SHA256:");
+    h.get_by_label_contains("ECDSA 384 ");
+    assert!(h.query_by_label_contains("ssh-ed25519 SHA256:").is_none());
+
+    h.get_by_label("Search host keys").focus();
+    h.run_steps(1);
+    for (needle, host) in [
+        ("ssh-rsa", "sw-rsa:22"),
+        ("RSA", "sw-rsa:22"),
+        ("ssh-ed25519", "sw-ed:22"),
+        ("ed25519", "sw-ed:22"),
+        ("ecdsa 384", "sw-ec:22"),
+        ("nistp384", "sw-ec:22"),
+    ] {
+        h.state_mut().host_key_search_for_test(needle);
+        h.run_steps(3);
+        h.get_by_label(host);
+        assert_eq!(h.get_all_by_label("Forget").count(), 1, "{needle}");
+    }
+}
+
+/// Enter held in a snippet's command keeps adding lines: the sheet asks nothing, so a
+/// repeated key is only typing there.
+#[test]
+fn a_held_enter_keeps_adding_lines_to_a_snippet() {
+    let mut h = snippets_harness(&["a"]);
+    h.get_by_role(egui::accesskit::Role::MultilineTextInput)
+        .focus();
+    h.run_steps(3);
+    let lines = |h: &Harness<'static, App>| h.state().config.snippets[0].text.matches('\n').count();
+    assert_eq!(lines(&h), 0);
+    let held = egui::Event::Key {
+        key: egui::Key::Enter,
+        physical_key: None,
+        pressed: true,
+        repeat: false,
+        modifiers: egui::Modifiers::NONE,
+    };
+    // Pressed once, then three repeats from the key staying down.
+    for _ in 0..4 {
+        h.event(held.clone());
+        h.run_steps(2);
+    }
+    assert_eq!(lines(&h), 4);
+}
+
+/// Enter held since before the settings opened presses nothing in them.
+#[test]
+fn a_held_enter_does_nothing_in_a_sheet_that_just_opened() {
+    let app = sample().app;
+    let session = session_named(&app, "core-sw1").unwrap();
+    let held = egui::Event::Key {
+        key: egui::Key::Enter,
+        physical_key: None,
+        pressed: true,
+        repeat: false,
+        modifiers: egui::Modifiers::NONE,
+    };
+    let mut h = harness(app);
+    h.run_steps(3);
+    h.event(held.clone());
+    h.run_steps(2);
+    h.state_mut().inspect(session);
+    h.run_steps(4);
+    for _ in 0..3 {
+        h.event(held.clone());
+        h.run_steps(2);
+    }
+    assert!(
+        h.state().sheet_open_for_test(),
+        "a held key closed the sheet"
+    );
+    assert_eq!(h.state().pane_count(), 0, "a held key connected");
+}
+
+/// From the answer a question opens on, Tab goes through every part of it in reading order
+/// and comes back round, and Shift+Tab goes the other way.
+fn goes_round(h: &mut Harness<'static, App>, opens_on: &str, order: &[&str]) {
+    h.run_steps(4);
+    assert_eq!(focused_name(h), opens_on, "opens on");
+    let at = order.iter().position(|n| *n == opens_on).unwrap();
+    let round = |step: usize| order[(at + step) % order.len()];
+    let steps = 2 * order.len();
+    let forward: Vec<&str> = (1..=steps).map(round).collect();
+    assert_eq!(tab_through(h, false, steps), forward, "Tab");
+    let back: Vec<&str> = (1..=steps).map(|n| round(steps - n)).collect();
+    assert_eq!(tab_through(h, true, steps), back, "Shift+Tab");
+}
+
+/// The two buttons of a question, left to right: the order differs on Windows.
+fn answer_and_cancel(answer: &'static str, cancel: &'static str) -> [&'static str; 2] {
+    if cfg!(windows) {
+        [answer, cancel]
+    } else {
+        [cancel, answer]
+    }
+}
+
+fn close_question() -> Harness<'static, App> {
+    let mut h = harness(connected_pair());
+    h.run_steps(3);
+    let ctx = h.ctx.clone();
+    h.state_mut()
+        .run_command_for_test(&ctx, crate::app::Command::ClosePane);
+    h.run_steps(3);
+    assert!(h.state().close_ask_pending_for_test());
+    h
+}
+
+#[test]
+fn tab_goes_round_the_close_question_and_enter_does_what_has_the_keyboard() {
+    let [left, right] = answer_and_cancel("Close", "Cancel");
+    // The buttons are laid out from the right edge, and Tab takes them in that order.
+    let order = ["Don't ask again", right, left];
+    let mut h = close_question();
+    goes_round(&mut h, "Cancel", &order);
+
+    // On the box, Enter ticks it and the question stays.
+    while focused_name(&h) != "Don't ask again" {
+        press_with(&mut h, egui::Modifiers::NONE, egui::Key::Tab);
+    }
+    press_with(&mut h, egui::Modifiers::NONE, egui::Key::Enter);
+    assert!(h.state().close_ask_pending_for_test());
+    while focused_name(&h) != "Close" {
+        press_with(&mut h, egui::Modifiers::NONE, egui::Key::Tab);
+    }
+    press_with(&mut h, egui::Modifiers::NONE, egui::Key::Enter);
+    assert!(!h.state().close_ask_pending_for_test());
+    assert!(h.state().config.skip_close_confirm);
+}
+
+#[test]
+fn tab_goes_round_the_delete_question() {
+    let mut s = sample();
+    let count = s.app.config.nodes.len();
+    s.app.ask_delete_first_folder();
+    let mut h = harness(s.app);
+    goes_round(&mut h, "Keep", &answer_and_cancel("Delete", "Keep"));
+    press_with(&mut h, egui::Modifiers::NONE, egui::Key::Tab);
+    assert_eq!(focused_name(&h), "Delete");
+    press_with(&mut h, egui::Modifiers::NONE, egui::Key::Enter);
+    assert_eq!(h.state().config.nodes.len(), count - 1);
+}
+
+#[test]
+fn tab_goes_round_the_connect_all_question() {
+    let mut s = sample();
+    let big = s.app.config.add_folder(None, "Big").unwrap();
+    for n in 0..11 {
+        s.app
+            .config
+            .add_session(Some(big), &format!("big-{n}"), target("10.99.0.1"))
+            .unwrap();
+    }
+    let mut h = harness(s.app);
+    h.run_steps(3);
+    h.get_by_label("Big").click_secondary();
+    h.run_steps(2);
+    h.get_by_label("Connect all").click();
+    h.run_steps(3);
+    goes_round(&mut h, "Cancel", &answer_and_cancel("Open", "Cancel"));
+}
+
+#[test]
+fn tab_goes_round_the_forget_host_key_question() {
+    let mut s = sample();
+    remember_keys(&s.app, &format!("10.20.0.2 22 ssh-ed25519 {ED25519_KEY}\n"));
+    s.app.inspect(s.core_sw);
+    let mut h = harness(s.app);
+    h.run_steps(3);
+    h.get_all_by_label("SSH").next().unwrap().click();
+    h.run_steps(3);
+    h.get_by_label("Forget host key").scroll_to_me();
+    h.run();
+    h.get_by_label("Forget host key").click();
+    h.run_steps(3);
+    goes_round(&mut h, "Cancel", &["Forget key", "Cancel"]);
+}
+
+#[test]
+fn tab_goes_round_the_delete_login_question() {
+    let (app, _) = app_with_used_login();
+    let mut h = harness(app);
+    h.run_steps(3);
+    choose_section(&mut h, "Logins");
+    h.get_by_label_contains("ops \u{b7} ").click();
+    h.run_steps(3);
+    h.get_by_label("Delete login").scroll_to_me();
+    h.run_steps(3);
+    h.get_by_label("Delete login").click();
+    h.run_steps(3);
+    goes_round(&mut h, "Cancel", &["Delete", "Cancel"]);
+}
+
+#[test]
+fn tab_goes_round_the_unsaved_password_question() {
+    let mut h = typed_password_form();
+    h.get_by_label("Done").click();
+    h.run_steps(3);
+    goes_round(&mut h, "Save", &["Save", "Don't save", "Cancel"]);
+}
+
+#[test]
+fn tab_goes_round_the_import_again_question() {
+    let file = import_twice_file("tab", "Host sw7\n  HostName 10.7.7.7\n");
+    let mut app = App::new(location());
+    app.import_for_test(&file);
+    app.import_for_test(&file);
+    let mut h = harness(app);
+    goes_round(
+        &mut h,
+        "Skip existing",
+        &["Skip existing", "Import as copies", "Cancel"],
+    );
+    let _ = std::fs::remove_dir_all(file.parent().unwrap());
+}
+
+#[test]
+fn tab_goes_round_the_unsaved_settings_question() {
+    let (app, _place) = app_that_cannot_save();
+    let mut h = harness(app);
+    h.run_steps(2);
+    ask_to_close_window(&mut h);
+    assert!(h.state().unsaved_ask_pending_for_test());
+    h.run_steps(4);
+    // The field is read out by what is in it, which depends on where the test runs.
+    assert_eq!(focused_name(&h), "Try again");
+    press_with(&mut h, egui::Modifiers::SHIFT, egui::Key::Tab);
+    let path = focused_name(&h);
+    assert!(path.ends_with(".toml"), "{path}");
+    press_with(&mut h, egui::Modifiers::NONE, egui::Key::Tab);
+    goes_round(
+        &mut h,
+        "Try again",
+        &[&path, "Try again", "Save a copy", "Quit anyway", "Cancel"],
+    );
+}
+
+/// Enter held down since before the question opened repeats, and the repeats are not an
+/// answer. A fresh press is.
+#[test]
+fn a_held_enter_does_not_answer_a_question() {
+    let held = egui::Event::Key {
+        key: egui::Key::Enter,
+        physical_key: None,
+        pressed: true,
+        repeat: false,
+        modifiers: egui::Modifiers::NONE,
+    };
+    // Skipping is the default here, and it imports: a session that is not in the app yet.
+    let file = import_twice_file("held", "Host sw7\n  HostName 10.7.7.7\n");
+    let mut app = App::new(location());
+    app.import_for_test(&file);
+    std::fs::write(
+        &file,
+        "Host sw7\n  HostName 10.7.7.7\nHost sw9\n  HostName 10.7.7.9\n",
+    )
+    .unwrap();
+    let mut h = harness(app);
+    h.run_steps(3);
+    h.event(held.clone());
+    h.run_steps(2);
+    h.state_mut().import_for_test(&file);
+    h.run_steps(4);
+    assert_eq!(focused_name(&h), "Skip existing");
+    // Still down, so this one is a repeat.
+    h.event(held);
+    h.run_steps(3);
+    assert_eq!(import_folders(h.state()).len(), 1, "a held key answered");
+    h.key_up(egui::Key::Enter);
+    h.run_steps(2);
+    press_with(&mut h, egui::Modifiers::NONE, egui::Key::Enter);
+    assert_eq!(import_folders(h.state()).len(), 2);
+    let _ = std::fs::remove_dir_all(file.parent().unwrap());
+}
+
+#[test]
+fn the_unsaved_question_keeps_keys_from_the_session_behind_it() {
+    let (mut app, _place) = app_that_cannot_save();
+    app.add_demo_tab("lab-sw9", None, b"switch# ");
+    let mut h = harness(app);
+    h.run_steps(3);
+    ask_to_close_window(&mut h);
+    // The open session is asked about first.
+    h.get_by_role_and_label(egui::accesskit::Role::Button, "Quit")
+        .click();
+    h.run_steps(3);
+    assert!(h.state().unsaved_ask_pending_for_test());
+    let before = h.state().focused_sent_for_test().len();
+
+    // Tab to a button, then click on the question's own text: none of its buttons holds
+    // the keyboard after that.
+    h.key_press(egui::Key::Tab);
+    h.run_steps(3);
+    h.get_by_label_contains("could not be saved").click();
+    h.event(egui::Event::Text("x".into()));
+    h.run_steps(1);
+    h.event(egui::Event::Text("reload".into()));
+    h.run_steps(3);
+    h.event(egui::Event::Paste("write erase".into()));
+    h.run_steps(3);
+    let sent = h.state().focused_sent_for_test()[before..].to_vec();
+    assert_eq!(String::from_utf8_lossy(&sent), "");
+
+    // Nor do the program's own shortcuts act under it.
+    h.key_press_modifiers(app_shortcut(), egui::Key::K);
+    h.run_steps(3);
+    assert!(!h.state().palette_open_for_test());
+    assert!(h.state().unsaved_ask_pending_for_test());
+}
+
+/// The search bar's widgets, left to right.
+const SEARCH_BAR: [&str; 6] = [
+    "Search scrollback",
+    "Aa",
+    ".*",
+    "Previous match (Shift+Enter)",
+    "Next match (Enter)",
+    "Close search (Esc)",
+];
+
+fn open_search() -> Harness<'static, App> {
+    let mut h = harness(App::new(location()));
+    h.run_steps(3);
+    h.state_mut().add_demo_tab("s", None, b"up\r\nup\r\n");
+    h.run_steps(3);
+    let ctx = h.ctx.clone();
+    h.state_mut()
+        .run_command_for_test(&ctx, crate::app::Command::Search);
+    h.run_steps(3);
+    h
+}
+
+fn search_bar_key(h: &mut Harness<'static, App>, modifiers: egui::Modifiers, key: egui::Key) {
+    h.key_press_modifiers(modifiers, key);
+    h.run_steps(4);
+}
+
+fn search_bar_focus(h: &Harness<'static, App>) -> String {
+    use egui_kittest::kittest::NodeT;
+    h.query_all(egui_kittest::kittest::By::new().predicate(|n| n.is_focused()))
+        .next()
+        .and_then(|n| n.accesskit_node().label())
+        .unwrap_or_default()
+}
+
+#[test]
+fn tab_walks_the_search_bar_from_left_to_right() {
+    let mut h = open_search();
+    assert_eq!(search_bar_focus(&h), SEARCH_BAR[0]);
+    for name in &SEARCH_BAR[1..] {
+        search_bar_key(&mut h, egui::Modifiers::NONE, egui::Key::Tab);
+        assert_eq!(search_bar_focus(&h), *name);
+    }
+    for name in SEARCH_BAR[..5].iter().rev() {
+        search_bar_key(&mut h, egui::Modifiers::SHIFT, egui::Key::Tab);
+        assert_eq!(search_bar_focus(&h), *name);
+    }
+}
+
+#[test]
+fn the_search_bar_lies_in_one_row_in_the_order_it_is_walked() {
+    let mut h = open_search();
+    for found in [true, false] {
+        if !found {
+            h.state_mut().search_for_test("zzz");
+            h.run_steps(3);
+            h.get_by_label("No matches");
+        }
+        for pair in SEARCH_BAR.windows(2) {
+            let (left, right) = (
+                h.get_by_label(pair[0]).rect(),
+                h.get_by_label(pair[1]).rect(),
+            );
+            assert!(left.right() <= right.left(), "{pair:?}: {left:?} {right:?}");
+            assert!((left.center().y - right.center().y).abs() < 1.0, "{pair:?}");
+        }
+    }
+}
+
+#[test]
+fn escape_on_any_part_of_the_search_bar_closes_it() {
+    for name in SEARCH_BAR {
+        let mut h = open_search();
+        // Forwards, and failing that backwards, so this holds whatever the Tab order is.
+        for modifiers in [egui::Modifiers::NONE, egui::Modifiers::SHIFT] {
+            for _ in 0..SEARCH_BAR.len() {
+                if search_bar_focus(&h) == name {
+                    break;
+                }
+                search_bar_key(&mut h, modifiers, egui::Key::Tab);
+            }
+            if search_bar_focus(&h) == name {
+                break;
+            }
+            h = open_search();
+        }
+        assert_eq!(search_bar_focus(&h), name);
+        search_bar_key(&mut h, egui::Modifiers::NONE, egui::Key::Escape);
+        assert!(!h.state().search_open_for_test(), "Esc on {name}");
+        assert!(h.state().focused_sent_for_test().is_empty(), "{name}");
+        h.key_press(egui::Key::A);
+        h.event(egui::Event::Text("a".into()));
+        h.run_steps(3);
+        assert_eq!(h.state().focused_sent_for_test(), b"a", "after {name}");
+    }
+}
+
+#[test]
+fn every_tab_stop_in_the_sidebar_is_a_control_with_a_name() {
+    use egui_kittest::kittest::NodeT;
+    for (what, app) in [
+        ("with sessions", sample().app),
+        ("with none", App::new(location())),
+    ] {
+        let mut h = harness(app);
+        h.run_steps(3);
+        let mut reached_the_end = false;
+        // Forwards from the menu bar to the handle on the sidebar's edge.
+        for _ in 0..40 {
+            h.key_press(egui::Key::Tab);
+            h.run_steps(4);
+            let name = h
+                .query_all(egui_kittest::kittest::By::new().predicate(|n| n.is_focused()))
+                .next()
+                .and_then(|n| n.accesskit_node().label())
+                .unwrap_or_default();
+            assert!(!name.is_empty(), "{what}: Tab stopped on nothing");
+            if name == "Resize panel" {
+                reached_the_end = true;
+                break;
+            }
+        }
+        assert!(reached_the_end, "{what}: Tab did not get past the sidebar");
+    }
 }
