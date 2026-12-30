@@ -7,7 +7,7 @@
 
 - Global settings has a gear button beside "+" in the sidebar (tooltip with the shortcut), and is no longer in the "+" menu, which now opens beside the button so it does not cover the quick connect field. The File menu item is named Global settings… like the button, palette and panel; macOS keeps Settings… (#139).
 
-- In light themes faint text (the shortcut beside a menu item, a field's hint, small notes) reaches 4.5 to 1 on panels, menus and fields, and still looks fainter than a label. Dark themes are unchanged.
+- Faint text (the shortcut beside a menu item, a field's hint, small notes) reaches 4.5 to 1 on panels, menus and fields in every bundled theme, and still looks fainter than a label. A theme whose faint text already reads that well keeps it.
 - Keyword highlighting reaches 4.5 to 1 against the terminal background on every bundled theme: a colour that is too faint is darkened (light themes) or lightened (dark themes), keeping its hue. The device's own colours are untouched (#142).
 - In light themes our own text colours reach 4.5 to 1 on buttons and on the selected row, and the scrollback thumb and the current search match stand out from the terminal. The themes' own terminal colours are unchanged. (#812)
 - In dark themes muted text reaches 4.5 to 1 on buttons and on the selected row, and the scrollback thumb stands out from the terminal (3 to 1, or 4.5 while scrolled back). (#816)
