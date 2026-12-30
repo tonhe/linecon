@@ -2,15 +2,15 @@
 //! LINECON_SCREENSHOT_DIR to also render PNGs, which needs a GPU or a software
 //! Vulkan driver, and is how the README images are produced.
 
-use std::path::PathBuf;
+use crate::app::App;
+use crate::pane::Pending;
 use egui_kittest::kittest::Queryable;
 use egui_kittest::Harness;
 use linecon_config::{ConfigLocation, Id, Mode, Protocol, Target};
 use linecon_engine::algorithms::AlgorithmPolicy;
 use linecon_engine::negotiation::{NegotiationFailure, ServerOffer};
 use linecon_engine::{HostKeyPrompt, HostKeyVerdict, Prompt, PromptField};
-use crate::app::App;
-use crate::pane::Pending;
+use std::path::PathBuf;
 
 const SHOW_VERSION: &[u8] = b"\x1b[1;32mcore-sw1#\x1b[0m show version\r\n\
 Cisco IOS Software, C3750E Software (C3750E-UNIVERSALK9-M), Version 15.2(4)E10\r\n\
