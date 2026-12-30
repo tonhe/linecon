@@ -232,6 +232,7 @@
 - An update notice has Skip this version. Checks at startup stop offering that version, but a newer one is still offered, and so is the skipped one when you choose Check for updates (#155).
 - Choosing Later on a ready update leaves Restart to Update at the right of the menu bar, or at the top of the app menu on macOS. It and Check for Updates bring back the ready card instead of checking again (#156).
 - An update offer has a What's new link to the release notes. It, and Open download page while Update is on offer, leave the offer open (#159).
+- The window opens even when the settings folder is on a drive that does not answer. After two seconds it says which folder it is waiting for, and the sessions appear as soon as the drive answers. The window's size and place are not remembered for that run (#882).
 - Global settings has "Check for updates when linecon0 starts". Ticking or unticking it also answers the first run question, which now says the choice can be changed there (#157).
 - The first start after an update shows "Updated to linecon0 X" with a What's new link to that version's release notes (#774). It closes with Close or on its own after 20 seconds, and does not come back (#160).
 - On Windows, the update's old `linecon.exe.old` is removed once the old program has closed, instead of staying until the next start (#7).

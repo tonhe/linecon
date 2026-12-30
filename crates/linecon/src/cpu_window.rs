@@ -12,7 +12,7 @@ use winit::event::WindowEvent;
 use winit::event_loop::{ActiveEventLoop, ControlFlow, EventLoop, EventLoopProxy};
 use winit::window::{Window, WindowId};
 
-use crate::app::App;
+use crate::app::startup::Opening;
 use crate::cpu_paint::Painter;
 
 /// What wakes the event loop besides the window: egui asking for a frame later, or a
@@ -43,7 +43,7 @@ struct Open {
 }
 
 struct Runner {
-    app: App,
+    app: Opening,
     ctx: egui::Context,
     builder: egui::ViewportBuilder,
     proxy: EventLoopProxy<Wake>,
@@ -57,7 +57,7 @@ struct Runner {
     smoke: Option<Smoke>,
     frames: u32,
     error: Option<String>,
-    /// Where the window's size and place are kept between runs.
+    /// Where the window's size and place are kept between runs. `None` when they are not.
     place_file: Option<std::path::PathBuf>,
     placed: Option<WindowSettings>,
     /// Size and place before maximizing, to come back to.
@@ -359,7 +359,7 @@ impl ApplicationHandler<Wake> for Runner {
 }
 
 pub fn run(
-    mut app: App,
+    mut app: Opening,
     builder: egui::ViewportBuilder,
     smoke: Option<Smoke>,
     place_file: Option<std::path::PathBuf>,
@@ -375,8 +375,10 @@ pub fn run(
     ctx.set_request_repaint_callback(move |info| {
         let _ = wake.send_event(Wake::Repaint(info.delay));
     });
-    app.set_software_rendering(&ctx);
-    app.set_renderer_info("Drawn by the processor, as this computer has no GPU".to_string());
+    app.when_ready(|app| {
+        app.set_software_rendering();
+        app.set_renderer_info("Drawn by the processor, as this computer has no GPU".to_string());
+    });
     let mut runner = Runner {
         app,
         ctx,

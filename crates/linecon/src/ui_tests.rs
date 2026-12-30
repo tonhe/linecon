@@ -21076,8 +21076,10 @@ fn smoke_test_keeps_drawing_while_its_window_is_hidden() {
     let place = location();
     std::fs::create_dir_all(&place.dir).unwrap();
     let file = place.dir.join("smoke.txt");
+    let startup = crate::app::startup::Startup::begin(location(), Vec::new());
+    assert!(startup.wait(None));
     let mut smoke = crate::SmokeTest {
-        app: App::new(location()),
+        app: crate::app::startup::Opening::new(startup),
         file: file.clone(),
         renderer: eframe::Renderer::Glow,
         frames: 0,
