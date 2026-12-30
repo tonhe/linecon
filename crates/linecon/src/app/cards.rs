@@ -764,7 +764,15 @@ fn serial_open_card(
     ui.label(RichText::new(system_text).color(chrome.muted).size(12.0));
     ui.add_space(6.0);
     ui.horizontal_wrapped(|ui| {
-        if ui.button("Try again").clicked() {
+        // egui names a button by its place in the row, and the ports come and go. Each button
+        // gets a number of its own, so the keyboard never passes from one to another.
+        let mut next = 0_usize;
+        let mut button = |ui: &mut Ui, number: usize, text: &str| {
+            ui.skip_ahead_auto_ids(number.wrapping_sub(next));
+            next = number.wrapping_add(1);
+            ui.button(text).clicked()
+        };
+        if button(ui, 0, "Try again") {
             action = CardAction::Reconnect;
         }
         if open.problem == OpenProblem::Missing {
@@ -773,12 +781,13 @@ fn serial_open_card(
                 .filter(|p| p.name != open.port)
                 .take(3)
             {
-                if ui.button(format!("Use {} instead", port.name)).clicked() {
+                let number = egui::Id::new(&port.name).value() as usize;
+                if button(ui, number, &format!("Use {} instead", port.name)) {
                     action = CardAction::UseSerialPort(port.name);
                 }
             }
         }
-        if ui.button("Close").clicked() {
+        if button(ui, 1, "Close") {
             action = CardAction::Close;
         }
     });

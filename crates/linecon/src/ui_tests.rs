@@ -14530,6 +14530,40 @@ fn a_missing_serial_port_says_so_and_offers_the_others() {
     );
 }
 
+/// Plugging an adapter in, or pulling one out, moves "Close" along the row. The keyboard stays with
+/// the button it was on, and a button that has gone hands it to none of the others.
+#[test]
+fn the_serial_card_keeps_the_keyboard_on_its_button_when_the_ports_change() {
+    let one = || Some(vec![port("/dev/ttyUSB1", "FTDI, /dev/ttyUSB1")]);
+    crate::serial_ports::set_ports_for_test(Some(Vec::new()));
+    let mut s = sample();
+    closed_serial_tab(
+        &mut s.app,
+        "unable to open connection: Opening serial port '/dev/ttyUSB7': No such file or directory",
+    );
+    let mut h = harness(s.app);
+    h.run_steps(3);
+    h.get_by_label("Close").focus();
+    h.run_steps(2);
+    assert_eq!(focused_name(&h), "Close");
+
+    crate::serial_ports::set_ports_for_test(one());
+    h.run_steps(3);
+    h.get_by_label("Use /dev/ttyUSB1 instead");
+    assert_eq!(focused_name(&h), "Close", "a port appeared");
+
+    h.get_by_label("Use /dev/ttyUSB1 instead").focus();
+    h.run_steps(2);
+    crate::serial_ports::set_ports_for_test(Some(vec![port("/dev/ttyUSB2", "FTDI, /dev/ttyUSB2")]));
+    h.run_steps(3);
+    let now = focused_name(&h);
+    assert_ne!(
+        now, "Use /dev/ttyUSB2 instead",
+        "another port took its place"
+    );
+    assert_ne!(now, "Close", "the port went");
+}
+
 #[test]
 fn a_serial_port_without_access_or_in_use_says_what_to_do() {
     crate::serial_ports::set_ports_for_test(Some(Vec::new()));
