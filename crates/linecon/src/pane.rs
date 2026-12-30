@@ -106,6 +106,9 @@ pub fn is_key_passphrase_prompt(prompt: &Prompt) -> bool {
             && !prompt.fields[0].echo)
 }
 
+/// A key file that takes no longer than this to read is not worth a message.
+const SAY_KEY_WAIT_AFTER: Duration = Duration::from_millis(500);
+
 const KEY_PROMPT_NAME: &str = "SSH key passphrase";
 
 /// Said when a typed passphrase does not open the key.
@@ -472,6 +475,8 @@ pub struct Pane {
     waiting_on_lookup: Option<(u64, Settings)>,
     /// The connection to make once its key file is ready.
     waiting_on_key: Option<(u64, Settings)>,
+    /// When the wait for that key file began.
+    key_wait_began: Instant,
     /// The public key pin of the certificate the user just chose to trust, used for the one
     /// connection that follows so that exactly that certificate is the one accepted.
     trusted_pin: Option<String>,
@@ -506,6 +511,7 @@ impl Pane {
             lookup_generation: 0,
             waiting_on_lookup: None,
             waiting_on_key: None,
+            key_wait_began: Instant::now(),
             trusted_pin: None,
             look_up: system_look_up,
         };
@@ -537,6 +543,7 @@ impl Pane {
             lookup_generation: 0,
             waiting_on_lookup: None,
             waiting_on_key: None,
+            key_wait_began: Instant::now(),
             trusted_pin: None,
             look_up: system_look_up,
         }
@@ -754,6 +761,7 @@ impl Pane {
     fn prepare_key(&mut self, path: String, settings: Settings) {
         let generation = self.lookup_generation;
         self.waiting_on_key = Some((generation, settings));
+        self.key_wait_began = Instant::now();
         let typed = self.shared.key_passphrase.lock().unwrap().clone();
         // The one saved with the login, unless it has already failed.
         let saved = if self.shared.saved_key_failed.load(Ordering::SeqCst) {
@@ -792,6 +800,28 @@ impl Pane {
             drop(done);
             repaint();
         });
+    }
+
+    /// What the session is held up by, once its key file has kept it waiting long enough to
+    /// notice. A file that is read at once is never mentioned, since that would only flicker.
+    /// The saved passphrase is fetched in the same wait, so this doesn't claim to be reading.
+    pub fn slow_key(&self) -> Option<String> {
+        let (_, settings) = self.waiting_on_key.as_ref()?;
+        if self.key_wait_began.elapsed() < SAY_KEY_WAIT_AFTER {
+            return None;
+        }
+        let path = std::path::Path::new(settings.get("PublicKeyFile")?);
+        let name = path.file_name().unwrap_or(path.as_os_str());
+        Some(format!(
+            "Getting the key file {} ready\u{2026}",
+            name.to_string_lossy()
+        ))
+    }
+
+    /// How long until `slow_key` has something to say, if it is still waiting and hasn't yet.
+    pub fn slow_key_in(&self) -> Option<Duration> {
+        self.waiting_on_key.as_ref()?;
+        SAY_KEY_WAIT_AFTER.checked_sub(self.key_wait_began.elapsed())
     }
 
     /// Picks up a key file that is ready: connects with it, asks for its passphrase, or says
