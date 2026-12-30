@@ -616,6 +616,28 @@ pub(super) fn prompt_card(
     action
 }
 
+/// What a session waits for before it can connect, along the bottom of its pane where the
+/// disconnected bar would be. There is nothing on it to press, and it leaves the keyboard alone.
+fn waiting_bar(ui: &mut Ui, rect: Rect, says: String, chrome: &Chrome) {
+    let height = ui.spacing().interact_size.y + 8.0;
+    let top = (rect.bottom() - height).max(rect.top());
+    let mut child = ui.new_child(
+        UiBuilder::new()
+            .max_rect(Rect::from_min_max(pos2(rect.left(), top), rect.max))
+            .layout(egui::Layout::top_down(Align::Min)),
+    );
+    Frame::new()
+        .fill(chrome.raised)
+        .stroke(Stroke::new(1.0, chrome.border))
+        .inner_margin(Margin::symmetric(8, 3))
+        .show(&mut child, |ui| {
+            ui.set_width(rect.width() - 18.0);
+            ui.set_min_height(ui.spacing().interact_size.y);
+            let says = RichText::new(says).color(chrome.text);
+            ui.add(egui::Label::new(says).truncate().selectable(false));
+        });
+}
+
 /// The pane's status, with an ended session's reason in the plain words of its card, cut
 /// short for a tab's name and the hovers. PuTTY's own wording stays on the card.
 pub(super) fn plain_status(pane: &crate::pane::Pane) -> Status {
@@ -768,8 +790,9 @@ fn serial_open_card(
             action = CardAction::Reconnect;
         }
         if open.problem == OpenProblem::Missing {
-            for port in crate::serial_ports::list_ports()
+            for port in crate::serial_ports::list_ports(ui.ctx())
                 .into_iter()
+                .flatten()
                 .filter(|p| p.name != open.port)
                 .take(3)
             {
@@ -808,6 +831,10 @@ impl App {
         let Some(entry) = self.panes.get(&id) else {
             return;
         };
+        if let Some(says) = entry.pane.slow_key() {
+            waiting_bar(ui, rect, says, chrome);
+            return;
+        }
         let asking = entry.pane.shared.pending.lock().unwrap().is_some();
         let visible = asking || matches!(entry.pane.status(), Status::Closed { .. });
         if !visible {
@@ -859,7 +886,13 @@ impl App {
             self.sheet_prompts.push((id, card_rect));
             return;
         }
-        let mut child = ui.new_child(UiBuilder::new().max_rect(card_rect));
+        // An id of its own: a strip appearing above the panes adds widgets before this one,
+        // and ids counted from them would move the keyboard from one answer to another.
+        let mut child = ui.new_child(
+            UiBuilder::new()
+                .max_rect(card_rect)
+                .scope_id(egui::Id::unique("linecon-card").with(id)),
+        );
         child.set_max_width(wide);
         self.card_contents(&mut child, id, wide, chrome);
     }
@@ -919,10 +952,12 @@ impl App {
             .data(|d| d.get_temp(height_id))
             .unwrap_or_else(|| ui.spacing().interact_size.y + 8.0);
         let top = (rect.bottom() - before).max(rect.top());
+        // Its own id, as for the cards.
         let mut child = ui.new_child(
             UiBuilder::new()
                 .max_rect(Rect::from_min_max(pos2(rect.left(), top), rect.max))
-                .layout(egui::Layout::top_down(Align::Min)),
+                .layout(egui::Layout::top_down(Align::Min))
+                .scope_id(height_id.with("ui")),
         );
         // A reason of more than one row gets rows of its own above the buttons, and scrolls
         // if it is taller than the pane has room for.

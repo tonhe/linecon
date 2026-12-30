@@ -9,7 +9,9 @@ pub mod certs;
 mod engine;
 pub mod hostkeys;
 mod key_lookup;
+mod key_read;
 mod key_save;
+mod lookup;
 pub mod negotiation;
 pub mod private_files;
 pub mod relay;
@@ -20,7 +22,7 @@ pub mod tls;
 pub use linecon_putty_sys::{PUTTY_COMMIT, VERSION};
 
 pub use engine::{
-    convert_key, key_format, random_pool_live, set_hostkey_store, stall_for_test, Event,
-    HostKeyPrompt, HostKeyVerdict, KeyConvertError, KeyFormat, OpenError, Prompt, PromptField,
-    RecvError, Session, Special,
+    agent_limits_for_test, convert_key, key_format, key_read_limit_for_test, key_reads_held,
+    random_pool_live, set_hostkey_store, stall_for_test, Event, HostKeyPrompt, HostKeyVerdict,
+    KeyConvertError, KeyFormat, OpenError, Prompt, PromptField, RecvError, Session, Special,
 };

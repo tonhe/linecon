@@ -18,6 +18,7 @@ accept, skip or later), with the test feed in its environment, prints PASS and F
 exits 0 when every check passed.
 
 usage: python3 tests/update/self_update.py [--case NAME]... [--keep] [--skip-build OLD NEW]
+                                 [--versions OLD NEW]
                                            [--window-driver SCRIPT]
 
 Prints one summary line, and the failing case's reports on failure. Exits 0 when every case
@@ -43,6 +44,7 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parents[2]
 OLD = "0.0.1-alpha.1"
 NEW = "0.0.1-alpha.2"
+TARGET = ROOT / os.environ.get("CARGO_TARGET_DIR", "target")
 MARKER = "(update-test-feed)"
 UPDATE_WAIT = 300
 START_WAIT = 180
@@ -119,7 +121,7 @@ def build(version, dest):
     )
     dest.mkdir(parents=True)
     for name in program_names():
-        shutil.copy2(ROOT / "target" / "release" / name, dest / name)
+        shutil.copy2(TARGET / "release" / name, dest / name)
     check_build(dest, version)
 
 
@@ -251,7 +253,7 @@ def serve(releases):
                     [
                         {
                             "draft": False,
-                            "prerelease": True,
+                            "prerelease": "-" in NEW,
                             "html_url": f"https://github.com/tonhe/linecon/releases/tag/v{NEW}",
                             "assets": [
                                 {"name": name, "browser_download_url": f"{base}/{name}"}
@@ -532,12 +534,16 @@ def refused(case, old, guard, line, message):
 
 
 def main():
+    global OLD, NEW
     parser = argparse.ArgumentParser(description=__doc__.split("\n\n")[0])
     parser.add_argument("--case", action="append", choices=ALL_CASES, help="run only this case")
     parser.add_argument("--window-driver", help="the script that clicks the update strip")
     parser.add_argument("--keep", action="store_true", help="keep the scratch folder")
     parser.add_argument("--skip-build", nargs=2, metavar=("OLD", "NEW"), help="use these builds")
+    parser.add_argument("--versions", nargs=2, metavar=("OLD", "NEW"), help="update from and to these")
     args = parser.parse_args()
+    if args.versions:
+        OLD, NEW = args.versions
 
     os_name, arch = "?", "?"
     started = []

@@ -336,6 +336,32 @@ unsafe extern "C" fn hostkey_store(
     store.store(&host, port, &keytype, &key);
 }
 
+unsafe extern "C" fn lookup_start(
+    _ctx: *mut c_void,
+    id: u64,
+    host: *const c_char,
+    family: c_int,
+) -> c_int {
+    crate::lookup::start(id, CStr::from_ptr(host).to_owned(), family) as c_int
+}
+
+unsafe extern "C" fn lookup_cancel(_ctx: *mut c_void, id: u64) {
+    crate::lookup::cancel(id);
+}
+
+unsafe extern "C" fn key_read_start(
+    _ctx: *mut c_void,
+    id: u64,
+    path: *const c_char,
+    read: *mut sys::lc_key_read,
+) {
+    crate::key_read::start_for_login(id, CStr::from_ptr(path), read);
+}
+
+unsafe extern "C" fn key_read_cancel(_ctx: *mut c_void, id: u64) {
+    crate::key_read::cancel_for_login(id);
+}
+
 fn engine() -> &'static Arc<EngineShared> {
     ENGINE.get_or_init(|| {
         let shared = Arc::new(EngineShared {
@@ -352,6 +378,10 @@ fn engine() -> &'static Arc<EngineShared> {
                     on_drain,
                     hostkey_check,
                     hostkey_store,
+                    lookup_start,
+                    lookup_cancel,
+                    key_read_start,
+                    key_read_cancel,
                     ctx: state as *mut c_void,
                 };
                 let status = unsafe { sys::lc_engine_init(&callbacks) };
@@ -363,6 +393,11 @@ fn engine() -> &'static Arc<EngineShared> {
         ready_rx.recv().expect("engine thread died during startup");
         shared
     })
+}
+
+/// Runs something on the engine thread that needs none of its state.
+pub(crate) fn run_on_engine(task: impl FnOnce() + Send + 'static) {
+    post(Box::new(move |_| task()));
 }
 
 fn post(cmd: Command) {
@@ -407,12 +442,41 @@ pub fn stall_for_test(time: Duration) {
     let _ = on_engine(move || std::thread::sleep(time));
 }
 
-/// Says whether this key file is one PuTTY has to have converted.
+/// How long the SSH agent may take to accept a request, to list its keys and to do anything
+/// else. `None` goes back to the usual limits. For tests.
+#[doc(hidden)]
+pub fn agent_limits_for_test(limits: Option<[Duration; 3]>) {
+    let [send, list, answer] = limits
+        .unwrap_or_default()
+        .map(|limit| limit.as_millis() as c_int);
+    on_engine(move || unsafe { sys::lc_agent_limits(send, list, answer) });
+}
+
+/// How long anything waits for a key file. None for the usual time. For tests.
+#[doc(hidden)]
+pub fn key_read_limit_for_test(limit: Option<Duration>) {
+    crate::key_read::set_test_limit(limit);
+    let ms = limit.map_or(0, |limit| limit.as_millis() as c_int);
+    let _ = on_engine(move || unsafe { sys::lc_key_read_limit(ms) });
+}
+
+/// How many key files are in memory, or on their way there. For tests.
+#[doc(hidden)]
+pub fn key_reads_held() -> usize {
+    unsafe { sys::lc_key_reads_held() as usize }
+}
+
+/// Says whether this key file is one PuTTY has to have converted. Waits for the file, so not
+/// for a thread that anything else depends on.
 pub fn key_format(path: &str) -> KeyFormat {
     let Ok(path) = CString::new(path) else {
         return KeyFormat::Usable;
     };
-    let status = on_engine(move || unsafe { sys::lc_key_openssh_status(path.as_ptr()) });
+    // PuTTY says what is wrong with a file that does not arrive when the login asks for it.
+    let Some(read) = crate::key_read::read(path) else {
+        return KeyFormat::Usable;
+    };
+    let status = on_engine(move || unsafe { sys::lc_key_openssh_status(read.as_ptr()) });
     match status {
         Some(1) => KeyFormat::OpenSsh { encrypted: false },
         Some(2) => KeyFormat::OpenSsh { encrypted: true },
@@ -420,7 +484,8 @@ pub fn key_format(path: &str) -> KeyFormat {
     }
 }
 
-/// Writes an OpenSSH key out in PuTTY's format, protected by the same passphrase.
+/// Writes an OpenSSH key out in PuTTY's format, protected by the same passphrase. Waits for the
+/// file as `key_format` does.
 pub fn convert_key(path: &str, passphrase: &str, out: &str) -> Result<(), KeyConvertError> {
     let text = |s: &str| {
         CString::new(s).map_err(|_| KeyConvertError::Failed("a NUL byte in a path".to_string()))
@@ -428,6 +493,8 @@ pub fn convert_key(path: &str, passphrase: &str, out: &str) -> Result<(), KeyCon
     let (path, out) = (text(path)?, text(out)?);
     let passphrase =
         Zeroizing::new(CString::new(passphrase).map_err(|_| KeyConvertError::WrongPassphrase)?);
+    let read = crate::key_read::read(path)
+        .ok_or_else(|| KeyConvertError::Failed("reading the file took too long".to_string()))?;
     // Only drawing the salt and building PuTTY's shared tables need the engine thread. The
     // slow part, decrypting the key and hashing the passphrase for the new file, runs here so
     // no session waits on it. That needs the curve patch in vendor/patches.
@@ -443,7 +510,7 @@ pub fn convert_key(path: &str, passphrase: &str, out: &str) -> Result<(), KeyCon
     let result = unsafe {
         let mut error: *mut c_char = std::ptr::null_mut();
         let status = sys::lc_key_convert(
-            path.as_ptr(),
+            read.as_ptr(),
             passphrase.as_ptr(),
             out.as_ptr(),
             salt.as_ptr(),
