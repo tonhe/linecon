@@ -448,3 +448,12 @@ The smoke test reads the setting back from the real main window and fails if it 
 winit creates the window and eframe shows it, so the change sits in the eframe copy that linecon already builds from
 (2026-12-05). Patching winit as well was the other choice. Dropping the eframe copy later means making this change
 somewhere else first.
+
+## 2026-12-30: Noticing every connection the server closes
+
+PuTTY's SSH code could miss the end of a connection, and the session went on looking connected (#878). The SSH-2
+reader waits for the packets that came before the end, and nothing woke it once they had been dealt with. The reader
+that takes over after the server's version line was never told about an end that had already arrived.
+
+`shim/lost_end.c` wakes the one and tells the other, through three calls renamed in `ssh/ssh.c` by
+`shim/forward_lookup.cmake`. Patching the vendored sources was the other choice, and isn't needed.
