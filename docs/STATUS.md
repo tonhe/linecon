@@ -93,7 +93,7 @@
   dynamic) and ssh-agent login, tested against the Docker server. Changed host keys block. New hosts can be trusted
   automatically by a global setting; a changed key still asks.
 
-- Machines with no GPU paint with the processor directly. Forced with `LINECON_RENDERER=cpu`. In that window a quick double-click still selects a word when a frame is slow to draw.
+- Machines with no GPU paint with the processor directly. Forced with `LINECON_RENDERER=cpu`. In that window a quick double-click still selects a word when a frame is slow to draw. On macOS the same is true of the ordinary window, torn-off windows included (#776).
 
 - Palette: typing puts the highlight on the first match, the mouse moves the highlight, a click outside closes it, an empty result says so, and long session names and folder paths are cut with an ellipsis and shown in full on hover.
 - Imports from ~/.ssh/config, PuTTY and KiTTY (registry, .reg, portable files) and SecureCRT, by palette
@@ -223,7 +223,9 @@
 - The login prompt card stays inside the window: a long banner scrolls, many fields scroll, and Continue and Cancel stay in view.
 - A port forward that fails to start (a port already in use, or a remote forward the server refuses) shows a notice in the terminal. Other engine log lines stay out.
 - Opening an SSH session or converting a key no longer stalls the other open sessions for seconds on a machine with a large temp folder. The random pool PuTTY builds for SSH is now built once per run, on the first SSH connect or key conversion, not again each time the last SSH session closes (#536).
+- Saving or forgetting a host key no longer stalls the window or the other open sessions while another copy of linecon holds the known hosts file. The connection whose key is being saved goes on once it is saved (#794).
 - On Linux and macOS the first SSH connect or key conversion in a run no longer pauses every open session for seconds when /tmp holds many files. The random pool now takes its seed from the operating system's random source and no longer lists /tmp and the process table for extra entropy (#668).
+- On Linux each SSH connection no longer leaves about 153 bytes of memory behind. The system's Kerberos library now stays open after the first SSH connection instead of being opened and closed for each one (#805).
 - Converting an OpenSSH key runs on the thread every session shares, so a key that is slow to decrypt (one saved with a high round count, such as `ssh-keygen -a 500`) pauses the other open sessions until it is done. Loading a slow .ppk key at login does the same (#620).
 - Opening several tabs at once on OpenSSH keys that need converting no longer makes some of the conversions fail with "unable to create key data structure". Conversions now take turns (#654).
 - A converted OpenSSH key is written under a temporary name and moved into place once whole. One left half written by an older version (a full disk, the app closed during the conversion) is converted again instead of failing every login until the key changes (#661).
@@ -237,6 +239,7 @@
 - Global settings has "Check for updates when linecon0 starts". Ticking or unticking it also answers the first run question, which now says the choice can be changed there (#157).
 - The first start after an update shows "Updated to linecon0 X" with a What's new link to that version's release notes (#774). It closes with Close or on its own after 20 seconds, and does not come back (#160).
 - On Windows, the update's old `linecon.exe.old` is removed once the old program has closed, instead of staying until the next start (#7).
+- An update no longer fails on Windows while a copy started before the last update is still running, and checking for updates brings a hidden install card back.
 - Installing an update shows a bar with "12 MB of 31 MB", then "Verifying". Cancel stops it before anything is replaced, and Hide puts the card away until the update is ready (#158).
 - While an update notice shows, the command palette lists its choices first, so it can be answered without the mouse. The notice is named by its title for screen readers (#161).
 - The Jump host field suggests saved SSH sessions by name and address as you type. The stored text is still `user@host:port` (#339).
@@ -256,9 +259,10 @@
 - Windows signing: the SignPath Foundation declined for now, wanting more public visibility. See #5.
 
 ## Known gaps
-- The self-update check in CI covers the bare program. Replacing the macOS app bundle, a real GitHub download over
-  TLS and the update prompt clicked by a person are still checked by hand (`tests/update/README.md`).
-- On Windows, CI drives the host-key card, the password prompt, a refused connection, drag select, double-click and clearing a selection with real input (`tests/desktop/windows_dialogs.py`). On macOS the same checks run, plus the multi-line paste warning (`tests/desktop/mac_dialogs.py`, against a throwaway local account and sshd). The update offer is not automated on either. Drag anchors about 6 px late (#92).
+- The self-update check in CI covers the bare program, and on Windows and macOS it clicks the update offer in the real
+  window. Replacing the macOS app bundle is still checked by hand. So is a real GitHub download over TLS: on Linux with
+  `tests/update/real_update_linux.py`, once per release (`tests/update/README.md`).
+- On Windows, CI drives the host-key card, the password prompt, a refused connection, drag select, double-click and clearing a selection with real input (`tests/desktop/windows_dialogs.py`). On macOS the same checks run, plus the multi-line paste warning (`tests/desktop/mac_dialogs.py`, against a throwaway local account and sshd). Drag anchors about 6 px late (#92).
 - Dragging a selection above or below the pane scrolls the view and extends the selection, faster the further out the pointer is (#205).
 - OpenSSH private keys are converted once for PuTTY, kept beside the settings. Keys PuTTY cannot import, such as hardware-backed
   ones, still need an agent.
@@ -331,7 +335,7 @@
 - Choosing a file with Upload while the file browser is asking a question no longer replaces that question: it says to answer first, as a dropped file does.
 - A file browser question goes away the moment it is answered. Before, a second click on Continue, or on a host key button, while the connection was still picking up the first answer could queue a stray answer for the next question.
 - Session > Previous Tab (Ctrl+Shift+Tab, Control on a Mac too) goes back one tab, round from the first to the last, and is in the command palette. Ctrl+Shift+Tab used to go forward (#163).
-- A session that ends shows "Disconnected: <reason>" with Reconnect and Close as one bar along the bottom of the pane, so the output above it stays readable. Failures and questions still use the card (#184).
+- A session that ends shows "Disconnected: <reason>" with Reconnect and Close as one bar along the bottom of the pane, so the output above it stays readable. Failures and questions still use the card (#184). A long reason gets rows of its own above the buttons and scrolls, so the buttons stay in the window at any size.
 - About linecon0 keeps the frame timing and redraw causes behind a closed "Diagnostics" heading, so the box reads as name, author, version and licence (#129).
 - The "agent can read this" words no longer draw over the bottom of the terminal. The tab carries an "agent" marker with a tooltip, and the pane keeps its coloured edge (#130).
 - Notices ("Logging to ...", imports, errors) show in one strip along the bottom of the window, in the session manager too. They no longer sit in the sidebar and push the session list down (#114).
