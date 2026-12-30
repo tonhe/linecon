@@ -90,6 +90,7 @@ extern "C" {
     pub fn lc_engine_stop();
     pub fn lc_engine_wake();
     pub fn lc_random_pool_live() -> c_int;
+    pub fn lc_agent_limits(send: c_int, list: c_int, answer: c_int);
     /// Any thread. Blocks for as long as the system's resolver does.
     pub fn lc_lookup_run(host: *const c_char, family: c_int) -> *mut lc_lookup;
     /// Engine thread only. Takes the lookup, whether or not anything still waits for it.

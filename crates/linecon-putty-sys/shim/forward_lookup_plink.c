@@ -77,6 +77,23 @@ int linecon_rsa1_load(const Filename *name, RSAKey *key, const char *passphrase,
     return rsa1_load_f(name, key, passphrase, error);
 }
 
+agent_pending_query *linecon_agent_login_query(
+    strbuf *query, void **out, int *outlen,
+    void (*callback)(void *, void *, int), void *callback_ctx)
+{
+    return agent_query(query, out, outlen, callback, callback_ctx);
+}
+
+agent_pending_query *linecon_agent_forward_query(
+    strbuf *query, void **out, int *outlen,
+    void (*callback)(void *, void *, int), void *callback_ctx)
+{
+    return agent_query(query, out, outlen, callback, callback_ctx);
+}
+
+void linecon_agent_cancel(agent_pending_query *q) { agent_cancel_query(q); }
+
 #ifdef _WIN32
+Socket *linecon_agent_connect(Plug *plug) { return agent_connect(plug); }
 const char *linecon_win_error_text(int error) { return win_strerror(error); }
 #endif

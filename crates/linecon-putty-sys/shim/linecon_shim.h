@@ -115,6 +115,9 @@ void lc_engine_stop(void);
 void lc_engine_wake(void); /* thread-safe */
 /* Whether PuTTY's random pool is set up. */
 int lc_random_pool_live(void);
+/* For tests: how long, in milliseconds, the SSH agent may take to accept a request, to list its
+ * keys and to do anything else. 0 is the usual limit. On the engine thread. */
+void lc_agent_limits(int send, int list, int answer);
 
 /* Settings use PuTTY's saved-session vocabulary (HostName, Protocol, ...). */
 lc_session *lc_session_open(const lc_setting *settings, size_t n, void *user,
