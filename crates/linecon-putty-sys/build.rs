@@ -1,7 +1,8 @@
-//! Builds the vendored, unmodified PuTTY with its own CMake build, then compiles
-//! the shim against the same configuration and links everything statically.
+//! Builds the vendored PuTTY with its own CMake build, then compiles the shim against the same
+//! configuration and links everything statically. `shim/forward_lookup.cmake` renames a few of
+//! PuTTY's calls on the way.
 use std::env;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 /// Same order as PuTTY's own `plink` target.
 const PUTTY_LIBS: &[&str] = &[
@@ -15,6 +16,49 @@ const PUTTY_LIBS: &[&str] = &[
     "crypto",
     "utils",
 ];
+
+/// The object files built from a source file of this name, wherever the generator put them.
+fn objects(dir: &Path, stem: &str, found: &mut Vec<PathBuf>) {
+    for entry in std::fs::read_dir(dir).unwrap().flatten() {
+        let path = entry.path();
+        if path.is_dir() {
+            objects(&path, stem, found);
+        } else if let Some(name) = path.file_name().and_then(|n| n.to_str()) {
+            if [".c.o", ".c.obj", ".obj"]
+                .iter()
+                .any(|ext| name.strip_suffix(ext) == Some(stem))
+            {
+                found.push(path);
+            }
+        }
+    }
+}
+
+/// Whether an object file names this symbol, and not just in the middle of a message. Mach-O puts
+/// an underscore in front.
+fn names(object: &[u8], symbol: &str) -> bool {
+    object
+        .split(|b| !b.is_ascii_graphic() && *b != b' ')
+        .any(|word| word == symbol.as_bytes() || word.strip_prefix(b"_") == Some(symbol.as_bytes()))
+}
+
+/// Fails the build unless every call in `renamed` was really renamed. A PuTTY update that moves
+/// one would otherwise quietly bring back the lookups and file reads that hold up every session.
+fn check_renamed(build: &Path, stem: &str, renamed: &[(&str, &str)]) {
+    let mut found = Vec::new();
+    objects(build, stem, &mut found);
+    assert!(!found.is_empty(), "no object file was built from {stem}.c");
+    for path in found {
+        let object = std::fs::read(&path).unwrap();
+        for (from, to) in renamed {
+            assert!(
+                names(&object, to) && !names(&object, from),
+                "{} should call {to} and not {from}: see shim/forward_lookup.cmake",
+                path.display()
+            );
+        }
+    }
+}
 
 fn main() {
     let manifest = PathBuf::from(env::var("CARGO_MANIFEST_DIR").unwrap());
@@ -53,11 +97,19 @@ fn main() {
         "cargo:rerun-if-changed={}",
         putty.join("LATEST.VER").display()
     );
+    println!(
+        "cargo:rerun-if-changed={}",
+        manifest.join("../../vendor/patches").display()
+    );
 
     // Building plink pulls in every static library the shim links against, and
     // proves that PuTTY's own link line still works at this pin.
     let mut cfg = cmake::Config::new(&putty);
+    // CMake takes forward slashes everywhere.
+    let hook = dunce::canonicalize(manifest.join("shim/forward_lookup.cmake")).unwrap();
+    let hook = hook.to_str().unwrap().replace('\\', "/");
     cfg.build_target("plink")
+        .define("CMAKE_PROJECT_INCLUDE", hook)
         .define("PUTTY_GTK_VERSION", "NONE")
         .profile("Release");
     if windows {
@@ -68,6 +120,50 @@ fn main() {
     }
     let out = cfg.build();
     let build = out.join("build");
+    check_renamed(
+        &build,
+        "portfwd",
+        &[
+            ("name_lookup", "linecon_pf_lookup"),
+            ("new_connection", "linecon_pf_connect"),
+        ],
+    );
+    check_renamed(&build, "proxy", &[("sk_namelookup", "linecon_lookup_hook")]);
+    check_renamed(
+        &build,
+        "ssh",
+        &[
+            ("ssh2_userauth_new", "linecon_userauth_new"),
+            ("ssh1_login_new", "linecon_login1_new"),
+        ],
+    );
+    check_renamed(
+        &build,
+        "userauth2-client",
+        &[
+            ("key_type", "linecon_key_type"),
+            ("ppk_loadpub_f", "linecon_ppk_loadpub"),
+            ("ppk_encrypted_f", "linecon_ppk_encrypted"),
+            ("ppk_load_f", "linecon_ppk_load"),
+        ],
+    );
+    check_renamed(
+        &build,
+        "login1",
+        &[
+            ("key_type", "linecon_key_type"),
+            ("rsa1_loadpub_f", "linecon_rsa1_loadpub"),
+            ("rsa1_encrypted_f", "linecon_rsa1_encrypted"),
+            ("rsa1_load_f", "linecon_rsa1_load"),
+        ],
+    );
+    if windows {
+        check_renamed(
+            &build,
+            "network",
+            &[("win_strerror", "linecon_win_error_text")],
+        );
+    }
 
     // PuTTY puts some libraries in subdirectories, and multi-config generators
     // add a Release level.
@@ -109,6 +205,8 @@ fn main() {
     shim.define("LINECON_VERSION", format!("\"{version}\"").as_str())
         .file("shim/linecon_shim.c")
         .file("shim/shim_storage.c")
+        .file("shim/forward_lookup.c")
+        .file("shim/key_load.c")
         .file(putty.join("stubs/no-lineedit.c"))
         // Reading OpenSSH key files. Plink does not need it, so its build leaves it out.
         .file(putty.join("import.c"))

@@ -7,6 +7,7 @@ use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{self, Receiver, Sender};
 use std::sync::{Arc, Mutex};
+use std::time::Instant;
 
 use linecon_engine::settings::Settings;
 use linecon_engine::sftp::{self, printable, Auth, DirEntry, Sftp};
@@ -14,6 +15,7 @@ use linecon_engine::{HostKeyPrompt, HostKeyVerdict, Prompt};
 
 use zeroize::Zeroizing;
 
+use crate::key_passphrases::Stamp;
 use crate::openssh_keys::Prepared;
 use crate::pane::{
     auto_answer_kind, is_key_prompt, key_prompt, PasswordLookup, Repaint, KEY_PASSPHRASE_WRONG,
@@ -81,7 +83,7 @@ pub struct Progress {
     /// True for an upload, false for a download.
     pub upload: bool,
     /// When the transfer began, for its speed.
-    pub started: Option<std::time::Instant>,
+    pub started: Option<Instant>,
 }
 
 #[derive(Default)]
@@ -90,6 +92,10 @@ pub struct State {
     pub path: String,
     pub entries: Vec<DirEntry>,
     pub busy: bool,
+    /// What the command in flight is doing, in words.
+    pub doing: Option<&'static str>,
+    /// When the wait for the key file began, while it is being waited for.
+    pub key_wait_began: Option<Instant>,
     pub error: Option<String>,
     /// Files a failed upload left part written, as remote path and warning. Kept until
     /// dismissed or uploaded whole, whatever else happens.
@@ -113,6 +119,19 @@ enum Command {
     Delete { path: String, is_dir: bool },
 }
 
+impl Command {
+    fn doing(&self) -> &'static str {
+        match self {
+            Self::List(_) => "Loading\u{2026}",
+            Self::Download { .. } | Self::DownloadFolder { .. } => "Downloading\u{2026}",
+            Self::Upload { .. } => "Uploading\u{2026}",
+            Self::Mkdir(_) => "Making the folder\u{2026}",
+            Self::Rename(..) => "Renaming\u{2026}",
+            Self::Delete { .. } => "Deleting\u{2026}",
+        }
+    }
+}
+
 /// Handle owned by the window. Dropping it ends the worker and the connection.
 pub struct SftpPane {
     pub state: Arc<Mutex<State>>,
@@ -127,6 +146,8 @@ pub struct SftpPane {
     pub confirm_delete: Option<(String, bool)>,
     /// The host being browsed, shown when the panel has to ask for a login.
     pub host: String,
+    /// The login's key file, for saying which one is being waited for.
+    pub key_file: String,
     /// The session's name, for questions that say which device they are about.
     pub device: String,
     pub confirm_overwrite: Option<PathBuf>,
@@ -164,8 +185,11 @@ struct WindowAuth {
     repaint: Repaint,
     password: Option<PasswordLookup>,
     tried_password: bool,
-    /// The login's key file, and the passphrase saved for it with the login.
+    /// The login's key file.
     key_path: String,
+    /// That file as it was just before it was read.
+    key_stamp: Option<Stamp>,
+    /// The passphrase saved for it with the login.
     key_passphrase: Option<PasswordLookup>,
     tried_key: bool,
     /// The passphrase that opened the key or was last typed for it: sent first when PuTTY
@@ -194,17 +218,21 @@ impl WindowAuth {
             return Ok(());
         }
         let path = self.key_path.clone();
+        // Looking at the file, like reading it, waits for a slow drive.
+        self.wait_for_key(true);
         let mut from_saved = false;
-        let mut passphrase = crate::key_passphrases::recall(&path);
+        self.key_stamp = crate::key_passphrases::stamp(&path);
+        let mut passphrase = crate::key_passphrases::recall(&path, self.key_stamp);
         if passphrase.is_none() {
             passphrase = self.key_passphrase.as_ref().and_then(|lookup| lookup());
             from_saved = passphrase.is_some();
         }
         loop {
-            let error = match crate::openssh_keys::prepare(
-                &path,
-                passphrase.as_deref().map(|p| p.as_str()),
-            ) {
+            self.wait_for_key(true);
+            let prepared =
+                crate::openssh_keys::prepare(&path, passphrase.as_deref().map(|p| p.as_str()));
+            self.wait_for_key(false);
+            let error = match prepared {
                 Prepared::AsIs => return Ok(()),
                 Prepared::Converted(out) => {
                     settings.set("PublicKeyFile", out.display().to_string());
@@ -226,10 +254,22 @@ impl WindowAuth {
                     passphrase = Some(Zeroizing::new(
                         answers.into_iter().next().unwrap_or_default(),
                     ));
+                    // The file is read again, and may have changed while the question was open.
+                    self.key_stamp = crate::key_passphrases::stamp(&path);
                 }
                 _ => return Err("no passphrase was given for the key".to_string()),
             }
         }
+    }
+}
+
+impl WindowAuth {
+    /// Marks the start or end of a wait for the key file, for the panel to say.
+    fn wait_for_key(&self, waiting: bool) {
+        let mut s = self.state.lock().unwrap();
+        s.key_wait_began = waiting.then(|| s.key_wait_began.unwrap_or_else(Instant::now));
+        drop(s);
+        (self.repaint)();
     }
 }
 
@@ -270,7 +310,7 @@ impl Auth for WindowAuth {
                 let known = self
                     .key_candidate
                     .clone()
-                    .or_else(|| crate::key_passphrases::recall(&self.key_path))
+                    .or_else(|| crate::key_passphrases::recall(&self.key_path, self.key_stamp))
                     .or_else(|| self.key_passphrase.as_ref().and_then(|lookup| lookup()));
                 if let Some(passphrase) = known {
                     let answer = vec![passphrase.to_string()];
@@ -314,6 +354,10 @@ impl SftpPane {
         let cancel = Arc::new(AtomicBool::new(false));
         let host = settings.get("HostName").unwrap_or_default().to_string();
         let shown_host = host.clone();
+        let key_file = settings
+            .get("PublicKeyFile")
+            .unwrap_or_default()
+            .to_string();
         {
             let state = state.clone();
             let cancel = cancel.clone();
@@ -331,6 +375,7 @@ impl SftpPane {
                     password,
                     tried_password: false,
                     key_path,
+                    key_stamp: None,
                     key_passphrase,
                     tried_key: false,
                     key_candidate: None,
@@ -354,6 +399,7 @@ impl SftpPane {
             renaming: None,
             confirm_delete: None,
             host: shown_host,
+            key_file,
             device: String::new(),
             confirm_overwrite: None,
             confirm_close: false,
@@ -394,6 +440,7 @@ impl SftpPane {
             renaming: None,
             confirm_delete: None,
             host: String::new(),
+            key_file: String::new(),
             device: String::new(),
             confirm_overwrite: None,
             confirm_close: false,
@@ -418,7 +465,11 @@ impl SftpPane {
     }
 
     fn send(&self, command: Command) {
-        self.state.lock().unwrap().busy = true;
+        {
+            let mut s = self.state.lock().unwrap();
+            s.busy = true;
+            s.doing = Some(command.doing());
+        }
         let _ = self.commands.send(command);
     }
 
@@ -609,7 +660,7 @@ fn worker(
     };
     // The key opened, so later tabs on it need not ask.
     if let Some(passphrase) = auth.key_candidate.take() {
-        crate::key_passphrases::remember(&auth.key_path, &passphrase);
+        crate::key_passphrases::remember(&auth.key_path, auth.key_stamp, &passphrase);
     }
     let home = sftp.real_path(".").unwrap_or_else(|_| "/".to_string());
     state.lock().unwrap().connected = true;
@@ -1147,6 +1198,7 @@ mod tests {
             password: None,
             tried_password: false,
             key_path: key_path.to_string(),
+            key_stamp: crate::key_passphrases::stamp(key_path),
             key_passphrase: saved.map(|s| -> PasswordLookup { Arc::new(move || Some(s.clone())) }),
             tried_key: false,
             key_candidate: None,
@@ -1161,7 +1213,11 @@ mod tests {
     #[test]
     fn a_key_prompt_takes_the_passphrase_from_this_run_first_then_asks() {
         let path = key_file("run");
-        crate::key_passphrases::remember(&path, "from this run");
+        crate::key_passphrases::remember(
+            &path,
+            crate::key_passphrases::stamp(&path),
+            "from this run",
+        );
         let mut auth = window_auth(&path, Some("saved"));
         let prompt = key_prompt(&path);
         assert_eq!(
@@ -1170,7 +1226,9 @@ mod tests {
         );
         assert_eq!(auth.prompt(&prompt), Some(vec!["typed".to_string()]));
         // It no longer opened the key, so it is not offered to the next tab.
-        assert!(crate::key_passphrases::recall(&path).is_none());
+        assert!(
+            crate::key_passphrases::recall(&path, crate::key_passphrases::stamp(&path)).is_none()
+        );
         let _ = std::fs::remove_file(path);
     }
 

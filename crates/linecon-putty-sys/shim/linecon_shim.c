@@ -16,6 +16,7 @@
 #include "storage.h"
 
 #ifndef _WIN32
+#include <dlfcn.h>
 #include <errno.h>
 #include <fcntl.h>
 #include <unistd.h>
@@ -50,10 +51,8 @@ struct lc_session {
     void (*dialog_cb)(void *ctx, SeatPromptResult result);
     void *dialog_ctx;
     bool dialog_is_hostkey;
-    char *hk_host;
-    int hk_port;
-    char *hk_type;
-    char *hk_key;
+    int hk_question; /* counts the host key questions asked */
+    bool hk_saving;  /* accepted, and waiting for the key to be saved */
 };
 
 static lc_callbacks g_cb;
@@ -74,6 +73,20 @@ void lc_shim_hostkey_store(const char *host, int port, const char *keytype,
 {
     g_cb.hostkey_store(g_cb.ctx, host, port, keytype, key);
 }
+
+bool lc_shim_lookup_start(uint64_t id, const char *host, int family)
+{
+    return g_cb.lookup_start(g_cb.ctx, id, host, family) != 0;
+}
+
+void lc_shim_lookup_cancel(uint64_t id) { g_cb.lookup_cancel(g_cb.ctx, id); }
+
+void lc_shim_key_read_start(uint64_t id, const char *path, lc_key_read *read)
+{
+    g_cb.key_read_start(g_cb.ctx, id, path, read);
+}
+
+void lc_shim_key_read_cancel(uint64_t id) { g_cb.key_read_cancel(g_cb.ctx, id); }
 
 static size_t emit(const lc_event *ev) { return g_cb.on_event(ev); }
 
@@ -221,13 +234,8 @@ static SeatPromptResult shim_confirm_ssh_host_key(
     s->dialog_cb = callback;
     s->dialog_ctx = ctx;
     s->dialog_is_hostkey = true;
-    sfree(s->hk_host);
-    sfree(s->hk_type);
-    sfree(s->hk_key);
-    s->hk_host = dupstr(host);
-    s->hk_port = port;
-    s->hk_type = dupstr(keytype);
-    s->hk_key = dupstr(keystr);
+    s->hk_question++;
+    s->hk_saving = false;
 
     char *flat = dialog_text_flatten(text);
     lc_event ev;
@@ -239,6 +247,7 @@ static SeatPromptResult shim_confirm_ssh_host_key(
     ev.str2 = keystr;
     ev.host = host;
     ev.arg = port;
+    ev.question = s->hk_question;
     emit(&ev);
     sfree(flat);
     return SPR_INCOMPLETE;
@@ -467,6 +476,28 @@ static void hold_random_pool(void)
     }
 }
 
+/*
+ * Keep the system's Kerberos library open once an SSH session needs it. PuTTY
+ * opens it for each connection and closes it afterwards, but the library keeps
+ * its last error text for each thread, and closing it while the engine thread
+ * lives on loses that memory every time. These are the names PuTTY opens. It
+ * never closes the library on Windows, so nothing is needed there.
+ */
+static void hold_kerberos_library(void)
+{
+#ifndef _WIN32
+    static bool held;
+    if (held)
+        return;
+    held = true;
+    static const char *const names[] = {
+        "libgssapi.so.2", "libgssapi_krb5.so.2", "libgss.so.1",
+    };
+    for (size_t i = 0; i < lenof(names); i++)
+        (void)dlopen(names[i], RTLD_LAZY);
+#endif
+}
+
 lc_session *lc_session_open(const lc_setting *settings, size_t n, void *user,
                             char **error_out)
 {
@@ -534,6 +565,8 @@ lc_session *lc_session_open(const lc_setting *settings, size_t n, void *user,
     sfree(realhost);
     /* An SSH backend holds the pool from here, even when it failed. */
     hold_random_pool();
+    if (g_random_held)
+        hold_kerberos_library();
     if (error) {
         /*
          * Every backend sets its handle before it can fail, and a socket that
@@ -647,17 +680,37 @@ void lc_session_cancel_prompt(lc_session *s)
     finish_prompt(s, SPR_USER_ABORT);
 }
 
-void lc_session_answer_hostkey(lc_session *s, int verdict)
+static bool hostkey_question_open(lc_session *s, int question)
 {
     settle(s);
+    return s->dialog_cb && s->dialog_is_hostkey && s->hk_question == question;
+}
+
+static void finish_hostkey(lc_session *s, SeatPromptResult spr)
+{
     void (*cb)(void *, SeatPromptResult) = s->dialog_cb;
-    if (!cb || !s->dialog_is_hostkey)
-        return;
     s->dialog_cb = NULL;
-    if (verdict == 2)
-        store_host_key(&s->seat, s->hk_host, s->hk_port, s->hk_type,
-                       s->hk_key);
-    cb(s->dialog_ctx, verdict ? SPR_OK : SPR_USER_ABORT);
+    s->hk_saving = false;
+    cb(s->dialog_ctx, spr);
+}
+
+int lc_session_answer_hostkey(lc_session *s, int question, int verdict)
+{
+    if (!hostkey_question_open(s, question))
+        return 0;
+    if (verdict == 2) {
+        bool first = !s->hk_saving;
+        s->hk_saving = true;
+        return first;
+    }
+    finish_hostkey(s, verdict ? SPR_OK : SPR_USER_ABORT);
+    return 0;
+}
+
+void lc_session_hostkey_saved(lc_session *s, int question)
+{
+    if (hostkey_question_open(s, question) && s->hk_saving)
+        finish_hostkey(s, SPR_OK);
 }
 
 void lc_session_answer_weak(lc_session *s, int accept)
@@ -700,9 +753,6 @@ void lc_session_close(lc_session *s)
     bufchain_clear(&s->pending_input);
     conf_free(s->conf);
     sfree(s->fatal_message);
-    sfree(s->hk_host);
-    sfree(s->hk_type);
-    sfree(s->hk_key);
     sfree(s);
 }
 
@@ -893,20 +943,6 @@ Filename *platform_default_filename(const char *name)
 const bool share_can_be_downstream = true;
 const bool share_can_be_upstream = true;
 
-int lc_key_openssh_status(const char *path)
-{
-    Filename *file = filename_from_str(path);
-    int type = key_type(file);
-    int status = 0;
-    if (import_possible(type) && import_target_type(type) == SSH_KEYTYPE_SSH2) {
-        char *comment = NULL;
-        status = import_encrypted(file, type, &comment) ? 2 : 1;
-        sfree(comment);
-    }
-    filename_free(file);
-    return status;
-}
-
 void lc_key_convert_prepare(unsigned char salt[LC_KEY_SALT_LEN])
 {
     /* The random pool is engine-thread state, so the salt is drawn here. */
@@ -996,15 +1032,13 @@ void lc_key_convert_prepare(unsigned char salt[LC_KEY_SALT_LEN])
         ssh_hash_free(ssh_hash_new(hashes[i]));
 }
 
-int lc_key_convert(const char *path, const char *passphrase, const char *out,
+int lc_key_convert(lc_key_read *read, const char *passphrase, const char *out,
                    const unsigned char salt[LC_KEY_SALT_LEN], char **error_out)
 {
-    Filename *in_file = filename_from_str(path);
     Filename *out_file = filename_from_str(out);
     const char *error = NULL;
     int result = 2;
-    int type = key_type(in_file);
-    ssh2_userkey *key = import_ssh2(in_file, type, passphrase, &error);
+    ssh2_userkey *key = lc_key_import(read, passphrase, &error);
     /* The OpenSSH format's reader reports this as a plain error. */
     if (key == SSH2_WRONG_PASSPHRASE ||
         (!key && error && !strcmp(error, "decryption check failed"))) {
@@ -1025,7 +1059,6 @@ int lc_key_convert(const char *path, const char *passphrase, const char *out,
     }
     if (result == 2 && error_out)
         *error_out = dupstr(error ? error : "this key could not be read");
-    filename_free(in_file);
     filename_free(out_file);
     return result;
 }

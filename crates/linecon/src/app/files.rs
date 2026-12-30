@@ -91,6 +91,15 @@ fn question_buttons(ui: &mut Ui, asked: egui::Id, answer: &str, keep: &str) -> O
     chosen
 }
 
+/// The words for a key file that is keeping the browser from connecting.
+fn key_wait(ui: &Ui, sftp: &SftpPane) -> Option<String> {
+    let began = sftp.state.lock().unwrap().key_wait_began?;
+    if let Some(left) = crate::pane::key_wait_words_in(began) {
+        ui.ctx().request_repaint_after(left);
+    }
+    crate::pane::key_wait_words(began, &sftp.key_file)
+}
+
 /// A short plain sentence for the failures people meet most, so the panel says what to
 /// do about it. The server's own words stay in the hover text.
 fn friendly_error(error: &str) -> Option<&'static str> {
@@ -269,7 +278,8 @@ pub(super) fn files_body(ui: &mut Ui, pane: super::PaneId, sftp: &mut SftpPane, 
         let held = sftp.take_panel_focus(pass);
         sftp.list_gone = true;
         let stand_in = if busy {
-            let waiting = egui::Label::new(RichText::new("Connecting...").color(chrome.muted));
+            let says = key_wait(ui, sftp).unwrap_or_else(|| "Connecting\u{2026}".to_string());
+            let waiting = egui::Label::new(RichText::new(says).color(chrome.muted));
             Some(ui.add(waiting.sense(Sense::focusable_noninteractive())))
         } else if error.is_some() {
             let retry = ui.button("Try again");
@@ -409,7 +419,7 @@ fn transfer_progress(
     // stays enabled meanwhile: a disabled one drops the keyboard, and the terminal takes it.
     let cancelling = sftp.cancelling();
     let label = if cancelling {
-        "Cancelling..."
+        "Cancelling\u{2026}"
     } else {
         "Cancel transfer"
     };
@@ -489,7 +499,9 @@ fn files_listing(ui: &mut Ui, sftp: &mut SftpPane, chrome: &Chrome, listing: Lis
         }
         if busy {
             ui.spinner();
-            ui.label(RichText::new("Loading...").color(chrome.muted).size(12.0));
+            let doing = sftp.state.lock().unwrap().doing;
+            let doing = doing.unwrap_or("Loading\u{2026}");
+            ui.label(RichText::new(doing).color(chrome.muted).size(12.0));
         }
     });
     if let Some(info) = &info {

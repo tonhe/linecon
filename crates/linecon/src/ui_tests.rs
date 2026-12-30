@@ -1305,6 +1305,62 @@ fn the_search_bar_keeps_its_buttons_inside_whatever_it_says() {
     assert!(bar.max.x <= 1180.0, "the bar runs off the window: {bar:?}");
 }
 
+/// The disconnected bar's buttons are the way on from a dropped session, so however long
+/// the reason is and however small the window, all of them stay inside it.
+#[test]
+fn the_disconnected_bar_keeps_its_buttons_in_the_window_whatever_the_reason() {
+    let long = "Network error: Software caused connection abort while reading from \
+                very-long-hostname.distribution.building4.example.internal port 22; the \
+                remote end may have closed the connection or a firewall dropped it";
+    let lines = "Unable to open connection:\n".to_string() + &"Host does not exist\n".repeat(30);
+    let reasons = [
+        "Unable to open connection:\nHost does not exist",
+        long,
+        lines.as_str(),
+    ];
+    for (width, height) in [(1180.0, 720.0), (420.0, 260.0)] {
+        for scale in [1.0, 2.0] {
+            for split in [false, true] {
+                for reason in reasons {
+                    let mut s = sample();
+                    s.app.add_demo_tab("core-sw1", Some(s.core_sw), b"");
+                    if split {
+                        s.app.split_demo(b"");
+                    }
+                    s.app.demo_closed_reason(reason);
+                    let mut h = Harness::builder()
+                        .with_size(egui::vec2(width, height))
+                        .with_pixels_per_point(scale)
+                        .with_max_steps(8)
+                        .build_ui_state(|ui, app: &mut App| app.show(ui), s.app);
+                    h.run_steps(6);
+                    let window =
+                        egui::Rect::from_min_size(egui::Pos2::ZERO, h.ctx.content_rect().size());
+                    for name in ["Reconnect", "Try again", "Edit…", "Stop retrying", "Close"] {
+                        for button in
+                            h.query_all_by_role_and_label(egui::accesskit::Role::Button, name)
+                        {
+                            assert!(
+                                window.contains_rect(button.rect()),
+                                "{name} {:?} is outside {window:?} (scale {scale}, split {split}, \
+                                 reason of {} bytes)",
+                                button.rect(),
+                                reason.len()
+                            );
+                        }
+                    }
+                    assert!(
+                        h.query_all_by_role_and_label(egui::accesskit::Role::Button, "Close")
+                            .next()
+                            .is_some(),
+                        "no Close button (scale {scale}, split {split})"
+                    );
+                }
+            }
+        }
+    }
+}
+
 #[test]
 fn every_match_on_screen_is_marked_not_only_the_current_one() {
     let mut h = harness(App::new(location()));
@@ -3689,6 +3745,27 @@ fn an_install_shows_its_progress() {
     h.get_by_label_contains("Verifying");
 }
 
+#[test]
+fn checking_for_updates_brings_a_hidden_install_card_back() {
+    use crate::update::Progress;
+    let mut h = harness(app_with_updates(Some(false)));
+    h.state_mut()
+        .report_install_progress_for_test(Progress::Downloading {
+            done: 1_000_000,
+            total: Some(31_000_000),
+        });
+    h.run_steps(3);
+    h.get_by_label("Hide").click();
+    h.run_steps(3);
+    assert!(h.query_by_label_contains("Installing").is_none());
+
+    let ctx = h.ctx.clone();
+    h.state_mut()
+        .run_command_for_test(&ctx, crate::app::Command::CheckForUpdates);
+    h.run_steps(3);
+    assert!(h.query_all_by_label_contains("Installing").count() > 0);
+}
+
 /// Cancel stops the install and closes the card, with no error, and Hide puts the card
 /// away until the install is done (#158).
 #[test]
@@ -4502,6 +4579,14 @@ fn an_encrypted_openssh_key_asks_before_connecting() {
         .set("PublicKeyFile", key.display().to_string());
     let mut pane = Pane::new(spec, std::sync::Arc::new(|| {}));
     pane.connect();
+    // The key file is read off the window's thread, so each answer takes a moment.
+    let settle = |pane: &mut Pane, done: &dyn Fn(&Pane) -> bool| {
+        let mut patience = crate::test_wait::Patience::new(std::time::Duration::from_secs(20));
+        while !done(pane) && patience.left() {
+            pane.tick_reconnect();
+            std::thread::sleep(std::time::Duration::from_millis(5));
+        }
+    };
     let question = |pane: &Pane| match &*pane.shared.pending.lock().unwrap() {
         Some(Pending::Prompt(p)) => Some(format!(
             "{} {}",
@@ -4510,18 +4595,205 @@ fn an_encrypted_openssh_key_asks_before_connecting() {
         )),
         _ => None,
     };
+    settle(&mut pane, &|pane| question(pane).is_some());
     assert!(question(&pane).expect("a question").contains("protected"));
     assert_eq!(pane.status(), Status::Connecting);
 
     pane.answer_prompt(&["wrong"]);
-    pane.tick_reconnect();
+    settle(&mut pane, &|pane| question(pane).is_some());
     assert!(question(&pane)
         .expect("asks again")
         .contains("does not open"));
 
     pane.answer_prompt(&["sesame"]);
-    pane.tick_reconnect();
+    // Nothing listens on that port, so getting as far as failing to connect shows the key opened.
+    settle(&mut pane, &|pane| {
+        question(pane).is_some() || pane.status() != Status::Connecting
+    });
     assert!(question(&pane).is_none());
+    assert!(
+        matches!(pane.status(), Status::Closed { .. }),
+        "{:?}",
+        pane.status()
+    );
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// A key file on a share that has stopped answering holds up its own tab, not the window. The
+/// tab can be closed meanwhile, and what the file says later is for a connection that is gone.
+#[cfg(unix)]
+#[test]
+fn a_key_file_that_does_not_arrive_does_not_hold_up_the_window() {
+    use crate::pane::{Pane, Pending, Status};
+    use std::io::Write;
+    use std::os::unix::fs::OpenOptionsExt;
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    use std::time::{Duration, Instant};
+
+    let dir = std::env::temp_dir().join(format!("linecon-key-stuck-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    let real = dir.join("real");
+    let made = std::process::Command::new("ssh-keygen")
+        .args(["-q", "-t", "ed25519", "-N", "sesame", "-f"])
+        .arg(&real)
+        .status();
+    if !made.is_ok_and(|s| s.success()) {
+        eprintln!("SKIPPED: no ssh-keygen");
+        return;
+    }
+    let content = std::fs::read(&real).unwrap();
+    // A pipe: whoever opens it to read waits for somebody to write.
+    let key = dir.join("id");
+    let made = std::process::Command::new("mkfifo").arg(&key).status();
+    assert!(made.unwrap().success());
+    let reader = || {
+        let started = Instant::now();
+        loop {
+            let writer = std::fs::OpenOptions::new()
+                .write(true)
+                .custom_flags(libc::O_NONBLOCK)
+                .open(&key);
+            match writer {
+                Ok(writer) => return writer,
+                Err(e) => assert!(
+                    started.elapsed() < Duration::from_secs(20),
+                    "nothing read the file: {e}"
+                ),
+            }
+            std::thread::sleep(Duration::from_millis(5));
+        }
+    };
+
+    share_key_cache();
+    let app = App::new(location());
+    let target = Target {
+        host: "127.0.0.1".to_string(),
+        port: Some(1),
+        ..Default::default()
+    };
+    let mut spec = app.spec_for_test("sw", &target);
+    spec.settings
+        .set("PublicKeyFile", key.display().to_string());
+    let repaints = std::sync::Arc::new(AtomicUsize::new(0));
+    let count = repaints.clone();
+    let repaint = std::sync::Arc::new(move || {
+        count.fetch_add(1, Ordering::SeqCst);
+    });
+    let quickly = |what: &str, started: Instant| {
+        let took = started.elapsed();
+        assert!(
+            took < Duration::from_secs(2),
+            "{what} waited for the key file: {took:?}"
+        );
+    };
+
+    let started = Instant::now();
+    let mut pane = Pane::new(spec.clone(), repaint.clone());
+    quickly("opening", started);
+    let mut writer = reader();
+    let started = Instant::now();
+    pane.tick_reconnect();
+    assert_eq!(pane.status(), Status::Connecting);
+    pane.disconnect();
+    quickly("disconnecting", started);
+    let ended = pane.status();
+    assert!(matches!(ended, Status::Closed { .. }), "{ended:?}");
+
+    // The file arrives after all. The connection that asked for it is gone.
+    let before = repaints.load(Ordering::SeqCst);
+    writer.write_all(&content).unwrap();
+    drop(writer);
+    let mut patience = crate::test_wait::Patience::new(Duration::from_secs(20));
+    while repaints.load(Ordering::SeqCst) == before {
+        assert!(patience.left(), "the read never came back");
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    pane.tick_reconnect();
+    assert_eq!(pane.status(), ended);
+    assert!(pane.shared.pending.lock().unwrap().is_none());
+
+    // Connecting again reads the file again, and this time its question is asked.
+    pane.connect();
+    let mut writer = reader();
+    writer.write_all(&content).unwrap();
+    drop(writer);
+    let mut patience = crate::test_wait::Patience::new(Duration::from_secs(20));
+    while pane.shared.pending.lock().unwrap().is_none() {
+        assert!(patience.left(), "no question: {:?}", pane.status());
+        pane.tick_reconnect();
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    assert!(matches!(
+        &*pane.shared.pending.lock().unwrap(),
+        Some(Pending::Prompt(p)) if p.name.as_deref() == Some("SSH key passphrase")
+    ));
+
+    // Closing the tab in the middle of a read does not wait either.
+    let other = Pane::new(spec, repaint);
+    let writer = reader();
+    let started = Instant::now();
+    drop(other);
+    quickly("closing", started);
+    drop(writer);
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// A session held up by its key file names the file, in the pane and on its tab,
+/// once the wait is long enough to notice (#899).
+#[cfg(unix)]
+#[test]
+fn a_slow_key_file_is_named_while_the_session_waits() {
+    use std::io::Write;
+    use std::time::{Duration, Instant};
+
+    const SAYS: &str = "Getting the key file id_slow ready\u{2026}";
+    let dir = std::env::temp_dir().join(format!("linecon-key-slow-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    // A pipe: whoever opens it to read waits for somebody to write.
+    let key = dir.join("id_slow");
+    let made = std::process::Command::new("mkfifo").arg(&key).status();
+    assert!(made.unwrap().success());
+
+    let mut app = App::new(location());
+    let who = app.config.add_identity("lab", "lab");
+    app.config.identity_mut(who).unwrap().key_file = key.display().to_string();
+    app.config.settings.identity = Some(who);
+    let mut to = target("127.0.0.1");
+    to.port = Some(1);
+    let id = app.config.add_session(None, "key-sw1", to).unwrap();
+    let mut h = harness(app);
+    h.run_steps(2);
+
+    let started = Instant::now();
+    h.state_mut().open_saved_for_test(id);
+    let tab = format!("key-sw1, {SAYS}");
+    while h.query_by_label(SAYS).is_none() || h.query_by_label(&tab).is_none() {
+        let waited = started.elapsed();
+        assert!(waited < Duration::from_secs(20), "never said what it reads");
+        h.step();
+        if started.elapsed() < Duration::from_millis(500) {
+            assert!(h.query_by_label(SAYS).is_none(), "said so at once");
+            h.get_by_label("key-sw1, Connecting\u{2026}");
+        }
+        std::thread::sleep(Duration::from_millis(5));
+    }
+
+    // The file arrives, and the session goes on to connect. Nothing listens on that port.
+    let mut writer = std::fs::OpenOptions::new().write(true).open(&key).unwrap();
+    writer.write_all(b"not a key\n").unwrap();
+    drop(writer);
+    let started = Instant::now();
+    while !h.state().focused_pane_closed_for_test() {
+        let waited = started.elapsed();
+        assert!(waited < Duration::from_secs(60), "never went on");
+        h.step();
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    h.step();
+    assert!(h.query_by_label(SAYS).is_none());
+    assert!(h.query_by_label(&tab).is_none());
     let _ = std::fs::remove_dir_all(&dir);
 }
 
@@ -5583,6 +5855,7 @@ fn remembered_host_keys_are_listed_searched_and_forgotten() {
     h.get_by_label("Forget").click();
     h.run_steps(3);
     h.get_by_label("Forget key").click();
+    wait_for_forget(&mut h, "Forgot the host key for 10.20.0.2:22.");
     h.run_steps(3);
     let store = reopened(&path);
     assert_eq!(
@@ -5620,6 +5893,7 @@ fn a_session_can_forget_its_own_host_key() {
     h.get_by_label("Forget host key").click();
     h.run_steps(3);
     h.get_by_label("Forget key").click();
+    wait_for_forget(&mut h, "Forgot the host key for 10.20.0.2:22.");
     h.run_steps(3);
     h.get_by_label_contains("No host key is remembered for 10.20.0.2:22");
     let store = reopened(&path);
@@ -5628,6 +5902,80 @@ fn a_session_can_forget_its_own_host_key() {
         store.check("10.20.0.3", 22, "ssh-ed25519", "0x1,0x2"),
         linecon_engine::hostkeys::HostKeyLookup::Match
     );
+}
+
+/// Forgetting a key waits for the lock other copies of linecon share. The window must not.
+#[test]
+fn the_window_keeps_drawing_while_a_forget_waits_for_the_lock() {
+    use linecon_engine::hostkeys::HostKeyStore;
+    let mut s = sample();
+    let path = remember_keys(&s.app, &format!("10.20.0.2 22 ssh-ed25519 {ED25519_KEY}\n"));
+    s.app.inspect(s.core_sw);
+    let mut h = harness(s.app);
+    h.run_steps(3);
+    h.get_all_by_label("SSH").next().unwrap().click();
+    h.run_steps(3);
+    h.get_by_label("Forget host key").scroll_to_me();
+    h.run();
+    h.get_by_label("Forget host key").click();
+    h.run_steps(3);
+
+    let lock = std::fs::File::create(path.with_extension("lock")).unwrap();
+    lock.lock().unwrap();
+    let (release, released) = std::sync::mpsc::channel::<()>();
+    let holder = std::thread::spawn(move || {
+        let told = released
+            .recv_timeout(std::time::Duration::from_secs(5))
+            .is_ok();
+        drop(lock);
+        told
+    });
+    h.get_by_label("Forget key").click();
+    h.run_steps(3);
+    let _ = release.send(());
+    assert!(holder.join().unwrap(), "the window waited for the lock");
+
+    wait_for_forget(&mut h, "Forgot the host key for 10.20.0.2:22.");
+    assert!(reopened(&path).forgotten("10.20.0.2", 22));
+}
+
+/// Quitting straight after a forget still forgets the key.
+#[test]
+fn a_forget_under_way_is_finished_before_linecon_quits() {
+    use linecon_engine::hostkeys::HostKeyStore;
+    let mut s = sample();
+    let path = remember_keys(&s.app, &format!("10.20.0.2 22 ssh-ed25519 {ED25519_KEY}\n"));
+    s.app.inspect(s.core_sw);
+    let mut h = harness(s.app);
+    h.run_steps(3);
+    h.get_all_by_label("SSH").next().unwrap().click();
+    h.run_steps(3);
+    h.get_by_label("Forget host key").scroll_to_me();
+    h.run();
+    h.get_by_label("Forget host key").click();
+    h.run_steps(3);
+
+    let lock = std::fs::File::create(path.with_extension("lock")).unwrap();
+    lock.lock().unwrap();
+    h.get_by_label("Forget key").click();
+    h.run_steps(2);
+    let holder = std::thread::spawn(move || {
+        std::thread::sleep(std::time::Duration::from_millis(300));
+        drop(lock);
+    });
+    h.state_mut().save_before_exit();
+    assert!(reopened(&path).forgotten("10.20.0.2", 22));
+    holder.join().unwrap();
+}
+
+/// Steps the window until it says what became of a forget.
+fn wait_for_forget(h: &mut Harness<'_, App>, message: &str) {
+    let end = std::time::Instant::now() + std::time::Duration::from_secs(10);
+    while h.query_by_label_contains(message).is_none() {
+        assert!(std::time::Instant::now() < end, "never said {message:?}");
+        std::thread::sleep(std::time::Duration::from_millis(5));
+        h.run_steps(1);
+    }
 }
 
 /// After a forget, the question says why it is asked, and Enter does not trust the key.
@@ -5808,6 +6156,168 @@ fn down_from_the_empty_manager_search_moves_into_the_tree_and_up_comes_back() {
     assert_eq!(
         h.ctx.memory(|m| m.focused()),
         Some(egui::Id::unique("linecon-manager-search"))
+    );
+}
+
+/// The tree, with the box to name the folder in, is not on screen during a search, so the
+/// search is cleared to show it.
+#[test]
+fn a_new_folder_made_during_a_manager_search_can_be_named() {
+    let mut h = manager_over_a_session();
+    h.event(egui::Event::Text("core".into()));
+    h.run_steps(3);
+    h.get_by_label("New folder").click();
+    h.run_steps(3);
+    assert_eq!(h.state().manager_search_for_test(), "");
+    assert!(
+        h.get_all_by_label("Name").count() > 0,
+        "no box to name it in"
+    );
+}
+
+#[test]
+fn enter_on_a_manager_search_with_no_match_keeps_the_keyboard_there() {
+    let mut h = manager_over_a_session();
+    h.event(egui::Event::Text("zzz".into()));
+    h.run_steps(3);
+    h.key_press(egui::Key::Enter);
+    h.run_steps(3);
+    assert_eq!(
+        h.ctx.memory(|m| m.focused()),
+        Some(egui::Id::unique("linecon-manager-search"))
+    );
+}
+
+#[test]
+fn the_managers_close_button_drops_the_search_and_returns_the_keyboard() {
+    let mut h = manager_over_a_session();
+    h.event(egui::Event::Text("core".into()));
+    h.run_steps(3);
+    h.get_by_label("Close").click();
+    h.run_steps(4);
+    assert!(!h.state().manager_open_for_test(), "still open");
+    assert_eq!(h.state().manager_search_for_test(), "");
+    assert!(h.state().keyboard_on_terminal_for_test(&h.ctx));
+}
+
+#[test]
+fn the_wheel_scrolls_the_manager_search_results() {
+    let mut s = sample();
+    for n in 0..60 {
+        s.app
+            .config
+            .add_session(None, &format!("lab-{n:02}"), target("192.0.2.1"))
+            .unwrap();
+    }
+    let mut h = harness(s.app);
+    h.run_steps(3);
+    h.key_press_modifiers(app_shortcut(), egui::Key::O);
+    h.run_steps(3);
+    h.get_by_label("Search sessions").type_text("lab-");
+    h.run_steps(3);
+    // The sidebar lists them too; the result is the one further right.
+    let first = |h: &Harness<'static, App>| {
+        h.get_all_by_label("lab-00")
+            .map(|n| n.rect())
+            .max_by(|a, b| a.min.x.total_cmp(&b.min.x))
+            .unwrap()
+    };
+    let before = first(&h);
+    h.event(egui::Event::PointerMoved(
+        before.center() + egui::vec2(0.0, 60.0),
+    ));
+    h.event(egui::Event::MouseWheel {
+        unit: egui::MouseWheelUnit::Point,
+        delta: egui::vec2(0.0, -300.0),
+        phase: egui::TouchPhase::Move,
+        modifiers: egui::Modifiers::NONE,
+        source: egui::MouseWheelSource::Unknown,
+    });
+    h.run_steps(30);
+    let after = first(&h);
+    assert!(
+        after.min.y < before.min.y - 100.0,
+        "snapped back: {before:?} to {after:?}"
+    );
+}
+
+/// Sixty matches, searched for and then wheeled away from the picked first one.
+fn manager_search_scrolled_away() -> (Harness<'static, App>, egui::Rect) {
+    let mut s = sample();
+    for n in 0..60 {
+        s.app
+            .config
+            .add_session(None, &format!("lab-{n:02}"), target("192.0.2.1"))
+            .unwrap();
+    }
+    let mut h = harness(s.app);
+    h.run_steps(3);
+    h.key_press_modifiers(app_shortcut(), egui::Key::O);
+    h.run_steps(3);
+    h.get_by_label("Search sessions").type_text("lab-");
+    h.run_steps(3);
+    let first = first_manager_result(&h);
+    h.event(egui::Event::PointerMoved(
+        first.center() + egui::vec2(0.0, 60.0),
+    ));
+    h.event(egui::Event::MouseWheel {
+        unit: egui::MouseWheelUnit::Point,
+        delta: egui::vec2(0.0, -300.0),
+        phase: egui::TouchPhase::Move,
+        modifiers: egui::Modifiers::NONE,
+        source: egui::MouseWheelSource::Unknown,
+    });
+    h.run_steps(30);
+    assert!(first_manager_result(&h).min.y < first.min.y - 100.0);
+    (h, first)
+}
+
+/// Where the manager lists `lab-00`. The sidebar lists it too, further left.
+fn first_manager_result(h: &Harness<'static, App>) -> egui::Rect {
+    h.get_all_by_label("lab-00")
+        .map(|n| n.rect())
+        .max_by(|a, b| a.min.x.total_cmp(&b.min.x))
+        .unwrap()
+}
+
+#[test]
+fn the_same_manager_search_made_again_shows_its_pick() {
+    let (mut h, first) = manager_search_scrolled_away();
+    h.key_press_modifiers(egui::Modifiers::COMMAND, egui::Key::A);
+    h.key_press(egui::Key::Backspace);
+    h.run_steps(3);
+    h.get_by_label("Search sessions").type_text("lab-");
+    h.run_steps(30);
+    let again = first_manager_result(&h);
+    assert!(
+        (again.min.y - first.min.y).abs() < 1.0,
+        "{first:?} {again:?}"
+    );
+
+    let (mut h, first) = manager_search_scrolled_away();
+    h.get_by_label("Close").click();
+    h.run_steps(4);
+    assert!(!h.state().manager_open_for_test());
+    h.key_press_modifiers(app_shortcut(), egui::Key::O);
+    h.run_steps(3);
+    h.get_by_label("Search sessions").type_text("lab-");
+    h.run_steps(30);
+    let again = first_manager_result(&h);
+    assert!(
+        (again.min.y - first.min.y).abs() < 1.0,
+        "{first:?} {again:?}"
+    );
+}
+
+#[test]
+fn an_arrow_in_the_manager_search_shows_the_pick_even_when_it_cannot_move() {
+    let (mut h, first) = manager_search_scrolled_away();
+    h.key_press(egui::Key::ArrowUp);
+    h.run_steps(30);
+    let again = first_manager_result(&h);
+    assert!(
+        (again.min.y - first.min.y).abs() < 1.0,
+        "{first:?} {again:?}"
     );
 }
 
@@ -9500,10 +10010,10 @@ fn a_second_tab_on_the_same_key_does_not_ask_again() {
 
         // A kept passphrase that no longer opens the key: asked once, and the new one kept.
         let path = key.display().to_string();
-        crate::key_passphrases::remember(&path, "not it");
+        crate::key_passphrases::remember(&path, crate::key_passphrases::stamp(&path), "not it");
         assert_eq!(browse(key), 1, "{}: a wrong kept passphrase", key.display());
         assert_eq!(
-            crate::key_passphrases::recall(&path)
+            crate::key_passphrases::recall(&path, crate::key_passphrases::stamp(&path))
                 .as_deref()
                 .map(String::as_str),
             Some("sesame"),
@@ -17128,8 +17638,8 @@ fn forget_passphrase_shows_only_with_a_saved_key_passphrase() {
 fn forget_passphrase_removes_it_and_the_copy_in_memory() {
     let (mut h, ops) = login_form_harness(false, true, false);
     let path = ops_login(&h, ops).key_file;
-    crate::key_passphrases::remember(&path, "kp");
-    assert!(crate::key_passphrases::recall(&path).is_some());
+    crate::key_passphrases::remember(&path, crate::key_passphrases::stamp(&path), "kp");
+    assert!(crate::key_passphrases::recall(&path, crate::key_passphrases::stamp(&path)).is_some());
     h.get_by_label("Forget passphrase").click();
     h.run_steps(3);
     let login = ops_login(&h, ops);
@@ -17139,7 +17649,7 @@ fn forget_passphrase_removes_it_and_the_copy_in_memory() {
         .vault_get(&login.key_passphrase_secret_key())
         .is_none());
     assert!(
-        crate::key_passphrases::recall(&path).is_none(),
+        crate::key_passphrases::recall(&path, crate::key_passphrases::stamp(&path)).is_none(),
         "the next connect would not ask"
     );
     assert!(h.query_by_label("Forget passphrase").is_none());
@@ -17300,11 +17810,12 @@ fn forgetting_a_password_while_locked_removes_it_after_unlock() {
 fn forgetting_a_key_passphrase_while_locked_drops_the_copy_in_memory_at_once() {
     let (mut h, ops) = login_form_harness(false, true, true);
     let key_file = ops_login(&h, ops).key_file;
-    crate::key_passphrases::remember(&key_file, "kp");
+    crate::key_passphrases::remember(&key_file, crate::key_passphrases::stamp(&key_file), "kp");
     h.get_by_label("Forget passphrase").click();
     h.run_steps(3);
     assert!(
-        crate::key_passphrases::recall(&key_file).is_none(),
+        crate::key_passphrases::recall(&key_file, crate::key_passphrases::stamp(&key_file))
+            .is_none(),
         "the key passphrase is still kept in memory"
     );
 }
@@ -17942,6 +18453,37 @@ fn a_watched_word_in_sight_sends_no_system_notification() {
         .device_sends_for_test(pane, b"kernel PANIC: oops\r\n");
     h.run_steps(3);
     assert_eq!(h.state().word_notices_for_test(), 0);
+}
+
+/// With everything minimized, a torn-off window in front gets no more input of its own, so what
+/// it last said (in front) is stale. A watched word there still notifies.
+#[test]
+fn a_watched_word_in_a_minimized_torn_off_window_notifies() {
+    let (mut h, pane) = watched_word_setup(true, true, true);
+    let ctx = h.ctx.clone();
+    // Back to the device's tab, and out to its own window.
+    h.state_mut()
+        .run_command_for_test(&ctx, crate::app::Command::PreviousTab);
+    h.run_steps(2);
+    h.state_mut()
+        .run_command_for_test(&ctx, crate::app::Command::MoveTabToNewWindow);
+    h.run_steps(3);
+    assert_eq!(h.state().front_window_for_test(), 1);
+    assert_eq!(h.state().window_panes_for_test(1)[0].1, pane);
+    let child = h.state().window_viewport_for_test(1);
+    // As eframe does when every window is hidden: only the main window's input is refreshed.
+    let mut input = egui::RawInput::default();
+    for id in [egui::ViewportId::ROOT, child] {
+        let info = input.viewports.entry(id).or_default();
+        info.minimized = Some(true);
+        info.focused = Some(false);
+    }
+    input.focused = false;
+    h.state_mut()
+        .device_sends_for_test(pane, b"kernel PANIC: oops\r\n");
+    let app = h.state_mut();
+    let _ = ctx.run_logic(&input, |ctx| app.tick_while_hidden(ctx));
+    assert_eq!(app.word_notices_for_test(), 1);
 }
 
 /// A stream of hits sends one notification for a session, not one per line.
@@ -20640,17 +21182,20 @@ fn a_double_click_selects_the_word_when_a_frame_is_slow() {
 fn a_busy_file_browser_says_so_and_disables_its_buttons() {
     let mut h = files_harness();
     h.run_steps(3);
-    assert!(h.query_by_label("Loading...").is_none());
+    assert!(h.query_by_label("Loading\u{2026}").is_none());
     assert!(!is_disabled(&h, "Refresh"));
     h.state_mut().files_pane_set_busy(true);
     h.run_steps(3);
-    assert!(h.query_by_label("Loading...").is_some(), "no sign of work");
+    assert!(
+        h.query_by_label("Loading\u{2026}").is_some(),
+        "no sign of work"
+    );
     for label in ["Up", "Refresh", "New folder"] {
         assert!(is_disabled(&h, label), "{label} is still clickable");
     }
     h.state_mut().files_pane_set_busy(false);
     h.run_steps(3);
-    assert!(h.query_by_label("Loading...").is_none());
+    assert!(h.query_by_label("Loading\u{2026}").is_none());
     assert!(!is_disabled(&h, "Refresh"));
 }
 
@@ -22865,7 +23410,7 @@ mod telnet_login_tests {
             sock.write_all(b"\r\nPassword: ").unwrap();
             std::thread::sleep(Duration::from_secs(2));
         });
-        let (_pane, looked_up) = pane(port, login(20_000), true);
+        let (_pane, looked_up) = pane(port, login(600_000), true);
         wait_until(&got, "admin\r");
         wait_until(&got, "s3cret\r");
         std::thread::sleep(Duration::from_millis(1200));
@@ -23064,6 +23609,145 @@ fn a_serial_port_that_would_not_open_offers_enter() {
     assert!(h.query_by_label("Press Enter to try again").is_some());
 }
 
+/// A bell rung while the window is minimized is answered then, not when it is opened again.
+#[test]
+fn a_bell_rung_while_the_window_is_minimized_still_sounds() {
+    let mut h = harness(App::new(location()));
+    h.run_steps(3);
+    h.state_mut().config.bell_sound = true;
+    let pane = open_bell_device(&mut h);
+    let viewport = h
+        .input_mut()
+        .viewports
+        .entry(egui::ViewportId::ROOT)
+        .or_default();
+    viewport.minimized = Some(true);
+    viewport.focused = Some(false);
+    h.run_steps(2);
+    // Minimized, eframe runs only the app's logic, so that is all that runs here.
+    h.state_mut().device_sends_for_test(pane, b"\x07rung\r\n");
+    let ctx = h.ctx.clone();
+    h.state_mut().tick_while_hidden(&ctx);
+    assert_eq!(h.state().bell_sounds_for_test(), 1);
+}
+
+/// A zoomed pane hides the rest of its split, so their bells mark the tab like any other
+/// pane out of sight.
+#[test]
+fn a_bell_from_a_pane_behind_a_zoomed_one_marks_the_tab() {
+    let mut h = harness(App::new(location()));
+    h.run_steps(3);
+    let zoomed = open_bell_device(&mut h);
+    h.state_mut().split_demo(b"covered\r\n");
+    h.run_steps(2);
+    let pane = h.state().window_panes_for_test(0)[0].0[1];
+    assert_ne!(pane, zoomed);
+    let ctx = h.ctx.clone();
+    h.state_mut()
+        .run_command_for_test(&ctx, crate::app::Command::ZoomPane);
+    h.run_steps(3);
+    assert!(h.query_by_label("bell").is_none());
+    ring(&mut h, pane);
+    assert!(
+        h.query_by_label("bell").is_some(),
+        "no sign of the bell from the hidden pane"
+    );
+}
+
+thread_local! {
+    /// What the next frame of a window other than the main one is told was typed.
+    static OTHER_WINDOW_EVENTS: std::cell::RefCell<Vec<egui::Event>> = Default::default();
+}
+
+/// Draws the other windows as viewports of their own, as the desktop app does. The harness
+/// otherwise draws them inside the main one, where every window shares one keyboard focus.
+fn draw_other_windows_apart(ctx: &egui::Context) {
+    ctx.set_embed_viewports(false);
+    egui::Context::set_immediate_viewport_renderer(|ctx, mut viewport| {
+        let events = OTHER_WINDOW_EVENTS.with(|e| std::mem::take(&mut *e.borrow_mut()));
+        let mut input = egui::RawInput {
+            viewport_id: viewport.ids.this,
+            screen_rect: Some(egui::Rect::from_min_size(
+                egui::Pos2::ZERO,
+                egui::vec2(900.0, 600.0),
+            )),
+            focused: true,
+            events,
+            ..Default::default()
+        };
+        input.viewports.insert(
+            viewport.ids.this,
+            egui::ViewportInfo {
+                focused: Some(true),
+                ..Default::default()
+            },
+        );
+        let mut output = ctx.run_ui(input, |ui| (viewport.viewport_ui_cb)(ui));
+        // Nothing here paints.
+        output.textures_delta.clear();
+    });
+}
+
+/// Enter typed in a torn-off window reaches its session while the main window still has a
+/// terminal of its own.
+#[test]
+fn enter_in_a_torn_off_window_reaches_its_session() {
+    use std::io::{Read, Write};
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let port = listener.local_addr().unwrap().port();
+    let (tx, rx) = std::sync::mpsc::channel();
+    std::thread::spawn(move || {
+        let (mut stream, _) = listener.accept().unwrap();
+        stream.write_all(b"ready\r\n").unwrap();
+        let mut buf = [0u8; 256];
+        while let Ok(n) = stream.read(&mut buf) {
+            if n == 0 {
+                break;
+            }
+            tx.send(buf[..n].to_vec()).unwrap();
+        }
+    });
+
+    let mut app = App::new(location());
+    app.add_demo_tab("alpha", None, b"AAAA");
+    app.quick_open(&format!("raw://127.0.0.1:{port}"));
+    let mut h = harness(app);
+    wait_for_screen(&mut h, "ready", std::time::Duration::from_secs(20));
+    draw_other_windows_apart(&h.ctx);
+    let ctx = h.ctx.clone();
+    h.state_mut()
+        .run_command_for_test(&ctx, crate::app::Command::MoveTabToNewWindow);
+    h.run_steps(5);
+    assert_eq!(h.state().front_window_for_test(), 1);
+    // The user looks at the main window, where its terminal takes the keyboard, and goes back.
+    h.state_mut().bring_to_front_for_test(0);
+    h.run_steps(3);
+    h.state_mut().bring_to_front_for_test(1);
+    h.run_steps(3);
+
+    let key = |key| egui::Event::Key {
+        key,
+        physical_key: Some(key),
+        pressed: true,
+        repeat: false,
+        modifiers: egui::Modifiers::NONE,
+    };
+    OTHER_WINDOW_EVENTS.with(|e| *e.borrow_mut() = vec![egui::Event::Text("ls".into())]);
+    h.run_steps(3);
+    for typed in [egui::Key::Tab, egui::Key::Enter] {
+        OTHER_WINDOW_EVENTS.with(|e| *e.borrow_mut() = vec![key(typed)]);
+        h.run_steps(3);
+    }
+    let mut seen = Vec::new();
+    while !seen.ends_with(b"\r") {
+        seen.extend(
+            rx.recv_timeout(std::time::Duration::from_secs(20))
+                .unwrap_or_else(|_| panic!("Enter never arrived, the peer got {seen:?}")),
+        );
+    }
+    assert_eq!(seen, b"ls\t\r");
+}
+
 /// A session with a file browser of thirty files whose list has the keyboard.
 #[cfg(test)]
 fn long_listing(size: egui::Vec2) -> Harness<'static, App> {
@@ -23227,7 +23911,7 @@ fn cancel_transfer_shows_at_once_that_it_was_asked() {
     h.get_by_label("Cancel transfer").click();
     h.run_steps(3);
     assert!(h.query_by_label("Cancel transfer").is_none());
-    assert!(h.query_by_label("Cancelling...").is_some());
+    assert!(h.query_by_label("Cancelling\u{2026}").is_some());
 }
 
 /// Cancelling a transfer from the keyboard, or having it end under the focused button, does
@@ -23269,7 +23953,7 @@ fn cancel_transfer_from_the_keyboard_never_reaches_the_device() {
                 state.lock().unwrap().incomplete =
                     vec![("/home/netops/fw.bin".into(), "fw.bin is incomplete".into())];
                 h.run_steps(3);
-                assert!(h.get_by_label("Cancelling...").is_focused(), "{what}");
+                assert!(h.get_by_label("Cancelling\u{2026}").is_focused(), "{what}");
             }
             {
                 let mut s = state.lock().unwrap();
@@ -23616,5 +24300,90 @@ fn cancel_transfer_stays_put_as_the_numbers_change() {
                 "{size:?}: {button:?}"
             );
         }
+    }
+}
+
+/// The file browser names a slow key file too, not only that it is connecting (#905).
+#[cfg(unix)]
+#[test]
+fn the_file_browser_names_a_slow_key_file_while_it_waits() {
+    use std::io::Write;
+    use std::time::{Duration, Instant};
+
+    const SAYS: &str = "Getting the key file id_slow ready\u{2026}";
+    let dir = std::env::temp_dir().join(format!("linecon-files-key-slow-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    // A pipe: whoever opens it to read waits for somebody to write.
+    let key = dir.join("id_slow");
+    let made = std::process::Command::new("mkfifo").arg(&key).status();
+    assert!(made.unwrap().success());
+
+    let mut h = files_harness();
+    h.run_steps(2);
+    let mut settings = linecon_engine::settings::Settings::new();
+    for (name, value) in [
+        ("Protocol", "ssh"),
+        ("HostName", "127.0.0.1"),
+        ("PortNumber", "1"),
+    ] {
+        settings.set(name, value);
+    }
+    settings.set("PublicKeyFile", key.display().to_string());
+    let started = Instant::now();
+    h.state_mut().demo_files(crate::sftp_pane::SftpPane::open(
+        settings,
+        None,
+        None,
+        false,
+        false,
+        std::sync::Arc::new(|| {}),
+    ));
+    while h.query_by_label(SAYS).is_none() {
+        let waited = started.elapsed();
+        assert!(waited < Duration::from_secs(20), "never said what it reads");
+        h.step();
+        if started.elapsed() < Duration::from_millis(500) {
+            assert!(h.query_by_label(SAYS).is_none(), "said so at once");
+        }
+        std::thread::sleep(Duration::from_millis(5));
+    }
+
+    // The file arrives, and the browser goes on to connect. Nothing listens on that port.
+    let mut writer = std::fs::OpenOptions::new().write(true).open(&key).unwrap();
+    writer.write_all(b"not a key\n").unwrap();
+    drop(writer);
+    let started = Instant::now();
+    while h.query_by_label("Try again").is_none() {
+        let waited = started.elapsed();
+        assert!(waited < Duration::from_secs(60), "never went on");
+        h.step();
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    assert!(h.query_by_label(SAYS).is_none());
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// The file browser says what the device is doing, not "Loading" for everything (#905).
+#[test]
+fn a_busy_file_browser_names_the_work() {
+    type Act = fn(&crate::sftp_pane::SftpPane);
+    let acts: [(Act, &str); 6] = [
+        (|s| s.list("/tmp"), "Loading\u{2026}"),
+        (
+            |s| s.download("a.txt", "/tmp".as_ref()),
+            "Downloading\u{2026}",
+        ),
+        (|s| s.upload("/tmp/a.txt".as_ref()), "Uploading\u{2026}"),
+        (|s| s.mkdir("new"), "Making the folder\u{2026}"),
+        (|s| s.rename("a.txt", "b.txt"), "Renaming\u{2026}"),
+        (|s| s.delete("a.txt", false), "Deleting\u{2026}"),
+    ];
+    for (act, says) in acts {
+        let mut h = files_harness();
+        h.run_steps(3);
+        act(h.state().focused_files_for_test().unwrap());
+        h.run_steps(3);
+        assert!(h.query_by_label(says).is_some(), "did not say {says}");
     }
 }
