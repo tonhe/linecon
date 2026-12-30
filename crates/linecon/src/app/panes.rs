@@ -117,8 +117,9 @@ impl App {
                 const GAP: f32 = 1.0;
                 // A stacked pane keeps its name strip and a line of terminal: typing still
                 // goes to it. A window too small for that keeps the plain shares.
-                let lo = a.least_height(PANE_FLOOR, GAP) + GAP / 2.0;
-                let hi = rect.height() - b.least_height(PANE_FLOOR, GAP) - GAP / 2.0;
+                let floor = |id| self.pane_floor(ui, id);
+                let lo = a.least_height(&floor, GAP) + GAP / 2.0;
+                let hi = rect.height() - b.least_height(&floor, GAP) - GAP / 2.0;
                 let floored = |ratio: f32| {
                     if *vertical && lo <= hi {
                         (rect.height() * ratio).clamp(lo, hi) / rect.height()
@@ -204,6 +205,28 @@ impl App {
         }
     }
 
+    fn pane_settings(&self, pane: &Pane) -> linecon_config::Resolved {
+        pane.spec
+            .session_id
+            .and_then(|s| self.config.resolve(s))
+            .unwrap_or_else(|| self.config.resolve_root())
+    }
+
+    /// The text size a pane is drawn at in this window.
+    fn text_size(&self, resolved: &linecon_config::Resolved) -> f32 {
+        let delta = self.windows.get(self.current).map_or(0, |w| w.text_delta);
+        (resolved.font_size.value as f32 + f32::from(delta)).clamp(MIN_TEXT, MAX_TEXT)
+    }
+
+    /// The least height of a stacked pane at its own text size.
+    fn pane_floor(&self, ui: &Ui, id: PaneId) -> f32 {
+        let Some(entry) = self.panes.get(&id) else {
+            return PANE_FLOOR;
+        };
+        let size = self.text_size(&self.pane_settings(&entry.pane));
+        PANE_FLOOR.max(PANE_STRIP + terminal_view::line_height(ui, size))
+    }
+
     pub(super) fn draw_pane(&mut self, ui: &mut Ui, id: PaneId, rect: Rect, chrome: &Chrome) {
         let ctx = ui.ctx().clone();
         let Some(entry) = self.panes.get(&id) else {
@@ -211,15 +234,8 @@ impl App {
         };
         let theme = self.pane_theme(&entry.pane);
         // Followed live, so a change in settings shows at once.
-        let resolved = entry
-            .pane
-            .spec
-            .session_id
-            .and_then(|s| self.config.resolve(s))
-            .unwrap_or_else(|| self.config.resolve_root());
-        let delta = self.windows.get(self.current).map_or(0, |w| w.text_delta);
-        let font_size =
-            (resolved.font_size.value as f32 + f32::from(delta)).clamp(MIN_TEXT, MAX_TEXT);
+        let resolved = self.pane_settings(&entry.pane);
+        let font_size = self.text_size(&resolved);
         // Highlighting is colour too, so it waits while colour is off.
         let highlight = (resolved.highlight_keywords.value && !resolved.plain_colours.value)
             .then(|| crate::highlight::Matcher::new(&resolved.highlight_words.value));

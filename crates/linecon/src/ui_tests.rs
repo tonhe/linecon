@@ -24991,6 +24991,17 @@ fn every_tab_stop_in_the_sidebar_is_a_control_with_a_name() {
 /// still leaves each pane a line of its terminal, since typing goes on reaching it.
 #[test]
 fn a_stacked_divider_at_the_edge_leaves_each_pane_a_line() {
+    stacked_divider_at_the_edge(0, 24.0);
+}
+
+/// The same with the text made much larger: the line kept is one of that size.
+#[test]
+fn a_stacked_divider_at_the_edge_leaves_a_line_of_large_text() {
+    // A line of text this size, and the space around it, is well over 40 points.
+    stacked_divider_at_the_edge(20, 40.0);
+}
+
+fn stacked_divider_at_the_edge(larger: usize, line: f32) {
     use crate::app::{Command, Direction};
     let mut s = sample();
     s.app
@@ -25003,6 +25014,10 @@ fn a_stacked_divider_at_the_edge_leaves_each_pane_a_line() {
     h.state_mut().run_command_for_test(&ctx, Command::NextPane);
     let bottom = h.state().focused_pane_for_test().unwrap();
     assert_ne!(top, bottom);
+    for _ in 0..larger {
+        h.state_mut()
+            .run_command_for_test(&ctx, Command::BiggerText);
+    }
     h.set_size(egui::vec2(420.0, 260.0));
     h.run_steps(3);
 
@@ -25010,7 +25025,7 @@ fn a_stacked_divider_at_the_edge_leaves_each_pane_a_line() {
         for pane in [top, bottom] {
             let rect = h.state().terminal_rect_for_test(&h.ctx, pane).unwrap();
             assert!(
-                rect.height() >= 24.0 && rect.bottom() <= 261.0,
+                rect.height() >= line && rect.bottom() <= 261.0,
                 "{how}: a terminal is {rect:?}"
             );
         }
