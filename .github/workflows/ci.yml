@@ -38,6 +38,8 @@ jobs:
         run: python3 packaging/notices.py --check
       - name: The test build check refuses test builds
         run: sh tests/update/no_test_feed_check.sh
+      - name: A release is published as the right kind
+        run: sh tests/update/release_flags_check.sh
 
   audit:
     runs-on: ubuntu-22.04
@@ -228,6 +230,11 @@ jobs:
       - name: Publish release
         env:
           GH_TOKEN: ${{ github.token }}
-        run: >
-          gh release create "$GITHUB_REF_NAME" dist/*
-          --repo "$GITHUB_REPOSITORY" --generate-notes
+        # A failed listing stops the step: an empty one would read as "no stable release".
+        run: |
+          gh release list --repo "$GITHUB_REPOSITORY" --exclude-drafts --limit 1000 \
+            --json tagName --jq '.[].tagName' > releases.txt
+          flags=$(sh packaging/release-flags.sh "$GITHUB_REF_NAME" < releases.txt)
+          # $flags is zero or more words.
+          gh release create "$GITHUB_REF_NAME" dist/* \
+            --repo "$GITHUB_REPOSITORY" --generate-notes $flags

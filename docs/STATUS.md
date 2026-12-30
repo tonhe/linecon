@@ -178,6 +178,8 @@
   a local host. The key is in place from v0.0.1-alpha.18. A real update with restart, alpha.28 to alpha.29, worked on
   Windows; Linux has had one without the window (alpha.30 to alpha.31, real release and file swap); the same release is refused with a wrong key or a wrong checksum, and nothing is installed; macOS has not yet. A release with a wrong-key signature or a tampered archive is refused
   in tests, the running program is kept, and the reason is shown, including on the startup check.
+- Once there is a stable release, a later alpha is published as a GitHub prerelease and does not take "Latest", so
+  stable builds are not offered it; alphas still update to it. A stable release is always Latest.
 - CI updates a real built program on Linux, Windows and macOS: an old test build checks, downloads, verifies,
   swaps itself (and on Windows both programs) and restarts as the new one, served from the CI machine with a key made
   for the run. A wrong key, a changed download and a new program that will not start are refused there too, and the
