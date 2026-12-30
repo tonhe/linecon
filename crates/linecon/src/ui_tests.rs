@@ -23914,6 +23914,97 @@ fn keys_pressed_with_a_menu_open_do_not_reach_the_broadcast_panes() {
     }
 }
 
+/// Presses Down and Tab with a menu open, closes it with a click on empty terminal, types,
+/// and checks that the text reached `pane`.
+fn typing_after_a_menu_reaches(h: &mut Harness<'static, App>, pane: crate::app::PaneId, how: &str) {
+    assert!(egui::Popup::is_any_open(&h.ctx), "{how}: the menu opened");
+    let before = h.state().pane_sent_for_test(pane);
+    for key in [egui::Key::ArrowDown, egui::Key::Tab, egui::Key::ArrowDown] {
+        h.key_press(key);
+        h.step();
+    }
+    assert!(egui::Popup::is_any_open(&h.ctx), "{how}: still open");
+    assert_eq!(h.state().pane_sent_for_test(pane), before, "{how}");
+    // A click on the window's edge, on nothing that takes it, closes the menu.
+    let at = h.ctx.content_rect().right_bottom() - egui::vec2(2.0, 2.0);
+    h.hover_at(at);
+    h.step();
+    for pressed in [true, false] {
+        h.event(egui::Event::PointerButton {
+            pos: at,
+            button: egui::PointerButton::Primary,
+            pressed,
+            modifiers: egui::Modifiers::NONE,
+        });
+        h.step();
+    }
+    h.run_steps(2);
+    assert!(
+        !egui::Popup::is_any_open(&h.ctx),
+        "{how}: a click closes it"
+    );
+    h.event(egui::Event::Text("x".to_string()));
+    h.step();
+    assert_eq!(
+        h.state().pane_sent_for_test(pane),
+        [before, b"x".to_vec()].concat(),
+        "{how}: the keyboard is still on the terminal"
+    );
+}
+
+/// The right click gives the other pane the keyboard as the menu opens, so that pane hasn't
+/// claimed the arrows and Tab yet, and they move the focus into the menu. The click that
+/// closes the menu drops that focus, and the pane takes the keyboard back.
+#[test]
+fn a_menu_on_the_other_pane_of_a_split_leaves_it_the_keyboard() {
+    let mut app = App::new(location());
+    app.config_mut_for_test().settings.right_click = Some(linecon_config::RightClick::Menu);
+    app.add_demo_tab("core-sw1", None, b"");
+    app.split_demo_named("core-sw2", b"");
+    app.set_all_live_for_test();
+    let (panes, focused) = app.window_panes_for_test(0)[0].clone();
+    let other = panes.into_iter().find(|id| *id != focused).unwrap();
+    let mut h = harness(app);
+    h.run_steps(3);
+    let rects = h.state().window_pane_rects_for_test(0);
+    let at = rects
+        .iter()
+        .find(|(id, _)| *id == other)
+        .unwrap()
+        .1
+        .center();
+    h.hover_at(at);
+    h.step();
+    secondary_click_at(&mut h, at, egui::Modifiers::NONE);
+    assert_eq!(h.state().focused_pane_for_test(), Some(other));
+    typing_after_a_menu_reaches(&mut h, other, "right click");
+    assert_eq!(h.state().pane_sent_for_test(focused), b"");
+}
+
+#[test]
+fn a_session_that_opens_under_a_menu_has_the_keyboard_after_it() {
+    for first in ["session", "menu"] {
+        let mut h = harness(App::new(location()));
+        h.run_steps(3);
+        let open = |h: &mut Harness<'static, App>| {
+            h.state_mut().add_demo_tab("core-sw1", None, b"");
+            h.state_mut().set_all_live_for_test();
+        };
+        if first == "session" {
+            open(&mut h);
+            click_sidebar_add(&h);
+            h.step();
+        } else {
+            click_sidebar_add(&h);
+            h.run_steps(2);
+            open(&mut h);
+            h.step();
+        }
+        let pane = h.state().focused_pane_for_test().unwrap();
+        typing_after_a_menu_reaches(&mut h, pane, &format!("{first} first"));
+    }
+}
+
 /// A disconnected pane takes nothing, so a paste neither counts nor names it.
 #[test]
 fn a_disconnected_pane_is_not_counted_or_sent_a_paste() {
