@@ -181,6 +181,55 @@ fn files_survive_the_trip_on_legacy_algorithms() {
     assert_eq!(sftp.stat(&path).unwrap().size, Some(image.len() as u64));
 }
 
+/// Half a firmware image must not sit on the device looking like a whole one.
+#[test]
+fn a_cancelled_upload_does_not_pass_for_a_finished_file() {
+    let Some((_stop, settings)) = start_or_skip() else {
+        return;
+    };
+    let mut sftp = Sftp::connect(&settings, &mut Lab).expect("connect");
+    // One chunk, then cancel.
+    let cancel_after_a_chunk = |sftp: &mut Sftp, path: &str| {
+        let mut sent = false;
+        sftp.upload(path, &mut |buf: &mut [u8]| {
+            let first = !std::mem::replace(&mut sent, true);
+            Ok(first.then_some(buf.len()))
+        })
+        .unwrap_err()
+    };
+
+    let new = "/home/lab/new.bin";
+    let error = cancel_after_a_chunk(&mut sftp, new);
+    assert_eq!(error.kind(), io::ErrorKind::Interrupted, "{error}");
+    assert!(sftp.stat(new).is_err(), "half a file was left behind");
+
+    // A file that was there already is never deleted, but the person is told its state.
+    let old = "/home/lab/old.bin";
+    upload_bytes(&mut sftp, old, b"the old one").unwrap();
+    let error = cancel_after_a_chunk(&mut sftp, old);
+    assert!(
+        sftp.stat(old).is_ok(),
+        "deleted a file that was there before"
+    );
+    assert_eq!(
+        error.to_string(),
+        "Upload cancelled. old.bin on the device is now incomplete"
+    );
+
+    // A failure part way, here the local file going unreadable, is no different.
+    let mut sent = false;
+    let error = sftp
+        .upload(new, &mut |buf: &mut [u8]| {
+            if std::mem::replace(&mut sent, true) {
+                return Err(io::Error::other("the disk went away"));
+            }
+            Ok(Some(buf.len()))
+        })
+        .unwrap_err();
+    assert_eq!(error.to_string(), "the disk went away");
+    assert!(sftp.stat(new).is_err(), "half a file was left behind");
+}
+
 #[test]
 fn a_server_without_sftp_says_so() {
     let Some((stop, mut settings)) = start_or_skip() else {

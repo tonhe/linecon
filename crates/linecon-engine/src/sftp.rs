@@ -469,11 +469,16 @@ impl Sftp {
 
     /// Writes a remote file, replacing any existing one. `source` fills the buffer
     /// and returns how much it wrote, 0 at the end, or `None` to cancel.
+    ///
+    /// An upload that stops part way does not leave a new file behind. One that was
+    /// replacing a file is not deleted: the error says it is incomplete.
     pub fn upload(
         &mut self,
         path: &str,
         source: &mut dyn FnMut(&mut [u8]) -> io::Result<Option<usize>>,
     ) -> io::Result<u64> {
+        // Only a server that says there is no such file makes it safe to delete later.
+        let new = matches!(self.stat(path), Err(e) if e.kind() == io::ErrorKind::NotFound);
         let handle = self.handle(FXP_OPEN, |b| {
             put_bytes(b, path.as_bytes());
             put_u32(b, OPEN_WRITE | OPEN_CREATE | OPEN_TRUNCATE);
@@ -501,9 +506,21 @@ impl Sftp {
             offset += n as u64;
         };
         let closed = self.close_handle(&handle);
-        let total = result?;
-        closed?;
-        Ok(total)
+        match result.and_then(|total| closed.map(|()| total)) {
+            Ok(total) => Ok(total),
+            Err(e) if new && self.remove_file(path).is_ok() => Err(e),
+            Err(e) => {
+                let name = path.rsplit('/').next().unwrap_or(path);
+                let why = if e.kind() == io::ErrorKind::Interrupted {
+                    "Upload cancelled".to_string()
+                } else {
+                    e.to_string()
+                };
+                Err(io::Error::other(format!(
+                    "{why}. {name} on the device is now incomplete"
+                )))
+            }
+        }
     }
 
     pub fn mkdir(&mut self, path: &str) -> io::Result<()> {

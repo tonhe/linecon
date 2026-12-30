@@ -612,8 +612,11 @@ fn worker(
                 Some(saved_folder_notice(&local, count))
             }),
             Command::Upload { local, remote } => {
-                upload(&mut sftp, &local, &remote, &state, &cancel, &repaint).and_then(|size| {
-                    refresh(&mut sftp, &state, &current)?;
+                let sent = upload(&mut sftp, &local, &remote, &state, &cancel, &repaint);
+                // Listed again however it went: a failed upload can change the folder too.
+                let listed = refresh(&mut sftp, &state, &current);
+                sent.and_then(|size| {
+                    listed?;
                     Ok(Some(uploaded_notice(&remote, size)))
                 })
             }
