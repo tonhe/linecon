@@ -21115,6 +21115,34 @@ fn the_top_level_is_a_target_while_dragging_and_in_the_menu() {
     assert!(names_in(h.state(), None).contains(&"console-server".to_string()));
 }
 
+/// In a list long enough to scroll, rows out of view lie beneath what is drawn below the list.
+/// A drop there belongs to what can be seen.
+#[test]
+fn a_drop_on_the_top_level_strip_ignores_rows_scrolled_out_of_view() {
+    let mut s = sample();
+    let c = &mut s.app.config;
+    let lab = c.add_folder(None, "Lab").unwrap();
+    for n in 0..100 {
+        c.add_session(Some(lab), &format!("lab-{n:03}"), target("10.30.0.1"))
+            .unwrap();
+    }
+    let mut h = harness(s.app);
+    h.run_steps(3);
+    let end = egui::pos2(100.0, 400.0);
+    start_tab_drag(&mut h, "br-sw1", end);
+    h.run_steps(2);
+    let strip = h.get_by_label("Move to top level").rect().center();
+    h.input_mut().events.push(egui::Event::PointerMoved(strip));
+    h.run_steps(2);
+    press_pointer(&mut h, strip, false);
+    h.run_steps(3);
+    assert!(
+        !names_in(h.state(), Some("Lab")).contains(&"br-sw1".to_string()),
+        "moved into a folder by a row that is not on screen"
+    );
+    assert!(names_in(h.state(), None).contains(&"br-sw1".to_string()));
+}
+
 #[test]
 fn a_drag_over_a_place_that_takes_no_drop_says_so() {
     // The harness hands the cursor to nobody, so read it at the end of the frame.
