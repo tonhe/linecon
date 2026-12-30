@@ -833,6 +833,7 @@ impl Pane {
     }
 
     /// The log's file is open and output goes to it.
+    #[cfg(test)]
     pub fn is_logging(&self) -> bool {
         self.shared.log.is_on()
     }

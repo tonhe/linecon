@@ -429,6 +429,7 @@ impl LogWriter {
     }
 
     /// The file is open and output goes to it.
+    #[cfg(test)]
     pub(crate) fn is_on(&self) -> bool {
         self.0.lock().current.as_ref().is_some_and(|c| c.on)
     }
