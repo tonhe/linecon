@@ -11021,6 +11021,137 @@ fn the_baud_rate_controls_are_named() {
     assert!(!combos.iter().any(|l| l == "Parity"), "got {combos:?}");
 }
 
+/// The passphrase dialog over a terminal, for a vault that exists unless `new`.
+fn unlock_by_keyboard(new: bool) -> (Harness<'static, App>, ConfigLocation) {
+    use linecon_config::secrets::SecretStore;
+    let place = location();
+    if !new {
+        std::fs::create_dir_all(&place.dir).unwrap();
+        linecon_config::secrets::EncryptedFile::open(&place.secrets_file(), "right")
+            .expect("create")
+            .set("probe", "value")
+            .unwrap();
+    }
+    let mut app = App::new(place.clone());
+    app.add_demo_tab("core-sw1", None, b"");
+    app.set_all_live_for_test();
+    let mut h = harness(app);
+    h.run_steps(4);
+    h.state_mut().open_unlock_for_test();
+    h.run_steps(4);
+    (h, place)
+}
+
+fn press_with(h: &mut Harness<'static, App>, modifiers: egui::Modifiers, key: egui::Key) {
+    h.key_press_modifiers(modifiers, key);
+    h.run_steps(4);
+}
+
+fn focused_name(h: &Harness<'static, App>) -> String {
+    focused_widget(h).map(|f| f.1).unwrap_or_default()
+}
+
+/// Presses Tab (or Shift+Tab) once for each name, and says where the keyboard went.
+fn tab_through(h: &mut Harness<'static, App>, back: bool, steps: usize) -> Vec<String> {
+    let modifiers = if back {
+        egui::Modifiers::SHIFT
+    } else {
+        egui::Modifiers::NONE
+    };
+    (0..steps)
+        .map(|_| {
+            press_with(h, modifiers, egui::Key::Tab);
+            focused_name(h)
+        })
+        .collect()
+}
+
+#[test]
+fn tab_goes_round_the_passphrase_dialog_both_ways() {
+    let (mut h, _) = unlock_by_keyboard(false);
+    assert_eq!(focused_name(&h), "Passphrase");
+    h.event(egui::Event::Text("abc".into()));
+    h.run_steps(2);
+    assert_eq!(
+        tab_through(&mut h, false, 5),
+        [
+            "Show password",
+            "Unlock",
+            "Skip",
+            "Passphrase",
+            "Show password"
+        ]
+    );
+    assert_eq!(
+        tab_through(&mut h, true, 4),
+        ["Passphrase", "Skip", "Unlock", "Show password"]
+    );
+}
+
+#[test]
+fn tab_reaches_both_fields_of_a_new_passphrase() {
+    let (mut h, _) = unlock_by_keyboard(true);
+    assert_eq!(focused_name(&h), "Passphrase");
+    h.event(egui::Event::Text("abc".into()));
+    h.run_steps(2);
+    assert_eq!(
+        tab_through(&mut h, false, 2),
+        ["Show password", "Type it again"]
+    );
+    h.event(egui::Event::Text("abc".into()));
+    h.run_steps(2);
+    assert_eq!(
+        tab_through(&mut h, false, 4),
+        ["Show password", "Set passphrase", "Skip", "Passphrase"]
+    );
+}
+
+#[test]
+fn enter_on_skip_skips_instead_of_unlocking() {
+    let (mut h, _) = unlock_by_keyboard(false);
+    h.event(egui::Event::Text("right".into()));
+    h.run_steps(2);
+    assert_eq!(
+        tab_through(&mut h, false, 3),
+        ["Show password", "Unlock", "Skip"]
+    );
+    press_with(&mut h, egui::Modifiers::NONE, egui::Key::Enter);
+    assert!(h.query_by_label("Skip").is_none(), "the dialog is gone");
+    assert!(
+        h.state().vault_locked_for_test(),
+        "and nothing was unlocked"
+    );
+}
+
+#[test]
+fn a_forgotten_passphrase_can_be_reset_from_the_keyboard() {
+    let (mut h, _) = unlock_by_keyboard(false);
+    h.event(egui::Event::Text("wrong".into()));
+    h.run_steps(2);
+    press_with(&mut h, egui::Modifiers::NONE, egui::Key::Enter);
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(20);
+    while h.state().unlock_error_for_test().is_none() {
+        assert!(std::time::Instant::now() < deadline, "no error shown");
+        h.step();
+        std::thread::sleep(std::time::Duration::from_millis(20));
+    }
+    h.run_steps(4);
+    assert_eq!(focused_name(&h), "Passphrase", "ready to try again");
+    assert_eq!(
+        tab_through(&mut h, false, 2),
+        ["Show password", "Forgot the passphrase?"]
+    );
+    press_with(&mut h, egui::Modifiers::NONE, egui::Key::Enter);
+    assert!(h
+        .query_by_label("Start again with no saved passwords?")
+        .is_some());
+    let seen = tab_through(&mut h, false, 3);
+    assert!(
+        seen.contains(&"Back".to_string()) && seen.contains(&"Remove saved passwords".to_string()),
+        "got {seen:?}"
+    );
+}
+
 /// After a wrong passphrase, "Forgot the passphrase?" offers to start again: the file is
 /// moved aside (kept), no login says it has a saved password, and sessions stay.
 #[test]
