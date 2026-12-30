@@ -9,17 +9,12 @@ env:
 jobs:
   pipes:
     runs-on: macos-15
-    timeout-minutes: 90
+    timeout-minutes: 30
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          fetch-depth: 0
       - uses: dtolnay/rust-toolchain@ff7f6a3374ce205788da40198ec918bd5d67aea7 # 1.99.0
       - name: Build
-        run: |
-          git checkout 646fc0bb -- crates/linecon/src/app/startup.rs
-          cargo test -p linecon --lib --locked --features update-test-feed --no-run 2>&1 | tee "$RUNNER_TEMP/build.log"
-          cp "$(grep -o 'target/debug/deps/linecon[^)]*' "$RUNNER_TEMP/build.log" | tail -1)" "$RUNNER_TEMP/before"
+        run: rustc --edition 2021 -O -o "$RUNNER_TEMP/fifo-probe" ci-probe/fifo.rs
       - name: Rounds
-        timeout-minutes: 70
-        run: bash ci-probe/rounds.sh "$RUNNER_TEMP/before" "$RUNNER_TEMP/rounds" 60
+        timeout-minutes: 20
+        run: sw_vers && uname -v && "$RUNNER_TEMP/fifo-probe" 50000
