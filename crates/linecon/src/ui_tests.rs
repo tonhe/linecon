@@ -7731,6 +7731,70 @@ fn a_proposal_can_be_changed_before_it_is_sent_and_every_call_is_logged() {
     assert!(read.get("text").is_none(), "{read}");
 }
 
+/// "Edit text" gives the text the keyboard. With the mouse the keyboard was left in the
+/// terminal, so what was typed next went to the device with nobody approving it.
+#[test]
+fn edit_text_puts_the_keyboard_in_the_proposed_text() {
+    use serde_json::json;
+    for by_keyboard in [false, true] {
+        let (mut h, host, id) = live_agent_pane();
+        agent_call(
+            host.as_ref(),
+            "send_text",
+            json!({ "session": id, "text": "show clock" }),
+        );
+        h.run_steps(3);
+        let button = h.get_by_label("Edit text");
+        if by_keyboard {
+            button.focus();
+            h.run_steps(1);
+            h.key_press(egui::Key::Space);
+        } else {
+            button.click();
+        }
+        h.run_steps(3);
+        h.event(egui::Event::Text(" detail".into()));
+        h.run_steps(2);
+        assert_eq!(
+            String::from_utf8(h.state().focused_sent_for_test()).unwrap(),
+            "",
+            "typed at the device, by keyboard: {by_keyboard}"
+        );
+        assert_eq!(
+            h.get_by_role(egui::accesskit::Role::MultilineTextInput)
+                .value()
+                .as_deref(),
+            Some("show clock detail"),
+            "by keyboard: {by_keyboard}"
+        );
+    }
+}
+
+/// Typing starts at the top of a proposal nobody has read to the end, so it does not scroll
+/// past the unread part and turn "Send edited" on.
+#[test]
+fn editing_an_unread_proposal_starts_at_its_top() {
+    use serde_json::json;
+    let (mut h, host, id) = live_agent_pane();
+    let long = format!("show clock\n{}reload\n", "\n".repeat(60));
+    agent_call(
+        host.as_ref(),
+        "send_text",
+        json!({ "session": id, "text": long }),
+    );
+    h.run_steps(3);
+    h.get_by_label("Edit text").click();
+    h.run_steps(3);
+    h.event(egui::Event::Text("x".into()));
+    h.run_steps(3);
+    assert_eq!(
+        h.get_by_role(egui::accesskit::Role::MultilineTextInput)
+            .value(),
+        Some(format!("x{long}"))
+    );
+    h.get_by_label_contains("Scroll to the end to send");
+}
+
 /// The approval box shows about ten lines. A proposal longer than that must not be sent on
 /// a click made before the rest of it has been on screen.
 #[test]
