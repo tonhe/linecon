@@ -190,8 +190,9 @@ impl FileJobs {
         self.spawn(repaint, waited, None, None, work)
     }
 
-    /// `waited` is dropped just before the result can be taken. `writing` is dropped once the result can be taken, so an export that is no longer
-    /// counted has its outcome waiting. `folder` is held until then too.
+    /// `waited` is dropped just before the result can be taken. `writing` is dropped once the
+    /// result can be taken, so an export that is no longer counted has its outcome waiting.
+    /// `folder` is held until then too.
     fn spawn(
         &mut self,
         repaint: Repaint,
