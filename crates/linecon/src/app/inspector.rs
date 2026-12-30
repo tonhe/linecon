@@ -2597,13 +2597,17 @@ impl App {
                 if undo {
                     if let Some(gone) = self.removed_snippet.take() {
                         list.insert(gone.index.min(list.len()), gone.snippet);
+                        self.snippet_moves += 1;
                         changed = true;
                     }
                 }
             }
         }
         let mut remove = None;
+        let moves = self.snippet_moves;
         for (index, snippet) in list.iter_mut().enumerate() {
+            // Not from the layout: the "Deleted" line comes and goes above these boxes.
+            let id = |part| egui::Id::unique(("snippet box", target, moves, index, part));
             ui.push_id(("snippet", index), |ui| {
                 if index > 0 {
                     ui.add_space(4.0);
@@ -2627,7 +2631,11 @@ impl App {
                         remove = Some(index);
                     }
                     let response = ui
-                        .add(TextEdit::singleline(&mut snippet.name).desired_width(f32::INFINITY))
+                        .add(
+                            TextEdit::singleline(&mut snippet.name)
+                                .id(id("name"))
+                                .desired_width(f32::INFINITY),
+                        )
                         .labelled_by(label);
                     changed |= response.changed();
                     if added == Some(index) {
@@ -2650,6 +2658,7 @@ impl App {
                 changed |= ui
                     .add(
                         TextEdit::multiline(&mut snippet.text)
+                            .id(id("command"))
                             .font(egui::TextStyle::Monospace)
                             .hint_text("show version")
                             .desired_rows(1)
@@ -2661,6 +2670,7 @@ impl App {
         }
         if let Some(index) = remove {
             let snippet = list.remove(index);
+            self.snippet_moves += 1;
             self.removed_snippet = Some(RemovedSnippet {
                 target,
                 index,

@@ -897,6 +897,9 @@ pub struct App {
     pending_theme_removal: Option<String>,
     /// The snippet just deleted from the settings, kept a few seconds for Undo.
     removed_snippet: Option<RemovedSnippet>,
+    /// Counts the times snippet rows have moved. It goes into the ids of their boxes, so a
+    /// box does not take over the undo history of the one that was in its place.
+    snippet_moves: u64,
     /// The imported scheme being renamed, and the name typed so far.
     renaming_theme: Option<(String, String)>,
     /// Questions to draw over the settings sheet this frame, and where.
@@ -1337,6 +1340,7 @@ impl App {
             pending_delete: None,
             pending_theme_removal: None,
             removed_snippet: None,
+            snippet_moves: 0,
             renaming_theme: None,
             sheet_prompts: Vec::new(),
             pending_connect_all: None,

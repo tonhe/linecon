@@ -106,6 +106,11 @@ impl App {
         self.host_key_search = needle.to_string();
     }
 
+    /// As if the few seconds for Undo had passed.
+    pub fn expire_removed_snippet_for_test(&mut self) {
+        self.removed_snippet = None;
+    }
+
     pub fn inspect_root_for_test(&mut self) {
         self.inspector = Some(InspectTarget::Root);
     }
