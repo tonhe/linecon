@@ -149,6 +149,7 @@
 - File browser: a long host key question scrolls inside the panel and the buttons stay in view in a small window (#223).
 - Sidebar from the keyboard: the session list is one Tab stop, landing on the selected row, and the arrows move inside it. Focus Sidebar puts the keyboard on the open session's row (quick connect when there are no sessions). The menu key or Shift+F10 opens a row's menu with the keyboard on its first item, and Esc gives the keyboard back to the row. Tab meets + before the hide button, as they read (#145, #146, #148, #149).
 - Tab no longer stops on the empty space under the session list (#829).
+- In the session list a second Shift+click moves the far end of the selection, which is still taken from the row first clicked.
 - File browser from the keyboard: Focus File Browser (Ctrl+Shift+G, or Cmd+G) opens it and moves the keyboard into the list. Up, Down, Home and End move a visible selection, Enter opens a folder or downloads a file, Backspace goes up, F2 renames, Delete asks to delete, the menu key or Shift+F10 opens the row's menu, Esc returns to the terminal (#219).
 - File browser: the delete question names the file or folder and the device, says it cannot be undone, and says up front that only an empty folder can be deleted (#220).
 - File browser: folders end in a slash, the list has Name, Size and Modified headings (Modified when the panel is wide), the toolbar has Upload and Download, and the close button matches the others (#127).

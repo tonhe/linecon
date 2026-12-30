@@ -8003,6 +8003,30 @@ fn at_200_percent_zoom_the_main_window_settings_and_manager_fit() {
     );
 }
 
+/// Shift+click selects from the row first clicked, however many times the other end is moved.
+#[test]
+fn shift_click_again_ranges_from_the_same_row() {
+    let s = sample();
+    let sw2 = session_named(&s.app, "core-sw2").unwrap();
+    let br = session_named(&s.app, "br-sw1").unwrap();
+    let mut h = harness(s.app);
+    h.run_steps(3);
+    h.get_by_label("core-sw2").click();
+    h.run_steps(2);
+    h.get_by_label("br-sw1")
+        .click_modifiers(egui::Modifiers::SHIFT);
+    h.run_steps(2);
+    let far = h.state().marked_for_test();
+    assert_eq!(far.first(), Some(&sw2), "{far:?}");
+    assert_eq!(far.last(), Some(&br), "{far:?}");
+    h.get_by_label("Edge")
+        .click_modifiers(egui::Modifiers::SHIFT);
+    h.run_steps(2);
+    let near = h.state().marked_for_test();
+    assert_eq!(near.first(), Some(&sw2), "{near:?}");
+    assert_eq!(near.len(), 2, "{near:?}");
+}
+
 #[test]
 fn several_sessions_move_and_delete_together() {
     let s = sample();
