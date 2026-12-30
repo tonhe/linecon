@@ -195,6 +195,16 @@ pub fn apply(ctx: &egui::Context, theme: &Theme) {
     visuals.window_corner_radius = CornerRadius::same(10);
     visuals.menu_corner_radius = CornerRadius::same(8);
     visuals.override_text_color = Some(chrome.text);
+    if theme.light {
+        // Left alone, faint text is the text at 60%, which is hard to read on a light theme.
+        // It stays fainter than muted text, so a shortcut doesn't look like part of its label.
+        visuals.weak_text_color = Some(readable(
+            mix(theme.background, theme.foreground, 0.60),
+            &[visuals.panel_fill, visuals.window_fill, chrome.sidebar],
+            4.5,
+            true,
+        ));
+    }
     visuals.selection.bg_fill = chrome.selected;
     visuals.selection.stroke = Stroke::new(1.0, chrome.accent);
     visuals.hyperlink_color = chrome.accent;
@@ -446,6 +456,72 @@ mod main_button_tests {
             );
         }
         assert!(low.is_empty(), "too faint:\n{}", low.join("\n"));
+    }
+
+    /// The toolkit's faint text is the shortcut beside a menu item, a field's hint and the
+    /// small notes.
+    #[test]
+    fn faint_text_is_readable_in_light_themes() {
+        let mut low = Vec::new();
+        for theme in crate::themes::builtin().into_iter().filter(|t| t.light) {
+            let ctx = egui::Context::default();
+            apply(&ctx, &theme);
+            let visuals = ctx.global_style().visuals.clone();
+            for (under_name, under) in [
+                ("a panel", visuals.panel_fill),
+                ("the sidebar", visuals.faint_bg_color),
+                ("a menu", visuals.window_fill),
+                ("a field", visuals.extreme_bg_color),
+            ] {
+                let got = contrast(over(visuals.weak_text_color(), under), under);
+                if got < 4.5 {
+                    low.push(format!("{}: on {under_name} is {got:.2}", theme.name));
+                }
+            }
+        }
+        assert!(low.is_empty(), "too faint:\n{}", low.join("\n"));
+    }
+
+    /// Faint text still has to look fainter than a label, and what is disabled fainter again.
+    #[test]
+    fn labels_faint_text_and_disabled_items_look_different_in_light_themes() {
+        let mut close = Vec::new();
+        for theme in crate::themes::builtin().into_iter().filter(|t| t.light) {
+            let ctx = egui::Context::default();
+            apply(&ctx, &theme);
+            let visuals = ctx.global_style().visuals.clone();
+            let menu = visuals.window_fill;
+            let on_menu = |c: Color32| over(c, menu);
+            let label = visuals.text_color();
+            let faint = visuals.weak_text_color();
+            for (name, strong, weak) in [
+                ("a label and its shortcut", label, faint),
+                ("a label on and off", label, visuals.disable(label)),
+                ("a shortcut on and off", faint, visuals.disable(faint)),
+                (
+                    "a shortcut and a label that is off",
+                    faint,
+                    visuals.disable(label),
+                ),
+            ] {
+                let got = contrast(on_menu(strong), menu) / contrast(on_menu(weak), menu);
+                if got < 1.2 {
+                    close.push(format!("{}: {name} differ by {got:.2}", theme.name));
+                }
+            }
+        }
+        assert!(close.is_empty(), "too alike:\n{}", close.join("\n"));
+    }
+
+    #[test]
+    fn dark_themes_keep_the_toolkits_faint_text() {
+        for theme in crate::themes::builtin().into_iter().filter(|t| !t.light) {
+            let ctx = egui::Context::default();
+            apply(&ctx, &theme);
+            let visuals = ctx.global_style().visuals.clone();
+            let usual = visuals.text_color().gamma_multiply(visuals.weak_text_alpha);
+            assert_eq!(visuals.weak_text_color(), usual, "{}", theme.name);
+        }
     }
 
     #[test]
