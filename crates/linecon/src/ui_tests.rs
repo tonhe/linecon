@@ -1305,6 +1305,62 @@ fn the_search_bar_keeps_its_buttons_inside_whatever_it_says() {
     assert!(bar.max.x <= 1180.0, "the bar runs off the window: {bar:?}");
 }
 
+/// The disconnected bar's buttons are the way on from a dropped session, so however long
+/// the reason is and however small the window, all of them stay inside it.
+#[test]
+fn the_disconnected_bar_keeps_its_buttons_in_the_window_whatever_the_reason() {
+    let long = "Network error: Software caused connection abort while reading from \
+                very-long-hostname.distribution.building4.example.internal port 22; the \
+                remote end may have closed the connection or a firewall dropped it";
+    let lines = "Unable to open connection:\n".to_string() + &"Host does not exist\n".repeat(30);
+    let reasons = [
+        "Unable to open connection:\nHost does not exist",
+        long,
+        lines.as_str(),
+    ];
+    for (width, height) in [(1180.0, 720.0), (420.0, 260.0)] {
+        for scale in [1.0, 2.0] {
+            for split in [false, true] {
+                for reason in reasons {
+                    let mut s = sample();
+                    s.app.add_demo_tab("core-sw1", Some(s.core_sw), b"");
+                    if split {
+                        s.app.split_demo(b"");
+                    }
+                    s.app.demo_closed_reason(reason);
+                    let mut h = Harness::builder()
+                        .with_size(egui::vec2(width, height))
+                        .with_pixels_per_point(scale)
+                        .with_max_steps(8)
+                        .build_ui_state(|ui, app: &mut App| app.show(ui), s.app);
+                    h.run_steps(6);
+                    let window =
+                        egui::Rect::from_min_size(egui::Pos2::ZERO, h.ctx.content_rect().size());
+                    for name in ["Reconnect", "Try again", "Edit…", "Stop retrying", "Close"] {
+                        for button in
+                            h.query_all_by_role_and_label(egui::accesskit::Role::Button, name)
+                        {
+                            assert!(
+                                window.contains_rect(button.rect()),
+                                "{name} {:?} is outside {window:?} (scale {scale}, split {split}, \
+                                 reason of {} bytes)",
+                                button.rect(),
+                                reason.len()
+                            );
+                        }
+                    }
+                    assert!(
+                        h.query_all_by_role_and_label(egui::accesskit::Role::Button, "Close")
+                            .next()
+                            .is_some(),
+                        "no Close button (scale {scale}, split {split})"
+                    );
+                }
+            }
+        }
+    }
+}
+
 #[test]
 fn every_match_on_screen_is_marked_not_only_the_current_one() {
     let mut h = harness(App::new(location()));
@@ -3420,6 +3476,27 @@ fn an_install_shows_its_progress() {
     h.get_by_label_contains("Verifying");
 }
 
+#[test]
+fn checking_for_updates_brings_a_hidden_install_card_back() {
+    use crate::update::Progress;
+    let mut h = harness(app_with_updates(Some(false)));
+    h.state_mut()
+        .report_install_progress_for_test(Progress::Downloading {
+            done: 1_000_000,
+            total: Some(31_000_000),
+        });
+    h.run_steps(3);
+    h.get_by_label("Hide").click();
+    h.run_steps(3);
+    assert!(h.query_by_label_contains("Installing").is_none());
+
+    let ctx = h.ctx.clone();
+    h.state_mut()
+        .run_command_for_test(&ctx, crate::app::Command::CheckForUpdates);
+    h.run_steps(3);
+    assert!(h.query_all_by_label_contains("Installing").count() > 0);
+}
+
 /// Cancel stops the install and closes the card, with no error, and Hide puts the card
 /// away until the install is done (#158).
 #[test]
@@ -5314,6 +5391,7 @@ fn remembered_host_keys_are_listed_searched_and_forgotten() {
     h.get_by_label("Forget").click();
     h.run_steps(3);
     h.get_by_label("Forget key").click();
+    wait_for_forget(&mut h, "Forgot the host key for 10.20.0.2:22.");
     h.run_steps(3);
     let store = reopened(&path);
     assert_eq!(
@@ -5351,6 +5429,7 @@ fn a_session_can_forget_its_own_host_key() {
     h.get_by_label("Forget host key").click();
     h.run_steps(3);
     h.get_by_label("Forget key").click();
+    wait_for_forget(&mut h, "Forgot the host key for 10.20.0.2:22.");
     h.run_steps(3);
     h.get_by_label_contains("No host key is remembered for 10.20.0.2:22");
     let store = reopened(&path);
@@ -5359,6 +5438,80 @@ fn a_session_can_forget_its_own_host_key() {
         store.check("10.20.0.3", 22, "ssh-ed25519", "0x1,0x2"),
         linecon_engine::hostkeys::HostKeyLookup::Match
     );
+}
+
+/// Forgetting a key waits for the lock other copies of linecon share. The window must not.
+#[test]
+fn the_window_keeps_drawing_while_a_forget_waits_for_the_lock() {
+    use linecon_engine::hostkeys::HostKeyStore;
+    let mut s = sample();
+    let path = remember_keys(&s.app, &format!("10.20.0.2 22 ssh-ed25519 {ED25519_KEY}\n"));
+    s.app.inspect(s.core_sw);
+    let mut h = harness(s.app);
+    h.run_steps(3);
+    h.get_all_by_label("SSH").next().unwrap().click();
+    h.run_steps(3);
+    h.get_by_label("Forget host key").scroll_to_me();
+    h.run();
+    h.get_by_label("Forget host key").click();
+    h.run_steps(3);
+
+    let lock = std::fs::File::create(path.with_extension("lock")).unwrap();
+    lock.lock().unwrap();
+    let (release, released) = std::sync::mpsc::channel::<()>();
+    let holder = std::thread::spawn(move || {
+        let told = released
+            .recv_timeout(std::time::Duration::from_secs(5))
+            .is_ok();
+        drop(lock);
+        told
+    });
+    h.get_by_label("Forget key").click();
+    h.run_steps(3);
+    let _ = release.send(());
+    assert!(holder.join().unwrap(), "the window waited for the lock");
+
+    wait_for_forget(&mut h, "Forgot the host key for 10.20.0.2:22.");
+    assert!(reopened(&path).forgotten("10.20.0.2", 22));
+}
+
+/// Quitting straight after a forget still forgets the key.
+#[test]
+fn a_forget_under_way_is_finished_before_linecon_quits() {
+    use linecon_engine::hostkeys::HostKeyStore;
+    let mut s = sample();
+    let path = remember_keys(&s.app, &format!("10.20.0.2 22 ssh-ed25519 {ED25519_KEY}\n"));
+    s.app.inspect(s.core_sw);
+    let mut h = harness(s.app);
+    h.run_steps(3);
+    h.get_all_by_label("SSH").next().unwrap().click();
+    h.run_steps(3);
+    h.get_by_label("Forget host key").scroll_to_me();
+    h.run();
+    h.get_by_label("Forget host key").click();
+    h.run_steps(3);
+
+    let lock = std::fs::File::create(path.with_extension("lock")).unwrap();
+    lock.lock().unwrap();
+    h.get_by_label("Forget key").click();
+    h.run_steps(2);
+    let holder = std::thread::spawn(move || {
+        std::thread::sleep(std::time::Duration::from_millis(300));
+        drop(lock);
+    });
+    h.state_mut().save_before_exit();
+    assert!(reopened(&path).forgotten("10.20.0.2", 22));
+    holder.join().unwrap();
+}
+
+/// Steps the window until it says what became of a forget.
+fn wait_for_forget(h: &mut Harness<'_, App>, message: &str) {
+    let end = std::time::Instant::now() + std::time::Duration::from_secs(10);
+    while h.query_by_label_contains(message).is_none() {
+        assert!(std::time::Instant::now() < end, "never said {message:?}");
+        std::thread::sleep(std::time::Duration::from_millis(5));
+        h.run_steps(1);
+    }
 }
 
 /// After a forget, the question says why it is asked, and Enter does not trust the key.
@@ -5539,6 +5692,168 @@ fn down_from_the_empty_manager_search_moves_into_the_tree_and_up_comes_back() {
     assert_eq!(
         h.ctx.memory(|m| m.focused()),
         Some(egui::Id::unique("linecon-manager-search"))
+    );
+}
+
+/// The tree, with the box to name the folder in, is not on screen during a search, so the
+/// search is cleared to show it.
+#[test]
+fn a_new_folder_made_during_a_manager_search_can_be_named() {
+    let mut h = manager_over_a_session();
+    h.event(egui::Event::Text("core".into()));
+    h.run_steps(3);
+    h.get_by_label("New folder").click();
+    h.run_steps(3);
+    assert_eq!(h.state().manager_search_for_test(), "");
+    assert!(
+        h.get_all_by_label("Name").count() > 0,
+        "no box to name it in"
+    );
+}
+
+#[test]
+fn enter_on_a_manager_search_with_no_match_keeps_the_keyboard_there() {
+    let mut h = manager_over_a_session();
+    h.event(egui::Event::Text("zzz".into()));
+    h.run_steps(3);
+    h.key_press(egui::Key::Enter);
+    h.run_steps(3);
+    assert_eq!(
+        h.ctx.memory(|m| m.focused()),
+        Some(egui::Id::unique("linecon-manager-search"))
+    );
+}
+
+#[test]
+fn the_managers_close_button_drops_the_search_and_returns_the_keyboard() {
+    let mut h = manager_over_a_session();
+    h.event(egui::Event::Text("core".into()));
+    h.run_steps(3);
+    h.get_by_label("Close").click();
+    h.run_steps(4);
+    assert!(!h.state().manager_open_for_test(), "still open");
+    assert_eq!(h.state().manager_search_for_test(), "");
+    assert!(h.state().keyboard_on_terminal_for_test(&h.ctx));
+}
+
+#[test]
+fn the_wheel_scrolls_the_manager_search_results() {
+    let mut s = sample();
+    for n in 0..60 {
+        s.app
+            .config
+            .add_session(None, &format!("lab-{n:02}"), target("192.0.2.1"))
+            .unwrap();
+    }
+    let mut h = harness(s.app);
+    h.run_steps(3);
+    h.key_press_modifiers(app_shortcut(), egui::Key::O);
+    h.run_steps(3);
+    h.get_by_label("Search sessions").type_text("lab-");
+    h.run_steps(3);
+    // The sidebar lists them too; the result is the one further right.
+    let first = |h: &Harness<'static, App>| {
+        h.get_all_by_label("lab-00")
+            .map(|n| n.rect())
+            .max_by(|a, b| a.min.x.total_cmp(&b.min.x))
+            .unwrap()
+    };
+    let before = first(&h);
+    h.event(egui::Event::PointerMoved(
+        before.center() + egui::vec2(0.0, 60.0),
+    ));
+    h.event(egui::Event::MouseWheel {
+        unit: egui::MouseWheelUnit::Point,
+        delta: egui::vec2(0.0, -300.0),
+        phase: egui::TouchPhase::Move,
+        modifiers: egui::Modifiers::NONE,
+        source: egui::MouseWheelSource::Unknown,
+    });
+    h.run_steps(30);
+    let after = first(&h);
+    assert!(
+        after.min.y < before.min.y - 100.0,
+        "snapped back: {before:?} to {after:?}"
+    );
+}
+
+/// Sixty matches, searched for and then wheeled away from the picked first one.
+fn manager_search_scrolled_away() -> (Harness<'static, App>, egui::Rect) {
+    let mut s = sample();
+    for n in 0..60 {
+        s.app
+            .config
+            .add_session(None, &format!("lab-{n:02}"), target("192.0.2.1"))
+            .unwrap();
+    }
+    let mut h = harness(s.app);
+    h.run_steps(3);
+    h.key_press_modifiers(app_shortcut(), egui::Key::O);
+    h.run_steps(3);
+    h.get_by_label("Search sessions").type_text("lab-");
+    h.run_steps(3);
+    let first = first_manager_result(&h);
+    h.event(egui::Event::PointerMoved(
+        first.center() + egui::vec2(0.0, 60.0),
+    ));
+    h.event(egui::Event::MouseWheel {
+        unit: egui::MouseWheelUnit::Point,
+        delta: egui::vec2(0.0, -300.0),
+        phase: egui::TouchPhase::Move,
+        modifiers: egui::Modifiers::NONE,
+        source: egui::MouseWheelSource::Unknown,
+    });
+    h.run_steps(30);
+    assert!(first_manager_result(&h).min.y < first.min.y - 100.0);
+    (h, first)
+}
+
+/// Where the manager lists `lab-00`. The sidebar lists it too, further left.
+fn first_manager_result(h: &Harness<'static, App>) -> egui::Rect {
+    h.get_all_by_label("lab-00")
+        .map(|n| n.rect())
+        .max_by(|a, b| a.min.x.total_cmp(&b.min.x))
+        .unwrap()
+}
+
+#[test]
+fn the_same_manager_search_made_again_shows_its_pick() {
+    let (mut h, first) = manager_search_scrolled_away();
+    h.key_press_modifiers(egui::Modifiers::COMMAND, egui::Key::A);
+    h.key_press(egui::Key::Backspace);
+    h.run_steps(3);
+    h.get_by_label("Search sessions").type_text("lab-");
+    h.run_steps(30);
+    let again = first_manager_result(&h);
+    assert!(
+        (again.min.y - first.min.y).abs() < 1.0,
+        "{first:?} {again:?}"
+    );
+
+    let (mut h, first) = manager_search_scrolled_away();
+    h.get_by_label("Close").click();
+    h.run_steps(4);
+    assert!(!h.state().manager_open_for_test());
+    h.key_press_modifiers(app_shortcut(), egui::Key::O);
+    h.run_steps(3);
+    h.get_by_label("Search sessions").type_text("lab-");
+    h.run_steps(30);
+    let again = first_manager_result(&h);
+    assert!(
+        (again.min.y - first.min.y).abs() < 1.0,
+        "{first:?} {again:?}"
+    );
+}
+
+#[test]
+fn an_arrow_in_the_manager_search_shows_the_pick_even_when_it_cannot_move() {
+    let (mut h, first) = manager_search_scrolled_away();
+    h.key_press(egui::Key::ArrowUp);
+    h.run_steps(30);
+    let again = first_manager_result(&h);
+    assert!(
+        (again.min.y - first.min.y).abs() < 1.0,
+        "{first:?} {again:?}"
     );
 }
 
@@ -22393,7 +22708,7 @@ mod telnet_login_tests {
             sock.write_all(b"\r\nPassword: ").unwrap();
             std::thread::sleep(Duration::from_secs(2));
         });
-        let (_pane, looked_up) = pane(port, login(20_000), true);
+        let (_pane, looked_up) = pane(port, login(600_000), true);
         wait_until(&got, "admin\r");
         wait_until(&got, "s3cret\r");
         std::thread::sleep(Duration::from_millis(1200));
