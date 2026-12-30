@@ -376,6 +376,7 @@ impl App {
         }
 
         let entry = self.panes.get_mut(&id).unwrap();
+        terminal_view::follow_match(&entry.pane, &mut entry.search);
         let output = terminal_view::show(
             ui,
             rect,
