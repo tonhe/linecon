@@ -25227,3 +25227,33 @@ fn answering_about_one_import_file_keeps_why_another_failed() {
     std::fs::remove_file(&junk).unwrap();
     std::fs::remove_file(&export).unwrap();
 }
+
+#[test]
+fn a_failure_message_does_not_run_out_while_an_import_question_is_up() {
+    let export = export_of("timer", &["core-1"], &[]);
+    let junk = export.with_extension("junk.bin");
+    std::fs::write(&junk, "not a session file").unwrap();
+
+    let mut h = harness(App::new(location()));
+    choose_import(&mut h, &export);
+    let ctx = h.ctx.clone();
+    let app = h.state_mut();
+    app.choose_import_paths_for_test(&[junk.clone(), export.clone()]);
+    app.run_command_for_test(&ctx, crate::app::Command::ImportFiles);
+    h.run();
+    h.state_mut()
+        .age_error_for_test(std::time::Duration::from_secs(31));
+    h.run();
+    h.get_by_label("Skip existing").click();
+    h.run();
+    let name = junk.file_name().unwrap().to_string_lossy().into_owned();
+    let error = h.state().error_for_test().unwrap_or_default();
+    assert!(error.contains(&name), "{error:?}");
+    // It then stays its own time after the answer, and goes.
+    h.state_mut()
+        .age_error_for_test(std::time::Duration::from_secs(31));
+    h.run();
+    assert_eq!(h.state().error_for_test(), None);
+    std::fs::remove_file(&junk).unwrap();
+    std::fs::remove_file(&export).unwrap();
+}
