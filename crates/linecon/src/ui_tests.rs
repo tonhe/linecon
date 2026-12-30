@@ -24736,6 +24736,7 @@ fn tab_goes_round_the_forget_host_key_question() {
     h.run_steps(3);
     h.get_all_by_label("SSH").next().unwrap().click();
     h.run_steps(3);
+    wait_for_label(&mut h, "Forget host key");
     h.get_by_label("Forget host key").scroll_to_me();
     h.run();
     h.get_by_label("Forget host key").click();
@@ -24815,6 +24816,7 @@ fn forgetting_a_host_key_from_the_keyboard_keeps_it_in_the_settings() {
     let mut h = harness(s.app);
     h.run_steps(3);
     choose_section(&mut h, "SSH");
+    wait_for_label(&mut h, "Forget host key");
     h.get_by_label("Forget host key").focus();
     h.run_steps(3);
     press_with(&mut h, egui::Modifiers::NONE, egui::Key::Enter);
