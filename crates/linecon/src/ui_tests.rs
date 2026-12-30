@@ -2612,6 +2612,53 @@ fn enter_answers_the_password_prompt() {
     );
 }
 
+/// An Enter that arrives with the question is held back; the next one answers (#800).
+#[test]
+fn an_enter_pressed_as_the_password_prompt_appears_keeps_what_was_typed() {
+    let mut s = sample();
+    s.app.add_demo_tab("core-sw1", Some(s.core_sw), b"");
+    // Each queued event takes a step, so short steps keep the typing inside the first moment.
+    let mut h = Harness::builder()
+        .with_size(egui::vec2(1180.0, 720.0))
+        .with_step_dt(0.05)
+        .build_ui_state(|ui, app: &mut App| app.show(ui), s.app);
+    h.run_steps(3);
+    h.state_mut().demo_pending(Pending::Prompt(Prompt {
+        name: None,
+        instruction: None,
+        from_server: false,
+        error: None,
+        fields: vec![PromptField {
+            text: "admin@sw1's password: ".into(),
+            echo: false,
+            hover: None,
+        }],
+    }));
+    h.run_steps(1);
+    let typed = |h: &Harness<'_, App>| {
+        h.get_by_role(egui::accesskit::Role::PasswordInput)
+            .value()
+            .map_or(0, |value| value.chars().count())
+    };
+    h.event(egui::Event::Text("secret".into()));
+    h.key_press(egui::Key::Enter);
+    h.run_steps(1);
+    assert!(
+        !h.state().focused_pending_is_none(),
+        "an Enter in the first moment answered the prompt"
+    );
+    assert_eq!(typed(&h), 6, "the typed password left the field");
+
+    h.run_steps(12);
+    assert!(!h.state().focused_pending_is_none());
+    h.key_press(egui::Key::Enter);
+    h.run_steps(2);
+    assert!(
+        h.state().focused_pending_is_none(),
+        "a later Enter did not answer the prompt"
+    );
+}
+
 /// A prompt in a narrow split pane fits the pane or the window, and can be answered (#212).
 #[test]
 fn a_prompt_in_a_narrow_split_pane_fits_the_window() {
