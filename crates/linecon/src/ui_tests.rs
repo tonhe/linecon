@@ -25721,6 +25721,66 @@ fn a_hand_scroll_during_the_follow_wins() {
     assert_eq!(start(&h), before, "the row jumped back to the open tab");
 }
 
+/// Two panes side by side in the smallest window: each says which device it is in full, and
+/// the drag handle on the pane under the pointer does not cross out the letters.
+#[test]
+fn a_narrow_pane_names_its_device_in_full() {
+    fn flat<'a>(shape: &'a egui::Shape, out: &mut Vec<&'a egui::Shape>) {
+        match shape {
+            egui::Shape::Vec(v) => v.iter().for_each(|s| flat(s, out)),
+            other => out.push(other),
+        }
+    }
+    let mut s = sample();
+    s.app
+        .add_demo_tab("edge-router-01", Some(s.core_sw), SHOW_VERSION);
+    let mut h = harness(s.app);
+    h.state_mut().split_demo_named("core-switch-02", b"02>");
+    h.set_size(egui::vec2(420.0, 260.0));
+    h.run_steps(3);
+    // Over the first pane, so that its handle shows.
+    let strip = h.get_by_label("edge-router-01 pane").rect();
+    h.hover_at(egui::pos2(strip.center().x - 40.0, strip.bottom() + 60.0));
+    h.run_steps(3);
+
+    let mut shapes = Vec::new();
+    for clipped in &h.output().shapes {
+        flat(&clipped.shape, &mut shapes);
+    }
+    // The handle is the one small bar 32 wide in that pane's strip.
+    let handle = shapes
+        .iter()
+        .find_map(|s| match s {
+            egui::Shape::Rect(r)
+                if (r.rect.width() - 32.0).abs() < 0.5 && strip.contains(r.rect.center()) =>
+            {
+                Some(r.rect)
+            }
+            _ => None,
+        })
+        .expect("the handle shows");
+    for name in ["edge-router-01", "core-switch-02"] {
+        let strip = h.get_by_label(&format!("{name} pane")).rect();
+        let text = shapes
+            .iter()
+            .find_map(|s| match s {
+                egui::Shape::Text(t)
+                    if t.galley.text() == name && strip.contains(t.pos + egui::vec2(1.0, 1.0)) =>
+                {
+                    Some(t)
+                }
+                _ => None,
+            })
+            .expect("the name is in the strip");
+        assert!(!text.galley.elided, "{name} is cut short");
+        let letters = text.galley.mesh_bounds.translate(text.pos.to_vec2());
+        assert!(
+            !letters.intersects(handle),
+            "the handle {handle:?} crosses {name} at {letters:?}"
+        );
+    }
+}
+
 /// The words on the open tab, each with its colour and the fill painted behind it.
 fn open_tab_words(h: &Harness<'static, App>, title: &str) -> Vec<(String, f32)> {
     fn flat<'a>(shape: &'a egui::Shape, out: &mut Vec<&'a egui::Shape>) {
