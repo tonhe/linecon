@@ -701,9 +701,10 @@ pub(super) fn failure_card(
     failure: &NegotiationFailure,
     name: &str,
     saved: bool,
-    salt: egui::Id,
+    pane: AskingPane,
     chrome: &Chrome,
 ) -> CardAction {
+    let salt = pane.terminal;
     let mut action = CardAction::None;
     ui.label(
         RichText::new("Could not agree on algorithms")
@@ -784,10 +785,17 @@ pub(super) fn failure_card(
                 action = CardAction::EnableLegacy;
             }
             let close = chrome.add_main_button(ui, "Close");
-            if close.clicked() {
+            if close.clicked() || escaped(ui, Some(pane), &[&allow, &close]) {
                 action = CardAction::Close;
             }
             keep_tab_on_answers(ui, &[&allow, &close]);
+            // The dead terminal would otherwise keep the keyboard, and Tab with it.
+            let idle = ui
+                .ctx()
+                .memory(|m| m.focused().is_none_or(|f| f == pane.terminal));
+            if idle && matches!(action, CardAction::None) {
+                close.request_focus();
+            }
         });
         ui.label(
             RichText::new(if saved {
@@ -800,6 +808,26 @@ pub(super) fn failure_card(
         );
     });
     action
+}
+
+/// Gives the controls of a row a number each. egui names a control by its place in the row, so
+/// where controls come and go, the keyboard would pass from one to the next.
+#[derive(Default)]
+pub(super) struct Slots {
+    next: usize,
+}
+
+impl Slots {
+    /// The next control drawn in `ui` is number `slot`.
+    pub(super) fn take(&mut self, ui: &mut Ui, slot: usize) {
+        ui.skip_ahead_auto_ids(slot.wrapping_sub(self.next));
+        self.next = slot.wrapping_add(1);
+    }
+
+    /// The number of a control known by a name.
+    pub(super) fn named(name: &str) -> usize {
+        egui::Id::unique(name).value() as usize
+    }
 }
 
 /// A serial port that would not open: what it means, what to try, and the
@@ -818,7 +846,12 @@ fn serial_open_card(
     ui.label(RichText::new(system_text).color(chrome.muted).size(12.0));
     ui.add_space(6.0);
     ui.horizontal_wrapped(|ui| {
-        if ui.button("Try again").clicked() {
+        let mut slots = Slots::default();
+        let mut button = |ui: &mut Ui, slot: usize, text: &str| {
+            slots.take(ui, slot);
+            ui.button(text).clicked()
+        };
+        if button(ui, 0, "Try again") {
             action = CardAction::Reconnect;
         }
         if open.problem == OpenProblem::Missing {
@@ -828,12 +861,16 @@ fn serial_open_card(
                 .filter(|p| p.name != open.port)
                 .take(3)
             {
-                if ui.button(format!("Use {} instead", port.name)).clicked() {
+                if button(
+                    ui,
+                    Slots::named(&port.name),
+                    &format!("Use {} instead", port.name),
+                ) {
                     action = CardAction::UseSerialPort(port.name);
                 }
             }
         }
-        if ui.button("Close").clicked() {
+        if button(ui, 1, "Close") {
             action = CardAction::Close;
         }
     });
@@ -1053,15 +1090,19 @@ impl App {
                 if let Some(entry) = self.panes.get_mut(&id) {
                     entry.pane.stop_retrying();
                 }
+                // The button goes, and "Close" takes its place in the row. The keyboard goes to
+                // the terminal, where Enter reconnects as the bar says.
+                ui.memory_mut(|m| {
+                    if let Some(held) = m.focused() {
+                        m.surrender_focus(held);
+                    }
+                });
             }
             CardAction::EditTyped => {
                 // The attempt is replaced by the corrected one, so the dead tab goes.
                 if let Some(typed) = self.panes.get_mut(&id).and_then(|e| e.typed.take()) {
-                    self.quick_connect = typed;
-                    self.quick_connect_error = None;
-                    self.sidebar_open = true;
-                    self.focus_sidebar = true;
                     self.closing.push(id);
+                    self.edit_quick_connect(ui.ctx(), typed);
                 }
             }
             CardAction::Close => self.closing.push(id),
@@ -1234,7 +1275,7 @@ impl App {
                                 failure,
                                 &entry.pane.spec.name,
                                 entry.pane.spec.session_id.is_some(),
-                                terminal_id(id),
+                                asking_pane,
                                 chrome,
                             );
                         } else if let Some(open) = reason

@@ -609,7 +609,7 @@ fn open_at(path: &Path, append: bool) -> io::Result<(BufWriter<File>, u64)> {
     Ok((BufWriter::with_capacity(BUFFER, file), size))
 }
 
-/// Stands in for a drive that stops answering, is slow or fails, for the logs in one folder.
+/// Stands in for a drive that stops answering, is slow or fails, for the files in one folder.
 #[cfg(test)]
 pub(crate) mod gate {
     use std::io;
@@ -708,7 +708,7 @@ pub(crate) mod gate {
         }
     }
 
-    pub(super) fn pass(path: &Path, step: Step) -> io::Result<()> {
+    pub(crate) fn pass(path: &Path, step: Step) -> io::Result<()> {
         let here: Vec<Arc<Shared>> = GATES
             .lock()
             .unwrap()

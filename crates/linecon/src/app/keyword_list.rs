@@ -75,6 +75,8 @@ pub(super) fn keyword_list(
     let mut current = own.clone().unwrap_or_else(|| resolved.value.clone());
     let before = current.clone();
     let mut reset = false;
+    // A control used from the keyboard went away, so the field takes the keyboard.
+    let mut to_field = false;
     egui::Frame::new()
         .fill(chrome.raised)
         .corner_radius(4.0)
@@ -87,7 +89,7 @@ pub(super) fn keyword_list(
                 (KeywordGroup::Warn, "Warning words"),
                 (KeywordGroup::Bad, "Bad words"),
             ] {
-                words_of(ui, &mut current, group, title, chrome);
+                to_field |= words_of(ui, &mut current, group, title, chrome);
             }
             ui.add_space(4.0);
             ui.label(RichText::new("Addresses").size(12.0).color(chrome.muted));
@@ -102,13 +104,16 @@ pub(super) fn keyword_list(
                 }
             });
             ui.add_space(4.0);
-            add_word(ui, &mut current, chrome);
+            let field = add_word(ui, &mut current, chrome);
             ui.add_space(6.0);
-            if ui
-                .add_enabled(own.is_some(), egui::Button::new("Reset to defaults"))
-                .clicked()
-            {
+            let button = ui.add_enabled(own.is_some(), egui::Button::new("Reset to defaults"));
+            if button.clicked() {
                 reset = true;
+                // It greys out now.
+                to_field |= button.has_focus();
+            }
+            if to_field {
+                field.request_focus();
             }
         });
     if reset {
@@ -157,16 +162,18 @@ fn preview(ui: &mut Ui, words: &Keywords, palette: &Palette) {
         });
 }
 
-/// One group: its built-in words with a box each, then the words added to it.
+/// One group: its built-in words with a box each, then the words added to it. Returns whether
+/// the last added word was removed from the keyboard, which then has nowhere to go here.
 fn words_of(
     ui: &mut Ui,
     current: &mut Keywords,
     group: KeywordGroup,
     title: &str,
     chrome: &Chrome,
-) {
+) -> bool {
     ui.label(RichText::new(title).size(12.0).color(chrome.muted));
     let mut remove = None;
+    let mut buttons = Vec::new();
     ui.horizontal_wrapped(|ui| {
         for word in highlight::built_in(group) {
             // A word added with the same text takes its place.
@@ -192,20 +199,40 @@ fn words_of(
             }
             ui.label(RichText::new(&added.word).strong());
             let name = format!("Remove {}", added.word);
-            let button = ui.small_button("\u{d7}").on_hover_text(&name);
+            // Its own id, so the keyboard stays on this word when one before it goes.
+            let id = ui.scope_id().with(("remove", added.word.to_lowercase()));
+            let button = ui
+                .scope_builder(egui::UiBuilder::new().scope_id(id), |ui| {
+                    ui.small_button("\u{d7}")
+                })
+                .inner
+                .on_hover_text(&name);
             button.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, &name));
             if button.clicked() {
-                remove = Some(i);
+                remove = Some((i, buttons.len(), button.has_focus()));
             }
+            buttons.push(button);
         }
     });
-    if let Some(i) = remove {
-        current.added.remove(i);
+    let Some((i, at, by_keyboard)) = remove else {
+        return false;
+    };
+    current.added.remove(i);
+    if !by_keyboard {
+        return false;
     }
+    // On to the next word, or the one before when this was the last.
+    let next = buttons
+        .get(at + 1)
+        .or(at.checked_sub(1).map(|b| &buttons[b]));
+    if let Some(next) = next {
+        next.request_focus();
+    }
+    next.is_none()
 }
 
-/// The field and group picker for a word of your own.
-fn add_word(ui: &mut Ui, current: &mut Keywords, chrome: &Chrome) {
+/// The field and group picker for a word of your own. Returns the field.
+fn add_word(ui: &mut Ui, current: &mut Keywords, chrome: &Chrome) -> egui::Response {
     let draft_id = egui::Id::unique("linecon-keyword-draft");
     let group_id = egui::Id::unique("linecon-keyword-draft-group");
     let mut draft = ui.data(|d| d.get_temp::<String>(draft_id).unwrap_or_default());
@@ -238,7 +265,13 @@ fn add_word(ui: &mut Ui, current: &mut Keywords, chrome: &Chrome) {
                 .added
                 .iter()
                 .any(|k| k.word.eq_ignore_ascii_case(&word));
-        if ui.add_enabled(new, egui::Button::new("Add word")).clicked() || (entered && new) {
+        let button = ui.add_enabled(new, egui::Button::new("Add word"));
+        if entered || (button.clicked() && button.has_focus()) {
+            // Ready for the next word: Enter gives the field's keyboard up, and the button
+            // greys out.
+            field.request_focus();
+        }
+        if button.clicked() || (entered && new) {
             current.added.push(CustomKeyword { word, group });
             draft.clear();
         }
@@ -247,4 +280,5 @@ fn add_word(ui: &mut Ui, current: &mut Keywords, chrome: &Chrome) {
         d.insert_temp(draft_id, draft);
         d.insert_temp(group_id, group);
     });
+    field
 }

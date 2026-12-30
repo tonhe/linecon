@@ -1397,18 +1397,116 @@ fn the_search_bar_counts_matches_and_names_its_buttons() {
     // Search starts from the newest output, so the last match comes first.
     h.get_by_label("3 of 3");
     h.get_by_label("Close search (Esc)");
-    h.get_by_label("Previous match (Shift+Enter)").click();
+    h.get_by_label("Previous match (Enter)").click();
     h.run_steps(3);
     h.get_by_label("2 of 3");
-    h.get_by_label("Next match (Enter)").click();
+    h.get_by_label("Next match (Shift+Enter)").click();
     h.run_steps(3);
     h.get_by_label("3 of 3");
-    h.get_by_label("Next match (Enter)").click();
+    h.get_by_label("Next match (Shift+Enter)").click();
     h.run_steps(3);
     h.get_by_label("1 of 3");
     h.state_mut().search_for_test("zzz");
     h.run_steps(3);
     h.get_by_label("No matches");
+}
+
+/// The key each search arrow names in its hint does what clicking that arrow does.
+#[test]
+fn the_search_arrows_name_the_keys_that_do_the_same() {
+    use egui_kittest::kittest::By;
+    for (hint, modifiers) in [
+        ("(Enter)", egui::Modifiers::NONE),
+        ("(Shift+Enter)", egui::Modifiers::SHIFT),
+    ] {
+        let mut h = open_search();
+        // Three matches, so that going one way differs from going the other.
+        h.state_mut().feed_focused_for_test(b"up\r\n");
+        h.state_mut().search_for_test("up");
+        h.run_steps(3);
+        // The key first, while the keyboard is still in the search box.
+        search_bar_key(&mut h, modifiers, egui::Key::Enter);
+        let keyed = h.state().search_position_for_test();
+        h.state_mut().search_for_test("up");
+        h.run_steps(3);
+        h.query_all(By::new().predicate(move |n| {
+            n.label()
+                .is_some_and(|l| l.contains("match") && l.contains(hint))
+        }))
+        .next()
+        .expect("an arrow naming the key")
+        .click();
+        h.run_steps(3);
+        assert_eq!(h.state().search_position_for_test(), keyed, "{hint}");
+    }
+}
+
+#[test]
+fn the_current_match_follows_its_text_as_output_arrives() {
+    let mut h = harness(App::new(location()));
+    h.run_steps(3);
+    h.state_mut()
+        .add_demo_tab("s", None, b"first\r\nneedle one\r\n");
+    h.run_steps(3);
+    h.state_mut().search_for_test("needle");
+    h.run_steps(3);
+    // A little output, then enough to push the match off into the scrollback.
+    for lines in [1, 200] {
+        for i in 0..lines {
+            h.state_mut()
+                .feed_focused_for_test(format!("output {i}\r\n").as_bytes());
+        }
+        h.run_steps(3);
+        assert_eq!(
+            h.state().current_match_for_test().as_deref(),
+            Some("needle"),
+            "after {lines} more lines"
+        );
+    }
+    // A taller window brings scrollback back into view, which moves it down.
+    h.set_size(egui::vec2(1200.0, 1000.0));
+    h.run_steps(4);
+    assert_eq!(
+        h.state().current_match_for_test().as_deref(),
+        Some("needle"),
+        "after the window grew"
+    );
+    // Text that is gone takes its highlight with it.
+    h.state_mut().feed_focused_for_test(b"\x1b[H\x1b[2J\x1b[3J");
+    h.run_steps(3);
+    assert_eq!(h.state().current_match_for_test(), None);
+}
+
+/// A progress line or a clock redrawn just above the current match leaves it where it is.
+#[test]
+fn the_current_match_stays_when_only_the_line_above_it_changes() {
+    let mut h = harness(App::new(location()));
+    h.run_steps(3);
+    h.state_mut()
+        .add_demo_tab("s", None, b"needle old\r\n 10%\r\nneedle one\r\n");
+    h.run_steps(3);
+    h.state_mut().search_for_test("needle");
+    h.run_steps(3);
+    let found = h.state().search_position_for_test();
+    let drawn = h.state().search_rects_for_test().1;
+    // Redraw the second line, twice so that the first redraw is what the next one is
+    // compared with.
+    for percent in ["50%", "90%"] {
+        h.state_mut()
+            .feed_focused_for_test(format!("\x1b7\x1b[2;1H {percent}\x1b8").as_bytes());
+        h.run_steps(3);
+        assert_eq!(
+            h.state().current_match_for_test().as_deref(),
+            Some("needle"),
+            "{percent}"
+        );
+        assert_eq!(h.state().search_position_for_test(), found, "{percent}");
+        // Not the same word on another line.
+        assert_eq!(h.state().search_rects_for_test().1, drawn, "{percent}");
+    }
+    h.state_mut().feed_focused_for_test(b"\x1b[H\x1b[2J\x1b[3J");
+    h.run_steps(3);
+    assert_eq!(h.state().current_match_for_test(), None);
 }
 
 #[test]
@@ -1749,6 +1847,159 @@ fn file_browser_moves_files_against_the_legacy_server() {
     wait_idle(&mut pane);
     assert!(!pane.would_overwrite(&local));
     std::fs::remove_dir_all(dir).unwrap();
+}
+
+/// A file that reached the device after the folder was listed is not replaced unasked, and
+/// the answer goes to the folder the question was about.
+#[test]
+fn an_upload_asks_before_replacing_a_file_that_arrived_after_the_listing() {
+    let Some(server) = FilesServer::start("arrived") else {
+        return;
+    };
+    let mut pane = server.browser();
+    let on_device = |command: &str| {
+        let out = std::process::Command::new("docker")
+            .args(["exec", &server.name, "su", "lab", "-c", command])
+            .output()
+            .unwrap();
+        assert!(out.status.success(), "{command}: {out:?}");
+        String::from_utf8(out.stdout).unwrap()
+    };
+    on_device("mkdir /home/lab/other; printf theirs > /home/lab/late.txt");
+
+    let dir = std::env::temp_dir().join(format!("linecon-late-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let local = dir.join("late.txt");
+    std::fs::write(&local, "ours").unwrap();
+    assert!(!pane.would_overwrite(&local), "the listing is not old");
+    pane.upload(&local);
+    browser_settles(&mut pane);
+    assert_eq!(on_device("cat /home/lab/late.txt"), "theirs");
+
+    // The panel asks, and the answer still means the first folder from another one.
+    pane.ask_about_held_uploads();
+    let asked = pane.confirm_overwrite.take().expect("no question");
+    assert!(pane.would_overwrite(&local), "the list was not read again");
+    pane.list("/home/lab/other");
+    browser_settles(&mut pane);
+    pane.replace(asked);
+    browser_settles(&mut pane);
+    assert_eq!(on_device("cat /home/lab/late.txt"), "ours");
+    assert_eq!(on_device("ls /home/lab/other"), "");
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+/// A connection that dies leaves the browser saying so and offering to try again, not
+/// looking connected while every button fails.
+#[test]
+fn the_file_browser_notices_a_lost_connection() {
+    use crate::sftp_pane::{Question, SftpPane};
+    use linecon_engine::HostKeyVerdict;
+    use std::process::Command;
+    use std::sync::Arc;
+    use std::time::Duration;
+    use zeroize::Zeroizing;
+
+    let docker = |args: &[&str]| -> Option<String> {
+        let out = Command::new("docker").args(args).output().ok()?;
+        out.status
+            .success()
+            .then(|| String::from_utf8_lossy(&out.stdout).trim().to_string())
+    };
+    let context = concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/../../tests/docker/legacy-sshd"
+    );
+    let name = format!("linecon-files-lost-{}", std::process::id());
+    let started = docker(&["build", "-q", "-t", "linecon-legacy-sshd", context]).and_then(|_| {
+        docker(&[
+            "run",
+            "-d",
+            "--rm",
+            "--name",
+            &name,
+            "-P",
+            "linecon-legacy-sshd",
+        ])
+    });
+    if started.is_none() {
+        assert!(
+            std::env::var_os("LINECON_REQUIRE_DOCKER").is_none(),
+            "Docker is required here"
+        );
+        eprintln!("SKIPPED: no container runtime");
+        return;
+    }
+    struct Stop<'a>(&'a str);
+    impl Drop for Stop<'_> {
+        fn drop(&mut self) {
+            let _ = Command::new("docker").args(["rm", "-f", self.0]).output();
+        }
+    }
+    let _stop = Stop(&name);
+    let port: u16 = docker(&["port", &name, "2201"])
+        .unwrap()
+        .lines()
+        .next()
+        .unwrap()
+        .rsplit(':')
+        .next()
+        .unwrap()
+        .parse()
+        .unwrap();
+    std::thread::sleep(Duration::from_secs(1));
+
+    let mut settings = linecon_engine::settings::Settings::ssh("127.0.0.1", port, "lab");
+    settings.algorithms(&AlgorithmPolicy::legacy());
+    let mut pane = SftpPane::open(
+        settings,
+        Some(Arc::new(|| {
+            Some(Zeroizing::new("lab-password".to_string()))
+        })),
+        None,
+        true,
+        false,
+        Arc::new(|| {}),
+    );
+    let wait_idle = |pane: &mut SftpPane| {
+        let mut patience = crate::test_wait::Patience::new(Duration::from_secs(30));
+        loop {
+            assert!(patience.left(), "the browser never settled");
+            let question = pane.state.lock().unwrap().question.clone();
+            if let Some(Question::HostKey(_)) = question {
+                pane.answer_host_key(HostKeyVerdict::AcceptOnce);
+            }
+            let s = pane.state.lock().unwrap();
+            if !s.busy && (s.connected || s.error.is_some()) {
+                return (s.connected, s.error.clone());
+            }
+            drop(s);
+            std::thread::sleep(Duration::from_millis(20));
+        }
+    };
+    assert_eq!(wait_idle(&mut pane), (true, None));
+
+    // Everything serving this login goes, as when a device reloads.
+    docker(&[
+        "exec",
+        &name,
+        "sh",
+        "-c",
+        "for p in /proc/[0-9]*; do grep -q 'sshd: la[b]' $p/cmdline && kill ${p#/proc/}; done; true",
+    ])
+    .unwrap();
+    std::thread::sleep(Duration::from_secs(1));
+
+    for attempt in ["the first try", "the second try"] {
+        pane.list("/home/lab");
+        let (connected, error) = wait_idle(&mut pane);
+        let error = error.unwrap_or_default();
+        assert!(!connected, "{attempt}: still looks connected: {error}");
+        assert!(
+            error.starts_with("The connection was lost"),
+            "{attempt}: {error}"
+        );
+    }
 }
 
 /// Access set in the window is what the agent server enforces, and it is off
@@ -3384,6 +3635,53 @@ fn each_update_notice_has_one_main_button() {
     );
 }
 
+/// winget owns the files of a copy it installed, so the card only says what to run.
+#[test]
+fn a_winget_copy_is_told_the_upgrade_command_and_never_offered_an_install() {
+    let mut app = app_with_updates(Some(false));
+    app.offer_winget_update("0.0.9");
+    assert_eq!(
+        app.update_buttons_for_test(),
+        [
+            ("What's new", "quiet"),
+            ("Skip this version", "plain"),
+            ("Later", "plain")
+        ]
+    );
+    let mut h = harness(app);
+    h.run_steps(3);
+    h.get_by_role_and_label(egui::accesskit::Role::Label, "linecon0 0.0.9 is available");
+    h.get_by_label_contains("winget upgrade tonhe.linecon0");
+    // A release reaches winget days after GitHub, when the command finds nothing yet.
+    h.get_by_label_contains("winget can take a few days to have it.");
+    assert!(h.query_by_label("Update").is_none());
+}
+
+#[test]
+fn the_winget_note_stays_until_dismissed_and_then_does_not_come_back() {
+    let location = location();
+    let open = |note: &str| {
+        let mut app = App::new(location.clone());
+        app.set_winget_note(Some(note.to_string()));
+        harness(app)
+    };
+    let mut h = open("Your files are elsewhere.");
+    h.run_steps(3);
+    h.get_by_label("Your files are elsewhere.");
+    h.get_by_label("Dismiss").click();
+    h.run_steps(3);
+    assert!(h.query_by_label("Your files are elsewhere.").is_none());
+    drop(h);
+    let mut h = open("Your files are elsewhere.");
+    h.run_steps(3);
+    assert!(h.query_by_label("Your files are elsewhere.").is_none());
+    drop(h);
+    // Another folder turning up is news.
+    let mut h = open("Another folder is not read.");
+    h.run_steps(3);
+    h.get_by_label("Another folder is not read.");
+}
+
 /// "Later" on a ready update leaves a marker, and the marker or Check for Updates brings
 /// the ready card back rather than checking again.
 #[test]
@@ -4442,12 +4740,21 @@ fn ask_to_close_window(h: &mut Harness<'_, App>) {
     h.run_steps(3);
 }
 
+fn wait_for_the_unsaved_question(h: &mut Harness<'static, App>) {
+    step_until(h, "it asks about the unsaved settings", |h| {
+        h.state().unsaved_ask_pending_for_test()
+    });
+    // Drawn from the next frame on.
+    h.run_steps(2);
+}
+
 #[test]
 fn closing_the_window_asks_when_the_settings_could_not_be_saved() {
     let (app, _place) = app_that_cannot_save();
     let mut h = harness(app);
     h.run_steps(2);
     ask_to_close_window(&mut h);
+    wait_for_the_unsaved_question(&mut h);
     assert!(h.state().unsaved_ask_pending_for_test());
     assert!(!h.state().quitting_for_test());
     h.get_by_label_contains("could not be saved");
@@ -4464,6 +4771,9 @@ fn closing_the_window_does_not_ask_when_the_settings_are_saved() {
     let mut h = harness(app);
     h.run_steps(2);
     ask_to_close_window(&mut h);
+    step_until(&mut h, "it quits or asks", |h| {
+        !h.state().leaving_for_test()
+    });
     assert!(!h.state().unsaved_ask_pending_for_test());
 }
 
@@ -4478,6 +4788,7 @@ fn closing_the_window_asks_when_the_settings_file_could_not_be_read() {
     let mut h = harness(app);
     h.run_steps(2);
     ask_to_close_window(&mut h);
+    wait_for_the_unsaved_question(&mut h);
     assert!(h.state().unsaved_ask_pending_for_test());
     assert!(!h.state().quitting_for_test());
     h.get_by_label_contains("nothing from this run is saved");
@@ -4489,21 +4800,268 @@ fn the_unsaved_question_can_save_a_copy_and_try_again() {
     let mut h = harness(app);
     h.run_steps(2);
     ask_to_close_window(&mut h);
+    wait_for_the_unsaved_question(&mut h);
     assert!(h.state().unsaved_ask_pending_for_test());
     let copy = place.dir.join("copy.toml");
     h.state_mut().set_unsaved_copy_path_for_test(&copy);
     h.run_steps(2);
     h.get_by_label("Save a copy").click();
-    h.run_steps(3);
+    step_until(&mut h, "the copy is saved", |h| {
+        h.query_by_label_contains("Saved a copy to").is_some()
+    });
     assert!(std::fs::read_to_string(&copy).unwrap().contains("lab-sw9"));
     // The folder in the way is cleared, and trying again saves and leaves.
     std::fs::remove_dir_all(place.config_file()).unwrap();
     h.get_by_label("Try again").click();
-    h.run_steps(3);
-    assert!(h.state().quitting_for_test());
+    step_until(&mut h, "it quits once saved", |h| {
+        h.state().quitting_for_test()
+    });
     assert!(std::fs::read_to_string(place.config_file())
         .unwrap()
         .contains("lab-sw9"));
+}
+
+/// An app with a change waiting to be saved, whose settings file is on a drive that stopped
+/// answering.
+fn app_on_a_stalled_drive() -> (App, ConfigLocation, crate::session_log::gate::Gate) {
+    use crate::session_log::gate;
+    let place = location();
+    let mut app = App::new(place.clone());
+    app.config.add_folder(None, "lab-sw9");
+    app.mark_dirty_for_test();
+    let gate = gate::stall(&place.config_file(), gate::Step::Write);
+    (app, place, gate)
+}
+
+/// Runs something the window does, which must not wait for the drive.
+fn without_a_freeze(h: &mut Harness<'_, App>, act: impl FnOnce(&mut Harness<'_, App>)) {
+    let started = std::time::Instant::now();
+    act(h);
+    let took = started.elapsed();
+    assert!(
+        took < std::time::Duration::from_secs(5),
+        "froze for {took:?}"
+    );
+}
+
+fn saved_settings(place: &ConfigLocation) -> String {
+    std::fs::read_to_string(place.config_file()).unwrap_or_default()
+}
+
+#[test]
+fn quitting_keeps_the_window_drawing_while_the_settings_drive_does_not_answer() {
+    let (app, place, gate) = app_on_a_stalled_drive();
+    let mut h = harness(app);
+    without_a_freeze(&mut h, ask_to_close_window);
+    assert!(gate.holds_someone());
+    assert!(!h.state().quitting_for_test());
+    step_until(&mut h, "it says what it waits for", |h| {
+        h.query_by_label("Saving your changes").is_some()
+    });
+    h.get_by_label_contains("settings");
+    drop(gate);
+    step_until(&mut h, "it quits once saved", |h| {
+        h.state().quitting_for_test()
+    });
+    assert!(saved_settings(&place).contains("lab-sw9"));
+}
+
+#[test]
+fn a_quit_waiting_for_the_settings_drive_can_be_cancelled() {
+    let (app, place, gate) = app_on_a_stalled_drive();
+    let mut h = harness(app);
+    without_a_freeze(&mut h, ask_to_close_window);
+    step_until(&mut h, "the wait is shown", |h| {
+        h.query_by_label("Cancel").is_some()
+    });
+    h.get_by_label("Cancel").click();
+    h.run_steps(3);
+    assert!(h.query_by_label("Saving your changes").is_none());
+    drop(gate);
+    step_until(&mut h, "the change is saved", |_| {
+        saved_settings(&place).contains("lab-sw9")
+    });
+    h.run_steps(5);
+    assert!(!h.state().quitting_for_test(), "the quit was cancelled");
+}
+
+#[test]
+fn escape_cancels_a_quit_waiting_for_the_settings_drive() {
+    let (app, _place, gate) = app_on_a_stalled_drive();
+    let mut h = harness(app);
+    without_a_freeze(&mut h, ask_to_close_window);
+    step_until(&mut h, "the wait is shown", |h| {
+        h.query_by_label("Saving your changes").is_some()
+    });
+    h.key_press(egui::Key::Escape);
+    h.run_steps(3);
+    assert!(h.query_by_label("Saving your changes").is_none());
+    drop(gate);
+    h.run_steps(5);
+    assert!(!h.state().quitting_for_test());
+}
+
+#[test]
+fn quit_anyway_leaves_without_the_settings_drive() {
+    let (app, _place, gate) = app_on_a_stalled_drive();
+    let mut h = harness(app);
+    without_a_freeze(&mut h, ask_to_close_window);
+    step_until(&mut h, "the wait is shown", |h| {
+        h.query_by_label("Quit anyway").is_some()
+    });
+    h.get_by_label("Quit anyway").click();
+    h.run_steps(3);
+    assert!(h.state().quitting_for_test());
+    without_a_freeze(&mut h, |h| h.state_mut().finish_before_exit());
+    assert!(gate.holds_someone(), "the drive never answered");
+}
+
+/// The change is in a save that has not come back, so nothing is marked as unsaved.
+#[test]
+fn a_save_under_way_when_the_quit_starts_is_not_lost() {
+    let (mut app, place, gate) = app_on_a_stalled_drive();
+    app.save_now_or_retry_for_test();
+    assert!(gate.holds_someone());
+    let mut h = harness(app);
+    h.state_mut().quit_for_test();
+    h.run_steps(3);
+    assert!(
+        !h.state().quitting_for_test(),
+        "quit with a change that is not saved"
+    );
+    drop(gate);
+    step_until(&mut h, "it quits once saved", |h| {
+        h.state().quitting_for_test()
+    });
+    assert!(saved_settings(&place).contains("lab-sw9"));
+}
+
+/// A change made while the first save is under way is saved too before the quit.
+#[test]
+fn a_change_made_while_the_quit_waits_is_saved_as_well() {
+    let (app, place, gate) = app_on_a_stalled_drive();
+    let mut h = harness(app);
+    without_a_freeze(&mut h, ask_to_close_window);
+    assert!(gate.holds_someone());
+    h.state_mut().config.add_folder(None, "lab-sw10");
+    h.state_mut().mark_dirty_for_test();
+    h.run_steps(2);
+    drop(gate);
+    step_until(&mut h, "it quits once saved", |h| {
+        h.state().quitting_for_test()
+    });
+    assert!(saved_settings(&place).contains("lab-sw10"));
+}
+
+#[test]
+fn trying_again_and_saving_a_copy_do_not_wait_for_the_drive() {
+    use crate::session_log::gate;
+    let (app, place) = app_that_cannot_save();
+    let mut h = harness(app);
+    h.run_steps(2);
+    ask_to_close_window(&mut h);
+    wait_for_the_unsaved_question(&mut h);
+    let copy = place.dir.join("copy.toml");
+    h.state_mut().set_unsaved_copy_path_for_test(&copy);
+    h.run_steps(2);
+    let stalled = gate::stall(&copy, gate::Step::Write);
+    without_a_freeze(&mut h, |h| {
+        h.get_by_label("Save a copy").click();
+        h.run_steps(3);
+    });
+    assert!(stalled.holds_someone());
+    h.get_by_label_contains("Saving a copy to");
+    drop(stalled);
+    step_until(&mut h, "the copy is saved", |h| {
+        h.query_by_label_contains("Saved a copy to").is_some()
+    });
+    assert!(std::fs::read_to_string(&copy).unwrap().contains("lab-sw9"));
+
+    std::fs::remove_dir_all(place.config_file()).unwrap();
+    let stalled = gate::stall(&place.config_file(), gate::Step::Write);
+    without_a_freeze(&mut h, |h| {
+        h.get_by_label("Try again").click();
+        h.run_steps(3);
+    });
+    assert!(stalled.holds_someone());
+    assert!(!h.state().quitting_for_test());
+    drop(stalled);
+    step_until(&mut h, "it quits once saved", |h| {
+        h.state().quitting_for_test()
+    });
+    assert!(saved_settings(&place).contains("lab-sw9"));
+}
+
+#[test]
+fn a_quit_waiting_for_saved_passwords_says_so() {
+    let mut app = App::new(location());
+    let login = app.config.add_identity("ops", "netops");
+    let store = StallStore::default();
+    store.shut("set", "");
+    app.use_vault(Box::new(store.clone()));
+    app.save_secrets_in_background();
+    app.save_password_for_test(login, "newer");
+    store.wait_until_stuck();
+    let mut h = harness(app);
+    without_a_freeze(&mut h, ask_to_close_window);
+    step_until(&mut h, "it says what it waits for", |h| {
+        h.query_by_label("Saving your changes").is_some()
+    });
+    h.get_by_label_contains("saved passwords");
+    store.assert_still_stuck();
+    store.open();
+    step_until(&mut h, "it quits once saved", |h| {
+        h.state().quitting_for_test()
+    });
+    let saved = linecon_config::load(&h.state().config_file_for_test()).unwrap();
+    assert!(saved.identity(login).unwrap().has_password);
+}
+
+/// However the program is stopped, a drive that does not answer cannot hold it for ever.
+#[test]
+fn the_save_at_exit_gives_up_on_a_drive_that_does_not_answer() {
+    let (app, _place, gate) = app_on_a_stalled_drive();
+    let mut h = harness(app);
+    let limit = std::time::Duration::from_millis(500);
+    without_a_freeze(&mut h, |h| h.state_mut().quit_within_for_test(limit));
+    assert!(gate.holds_someone());
+}
+
+#[test]
+fn the_window_state_saved_at_exit_gives_up_on_a_drive_that_does_not_answer() {
+    use crate::session_log::gate;
+    let place = location();
+    let mut h = harness(App::new(place.clone()));
+    let state = place.dir.join("window-state.json");
+    let gate = gate::stall(&state, gate::Step::Write);
+    let limit = std::time::Duration::from_millis(500);
+    without_a_freeze(&mut h, |h| h.state_mut().quit_within_for_test(limit));
+    assert!(gate.holds_someone());
+}
+
+/// A store that never answers uses up the time to quit, and the settings are still saved.
+#[test]
+fn a_store_that_never_answers_does_not_cost_the_settings_their_save() {
+    let place = location();
+    let mut app = App::new(place.clone());
+    let login = app.config.add_identity("ops", "netops");
+    let store = StallStore::default();
+    store.shut("set", "");
+    app.use_vault(Box::new(store.clone()));
+    app.save_secrets_in_background();
+    app.save_password_for_test(login, "newer");
+    store.wait_until_stuck();
+    let slow = std::time::Duration::from_millis(300);
+    let _slow = crate::session_log::gate::slow(
+        &place.config_file(),
+        crate::session_log::gate::Step::Write,
+        slow,
+    );
+    app.config.add_folder(None, "lab-sw9");
+    app.mark_dirty_for_test();
+    app.quit_within_for_test(std::time::Duration::from_millis(200));
+    store.assert_still_stuck();
+    assert!(saved_settings(&place).contains("lab-sw9"));
 }
 
 /// An OpenSSH key asks for its passphrase through the same card as any other question.
@@ -7333,6 +7891,45 @@ fn a_new_session_can_pick_its_login() {
     assert_eq!(h.state().config.identities.len(), before);
 }
 
+/// A serial line logs in to nothing, so the box hides the login once Serial is picked.
+#[test]
+fn a_new_serial_session_takes_no_login_picked_before_the_protocol() {
+    let mut s = sample();
+    let ops = s.app.config.add_identity("ops", "admin");
+    s.app.start_new_session_in_selection_for_test();
+    let before = s.app.config.identities.len();
+    let mut h = harness(s.app);
+    h.run_steps(4);
+    for (line, made) in [("/dev/ttyUSB7", true), ("/dev/ttyUSB8", false)] {
+        if made {
+            h.get_by_label("Add login").click();
+        } else {
+            h.state_mut().start_new_session_in_selection_for_test();
+            h.run_steps(3);
+            h.get_by_label("Login").click();
+            h.run_steps(2);
+            h.get_by_label("ops").click();
+        }
+        h.run_steps(8);
+        h.get_by_label("Serial").click();
+        h.run_steps(3);
+        h.get_by_label("Serial device").click();
+        h.run_steps(1);
+        h.event(egui::Event::Text(line.into()));
+        h.run_steps(2);
+        h.get_by_label("Save").click();
+        h.run_steps(3);
+        let id = session_named(h.state(), line).unwrap();
+        assert_eq!(
+            h.state().config.session(id).unwrap().settings.identity,
+            None,
+            "{line} was saved with a login"
+        );
+        assert_eq!(h.state().config.identities.len(), before, "{line}");
+    }
+    assert!(h.state().config.identity(ops).is_some());
+}
+
 /// The first key after closing a field belongs to the device. Losing it turned `exit` into
 /// `xit` on a real switch. That needed a window idling between frames, so the window checks
 /// are what catch that case: here the harness always draws the frame that hid it.
@@ -7931,6 +8528,7 @@ fn quitting_asks_about_sessions_first_and_then_about_unsaved_settings() {
     assert!(!h.state().unsaved_ask_pending_for_test());
     h.get_by_label("Quit").click();
     h.run_steps(3);
+    wait_for_the_unsaved_question(&mut h);
     assert!(!h.state().close_ask_pending_for_test());
     assert!(h.state().unsaved_ask_pending_for_test());
     assert!(!h.state().quitting_for_test());
@@ -8534,6 +9132,70 @@ fn a_proposal_can_be_changed_before_it_is_sent_and_every_call_is_logged() {
     assert!(read.get("text").is_none(), "{read}");
 }
 
+/// "Edit text" gives the text the keyboard. With the mouse the keyboard was left in the
+/// terminal, so what was typed next went to the device with nobody approving it.
+#[test]
+fn edit_text_puts_the_keyboard_in_the_proposed_text() {
+    use serde_json::json;
+    for by_keyboard in [false, true] {
+        let (mut h, host, id) = live_agent_pane();
+        agent_call(
+            host.as_ref(),
+            "send_text",
+            json!({ "session": id, "text": "show clock" }),
+        );
+        h.run_steps(3);
+        let button = h.get_by_label("Edit text");
+        if by_keyboard {
+            button.focus();
+            h.run_steps(1);
+            h.key_press(egui::Key::Space);
+        } else {
+            button.click();
+        }
+        h.run_steps(3);
+        h.event(egui::Event::Text(" detail".into()));
+        h.run_steps(2);
+        assert_eq!(
+            String::from_utf8(h.state().focused_sent_for_test()).unwrap(),
+            "",
+            "typed at the device, by keyboard: {by_keyboard}"
+        );
+        assert_eq!(
+            h.get_by_role(egui::accesskit::Role::MultilineTextInput)
+                .value()
+                .as_deref(),
+            Some("show clock detail"),
+            "by keyboard: {by_keyboard}"
+        );
+    }
+}
+
+/// Typing starts at the top of a proposal nobody has read to the end, so it does not scroll
+/// past the unread part and turn "Send edited" on.
+#[test]
+fn editing_an_unread_proposal_starts_at_its_top() {
+    use serde_json::json;
+    let (mut h, host, id) = live_agent_pane();
+    let long = format!("show clock\n{}reload\n", "\n".repeat(60));
+    agent_call(
+        host.as_ref(),
+        "send_text",
+        json!({ "session": id, "text": long }),
+    );
+    h.run_steps(3);
+    h.get_by_label("Edit text").click();
+    h.run_steps(3);
+    h.event(egui::Event::Text("x".into()));
+    h.run_steps(3);
+    assert_eq!(
+        h.get_by_role(egui::accesskit::Role::MultilineTextInput)
+            .value(),
+        Some(format!("x{long}"))
+    );
+    h.get_by_label_contains("Scroll to the end to send");
+}
+
 /// The approval box shows about ten lines. A proposal longer than that must not be sent on
 /// a click made before the rest of it has been on screen.
 #[test]
@@ -8949,6 +9611,109 @@ fn the_highlight_word_list_can_be_changed_and_reset() {
     assert_eq!(words(&h), linecon_config::Keywords::default());
     assert_eq!(own(&h), None);
     screenshot(&mut h, "highlight-words");
+}
+
+/// The word list of core-sw1 open in the settings panel, beside its live terminal.
+fn word_list_open() -> (Harness<'static, App>, linecon_config::Id) {
+    let s = sample();
+    let core_sw = s.core_sw;
+    let mut app = s.app;
+    app.add_demo_tab("core-sw1", Some(core_sw), b"");
+    app.set_all_live_for_test();
+    app.inspect(core_sw);
+    let mut h = harness(app);
+    h.run_steps(3);
+    h.get_by_label("Terminal").click();
+    h.run_steps(3);
+    h.get_by_label("Customize\u{2026}").focus();
+    h.run_steps(3);
+    press_with(&mut h, egui::Modifiers::NONE, egui::Key::Enter);
+    (h, core_sw)
+}
+
+fn added_words(h: &Harness<'static, App>, session: linecon_config::Id) -> Vec<String> {
+    let words = h.state().config_for_test().resolve(session).unwrap();
+    let added = words.highlight_words.value.added;
+    added.into_iter().map(|k| k.word).collect()
+}
+
+/// Adding a word with Enter leaves the keyboard in the field, so the next word can be typed
+/// straight away.
+#[test]
+fn words_typed_one_after_another_all_go_in_the_list() {
+    let (mut h, core_sw) = word_list_open();
+    h.get_by_label("Word or phrase to add").focus();
+    h.run_steps(3);
+    for word in ["flapping", "reload"] {
+        h.event(egui::Event::Text(word.into()));
+        h.run_steps(2);
+        press_with(&mut h, egui::Modifiers::NONE, egui::Key::Enter);
+    }
+    assert_eq!(h.state().focused_sent_for_test(), b"", "sent to the device");
+    assert_eq!(added_words(&h, core_sw), ["flapping", "reload"]);
+    assert_eq!(focused_name(&h), "Word or phrase to add");
+}
+
+/// The Add word button greys out once it has added the word, so the keyboard goes back to
+/// the field.
+#[test]
+fn add_word_from_the_keyboard_goes_back_to_the_field() {
+    let (mut h, core_sw) = word_list_open();
+    h.get_by_label("Word or phrase to add").focus();
+    h.run_steps(3);
+    h.event(egui::Event::Text("flapping".into()));
+    h.run_steps(2);
+    h.get_by_label("Add word").focus();
+    h.run_steps(3);
+    press_with(&mut h, egui::Modifiers::NONE, egui::Key::Space);
+    assert_eq!(added_words(&h, core_sw), ["flapping"]);
+    assert_eq!(focused_name(&h), "Word or phrase to add");
+    assert_eq!(h.state().focused_sent_for_test(), b"");
+}
+
+/// Removing a word from the keyboard moves on to the next one, and to the field after the
+/// last.
+#[test]
+fn removing_words_from_the_keyboard_keeps_it_in_the_list() {
+    let (mut h, core_sw) = word_list_open();
+    h.get_by_label("Word or phrase to add").focus();
+    h.run_steps(3);
+    // "up" stands in for the built-in word, whose box comes back when it goes.
+    for word in ["up", "flapping", "reload"] {
+        h.event(egui::Event::Text(word.into()));
+        h.run_steps(2);
+        press_with(&mut h, egui::Modifiers::NONE, egui::Key::Enter);
+        h.get_by_label("Word or phrase to add").focus();
+        h.run_steps(3);
+    }
+    assert_eq!(added_words(&h, core_sw), ["up", "flapping", "reload"]);
+    h.get_by_label("Remove up").focus();
+    h.run_steps(3);
+    let mut then = Vec::new();
+    for _ in 0..3 {
+        press_with(&mut h, egui::Modifiers::NONE, egui::Key::Space);
+        then.push(focused_name(&h));
+    }
+    assert_eq!(added_words(&h, core_sw), Vec::<String>::new());
+    assert_eq!(
+        then,
+        ["Remove flapping", "Remove reload", "Word or phrase to add"]
+    );
+    assert_eq!(h.state().focused_sent_for_test(), b"");
+}
+
+/// Reset to defaults greys out once pressed, so the keyboard goes to the field.
+#[test]
+fn reset_to_defaults_from_the_keyboard_keeps_it_in_the_list() {
+    let (mut h, _) = word_list_open();
+    h.get_by_label("MAC addresses").focus();
+    h.run_steps(3);
+    press_with(&mut h, egui::Modifiers::NONE, egui::Key::Space);
+    h.get_by_label("Reset to defaults").focus();
+    h.run_steps(3);
+    press_with(&mut h, egui::Modifiers::NONE, egui::Key::Space);
+    assert_eq!(focused_name(&h), "Word or phrase to add");
+    assert_eq!(h.state().focused_sent_for_test(), b"");
 }
 
 /// Right-clicks the middle of the first pane of the first window.
@@ -9829,6 +10594,33 @@ fn logging_settings_are_all_there() {
         assert!(h.query_by_label(label).is_some(), "{label}");
     }
     screenshot(&mut h, "settings-logging");
+}
+
+/// A click puts a menu away by itself. Return does not, so the "+" menu stayed open over the
+/// form or the name box it had just opened.
+#[test]
+fn the_add_menu_closes_when_an_entry_is_chosen_with_return() {
+    for (entry, other) in [("New session", "New folder"), ("New folder", "New session")] {
+        let mut h = harness(sample().app);
+        h.run_steps(3);
+        h.get_by_label("+").click();
+        h.run_steps(3);
+        h.get_by_label(other);
+        h.get_by_label(entry).focus();
+        h.run_steps(3);
+        h.key_press(egui::Key::Enter);
+        h.run_steps(3);
+        let started = if entry == "New session" {
+            h.state().new_session_form_open_for_test()
+        } else {
+            h.state().renaming_for_test()
+        };
+        assert!(started, "{entry} did nothing");
+        assert!(
+            h.query_by_label(other).is_none(),
+            "the menu is still open after {entry}"
+        );
+    }
 }
 
 /// Whoever cannot use a mouse starts from nothing but Tab. Every sidebar action has to be
@@ -11625,6 +12417,47 @@ fn the_open_button_never_opens_a_file() {
     assert_eq!(revealed, None, "a file must not be opened");
 }
 
+/// The answer about the log folder comes and goes on its own, as a drive drops and returns.
+/// The keyboard stays in the field below it when the line appears or leaves.
+#[test]
+fn the_keyboard_stays_when_the_log_folder_warning_comes_and_goes() {
+    let dir = std::env::temp_dir().join(format!("linecon-warning-focus-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    let path = dir.join("logs");
+    std::fs::write(&path, b"x").unwrap();
+    let mut app = App::new(location());
+    app.inspect_root_for_test();
+    app.set_root_log_dir_for_test(path.to_str().unwrap());
+    let mut h = harness(app);
+    h.run_steps(3);
+    h.get_by_label("Logging").click();
+    h.run_steps(3);
+    // The check runs on a thread and is asked again after ten seconds of the window's time.
+    let until = |h: &mut Harness<'static, App>, shown: bool| {
+        for _ in 0..500 {
+            if h.query_by_label_contains("is not a folder").is_some() == shown {
+                h.run_steps(3);
+                return;
+            }
+            h.step();
+            std::thread::sleep(std::time::Duration::from_millis(5));
+        }
+        panic!("the warning never became shown={shown}");
+    };
+    until(&mut h, true);
+    h.get_by_label("File name").click();
+    h.run_steps(3);
+    assert_eq!(focused_name(&h), "File name");
+    std::fs::remove_file(&path).unwrap();
+    until(&mut h, false);
+    assert_eq!(focused_name(&h), "File name", "the warning left");
+    std::fs::write(&path, b"x").unwrap();
+    until(&mut h, true);
+    let _ = std::fs::remove_dir_all(&dir);
+    assert_eq!(focused_name(&h), "File name", "the warning came back");
+}
+
 /// The folder check touches the disk, so it runs off the UI thread and once per path.
 #[test]
 fn the_log_folder_check_runs_in_the_background_once_per_path() {
@@ -11691,6 +12524,126 @@ fn with_no_passphrase_yet_there_is_nothing_to_change() {
         .is_some_and(|i| i.contains("no passphrase yet")));
 }
 
+/// The change passphrase dialog, opened over a terminal, on a file whose passphrase is "old".
+fn change_passphrase_by_keyboard() -> Harness<'static, App> {
+    use linecon_config::secrets::SecretStore;
+    let place = location();
+    std::fs::create_dir_all(&place.dir).unwrap();
+    linecon_config::secrets::EncryptedFile::open(&place.secrets_file(), "old")
+        .expect("create")
+        .set("probe", "value")
+        .unwrap();
+    let mut app = App::new(place);
+    app.add_demo_tab("core-sw1", None, b"");
+    app.set_all_live_for_test();
+    let mut h = harness(app);
+    h.run_steps(4);
+    let ctx = h.ctx.clone();
+    h.state_mut()
+        .run_command_for_test(&ctx, crate::app::Command::ChangePassphrase);
+    h.run_steps(4);
+    assert_eq!(focused_name(&h), "Current passphrase");
+    h
+}
+
+/// Types into the field with the keyboard and moves on with Tab, then presses Enter in the
+/// last one, and waits for the answer.
+fn answer_change_passphrase(h: &mut Harness<'static, App>, texts: &[&str]) {
+    for (i, text) in texts.iter().enumerate() {
+        if i > 0 {
+            press_with(h, egui::Modifiers::NONE, egui::Key::Tab);
+        }
+        if !text.is_empty() {
+            h.event(egui::Event::Text((*text).into()));
+            h.run_steps(2);
+        }
+    }
+    press_with(h, egui::Modifiers::NONE, egui::Key::Enter);
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(30);
+    while h.state().change_passphrase_open_for_test()
+        && h.state().change_passphrase_error_for_test().is_none()
+    {
+        assert!(std::time::Instant::now() < deadline, "never finished");
+        h.step();
+        std::thread::sleep(std::time::Duration::from_millis(20));
+    }
+    h.run_steps(4);
+}
+
+#[test]
+fn a_wrong_current_passphrase_leaves_the_keyboard_in_its_field() {
+    let mut h = change_passphrase_by_keyboard();
+    answer_change_passphrase(&mut h, &["wrong", "new", "new"]);
+    assert!(h.state().change_passphrase_error_for_test().is_some());
+    assert_eq!(focused_name(&h), "Current passphrase");
+    // The other two are still filled in, so the right one and Enter finish it.
+    answer_change_passphrase(&mut h, &["old"]);
+    assert!(!h.state().change_passphrase_open_for_test());
+}
+
+#[test]
+fn new_passphrases_that_differ_leave_the_keyboard_in_the_field_to_type_again() {
+    let mut h = change_passphrase_by_keyboard();
+    answer_change_passphrase(&mut h, &["old", "new", "typo"]);
+    assert_eq!(
+        h.state().change_passphrase_error_for_test().as_deref(),
+        Some("The new passphrases do not match.")
+    );
+    assert_eq!(focused_name(&h), "New passphrase again");
+}
+
+#[test]
+fn an_empty_passphrase_field_takes_the_keyboard_when_enter_finds_it() {
+    let mut h = change_passphrase_by_keyboard();
+    answer_change_passphrase(&mut h, &["old"]);
+    assert_eq!(
+        h.state().change_passphrase_error_for_test().as_deref(),
+        Some("Type a new passphrase.")
+    );
+    assert_eq!(focused_name(&h), "New passphrase");
+
+    let mut h = change_passphrase_by_keyboard();
+    answer_change_passphrase(&mut h, &["", "new"]);
+    assert_eq!(
+        h.state().change_passphrase_error_for_test().as_deref(),
+        Some("Type the current passphrase.")
+    );
+    assert_eq!(focused_name(&h), "Current passphrase");
+}
+
+/// Types into the Change passphrase dialog: the current one, the new one, and the new one again.
+fn fill_change_passphrase(h: &mut Harness<'static, App>, texts: [&str; 3]) {
+    let labels = [
+        "Current passphrase",
+        "New passphrase",
+        "New passphrase again",
+    ];
+    for (label, text) in labels.into_iter().zip(texts) {
+        let field = h.get_by_role_and_label(egui::accesskit::Role::PasswordInput, label);
+        field.click();
+        h.run_steps(1);
+        let field = h.get_by_role_and_label(egui::accesskit::Role::PasswordInput, label);
+        field.type_text(text);
+        h.run_steps(1);
+    }
+}
+
+fn press_change_and_wait(h: &mut Harness<'static, App>) {
+    h.get_by_label("Change").click();
+    h.step();
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(30);
+    while h.state().change_passphrase_open_for_test() {
+        assert!(std::time::Instant::now() < deadline, "never finished");
+        assert!(
+            h.state().change_passphrase_error_for_test().is_none(),
+            "{:?}",
+            h.state().change_passphrase_error_for_test()
+        );
+        h.step();
+        std::thread::sleep(std::time::Duration::from_millis(20));
+    }
+}
+
 #[test]
 fn changing_the_passphrase_keeps_saved_passwords() {
     let place = location();
@@ -11707,23 +12660,7 @@ fn changing_the_passphrase_keeps_saved_passwords() {
     h.state_mut()
         .run_command_for_test(&ctx, crate::app::Command::ChangePassphrase);
     h.run_steps(2);
-    let fill = |h: &mut Harness<'static, App>, texts: [&str; 3]| {
-        for (label, text) in [
-            "Current passphrase",
-            "New passphrase",
-            "New passphrase again",
-        ]
-        .into_iter()
-        .zip(texts)
-        {
-            let field = h.get_by_role_and_label(egui::accesskit::Role::PasswordInput, label);
-            field.click();
-            h.run_steps(1);
-            let field = h.get_by_role_and_label(egui::accesskit::Role::PasswordInput, label);
-            field.type_text(text);
-            h.run_steps(1);
-        }
-    };
+    let fill = fill_change_passphrase;
 
     // The two new ones must match, and nothing is written until they do.
     let before = std::fs::read(&file).unwrap();
@@ -11741,19 +12678,7 @@ fn changing_the_passphrase_keeps_saved_passwords() {
     h.get_by_role_and_label(egui::accesskit::Role::PasswordInput, "New passphrase again")
         .type_text("new");
     h.run_steps(1);
-    h.get_by_label("Change").click();
-    h.step();
-    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(30);
-    while h.state().change_passphrase_open_for_test() {
-        assert!(std::time::Instant::now() < deadline, "never finished");
-        assert!(
-            h.state().change_passphrase_error_for_test().is_none(),
-            "{:?}",
-            h.state().change_passphrase_error_for_test()
-        );
-        h.step();
-        std::thread::sleep(std::time::Duration::from_millis(20));
-    }
+    press_change_and_wait(&mut h);
     assert!(h
         .state()
         .info_for_test()
@@ -14440,6 +15365,38 @@ fn a_file_dropped_during_a_delete_question_gets_a_notice() {
     );
 }
 
+/// Uploads the device already had files for are asked about one after the other, and wait
+/// for a question that is already open.
+#[test]
+fn held_uploads_are_asked_about_one_by_one() {
+    use crate::sftp_pane::{Replacement, SftpPane};
+    let mut s = sample();
+    s.app
+        .add_demo_tab("core-sw1", Some(s.core_sw), SHOW_VERSION);
+    let mut pane = SftpPane::demo("/home/netops", Vec::new());
+    pane.ask_delete("old.txt", false);
+    pane.state.lock().unwrap().would_replace = ["a.txt", "b.txt"]
+        .map(|name| Replacement {
+            local: name.into(),
+            remote: format!("/home/netops/{name}"),
+        })
+        .to_vec();
+    let mut h = harness(s.app);
+    h.run_steps(2);
+    h.state_mut().demo_files(pane);
+    h.run_steps(4);
+    assert!(h.query_by_label_contains("Replace").is_none());
+    for name in ["a.txt", "b.txt"] {
+        h.get_by_label("Keep").click();
+        h.run_steps(4);
+        h.get_by_label(&format!("Replace {name} on the device?"));
+    }
+    h.get_by_label("Replace").click();
+    h.run_steps(4);
+    assert!(h.query_by_label_contains("Replace").is_none());
+    assert!(h.state().files_pane_busy(), "Replace started no upload");
+}
+
 /// Upload during a delete question neither replaces the question nor uploads, and says so.
 #[test]
 fn an_upload_chosen_during_a_delete_question_gets_a_notice() {
@@ -15134,6 +16091,99 @@ fn exporting_sessions_writes_to_the_path_the_save_dialog_answers() {
     std::fs::remove_dir_all(dir).unwrap();
 }
 
+/// The export ran out of room part way. A file size limit stands in for the full disk, in a
+/// process of its own because it holds for the whole process.
+#[cfg(unix)]
+#[test]
+fn an_export_that_runs_out_of_room_keeps_the_file_it_was_replacing() {
+    const DIR: &str = "LINECON_TEST_EXPORT_DIR";
+    let sessions = "sessions.toml";
+    let snippets = "snippets.toml";
+    if let Some(dir) = std::env::var_os(DIR).map(std::path::PathBuf::from) {
+        let mut app = App::new(location());
+        for i in 0..2000 {
+            let name = format!("sw{i}");
+            app.config
+                .add_session(None, &name, target("10.20.0.2"))
+                .unwrap();
+        }
+        app.choose_export_path_for_test(&dir.join(sessions));
+        app.export_sessions_for_test(false);
+        let error = app.error_for_test().expect("the export fails").to_string();
+        assert!(error.starts_with("Could not export: "), "{error}");
+        let many = (0..2000).map(|i| snippet(&format!("snippet {i}")));
+        app.import_snippets_for_test(many.collect());
+        app.export_snippets_to_for_test(&dir.join(snippets));
+        let error = app.error_for_test().unwrap().to_string();
+        assert!(
+            error.starts_with("Could not export snippets to "),
+            "{error}"
+        );
+        return;
+    }
+    let dir = std::env::temp_dir().join(format!("linecon-export-full-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    for name in [sessions, snippets] {
+        std::fs::write(dir.join(name), "last month's export").unwrap();
+    }
+    let out = std::process::Command::new("sh")
+        .args(["-c", "trap '' XFSZ; ulimit -f 32; exec \"$0\" \"$@\""])
+        .arg(std::env::current_exe().unwrap())
+        .args([
+            "--exact",
+            "ui_tests::an_export_that_runs_out_of_room_keeps_the_file_it_was_replacing",
+        ])
+        .env(DIR, &dir)
+        .output()
+        .unwrap();
+    let said = String::from_utf8_lossy(&out.stdout);
+    assert!(out.status.success(), "{said}");
+    assert!(said.contains("1 passed"), "{said}");
+    for name in [sessions, snippets] {
+        assert_eq!(
+            std::fs::read_to_string(dir.join(name)).unwrap(),
+            "last month's export",
+            "{name}"
+        );
+    }
+    let left = std::fs::read_dir(&dir).unwrap().count();
+    assert_eq!(left, 2, "nothing half written is left behind");
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+/// Replacing the file must not change who can read it, or turn a link into a plain file.
+#[cfg(unix)]
+#[test]
+fn an_export_over_a_link_writes_the_linked_file_and_keeps_its_permissions() {
+    use std::os::unix::fs::PermissionsExt;
+    let dir = std::env::temp_dir().join(format!("linecon-export-link-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let real = dir.join("real.toml");
+    let link = dir.join("link.toml");
+    std::fs::write(&real, "old").unwrap();
+    std::fs::set_permissions(&real, std::fs::Permissions::from_mode(0o640)).unwrap();
+    std::os::unix::fs::symlink(&real, &link).unwrap();
+    let mut app = App::new(location());
+    app.import_snippets_for_test(vec![snippet("a")]);
+    app.export_snippets_to_for_test(&link);
+    assert_eq!(app.error_for_test(), None);
+    assert!(std::fs::symlink_metadata(&link).unwrap().is_symlink());
+    assert_ne!(std::fs::read_to_string(&real).unwrap(), "old");
+    let mode = std::fs::metadata(&real).unwrap().permissions().mode();
+    assert_eq!(mode & 0o777, 0o640);
+
+    std::fs::set_permissions(&real, std::fs::Permissions::from_mode(0o440)).unwrap();
+    let before = std::fs::read(&real).unwrap();
+    app.import_snippets_for_test(vec![snippet("b")]);
+    // Root may write anywhere, so only a normal user is refused.
+    if std::fs::OpenOptions::new().write(true).open(&real).is_err() {
+        app.export_snippets_to_for_test(&link);
+        assert!(app.error_for_test().is_some(), "a read-only file is kept");
+        assert_eq!(std::fs::read(&real).unwrap(), before);
+    }
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
 #[test]
 fn cancelling_the_export_dialog_writes_nothing_and_says_nothing() {
     let mut app = App::new(location());
@@ -15203,6 +16253,28 @@ fn serial_settings_say_when_no_adapter_is_found() {
     h.get_by_label("No serial adapters found. Plug one in, or type the device name.");
 }
 
+/// Plugging an adapter in, or pulling one out, moves the others along the list. The keyboard stays
+/// on the adapter it was on, so Space can't pick another one.
+#[test]
+fn the_serial_port_list_keeps_the_keyboard_on_its_adapter() {
+    let usb = |n: u8| port(&format!("/dev/ttyUSB{n}"), &format!("Adapter {n}"));
+    crate::serial_ports::set_ports_for_test(Some(vec![usb(1)]));
+    let (mut s, id) = serial_session("/dev/ttyUSB1");
+    s.app.inspect(id);
+    let mut h = harness(s.app);
+    h.run_steps(3);
+    h.get_by_label("Adapter 1").focus();
+    h.run_steps(2);
+    crate::serial_ports::set_ports_for_test(Some(vec![usb(0), usb(1)]));
+    h.run_steps(3);
+    h.get_by_label("Adapter 0");
+    assert_eq!(focused_name(&h), "Adapter 1", "another came before it");
+    crate::serial_ports::set_ports_for_test(Some(vec![usb(1), usb(2)]));
+    h.run_steps(3);
+    h.get_by_label("Adapter 2");
+    assert_eq!(focused_name(&h), "Adapter 1", "the one before it went");
+}
+
 #[test]
 fn serial_settings_do_not_call_an_adapter_missing_before_they_have_looked() {
     crate::serial_ports::set_ports_for_test(None);
@@ -15244,6 +16316,22 @@ fn serial_settings_stay_quiet_when_the_adapter_is_there() {
     assert!(h
         .query_by_label("/dev/ttyUSB0 is not plugged in.")
         .is_none());
+}
+
+#[test]
+fn unplugging_the_serial_adapter_leaves_the_keyboard_where_it_was() {
+    crate::serial_ports::set_ports_for_test(Some(vec![port("/dev/ttyUSB0", "/dev/ttyUSB0")]));
+    let (mut s, id) = serial_session("/dev/ttyUSB0");
+    s.app.inspect(id);
+    let mut h = harness(s.app);
+    h.run_steps(3);
+    h.get_by_label("Reconnect automatically").focus();
+    h.run_steps(3);
+    assert_eq!(focused_name(&h), "Reconnect automatically");
+    crate::serial_ports::set_ports_for_test(Some(Vec::new()));
+    h.run_steps(3);
+    h.get_by_label("/dev/ttyUSB0 is not plugged in.");
+    assert_eq!(focused_name(&h), "Reconnect automatically");
 }
 
 #[test]
@@ -15296,6 +16384,40 @@ fn a_missing_serial_port_says_so_and_offers_the_others() {
         h.state_mut().focused_serial_line_for_test().as_deref(),
         Some("/dev/ttyUSB1")
     );
+}
+
+/// Plugging an adapter in, or pulling one out, moves "Close" along the row. The keyboard stays with
+/// the button it was on, and a button that has gone hands it to none of the others.
+#[test]
+fn the_serial_card_keeps_the_keyboard_on_its_button_when_the_ports_change() {
+    let one = || Some(vec![port("/dev/ttyUSB1", "FTDI, /dev/ttyUSB1")]);
+    crate::serial_ports::set_ports_for_test(Some(Vec::new()));
+    let mut s = sample();
+    closed_serial_tab(
+        &mut s.app,
+        "unable to open connection: Opening serial port '/dev/ttyUSB7': No such file or directory",
+    );
+    let mut h = harness(s.app);
+    h.run_steps(3);
+    h.get_by_label("Close").focus();
+    h.run_steps(2);
+    assert_eq!(focused_name(&h), "Close");
+
+    crate::serial_ports::set_ports_for_test(one());
+    h.run_steps(3);
+    h.get_by_label("Use /dev/ttyUSB1 instead");
+    assert_eq!(focused_name(&h), "Close", "a port appeared");
+
+    h.get_by_label("Use /dev/ttyUSB1 instead").focus();
+    h.run_steps(2);
+    crate::serial_ports::set_ports_for_test(Some(vec![port("/dev/ttyUSB2", "FTDI, /dev/ttyUSB2")]));
+    h.run_steps(3);
+    let now = focused_name(&h);
+    assert_ne!(
+        now, "Use /dev/ttyUSB2 instead",
+        "another port took its place"
+    );
+    assert_ne!(now, "Close", "the port went");
 }
 
 #[test]
@@ -18500,6 +19622,43 @@ fn changing_the_key_file_while_locked_removes_the_passphrase_after_unlock() {
         .is_none());
 }
 
+/// Changing the passphrase opens saved passwords too, so what was left to remove goes then. Left
+/// until the next unlock, it would take a key passphrase saved since (#865).
+#[test]
+fn a_key_passphrase_saved_after_changing_the_passphrase_outlives_the_next_unlock() {
+    let (mut h, ops) = login_form_harness(true, true, true);
+    h.get_by_label("Key file (.ppk or OpenSSH)").click();
+    h.run_steps(2);
+    h.get_by_label("Key file (.ppk or OpenSSH)").type_text("2");
+    h.run_steps(3);
+    let ctx = h.ctx.clone();
+    h.state_mut()
+        .run_command_for_test(&ctx, crate::app::Command::ChangePassphrase);
+    h.run_steps(2);
+    fill_change_passphrase(&mut h, ["right", "right", "right"]);
+    press_change_and_wait(&mut h);
+    assert!(!h.state().vault_locked_for_test(), "the vault did not open");
+    let key = ops_login(&h, ops).key_passphrase_secret_key();
+    let old_one_gone = h.state().vault_get(&key).is_none();
+
+    h.state_mut().save_key_passphrase_for_test(ops, "new kp");
+    h.run_steps(2);
+    assert!(ops_login(&h, ops).has_key_passphrase);
+    h.state_mut()
+        .run_command_for_test(&ctx, crate::app::Command::LockPasswords);
+    h.state_mut().open_unlock_for_test();
+    h.run_steps(2);
+    unlock_with_right(&mut h);
+    h.run_steps(2);
+    assert!(ops_login(&h, ops).has_key_passphrase);
+    assert_eq!(
+        h.state().vault_get(&key).as_deref(),
+        Some("new kp"),
+        "the saved key passphrase was removed"
+    );
+    assert!(old_one_gone, "the old key file's passphrase was kept");
+}
+
 #[test]
 fn forgetting_a_key_passphrase_while_locked_removes_it_after_unlock() {
     let (mut h, ops) = login_form_harness(true, true, true);
@@ -20161,6 +21320,39 @@ fn layout_restore_keeps_two_panes_of_one_session() {
     );
 }
 
+/// The login form's key file and passphrase lines come on their own: the file chooser
+/// answers late, and a connection saves a passphrase. The boxes below must keep the keyboard.
+#[test]
+fn a_line_coming_into_the_login_form_leaves_the_keyboard_where_it_was() {
+    fn check(arrives: fn(&mut linecon_config::Identity)) {
+        let mut s = sample();
+        let id = s.core_sw;
+        s.app.inspect(id);
+        let mut h = harness(s.app);
+        h.run_steps(3);
+        h.get_by_label("Add login").click();
+        h.run_steps(3);
+        let login = h.state().config.resolve(id).unwrap().identity.value;
+        for below in ["Use SSH agent", "Password"] {
+            let reset = h.state_mut().config.identity_mut(login).unwrap();
+            reset.key_file = String::new();
+            reset.has_key_passphrase = false;
+            h.run_steps(3);
+            h.get_by_label(below).focus();
+            h.run_steps(3);
+            assert!(h.get_by_label(below).is_focused());
+            arrives(h.state_mut().config.identity_mut(login).unwrap());
+            h.run_steps(3);
+            assert!(
+                h.get_by_label(below).is_focused(),
+                "{below} lost the keyboard"
+            );
+        }
+    }
+    check(|login| login.key_file = "/keys/id_ed25519".to_string());
+    check(|login| login.has_key_passphrase = true);
+}
+
 #[test]
 fn an_empty_new_login_is_not_kept_when_the_settings_close() {
     let mut s = sample();
@@ -20341,6 +21533,240 @@ fn layout_restore_old_file_still_offers_the_list() {
     }
 }
 
+/// New session with a login made here, a password typed for it and not saved, and a host.
+fn new_session_with_a_typed_password(mut app: App) -> Harness<'static, App> {
+    app.use_vault(Box::<MemoryStore>::default());
+    let mut h = harness(app);
+    h.run_steps(3);
+    open_new_session(&mut h);
+    fill_new_session(&mut h);
+    h
+}
+
+fn fill_new_session(h: &mut Harness<'static, App>) {
+    h.get_by_label("Host").click();
+    h.run_steps(1);
+    h.event(egui::Event::Text("127.0.0.9".into()));
+    h.run_steps(2);
+    h.get_by_label("Add login").click();
+    h.run_steps(8);
+    h.get_by_role(egui::accesskit::Role::PasswordInput)
+        .scroll_to_me();
+    h.run_steps(3);
+    h.get_by_role(egui::accesskit::Role::PasswordInput).click();
+    h.get_by_role(egui::accesskit::Role::PasswordInput)
+        .type_text("hunter2");
+    h.run_steps(3);
+}
+
+fn asks_about_the_password(h: &Harness<'static, App>) -> bool {
+    h.query_by_label_contains("Save the password for").is_some()
+}
+
+#[test]
+fn saving_a_new_session_with_a_typed_password_asks_first() {
+    for button in ["Save", "Save and Connect"] {
+        for answer in ["Save", "Don't save"] {
+            let connects = button == "Save and Connect";
+            let mut h = new_session_with_a_typed_password(sample().app);
+            let tabs = h.state().tab_count_for_test();
+            h.get_by_label(button).click();
+            h.run_steps(4);
+            assert!(asks_about_the_password(&h), "{button}: no question");
+            assert!(session_named(h.state(), "127.0.0.9").is_none());
+            assert_eq!(h.state().tab_count_for_test(), tabs);
+            // The dialog behind has a Save of its own; the question's is the later one.
+            h.get_all_by_label(answer).last().unwrap().click();
+            h.run_steps(4);
+            assert!(!asks_about_the_password(&h), "{button}, {answer}");
+            assert!(!h.state().new_session_form_open_for_test());
+            let id = session_named(h.state(), "127.0.0.9").expect("not saved");
+            let identity = h.state().config.session(id).unwrap().settings.identity;
+            let identity = h.state().config.identity(identity.unwrap()).unwrap();
+            assert_eq!(
+                identity.has_password,
+                answer == "Save",
+                "{button}, {answer}"
+            );
+            assert_eq!(
+                h.state().tab_count_for_test(),
+                tabs + usize::from(connects),
+                "{button}, {answer}"
+            );
+        }
+    }
+}
+
+#[test]
+fn cancelling_the_password_question_keeps_new_session_open() {
+    for with_escape in [false, true] {
+        let mut h = new_session_with_a_typed_password(sample().app);
+        h.get_by_label("Save and Connect").click();
+        h.run_steps(4);
+        if with_escape {
+            h.key_press(egui::Key::Escape);
+        } else {
+            h.get_all_by_label("Cancel").last().unwrap().click();
+        }
+        h.run_steps(4);
+        assert!(!asks_about_the_password(&h));
+        assert!(h.state().new_session_form_open_for_test(), "{with_escape}");
+        assert!(session_named(h.state(), "127.0.0.9").is_none());
+        // The typed password is still there, so it asks again.
+        h.get_by_label("Save").click();
+        h.run_steps(4);
+        assert!(asks_about_the_password(&h));
+    }
+}
+
+#[test]
+fn enter_answers_the_new_session_password_question() {
+    let mut h = new_session_with_a_typed_password(sample().app);
+    h.get_by_label("Save").click();
+    h.run_steps(4);
+    h.key_press(egui::Key::Enter);
+    h.run_steps(4);
+    let id = session_named(h.state(), "127.0.0.9").expect("not saved");
+    let identity = h.state().config.session(id).unwrap().settings.identity;
+    assert!(
+        h.state()
+            .config
+            .identity(identity.unwrap())
+            .unwrap()
+            .has_password
+    );
+}
+
+/// Short steps, so that several keys fit inside a question's first moment.
+fn quick_harness(app: App) -> Harness<'static, App> {
+    Harness::builder()
+        .with_size(egui::vec2(1180.0, 720.0))
+        .with_step_dt(0.05)
+        .build_ui_state(|ui, app: &mut App| app.show(ui), app)
+}
+
+/// Sends Enters that must not answer the question, then leaves the key up and the
+/// question settled.
+fn enters_that_answer_nothing(h: &mut Harness<'static, App>) {
+    // A second Enter straight away.
+    h.key_press(egui::Key::Enter);
+    h.run_steps(2);
+    assert!(asks_about_the_password(h), "a second Enter answered");
+    // A key that stays down and repeats, well past the first moment.
+    h.key_down(egui::Key::Enter);
+    h.run_steps(12);
+    h.key_down(egui::Key::Enter);
+    h.run_steps(2);
+    assert!(asks_about_the_password(h), "a held Enter answered");
+    h.key_up(egui::Key::Enter);
+    h.run_steps(2);
+}
+
+#[test]
+fn a_held_or_doubled_enter_does_not_answer_the_new_session_password_question() {
+    let mut app = sample().app;
+    app.use_vault(Box::<MemoryStore>::default());
+    let mut h = quick_harness(app);
+    h.run_steps(12);
+    open_new_session(&mut h);
+    h.run_steps(8);
+    fill_new_session(&mut h);
+    // From a field, Enter means Save and Connect. (In the password box it also saves
+    // the password, so there is nothing to ask there.)
+    h.get_by_label("Host").focus();
+    h.run_steps(4);
+    assert_eq!(focused_name(&h), "Host");
+    h.key_press(egui::Key::Enter);
+    h.run_steps(4);
+    assert!(asks_about_the_password(&h), "no question");
+    enters_that_answer_nothing(&mut h);
+    assert!(session_named(h.state(), "127.0.0.9").is_none());
+    h.key_press(egui::Key::Enter);
+    h.run_steps(4);
+    assert!(!asks_about_the_password(&h));
+    assert!(session_named(h.state(), "127.0.0.9").is_some());
+}
+
+#[test]
+fn a_held_or_doubled_enter_does_not_answer_the_settings_password_question() {
+    let mut h = typed_password_form_in(quick_harness);
+    h.get_by_label("Done").focus();
+    h.run_steps(2);
+    h.key_press(egui::Key::Enter);
+    h.run_steps(3);
+    assert!(asks_about_the_password(&h), "no question");
+    enters_that_answer_nothing(&mut h);
+    assert!(h.state().sheet_open_for_test());
+    assert!(!h.state().login_has_password_for_test("ops"));
+    h.key_press(egui::Key::Enter);
+    h.run_steps(4);
+    assert!(!h.state().sheet_open_for_test());
+    assert!(h.state().login_has_password_for_test("ops"));
+}
+
+#[test]
+fn the_session_manager_asks_about_a_typed_password_in_new_session() {
+    let mut app = sample().app;
+    app.use_vault(Box::<MemoryStore>::default());
+    app.open_manager_for_test();
+    let mut h = harness(app);
+    h.run_steps(3);
+    h.get_by_label("New session").click();
+    h.run_steps(4);
+    fill_new_session(&mut h);
+    h.get_by_label("Save").click();
+    h.run_steps(4);
+    assert!(asks_about_the_password(&h));
+    h.get_by_label("Don't save").click();
+    h.run_steps(4);
+    assert!(session_named(h.state(), "127.0.0.9").is_some());
+}
+
+#[test]
+fn a_new_session_with_no_password_to_lose_saves_without_asking() {
+    // Nothing typed; saved already with its own button; and a serial line, which has no login.
+    for case in ["nothing typed", "saved", "serial"] {
+        let mut h = if case == "nothing typed" {
+            let mut h = harness(sample().app);
+            h.run_steps(3);
+            open_new_session(&mut h);
+            h.get_by_label("Host").click();
+            h.run_steps(1);
+            h.event(egui::Event::Text("127.0.0.9".into()));
+            h.run_steps(2);
+            h.get_by_label("Add login").click();
+            h.run_steps(8);
+            h
+        } else {
+            new_session_with_a_typed_password(sample().app)
+        };
+        if case == "saved" {
+            h.get_by_label("Save password").click();
+            h.run_steps(3);
+        }
+        if case == "serial" {
+            h.state_mut()
+                .make_new_session_serial_for_test("/dev/ttyUSB0");
+            h.run_steps(3);
+        }
+        h.get_by_label("Save").click();
+        h.run_steps(4);
+        assert!(!asks_about_the_password(&h), "{case}");
+        assert!(!h.state().new_session_form_open_for_test(), "{case}");
+    }
+}
+
+#[test]
+fn add_login_in_new_session_puts_the_keyboard_in_username() {
+    let s = sample();
+    let mut h = harness(s.app);
+    h.run_steps(2);
+    open_new_session(&mut h);
+    h.get_by_label("Add login").click();
+    h.run_steps(8);
+    assert_eq!(focused_name(&h), "Username");
+}
+
 #[test]
 fn a_new_login_with_a_username_is_kept_when_the_settings_close() {
     let mut s = sample();
@@ -20473,6 +21899,27 @@ fn stopping_the_retries_says_so_on_the_card() {
         h.query_by_label_contains("Auto reconnect stopped")
             .is_some(),
         "the card does not say retrying was stopped"
+    );
+}
+
+/// "Stop retrying" goes away once it is pressed. "Close" moves into its place and must not
+/// get the keyboard with it, or the Enter the bar offers for reconnecting closes the tab.
+#[test]
+fn enter_after_stop_retrying_does_not_close_the_tab() {
+    let mut h = dropped_with_countdown(egui::vec2(1180.0, 720.0));
+    h.get_by_label("Stop retrying").focus();
+    h.run_steps(1);
+    h.key_press(egui::Key::Enter);
+    h.run_steps(3);
+    assert!(h.query_by_label("Stop retrying").is_none());
+    assert_ne!(focused_name(&h), "Close");
+    h.key_press(egui::Key::Enter);
+    h.run_steps(3);
+    assert_eq!(h.state().tab_count_for_test(), 1, "Enter closed the tab");
+    assert!(
+        h.query_by_label_contains("Auto reconnect stopped")
+            .is_none(),
+        "Enter did not reconnect"
     );
 }
 
@@ -20652,11 +22099,15 @@ fn a_typed_password_says_it_is_not_saved_until_save_password_is_pressed() {
 }
 
 fn typed_password_form() -> Harness<'static, App> {
+    typed_password_form_in(harness)
+}
+
+fn typed_password_form_in(make: fn(App) -> Harness<'static, App>) -> Harness<'static, App> {
     let mut app = App::new(location());
     app.use_vault(Box::<MemoryStore>::default());
     app.config.add_identity("ops", "netops");
     app.inspect_root_for_test();
-    let mut h = harness(app);
+    let mut h = make(app);
     h.run_steps(3);
     choose_section(&mut h, "Logins");
     h.get_by_label_contains("ops \u{b7} ").click();
@@ -22831,6 +24282,136 @@ fn edit_puts_the_typed_text_back_in_the_quick_connect_box() {
     assert_eq!(h.state().tab_count_for_test(), 0);
 }
 
+/// A window with saved sessions, another tab, and a typed address that failed in front.
+fn typed_address_failed_beside_sessions(size: egui::Vec2) -> Harness<'static, App> {
+    let mut s = sample();
+    s.app
+        .add_demo_tab("core-sw1", Some(s.core_sw), SHOW_VERSION);
+    s.app.quick_open_like_the_sidebar("admin@127.0.0.1:2222");
+    s.app.demo_closed_reason("Connection refused");
+    let mut h = Harness::builder()
+        .with_size(size)
+        .with_pixels_per_point(2.0)
+        .with_max_steps(8)
+        .build_ui_state(|ui, app: &mut App| app.show(ui), s.app);
+    h.run_steps(3);
+    h
+}
+
+/// Types a character and checks it went to the quick connect box, after the old text.
+fn typing_goes_to_quick_connect(h: &mut Harness<'static, App>) {
+    assert!(
+        has_keyboard(h, "Quick connect"),
+        "the box did not take the keyboard"
+    );
+    // Moving to a field selects what is in it, so End comes first to keep the address.
+    h.key_press(egui::Key::End);
+    h.run_steps(1);
+    h.event(egui::Event::Text("9".into()));
+    h.run_steps(3);
+    assert_eq!(
+        h.state().quick_connect_text_for_test(),
+        "admin@127.0.0.1:22229"
+    );
+}
+
+/// Edit is for changing the address, so the box takes the keyboard, not the session list.
+#[test]
+fn edit_puts_the_keyboard_in_the_quick_connect_box_with_sessions_saved() {
+    let mut h = typed_address_failed_beside_sessions(egui::vec2(1180.0, 720.0));
+    h.get_by_label("Edit…").click();
+    h.run_steps(4);
+    assert_eq!(h.state().tab_count_for_test(), 1);
+    typing_goes_to_quick_connect(&mut h);
+}
+
+#[test]
+fn edit_shows_the_sidebar_in_a_narrow_window() {
+    let mut h = typed_address_failed_beside_sessions(SMALL_WINDOW);
+    assert!(h.query_by_label("Quick connect").is_none());
+    h.get_by_label("Edit…").click();
+    h.run_steps(4);
+    typing_goes_to_quick_connect(&mut h);
+}
+
+/// With the sessions in their own window there is no sidebar, so Edit opens that window.
+#[test]
+fn edit_opens_the_session_manager_when_it_replaces_the_sidebar() {
+    let mut h = typed_address_failed_beside_sessions(egui::vec2(1180.0, 720.0));
+    h.state_mut().config.use_session_manager = true;
+    h.run_steps(2);
+    assert!(h.query_by_label("Quick connect").is_none());
+    h.get_by_label("Edit…").click();
+    h.run_steps(4);
+    assert!(h.state().manager_open_for_test());
+    typing_goes_to_quick_connect(&mut h);
+}
+
+/// Whether the last frame asked for the main window to come to the front.
+fn main_window_asked_for(h: &Harness<'static, App>) -> bool {
+    h.output()
+        .viewport_output
+        .get(&egui::ViewportId::ROOT)
+        .is_some_and(|v| v.commands.contains(&egui::ViewportCommand::Focus))
+}
+
+/// Runs a few frames and says whether any of them asked for the main window.
+fn main_window_comes_forward(h: &mut Harness<'static, App>) -> bool {
+    (0..4).any(|_| {
+        h.step();
+        main_window_asked_for(h)
+    })
+}
+
+/// The box is in the main window, so Edit in another window brings the main one forward.
+#[test]
+fn edit_in_another_window_brings_the_main_window_forward() {
+    let mut h = typed_address_failed_beside_sessions(egui::vec2(1180.0, 720.0));
+    let ctx = h.ctx.clone();
+    h.state_mut()
+        .run_command_for_test(&ctx, crate::app::Command::MoveTabToNewWindow);
+    h.run_steps(4);
+    assert!(!main_window_asked_for(&h));
+    h.get_by_label("Edit…").click();
+    assert!(
+        main_window_comes_forward(&mut h),
+        "the main window stayed behind"
+    );
+    h.run_steps(3);
+    assert_eq!(h.state().front_window_for_test(), 0);
+    typing_goes_to_quick_connect(&mut h);
+}
+
+/// A tab moved back into the main window brings that window with it, as it does for any other.
+#[test]
+fn a_tab_moved_to_the_main_window_brings_it_forward() {
+    let mut s = sample();
+    s.app
+        .add_demo_tab("core-sw1", Some(s.core_sw), SHOW_VERSION);
+    s.app.add_demo_tab("alpha", None, b"");
+    let mut h = harness(s.app);
+    h.run_steps(3);
+    let ctx = h.ctx.clone();
+    h.state_mut()
+        .run_command_for_test(&ctx, crate::app::Command::MoveTabToNewWindow);
+    h.run_steps(4);
+    assert_eq!(h.state().front_window_for_test(), 1);
+    let main = h.state().window_key_for_test(0);
+    h.state_mut().set_current_window_for_test(1);
+    h.state_mut()
+        .run_command_for_test(&ctx, crate::app::Command::MoveTabToWindow(main));
+    assert!(
+        main_window_comes_forward(&mut h),
+        "the main window stayed behind"
+    );
+    assert_eq!(h.state().front_window_for_test(), 0);
+    h.run_steps(3);
+    assert!(
+        !main_window_asked_for(&h),
+        "it kept asking once it had the tab"
+    );
+}
+
 #[test]
 fn a_quick_connect_that_fails_has_no_edit_button() {
     let mut h = Harness::builder()
@@ -23005,6 +24586,47 @@ fn the_palette_fits_a_small_window() {
             "the palette covers the menu bar: {palette:?}"
         );
     }
+}
+
+/// The failure card takes the keyboard from its dead terminal, like the other questions.
+/// Its buttons could only be reached with a mouse.
+#[test]
+fn the_failure_card_is_answered_from_the_keyboard() {
+    let mut s = sample();
+    s.app.add_demo_tab("core-sw1", Some(s.core_sw), b"");
+    let mut h = harness(s.app);
+    h.run_steps(3);
+    h.state_mut().demo_failure(failure());
+    h.run_steps(60);
+    assert!(
+        has_keyboard(&h, "Close"),
+        "Close does not have the keyboard"
+    );
+    h.key_press(egui::Key::Tab);
+    h.run_steps(3);
+    assert!(has_keyboard(&h, "Allow for this session and retry"));
+    h.key_press(egui::Key::Escape);
+    h.run_steps(3);
+    assert!(h.query_by_label("Could not agree on algorithms").is_none());
+}
+
+#[test]
+fn the_failure_card_leaves_a_field_and_its_escape_alone() {
+    let mut s = sample();
+    s.app.add_demo_tab("core-sw1", Some(s.core_sw), b"");
+    let mut h = harness(s.app);
+    h.run_steps(3);
+    h.state_mut().open_search_for_test();
+    h.run_steps(3);
+    h.get_by_label("Search scrollback").focus();
+    h.run_steps(2);
+    let field = h.ctx.memory(|m| m.focused()).expect("the find bar has it");
+    h.state_mut().demo_failure(failure());
+    h.run_steps(3);
+    assert_eq!(h.ctx.memory(|m| m.focused()), Some(field));
+    h.key_press(egui::Key::Escape);
+    h.run_steps(3);
+    assert!(h.query_by_label("Could not agree on algorithms").is_some());
 }
 
 /// The algorithm failure card fits a small window with the sidebar showing: its text
@@ -23401,6 +25023,45 @@ fn a_new_snippet_takes_the_keyboard_in_its_name_box() {
     h.run_steps(3);
     assert_eq!(h.state().config.snippets[1].name, "zz");
     assert_eq!(h.state().config.snippets[0].name, "a");
+}
+
+/// The "Deleted" line leaving does not take the keyboard out of the box being typed in.
+#[test]
+fn typing_in_a_snippet_carries_on_when_the_undo_line_goes() {
+    let mut h = snippets_harness(&["first", "second"]);
+    h.get_all_by_label("×").next().unwrap().click();
+    h.run_steps(3);
+    h.get_by_label("Command").click();
+    h.run_steps(3);
+    h.event(egui::Event::Text("sh".into()));
+    h.run_steps(3);
+    h.state_mut().expire_removed_snippet_for_test();
+    h.run_steps(3);
+    assert!(h.query_by_label("Undo").is_none());
+    h.event(egui::Event::Text("ow".into()));
+    h.run_steps(3);
+    assert_eq!(h.state().config.snippets[0].text, "show");
+}
+
+/// Ctrl+Z in a snippet never brings in what another snippet's box used to hold.
+#[test]
+fn undo_in_a_snippet_never_brings_in_a_deleted_snippets_text() {
+    let mut h = snippets_harness(&["first", "second"]);
+    h.state_mut().config.snippets[1].text = "show clock".into();
+    h.run_steps(3);
+    h.get_all_by_label("Command").next().unwrap().click();
+    h.run_steps(3);
+    h.event(egui::Event::Text("reload".into()));
+    h.run_steps(3);
+    h.get_all_by_label("×").next().unwrap().click();
+    h.run_steps(3);
+    h.state_mut().expire_removed_snippet_for_test();
+    h.run_steps(3);
+    h.get_by_label("Command").click();
+    h.run_steps(3);
+    h.key_press_modifiers(egui::Modifiers::COMMAND, egui::Key::Z);
+    h.run_steps(3);
+    assert_eq!(h.state().config.snippets[0].text, "show clock");
 }
 
 const LONG_NAME: &str = "dist-sw-north-bldg14-fl3-rack2-uplink";
@@ -24957,6 +26618,396 @@ fn a_serial_port_that_would_not_open_offers_enter() {
     assert!(h.query_by_label("Press Enter to try again").is_some());
 }
 
+/// A system store that has stopped answering one kind of call for one key, as when it waits
+/// for the user to unlock it. Every other call works.
+#[derive(Clone, Default)]
+struct StallStore(std::sync::Arc<(std::sync::Mutex<Stalled>, std::sync::Condvar)>);
+
+#[derive(Default)]
+struct Stalled {
+    values: std::collections::HashMap<String, String>,
+    shut: Option<(&'static str, String)>,
+    waiting: usize,
+    /// A call was let go because it had waited so long. The caller held up the test.
+    gave_up: bool,
+}
+
+impl StallStore {
+    fn put(&self, key: &str, value: &str) {
+        let mut state = self.0 .0.lock().unwrap();
+        state.values.insert(key.to_string(), value.to_string());
+    }
+
+    fn value(&self, key: &str) -> Option<String> {
+        self.0 .0.lock().unwrap().values.get(key).cloned()
+    }
+
+    /// Stops answering this call for `key`, or for every key when it is empty.
+    fn shut(&self, call: &'static str, key: &str) {
+        self.0 .0.lock().unwrap().shut = Some((call, key.to_string()));
+    }
+
+    fn open(&self) {
+        self.0 .0.lock().unwrap().shut = None;
+        self.0 .1.notify_all();
+    }
+
+    fn wait_until_stuck(&self) {
+        crate::test_wait::wait_for(
+            std::time::Duration::from_secs(10),
+            &|| "the store was never asked".to_string(),
+            &|| {
+                let state = self.0 .0.lock().unwrap();
+                state.waiting > 0 || state.gave_up
+            },
+        );
+        self.assert_still_stuck();
+    }
+
+    fn assert_still_stuck(&self) {
+        let state = self.0 .0.lock().unwrap();
+        assert!(!state.gave_up, "the window waited for the store");
+        assert!(state.waiting > 0, "nothing is waiting for the store");
+    }
+
+    fn pass(&self, call: &str, key: &str) -> std::sync::MutexGuard<'_, Stalled> {
+        let mut state = self.0 .0.lock().unwrap();
+        state.waiting += 1;
+        let (mut state, waited) = self
+            .0
+             .1
+            .wait_timeout_while(state, std::time::Duration::from_secs(25), |s| {
+                s.shut
+                    .as_ref()
+                    .is_some_and(|(c, k)| *c == call && (k.is_empty() || k == key))
+            })
+            .unwrap();
+        state.waiting -= 1;
+        state.gave_up |= waited.timed_out();
+        state
+    }
+}
+
+impl linecon_config::secrets::SecretStore for StallStore {
+    fn get(
+        &self,
+        key: &str,
+    ) -> Result<Option<zeroize::Zeroizing<String>>, linecon_config::secrets::SecretError> {
+        let state = self.pass("get", key);
+        Ok(state.values.get(key).cloned().map(zeroize::Zeroizing::new))
+    }
+    fn set(&mut self, key: &str, value: &str) -> Result<(), linecon_config::secrets::SecretError> {
+        let mut state = self.pass("set", key);
+        state.values.insert(key.to_string(), value.to_string());
+        Ok(())
+    }
+    fn remove(&mut self, key: &str) -> Result<(), linecon_config::secrets::SecretError> {
+        self.pass("remove", key).values.remove(key);
+        Ok(())
+    }
+    fn another(&self) -> Option<Box<dyn linecon_config::secrets::SecretStore>> {
+        Some(Box::new(self.clone()))
+    }
+}
+
+/// The Logins form open on "ops", with this store in use and the login's keys.
+fn stall_harness(
+    password: bool,
+    key: bool,
+) -> (Harness<'static, App>, Id, StallStore, String, String) {
+    let (mut h, ops) = login_form_harness(password, key, false);
+    let login = ops_login(&h, ops);
+    let (password_key, phrase_key) = (login.secret_key(), login.key_passphrase_secret_key());
+    let store = StallStore::default();
+    if password {
+        store.put(&password_key, "pw");
+    }
+    if key {
+        store.put(&phrase_key, "kp");
+    }
+    h.state_mut().use_vault(Box::new(store.clone()));
+    h.state_mut().save_secrets_in_background();
+    (h, ops, store, password_key, phrase_key)
+}
+
+#[test]
+fn a_session_waiting_for_the_store_holds_up_neither_the_window_nor_another_session() {
+    let (mut h, ops, store, key, _) = stall_harness(true, false);
+    let other = h.state_mut().config.add_identity("other", "someone");
+    h.state_mut()
+        .config
+        .identity_mut(other)
+        .unwrap()
+        .has_password = true;
+    let other_key = h.state().config.identity(other).unwrap().secret_key();
+    store.put(&other_key, "theirs");
+    h.state_mut().config.settings.identity = Some(ops);
+    let first = h.state().password_lookup_for_test("netops");
+    h.state_mut().config.settings.identity = Some(other);
+    let second = h.state().password_lookup_for_test("someone");
+
+    store.shut("get", &key);
+    let asking = std::thread::spawn(move || first());
+    store.wait_until_stuck();
+    h.run_steps(3);
+    assert!(h.query_by_label("Forget").is_some(), "the form is drawn");
+    store.assert_still_stuck();
+    assert_eq!(second().unwrap().as_str(), "theirs");
+    store.assert_still_stuck();
+    store.open();
+    assert_eq!(asking.join().unwrap().unwrap().as_str(), "pw");
+}
+
+#[test]
+fn the_window_draws_while_a_password_is_saved() {
+    let mut s = sample();
+    let store = StallStore::default();
+    s.app.use_vault(Box::new(store.clone()));
+    s.app.save_secrets_in_background();
+    store.shut("set", "");
+    s.app.add_demo_tab("core-sw1", Some(s.core_sw), b"");
+    s.app.demo_remember(Some("netops"), Some("hunter2"));
+    let id = s.core_sw;
+    let login = move |app: &App| {
+        let session = app.config.resolve(id).unwrap();
+        session.identity(&app.config).unwrap().clone()
+    };
+    let mut h = harness(s.app);
+    h.run_steps(3);
+    store.wait_until_stuck();
+    h.run_steps(3);
+    store.assert_still_stuck();
+    assert!(!login(h.state()).has_password);
+    assert_eq!(h.state().info_for_test(), None, "not saved yet");
+
+    store.open();
+    step_until(&mut h, "the login is marked", |h| {
+        login(h.state()).has_password
+    });
+    assert_eq!(
+        store.value(&login(h.state()).secret_key()).as_deref(),
+        Some("hunter2")
+    );
+    assert_eq!(
+        h.state().info_for_test(),
+        Some("Saved the login for this session.")
+    );
+}
+
+#[test]
+fn a_session_finds_a_password_that_is_still_being_saved() {
+    let (mut h, ops, store, key, _) = stall_harness(true, false);
+    h.state_mut().config.settings.identity = Some(ops);
+    let lookup = h.state().password_lookup_for_test("netops");
+    store.shut("set", &key);
+    h.state_mut().save_password_for_test(ops, "newer");
+    store.wait_until_stuck();
+    assert_eq!(lookup().unwrap().as_str(), "newer");
+    store.assert_still_stuck();
+    store.open();
+    step_until(&mut h, "it is stored", |_| {
+        store.value(&key).as_deref() == Some("newer")
+    });
+}
+
+/// The login says it has a secret only once that is stored. A session opened before then
+/// signs in with it all the same, and does not ask for what was just saved.
+#[test]
+fn a_session_finds_a_first_password_that_is_still_being_saved() {
+    let (mut h, ops, store, key, _) = stall_harness(false, false);
+    h.state_mut().config.settings.identity = Some(ops);
+    store.shut("set", &key);
+    h.state_mut().save_password_for_test(ops, "hunter2");
+    store.wait_until_stuck();
+    let lookup = h.state().password_lookup_for_test("netops");
+    assert_eq!(lookup().unwrap().as_str(), "hunter2");
+    store.assert_still_stuck();
+    store.open();
+    step_until(&mut h, "it is stored", |h| ops_login(h, ops).has_password);
+    assert_eq!(lookup().unwrap().as_str(), "hunter2");
+}
+
+#[test]
+fn a_session_finds_a_first_key_passphrase_that_is_still_being_saved() {
+    let (mut h, ops, store, _, key) = stall_harness(false, false);
+    h.state_mut().config.settings.identity = Some(ops);
+    store.shut("set", &key);
+    h.state_mut()
+        .save_key_passphrase_for_test(ops, "opensesame");
+    store.wait_until_stuck();
+    let lookup = h.state().key_passphrase_lookup_for_test("netops");
+    assert_eq!(lookup().unwrap().as_str(), "opensesame");
+    store.assert_still_stuck();
+    store.open();
+    step_until(&mut h, "it is stored", |h| {
+        ops_login(h, ops).has_key_passphrase
+    });
+    assert_eq!(lookup().unwrap().as_str(), "opensesame");
+}
+
+#[test]
+fn the_window_draws_while_a_password_is_removed() {
+    let (mut h, ops, store, key, _) = stall_harness(true, false);
+    store.shut("remove", &key);
+    h.get_by_label("Forget").click();
+    h.run_steps(3);
+    store.wait_until_stuck();
+    h.run_steps(3);
+    store.assert_still_stuck();
+    store.open();
+    step_until(&mut h, "it is removed", |_| store.value(&key).is_none());
+    h.run_steps(2);
+    assert!(!ops_login(&h, ops).has_password);
+}
+
+#[test]
+fn a_password_forgotten_while_it_is_saved_stays_forgotten() {
+    let (mut h, ops, store, key, _) = stall_harness(true, false);
+    store.shut("set", &key);
+    h.state_mut().save_password_for_test(ops, "newer");
+    h.run_steps(2);
+    store.wait_until_stuck();
+    h.get_by_label("Forget").click();
+    h.run_steps(3);
+    store.assert_still_stuck();
+    store.open();
+    step_until(&mut h, "both are done", |h| {
+        !h.state().secrets_busy_for_test()
+    });
+    h.run_steps(2);
+    assert_eq!(store.value(&key), None);
+    assert!(!ops_login(&h, ops).has_password);
+}
+
+#[test]
+fn a_login_deleted_while_its_password_is_saved_leaves_nothing_behind() {
+    let (mut h, ops, store, key, _) = stall_harness(false, false);
+    store.shut("set", &key);
+    h.state_mut().save_password_for_test(ops, "newer");
+    h.run_steps(2);
+    store.wait_until_stuck();
+    h.state_mut().delete_login_for_test(ops);
+    h.run_steps(2);
+    store.assert_still_stuck();
+    store.open();
+    step_until(&mut h, "both are done", |h| {
+        !h.state().secrets_busy_for_test()
+    });
+    h.run_steps(2);
+    assert_eq!(store.value(&key), None);
+}
+
+#[test]
+fn a_passphrase_saved_for_a_key_file_since_replaced_is_dropped() {
+    let (mut h, ops, store, _, key) = stall_harness(false, false);
+    store.shut("set", &key);
+    h.state_mut().save_key_passphrase_for_test(ops, "sesame");
+    h.run_steps(2);
+    store.wait_until_stuck();
+    let login = h.state_mut().config.identity_mut(ops).unwrap();
+    login.key_file = "/keys/another".into();
+    h.run_steps(2);
+    store.assert_still_stuck();
+    store.open();
+    step_until(&mut h, "both are done", |h| {
+        !h.state().secrets_busy_for_test()
+    });
+    step_until(&mut h, "it is dropped", |_| store.value(&key).is_none());
+    assert!(!ops_login(&h, ops).has_key_passphrase);
+}
+
+#[test]
+fn imported_passwords_are_reported_once_all_are_stored() {
+    let (mut h, ops, store, key, _) = stall_harness(false, false);
+    store.shut("set", &key);
+    h.state_mut().import_password_for_test(ops, "theirs");
+    h.run_steps(3);
+    store.wait_until_stuck();
+    h.run_steps(3);
+    store.assert_still_stuck();
+    assert_eq!(h.state().info_for_test(), None, "nothing is saved yet");
+    store.open();
+    step_until(&mut h, "it is reported", |h| {
+        h.state().info_for_test() == Some("Saved 1 imported password.")
+    });
+    assert!(ops_login(&h, ops).has_password);
+}
+
+#[test]
+fn quitting_waits_for_a_password_still_being_saved() {
+    let (mut h, ops, store, key, _) = stall_harness(false, false);
+    store.shut("set", &key);
+    h.state_mut().save_password_for_test(ops, "newer");
+    store.wait_until_stuck();
+    let opener = {
+        let store = store.clone();
+        std::thread::spawn(move || {
+            std::thread::sleep(std::time::Duration::from_millis(300));
+            store.open();
+        })
+    };
+    h.state_mut().save_before_exit();
+    opener.join().unwrap();
+    assert_eq!(store.value(&key).as_deref(), Some("newer"));
+    let file = h.state().config_file_for_test();
+    let saved = linecon_config::load(&file).unwrap();
+    assert!(saved.identity(ops).unwrap().has_password, "not in the file");
+}
+
+#[test]
+fn quitting_gives_up_on_a_store_that_never_answers() {
+    let (mut h, ops, store, key, _) = stall_harness(false, false);
+    store.shut("set", &key);
+    h.state_mut().config.identity_mut(ops).unwrap().username = "renamed".into();
+    h.state_mut().mark_dirty_for_test();
+    h.state_mut().save_password_for_test(ops, "newer");
+    store.wait_until_stuck();
+    h.state_mut().save_now_for_test();
+    store.assert_still_stuck();
+    // The second one, on the way out, does not wait all over again.
+    let started = std::time::Instant::now();
+    h.state_mut().save_before_exit();
+    assert!(started.elapsed() < std::time::Duration::from_secs(5));
+    store.assert_still_stuck();
+    store.open();
+    let saved = linecon_config::load(&h.state().config_file_for_test()).unwrap();
+    let login = saved.identity(ops).unwrap();
+    assert_eq!(login.username, "renamed");
+    assert!(!login.has_password, "said to be saved, but it is not");
+}
+
+/// The store and the logs share one wait at quit, and the logs get all of it.
+#[test]
+fn a_store_that_never_answers_does_not_cost_a_log_its_end() {
+    use crate::session_log::gate;
+    let (mut h, logs) = logged_harness();
+    let login = h.state_mut().config.add_identity("ops", "netops");
+    let store = StallStore::default();
+    store.shut("set", "");
+    h.state_mut().use_vault(Box::new(store.clone()));
+    h.state_mut().save_secrets_in_background();
+    let device = connect_logged_device(&mut h);
+    device.send(b"before\r\n".to_vec()).unwrap();
+    wait_for_screen(&mut h, "before", std::time::Duration::from_secs(20));
+    h.state().wait_for_logs_for_test();
+    let path = h.state().focused_log_for_test().1.unwrap();
+    h.state_mut().save_password_for_test(login, "newer");
+    store.wait_until_stuck();
+    let slow = std::time::Duration::from_millis(300);
+    let _close = gate::slow(&logs, gate::Step::Close, slow);
+    // A line without its end is written only when the log closes.
+    device.send(b"the end".to_vec()).unwrap();
+    wait_for_screen(&mut h, "the end", std::time::Duration::from_secs(20));
+    let started = std::time::Instant::now();
+    h.state_mut()
+        .quit_within_for_test(std::time::Duration::from_secs(3));
+    let took = started.elapsed();
+    let text = std::fs::read_to_string(path).unwrap();
+    store.assert_still_stuck();
+    assert!(text.contains("the end"), "{text}");
+    assert!(took < std::time::Duration::from_secs(8), "{took:?}");
+}
+
 /// A disconnected pane takes nothing, so running a snippet in one says it went nowhere.
 #[test]
 fn a_snippet_run_in_a_disconnected_pane_says_it_was_not_sent() {
@@ -24976,6 +27027,28 @@ fn a_snippet_run_in_a_disconnected_pane_says_it_was_not_sent() {
         Some("core-sw1 is disconnected. The snippet was not sent to it.")
     );
     h.get_by_label("core-sw1 is disconnected. The snippet was not sent to it.");
+}
+
+/// A snippet with no command yet would send a bare Enter, which can answer a waiting prompt.
+#[test]
+fn the_palette_does_not_offer_a_snippet_with_no_command() {
+    let mut app = App::new(location());
+    app.config_mut_for_test().snippets = vec![
+        linecon_config::Snippet {
+            name: "New snippet".to_string(),
+            text: String::new(),
+        },
+        linecon_config::Snippet {
+            name: "uptime".to_string(),
+            text: "show uptime".to_string(),
+        },
+    ];
+    let mut h = harness(app);
+    h.run_steps(3);
+    h.state_mut().open_palette("run:");
+    h.run_steps(3);
+    h.get_by_label("Run: uptime");
+    assert!(h.query_by_label("Run: New snippet").is_none());
 }
 
 /// A bell rung while the window is minimized is answered then, not when it is opened again.
@@ -25052,11 +27125,81 @@ fn closing_a_minimized_window_asks_when_the_settings_could_not_be_saved() {
         asked.contains(&egui::ViewportCommand::CancelClose),
         "{asked:?}"
     );
-    assert!(h.state().unsaved_ask_pending_for_test());
     assert!(
-        asked.contains(&egui::ViewportCommand::Minimized(false)),
-        "{asked:?}"
+        opened_again_once(&mut h, |app| app.unsaved_ask_pending_for_test()),
+        "the question is behind a minimized window"
     );
+}
+
+/// Runs a minimized window until `ready`, and a little longer. Returns whether the window was
+/// asked to open again, which must not happen before `ready`.
+fn opened_again_once(h: &mut Harness<'_, App>, ready: impl Fn(&App) -> bool) -> bool {
+    let mut patience = crate::test_wait::Patience::new(std::time::Duration::from_secs(20));
+    let mut opened = false;
+    while !ready(h.state()) {
+        assert!(patience.left(), "never got that far");
+        std::thread::sleep(std::time::Duration::from_millis(20));
+        let asked = tick_minimized(h, Vec::new());
+        opened |= asked.contains(&egui::ViewportCommand::Minimized(false));
+        assert!(!opened || ready(h.state()), "opened with nothing to show");
+    }
+    let asked = tick_minimized(h, Vec::new());
+    opened | asked.contains(&egui::ViewportCommand::Minimized(false))
+}
+
+/// The wait for a slow drive has a dialog with a way out, so a minimized window opens for it.
+/// It does so once, and one minimized again after that stays down until there is an answer.
+#[test]
+fn closing_a_minimized_window_shows_the_wait_for_a_stalled_drive() {
+    let (app, place, gate) = app_on_a_stalled_drive();
+    let mut h = harness(app);
+    let asked = tick_minimized(&mut h, vec![egui::ViewportEvent::Close]);
+    assert_eq!(asked, [egui::ViewportCommand::CancelClose]);
+    assert!(
+        opened_again_once(&mut h, |app| app.leaving_shown_for_test()),
+        "the wait is behind a minimized window"
+    );
+    for _ in 0..3 {
+        assert_eq!(tick_minimized(&mut h, Vec::new()), []);
+    }
+    drop(gate);
+    let mut patience = crate::test_wait::Patience::new(std::time::Duration::from_secs(20));
+    let mut asked = Vec::new();
+    while !h.state().quitting_for_test() {
+        assert!(patience.left(), "never quit");
+        std::thread::sleep(std::time::Duration::from_millis(20));
+        asked.extend(tick_minimized(&mut h, Vec::new()));
+    }
+    asked.extend(tick_minimized(&mut h, Vec::new()));
+    assert_eq!(asked, [egui::ViewportCommand::Close]);
+    assert!(saved_settings(&place).contains("lab-sw9"));
+}
+
+/// A save that is done in time has nothing to show, so the window stays down.
+#[test]
+fn closing_a_minimized_window_that_saves_in_time_does_not_open_it() {
+    let place = location();
+    let mut app = App::new(place.clone());
+    app.config.add_folder(None, "lab-sw9");
+    app.mark_dirty_for_test();
+    let mut h = harness(app);
+    let mut patience = crate::test_wait::Patience::new(std::time::Duration::from_secs(20));
+    let started = std::time::Instant::now();
+    let mut asked = tick_minimized(&mut h, vec![egui::ViewportEvent::Close]);
+    loop {
+        // A machine this slow gets the dialog, and then the window opens for it.
+        let slow = started.elapsed() >= std::time::Duration::from_millis(500);
+        let opened = asked.contains(&egui::ViewportCommand::Minimized(false));
+        assert!(!opened || slow, "opened with nothing to show: {asked:?}");
+        if asked.contains(&egui::ViewportCommand::Close) {
+            break;
+        }
+        assert!(patience.left(), "never quit");
+        std::thread::sleep(std::time::Duration::from_millis(5));
+        asked.extend(tick_minimized(&mut h, Vec::new()));
+    }
+    assert_eq!(asked[0], egui::ViewportCommand::CancelClose);
+    assert!(saved_settings(&place).contains("lab-sw9"));
 }
 
 /// With nothing to lose there is no question, so the window stays down and the app closes.
@@ -25435,15 +27578,13 @@ fn the_enter_that_opens_a_session_answers_no_question() {
         keep_holding(&mut h, egui::Key::Enter);
         assert_unanswered(&h, from);
     };
+    // Each opens for real, so each dials a device that stays quiet: a connection that ends
+    // takes the question down with it.
     for (what, question) in answerable_questions() {
         // The connection finder.
-        let mut s = sample();
-        s.app
-            .config
-            .add_session(None, "edge-fw", target("127.0.0.1"))
-            .unwrap();
-        s.app.open_connection_finder_with("edge-fw");
-        let mut h = harness(s.app);
+        let (mut app, _, name) = open_focus_app();
+        app.open_connection_finder_with(name);
+        let mut h = harness(app);
         h.run_steps(3);
         held(h, &format!("finder, {what}"), question.clone());
 
@@ -25458,11 +27599,12 @@ fn the_enter_that_opens_a_session_answers_no_question() {
         held(h, &format!("quick connect, {what}"), question.clone());
 
         // The session manager.
-        let mut h = harness(sample().app);
+        let (app, _, name) = open_focus_app();
+        let mut h = harness(app);
         h.run_steps(2);
         h.key_press_modifiers(app_shortcut(), egui::Key::O);
         h.run_steps(3);
-        h.event(egui::Event::Text("core-sw".into()));
+        h.event(egui::Event::Text(name.into()));
         h.run_steps(3);
         h.key_press(egui::Key::ArrowDown);
         h.run_steps(3);
@@ -26071,6 +28213,101 @@ fn tab_goes_round_the_unsaved_password_question() {
     goes_round(&mut h, "Save", &["Save", "Don't save", "Cancel"]);
 }
 
+/// Opens the delete question for the login from the keyboard.
+fn ask_to_delete_login_from_the_keyboard() -> Harness<'static, App> {
+    let (app, _) = app_with_used_login();
+    let mut h = harness(app);
+    h.run_steps(3);
+    choose_section(&mut h, "Logins");
+    h.get_by_label_contains("ops \u{b7} ").click();
+    h.run_steps(3);
+    h.get_by_label("Delete login").focus();
+    h.run_steps(3);
+    assert_eq!(focused_name(&h), "Delete login");
+    press_with(&mut h, egui::Modifiers::NONE, egui::Key::Enter);
+    h.run_steps(3);
+    assert_eq!(focused_name(&h), "Cancel");
+    h
+}
+
+#[test]
+fn cancelling_a_question_over_the_settings_gives_the_keyboard_back() {
+    for key in [egui::Key::Enter, egui::Key::Escape] {
+        let mut h = ask_to_delete_login_from_the_keyboard();
+        press_with(&mut h, egui::Modifiers::NONE, key);
+        h.run_steps(4);
+        assert_eq!(h.state().config.identities.len(), 1);
+        assert_eq!(focused_name(&h), "Delete login", "after {key:?}");
+    }
+}
+
+/// The button that asked is gone, so the keyboard goes to the list of sections.
+#[test]
+fn deleting_a_login_from_the_keyboard_keeps_it_in_the_settings() {
+    let mut h = ask_to_delete_login_from_the_keyboard();
+    press_with(&mut h, egui::Modifiers::NONE, egui::Key::Tab);
+    assert_eq!(focused_name(&h), "Delete");
+    press_with(&mut h, egui::Modifiers::NONE, egui::Key::Enter);
+    h.run_steps(4);
+    assert!(h.state().config.identities.is_empty());
+    assert_eq!(focused_name(&h), "Logins");
+}
+
+/// The "Forget" button stays until the key is gone from the file, which can take a while.
+#[test]
+fn forgetting_a_host_key_from_the_keyboard_keeps_it_in_the_settings() {
+    let mut s = sample();
+    remember_keys(&s.app, &format!("10.20.0.2 22 ssh-ed25519 {ED25519_KEY}\n"));
+    s.app.inspect(s.core_sw);
+    let mut h = harness(s.app);
+    h.run_steps(3);
+    choose_section(&mut h, "SSH");
+    wait_for_label(&mut h, "Forget host key");
+    h.get_by_label("Forget host key").focus();
+    h.run_steps(3);
+    press_with(&mut h, egui::Modifiers::NONE, egui::Key::Enter);
+    h.run_steps(3);
+    press_with(&mut h, egui::Modifiers::NONE, egui::Key::Tab);
+    assert_eq!(focused_name(&h), "Forget key");
+    press_with(&mut h, egui::Modifiers::NONE, egui::Key::Enter);
+    wait_for_forget(&mut h, "Forgot the host key");
+    h.run_steps(4);
+    assert!(h.query_by_label("Forget host key").is_none());
+    assert_eq!(focused_name(&h), "SSH");
+}
+
+#[test]
+fn cancelling_the_unsaved_password_question_goes_back_to_the_password() {
+    let mut h = typed_password_form();
+    press_with(&mut h, egui::Modifiers::NONE, egui::Key::Escape);
+    h.run_steps(3);
+    assert_eq!(focused_name(&h), "Save");
+    press_with(&mut h, egui::Modifiers::NONE, egui::Key::Escape);
+    h.run_steps(4);
+    let field = h.get_by_role(egui::accesskit::Role::PasswordInput);
+    assert!(field.is_focused());
+}
+
+/// A question reached with the mouse took the keyboard from nothing.
+#[test]
+fn a_question_asked_with_the_mouse_leaves_the_keyboard_alone_afterwards() {
+    let (app, _) = app_with_used_login();
+    let mut h = harness(app);
+    h.run_steps(3);
+    choose_section(&mut h, "Logins");
+    h.get_by_label_contains("ops \u{b7} ").click();
+    h.run_steps(3);
+    h.get_by_label("Delete login").scroll_to_me();
+    h.run_steps(3);
+    h.get_by_label("Delete login").click();
+    h.run_steps(3);
+    let before = focused_name(&h);
+    assert_eq!(before, "Cancel");
+    h.get_by_label("Cancel").click();
+    h.run_steps(4);
+    assert_eq!(focused_name(&h), "");
+}
+
 #[test]
 fn tab_goes_round_the_import_again_question() {
     let file = import_twice_file("tab", "Host sw7\n  HostName 10.7.7.7\n");
@@ -26092,7 +28329,7 @@ fn tab_goes_round_the_unsaved_settings_question() {
     let mut h = harness(app);
     h.run_steps(2);
     ask_to_close_window(&mut h);
-    assert!(h.state().unsaved_ask_pending_for_test());
+    wait_for_the_unsaved_question(&mut h);
     h.run_steps(4);
     // The field is read out by what is in it, which depends on where the test runs.
     assert_eq!(focused_name(&h), "Try again");
@@ -26156,7 +28393,7 @@ fn the_unsaved_question_keeps_keys_from_the_session_behind_it() {
     h.get_by_role_and_label(egui::accesskit::Role::Button, "Quit")
         .click();
     h.run_steps(3);
-    assert!(h.state().unsaved_ask_pending_for_test());
+    wait_for_the_unsaved_question(&mut h);
     let before = h.state().focused_sent_for_test().len();
 
     // Tab to a button, then click on the question's own text: none of its buttons holds
@@ -26185,8 +28422,8 @@ const SEARCH_BAR: [&str; 6] = [
     "Search scrollback",
     "Aa",
     ".*",
-    "Previous match (Shift+Enter)",
-    "Next match (Enter)",
+    "Previous match (Enter)",
+    "Next match (Shift+Enter)",
     "Close search (Esc)",
 ];
 
@@ -26304,6 +28541,165 @@ fn every_tab_stop_in_the_sidebar_is_a_control_with_a_name() {
         }
         assert!(reached_the_end, "{what}: Tab did not get past the sidebar");
     }
+}
+
+/// Saved passwords locked, and a session on a login with no saved password, which has a
+/// saved key passphrase or not. With one, connecting wants the unlock for itself too.
+fn locked_app_with_a_login(key_passphrase: bool) -> (App, Id) {
+    let (mut app, ..) = locked_app_with_sessions();
+    let who = app.config.settings.identity.unwrap();
+    app.config.identity_mut(who).unwrap().has_password = false;
+    if key_passphrase {
+        key_only_login(&mut app, true);
+    }
+    let target = Target {
+        host: "127.0.0.9".into(),
+        ..Default::default()
+    };
+    let ssh = app.config.add_session(None, "local", target).unwrap();
+    (app, ssh)
+}
+
+fn type_a_password_for(h: &mut Harness<'static, App>, login: &str) {
+    h.get_by_label_contains(&format!("{login} \u{b7} ")).click();
+    h.run_steps(3);
+    // A login opened earlier stays open, above this one.
+    fn last<'a>(h: &'a Harness<'static, App>) -> egui_kittest::Node<'a> {
+        h.get_all_by_role(egui::accesskit::Role::PasswordInput)
+            .last()
+            .unwrap()
+    }
+    last(h).scroll_to_me();
+    h.run_steps(3);
+    last(h).click();
+    last(h).type_text("hunter2");
+    h.run_steps(3);
+}
+
+/// The settings sheet on a session, with a password typed and not saved.
+fn typed_password_then_session(key_passphrase: bool) -> Harness<'static, App> {
+    let (mut app, ssh) = locked_app_with_a_login(key_passphrase);
+    app.inspect_root_for_test();
+    let mut h = harness(app);
+    h.run_steps(3);
+    choose_section(&mut h, "Logins");
+    type_a_password_for(&mut h, "netops");
+    h.state_mut().inspect(ssh);
+    h.run_steps(3);
+    h
+}
+
+fn answer_the_unlock(h: &mut Harness<'static, App>) {
+    h.get_by_label("Passphrase").type_text("right");
+    h.run_steps(2);
+    h.get_by_label("Unlock").click();
+    h.step();
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(20);
+    while h.state().unlock_open_for_test() {
+        assert!(std::time::Instant::now() < deadline, "never unlocked");
+        h.step();
+        std::thread::sleep(std::time::Duration::from_millis(5));
+    }
+    h.run_steps(3);
+}
+
+/// Answers "Save" on the unsaved password question, then the unlock question that follows.
+fn save_while_locked_then(h: &mut Harness<'static, App>, unlock: bool, case: &str) {
+    let tabs = h.state().tab_count_for_test();
+    assert!(asks_about_the_password(h), "{case}: no question");
+    // The dialog behind may have a Save of its own; the question's is the later one.
+    h.get_all_by_label("Save").last().unwrap().click();
+    h.run_steps(4);
+    assert!(
+        h.state().unlock_open_for_test(),
+        "{case}: not asked to unlock"
+    );
+    assert_eq!(
+        h.state().tab_count_for_test(),
+        tabs,
+        "{case}: connected before the unlock was answered"
+    );
+    if unlock {
+        answer_the_unlock(h);
+    } else {
+        h.get_by_label("Skip").click();
+        h.run_steps(4);
+    }
+    assert!(!h.state().unlock_open_for_test(), "{case}");
+    assert_eq!(h.state().tab_count_for_test(), tabs + 1, "{case}: no tab");
+    assert_eq!(
+        h.state().focused_password_for_test(),
+        unlock.then(|| "hunter2".to_string()),
+        "{case}"
+    );
+}
+
+#[test]
+fn connecting_from_settings_waits_for_the_unlock_that_saves_the_password() {
+    for key_passphrase in [false, true] {
+        for unlock in [true, false] {
+            let case = format!("key passphrase {key_passphrase}, unlock {unlock}");
+            let mut h = typed_password_then_session(key_passphrase);
+            h.get_by_label("Connect").click();
+            h.run_steps(4);
+            save_while_locked_then(&mut h, unlock, &case);
+            assert_eq!(
+                h.state().login_has_password_for_test("netops"),
+                unlock,
+                "{case}"
+            );
+        }
+    }
+}
+
+#[test]
+fn save_and_connect_waits_for_the_unlock_that_saves_the_password() {
+    for unlock in [true, false] {
+        let case = format!("unlock {unlock}");
+        let (app, _ssh) = locked_app_with_a_login(false);
+        let mut h = harness(app);
+        h.run_steps(3);
+        open_new_session(&mut h);
+        fill_new_session(&mut h);
+        h.get_by_label("Save and Connect").click();
+        h.run_steps(4);
+        save_while_locked_then(&mut h, unlock, &case);
+    }
+}
+
+/// Past the most it counts, the search bar does not pass that number off as the total.
+#[test]
+fn the_search_bar_says_when_it_has_stopped_counting() {
+    let mut h = harness(App::new(location()));
+    h.run_steps(3);
+    let lines = format!("{}\r\n", "e".repeat(60)).repeat(200);
+    h.state_mut().add_demo_tab("s", None, lines.as_bytes());
+    h.run_steps(3);
+    h.state_mut().open_search_for_test();
+    h.run_steps(2);
+    h.state_mut().search_for_test("e");
+    h.run_steps(3);
+    assert!(
+        h.query_by_label("10000 of 10000").is_none(),
+        "the newest of 12000 matches is shown as the 10000th of 10000"
+    );
+    h.get_by_label("10000+ matches");
+}
+
+/// A search bar opened again does not show the count of a match it no longer marks.
+#[test]
+fn the_search_bar_opens_again_without_the_old_count() {
+    let mut h = open_search();
+    h.state_mut().search_for_test("up");
+    h.run_steps(3);
+    h.get_by_label("2 of 2");
+    h.get_by_label("Close search (Esc)").click();
+    h.run_steps(3);
+    let ctx = h.ctx.clone();
+    h.state_mut()
+        .run_command_for_test(&ctx, crate::app::Command::Search);
+    h.run_steps(3);
+    assert!(h.query_by_label("2 of 2").is_none());
 }
 
 /// Imports `export` through the Import chooser.
@@ -28325,4 +30721,404 @@ fn the_update_notice_leaves_the_keyboard_where_it_was() {
         }
     }
     assert!(moved.is_empty(), "(question, notice appearing): {moved:?}");
+}
+
+/// The keyboard stays in the session tree after a rename, so the next arrow moves the row.
+#[test]
+fn a_rename_in_the_tree_gives_the_keyboard_back_to_its_row() {
+    for with_tab in [false, true] {
+        for end in [egui::Key::Enter, egui::Key::Escape] {
+            let mut s = sample();
+            let core_sw2 = session_named(&s.app, "core-sw2").unwrap();
+            if with_tab {
+                s.app.add_demo_tab("open", None, SHOW_VERSION);
+            }
+            let mut h = harness(s.app);
+            h.run_steps(3);
+            h.get_by_label("core-sw1").click();
+            h.run_steps(2);
+            h.key_press(egui::Key::F2);
+            h.run_steps(3);
+            assert!(h.state().renaming_for_test(), "F2 did not rename");
+            h.key_press(end);
+            h.run_steps(3);
+            assert!(!h.state().renaming_for_test(), "{end:?} left the box open");
+            h.key_press(egui::Key::ArrowDown);
+            h.run_steps(3);
+            assert_eq!(
+                h.state().selected_for_test(),
+                Some(core_sw2),
+                "Down after {end:?} did not move the row, tab open: {with_tab}"
+            );
+        }
+    }
+}
+
+/// Changing your mind about a delete leaves the keyboard on the row it was asked for.
+#[test]
+fn keeping_a_session_gives_the_keyboard_back_to_its_row() {
+    let s = sample();
+    let core_sw2 = session_named(&s.app, "core-sw2").unwrap();
+    let mut h = harness(s.app);
+    h.run_steps(3);
+    h.get_by_label("core-sw1").click();
+    h.run_steps(2);
+    h.key_press(egui::Key::Delete);
+    h.run_steps(3);
+    h.get_by_label("Delete core-sw1?");
+    h.key_press(egui::Key::Escape);
+    h.run_steps(3);
+    h.key_press(egui::Key::ArrowDown);
+    h.run_steps(3);
+    assert_eq!(h.state().selected_for_test(), Some(core_sw2));
+}
+
+/// After a delete the keyboard is on the row that took the deleted one's place, and with a
+/// session open the next key does not go to it.
+#[test]
+fn a_delete_from_the_keyboard_leaves_the_keyboard_in_the_tree() {
+    for with_tab in [false, true] {
+        let mut s = sample();
+        let core_sw1 = session_named(&s.app, "core-sw1").unwrap();
+        if with_tab {
+            s.app.add_demo_tab("open", None, SHOW_VERSION);
+        }
+        let mut h = harness(s.app);
+        h.run_steps(3);
+        h.get_by_label("core-sw1").click();
+        h.run_steps(2);
+        h.key_press(egui::Key::Delete);
+        h.run_steps(3);
+        h.get_by_label("Delete").click();
+        h.run_steps(3);
+        assert!(h.state().config_for_test().find(core_sw1).is_none());
+        assert!(has_keyboard(&h, "core-sw2"), "tab open: {with_tab}");
+    }
+}
+
+/// The last row has nothing after it, so the one before it takes the keyboard.
+#[test]
+fn deleting_the_last_row_puts_the_keyboard_on_the_one_before() {
+    let mut h = harness(sample().app);
+    h.run_steps(3);
+    h.get_by_label("Bench console").click();
+    h.run_steps(2);
+    h.key_press(egui::Key::Delete);
+    h.run_steps(3);
+    h.get_by_label("Delete").click();
+    h.run_steps(3);
+    assert!(has_keyboard(&h, "console-server"));
+}
+
+/// Naming a new folder leaves the keyboard on it, not on the open session.
+#[test]
+fn a_new_folder_has_the_keyboard_once_it_is_named() {
+    for end in [egui::Key::Enter, egui::Key::Escape] {
+        let mut s = sample();
+        s.app.add_demo_tab("open", None, SHOW_VERSION);
+        let mut h = harness(s.app);
+        h.run_steps(3);
+        h.state_mut().add_folder_in_selection_for_test();
+        h.run_steps(3);
+        assert!(h.state().renaming_for_test());
+        h.key_press(end);
+        h.run_steps(3);
+        assert!(has_keyboard(&h, "New folder"), "after {end:?}");
+    }
+}
+
+/// Moving a row from the keyboard, with Alt and an arrow or from the row's menu, keeps the
+/// keyboard on it. So does a delete picked from the menu and then not wanted.
+#[test]
+fn what_the_keyboard_picks_for_a_row_leaves_the_keyboard_on_it() {
+    let row_menu = |h: &mut Harness<'static, App>, item: &str| {
+        h.key_press(egui::Key::Menu);
+        h.run_steps(4);
+        for _ in 0..30 {
+            if has_keyboard(h, item) {
+                break;
+            }
+            h.key_press(egui::Key::Tab);
+            h.run_steps(2);
+        }
+        assert!(has_keyboard(h, item), "Tab did not reach {item}");
+        h.key_press(egui::Key::Enter);
+        h.run_steps(4);
+    };
+    let mut s = sample();
+    s.app.add_demo_tab("open", None, SHOW_VERSION);
+    let mut h = harness(s.app);
+    h.run_steps(3);
+    h.get_by_label("core-sw1").click();
+    h.run_steps(2);
+    h.key_press_modifiers(egui::Modifiers::ALT, egui::Key::ArrowDown);
+    h.run_steps(3);
+    assert!(has_keyboard(&h, "core-sw1"), "after Alt+Down");
+    row_menu(&mut h, "Move to top level");
+    assert!(has_keyboard(&h, "core-sw1"), "after Move to top level");
+    row_menu(&mut h, "Delete Del");
+    h.get_by_label("Delete core-sw1?");
+    h.key_press(egui::Key::Escape);
+    h.run_steps(3);
+    assert!(has_keyboard(&h, "core-sw1"), "after Escape from the delete");
+}
+
+/// The rows can't hold the keyboard until the dialog has been gone for a frame. A key pressed
+/// in that gap does not reach the open session.
+#[test]
+fn keys_pressed_as_a_delete_is_answered_do_not_reach_the_session() {
+    for answer in ["Delete", "Keep"] {
+        let mut s = sample();
+        s.app.add_demo_tab("open", None, SHOW_VERSION);
+        s.app.set_all_live_for_test();
+        let mut h = harness(s.app);
+        h.run_steps(3);
+        h.get_by_label("core-sw1").click();
+        h.run_steps(2);
+        h.key_press(egui::Key::Delete);
+        h.run_steps(3);
+        h.get_by_label(answer).click();
+        for _ in 0..6 {
+            h.key_press(egui::Key::ArrowDown);
+            h.event(egui::Event::Text("x".into()));
+            h.step();
+        }
+        let sent = h.state().focused_sent_for_test();
+        assert!(sent.is_empty(), "{answer}: sent {sent:?}");
+    }
+}
+
+/// One store seen by several windows, as the system's password store is.
+#[derive(Clone, Default)]
+struct SharedStore(std::sync::Arc<std::sync::Mutex<MemoryStore>>);
+
+impl linecon_config::secrets::SecretStore for SharedStore {
+    fn get(
+        &self,
+        key: &str,
+    ) -> Result<Option<zeroize::Zeroizing<String>>, linecon_config::secrets::SecretError> {
+        self.0.lock().unwrap().get(key)
+    }
+    fn set(&mut self, key: &str, value: &str) -> Result<(), linecon_config::secrets::SecretError> {
+        self.0.lock().unwrap().set(key, value)
+    }
+    fn remove(&mut self, key: &str) -> Result<(), linecon_config::secrets::SecretError> {
+        self.0.lock().unwrap().remove(key)
+    }
+}
+
+/// Connects somewhere new and has the login remembered.
+fn remember_new_login(app: App, host: &str, password: &str) -> Harness<'static, App> {
+    let mut h = harness(app);
+    h.state_mut().add_demo_tab(host, None, b"");
+    h.state_mut()
+        .demo_set_settings(linecon_engine::settings::Settings::ssh(host, 22, "admin"));
+    h.state_mut().demo_remember(Some("admin"), Some(password));
+    h.run_steps(3);
+    h
+}
+
+/// A window that cannot save its logins numbers new ones as the other window does, so what
+/// it stored would replace the password of an unrelated login.
+#[test]
+fn a_second_window_leaves_the_first_windows_passwords_alone() {
+    let shared = location();
+    let store = SharedStore::default();
+    let mut first = App::new(shared.clone());
+    first.use_vault(Box::new(store.clone()));
+    let mut second = App::new(shared);
+    second.use_vault(Box::new(store));
+    assert!(!second.can_save_for_test());
+
+    let first = remember_new_login(first, "one.example", "for-one");
+    let login = first.state().config.identities[0].clone();
+    assert!(login.has_password);
+    let second = remember_new_login(second, "two.example", "for-two");
+    assert_eq!(
+        first.state().vault_get(&login.secret_key()).as_deref(),
+        Some("for-one")
+    );
+    assert!(!second
+        .state()
+        .config
+        .identities
+        .iter()
+        .any(|i| i.has_password));
+}
+
+/// The same for a settings file that could not be read: numbering starts again from the
+/// beginning, over the logins still in the file.
+#[test]
+fn a_damaged_settings_file_leaves_saved_passwords_alone() {
+    let place = location();
+    let store = SharedStore::default();
+    let mut app = App::new(place.clone());
+    app.use_vault(Box::new(store.clone()));
+    let mut h = remember_new_login(app, "one.example", "for-one");
+    let login = h.state().config.identities[0].clone();
+    h.state_mut().save_now_for_test();
+    h.state_mut().wait_for_save_for_test();
+    drop(h);
+    let good = std::fs::read_to_string(place.config_file()).unwrap();
+    std::fs::write(place.config_file(), DAMAGED).unwrap();
+
+    let mut app = App::new(place.clone());
+    app.use_vault(Box::new(store));
+    let mut h = remember_new_login(app, "two.example", "for-two");
+    assert_eq!(
+        h.state().vault_get(&login.secret_key()).as_deref(),
+        Some("for-one")
+    );
+    std::fs::write(place.config_file(), good).unwrap();
+    h.state_mut().retry_config_for_test();
+    h.run_steps(3);
+    // The tab went to a host the file knows nothing about, so it is no saved session now.
+    assert_eq!(h.state().focused_session(), None);
+}
+
+/// A login made in a window that cannot save shares its number with the other window's login.
+/// Forgetting or deleting it must not remove what the other window saved.
+#[test]
+fn removing_a_login_in_a_second_window_leaves_the_first_windows_passwords_alone() {
+    for press in ["Forget", "Forget passphrase", "Delete login"] {
+        let shared = location();
+        let store = SharedStore::default();
+        let _first = App::new(shared.clone());
+        let mut second = App::new(shared);
+        second.use_vault(Box::new(store.clone()));
+        let ops = second.config.add_identity("ops", "netops");
+        let login = second.config.identity_mut(ops).unwrap();
+        login.key_file = "id_ops".into();
+        login.has_password = true;
+        login.has_key_passphrase = true;
+        let login = login.clone();
+        {
+            use linecon_config::secrets::SecretStore;
+            let mut store = store.0.lock().unwrap();
+            store.set(&login.secret_key(), "pw").unwrap();
+            store.set(&login.key_passphrase_secret_key(), "kp").unwrap();
+        }
+        second.inspect_root_for_test();
+        let mut h = harness(second);
+        h.run_steps(3);
+        choose_section(&mut h, "Logins");
+        h.get_by_label_contains("ops \u{b7} ").click();
+        h.run_steps(3);
+        h.get_by_label(press).click();
+        h.run_steps(3);
+        if press == "Delete login" {
+            h.get_by_label("Delete").click();
+            h.run_steps(3);
+            assert!(h.state().config.identity(ops).is_none());
+        }
+        assert_eq!(
+            h.state().vault_get(&login.secret_key()).as_deref(),
+            Some("pw"),
+            "{press}"
+        );
+        assert_eq!(
+            h.state()
+                .vault_get(&login.key_passphrase_secret_key())
+                .as_deref(),
+            Some("kp"),
+            "{press}"
+        );
+    }
+}
+
+/// Two windows on one encrypted file, with a login saved by the first. The second has made
+/// a login of its own with the same number, and is asked to unlock.
+fn second_window_with_a_locked_file() -> (
+    ConfigLocation,
+    App,
+    Harness<'static, App>,
+    linecon_config::Identity,
+) {
+    use linecon_config::secrets::{EncryptedFile, SecretStore};
+    let place = location();
+    std::fs::create_dir_all(&place.dir).unwrap();
+    let mut first = App::new(place.clone());
+    let mut second = App::new(place.clone());
+    let id = first.config.add_identity("ops", "netops");
+    let login = first.config.identity_mut(id).unwrap();
+    login.key_file = "id_ops".into();
+    login.has_password = true;
+    login.has_key_passphrase = true;
+    let login = login.clone();
+    first.mark_dirty_for_test();
+    first.save_for_test();
+    let mut file = EncryptedFile::open(&place.secrets_file(), "right").unwrap();
+    file.set(&login.secret_key(), "pw").unwrap();
+    file.set(&login.key_passphrase_secret_key(), "kp").unwrap();
+    assert_eq!(second.config.add_identity("lab", "lab"), id);
+    second.config.identity_mut(id).unwrap().key_file = "id_lab".into();
+    second.open_unlock_for_test();
+    let mut h = harness(second);
+    h.run_steps(2);
+    (place, first, h, login)
+}
+
+fn type_unlock_passphrase(h: &mut Harness<'static, App>, passphrase: &str) {
+    h.get_by_role(egui::accesskit::Role::PasswordInput)
+        .type_text(passphrase);
+    h.run_steps(1);
+    h.get_by_label("Unlock").click();
+    h.run_steps(1);
+}
+
+/// Unlocking tidies up and saves what was waiting. None of that may happen in a window that
+/// cannot save, nor once it has taken over and its login's number means the other login.
+#[test]
+fn unlocking_in_a_second_window_leaves_the_first_windows_passwords_alone() {
+    use linecon_config::secrets::{EncryptedFile, SecretStore};
+    let (place, first, mut h, login) = second_window_with_a_locked_file();
+    let before = std::fs::read(place.secrets_file()).unwrap();
+    let ask = |h: &mut Harness<'static, App>| {
+        h.state_mut().save_password_for_test(login.id, "for-lab");
+        h.state_mut()
+            .save_key_passphrase_for_test(login.id, "for-lab");
+        h.state_mut().import_password_for_test(login.id, "for-lab");
+        h.run_steps(3);
+    };
+    ask(&mut h);
+    type_unlock_passphrase(&mut h, "right");
+    step_until(&mut h, "it unlocks", |h| !h.state().vault_locked_for_test());
+    h.run_steps(3);
+    ask(&mut h);
+    h.state_mut().delete_login_for_test(login.id);
+    h.run_steps(3);
+    assert!(h.state().config.identity(login.id).is_none());
+    assert_eq!(std::fs::read(place.secrets_file()).unwrap(), before);
+
+    drop(first);
+    h.get_by_label("Try again").click();
+    h.run_steps(3);
+    h.get_by_label("Reload settings").click();
+    h.run_steps(5);
+    let now = h.state().config.identity(login.id).unwrap();
+    assert_eq!(now.name, "ops");
+    assert!(now.has_password && now.has_key_passphrase);
+    let file = EncryptedFile::open(&place.secrets_file(), "right").unwrap();
+    let password = file.get(&login.secret_key()).unwrap();
+    assert_eq!(password.as_deref().map(String::as_str), Some("pw"));
+    let passphrase = file.get(&login.key_passphrase_secret_key()).unwrap();
+    assert_eq!(passphrase.as_deref().map(String::as_str), Some("kp"));
+}
+
+/// Starting again moves the whole file aside, with the other window's passwords in it.
+#[test]
+fn starting_again_in_a_second_window_leaves_the_first_windows_passwords_alone() {
+    let (place, _first, mut h, _) = second_window_with_a_locked_file();
+    let before = std::fs::read(place.secrets_file()).unwrap();
+    type_unlock_passphrase(&mut h, "wrong");
+    step_until(&mut h, "it says the passphrase is wrong", |h| {
+        h.state().unlock_error_for_test().is_some()
+    });
+    h.run_steps(2);
+    h.get_by_label("Forgot the passphrase?").click();
+    h.run_steps(2);
+    h.get_by_label("Remove saved passwords").click();
+    h.run_steps(3);
+    assert_eq!(std::fs::read(place.secrets_file()).ok(), Some(before));
+    h.get_by_label_contains("another linecon0 window has the settings open");
 }
