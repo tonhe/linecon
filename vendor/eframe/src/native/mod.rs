@@ -5,6 +5,8 @@ pub mod run;
 
 #[cfg(target_os = "macos")]
 pub(crate) mod macos;
+#[cfg(target_os = "macos")]
+pub(crate) mod trace699;
 
 /// File storage which can be used by native backends.
 #[cfg(feature = "persistence")]

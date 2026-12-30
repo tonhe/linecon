@@ -309,6 +309,8 @@ pub fn run_native_ext(
     egui_ctx: Option<egui::Context>,
     app_creator: AppCreator<'_>,
 ) -> Result {
+    #[cfg(target_os = "macos")]
+    native::trace699::install();
     let renderer = init_native(app_name, &mut native_options);
 
     match renderer {

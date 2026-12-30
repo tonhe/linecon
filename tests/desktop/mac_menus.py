@@ -524,6 +524,14 @@ def run_once(binary, steps):
         app.kill()
         app.wait(10)
 
+    if os.environ.get("LINECON_DESKTOP_ONLY_ROUNDS"):
+        try:
+            run["lldb"].wait(60)
+        except subprocess.TimeoutExpired:
+            print("lldb is still running", flush=True)
+        shutil.rmtree(home, ignore_errors=True)
+        return
+
     # A second start, with sessions open, for what needs them.
     devices = [FakeDevice(), FakeDevice()]
     app = start(exe, steps)

@@ -64,16 +64,44 @@ fn traffic_lights_metrics(ns_window: &NSWindow) -> Option<Vec2> {
 /// `AppKit` works this out by itself for a window that doesn't say, and may do so again in the
 /// middle of drawing the title bar, where adding or removing a button is an exception.
 pub(crate) fn allow_full_screen(window: &winit::window::Window) -> Option<()> {
-    let RawWindowHandle::AppKit(appkit_handle) = window.window_handle().ok()?.as_raw() else {
+    use super::trace699::log;
+    log(&format!("allow_full_screen: called, title {:?}", window.title()));
+    let handle = match window.window_handle() {
+        Ok(handle) => handle,
+        Err(error) => {
+            log(&format!("allow_full_screen: LEFT, no window handle: {error}"));
+            return None;
+        }
+    };
+    let RawWindowHandle::AppKit(appkit_handle) = handle.as_raw() else {
+        log("allow_full_screen: LEFT, not an AppKit handle");
         return None;
     };
-    MainThreadMarker::new()?;
-    let ns_window = ns_view_from_handle(&appkit_handle)?.window()?;
-    if ns_window.styleMask().contains(NSWindowStyleMask::Resizable) {
-        ns_window.setCollectionBehavior(
-            ns_window.collectionBehavior() | NSWindowCollectionBehavior::FullScreenPrimary,
-        );
+    if MainThreadMarker::new().is_none() {
+        log("allow_full_screen: LEFT, not the main thread");
+        return None;
     }
+    let Some(ns_view) = ns_view_from_handle(&appkit_handle) else {
+        log("allow_full_screen: LEFT, no view");
+        return None;
+    };
+    let Some(ns_window) = ns_view.window() else {
+        log("allow_full_screen: LEFT, the view has no window");
+        return None;
+    };
+    let mask = ns_window.styleMask();
+    let before = ns_window.collectionBehavior();
+    let resizable = mask.contains(NSWindowStyleMask::Resizable);
+    if resizable {
+        ns_window.setCollectionBehavior(before | NSWindowCollectionBehavior::FullScreenPrimary);
+    }
+    log(&format!(
+        "allow_full_screen: window={:p} mask={:#x} resizable={resizable} before={:#x} after={:#x}",
+        &*ns_window,
+        mask.0,
+        before.0,
+        ns_window.collectionBehavior().0
+    ));
     Some(())
 }
 

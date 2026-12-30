@@ -19,17 +19,20 @@ jobs:
       - run: cargo build --release --locked -p linecon
         env:
           MACOSX_DEPLOYMENT_TARGET: "11.0"
+          CARGO_PROFILE_RELEASE_STRIP: "false"
       - run: |
           python3 -m venv "$RUNNER_TEMP/venv"
           "$RUNNER_TEMP/venv/bin/pip" install --quiet pillow pyobjc-framework-Quartz
-      - name: Minimize and restore 300 times
+      - name: Minimize and restore 5 times
         timeout-minutes: 35
         env:
-          LINECON_DESKTOP_MINIMIZE: "300"
+          LINECON_DESKTOP_MINIMIZE: "5"
+          LINECON_DESKTOP_ONLY_ROUNDS: "1"
           LINECON_DESKTOP_LLDB: "1"
           LINECON_DESKTOP_NO_AX_READ: "1"
         # Ends itself after 25 minutes. The debugger runs as root, so the runner can't stop it.
         run: |
+          export LINECON_699_LOG="$RUNNER_TEMP/trace699.log"
           "$RUNNER_TEMP/venv/bin/python" tests/desktop/mac_menus.py target/release/linecon menus-screen.png &
           test=$!
           (
@@ -47,21 +50,11 @@ jobs:
           sudo pkill -9 -x debugserver || true
           if [ -e "$RUNNER_TEMP/time-is-up" ]; then echo "stopped after 25 minutes"; fi
           exit $code
-      - name: Who changed the subviews
+      - name: How much was written down
         if: always()
         run: |
-          f="$RUNNER_TEMP/lldb.log"
-          wc -l "$f"
-          echo "changes: $(grep -c 'frame #0: .*_cacheAndSetPropertiesForCollectionBehavior:' "$f")"
-          grep -nE '^ *(rbx|rax|r14) = |^\((unsigned long|long|int)\) |^error:|frame #0: .*_cacheAndSet|frame #[0-9]+: .*(displayIfNeeded|drawRect|_enumerateSubviews|CommitLayer|commit_transaction|makeKeyAndOrderFront)' "$f" | cut -c1-170 | head -1500 || true
-          echo "::group::what AppKit checks"
-          awk '/^\(lldb\) disassemble/ { on = /_implicitlyAllows|_currentlyAllows|_implicitlyTileable|_implicitlyDisallow/ } on' "$f" | cut -c1-170 | head -900
-          echo "::endgroup::"
-          grep -c 'stop reason\|^ *frame #0' "$f" || true
-          grep -n -A40 'Breakpoint [0-9]*: where' "$f" | head -40 || true
-          grep -n 'mutated while being enumerated' "$f" || true
-          n=$(grep -n 'mutated while being enumerated' "$f" | head -1 | cut -d: -f1)
-          if [ -n "$n" ]; then sed -n "$((n > 250 ? n - 250 : 1)),$((n + 80))p" "$f"; else tail -300 "$f"; fi
+          wc -l "$RUNNER_TEMP/lldb.log" "$RUNNER_TEMP/trace699.log" || true
+          grep 'pid=' "$RUNNER_TEMP/trace699.log" || true
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         if: always()
         with:
@@ -69,4 +62,5 @@ jobs:
           path: |
             menus-screen.png
             ${{ runner.temp }}/lldb.log
+            ${{ runner.temp }}/trace699.log
           if-no-files-found: ignore
