@@ -730,7 +730,7 @@ pub struct App {
     /// development build.
     update_key: Option<[u8; 32]>,
     /// Where the keyboard was when the last frame ended.
-    focus_last_frame: Option<egui::Id>,
+    focus_last_frame: HashMap<egui::ViewportId, egui::Id>,
     /// A session was just opened: the keyboard goes to its terminal as soon as no prompt wants it.
     claim_keyboard: Option<PaneId>,
     /// The claim was made this frame or since the last pane draw, so a press seen now is the
@@ -1235,7 +1235,7 @@ impl App {
             update_key: update::trusted_key().ok().filter(|_| {
                 !cfg!(test) && update::Version::parse(linecon_engine::VERSION).is_some()
             }),
-            focus_last_frame: None,
+            focus_last_frame: HashMap::new(),
             claim_keyboard: None,
             claim_fresh: false,
             imported_passwords: ImportedPasswords::default(),
@@ -2860,8 +2860,8 @@ impl App {
 
     /// The work `show_frame` does that is not drawing, for when there is no ui pass because
     /// the window is hidden. Sessions reconnect, agent input reaches its pane, changes are
-    /// saved and update checks finish. Each of these is safe to run twice in one frame, which
-    /// happens when another window keeps the ui pass running.
+    /// saved, bells are answered and update checks finish. Each of these is safe to run twice in
+    /// one frame, which happens when another window keeps the ui pass running.
     pub(crate) fn tick_while_hidden(&mut self, ctx: &egui::Context) {
         if self.repaint.is_none() {
             let repaint_ctx = ctx.clone();
@@ -2885,6 +2885,7 @@ impl App {
             ctx.request_repaint_after(LOCK_RECHECK);
         }
         self.commit_logins();
+        self.ring_bells(ctx);
         self.sync_agent_server(ctx);
         self.poll_imported_passwords();
         self.poll_updates();
@@ -3074,7 +3075,7 @@ impl App {
         if self.current == 0 {
             self.front_overlays_a(&ctx, &chrome);
         }
-        self.focus_last_frame = ctx.memory(|m| m.focused());
+        self.note_focus(&ctx);
         // A field closed by this click or key keeps the keyboard until a frame has been drawn
         // without it. Waiting for the next key to draw that frame would lose the key.
         let acted = ctx.input(|i| {
@@ -3108,6 +3109,21 @@ const SIDEBAR_WIDTH: f32 = 250.0;
 const SIDEBAR_MIN_COLUMNS: usize = 60;
 
 impl App {
+    /// Notes which widget has the keyboard as this window's frame ends. Each window has a
+    /// focus of its own.
+    pub(super) fn note_focus(&mut self, ctx: &egui::Context) {
+        let window = ctx.viewport_id();
+        match ctx.memory(|m| m.focused()) {
+            Some(id) => self.focus_last_frame.insert(window, id),
+            None => self.focus_last_frame.remove(&window),
+        };
+    }
+
+    /// The widget that had the keyboard in this window when its last frame ended.
+    pub(super) fn focus_last_frame(&self, ctx: &egui::Context) -> Option<egui::Id> {
+        self.focus_last_frame.get(&ctx.viewport_id()).copied()
+    }
+
     /// Whether the sidebar is drawn this frame: wanted, and not giving way to a narrow
     /// window unless it was asked for there.
     pub(super) fn sidebar_showing(&self) -> bool {
