@@ -1,6 +1,7 @@
 //! The settings panel, where each value shows where it came from.
 
 use super::*;
+use linecon_engine::hostkeys::type_label;
 
 /// Telnet and Raw use the login only for a jump host.
 const LOGIN_JUMP_ONLY: &str = "Used for the jump host only.";
@@ -3257,7 +3258,7 @@ impl App {
                 .fingerprint()
                 .unwrap_or_else(|| "fingerprint unknown".to_string());
             ui.label(
-                RichText::new(format!("{} {fingerprint}", key.type_name()))
+                RichText::new(format!("{} {fingerprint}", type_label(&key.key_type)))
                     .monospace()
                     .color(chrome.muted),
             );
@@ -3303,9 +3304,13 @@ impl App {
                 .iter()
                 .filter(|k| {
                     needle.is_empty()
-                        || format!("{}:{}", k.host, k.port)
-                            .to_lowercase()
-                            .contains(&needle)
+                        || [
+                            format!("{}:{}", k.host, k.port).as_str(),
+                            type_label(&k.key_type),
+                            k.type_name(),
+                        ]
+                        .iter()
+                        .any(|text| text.to_lowercase().contains(&needle))
                 })
                 .collect();
             if keys.is_empty() {
