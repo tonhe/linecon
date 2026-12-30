@@ -22954,6 +22954,41 @@ fn a_serial_port_that_would_not_open_offers_enter() {
     assert!(h.query_by_label("Press Enter to try again").is_some());
 }
 
+/// A card's name, what puts it up, and its answers.
+type AnswerCard = (&'static str, fn(&mut App), Vec<&'static str>);
+
+/// Every question and failure card with answers to choose between.
+fn answer_cards() -> Vec<AnswerCard> {
+    let host = vec!["Trust and remember", "Connect once", "Cancel"];
+    vec![
+        (
+            "new host key",
+            |app| app.demo_pending(Pending::HostKey(host_key_prompt(Vec::new(), false))),
+            host.clone(),
+        ),
+        (
+            "changed host key",
+            |app| app.demo_pending(Pending::HostKey(host_key_prompt(Vec::new(), true))),
+            host,
+        ),
+        (
+            "changed certificate",
+            |app| {
+                app.demo_pending(Pending::Cert(cert_decision(
+                    linecon_engine::tls::Reason::Changed,
+                    Some("ef"),
+                )))
+            },
+            vec!["Trust and remember", "Cancel"],
+        ),
+        (
+            "older algorithms",
+            |app| app.demo_failure(failure()),
+            vec!["Allow for this session and retry", "Close"],
+        ),
+    ]
+}
+
 /// The questions a key press can answer. Each is put on the focused pane.
 fn answerable_questions() -> Vec<(&'static str, Pending)> {
     let field = |text: &str| PromptField {
@@ -22989,6 +23024,80 @@ fn answerable_questions() -> Vec<(&'static str, Pending)> {
             prompt(vec![field("Passcode: "), field("Token: ")]),
         ),
     ]
+}
+
+/// In the smallest window the app allows, the card's text scrolls and every answer stays on
+/// screen, with Details open too.
+#[test]
+fn card_answers_stay_on_screen_in_the_smallest_window() {
+    let mut off = Vec::new();
+    for (name, ask, answers) in answer_cards() {
+        for details in [false, true] {
+            let mut s = sample();
+            s.app.add_demo_tab("core-sw1", Some(s.core_sw), b"");
+            ask(&mut s.app);
+            let size = egui::vec2(420.0, 260.0);
+            let mut h = Harness::builder()
+                .with_size(size)
+                .with_pixels_per_point(2.0)
+                .with_max_steps(8)
+                .build_ui_state(|ui, app: &mut App| app.show(ui), s.app);
+            h.run_steps(6);
+            if details {
+                let Some(header) = h.query_by_label("Details") else {
+                    continue;
+                };
+                header.click_accesskit();
+                h.run_steps(20);
+            }
+            screenshot(
+                &mut h,
+                &format!("small-{}-{details}", name.replace(' ', "-")),
+            );
+            let window = egui::Rect::from_min_size(egui::Pos2::ZERO, size);
+            for answer in &answers {
+                let rect = h.get_by_label(answer).rect();
+                if !window.contains_rect(rect) {
+                    off.push(format!(
+                        "{name}, details {details}: {answer} ends at y {}",
+                        rect.max.y
+                    ));
+                }
+            }
+        }
+    }
+    assert!(off.is_empty(), "off screen:\n{}", off.join("\n"));
+}
+
+/// Tab from a card's last answer goes back to its first, not out of the card.
+#[test]
+fn tab_stays_among_a_cards_answers() {
+    for (name, ask, answers) in answer_cards() {
+        let mut s = sample();
+        s.app.add_demo_tab("core-sw1", Some(s.core_sw), b"");
+        ask(&mut s.app);
+        let mut h = harness(s.app);
+        h.run_steps(3);
+        let last = *answers.last().unwrap();
+        off_tab_row(&h, egui_kittest::kittest::By::new().label(last)).focus();
+        h.run_steps(2);
+        assert!(has_keyboard(&h, last), "{name}");
+        for answer in answers.iter().chain([&answers[0]]) {
+            h.key_press(egui::Key::Tab);
+            h.run_steps(2);
+            assert!(has_keyboard(&h, answer), "{name}: Tab to {answer}");
+        }
+        // Round to the last answer again, and one back from it.
+        for _ in 1..answers.len() {
+            h.key_press(egui::Key::Tab);
+            h.run_steps(2);
+        }
+        assert!(has_keyboard(&h, last), "{name}: round to {last}");
+        h.key_press_modifiers(egui::Modifiers::SHIFT, egui::Key::Tab);
+        h.run_steps(2);
+        let before = answers[answers.len() - 2];
+        assert!(has_keyboard(&h, before), "{name}: Shift+Tab to {before}");
+    }
 }
 
 /// A key still down sends more presses. Two seconds of them, past any settling time.
