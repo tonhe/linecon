@@ -2,7 +2,7 @@
 //! native menu on Linux would need GTK, and the program has to stay a single portable file.
 
 use super::*;
-use crate::style::scrolling_menu;
+use crate::style::scrolling_menu_below;
 
 pub(super) const RELEASES: &str = "https://github.com/tonhe/linecon/releases";
 pub(super) const ISSUES: &str = "https://github.com/tonhe/linecon/issues";
@@ -558,8 +558,12 @@ impl App {
             egui::MenuBar::new().ui(ui, |ui| {
                 for &index in row {
                     let (title, entries) = &columns[index];
+                    // Where the title was last frame: a menu can't open before its title is drawn.
+                    let opener = (self.menu_keys.titles.get(titles.len()))
+                        .and_then(|id| ctx.read_response(*id))
+                        .map_or(ui.max_rect(), |title| title.interact_rect);
                     let shown = ui.menu_button(*title, |ui| {
-                        scrolling_menu(ui, |ui| {
+                        scrolling_menu_below(ui, opener, |ui| {
                             // Wide enough that a shortcut is pushed to the right edge, clear of its label.
                             ui.set_min_width(260.0);
                             let mut first = None;
@@ -834,8 +838,8 @@ pub(super) struct MenuKeys {
     /// The menu opened from the keyboard whose first item still has to take the keyboard.
     enter: Option<usize>,
     /// Last frame's titles and their menus' popup ids, in order.
-    titles: Vec<egui::Id>,
-    popups: Vec<egui::Id>,
+    pub(super) titles: Vec<egui::Id>,
+    pub(super) popups: Vec<egui::Id>,
     /// Alt went down on its own and nothing has happened since.
     alt_armed: bool,
     /// The modifiers held after the last event seen.

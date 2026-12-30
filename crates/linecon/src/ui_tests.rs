@@ -25056,6 +25056,198 @@ fn a_menu_taller_than_the_window_scrolls_to_its_last_item() {
     assert!(cut_off.is_empty(), "out of the window: {cut_off:#?}");
 }
 
+/// The window sizes the menu tests below try: the default, a small one and the smallest, then
+/// the smallest with everything twice as large.
+#[cfg(not(target_os = "macos"))]
+const MENU_TEST_SIZES: [(egui::Vec2, f32); 4] = [
+    (egui::vec2(1100.0, 720.0), 1.0),
+    (egui::vec2(560.0, 380.0), 1.0),
+    (egui::vec2(420.0, 260.0), 1.0),
+    (egui::vec2(210.0, 130.0), 4.0),
+];
+
+/// One live session in a window of this size.
+#[cfg(not(target_os = "macos"))]
+fn live_session_in(size: egui::Vec2, pixels_per_point: f32) -> Harness<'static, App> {
+    let s = sample();
+    let mut app = s.app;
+    app.add_demo_tab("core-sw1", Some(s.core_sw), b"core-sw1# ");
+    app.set_all_live_for_test();
+    let mut h = Harness::builder()
+        .with_size(size)
+        .with_pixels_per_point(pixels_per_point)
+        .with_max_steps(8)
+        .build_ui_state(|ui, app: &mut App| app.show(ui), app);
+    h.run_steps(3);
+    h
+}
+
+/// Presses or lets go of a mouse button, one frame.
+#[cfg(not(target_os = "macos"))]
+fn mouse_button(
+    h: &mut Harness<'static, App>,
+    pos: egui::Pos2,
+    button: egui::PointerButton,
+    pressed: bool,
+) {
+    h.event(egui::Event::PointerButton {
+        pos,
+        button,
+        pressed,
+        modifiers: egui::Modifiers::NONE,
+    });
+    h.step();
+}
+
+/// A menu opens below the row of titles and stays there, scrolling when there's no room for
+/// all of it. It used to move up over the row.
+#[cfg(not(target_os = "macos"))]
+#[test]
+fn a_menu_never_covers_its_own_title() {
+    let mut covered = Vec::new();
+    for (size, ppp) in MENU_TEST_SIZES {
+        let titles = live_session_in(size, ppp).state().menu_titles_for_test();
+        for (index, title) in titles.iter().enumerate() {
+            let mut h = live_session_in(size, ppp);
+            let at = off_tab_row_menu(&h, title).rect();
+            h.hover_at(at.center());
+            h.run_steps(2);
+            mouse_button(&mut h, at.center(), egui::PointerButton::Primary, true);
+            mouse_button(&mut h, at.center(), egui::PointerButton::Primary, false);
+            h.run_steps(4);
+            let (title_id, popup) = h.state().menu_popups_for_test()[index];
+            // The part of the title that can be clicked: at the smallest size the window ends
+            // partway down the last row.
+            let at = h.ctx.read_response(title_id).unwrap().interact_rect;
+            assert!(
+                egui::Popup::is_id_open(&h.ctx, popup),
+                "{title} did not open at {size:?}"
+            );
+            let menu = h.ctx.memory(|m| m.area_rect(popup)).unwrap();
+            // The menu's border meets the title's outline, a point of overlap.
+            if menu.top() < at.bottom() - 1.0 || menu.bottom() > size.y + 0.5 {
+                covered.push(format!("{title} {at:?} at {size:?}: {menu:?}"));
+            }
+        }
+    }
+    assert!(covered.is_empty(), "over their titles: {covered:#?}");
+}
+
+/// Clicking Session a second time closes its menu. The menu used to open over the title with
+/// Reconnect under the pointer, so the second click dropped the connection.
+#[cfg(not(target_os = "macos"))]
+#[test]
+fn a_second_click_on_the_session_menu_leaves_the_session_alone() {
+    let mut harmed = Vec::new();
+    for (size, ppp) in MENU_TEST_SIZES {
+        // Frames between the two clicks, and how long the first and second press are held.
+        for (what, between, first_held, second_held) in [
+            ("two clicks", 30, 1, 1),
+            ("a double click", 1, 1, 1),
+            ("a slow double click", 24, 6, 6),
+            ("a first press held, then a click", 10, 70, 1),
+            ("a second press held", 10, 1, 70),
+        ] {
+            let mut h = live_session_in(size, ppp);
+            let at = off_tab_row_menu(&h, "Session").rect().center();
+            h.hover_at(at);
+            h.run_steps(2);
+            for held in [first_held, second_held] {
+                mouse_button(&mut h, at, egui::PointerButton::Primary, true);
+                h.run_steps(held);
+                mouse_button(&mut h, at, egui::PointerButton::Primary, false);
+                h.run_steps(between);
+            }
+            if !h.state().focused_is_live_for_test() {
+                harmed.push(format!("{what} at {size:?} dropped the session"));
+            }
+            if !h.state().focused_sent_for_test().is_empty() {
+                harmed.push(format!("{what} at {size:?} sent something"));
+            }
+        }
+    }
+    assert!(harmed.is_empty(), "{harmed:#?}");
+}
+
+/// The list of all tabs stays below its button however many tabs there are.
+#[cfg(not(target_os = "macos"))]
+#[test]
+fn the_list_of_all_tabs_never_covers_its_button() {
+    for (size, ppp) in MENU_TEST_SIZES {
+        let mut app = App::new(location());
+        for n in 0..60 {
+            app.add_demo_tab(&format!("core-switch-{n:02}.example.net"), None, b"");
+        }
+        app.set_active_tab_for_test(0);
+        let mut h = Harness::builder()
+            .with_size(size)
+            .with_pixels_per_point(ppp)
+            .with_max_steps(8)
+            .build_ui_state(|ui, app: &mut App| app.show(ui), app);
+        h.run_steps(3);
+        let at = h.get_by_label("All tabs").rect().center();
+        for _ in 0..2 {
+            mouse_button(&mut h, at, egui::PointerButton::Primary, true);
+            mouse_button(&mut h, at, egui::PointerButton::Primary, false);
+            h.run_steps(10);
+        }
+        assert!(
+            !egui::Popup::is_any_open(&h.ctx),
+            "a second click left the list open at {size:?}"
+        );
+        assert_eq!(
+            h.state().active_tab_for_test(),
+            0,
+            "a second click chose a tab at {size:?}"
+        );
+    }
+}
+
+/// A right-click menu may open over the place that was clicked. Letting go of the button there,
+/// at once or late, or right-clicking again must not choose the item that lands on it.
+#[cfg(not(target_os = "macos"))]
+#[test]
+fn letting_go_of_a_right_click_chooses_nothing_from_its_menu() {
+    for (size, ppp) in MENU_TEST_SIZES {
+        for place in ["terminal", "tab", "sidebar"] {
+            // The sidebar only shows its rows in a wide window.
+            let size = if place == "sidebar" {
+                egui::vec2(size.x.max(800.0), size.y)
+            } else {
+                size
+            };
+            for held in [1, 70] {
+                let mut h = live_session_in(size, ppp);
+                let at = match place {
+                    "terminal" => h.state().window_pane_rects_for_test(0)[0].1.center(),
+                    "tab" => h.get_by_label_contains("core-sw1, ").rect().center(),
+                    _ => h.get_by_label("Core switches").rect().center(),
+                };
+                let before = format!("{:?}", h.state().config_for_test());
+                h.hover_at(at);
+                h.run_steps(2);
+                if place == "terminal" {
+                    h.event(egui::Event::ModifiersChanged(egui::Modifiers::COMMAND));
+                }
+                for _ in 0..2 {
+                    mouse_button(&mut h, at, egui::PointerButton::Secondary, true);
+                    h.run_steps(held);
+                    mouse_button(&mut h, at, egui::PointerButton::Secondary, false);
+                    h.run_steps(6);
+                }
+                let what = format!("{place} at {size:?}, held {held} frames");
+                assert!(h.state().focused_is_live_for_test(), "{what}");
+                assert!(h.state().focused_sent_for_test().is_empty(), "{what}");
+                assert_eq!(
+                    format!("{:?}", h.state().config_for_test()),
+                    before,
+                    "{what}"
+                );
+            }
+        }
+    }
+}
+
 /// Walking a menu that scrolls with the keyboard brings the item with the keyboard into view.
 #[cfg(not(target_os = "macos"))]
 #[test]
