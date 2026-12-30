@@ -311,7 +311,7 @@ window other than the main one starts hidden, gets its AccessKit adapter, and is
 painted. AccessKit refuses to attach to a window that is already showing, so the order matters.
 
 Drop the patch, the `[patch.crates-io]` entry and `vendor/eframe` when linecon moves to an eframe release that
-includes that change. Showing the Session Manager inside the main window was the other choice, and was not taken:
+includes that change and the one from 2026-12-30 below. Showing the Session Manager inside the main window was the other choice, and was not taken:
 it keeps a separate window where the platform can open one.
 
 ## 2026-12-06: Ctrl+Shift+Minus is Smaller Text off macOS
@@ -363,6 +363,23 @@ share 4 lookup threads and a queue of 64, and a connection beyond that is refuse
 PuTTY has to accept the connection before the name is known. When the lookup fails, the server now sees the
 connection open and then close, where it used to be refused.
 
+## 2026-12-29: Key files are read off the engine thread
+
+PuTTY reads a login's key file and certificate on the thread that runs every session, so a file on a share that had
+stopped answering stopped them all. This change adds no patch to the vendored sources. `shim/forward_lookup.cmake`
+renames the calls that make and load them in `ssh/ssh.c`, `ssh/userauth2-client.c` and `ssh/login1.c`, and `build.rs`
+checks the built objects as it does for the lookups. The shim holds the login layer back until the files are in
+memory, and PuTTY then parses them from there. What it says about a bad file is the same as before.
+
+Nothing can interrupt a read of a dead share, so a login gives up on a file after 30 seconds and goes on as if it could
+not be opened. At most 16 threads read key files: at most 4 of them the same file, and at most 8 of them files in the
+same folder. So one dead file or folder does not use them all up, though a dead share can if logins use keys from
+several of its folders. PuTTY's own size limit for a key file still holds. A file is read again for every connection,
+since it may have changed, and is wiped when the login ends. A read that comes back after that is wiped on arrival.
+
+The window gets a key ready on a thread of its own too, before it connects. That has the same limit, and the login
+then tries the file again, so a tab whose key never arrives takes about 60 seconds to go on without it.
+
 ## 2026-12-29: The SSH agent is asked without holding up the engine thread
 
 PuTTY connects to the SSH agent, and on Windows can wait for Pageant's whole answer, on the thread that runs every
@@ -385,3 +402,14 @@ some agents tie a key to one connection. On Windows the same step waits for as l
 on its own instead. Requests sent that way, which on Linux and macOS happens only when the agent's socket does not take
 the connection, share a limit of 32 for all sessions. One beyond that, or one too short to be a request, is answered
 with a failure.
+
+## 2026-12-30: A second eframe patch, for saving the window's place
+
+eframe saves the window's place on a thread of its own, but each save waited on the UI thread for the one before it,
+and closing waited with no limit. A settings folder on a network drive that stopped answering froze every window.
+The copy in `vendor/eframe` now skips a save while the last one is still running and writes the newest place at the
+next autosave. Closing waits two seconds at most. If the drive is still stuck by then, the last place is lost and the
+window opens where it was saved before, or at the default place if the save was cut off part way.
+
+Turning off eframe's own saving and writing the place from linecon was the other choice. It would mean copying
+eframe's code for reading and restoring the place too.

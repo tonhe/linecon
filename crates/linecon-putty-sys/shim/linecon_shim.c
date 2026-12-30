@@ -84,6 +84,13 @@ bool lc_shim_lookup_start(uint64_t id, const char *host, int family)
 
 void lc_shim_lookup_cancel(uint64_t id) { g_cb.lookup_cancel(g_cb.ctx, id); }
 
+void lc_shim_key_read_start(uint64_t id, const char *path, lc_key_read *read)
+{
+    g_cb.key_read_start(g_cb.ctx, id, path, read);
+}
+
+void lc_shim_key_read_cancel(uint64_t id) { g_cb.key_read_cancel(g_cb.ctx, id); }
+
 static size_t emit(const lc_event *ev) { return g_cb.on_event(ev); }
 
 static void emit_text(lc_session *s, lc_event_kind kind, int arg,
@@ -978,20 +985,6 @@ Filename *platform_default_filename(const char *name)
 const bool share_can_be_downstream = true;
 const bool share_can_be_upstream = true;
 
-int lc_key_openssh_status(const char *path)
-{
-    Filename *file = filename_from_str(path);
-    int type = key_type(file);
-    int status = 0;
-    if (import_possible(type) && import_target_type(type) == SSH_KEYTYPE_SSH2) {
-        char *comment = NULL;
-        status = import_encrypted(file, type, &comment) ? 2 : 1;
-        sfree(comment);
-    }
-    filename_free(file);
-    return status;
-}
-
 void lc_key_convert_prepare(unsigned char salt[LC_KEY_SALT_LEN])
 {
     /* The random pool is engine-thread state, so the salt is drawn here. */
@@ -1082,15 +1075,13 @@ void lc_key_convert_prepare(unsigned char salt[LC_KEY_SALT_LEN])
         ssh_hash_free(ssh_hash_new(hashes[i]));
 }
 
-int lc_key_convert(const char *path, const char *passphrase, const char *out,
+int lc_key_convert(lc_key_read *read, const char *passphrase, const char *out,
                    const unsigned char salt[LC_KEY_SALT_LEN], char **error_out)
 {
-    Filename *in_file = filename_from_str(path);
     Filename *out_file = filename_from_str(out);
     const char *error = NULL;
     int result = 2;
-    int type = key_type(in_file);
-    ssh2_userkey *key = import_ssh2(in_file, type, passphrase, &error);
+    ssh2_userkey *key = lc_key_import(read, passphrase, &error);
     /* The OpenSSH format's reader reports this as a plain error. */
     if (key == SSH2_WRONG_PASSPHRASE ||
         (!key && error && !strcmp(error, "decryption check failed"))) {
@@ -1111,7 +1102,6 @@ int lc_key_convert(const char *path, const char *passphrase, const char *out,
     }
     if (result == 2 && error_out)
         *error_out = dupstr(error ? error : "this key could not be read");
-    filename_free(in_file);
     filename_free(out_file);
     return result;
 }

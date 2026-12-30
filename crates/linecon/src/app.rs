@@ -97,6 +97,21 @@ pub enum Layout {
 }
 
 impl Layout {
+    /// The least height that still gives every pane its own `leaf` height, `gap` apart.
+    fn least_height(&self, leaf: &dyn Fn(PaneId) -> f32, gap: f32) -> f32 {
+        match self {
+            Layout::Leaf(id) => leaf(*id),
+            Layout::Split { vertical, a, b, .. } => {
+                let (a, b) = (a.least_height(leaf, gap), b.least_height(leaf, gap));
+                if *vertical {
+                    a + gap + b
+                } else {
+                    a.max(b)
+                }
+            }
+        }
+    }
+
     fn panes(&self, out: &mut Vec<PaneId>) {
         match self {
             Layout::Leaf(id) => out.push(*id),
@@ -336,6 +351,26 @@ impl Layout {
                 b.equal_parts(dir);
             }
             _ => self.make_equal(),
+        }
+    }
+
+    /// The pane next to `target` among those that take over its space when it goes.
+    fn heir(&self, target: PaneId) -> Option<PaneId> {
+        let Layout::Split { a, b, .. } = self else {
+            return None;
+        };
+        let mut before = Vec::new();
+        a.panes(&mut before);
+        let mut after = Vec::new();
+        b.panes(&mut after);
+        if matches!(**a, Layout::Leaf(id) if id == target) {
+            after.first().copied()
+        } else if matches!(**b, Layout::Leaf(id) if id == target) {
+            before.last().copied()
+        } else if before.contains(&target) {
+            a.heir(target)
+        } else {
+            b.heir(target)
         }
     }
 
@@ -863,7 +898,7 @@ pub struct App {
     /// A confirmed paste being sent a line at a time.
     paste_job: Option<overlays::PasteJob>,
     /// An import with sessions that are already here, and their positions in it.
-    pending_import: std::collections::VecDeque<(linecon_config::import::ImportResult, Vec<usize>)>,
+    pending_import: std::collections::VecDeque<transfer::PendingImport>,
     themes: Vec<Theme>,
     /// The theme the open Theme list is on, drawn instead of the real one until it closes.
     theme_preview: Option<String>,
@@ -910,6 +945,8 @@ pub struct App {
     /// Rows chosen with Ctrl or Shift as well as the selected one. Moving or deleting any of
     /// them takes them all.
     marked: Vec<Id>,
+    /// The last Shift+click range: the row it was taken from and the row it went to.
+    mark_range: Option<(Id, Id)>,
     /// Rows copied in the tree, and the text that went on the clipboard with them, so a
     /// paste knows the clipboard still holds them.
     copied_rows: Option<(Vec<Id>, String)>,
@@ -1035,6 +1072,9 @@ impl FrameStats {
 }
 /// Height of the strip that names each pane of a split.
 const PANE_STRIP: f32 = 20.0;
+/// The least height of a stacked pane: its strip and one line of terminal. Large text needs
+/// more, as `App::pane_floor` works out.
+const PANE_FLOOR: f32 = PANE_STRIP + 26.0;
 /// The text sizes the shortcuts keep to.
 const MIN_TEXT: f32 = 6.0;
 const MAX_TEXT: f32 = 72.0;
@@ -1350,6 +1390,7 @@ impl App {
             sheet_prompts: Vec::new(),
             pending_connect_all: None,
             marked: Vec::new(),
+            mark_range: None,
             copied_rows: None,
             #[cfg(test)]
             revealed: None,
@@ -1446,11 +1487,19 @@ impl App {
         }
         let since = *self.dirty_since.get_or_insert_with(Instant::now);
         let left = SAVE_PAUSE.saturating_sub(since.elapsed());
-        if left.is_zero() {
-            self.save_if_needed();
-            self.dirty_since = None;
-        } else {
+        if !left.is_zero() {
             ctx.request_repaint_after(left);
+            return;
+        }
+        self.save_if_needed();
+        self.dirty_since = None;
+        // Still owed after a failed save. An idle window draws nothing by itself, so it asks
+        // for one frame when the next try is due.
+        if self.dirty && self.can_save() {
+            let retry = self
+                .last_failed_save
+                .map_or(SAVE_RETRY, |at| SAVE_RETRY.saturating_sub(at.elapsed()));
+            ctx.request_repaint_after(retry.max(SAVE_PAUSE));
         }
     }
 
@@ -1801,7 +1850,8 @@ impl App {
         }
     }
 
-    /// Stores the folder the chooser returned, if it has returned one.
+    /// Stores the folder the chooser returned, if it has returned one. Called every frame,
+    /// since the settings can close before the chooser does.
     fn take_picked_log_folder(&mut self, ctx: &egui::Context) {
         let Some((target, rx)) = &self.folder_pick else {
             return;
@@ -2196,12 +2246,11 @@ impl App {
                 let mut panes = Vec::new();
                 tab.layout.panes(&mut panes);
                 if panes.contains(&id) {
+                    let heir = tab.layout.heir(id);
                     if !tab.layout.remove(id) {
                         empty = Some((w, index));
                     } else if tab.focused == id {
-                        let mut left = Vec::new();
-                        tab.layout.panes(&mut left);
-                        tab.focused = left[0];
+                        tab.focused = heir.expect("a pane left in the split");
                     }
                 }
             }
@@ -2573,6 +2622,12 @@ impl App {
     /// An import error stays long enough to read, then goes, unless something replaced it.
     fn expire_error(&mut self, ctx: &egui::Context) {
         const SHOWN_FOR: Duration = Duration::from_secs(30);
+        // A question about another file of the same import covers it: its time starts after.
+        if !self.pending_import.is_empty() {
+            if let Some((_, since)) = &mut self.error_expires {
+                *since = Instant::now();
+            }
+        }
         let Some((message, since)) = &self.error_expires else {
             return;
         };
@@ -2886,6 +2941,7 @@ impl App {
         self.theme_preview = ui
             .ctx()
             .data_mut(|d| d.remove_temp::<String>(inspector::theme_preview_id()));
+        self.take_picked_log_folder(ui.ctx());
         let started = Instant::now();
         self.show_frame(ui);
         self.frame_stats.building += started.elapsed();
@@ -2964,6 +3020,9 @@ impl App {
             if entry.pane.reconnect_at.is_some() {
                 ctx.request_repaint_after(Duration::from_millis(500));
             }
+            if let Some(left) = entry.pane.slow_key_in() {
+                ctx.request_repaint_after(left);
+            }
         }
         if self.held_elsewhere && !self.reload_waiting {
             if self.last_lock_try.elapsed() >= LOCK_RECHECK {
@@ -3038,6 +3097,9 @@ impl App {
             entry.pane.tick_reconnect();
             if entry.pane.reconnect_at.is_some() {
                 ctx.request_repaint_after(Duration::from_millis(500));
+            }
+            if let Some(left) = entry.pane.slow_key_in() {
+                ctx.request_repaint_after(left);
             }
         }
 

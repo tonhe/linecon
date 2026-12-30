@@ -15,6 +15,7 @@ use linecon_engine::{HostKeyPrompt, HostKeyVerdict, Prompt};
 
 use zeroize::Zeroizing;
 
+use crate::key_passphrases::Stamp;
 use crate::openssh_keys::Prepared;
 use crate::pane::{
     auto_answer_kind, is_key_prompt, key_prompt, PasswordLookup, Repaint, KEY_PASSPHRASE_WRONG,
@@ -69,18 +70,31 @@ struct Unfinished {
 
 impl Unfinished {
     /// Gives the whole file its name, or the next free one if something else took it since.
+    /// If that fails the file stays under its `.part` name, and the error says so.
     fn finish(self, dir: &Path, name: &str) -> io::Result<PathBuf> {
         drop(self.file);
-        if !is_taken(&self.local) {
-            std::fs::rename(&self.part, &self.local)?;
-            return Ok(self.local);
-        }
-        let next = start_file(dir, name)?;
-        drop(next.file);
-        std::fs::rename(&self.part, &next.part)?;
-        std::fs::rename(&next.part, &next.local)?;
-        Ok(next.local)
+        name_finished(&self.part, self.local, dir, name).map_err(|e| {
+            io::Error::other(format!(
+                "The file was downloaded but couldn't be renamed. It's saved as {}. ({e})",
+                self.part.display()
+            ))
+        })
     }
+}
+
+/// Moves `part` to `local`, or to the next of `name`'s numbered names that is free. If it
+/// fails, `part` is still there.
+fn name_finished(part: &Path, local: PathBuf, dir: &Path, name: &str) -> io::Result<PathBuf> {
+    if !is_taken(&local) {
+        std::fs::rename(part, &local)?;
+        return Ok(local);
+    }
+    // Its own empty `.part` file holds the new name until the whole file has it.
+    let next = start_file(dir, name)?;
+    drop(next.file);
+    let renamed = std::fs::rename(part, &next.local);
+    let _ = std::fs::remove_file(&next.part);
+    renamed.map(|()| next.local)
 }
 
 /// Starts a file in `dir` under the first of `name`'s numbered names that is free. The
@@ -227,8 +241,11 @@ struct WindowAuth {
     repaint: Repaint,
     password: Option<PasswordLookup>,
     tried_password: bool,
-    /// The login's key file, and the passphrase saved for it with the login.
+    /// The login's key file.
     key_path: String,
+    /// That file as it was just before it was read.
+    key_stamp: Option<Stamp>,
+    /// The passphrase saved for it with the login.
     key_passphrase: Option<PasswordLookup>,
     tried_key: bool,
     /// The passphrase that opened the key or was last typed for it: sent first when PuTTY
@@ -273,7 +290,8 @@ impl WindowAuth {
         }
         let path = self.key_path.clone();
         let mut from_saved = false;
-        let mut passphrase = crate::key_passphrases::recall(&path);
+        self.key_stamp = crate::key_passphrases::stamp(&path);
+        let mut passphrase = crate::key_passphrases::recall(&path, self.key_stamp);
         if passphrase.is_none() {
             passphrase = self.key_passphrase.as_ref().and_then(|lookup| lookup());
             from_saved = passphrase.is_some();
@@ -305,6 +323,8 @@ impl WindowAuth {
                     passphrase = Some(Zeroizing::new(
                         answers.into_iter().next().unwrap_or_default(),
                     ));
+                    // The file is read again, and may have changed while the question was open.
+                    self.key_stamp = crate::key_passphrases::stamp(&path);
                 }
                 _ => return Err("no passphrase was given for the key".to_string()),
             }
@@ -353,7 +373,7 @@ impl Auth for WindowAuth {
                 let known = self
                     .key_candidate
                     .clone()
-                    .or_else(|| crate::key_passphrases::recall(&self.key_path))
+                    .or_else(|| crate::key_passphrases::recall(&self.key_path, self.key_stamp))
                     .or_else(|| self.key_passphrase.as_ref().and_then(|lookup| lookup()));
                 if let Some(passphrase) = known {
                     let answer = vec![passphrase.to_string()];
@@ -414,6 +434,7 @@ impl SftpPane {
                     password,
                     tried_password: false,
                     key_path,
+                    key_stamp: None,
                     key_passphrase,
                     tried_key: false,
                     key_candidate: None,
@@ -672,7 +693,7 @@ fn worker(
     };
     // The key opened, so later tabs on it need not ask.
     if let Some(passphrase) = auth.key_candidate.take() {
-        crate::key_passphrases::remember(&auth.key_path, &passphrase);
+        crate::key_passphrases::remember(&auth.key_path, auth.key_stamp, &passphrase);
     }
     let home = sftp.real_path(".").unwrap_or_else(|_| "/".to_string());
     state.lock().unwrap().connected = true;
@@ -1162,6 +1183,7 @@ mod tests {
             password: None,
             tried_password: false,
             key_path: key_path.to_string(),
+            key_stamp: crate::key_passphrases::stamp(key_path),
             key_passphrase: saved.map(|s| -> PasswordLookup { Arc::new(move || Some(s.clone())) }),
             tried_key: false,
             key_candidate: None,
@@ -1176,7 +1198,11 @@ mod tests {
     #[test]
     fn a_key_prompt_takes_the_passphrase_from_this_run_first_then_asks() {
         let path = key_file("run");
-        crate::key_passphrases::remember(&path, "from this run");
+        crate::key_passphrases::remember(
+            &path,
+            crate::key_passphrases::stamp(&path),
+            "from this run",
+        );
         let mut auth = window_auth(&path, Some("saved"));
         let prompt = key_prompt(&path);
         assert_eq!(
@@ -1188,7 +1214,9 @@ mod tests {
             Some(vec!["typed".to_string()])
         );
         // It no longer opened the key, so it is not offered to the next tab.
-        assert!(crate::key_passphrases::recall(&path).is_none());
+        assert!(
+            crate::key_passphrases::recall(&path, crate::key_passphrases::stamp(&path)).is_none()
+        );
         let _ = std::fs::remove_file(path);
     }
 
@@ -1373,6 +1401,34 @@ mod tests {
         std::fs::remove_dir_all(dir).unwrap();
     }
 
+    /// The whole file has arrived by then, so the message says where it is.
+    #[test]
+    fn a_download_that_cannot_get_its_name_says_where_the_file_is() {
+        let dir = std::env::temp_dir().join(format!("linecon-nameless-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let gone = dir.join("gone");
+        let check = |started: Unfinished, dir: &Path, name: &str| {
+            let mut started = started;
+            started.file.write_all(b"whole").unwrap();
+            let part = started.part.clone();
+            let error = started.finish(dir, name).unwrap_err().to_string();
+            assert!(error.contains("was downloaded"), "{error}");
+            assert!(error.contains(&part.display().to_string()), "{error}");
+            assert_eq!(std::fs::read(part).unwrap(), b"whole");
+        };
+        // The name is free, but the file can't be given it.
+        let mut started = start_file(&dir, "a.bin").unwrap();
+        started.local = gone.join("a.bin");
+        check(started, &dir, "a.bin");
+        // The name was taken meanwhile, and no other can be had.
+        let started = start_file(&dir, "b.bin").unwrap();
+        std::fs::write(&started.local, "other").unwrap();
+        check(started, &gone, "b.bin");
+        assert_eq!(std::fs::read(dir.join("b.bin")).unwrap(), b"other");
+        assert_eq!(std::fs::read_dir(&dir).unwrap().count(), 3);
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
     /// Windows and macOS see these as one name, so there the second is numbered.
     #[test]
     fn names_that_differ_only_in_case_are_both_kept() {
@@ -1448,6 +1504,83 @@ mod tests {
         assert_eq!(taken.try_iter().count(), 1, "answered twice");
     }
 
+    /// Ports to try sshd on, below the range the system hands out to outgoing connections, so
+    /// one that was free a moment ago is not taken by another test's connection meanwhile.
+    #[cfg(unix)]
+    fn sshd_ports() -> impl Iterator<Item = u16> {
+        use std::sync::atomic::{AtomicU16, Ordering};
+        static NEXT: AtomicU16 = AtomicU16::new(0);
+        let seed = std::process::id() as u16 ^ NEXT.fetch_add(97, Ordering::SeqCst);
+        (0..50u16).map(move |step| 20_000 + seed.wrapping_mul(31).wrapping_add(step * 7) % 10_000)
+    }
+
+    /// Starts sshd from the files in `dir`, on the first of `ports` that it gets. sshd says
+    /// itself when it is listening: a connection that succeeds may have reached something else.
+    #[cfg(unix)]
+    fn start_sshd(dir: &Path, ports: impl Iterator<Item = u16>) -> (std::process::Child, u16) {
+        let start = std::time::Instant::now();
+        for port in ports {
+            std::fs::write(
+                dir.join("conf"),
+                format!(
+                    "Port {port}\nListenAddress 127.0.0.1\nHostKey {}/host\nStrictModes no\n\
+                     UsePAM no\nPasswordAuthentication yes\nPidFile none\n",
+                    dir.display()
+                ),
+            )
+            .unwrap();
+            let mut sshd = std::process::Command::new("/usr/sbin/sshd")
+                .args(["-D", "-e", "-f"])
+                .arg(dir.join("conf"))
+                .stderr(std::fs::File::create(dir.join("log")).unwrap())
+                .spawn()
+                .unwrap();
+            let listening = format!("Server listening on 127.0.0.1 port {port}.");
+            loop {
+                // Read the exit first, so a log read after it is complete.
+                let ended = sshd.try_wait().unwrap().is_some();
+                let log = std::fs::read_to_string(dir.join("log")).unwrap_or_default();
+                if log.contains(&listening) {
+                    return (sshd, port);
+                }
+                if ended {
+                    break;
+                }
+                assert!(start.elapsed().as_secs() < 20, "sshd did not start: {log}");
+                std::thread::sleep(std::time::Duration::from_millis(20));
+            }
+        }
+        // A bad config or key ends sshd too, and only its log tells that from a taken port.
+        let log = std::fs::read_to_string(dir.join("log")).unwrap_or_default();
+        panic!("sshd got none of the ports: {log}");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_port_something_else_holds_is_not_taken_for_sshd() {
+        if !Path::new("/usr/sbin/sshd").exists() {
+            eprintln!("SKIPPED: /usr/sbin/sshd is missing");
+            return;
+        }
+        let dir =
+            std::env::temp_dir().join(format!("linecon-files-sshd-port-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let made = std::process::Command::new("ssh-keygen")
+            .args(["-q", "-t", "ed25519", "-N", "", "-f"])
+            .arg(dir.join("host"))
+            .status()
+            .unwrap();
+        assert!(made.success());
+        let stranger = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let held = stranger.local_addr().unwrap().port();
+        let (mut sshd, port) = start_sshd(&dir, std::iter::once(held).chain(sshd_ports()));
+        let _ = sshd.kill();
+        let _ = sshd.wait();
+        let _ = std::fs::remove_dir_all(&dir);
+        assert_ne!(port, held, "sshd cannot have a port that was already held");
+    }
+
     /// An OpenSSH server of our own, reached through something that can hang up on us.
     #[cfg(unix)]
     struct HangUpServer {
@@ -1491,24 +1624,7 @@ mod tests {
                 .status()
                 .unwrap();
             assert!(made.success());
-            let unused = TcpListener::bind("127.0.0.1:0").unwrap();
-            let sshd_port = unused.local_addr().unwrap().port();
-            drop(unused);
-            std::fs::write(
-                dir.join("conf"),
-                format!(
-                    "Port {sshd_port}\nListenAddress 127.0.0.1\nHostKey {}/host\nStrictModes no\n\
-                     UsePAM no\nPasswordAuthentication yes\nPidFile none\n",
-                    dir.display()
-                ),
-            )
-            .unwrap();
-            let sshd = std::process::Command::new(SSHD)
-                .args(["-D", "-e", "-f"])
-                .arg(dir.join("conf"))
-                .stderr(std::fs::File::create(dir.join("log")).unwrap())
-                .spawn()
-                .unwrap();
+            let (sshd, sshd_port) = start_sshd(&dir, sshd_ports());
             let listener = TcpListener::bind("127.0.0.1:0").unwrap();
             let port = listener.local_addr().unwrap().port();
             let (near_tx, hang_up) = mpsc::channel();
@@ -1518,11 +1634,6 @@ mod tests {
                 port,
                 hang_up,
             };
-            let start = std::time::Instant::now();
-            while TcpStream::connect(("127.0.0.1", sshd_port)).is_err() {
-                assert!(start.elapsed().as_secs() < 20, "sshd did not start");
-                std::thread::sleep(std::time::Duration::from_millis(20));
-            }
             std::thread::spawn(move || {
                 let (near, _) = listener.accept().unwrap();
                 let far = TcpStream::connect(("127.0.0.1", sshd_port)).unwrap();

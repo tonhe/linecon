@@ -114,6 +114,7 @@ pub(super) fn target_editor(
     name: &mut String,
     target: &mut Target,
     name_id: egui::Id,
+    of: Option<Id>,
     chrome: &Chrome,
 ) -> bool {
     let mut changed = false;
@@ -135,8 +136,16 @@ pub(super) fn target_editor(
     changed |= protocol_choice(ui, &mut target.protocol, protocol_label);
     if target.protocol == Protocol::Serial {
         let line_label = label(ui, "Serial device");
-        let ports = crate::serial_ports::list_ports();
-        if ports.is_empty() {
+        let found = crate::serial_ports::list_ports(ui.ctx());
+        let looking = found.is_none();
+        let ports = found.unwrap_or_default();
+        if looking {
+            ui.label(
+                RichText::new("Looking for serial adapters…")
+                    .size(12.0)
+                    .color(chrome.muted),
+            );
+        } else if ports.is_empty() {
             ui.label(
                 RichText::new("No serial adapters found. Plug one in, or type the device name.")
                     .size(12.0)
@@ -157,7 +166,7 @@ pub(super) fn target_editor(
             });
         }
         let saved = target.line.trim();
-        if !saved.is_empty() && !ports.iter().any(|p| p.name == saved) {
+        if !looking && !saved.is_empty() && !ports.iter().any(|p| p.name == saved) {
             ui.label(
                 RichText::new(format!("{saved} is not plugged in."))
                     .size(12.0)
@@ -188,21 +197,67 @@ pub(super) fn target_editor(
             .labelled_by(host_label)
             .changed();
         let port_label = label(ui, "Port");
-        let mut port = target.port.map(|p| p.to_string()).unwrap_or_default();
-        // Empty means the protocol's default; the hint says so, so it doesn't look unset.
-        let default_port = format!("{} (default)", target.protocol.default_port());
-        if ui
-            .add(
-                TextEdit::singleline(&mut port)
-                    .hint_text(default_port)
-                    .desired_width(110.0),
+        changed |= port_box(ui, target, name_id.with(("port", of)), port_label);
+    }
+    changed
+}
+
+/// The Port box. While it has the keyboard it holds the text as typed, leading zeros
+/// included, and the target takes the number only when the text is one.
+fn port_box(ui: &mut Ui, target: &mut Target, id: egui::Id, label: egui::Id) -> bool {
+    // What was typed, and the port it left on the target: if something else has changed
+    // the port since, the text is out of date.
+    let typed_before = ui
+        .data(|d| d.get_temp::<(Option<u16>, String)>(id))
+        .filter(|(port, _)| *port == target.port && ui.memory(|m| m.has_focus(id)));
+    let mut text = typed_before.map_or_else(
+        || target.port.map(|p| p.to_string()).unwrap_or_default(),
+        |(_, text)| text,
+    );
+    // Empty means the protocol's default; the hint says so, so it doesn't look unset.
+    let default_port = format!("{} (default)", target.protocol.default_port());
+    // The cursor and selection from before this frame's keys, to go back to if one is
+    // not taken.
+    let cursor_before = TextEdit::load_state(ui.ctx(), id);
+    let text_before = text.clone();
+    let inserted = ui.input(|i| {
+        i.events.iter().any(|e| {
+            matches!(
+                e,
+                egui::Event::Text(_) | egui::Event::Paste(_) | egui::Event::Ime(_)
             )
-            .labelled_by(port_label)
-            .changed()
-        {
-            target.port = port.parse().ok();
-            changed = true;
+        })
+    });
+    let response = ui
+        .add(
+            TextEdit::singleline(&mut text)
+                .id(id)
+                .hint_text(default_port)
+                .desired_width(110.0),
+        )
+        .labelled_by(label);
+    let mut changed = false;
+    if response.changed() {
+        let typed = text.trim();
+        let parsed = typed.parse().ok().filter(|&p| p != 0);
+        // A typed or pasted key that leaves no port number is not taken. A deletion
+        // always is, or Backspace would seem broken.
+        let deletion = !inserted && typed.bytes().all(|b| b.is_ascii_digit());
+        if typed.is_empty() || parsed.is_some() {
+            // Empty means the default port.
+            changed = target.port != parsed;
+            target.port = parsed;
+        } else if !deletion {
+            text = text_before;
+            if let Some(cursor) = cursor_before {
+                cursor.store(ui.ctx(), id);
+            }
         }
+    }
+    if response.has_focus() {
+        ui.data_mut(|d| d.insert_temp(id, (target.port, text)));
+    } else {
+        ui.data_mut(|d| d.remove_temp::<(Option<u16>, String)>(id));
     }
     changed
 }
@@ -236,7 +291,7 @@ pub(super) fn row_header<T>(
     is_own: bool,
     chrome: &Chrome,
 ) -> RowHeader {
-    row_with(ui, inherited, is_own, chrome, |ui| {
+    row_with(ui, inherited, is_own, chrome, None, |ui| {
         ui.label(RichText::new(label).size(13.0))
     })
 }
@@ -253,29 +308,42 @@ pub(super) fn toggle_header<T>(
     chrome: &Chrome,
 ) -> (bool, bool) {
     let mut toggled = false;
-    let header = row_with(ui, inherited, is_own, chrome, |ui| {
-        let r = ui.checkbox(value, RichText::new(label).size(13.0));
+    let text = RichText::new(label).size(13.0);
+    let words = one_line_width(ui, text.clone());
+    let boxed = ui.spacing().icon_width + ui.spacing().icon_spacing + words;
+    let header = row_with(ui, inherited, is_own, chrome, Some(boxed), |ui| {
+        let r = ui.checkbox(value, text);
         toggled = r.changed();
         r
     });
     (header.clear, toggled)
 }
 
+/// How wide `text` is when it is not wrapped.
+fn one_line_width(ui: &Ui, text: RichText) -> f32 {
+    let galley = egui::WidgetText::from(text).into_galley(
+        ui,
+        Some(egui::TextWrapMode::Extend),
+        f32::INFINITY,
+        egui::TextStyle::Button,
+    );
+    galley.size().x
+}
+
 /// A row whose left side `left` draws, followed by the source tag and clear button.
+/// `left_width` is the left side's width on one line, for a row that must not be cut.
 fn row_with<T>(
     ui: &mut Ui,
     inherited: &Inherited<T>,
     is_own: bool,
     chrome: &Chrome,
+    left_width: Option<f32>,
     left: impl FnOnce(&mut Ui) -> egui::Response,
 ) -> RowHeader {
     let mut clear = false;
     let mut label_id = egui::Id::NULL;
     let untagged = ui.data(|d| d.get_temp::<bool>(rows_untagged_id()).unwrap_or(false));
     ui.add_space(4.0);
-    // In a narrow column the name wraps and the tag goes under it; side by side, the
-    // name is cut off at the edge.
-    let narrow = ui.available_width() < 300.0;
     let tag = if !untagged {
         Some(if is_own {
             RichText::new("set here").color(chrome.accent)
@@ -295,6 +363,20 @@ fn row_with<T>(
     } else {
         "Stop overriding, inherit instead"
     };
+    // In a narrow column the name wraps and the tag goes under it; side by side, the
+    // name is cut off at the edge or has the tag over it.
+    let needed = left_width.map_or(0.0, |mut width| {
+        let gap = ui.spacing().item_spacing.x;
+        if let Some(tag) = &tag {
+            width += gap + one_line_width(ui, tag.clone().size(11.0));
+        }
+        if is_own {
+            let padding = 2.0 * ui.spacing().button_padding.x;
+            width += gap + padding + one_line_width(ui, RichText::new("×"));
+        }
+        width
+    });
+    let narrow = ui.available_width() < needed.max(300.0);
     let mut source = |ui: &mut Ui| {
         let mut cross = |ui: &mut Ui| {
             if is_own && ui.small_button("×").on_hover_text(hover).clicked() {
@@ -317,7 +399,8 @@ fn row_with<T>(
             label_id = left(ui).id;
             // No line at all when there is nothing to put on it.
             if tag.is_some() || is_own {
-                ui.horizontal(&mut source);
+                // A long folder name in the tag wraps too.
+                ui.horizontal_wrapped(&mut source);
             }
         });
     } else {
@@ -363,15 +446,41 @@ macro_rules! number_row {
             $changed = true;
         }
         let mut value = $over.unwrap_or($resolved.value);
-        if $ui
-            .add(egui::DragValue::new(&mut value).range($range))
-            .labelled_by(header.label)
-            .changed()
-        {
+        // Typed text is applied when the box is left, not at each key: 14 would pass
+        // through 1, and an emptied box would keep whatever it passed through last.
+        // egui steps a whole number by 0.25 for each point dragged, and by the same for an
+        // arrow key, which then rounds back to where it was. Keys get a step of one.
+        let dragged = $ui.ctx().is_being_dragged($ui.next_auto_id());
+        let drag = egui::DragValue::new(&mut value)
+            .range($range)
+            .speed(if dragged { 0.25 } else { 1.0 })
+            .update_while_editing(false);
+        let response = $ui.add(drag).labelled_by(header.label);
+        if response.has_focus() {
+            let pass = $ui.ctx().cumulative_pass_nr();
+            $ui.data_mut(|d| d.insert_temp(number_box_key(), pass));
+        }
+        if response.changed() {
             $over = Some(value);
             $changed = true;
         }
     }};
+}
+
+/// Where the last pass in which a number box had the keyboard is remembered.
+fn number_box_key() -> egui::Id {
+    egui::Id::unique("linecon-number-box")
+}
+
+/// egui's number box throws away what was typed when Escape is what leaves it. Nothing
+/// else in the settings does, so the key is taken from it in that case. The caller reads
+/// the key first, to close the sheet.
+pub(super) fn keep_typed_number(ctx: &egui::Context) {
+    let held = ctx.data(|d| d.get_temp::<u64>(number_box_key()));
+    // Escape has already taken the keyboard away, so this asks about the pass before.
+    if held.is_some_and(|pass| pass + 1 == ctx.cumulative_pass_nr()) {
+        ctx.input_mut(|i| i.consume_key(egui::Modifiers::NONE, egui::Key::Escape));
+    }
 }
 
 /// A drop-down list that stays beside its box and ends on a whole row. It is as tall as the
@@ -1423,35 +1532,49 @@ fn ssh_rows(
         o.jump_host = Some(jump.clone());
         changed = true;
     }
-    // The suggestions stay up while the field has focus, and for the click that takes the
-    // focus away from it.
+    // The suggestions stay up while the field or one of them has focus (Tab goes from one to
+    // the next), and for the click that takes the focus away.
     let open_id = field.id.with("jump-suggestions");
     let mut open = ui.data(|d| d.get_temp::<bool>(open_id)).unwrap_or(false);
     if field.has_focus() {
         open = true;
     }
+    // Shown or not, the list takes one id from the sheet. Without that the ids after it
+    // change when it goes, and a control Tab has just reached loses the keyboard.
     if open {
-        let typed = jump.trim().to_lowercase();
-        let mut picked = None;
-        for (label, value) in jump_choices
-            .iter()
-            .filter(|(label, value)| {
-                *value != jump.trim() && (typed.is_empty() || label.to_lowercase().contains(&typed))
-            })
-            .take(6)
-        {
-            if ui.selectable_label(false, label).clicked() {
-                picked = Some(value.clone());
+        ui.scope(|ui| {
+            let typed = jump.trim().to_lowercase();
+            let mut picked = None;
+            let mut on_suggestion = false;
+            for (label, value) in jump_choices
+                .iter()
+                .filter(|(label, value)| {
+                    *value != jump.trim()
+                        && (typed.is_empty() || label.to_lowercase().contains(&typed))
+                })
+                .take(6)
+            {
+                let r = ui.selectable_label(false, label);
+                on_suggestion |= r.has_focus();
+                if r.clicked() {
+                    picked = Some(value.clone());
+                }
             }
-        }
-        if let Some(value) = picked {
-            jump = value;
-            o.jump_host = Some(jump.clone());
-            changed = true;
-        }
-        if !field.has_focus() && !ui.input(|i| i.pointer.any_down()) {
-            open = false;
-        }
+            if let Some(value) = picked {
+                jump = value;
+                o.jump_host = Some(jump.clone());
+                changed = true;
+                // The picked row goes away: the keyboard goes back to the field.
+                if on_suggestion {
+                    field.request_focus();
+                }
+            }
+            if !field.has_focus() && !on_suggestion && !ui.input(|i| i.pointer.any_down()) {
+                open = false;
+            }
+        });
+    } else {
+        ui.skip_ahead_auto_ids(1);
     }
     ui.data_mut(|d| d.insert_temp(open_id, open));
     if let Err(e) = linecon_engine::settings::JumpHost::parse(&jump)
@@ -1493,7 +1616,13 @@ fn ssh_rows(
         .labelled_by(header.label)
         .changed()
     {
-        o.port_forwards = Some(forwards.lines().map(str::to_string).collect());
+        // Blank lines stay while typing (Enter adds one); they are skipped when used.
+        o.port_forwards = Some(
+            forwards
+                .split('\n')
+                .map(|line| line.trim_end_matches('\r').to_string())
+                .collect(),
+        );
         changed = true;
     }
     ui.label(
@@ -1618,6 +1747,11 @@ fn reconnect_row(ui: &mut Ui, r: &Resolved, o: &mut Overrides, chrome: &Chrome) 
 fn serial_rows(ui: &mut Ui, r: &Resolved, o: &mut Overrides, chrome: &Chrome) -> bool {
     let mut changed = false;
     {
+        // What was typed in the baud box, and why it was refused.
+        let state_id = ui.make_persistent_id("baud-typed");
+        let forget_typed = |ui: &Ui| {
+            ui.data_mut(|d| d.remove::<(String, Option<&'static str>)>(state_id));
+        };
         let preset_label = ui.label(RichText::new("Console preset").size(13.0)).id;
         // The preset whose line settings are the ones in force, "Custom" when none is.
         let baud = o.serial_baud.unwrap_or(r.serial_baud.value);
@@ -1654,6 +1788,7 @@ fn serial_rows(ui: &mut Ui, r: &Resolved, o: &mut Overrides, chrome: &Chrome) ->
             o.serial_stop_half_bits = Some(2);
             o.serial_flow = Some(FlowControl::None);
             changed = true;
+            forget_typed(ui);
         }
         preset.labelled_by(preset_label);
         let header = row_header(
@@ -1666,10 +1801,10 @@ fn serial_rows(ui: &mut Ui, r: &Resolved, o: &mut Overrides, chrome: &Chrome) ->
         if header.clear {
             o.serial_baud = None;
             changed = true;
+            forget_typed(ui);
         }
         let baud = o.serial_baud.unwrap_or(r.serial_baud.value);
         // Typed, with the usual rates in a list beside it. What is stored is the same number.
-        let state_id = ui.make_persistent_id("baud-typed");
         let (mut text, mut problem): (String, Option<&'static str>) = ui
             .data(|d| d.get_temp(state_id))
             .unwrap_or((baud.to_string(), None));
@@ -2008,8 +2143,14 @@ impl App {
             let mut telnet = false;
             if let (InspectTarget::Node(id), true) = (target, is_session) {
                 if let Some(Node::Session(session)) = self.config.find_mut(id) {
-                    changed |=
-                        target_editor(ui, &mut session.name, &mut session.target, name_id, chrome);
+                    changed |= target_editor(
+                        ui,
+                        &mut session.name,
+                        &mut session.target,
+                        name_id,
+                        Some(id),
+                        chrome,
+                    );
                     serial = session.target.protocol == Protocol::Serial;
                     telnet = matches!(
                         session.target.protocol,
@@ -2253,7 +2394,6 @@ impl App {
             }
             None => {}
         }
-        self.take_picked_log_folder(ui.ctx());
         changed
     }
 
@@ -2402,7 +2542,14 @@ impl App {
                     .max_height(form_height)
                     .auto_shrink([false, true])
                     .show(ui, |ui| {
-                        target_editor(ui, &mut draft.name, &mut draft.target, name_id, chrome);
+                        target_editor(
+                            ui,
+                            &mut draft.name,
+                            &mut draft.target,
+                            name_id,
+                            None,
+                            chrome,
+                        );
                         let saved_in = draft
                             .parent
                             .and_then(|id| folders.iter().find(|(f, _)| *f == id))

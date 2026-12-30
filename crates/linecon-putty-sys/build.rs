@@ -34,10 +34,11 @@ fn objects(dir: &Path, stem: &str, found: &mut Vec<PathBuf>) {
     }
 }
 
-/// Whether an object file names this symbol. Mach-O puts an underscore in front.
+/// Whether an object file names this symbol, and not just in the middle of a message. Mach-O puts
+/// an underscore in front.
 fn names(object: &[u8], symbol: &str) -> bool {
     object
-        .split(|b| !b.is_ascii_alphanumeric() && *b != b'_')
+        .split(|b| !b.is_ascii_graphic() && *b != b' ')
         .any(|word| word == symbol.as_bytes() || word.strip_prefix(b"_") == Some(symbol.as_bytes()))
 }
 
@@ -128,6 +129,34 @@ fn main() {
         ],
     );
     check_renamed(&build, "proxy", &[("sk_namelookup", "linecon_lookup_hook")]);
+    check_renamed(
+        &build,
+        "ssh",
+        &[
+            ("ssh2_userauth_new", "linecon_userauth_new"),
+            ("ssh1_login_new", "linecon_login1_new"),
+        ],
+    );
+    check_renamed(
+        &build,
+        "userauth2-client",
+        &[
+            ("key_type", "linecon_key_type"),
+            ("ppk_loadpub_f", "linecon_ppk_loadpub"),
+            ("ppk_encrypted_f", "linecon_ppk_encrypted"),
+            ("ppk_load_f", "linecon_ppk_load"),
+        ],
+    );
+    check_renamed(
+        &build,
+        "login1",
+        &[
+            ("key_type", "linecon_key_type"),
+            ("rsa1_loadpub_f", "linecon_rsa1_loadpub"),
+            ("rsa1_encrypted_f", "linecon_rsa1_encrypted"),
+            ("rsa1_load_f", "linecon_rsa1_load"),
+        ],
+    );
     for (stem, query) in [
         ("login1", "linecon_agent_login_query"),
         ("userauth2-client", "linecon_agent_login_query"),
@@ -192,6 +221,7 @@ fn main() {
         .file("shim/linecon_shim.c")
         .file("shim/shim_storage.c")
         .file("shim/forward_lookup.c")
+        .file("shim/key_load.c")
         .file("shim/agent_query.c")
         .file("shim/agent_query_unix.c")
         .file("shim/agent_query_win.c")

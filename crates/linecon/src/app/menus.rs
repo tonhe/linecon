@@ -2,6 +2,7 @@
 //! native menu on Linux would need GTK, and the program has to stay a single portable file.
 
 use super::*;
+use crate::style::scrolling_menu_below;
 
 pub(super) const RELEASES: &str = "https://github.com/tonhe/linecon/releases";
 pub(super) const ISSUES: &str = "https://github.com/tonhe/linecon/issues";
@@ -557,54 +558,60 @@ impl App {
             egui::MenuBar::new().ui(ui, |ui| {
                 for &index in row {
                     let (title, entries) = &columns[index];
+                    // Where the title was last frame: a menu can't open before its title is drawn.
+                    let opener = (self.menu_keys.titles.get(titles.len()))
+                        .and_then(|id| ctx.read_response(*id))
+                        .map_or(ui.max_rect(), |title| title.interact_rect);
                     let shown = ui.menu_button(*title, |ui| {
-                        // Wide enough that a shortcut is pushed to the right edge, clear of its label.
-                        ui.set_min_width(260.0);
-                        let mut first = None;
-                        for entry in entries {
-                            match entry {
-                                None => {
-                                    ui.separator();
-                                }
-                                Some(entry) => {
-                                    let checked = self.menu_checked(&entry.command);
-                                    let enabled = self.menu_enabled(&entry.command);
-                                    let off = (entry.command == Command::MoveTabToNewWindow)
-                                        .then_some(tear_off_problem)
-                                        .flatten();
-                                    let mut response = check_row(ui, entry, checked, enabled);
-                                    if let Some(why) = off {
-                                        response = response.on_disabled_hover_text(why);
+                        scrolling_menu_below(ui, opener, |ui| {
+                            // Wide enough that a shortcut is pushed to the right edge, clear of its label.
+                            ui.set_min_width(260.0);
+                            let mut first = None;
+                            for entry in entries {
+                                match entry {
+                                    None => {
+                                        ui.separator();
                                     }
-                                    if response.clicked() {
-                                        chosen = Some(entry.command.clone());
-                                        ui.close();
-                                    }
-                                    if enabled && first.is_none() {
-                                        first = Some(response);
+                                    Some(entry) => {
+                                        let checked = self.menu_checked(&entry.command);
+                                        let enabled = self.menu_enabled(&entry.command);
+                                        let off = (entry.command == Command::MoveTabToNewWindow)
+                                            .then_some(tear_off_problem)
+                                            .flatten();
+                                        let mut response = check_row(ui, entry, checked, enabled);
+                                        if let Some(why) = off {
+                                            response = response.on_disabled_hover_text(why);
+                                        }
+                                        if response.clicked() {
+                                            chosen = Some(entry.command.clone());
+                                            ui.close();
+                                        }
+                                        if enabled && first.is_none() {
+                                            first = Some(response);
+                                        }
                                     }
                                 }
                             }
-                        }
-                        if *title == "Window" && !targets.is_empty() {
-                            ui.menu_button("Move Tab to Window", |ui| {
-                                for (key, name) in &targets {
-                                    if ui.button(name).clicked() {
-                                        chosen = Some(Command::MoveTabToWindow(*key));
-                                        ui.close();
+                            if *title == "Window" && !targets.is_empty() {
+                                ui.menu_button("Move Tab to Window", |ui| {
+                                    for (key, name) in &targets {
+                                        if ui.button(name).clicked() {
+                                            chosen = Some(Command::MoveTabToWindow(*key));
+                                            ui.close();
+                                        }
                                     }
-                                }
-                            });
-                        }
-                        // Opened from the keyboard: its first item takes the keyboard once the
-                        // menu is really drawn (egui sizes a new popup invisibly first).
-                        if enter == Some(index) && !ui.is_sizing_pass() {
-                            match first {
-                                Some(first) if first.has_focus() => enter = None,
-                                Some(first) => first.request_focus(),
-                                None => enter = None,
+                                });
                             }
-                        }
+                            // Opened from the keyboard: its first item takes the keyboard once the
+                            // menu is really drawn (egui sizes a new popup invisibly first).
+                            if enter == Some(index) && !ui.is_sizing_pass() {
+                                match first {
+                                    Some(first) if first.has_focus() => enter = None,
+                                    Some(first) => first.request_focus(),
+                                    None => enter = None,
+                                }
+                            }
+                        })
                     });
                     let popup = egui::Popup::default_response_id(&shown.response);
                     // Enter on a focused title opens its menu: go on to the first item.
@@ -866,8 +873,8 @@ pub(super) struct MenuKeys {
     /// The menu opened from the keyboard whose first item still has to take the keyboard.
     enter: Option<usize>,
     /// Last frame's titles and their menus' popup ids, in order.
-    titles: Vec<egui::Id>,
-    popups: Vec<egui::Id>,
+    pub(super) titles: Vec<egui::Id>,
+    pub(super) popups: Vec<egui::Id>,
     /// Alt went down on its own and nothing has happened since.
     alt_armed: bool,
     /// The modifiers held after the last event seen.
@@ -940,7 +947,9 @@ fn check_row(ui: &mut Ui, entry: &MenuEntry, checked: bool, enabled: bool) -> eg
     let mut button = egui::Button::new((
         egui::Atom::custom(salt, egui::vec2(side, side)),
         entry.label,
-    ));
+    ))
+    // The menu grows to fit its longest item, also beside a scroll bar.
+    .wrap_mode(egui::TextWrapMode::Extend);
     if let Some(chord) = entry.shortcut {
         button = button.shortcut_text(chord.text());
         label = format!("{label} {}", chord.text());
@@ -951,7 +960,9 @@ fn check_row(ui: &mut Ui, entry: &MenuEntry, checked: bool, enabled: bool) -> eg
             let color = if enabled {
                 ui.visuals().strong_text_color()
             } else {
-                ui.visuals().weak_text_color()
+                // Fainter than a shortcut, like the label beside it.
+                let visuals = ui.visuals();
+                visuals.text_color().gamma_multiply(visuals.weak_text_alpha)
             };
             paint_check(ui, rect, color);
         }
