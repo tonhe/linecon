@@ -24112,3 +24112,258 @@ fn remembered_host_keys_are_named_and_searched_by_type() {
         assert_eq!(h.get_all_by_label("Forget").count(), 1, "{needle}");
     }
 }
+
+/// Enter held in a snippet's command keeps adding lines: the sheet asks nothing, so a
+/// repeated key is only typing there.
+#[test]
+fn a_held_enter_keeps_adding_lines_to_a_snippet() {
+    let mut h = snippets_harness(&["a"]);
+    h.get_by_role(egui::accesskit::Role::MultilineTextInput)
+        .focus();
+    h.run_steps(3);
+    let lines = |h: &Harness<'static, App>| h.state().config.snippets[0].text.matches('\n').count();
+    assert_eq!(lines(&h), 0);
+    let held = egui::Event::Key {
+        key: egui::Key::Enter,
+        physical_key: None,
+        pressed: true,
+        repeat: false,
+        modifiers: egui::Modifiers::NONE,
+    };
+    // Pressed once, then three repeats from the key staying down.
+    for _ in 0..4 {
+        h.event(held.clone());
+        h.run_steps(2);
+    }
+    assert_eq!(lines(&h), 4);
+}
+
+/// Enter held since before the settings opened presses nothing in them.
+#[test]
+fn a_held_enter_does_nothing_in_a_sheet_that_just_opened() {
+    let app = sample().app;
+    let session = session_named(&app, "core-sw1").unwrap();
+    let held = egui::Event::Key {
+        key: egui::Key::Enter,
+        physical_key: None,
+        pressed: true,
+        repeat: false,
+        modifiers: egui::Modifiers::NONE,
+    };
+    let mut h = harness(app);
+    h.run_steps(3);
+    h.event(held.clone());
+    h.run_steps(2);
+    h.state_mut().inspect(session);
+    h.run_steps(4);
+    for _ in 0..3 {
+        h.event(held.clone());
+        h.run_steps(2);
+    }
+    assert!(
+        h.state().sheet_open_for_test(),
+        "a held key closed the sheet"
+    );
+    assert_eq!(h.state().pane_count(), 0, "a held key connected");
+}
+
+/// From the answer a question opens on, Tab goes through every part of it in reading order
+/// and comes back round, and Shift+Tab goes the other way.
+fn goes_round(h: &mut Harness<'static, App>, opens_on: &str, order: &[&str]) {
+    h.run_steps(4);
+    assert_eq!(focused_name(h), opens_on, "opens on");
+    let at = order.iter().position(|n| *n == opens_on).unwrap();
+    let round = |step: usize| order[(at + step) % order.len()];
+    let steps = 2 * order.len();
+    let forward: Vec<&str> = (1..=steps).map(round).collect();
+    assert_eq!(tab_through(h, false, steps), forward, "Tab");
+    let back: Vec<&str> = (1..=steps).map(|n| round(steps - n)).collect();
+    assert_eq!(tab_through(h, true, steps), back, "Shift+Tab");
+}
+
+/// The two buttons of a question, left to right: the order differs on Windows.
+fn answer_and_cancel(answer: &'static str, cancel: &'static str) -> [&'static str; 2] {
+    if cfg!(windows) {
+        [answer, cancel]
+    } else {
+        [cancel, answer]
+    }
+}
+
+fn close_question() -> Harness<'static, App> {
+    let mut h = harness(connected_pair());
+    h.run_steps(3);
+    let ctx = h.ctx.clone();
+    h.state_mut()
+        .run_command_for_test(&ctx, crate::app::Command::ClosePane);
+    h.run_steps(3);
+    assert!(h.state().close_ask_pending_for_test());
+    h
+}
+
+#[test]
+fn tab_goes_round_the_close_question_and_enter_does_what_has_the_keyboard() {
+    let [left, right] = answer_and_cancel("Close", "Cancel");
+    // The buttons are laid out from the right edge, and Tab takes them in that order.
+    let order = ["Don't ask again", right, left];
+    let mut h = close_question();
+    goes_round(&mut h, "Cancel", &order);
+
+    // On the box, Enter ticks it and the question stays.
+    while focused_name(&h) != "Don't ask again" {
+        press_with(&mut h, egui::Modifiers::NONE, egui::Key::Tab);
+    }
+    press_with(&mut h, egui::Modifiers::NONE, egui::Key::Enter);
+    assert!(h.state().close_ask_pending_for_test());
+    while focused_name(&h) != "Close" {
+        press_with(&mut h, egui::Modifiers::NONE, egui::Key::Tab);
+    }
+    press_with(&mut h, egui::Modifiers::NONE, egui::Key::Enter);
+    assert!(!h.state().close_ask_pending_for_test());
+    assert!(h.state().config.skip_close_confirm);
+}
+
+#[test]
+fn tab_goes_round_the_delete_question() {
+    let mut s = sample();
+    let count = s.app.config.nodes.len();
+    s.app.ask_delete_first_folder();
+    let mut h = harness(s.app);
+    goes_round(&mut h, "Keep", &answer_and_cancel("Delete", "Keep"));
+    press_with(&mut h, egui::Modifiers::NONE, egui::Key::Tab);
+    assert_eq!(focused_name(&h), "Delete");
+    press_with(&mut h, egui::Modifiers::NONE, egui::Key::Enter);
+    assert_eq!(h.state().config.nodes.len(), count - 1);
+}
+
+#[test]
+fn tab_goes_round_the_connect_all_question() {
+    let mut s = sample();
+    let big = s.app.config.add_folder(None, "Big").unwrap();
+    for n in 0..11 {
+        s.app
+            .config
+            .add_session(Some(big), &format!("big-{n}"), target("10.99.0.1"))
+            .unwrap();
+    }
+    let mut h = harness(s.app);
+    h.run_steps(3);
+    h.get_by_label("Big").click_secondary();
+    h.run_steps(2);
+    h.get_by_label("Connect all").click();
+    h.run_steps(3);
+    goes_round(&mut h, "Cancel", &answer_and_cancel("Open", "Cancel"));
+}
+
+#[test]
+fn tab_goes_round_the_forget_host_key_question() {
+    let mut s = sample();
+    remember_keys(&s.app, &format!("10.20.0.2 22 ssh-ed25519 {ED25519_KEY}\n"));
+    s.app.inspect(s.core_sw);
+    let mut h = harness(s.app);
+    h.run_steps(3);
+    h.get_all_by_label("SSH").next().unwrap().click();
+    h.run_steps(3);
+    h.get_by_label("Forget host key").scroll_to_me();
+    h.run();
+    h.get_by_label("Forget host key").click();
+    h.run_steps(3);
+    goes_round(&mut h, "Cancel", &["Forget key", "Cancel"]);
+}
+
+#[test]
+fn tab_goes_round_the_delete_login_question() {
+    let (app, _) = app_with_used_login();
+    let mut h = harness(app);
+    h.run_steps(3);
+    choose_section(&mut h, "Logins");
+    h.get_by_label_contains("ops \u{b7} ").click();
+    h.run_steps(3);
+    h.get_by_label("Delete login").scroll_to_me();
+    h.run_steps(3);
+    h.get_by_label("Delete login").click();
+    h.run_steps(3);
+    goes_round(&mut h, "Cancel", &["Delete", "Cancel"]);
+}
+
+#[test]
+fn tab_goes_round_the_unsaved_password_question() {
+    let mut h = typed_password_form();
+    h.get_by_label("Done").click();
+    h.run_steps(3);
+    goes_round(&mut h, "Save", &["Save", "Don't save", "Cancel"]);
+}
+
+#[test]
+fn tab_goes_round_the_import_again_question() {
+    let file = import_twice_file("tab", "Host sw7\n  HostName 10.7.7.7\n");
+    let mut app = App::new(location());
+    app.import_for_test(&file);
+    app.import_for_test(&file);
+    let mut h = harness(app);
+    goes_round(
+        &mut h,
+        "Skip existing",
+        &["Skip existing", "Import as copies", "Cancel"],
+    );
+    let _ = std::fs::remove_dir_all(file.parent().unwrap());
+}
+
+#[test]
+fn tab_goes_round_the_unsaved_settings_question() {
+    let (app, _place) = app_that_cannot_save();
+    let mut h = harness(app);
+    h.run_steps(2);
+    ask_to_close_window(&mut h);
+    assert!(h.state().unsaved_ask_pending_for_test());
+    h.run_steps(4);
+    // The field is read out by what is in it, which depends on where the test runs.
+    assert_eq!(focused_name(&h), "Try again");
+    press_with(&mut h, egui::Modifiers::SHIFT, egui::Key::Tab);
+    let path = focused_name(&h);
+    assert!(path.ends_with(".toml"), "{path}");
+    press_with(&mut h, egui::Modifiers::NONE, egui::Key::Tab);
+    goes_round(
+        &mut h,
+        "Try again",
+        &[&path, "Try again", "Save a copy", "Quit anyway", "Cancel"],
+    );
+}
+
+/// Enter held down since before the question opened repeats, and the repeats are not an
+/// answer. A fresh press is.
+#[test]
+fn a_held_enter_does_not_answer_a_question() {
+    let held = egui::Event::Key {
+        key: egui::Key::Enter,
+        physical_key: None,
+        pressed: true,
+        repeat: false,
+        modifiers: egui::Modifiers::NONE,
+    };
+    // Skipping is the default here, and it imports: a session that is not in the app yet.
+    let file = import_twice_file("held", "Host sw7\n  HostName 10.7.7.7\n");
+    let mut app = App::new(location());
+    app.import_for_test(&file);
+    std::fs::write(
+        &file,
+        "Host sw7\n  HostName 10.7.7.7\nHost sw9\n  HostName 10.7.7.9\n",
+    )
+    .unwrap();
+    let mut h = harness(app);
+    h.run_steps(3);
+    h.event(held.clone());
+    h.run_steps(2);
+    h.state_mut().import_for_test(&file);
+    h.run_steps(4);
+    assert_eq!(focused_name(&h), "Skip existing");
+    // Still down, so this one is a repeat.
+    h.event(held);
+    h.run_steps(3);
+    assert_eq!(import_folders(h.state()).len(), 1, "a held key answered");
+    h.key_up(egui::Key::Enter);
+    h.run_steps(2);
+    press_with(&mut h, egui::Modifiers::NONE, egui::Key::Enter);
+    assert_eq!(import_folders(h.state()).len(), 2);
+    let _ = std::fs::remove_dir_all(file.parent().unwrap());
+}

@@ -31,6 +31,7 @@
 - "Lock saved passwords" in the command palette forgets the opened passwords again, for the encrypted file; connected sessions stay connected.
 - The unlock-saved-passwords prompt says why it appeared and what Skip does, labels its field, keeps Unlock greyed while the field is empty, and reports a wrong passphrase in plain words. Serial sessions, and Telnet or Raw sessions with no jump host, no longer ask for it.
 - The passphrase prompt works from the keyboard: Tab and Shift+Tab go round its fields, buttons and the "Forgot the passphrase?" link, and Enter on a button does only what it says (#825).
+- Tab and Shift+Tab move between the close or quit prompt's box and buttons, and an Enter or Space held down since before a dialog asked its question does not answer it (#826).
 - Choosing the passphrase for the first saved password asks for it twice, with "Set passphrase" greyed until the two match, and says what Skip does (#115).
 - An empty Port field reads "22 (default)", or the port of the chosen protocol, so it is clear the default is in use (#116).
 - Opening a session from the sidebar, a menu or the editor puts the keyboard in its terminal; a prompt that comes first keeps it until it closes.

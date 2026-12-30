@@ -134,9 +134,28 @@ pub(super) fn below_menus(ctx: &egui::Context) -> egui::Rect {
     )
 }
 
-/// A dialog for the whole window: centred in what is below the menu bar, never over it, with
-/// the window dimmed behind it.
+/// A dialog that asks something. A key held down since before it opened must not answer it.
 pub(super) fn window_dialog(ctx: &egui::Context, id: egui::Id) -> egui::Modal {
+    ctx.input_mut(|i| {
+        i.events.retain(|event| {
+            !matches!(
+                event,
+                egui::Event::Key {
+                    key: Key::Enter | Key::Space,
+                    pressed: true,
+                    repeat: true,
+                    ..
+                }
+            )
+        });
+    });
+    window_sheet(ctx, id)
+}
+
+/// A dialog for the whole window: centred in what is below the menu bar, never over it, with
+/// the window dimmed behind it. Held keys repeat in it, as they must where text is typed, so
+/// use `window_dialog` for one that asks something.
+pub(super) fn window_sheet(ctx: &egui::Context, id: egui::Id) -> egui::Modal {
     // An anchored area is placed within the rectangle it is kept to.
     let area = egui::Modal::default_area(id)
         .anchor(egui::Align2::CENTER_CENTER, vec2(0.0, 0.0))
@@ -405,7 +424,9 @@ impl App {
         let mut confirmed = false;
         let mut cancelled = cancel_key;
         // The keyboard may still be in a terminal, which lets go of it while this is open.
-        let idle = !self.other_widget_has_focus(ctx);
+        // A terminal had the keyboard when the question was asked.
+        let from_terminal =
+            ctx.memory(|m| m.focused().is_some()) && !self.other_widget_has_focus(ctx);
         window_dialog(ctx, egui::Id::unique("linecon-close-ask")).show(ctx, |ui| {
             ui.set_width(340.0);
             ui.label(RichText::new(question).size(15.0));
@@ -426,7 +447,7 @@ impl App {
                 confirmed = true;
             }
             // Enter takes the harmless answer.
-            if idle {
+            if from_terminal || ui.memory(|m| m.focused().is_none()) {
                 cancel.request_focus();
             }
             if cancel.clicked() {
