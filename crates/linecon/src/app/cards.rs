@@ -701,9 +701,10 @@ pub(super) fn failure_card(
     failure: &NegotiationFailure,
     name: &str,
     saved: bool,
-    salt: egui::Id,
+    pane: AskingPane,
     chrome: &Chrome,
 ) -> CardAction {
+    let salt = pane.terminal;
     let mut action = CardAction::None;
     ui.label(
         RichText::new("Could not agree on algorithms")
@@ -784,10 +785,17 @@ pub(super) fn failure_card(
                 action = CardAction::EnableLegacy;
             }
             let close = chrome.add_main_button(ui, "Close");
-            if close.clicked() {
+            if close.clicked() || escaped(ui, Some(pane), &[&allow, &close]) {
                 action = CardAction::Close;
             }
             keep_tab_on_answers(ui, &[&allow, &close]);
+            // The dead terminal would otherwise keep the keyboard, and Tab with it.
+            let idle = ui
+                .ctx()
+                .memory(|m| m.focused().is_none_or(|f| f == pane.terminal));
+            if idle && matches!(action, CardAction::None) {
+                close.request_focus();
+            }
         });
         ui.label(
             RichText::new(if saved {
@@ -1231,7 +1239,7 @@ impl App {
                                 failure,
                                 &entry.pane.spec.name,
                                 entry.pane.spec.session_id.is_some(),
-                                terminal_id(id),
+                                asking_pane,
                                 chrome,
                             );
                         } else if let Some(open) = reason
