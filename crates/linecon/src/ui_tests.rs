@@ -1627,9 +1627,9 @@ fn two_tabs_downloading_the_same_name_keep_both_files() {
     std::fs::create_dir_all(&into).unwrap();
     // Big enough that the first is still running when the second starts.
     let content = |byte: u8| vec![byte; 24 * 1024 * 1024];
-    let mut tabs: Vec<_> = [b'a', b'b']
-        .into_iter()
-        .map(|byte| {
+    let mut tabs: Vec<_> = b"ab"
+        .iter()
+        .map(|&byte| {
             let mut pane = server.browser();
             let folder = char::from(byte).to_string();
             pane.mkdir(&folder);

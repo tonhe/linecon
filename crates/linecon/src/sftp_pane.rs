@@ -67,6 +67,22 @@ struct Unfinished {
     local: PathBuf,
 }
 
+impl Unfinished {
+    /// Gives the whole file its name, or the next free one if something else took it since.
+    fn finish(self, dir: &Path, name: &str) -> io::Result<PathBuf> {
+        drop(self.file);
+        if !is_taken(&self.local) {
+            std::fs::rename(&self.part, &self.local)?;
+            return Ok(self.local);
+        }
+        let next = start_file(dir, name)?;
+        drop(next.file);
+        std::fs::rename(&self.part, &next.part)?;
+        std::fs::rename(&next.part, &next.local)?;
+        Ok(next.local)
+    }
+}
+
 /// Starts a file in `dir` under the first of `name`'s numbered names that is free. The
 /// `.part` file holds the name, so another tab or another linecon0 can't take it meanwhile.
 fn start_file(dir: &Path, name: &str) -> io::Result<Unfinished> {
@@ -858,14 +874,10 @@ fn download(
         started: Some(std::time::Instant::now()),
     });
     // A partial file must never look like a finished one.
-    let Unfinished {
-        mut file,
-        part,
-        local,
-    } = start_file(dir, file_name)?;
+    let mut unfinished = start_file(dir, file_name)?;
     let mut done = 0u64;
     let result = sftp.download(remote, &mut |chunk: &[u8]| {
-        file.write_all(chunk)?;
+        unfinished.file.write_all(chunk)?;
         done += chunk.len() as u64;
         if let Some(progress) = state.lock().unwrap().progress.as_mut() {
             progress.done = done;
@@ -873,14 +885,11 @@ fn download(
         repaint();
         Ok(!cancel.load(Ordering::SeqCst))
     });
-    drop(file);
     match result {
-        Ok(size) => {
-            std::fs::rename(&part, &local)?;
-            Ok((local, size))
-        }
+        Ok(size) => Ok((unfinished.finish(dir, file_name)?, size)),
         Err(e) => {
-            let _ = std::fs::remove_file(&part);
+            drop(unfinished.file);
+            let _ = std::fs::remove_file(&unfinished.part);
             Err(e)
         }
     }
@@ -1328,8 +1337,7 @@ mod tests {
         std::fs::create_dir_all(&dir).unwrap();
         let save = |name: &str| {
             let started = start_file(&dir, name).unwrap();
-            std::fs::rename(&started.part, &started.local).unwrap();
-            started.local
+            started.finish(&dir, name).unwrap()
         };
         assert_eq!(save("a.bin"), dir.join("a.bin"));
         assert_eq!(save("a.bin"), dir.join("a (1).bin"));
@@ -1344,6 +1352,47 @@ mod tests {
             8,
             "a file was left"
         );
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    /// Something else can take the name while a download runs, the `.part` file of another
+    /// download included.
+    #[test]
+    fn a_finished_download_replaces_nothing() {
+        let dir = std::env::temp_dir().join(format!("linecon-finish-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let mut first = start_file(&dir, "a.bin.part").unwrap();
+        first.file.write_all(b"first").unwrap();
+        let mut second = start_file(&dir, "a.bin").unwrap();
+        second.file.write_all(b"second").unwrap();
+        let first = first.finish(&dir, "a.bin.part").unwrap();
+        let second = second.finish(&dir, "a.bin").unwrap();
+        assert_eq!(std::fs::read(first).unwrap(), b"first");
+        assert_eq!(std::fs::read(second).unwrap(), b"second");
+        assert_eq!(std::fs::read_dir(&dir).unwrap().count(), 2);
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    /// Windows and macOS see these as one name, so there the second is numbered.
+    #[test]
+    fn names_that_differ_only_in_case_are_both_kept() {
+        let dir = std::env::temp_dir().join(format!("linecon-case-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let mut first = start_file(&dir, "Startup.cfg").unwrap();
+        first.file.write_all(b"first").unwrap();
+        let mut second = start_file(&dir, "startup.CFG").unwrap();
+        second.file.write_all(b"second").unwrap();
+        let first = first.finish(&dir, "Startup.cfg").unwrap();
+        let second = second.finish(&dir, "startup.CFG").unwrap();
+        let mut third = start_file(&dir, "STARTUP.cfg").unwrap();
+        third.file.write_all(b"third").unwrap();
+        let third = third.finish(&dir, "STARTUP.cfg").unwrap();
+        assert_eq!(std::fs::read(first).unwrap(), b"first");
+        assert_eq!(std::fs::read(second).unwrap(), b"second");
+        assert_eq!(std::fs::read(third).unwrap(), b"third");
+        let folder = start_folder(&dir, "Logs").unwrap();
+        assert_ne!(start_folder(&dir, "logs").unwrap(), folder);
+        assert_eq!(std::fs::read_dir(&dir).unwrap().count(), 5);
         std::fs::remove_dir_all(dir).unwrap();
     }
 
