@@ -906,6 +906,8 @@ pub struct App {
     /// Rows chosen with Ctrl or Shift as well as the selected one. Moving or deleting any of
     /// them takes them all.
     marked: Vec<Id>,
+    /// The last Shift+click range: the row it was taken from and the row it went to.
+    mark_range: Option<(Id, Id)>,
     /// Rows copied in the tree, and the text that went on the clipboard with them, so a
     /// paste knows the clipboard still holds them.
     copied_rows: Option<(Vec<Id>, String)>,
@@ -1341,6 +1343,7 @@ impl App {
             sheet_prompts: Vec::new(),
             pending_connect_all: None,
             marked: Vec::new(),
+            mark_range: None,
             copied_rows: None,
             #[cfg(test)]
             revealed: None,

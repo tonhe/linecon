@@ -1636,6 +1636,7 @@ impl App {
                 self.marked.clear();
             }
             TreeAction::Mark(id) => {
+                self.mark_range = None;
                 // The row selected so far joins in, so Ctrl+click starts from it.
                 if let Some(current) = self.selected_node.filter(|c| !self.marked.contains(c)) {
                     self.marked.push(current);
@@ -1652,8 +1653,21 @@ impl App {
                 let mut rows = Vec::new();
                 visible_rows(&self.config.nodes, None, &mut rows);
                 let at = |target: Id| rows.iter().position(|r| r.0 == target);
-                let from = self.selected_node.and_then(at).or_else(|| at(id));
-                if let (Some(from), Some(to)) = (from, at(id)) {
+                // A second Shift+click moves the far end: the range is still taken from
+                // where it started, as long as nothing else has been selected since.
+                let anchor = match self.mark_range {
+                    Some((anchor, end))
+                        if !self.marked.is_empty()
+                            && self.selected_node == Some(end)
+                            && at(anchor).is_some() =>
+                    {
+                        Some(anchor)
+                    }
+                    _ => self.selected_node.filter(|s| at(*s).is_some()),
+                }
+                .unwrap_or(id);
+                self.mark_range = Some((anchor, id));
+                if let (Some(from), Some(to)) = (at(anchor), at(id)) {
                     let (low, high) = (from.min(to), from.max(to));
                     self.marked = rows[low..=high].iter().map(|r| r.0).collect();
                 }
