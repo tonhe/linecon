@@ -97,6 +97,21 @@ pub enum Layout {
 }
 
 impl Layout {
+    /// The least height that still gives every pane its own `leaf` height, `gap` apart.
+    fn least_height(&self, leaf: &dyn Fn(PaneId) -> f32, gap: f32) -> f32 {
+        match self {
+            Layout::Leaf(id) => leaf(*id),
+            Layout::Split { vertical, a, b, .. } => {
+                let (a, b) = (a.least_height(leaf, gap), b.least_height(leaf, gap));
+                if *vertical {
+                    a + gap + b
+                } else {
+                    a.max(b)
+                }
+            }
+        }
+    }
+
     fn panes(&self, out: &mut Vec<PaneId>) {
         match self {
             Layout::Leaf(id) => out.push(*id),
@@ -1053,6 +1068,9 @@ impl FrameStats {
 }
 /// Height of the strip that names each pane of a split.
 const PANE_STRIP: f32 = 20.0;
+/// The least height of a stacked pane: its strip and one line of terminal. Large text needs
+/// more, as `App::pane_floor` works out.
+const PANE_FLOOR: f32 = PANE_STRIP + 26.0;
 /// The text sizes the shortcuts keep to.
 const MIN_TEXT: f32 = 6.0;
 const MAX_TEXT: f32 = 72.0;
