@@ -1,0 +1,82 @@
+Give each Montgomery multiplication its own scratch space.
+
+A MontyContext kept one scratch buffer for every multiplication made with it, and
+all keys on a curve share that curve's context. Two threads using one curve then
+wrote over each other's working. Each call now allocates its own and frees it,
+which also wipes it.
+
+diff --git a/crypto/mpint.c b/crypto/mpint.c
+index 437c7e8..0e6ff20 100644
+--- a/crypto/mpint.c
++++ b/crypto/mpint.c
+@@ -1404,8 +1404,6 @@ MontyContext *monty_new(mp_int *modulus)
+         mc->powers_of_r_mod_m[j] = mp_modmul(
+             mc->powers_of_r_mod_m[0], mc->powers_of_r_mod_m[j-1], mc->m);
+ 
+-    mc->scratch = mp_make_sized(monty_scratch_size(mc));
+-
+     return mc;
+ }
+ 
+@@ -1415,7 +1413,6 @@ void monty_free(MontyContext *mc)
+     for (size_t j = 0; j < 3; j++)
+         mp_free(mc->powers_of_r_mod_m[j]);
+     mp_free(mc->minus_minv_mod_r);
+-    mp_free(mc->scratch);
+     smemclr(mc, sizeof(*mc));
+     sfree(mc);
+ }
+@@ -1476,12 +1473,13 @@ void monty_mul_into(MontyContext *mc, mp_int *r, mp_int *x, mp_int *y)
+     assert(x->nw <= mc->rw);
+     assert(y->nw <= mc->rw);
+ 
+-    mp_int scratch = *mc->scratch;
++    mp_int *scratch_orig = mp_make_sized(monty_scratch_size(mc));
++    mp_int scratch = *scratch_orig;
+     mp_int tmp = mp_alloc_from_scratch(&scratch, 2*mc->rw);
+     mp_mul_into(&tmp, x, y);
+     mp_int reduced = monty_reduce_internal(mc, &tmp, scratch);
+     mp_copy_into(r, &reduced);
+-    mp_clear(mc->scratch);
++    mp_free(scratch_orig);
+ }
+ 
+ mp_int *monty_mul(MontyContext *mc, mp_int *x, mp_int *y)
+@@ -1535,9 +1533,10 @@ void monty_import_into(MontyContext *mc, mp_int *r, mp_int *x)
+ void monty_export_into(MontyContext *mc, mp_int *r, mp_int *x)
+ {
+     assert(x->nw <= 2*mc->rw);
+-    mp_int reduced = monty_reduce_internal(mc, x, *mc->scratch);
++    mp_int *scratch = mp_make_sized(monty_scratch_size(mc));
++    mp_int reduced = monty_reduce_internal(mc, x, *scratch);
+     mp_copy_into(r, &reduced);
+-    mp_clear(mc->scratch);
++    mp_free(scratch);
+ }
+ 
+ mp_int *monty_export(MontyContext *mc, mp_int *x)
+@@ -1653,7 +1652,6 @@ mp_int *monty_pow(MontyContext *mc, mp_int *base, mp_int *exponent)
+     for (size_t i = 0; i < MODPOW_WINDOW_SIZE; i++)
+         mp_free(table[i]);
+     mp_free(table_entry);
+-    mp_clear(mc->scratch);
+     return out;
+ }
+ 
+diff --git a/crypto/mpint_i.h b/crypto/mpint_i.h
+index fb2b367..05b2ad3 100644
+--- a/crypto/mpint_i.h
++++ b/crypto/mpint_i.h
+@@ -312,12 +312,6 @@ struct MontyContext {
+      * element of this array.)
+      */
+     mp_int *powers_of_r_mod_m[3];
+-
+-    /*
+-     * Persistent scratch space from which monty_* functions can
+-     * allocate storage for intermediate values.
+-     */
+-    mp_int *scratch;
+ };
+ 
+ /* Functions shared between mpint.c and mpunsafe.c */
