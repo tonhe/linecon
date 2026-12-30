@@ -25000,3 +25000,17 @@ fn every_tab_stop_in_the_sidebar_is_a_control_with_a_name() {
         assert!(reached_the_end, "{what}: Tab did not get past the sidebar");
     }
 }
+
+#[test]
+fn a_typed_baud_rate_is_kept_when_another_section_is_clicked() {
+    let (mut h, id) = baud_harness();
+    h.get_by_label("Baud rate").click();
+    h.run_steps(2);
+    h.key_press_modifiers(egui::Modifiers::COMMAND, egui::Key::A);
+    h.get_by_label("Baud rate").type_text("74880");
+    h.run_steps(2);
+    h.get_by_label("Terminal").click();
+    h.run_steps(4);
+    assert_eq!(stored_baud(&h, id), Some(74880));
+    assert_eq!(h.state().settings_section_for_test(), "Terminal");
+}
