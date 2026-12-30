@@ -25205,3 +25205,25 @@ fn an_export_holding_only_what_is_left_out_says_what_was_left_out() {
     assert!(top_folders(&h).is_empty());
     std::fs::remove_file(&export).unwrap();
 }
+
+#[test]
+fn answering_about_one_import_file_keeps_why_another_failed() {
+    let export = export_of("mixed", &["core-1"], &[]);
+    let junk = export.with_extension("junk.bin");
+    std::fs::write(&junk, "not a session file").unwrap();
+
+    let mut h = harness(App::new(location()));
+    choose_import(&mut h, &export);
+    let ctx = h.ctx.clone();
+    let app = h.state_mut();
+    app.choose_import_paths_for_test(&[junk.clone(), export.clone()]);
+    app.run_command_for_test(&ctx, crate::app::Command::ImportFiles);
+    h.run();
+    h.get_by_label("Skip existing").click();
+    h.run();
+    let name = junk.file_name().unwrap().to_string_lossy().into_owned();
+    let error = h.state().error_for_test().unwrap_or_default();
+    assert!(error.contains(&name), "{error:?}");
+    std::fs::remove_file(&junk).unwrap();
+    std::fs::remove_file(&export).unwrap();
+}
