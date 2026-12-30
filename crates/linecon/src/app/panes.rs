@@ -302,6 +302,14 @@ impl App {
             rect.min.y += 30.0;
             self.log_bar(ui, id, bar, &problem, chrome);
         }
+        // Said on time even when nothing else asks for a frame.
+        if let Some(left) = self
+            .panes
+            .get(&id)
+            .and_then(|e| e.pane.log_writer().slow_in())
+        {
+            ctx.request_repaint_after(left);
+        }
 
         // Enter on a session that is down reconnects it, as the button does (#770). It is
         // taken before the terminal reads the keys.
