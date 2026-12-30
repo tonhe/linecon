@@ -400,9 +400,13 @@ pub struct SessionLog {
 }
 
 impl SessionLog {
-    /// Starts the log, writing the connect line if there is one.
+    #[cfg(test)]
     pub fn create(options: LogOptions) -> io::Result<Self> {
-        let at = now();
+        Self::create_at(options, now())
+    }
+
+    /// Starts the log, writing the connect line if there is one. `at` is when it was asked for.
+    pub fn create_at(options: LogOptions, at: OffsetDateTime) -> io::Result<Self> {
         let (path, out, size) = open(&options, at)?;
         let mut log = Self {
             options,
@@ -414,7 +418,7 @@ impl SessionLog {
             cleaner: Cleaner::default(),
         };
         let text = log.options.on_connect.clone();
-        log.note(&text)?;
+        log.note(&text, at)?;
         Ok(log)
     }
 
@@ -423,11 +427,11 @@ impl SessionLog {
     }
 
     /// A line of our own, such as on connect, with the fields filled in.
-    fn note(&mut self, template: &str) -> io::Result<()> {
+    fn note(&mut self, template: &str, at: OffsetDateTime) -> io::Result<()> {
         if template.trim().is_empty() {
             return Ok(());
         }
-        let text = expand(template, &self.options.fields, now(), false);
+        let text = expand(template, &self.options.fields, at, false);
         if !self.at_line_start {
             self.put(b"\n")?;
             self.at_line_start = true;
@@ -444,22 +448,16 @@ impl SessionLog {
         self.out.write_all(bytes)
     }
 
-    fn prefix(&mut self) -> io::Result<()> {
+    fn prefix(&mut self, at: OffsetDateTime) -> io::Result<()> {
         if self.options.line_prefix.is_empty() {
             return Ok(());
         }
-        let text = expand(
-            &self.options.line_prefix,
-            &self.options.fields,
-            now(),
-            false,
-        );
+        let text = expand(&self.options.line_prefix, &self.options.fields, at, false);
         self.put(text.as_bytes())
     }
 
     /// Moves to a new file when the day or hour has turned, or this one is full.
-    fn rotate_if_due(&mut self) -> io::Result<()> {
-        let at = now();
+    fn rotate_if_due(&mut self, at: OffsetDateTime) -> io::Result<()> {
         let turned = match self.options.rotate {
             LogRotate::Never => false,
             LogRotate::Daily => at.date() != self.opened.date(),
@@ -497,13 +495,19 @@ impl SessionLog {
         Ok(())
     }
 
-    /// Logs received bytes.
+    #[cfg(test)]
     pub fn write(&mut self, data: &[u8]) -> io::Result<()> {
-        self.rotate_if_due()?;
+        self.write_at(data, now())?;
+        self.flush()
+    }
+
+    /// Logs bytes received at `at`. They are sure to be in the file after `flush`.
+    pub fn write_at(&mut self, data: &[u8], at: OffsetDateTime) -> io::Result<()> {
+        self.rotate_if_due(at)?;
         if self.options.raw {
             for chunk in data.split_inclusive(|b| *b == b'\n') {
                 if self.at_line_start {
-                    self.prefix()?;
+                    self.prefix(at)?;
                 }
                 self.put(chunk)?;
                 self.at_line_start = chunk.last() == Some(&b'\n');
@@ -512,25 +516,65 @@ impl SessionLog {
             let mut lines = Vec::new();
             self.cleaner.feed(data, &mut |line| lines.push(line));
             for line in lines {
-                self.prefix()?;
+                self.prefix(at)?;
                 self.put(line.as_bytes())?;
                 self.put(b"\n")?;
             }
         }
+        Ok(())
+    }
+
+    pub fn flush(&mut self) -> io::Result<()> {
+        #[cfg(test)]
+        gate::pass(&self.path, gate::Step::Write)?;
         self.out.flush()
     }
 
-    /// Ends the log: what is left of the last line, then the disconnect line.
-    pub fn finish(mut self) -> io::Result<PathBuf> {
-        if !self.options.raw && self.cleaner.has_text() {
+    /// Says on a line of its own that `bytes` of output are missing at this point. The text
+    /// filter starts again, as the gap may have cut a character or an escape sequence.
+    pub fn gap_at(&mut self, bytes: u64, at: OffsetDateTime) -> io::Result<()> {
+        self.rotate_if_due(at)?;
+        if !self.options.raw {
+            self.end_line(at)?;
+            self.cleaner = Cleaner::default();
+        }
+        if !self.at_line_start {
+            self.put(b"\n")?;
+            self.at_line_start = true;
+        }
+        let line = format!(
+            "[linecon: {bytes} bytes of output are missing here. The log could not keep up.]\n"
+        );
+        self.put(line.as_bytes())?;
+        self.flush()
+    }
+
+    /// Writes what there is of an unfinished line, as text.
+    fn end_line(&mut self, at: OffsetDateTime) -> io::Result<()> {
+        if self.cleaner.has_text() {
             let line = self.cleaner.take();
-            self.prefix()?;
+            self.prefix(at)?;
             self.put(line.as_bytes())?;
             self.put(b"\n")?;
             self.at_line_start = true;
         }
+        Ok(())
+    }
+
+    #[cfg(test)]
+    pub fn finish(self) -> io::Result<PathBuf> {
+        self.finish_at(now())
+    }
+
+    /// Ends the log: what is left of the last line, then the disconnect line.
+    pub fn finish_at(mut self, at: OffsetDateTime) -> io::Result<PathBuf> {
+        #[cfg(test)]
+        gate::pass(&self.path, gate::Step::Close)?;
+        if !self.options.raw {
+            self.end_line(at)?;
+        }
         let text = self.options.on_disconnect.clone();
-        self.note(&text)?;
+        self.note(&text, at)?;
         self.out.flush()?;
         Ok(self.path)
     }
@@ -542,7 +586,12 @@ fn open(options: &LogOptions, at: OffsetDateTime) -> io::Result<(PathBuf, BufWri
     Ok((path, out, size))
 }
 
+/// Output that is written together fits in here, so it is one write to the disk.
+const BUFFER: usize = 64 * 1024;
+
 fn open_at(path: &Path, append: bool) -> io::Result<(BufWriter<File>, u64)> {
+    #[cfg(test)]
+    gate::pass(path, gate::Step::Open)?;
     if let Some(parent) = path.parent() {
         fs::create_dir_all(parent)?;
     }
@@ -552,7 +601,139 @@ fn open_at(path: &Path, append: bool) -> io::Result<(BufWriter<File>, u64)> {
         linecon_engine::private_files::create(path)?
     };
     let size = file.metadata().map(|m| m.len()).unwrap_or(0);
-    Ok((BufWriter::new(file), size))
+    Ok((BufWriter::with_capacity(BUFFER, file), size))
+}
+
+/// Stands in for a drive that stops answering, is slow or fails, for the files in one folder.
+#[cfg(test)]
+pub(crate) mod gate {
+    use std::io;
+    use std::path::{Path, PathBuf};
+    use std::sync::{Arc, Condvar, Mutex};
+    use std::time::{Duration, Instant};
+
+    #[derive(Clone, Copy, Debug, PartialEq)]
+    pub(crate) enum Step {
+        Open,
+        Write,
+        Close,
+    }
+
+    #[derive(Clone, Copy)]
+    enum Action {
+        Stall,
+        Slow(Duration),
+        Fail(io::ErrorKind),
+    }
+
+    /// A stalled drive answers by itself after this long, so code that waits for it makes its
+    /// test fail and does not hang the suite.
+    const LONGEST: Duration = Duration::from_secs(30);
+
+    #[derive(Default)]
+    struct State {
+        reached: usize,
+        waiting: usize,
+        open: bool,
+    }
+
+    struct Shared {
+        dir: PathBuf,
+        step: Step,
+        action: Action,
+        state: Mutex<State>,
+        changed: Condvar,
+    }
+
+    static GATES: Mutex<Vec<Arc<Shared>>> = Mutex::new(Vec::new());
+
+    /// Works until dropped.
+    pub(crate) struct Gate(Arc<Shared>);
+
+    fn add(dir: &Path, step: Step, action: Action) -> Gate {
+        let shared = Arc::new(Shared {
+            dir: dir.to_path_buf(),
+            step,
+            action,
+            state: Mutex::default(),
+            changed: Condvar::new(),
+        });
+        GATES.lock().unwrap().push(shared.clone());
+        Gate(shared)
+    }
+
+    /// The step does not come back until the gate is dropped.
+    pub(crate) fn stall(dir: &Path, step: Step) -> Gate {
+        add(dir, step, Action::Stall)
+    }
+
+    /// Each time, the step takes this long.
+    pub(crate) fn slow(dir: &Path, step: Step, time: Duration) -> Gate {
+        add(dir, step, Action::Slow(time))
+    }
+
+    /// The step fails.
+    pub(crate) fn fail(dir: &Path, step: Step, kind: io::ErrorKind) -> Gate {
+        add(dir, step, Action::Fail(kind))
+    }
+
+    impl Gate {
+        /// How many times the step has been tried.
+        pub(crate) fn reached(&self) -> usize {
+            self.0.state.lock().unwrap().reached
+        }
+
+        /// Waits until someone is stuck here, and says whether they still are.
+        pub(crate) fn holds_someone(&self) -> bool {
+            let state = self.0.state.lock().unwrap();
+            let (state, _) = self
+                .0
+                .changed
+                .wait_timeout_while(state, LONGEST, |s| s.reached == 0)
+                .unwrap();
+            state.waiting > 0
+        }
+    }
+
+    impl Drop for Gate {
+        fn drop(&mut self) {
+            GATES.lock().unwrap().retain(|g| !Arc::ptr_eq(g, &self.0));
+            self.0.state.lock().unwrap().open = true;
+            self.0.changed.notify_all();
+        }
+    }
+
+    pub(crate) fn pass(path: &Path, step: Step) -> io::Result<()> {
+        let here: Vec<Arc<Shared>> = GATES
+            .lock()
+            .unwrap()
+            .iter()
+            .filter(|g| g.step == step && path.starts_with(&g.dir))
+            .cloned()
+            .collect();
+        for gate in here {
+            let mut state = gate.state.lock().unwrap();
+            state.reached += 1;
+            gate.changed.notify_all();
+            match gate.action {
+                Action::Stall => {
+                    state.waiting += 1;
+                    let until = Instant::now() + LONGEST;
+                    while !state.open && Instant::now() < until {
+                        let left = until.saturating_duration_since(Instant::now());
+                        state = gate.changed.wait_timeout(state, left).unwrap().0;
+                    }
+                    state.waiting -= 1;
+                }
+                Action::Slow(time) => {
+                    drop(state);
+                    std::thread::sleep(time);
+                }
+                Action::Fail(kind) => return Err(kind.into()),
+            }
+        }
+        Ok(())
+    }
 }
 
 #[cfg(test)]
@@ -729,6 +910,54 @@ mod tests {
         let path = log.finish().unwrap();
         assert_eq!(fs::read_to_string(path).unwrap(), "over\n");
         fs::remove_dir_all(dir).unwrap();
+    }
+
+    /// Written late, each line still has the time it arrived and is in the file for that hour.
+    #[test]
+    fn lines_go_by_when_they_arrived() {
+        let dir = temp("arrived");
+        let before = time::macros::datetime!(2026-11-26 09:59:59 UTC);
+        let after = time::macros::datetime!(2026-11-26 10:00:01 UTC);
+        let mut o = options(&dir);
+        o.name = "at-%h".into();
+        o.line_prefix = "%h%m%s ".into();
+        o.rotate = LogRotate::Hourly;
+        let mut log = SessionLog::create_at(o, before).unwrap();
+        log.write_at(b"one\n", before).unwrap();
+        log.write_at(b"two\n", after).unwrap();
+        log.finish_at(after).unwrap();
+        let read = |name: &str| fs::read_to_string(dir.join(name)).unwrap();
+        assert_eq!(read("at-09.log"), "095959 one\n");
+        assert_eq!(read("at-10.log"), "100001 two\n");
+        fs::remove_dir_all(dir).unwrap();
+    }
+
+    /// A gap can cut an escape sequence or a character in half. The gap has its own line, and
+    /// what comes after is read afresh.
+    #[test]
+    fn a_gap_is_a_line_of_its_own_and_the_text_starts_clean_after_it() {
+        let gap = "[linecon: 7 bytes of output are missing here. The log could not keep up.]\n";
+        for (raw, before, kept) in [
+            (false, &b"one\r\ntwo\x1b]0;tit"[..], "one\ntwo\n"),
+            (false, b"caf\xc3", "caf\n"),
+            (false, b"one\r\n", "one\n"),
+            (true, b"one\ntwo", "one\ntwo\n"),
+            (true, b"one\n", "one\n"),
+        ] {
+            let dir = temp("gap");
+            let mut o = options(&dir);
+            o.name = "gap".into();
+            o.line_prefix = String::new();
+            o.raw = raw;
+            let mut log = SessionLog::create(o).unwrap();
+            log.write(before).unwrap();
+            log.gap_at(7, now()).unwrap();
+            log.write(b"after\n").unwrap();
+            let path = log.finish().unwrap();
+            let text = fs::read_to_string(path).unwrap();
+            assert_eq!(text, format!("{kept}{gap}after\n"));
+            fs::remove_dir_all(dir).unwrap();
+        }
     }
 
     #[test]

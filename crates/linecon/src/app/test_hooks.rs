@@ -146,7 +146,7 @@ impl App {
 
     pub fn imported_passwords_busy(&self) -> bool {
         let state = &self.imported_passwords;
-        state.running > 0 || !state.ready.is_empty()
+        state.running > 0 || state.saving > 0 || !state.ready.is_empty()
     }
 
     /// Leaves `n` imported passwords waiting for a passphrase, as if read from `file`.
@@ -628,7 +628,24 @@ impl App {
     }
 
     pub fn start_focused_log_for_test(&self) -> Result<std::path::PathBuf, String> {
-        self.panes[&self.focused_pane().unwrap()].pane.start_log()
+        let pane = &self.panes[&self.focused_pane().unwrap()].pane;
+        pane.start_log()?;
+        self.wait_for_logs_for_test();
+        pane.take_log_started().expect("the log's thread is idle")
+    }
+
+    /// Waits until every open pane's logs have nothing left to do.
+    pub fn wait_for_logs_for_test(&self) {
+        crate::test_wait::wait_for(
+            std::time::Duration::from_secs(20),
+            &|| "the logs are still busy".to_string(),
+            &|| self.panes.values().all(|e| e.pane.log_writer().is_idle()),
+        );
+    }
+
+    /// Quits as closing the last window does, with a shorter wait for the disk.
+    pub fn quit_within_for_test(&mut self, limit: std::time::Duration) {
+        self.finish_by(std::time::Instant::now() + limit);
     }
 
     pub fn focused_log_for_test(&self) -> (bool, Option<std::path::PathBuf>) {
@@ -650,6 +667,21 @@ impl App {
 
     pub fn themes_dir_for_test(&self) -> std::path::PathBuf {
         self.location.themes_dir()
+    }
+
+    /// Looks at folders to open on a thread, as outside tests, on a disk that answers nothing
+    /// until the returned hold is set to false and notified.
+    pub fn stall_folder_opens_for_test(
+        &mut self,
+    ) -> Arc<(std::sync::Mutex<bool>, std::sync::Condvar)> {
+        self.folder_opens.in_background = true;
+        *self.folder_opens.stalled.0.lock().unwrap() = true;
+        self.folder_opens.stalled.clone()
+    }
+
+    /// How many folders to open the disk has not answered about.
+    pub fn folders_waited_for_test(&self) -> usize {
+        self.folder_opens.waiting.len()
     }
 
     pub fn revealed_for_test(&self) -> Option<std::path::PathBuf> {
@@ -679,6 +711,37 @@ impl App {
         let id = self.focused_pane().unwrap();
         sftp.device = self.panes[&id].pane.spec.name.clone();
         self.panes.get_mut(&id).unwrap().sftp = Some(sftp);
+    }
+
+    /// The folder the focused pane's file browser shows.
+    pub fn files_pane_browse(&mut self, path: &str) {
+        let id = self.focused_pane().unwrap();
+        let sftp = self.panes[&id].sftp.as_ref().unwrap();
+        sftp.state.lock().unwrap().path = path.to_string();
+    }
+
+    /// The error the focused pane's file browser shows.
+    pub fn files_pane_error(&self) -> Option<String> {
+        let id = self.focused_pane().unwrap();
+        let sftp = self.panes[&id].sftp.as_ref().unwrap();
+        let error = sftp.state.lock().unwrap().error.clone();
+        error
+    }
+
+    /// Imports and exports run on their own threads, as they do outside tests.
+    pub fn files_in_background_for_test(&mut self) {
+        self.file_jobs.in_background = true;
+    }
+
+    /// While `stalled`, no import, export or dropped file touches the disk.
+    pub fn stall_file_jobs_for_test(&mut self, stalled: bool) {
+        *self.file_jobs.stalled.0.lock().unwrap() = stalled;
+        self.file_jobs.stalled.1.notify_all();
+    }
+
+    /// True when every job started has been answered and acted on.
+    pub fn file_jobs_idle_for_test(&self) -> bool {
+        self.file_jobs.idle()
     }
 
     /// Makes the focused pane's file browser look busy, or idle again.
@@ -992,6 +1055,10 @@ impl App {
         self.vault.lock().unwrap().unlock(passphrase).unwrap();
     }
 
+    pub fn menu_checked_for_test(&self, command: &Command) -> bool {
+        self.menu_checked(command)
+    }
+
     pub fn vault_locked_for_test(&self) -> bool {
         self.vault.lock().unwrap().is_locked()
     }
@@ -1147,10 +1214,15 @@ impl App {
         self.unsaved.is_some()
     }
 
+    /// Whether the program still waits for changes to be saved before it stops.
+    pub fn leaving_for_test(&self) -> bool {
+        self.leaving.is_some()
+    }
+
     pub fn set_unsaved_copy_path_for_test(&mut self, path: &std::path::Path) {
-        if let Some(ask) = &mut self.unsaved {
-            ask.copy_path = path.display().to_string();
-        }
+        // Without the question the copy would go to the home folder.
+        let ask = self.unsaved.as_mut().expect("the question is open");
+        ask.copy_path = path.display().to_string();
     }
 
     pub fn config_has_folder_for_test(&self, name: &str) -> bool {
@@ -1159,6 +1231,11 @@ impl App {
 
     pub fn can_save_for_test(&self) -> bool {
         self.can_save()
+    }
+
+    /// Hands the change to the saver at once, without waiting for it.
+    pub fn save_now_or_retry_for_test(&mut self) {
+        self.save_now_or_retry();
     }
 
     /// The save made when the program stops or restarts.
@@ -1281,7 +1358,45 @@ impl App {
         self.vault = Arc::new(Mutex::new(Vault::with_store(store)));
     }
 
+    /// Stops a test's frames from waiting for the store, as the program's never do.
+    pub fn save_secrets_in_background(&mut self) {
+        self.secrets.in_background = true;
+    }
+
+    /// How a session under this login would look up its password.
+    pub fn password_lookup_for_test(&self, user: &str) -> crate::pane::PasswordLookup {
+        let target = Target {
+            host: "somewhere".to_string(),
+            ..Default::default()
+        };
+        let spec = self.spec_for("somewhere", None, &target, user);
+        spec.password.expect("the login should have a password")
+    }
+
+    pub fn secrets_busy_for_test(&self) -> bool {
+        self.secrets.busy()
+    }
+
+    pub fn save_password_for_test(&mut self, login: Id, password: &str) {
+        self.save_password(login, Zeroizing::new(password.to_string()), None);
+    }
+
+    pub fn save_key_passphrase_for_test(&mut self, login: Id, passphrase: &str) {
+        self.save_key_passphrase(login, Zeroizing::new(passphrase.to_string()), None);
+    }
+
+    pub fn delete_login_for_test(&mut self, login: Id) {
+        self.delete_login(login);
+    }
+
+    /// Leaves an imported password decrypted and ready to be stored.
+    pub fn import_password_for_test(&mut self, login: Id, password: &str) {
+        let password = Zeroizing::new(password.to_string());
+        self.imported_passwords.ready.push((login, password));
+    }
+
     pub fn vault_get(&self, key: &str) -> Option<String> {
+        self.secrets.wait_for_test();
         self.vault.lock().unwrap().get(key).map(|v| v.to_string())
     }
 

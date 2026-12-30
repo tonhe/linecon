@@ -2,7 +2,7 @@
 
 use super::agent_files::{AgentFiles, Start};
 use super::*;
-use std::sync::mpsc::TryRecvError;
+use std::sync::mpsc::{Receiver, TryRecvError};
 
 pub(super) struct AgentPane {
     pub(super) info: PaneInfo,
@@ -443,12 +443,7 @@ impl App {
     /// there is no log yet.
     pub(super) fn show_agent_log(&mut self) {
         let file = self.agent_log_file();
-        if file.exists() {
-            self.reveal_selecting(&file);
-        } else if let Some(dir) = file.parent() {
-            let _ = std::fs::create_dir_all(dir);
-            self.reveal(dir);
-        }
+        self.open_folder_at(self.location.dir.clone(), Some(file));
     }
 
     pub(super) fn agent_log_file(&self) -> std::path::PathBuf {
@@ -617,14 +612,22 @@ impl App {
         }
     }
 
-    /// Ends the agent server before linecon quits, and gives the disk a moment to take the
-    /// last lines of the log and remove the token file.
-    pub(super) fn finish_agent_files(&mut self) {
-        const QUIT_WAIT: Duration = Duration::from_secs(2);
+    /// Ends the agent server before linecon quits. The answer comes once the disk has taken the
+    /// last lines of the log and the token file is gone.
+    pub(super) fn end_agent_files(&mut self) -> Option<Receiver<()>> {
         let (server, starting) = (self.agent_server.take(), self.agent_starting.take());
-        if server.is_some() || starting.is_some() {
-            self.agent_view.files.end(server, starting);
-            let _ = self.agent_view.files.flushed().recv_timeout(QUIT_WAIT);
+        if server.is_none() && starting.is_none() {
+            return None;
+        }
+        self.agent_view.files.end(server, starting);
+        Some(self.agent_view.files.flushed())
+    }
+
+    pub(super) fn finish_agent_files(&mut self, ended: Option<Receiver<()>>, deadline: Instant) {
+        let end = deadline.min(Instant::now() + Duration::from_secs(2));
+        let left = end.saturating_duration_since(Instant::now());
+        if ended.is_some_and(|ended| ended.recv_timeout(left).is_err()) {
+            eprintln!("linecon: quit before the agent log was finished and the token file removed");
         }
     }
 

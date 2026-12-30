@@ -1,0 +1,489 @@
+//! Saves and removes passwords on their own thread. A system store can take seconds to
+//! answer, or wait for the user to unlock it, which would stall the window.
+
+use super::overlays::ThenForget;
+use super::*;
+use linecon_config::secrets::{EncryptedFile, NewPassphrase, OpenStore, SecretError};
+use std::collections::VecDeque;
+use std::panic::AssertUnwindSafe;
+use std::sync::{mpsc, Condvar};
+
+/// What to do once a write is done.
+pub(super) enum After {
+    Password {
+        login: Id,
+        /// One of a batch, which is reported all at once.
+        imported: bool,
+    },
+    KeyPassphrase {
+        login: Id,
+        /// The key file it opens. By the time it is saved the login may have another.
+        key_file: String,
+    },
+    Forgot(ThenForget),
+    PassphraseChanged,
+    Nothing,
+}
+
+enum Work {
+    Set(OpenStore, String, Zeroizing<String>),
+    Remove(OpenStore, String),
+    RemoveIfThere(OpenStore, Vec<String>),
+    ChangePassphrase(Arc<Mutex<Vault>>, Box<(EncryptedFile, NewPassphrase)>),
+    Open(
+        std::path::PathBuf,
+        Zeroizing<String>,
+        mpsc::Sender<Result<EncryptedFile, SecretError>>,
+    ),
+}
+
+impl Work {
+    /// The file comes back open when changing its passphrase opened it.
+    fn run(self) -> Result<Option<EncryptedFile>, SecretError> {
+        match self {
+            Work::Set(store, key, value) => store.set(&key, &value)?,
+            Work::Remove(store, key) => store.remove(&key)?,
+            Work::RemoveIfThere(store, keys) => {
+                for key in keys {
+                    if store.get(&key).is_some() {
+                        let _ = store.remove(&key);
+                    }
+                }
+            }
+            Work::ChangePassphrase(vault, change) => {
+                let store = vault.lock().unwrap().opened();
+                let (opened, new) = *change;
+                return linecon_config::secrets::change_passphrase(store.as_ref(), opened, new);
+            }
+            Work::Open(file, passphrase, answer) => {
+                let _ = answer.send(EncryptedFile::open(&file, &passphrase));
+            }
+        }
+        Ok(None)
+    }
+}
+
+struct Job {
+    number: u64,
+    work: Work,
+    /// Nothing for a read, which nobody has to wait for when leaving.
+    after: Option<(Option<String>, After)>,
+    repaint: Repaint,
+}
+
+struct Done {
+    number: u64,
+    key: Option<String>,
+    after: After,
+    result: Result<Option<EncryptedFile>, String>,
+}
+
+/// The newest write asked for under a key. Kept until the window has taken in its result.
+struct Newest {
+    number: u64,
+    /// Nothing for a removal.
+    value: Option<Zeroizing<String>>,
+    /// A removal whose login already says it has no secret.
+    quiet: bool,
+}
+
+#[derive(Default)]
+struct State {
+    waiting: usize,
+    newest: HashMap<String, Newest>,
+    done: VecDeque<Done>,
+}
+
+#[derive(Default)]
+struct Shared {
+    state: Mutex<State>,
+    idle: Condvar,
+}
+
+impl Shared {
+    fn run(&self, job: Job) {
+        let result = std::panic::catch_unwind(AssertUnwindSafe(|| job.work.run()))
+            .unwrap_or_else(|_| {
+                Err(SecretError::Unavailable(
+                    "it stopped unexpectedly".to_string(),
+                ))
+            })
+            .map_err(|e| e.to_string());
+        if let Some((key, after)) = job.after {
+            let mut state = self.state.lock().unwrap();
+            state.done.push_back(Done {
+                number: job.number,
+                key,
+                after,
+                result,
+            });
+            state.waiting -= 1;
+            if state.waiting == 0 {
+                self.idle.notify_all();
+            }
+        }
+        (job.repaint)();
+    }
+}
+
+#[derive(Default)]
+pub(super) struct SavedSecrets {
+    jobs: Option<mpsc::Sender<Job>>,
+    shared: Arc<Shared>,
+    sent: u64,
+    /// The newest write when waiting for the store ran out of time. It isn't waited for again.
+    gave_up: u64,
+    /// Off, each frame of a test waits for the store, so a test can look straight after it.
+    #[cfg(test)]
+    pub(super) in_background: bool,
+}
+
+impl SavedSecrets {
+    fn send(&mut self, work: Work, after: Option<(Option<String>, After)>, repaint: Repaint) {
+        self.sent += 1;
+        if let Some((key, after)) = &after {
+            let mut state = self.shared.state.lock().unwrap();
+            state.waiting += 1;
+            if let Some(key) = key {
+                let value = match &work {
+                    Work::Set(_, _, value) => Some(value.clone()),
+                    _ => None,
+                };
+                let newest = Newest {
+                    number: self.sent,
+                    value,
+                    quiet: matches!(after, After::Nothing),
+                };
+                state.newest.insert(key.clone(), newest);
+            }
+        }
+        let job = Job {
+            number: self.sent,
+            work,
+            after,
+            repaint,
+        };
+        let shared = &self.shared;
+        let jobs = self.jobs.get_or_insert_with(|| {
+            let (tx, rx) = mpsc::channel::<Job>();
+            let shared = shared.clone();
+            // It finishes what it was given before it ends.
+            std::thread::Builder::new()
+                .name("saved-secrets".into())
+                .spawn(move || rx.into_iter().for_each(|job| shared.run(job)))
+                .expect("could not start the thread that saves passwords");
+            tx
+        });
+        jobs.send(job)
+            .expect("the thread that saves passwords outlives its sender");
+    }
+
+    /// True while a new secret for this key is on its way to the store.
+    pub(super) fn saving(&self, key: &str) -> bool {
+        let state = self.shared.state.lock().unwrap();
+        state.newest.get(key).is_some_and(|n| n.value.is_some())
+    }
+
+    pub(super) fn busy(&self) -> bool {
+        self.shared.state.lock().unwrap().waiting > 0
+    }
+
+    /// Whether something is still being saved that has not been given up on.
+    pub(super) fn pending(&self) -> bool {
+        self.sent > self.gave_up && self.busy()
+    }
+
+    /// Waits for every write asked for so far. False when time ran out.
+    fn wait(&self, deadline: Instant) -> bool {
+        let state = self.shared.state.lock().unwrap();
+        let limit = deadline.saturating_duration_since(Instant::now());
+        let (state, _) = self
+            .shared
+            .idle
+            .wait_timeout_while(state, limit, |s| s.waiting > 0)
+            .unwrap();
+        state.waiting == 0
+    }
+
+    #[cfg(test)]
+    pub(super) fn wait_for_test(&self) {
+        assert!(self.wait(Instant::now() + Duration::from_secs(20)));
+    }
+
+    /// The next result, and the write asked for since under the same key, if any.
+    fn next_done(&self) -> Option<(Done, Option<Newer>)> {
+        let mut state = self.shared.state.lock().unwrap();
+        let done = state.done.pop_front()?;
+        let mut newer = None;
+        if let Some(key) = &done.key {
+            match state.newest.get(key) {
+                Some(n) if n.number > done.number => newer = Some(Newer { quiet: n.quiet }),
+                _ => {
+                    state.newest.remove(key);
+                }
+            }
+        }
+        Some((done, newer))
+    }
+}
+
+struct Newer {
+    /// A removal whose login already says it has no secret.
+    quiet: bool,
+}
+
+impl App {
+    fn repaint_or_nothing(&self) -> Repaint {
+        self.repaint.clone().unwrap_or_else(|| Arc::new(|| {}))
+    }
+
+    /// Looks a secret up in the store, holding no lock another session or the window needs.
+    /// One still being saved is found, and one still being removed is not.
+    pub(super) fn secret_lookup(&self, key: String) -> crate::pane::PasswordLookup {
+        let vault = self.vault.clone();
+        let shared = self.secrets.shared.clone();
+        Arc::new(move || {
+            let store = vault.lock().unwrap().opened()?;
+            let newest = shared
+                .state
+                .lock()
+                .unwrap()
+                .newest
+                .get(&key)
+                .map(|n| n.value.clone());
+            newest.unwrap_or_else(|| store.get(&key))
+        })
+    }
+
+    /// Asks for a secret to be stored. The vault must be open.
+    pub(super) fn store_secret(&mut self, key: String, value: Zeroizing<String>, after: After) {
+        let Some(store) = self.vault.lock().unwrap().opened() else {
+            return;
+        };
+        let repaint = self.repaint_or_nothing();
+        let work = Work::Set(store, key.clone(), value);
+        self.secrets.send(work, Some((Some(key), after)), repaint);
+    }
+
+    fn remove_secret(&mut self, key: String, after: After) {
+        let Some(store) = self.vault.lock().unwrap().opened() else {
+            // Removed once saved passwords are unlocked.
+            if !self.stale_key_passphrases.contains(&key) {
+                self.stale_key_passphrases.push(key);
+            }
+            return;
+        };
+        let repaint = self.repaint_or_nothing();
+        let work = Work::Remove(store, key.clone());
+        self.secrets.send(work, Some((Some(key), after)), repaint);
+    }
+
+    /// Removes a secret its login no longer uses.
+    pub(super) fn drop_secret(&mut self, key: String) {
+        self.remove_secret(key, After::Nothing);
+    }
+
+    /// Removes a login's saved password or key passphrase. The vault must be open.
+    pub(super) fn forget_secret(&mut self, what: ThenForget) {
+        let (ThenForget::Password(id) | ThenForget::KeyPassphrase(id)) = what;
+        let Some(identity) = self.config.identity(id) else {
+            return;
+        };
+        let key = match what {
+            ThenForget::Password(_) => identity.secret_key(),
+            ThenForget::KeyPassphrase(_) => {
+                crate::key_passphrases::forget(&identity.key_file);
+                identity.key_passphrase_secret_key()
+            }
+        };
+        self.remove_secret(key, After::Forgot(what));
+    }
+
+    /// Removes what could not be removed while locked. Every way of opening saved passwords
+    /// does this, before anything new is saved under the same names.
+    pub(super) fn remove_leftover_secrets(&mut self) {
+        for key in std::mem::take(&mut self.stale_key_passphrases) {
+            self.drop_secret(key);
+        }
+        self.remove_unused_key_passphrases();
+    }
+
+    /// A key passphrase stays in the vault only while its login still uses it. One can be
+    /// left behind when the key file changed while locked and the app quit before an unlock.
+    fn remove_unused_key_passphrases(&mut self) {
+        let Some(store) = self.vault.lock().unwrap().opened() else {
+            return;
+        };
+        let unused: Vec<String> = self
+            .config
+            .identities
+            .iter()
+            .filter(|i| !i.has_key_passphrase)
+            .map(|i| i.key_passphrase_secret_key())
+            .filter(|key| !self.secrets.saving(key))
+            .collect();
+        let repaint = self.repaint_or_nothing();
+        let work = Work::RemoveIfThere(store, unused);
+        self.secrets
+            .send(work, Some((None, After::Nothing)), repaint);
+    }
+
+    /// Opens the encrypted file in its turn, so it holds what was still being saved to it.
+    pub(super) fn open_secrets_file(
+        &mut self,
+        passphrase: Zeroizing<String>,
+        repaint: Repaint,
+    ) -> mpsc::Receiver<Result<EncryptedFile, SecretError>> {
+        let file = self.vault.lock().unwrap().file().to_path_buf();
+        let (tx, rx) = mpsc::channel();
+        self.secrets
+            .send(Work::Open(file, passphrase, tx), None, repaint);
+        rx
+    }
+
+    pub(super) fn apply_new_passphrase(&mut self, opened: EncryptedFile, new: NewPassphrase) {
+        let repaint = self.repaint_or_nothing();
+        let work = Work::ChangePassphrase(self.vault.clone(), Box::new((opened, new)));
+        self.secrets
+            .send(work, Some((None, After::PassphraseChanged)), repaint);
+    }
+
+    /// Takes in how the writes went.
+    pub(super) fn check_secrets(&mut self) {
+        while let Some((done, newer)) = self.secrets.next_done() {
+            match done.after {
+                After::Password { login, imported } => {
+                    self.password_saved(login, imported, done.key, newer, done.result.err())
+                }
+                After::KeyPassphrase { login, key_file } => {
+                    self.key_passphrase_saved(login, &key_file, done.key, newer, done.result.err())
+                }
+                After::Forgot(what) => self.secret_forgotten(what, done.result.err()),
+                After::PassphraseChanged => self.passphrase_changed(done.result),
+                After::Nothing => {}
+            }
+        }
+    }
+
+    fn password_saved(
+        &mut self,
+        login: Id,
+        imported: bool,
+        key: Option<String>,
+        newer: Option<Newer>,
+        error: Option<String>,
+    ) {
+        if imported {
+            self.imported_passwords.saving -= 1;
+        }
+        if let Some(e) = error {
+            let what = if imported { "a" } else { "the" };
+            self.error = Some(format!("Could not save {what} password: {e}"));
+            return;
+        }
+        if newer.as_ref().is_some_and(|n| n.quiet) {
+            return;
+        }
+        let Some(entry) = self.config.identity_mut(login) else {
+            // Its login was removed meanwhile.
+            if let (Some(key), None) = (key, newer) {
+                self.drop_secret(key);
+            }
+            return;
+        };
+        entry.has_password = true;
+        self.dirty = true;
+        if imported {
+            self.imported_passwords.saved += 1;
+        } else {
+            self.info = Some("Saved the login for this session.".to_string());
+        }
+    }
+
+    fn key_passphrase_saved(
+        &mut self,
+        login: Id,
+        key_file: &str,
+        key: Option<String>,
+        newer: Option<Newer>,
+        error: Option<String>,
+    ) {
+        if let Some(e) = error {
+            self.error = Some(format!("Could not save the passphrase: {e}"));
+            return;
+        }
+        if newer.as_ref().is_some_and(|n| n.quiet) {
+            return;
+        }
+        match self.config.identity_mut(login) {
+            Some(entry) if entry.key_file == key_file => entry.has_key_passphrase = true,
+            _ => {
+                // Its login was removed or given another key file meanwhile.
+                if let (Some(key), None) = (key, newer) {
+                    self.drop_secret(key);
+                }
+                return;
+            }
+        }
+        self.dirty = true;
+        self.info = Some("Saved the key passphrase for this login.".to_string());
+    }
+
+    fn secret_forgotten(&mut self, what: ThenForget, error: Option<String>) {
+        if let Some(e) = error {
+            self.error = Some(format!("Could not remove the saved secret: {e}"));
+            return;
+        }
+        // One saved since says so again once it is stored.
+        let (ThenForget::Password(id) | ThenForget::KeyPassphrase(id)) = what;
+        if let Some(login) = self.config.identity_mut(id) {
+            match what {
+                ThenForget::Password(_) => login.has_password = false,
+                ThenForget::KeyPassphrase(_) => login.has_key_passphrase = false,
+            }
+            self.dirty = true;
+        }
+    }
+
+    fn passphrase_changed(&mut self, result: Result<Option<EncryptedFile>, String>) {
+        let result = result.map(|opened| {
+            if let Some(opened) = opened {
+                self.vault.lock().unwrap().unlock_with(opened);
+                self.remove_leftover_secrets();
+            }
+        });
+        let dialog = self.change_passphrase.as_mut().filter(|c| c.applying);
+        match result {
+            Ok(()) => {
+                if let Some(change) = dialog {
+                    change.applying = false;
+                    change.done = true;
+                }
+                self.info = Some("The passphrase for saved passwords was changed.".to_string());
+            }
+            Err(e) => match dialog {
+                Some(change) => {
+                    change.applying = false;
+                    change.error = Some(e);
+                }
+                None => self.error = Some(format!("Could not change the passphrase: {e}")),
+            },
+        }
+    }
+
+    /// Waits for what is still being saved, for when the program is about to stop. A store
+    /// that never answers does not keep it from stopping.
+    pub(super) fn finish_secrets(&mut self, deadline: Instant) {
+        if self.secrets.sent > self.secrets.gave_up {
+            // Taking in a result can ask for a removal.
+            while self.secrets.busy() {
+                if !self.secrets.wait(deadline) {
+                    self.secrets.gave_up = self.secrets.sent;
+                    break;
+                }
+                self.check_secrets();
+            }
+        }
+        self.check_secrets();
+    }
+}

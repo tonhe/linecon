@@ -1,6 +1,7 @@
 # Status
 
 ## Done
+- Importing or exporting a file on a network drive that has stopped answering no longer freezes the window (#864). Each import, export and drop has its own thread, so one stuck file doesn't hold up the others. Two exports to the same file are written in the order they were asked for. Quitting waits for an export that is still being written, and after half a second a dialog names the file and offers Cancel and Quit anyway. If the export fails, linecon stays open and says so. If you change folder in the file browser before the drive has answered for a dropped file, the file isn't uploaded and linecon asks you to drop it again.
 - Telnet and telnet-over-TLS sessions can sign in by themselves (#708). Turn on "Sign in automatically" in the session's Connection settings and linecon sends the saved login's user name when a prompt like `login:` or `Username:` ends a line, then its saved password when `Password:` does. The prompt texts are editable, one per line, and the wait for each prompt is 10 seconds by default. The password goes out once per connection and only after its prompt was seen: a repeated prompt after a failed login, a prompt that never comes, or the user typing first leaves the sign-in to the user. When the device asks again after the password went out, linecon takes it as refused and an automatic reconnect does not try again. Off by default; the password comes from the same saved-password store as SSH.
 - Two windows on the same encrypted passwords file no longer drop each other's saved passwords: each save, and a change of passphrase, re-reads the file under a lock and applies only its own change. If the file was given a new passphrase meanwhile, the save is refused and says so (#660).
 - The Edit menu now reads Copy, Paste, Select All, Find… (the old View > Search Scrollback, same shortcut), then the clear items. Select All is also a menu item and not only in the right-click menu (#136).
@@ -45,6 +46,9 @@
 - Session logs: on by default, as text without escape codes or as raw bytes, with a file name template, line
   stamps, connect and disconnect lines, daily, hourly or size rotation, and Log Session on an open tab. The Log
   folder field shows the real folder, has Browse and Open buttons, and says when the folder will not work.
+  Logs are written on their own thread, so a log drive that stops answering holds up neither the session nor the
+  window. Up to 16 MB per session is kept until the drive answers. Past that, output is left out of the log, and
+  the tab and the log both say how much is missing. Quitting waits up to 10 seconds for logs to finish.
 - Session tree with inheritance and provenance, config persistence, portable mode. Rows copy, paste and duplicate
   (Ctrl+C / Ctrl+V or right-click). New sessions go beside the selected one and can pick or make their login.
   Deleting a login that sessions use, or that has a saved password, asks first and says how many are affected.
@@ -87,6 +91,12 @@
   passphrase" on the login form removes it, as do changing the login's key file and deleting the login (#313).
   Forget pressed while saved passwords are locked asks for the passphrase and then removes the password or key
   passphrase. A key passphrase that no login uses any more is removed the next time saved passwords are unlocked.
+- The window keeps drawing, and other sessions carry on, while the keychain or the encrypted passwords file is slow to
+  answer. Passwords are saved and removed in the background, in the order asked for (#852).
+- Quitting, and restarting after an update, wait until the settings and saved passwords are stored. The window keeps
+  drawing meanwhile. After half a second a dialog says what linecon0 is waiting for and offers Cancel and Quit anyway.
+  Once linecon0 is stopping, it gives the disk and the password store about 10 seconds. Try again and Save a copy in
+  the "could not be saved" question run in the background too (#871).
 
 - Jump hosts through PuTTY's SSH proxy, with each hop's legacy settings, port forwards (local, remote,
   dynamic) and ssh-agent login, tested against the Docker server. Changed host keys block. New hosts can be trusted
@@ -221,6 +231,7 @@
 - Opening an SSH session or converting a key no longer stalls the other open sessions for seconds on a machine with a large temp folder. The random pool PuTTY builds for SSH is now built once per run, on the first SSH connect or key conversion, not again each time the last SSH session closes (#536).
 - Saving or forgetting a host key no longer stalls the window or the other open sessions while another copy of linecon holds the known hosts file. The connection whose key is being saved goes on once it is saved (#794).
 - A settings folder on a drive that has stopped answering no longer freezes the window while agent access is on or being turned on or off. An agent's call still waits until it is in the log before it is carried out, and it is refused if access was taken away while it waited. Quitting waits up to 2 seconds for the log to be finished and the token file removed (#870).
+- Opening the log folder, the themes folder or the agent log no longer freezes the window when its drive has stopped answering, and neither does choosing a key file. The folder opens once the drive answers, and asking again before then says linecon is still waiting (#869).
 - On Linux and macOS the first SSH connect or key conversion in a run no longer pauses every open session for seconds when /tmp holds many files. The random pool now takes its seed from the operating system's random source and no longer lists /tmp and the process table for extra entropy (#668).
 - On Linux each SSH connection no longer leaves about 153 bytes of memory behind. The system's Kerberos library now stays open after the first SSH connection instead of being opened and closed for each one (#805).
 - Converting an OpenSSH key runs on the thread every session shares, so a key that is slow to decrypt (one saved with a high round count, such as `ssh-keygen -a 500`) pauses the other open sessions until it is done. Loading a slow .ppk key at login does the same (#620).
