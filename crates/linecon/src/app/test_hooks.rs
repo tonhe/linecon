@@ -422,6 +422,11 @@ impl App {
     }
 
     /// Everything the focused pane has sent to its device.
+    pub fn forget_focused_sent_for_test(&mut self) {
+        let id = self.focused_pane().unwrap();
+        self.panes[&id].pane.shared.sent.lock().unwrap().clear();
+    }
+
     pub fn focused_sent_for_test(&self) -> Vec<u8> {
         let id = self.focused_pane().expect("a focused pane");
         self.panes[&id].pane.shared.sent.lock().unwrap().clone()

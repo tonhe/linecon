@@ -23296,3 +23296,124 @@ fn quitting_finishes_the_agent_files_and_does_not_wait_forever() {
     let (mut h, _host, _) = live_agent_pane();
     acts_while_agent_files_stall(&mut h, |h| h.state_mut().save_before_exit());
 }
+
+/// Makes an agent's call while the disk with the log is stuck, runs `meanwhile`, lets the
+/// disk answer and gives what the agent was told.
+fn agent_call_held_by_the_disk(
+    h: &mut Harness<'static, App>,
+    host: &std::sync::Arc<dyn crate::mcp::Host>,
+    name: &'static str,
+    arguments: serde_json::Value,
+    meanwhile: impl FnOnce(&mut Harness<App>),
+) -> (bool, String) {
+    let (answered, answer) = std::sync::mpsc::channel();
+    acts_while_agent_files_stall(h, |h| {
+        let agent = host.clone();
+        std::thread::spawn(move || {
+            let _ = answered.send(agent_call(agent.as_ref(), name, arguments));
+        });
+        // The call has to wait for the log before access changes.
+        std::thread::sleep(std::time::Duration::from_millis(300));
+        assert!(answer.try_recv().is_err(), "the call did not wait");
+        meanwhile(h);
+    });
+    let told = answer
+        .recv_timeout(std::time::Duration::from_secs(10))
+        .expect("the agent was never answered");
+    h.run_steps(3);
+    told
+}
+
+fn agent_access_off_and_on(h: &mut Harness<App>, access: crate::mcp::Access) {
+    h.state_mut().config.mcp_enabled = false;
+    h.run_steps(3);
+    h.state_mut().config.mcp_enabled = true;
+    h.run_steps(3);
+    h.state_mut().set_focused_agent_access(access);
+    h.run_steps(3);
+}
+
+/// Access given again is for what the agent asks from then on. A call that began before it
+/// was taken away is refused (#870).
+#[test]
+fn a_call_from_before_agent_access_was_turned_off_is_refused() {
+    use crate::mcp::Access;
+    use serde_json::json;
+    let (mut h, host, id) = live_agent_pane();
+    for (access, name, arguments) in [
+        (
+            Access::Control,
+            "send_text",
+            json!({ "session": id, "text": "reload\n" }),
+        ),
+        (
+            Access::Ask,
+            "send_text",
+            json!({ "session": id, "text": "reload\n" }),
+        ),
+        (Access::Read, "read_screen", json!({ "session": id })),
+    ] {
+        h.state_mut().set_focused_agent_access(access);
+        h.run_steps(3);
+        let (error, text) =
+            agent_call_held_by_the_disk(&mut h, &host, name, arguments.clone(), |h| {
+                agent_access_off_and_on(h, access);
+            });
+        let sent = h.state().focused_sent_for_test();
+        assert!(sent.is_empty(), "{access:?}: the device got {sent:?}");
+        assert!(error, "{access:?}: {text}");
+        assert!(h
+            .query_by_label("An agent wants to send this to core-sw1")
+            .is_none());
+        // What it asks now is allowed.
+        let (error, text) = agent_call(host.as_ref(), name, arguments);
+        assert!(!error, "{access:?}: {text}");
+        h.run_steps(3);
+        if access == Access::Control {
+            assert_eq!(h.state().focused_sent_for_test(), b"reload\r");
+            h.state_mut().forget_focused_sent_for_test();
+        } else if access == Access::Ask {
+            h.get_by_label_contains("Deny").click();
+            h.run_steps(3);
+        }
+    }
+}
+
+/// The same when only this pane's access was taken away and given again (#870).
+#[test]
+fn a_call_from_before_a_pane_was_taken_from_the_agent_is_refused() {
+    use crate::mcp::Access;
+    use serde_json::json;
+    let (mut h, host, id) = live_agent_pane();
+    h.state_mut().set_focused_agent_access(Access::Control);
+    h.run_steps(3);
+    let arguments = json!({ "session": id, "text": "reload\n" });
+    let (error, text) = agent_call_held_by_the_disk(&mut h, &host, "send_text", arguments, |h| {
+        for access in [Access::Read, Access::Control] {
+            h.state_mut().set_focused_agent_access(access);
+            h.run_steps(3);
+        }
+    });
+    let sent = h.state().focused_sent_for_test();
+    assert!(sent.is_empty(), "the device got {sent:?}");
+    assert!(error, "{text}");
+}
+
+/// Input that was waiting for the window when access went off is dropped (#870).
+#[test]
+fn turning_agent_access_off_drops_waiting_input() {
+    use crate::mcp::Access;
+    use serde_json::json;
+    let (mut h, host, id) = live_agent_pane();
+    h.state_mut().set_focused_agent_access(Access::Control);
+    h.run_steps(3);
+    agent_call(
+        host.as_ref(),
+        "send_text",
+        json!({ "session": id, "text": "reload\n" }),
+    );
+    // No frame has run since, so the text is still waiting.
+    agent_access_off_and_on(&mut h, Access::Control);
+    let sent = h.state().focused_sent_for_test();
+    assert!(sent.is_empty(), "the device got {sent:?}");
+}

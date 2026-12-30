@@ -58,6 +58,9 @@ pub struct PaneInfo {
     pub waiting_for_user: bool,
 }
 
+/// What a call gets for a session it can't use.
+pub(crate) const NO_ACCESS: &str = "No such session, or the user has not granted access to it.";
+
 /// What the server can see of the window. Implementations report every pane,
 /// and access is enforced here so one place decides.
 pub trait Host: Send + Sync {
@@ -65,7 +68,8 @@ pub trait Host: Send + Sync {
     fn note(&self, _entry: Value) {}
     fn panes(&self) -> Vec<PaneInfo>;
     fn read_screen(&self, id: u64, scrollback: usize) -> Option<String>;
-    fn queue_input(&self, id: u64, data: Vec<u8>);
+    /// Sends input to a session. False when the agent's access ended before it could be sent.
+    fn queue_input(&self, id: u64, data: Vec<u8>) -> bool;
     /// Asks a person to approve input. Returns the proposal's id.
     fn propose_input(&self, id: u64, text: String) -> Result<u64, String>;
     /// `pending`, `sent`, `sent_edited`, `denied` or `expired`.
@@ -148,7 +152,6 @@ fn call_tool(host: &dyn Host, params: &Value) -> Value {
     let session = arguments.get("session").and_then(Value::as_u64);
     // One message for "does not exist" and "no access", so an agent cannot
     // discover sessions it was not given.
-    const NO_ACCESS: &str = "No such session, or the user has not granted access to it.";
     match params.get("name").and_then(Value::as_str) {
         Some("list_sessions") => {
             host.note(json!({ "event": "list_sessions" }));
@@ -237,7 +240,9 @@ fn call_tool(host: &dyn Host, params: &Value) -> Value {
             // A terminal's Enter is a carriage return.
             let data = text.replace("\r\n", "\r").replace('\n', "\r").into_bytes();
             let sent = data.len();
-            host.queue_input(id, data);
+            if !host.queue_input(id, data) {
+                return tool_error(NO_ACCESS);
+            }
             tool_text(format!("Sent {sent} bytes."))
         }
         Some("get_proposal") => {
@@ -639,8 +644,9 @@ mod tests {
         fn read_screen(&self, id: u64, scrollback: usize) -> Option<String> {
             Some(format!("screen {id} +{scrollback}"))
         }
-        fn queue_input(&self, id: u64, data: Vec<u8>) {
+        fn queue_input(&self, id: u64, data: Vec<u8>) -> bool {
             self.sent.lock().unwrap().push((id, data));
+            true
         }
         fn propose_input(&self, id: u64, text: String) -> Result<u64, String> {
             self.proposed.lock().unwrap().push((id, text));

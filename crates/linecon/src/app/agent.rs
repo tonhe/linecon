@@ -7,6 +7,9 @@ use std::sync::mpsc::TryRecvError;
 pub(super) struct AgentPane {
     pub(super) info: PaneInfo,
     pub(super) shared: Arc<crate::pane::PaneShared>,
+    /// Changes when access to the pane is taken away or lowered, so a call that began before
+    /// that is not carried out under access given later. `AgentView::update` sets it.
+    pub(super) grant: u64,
 }
 
 #[derive(Clone)]
@@ -40,6 +43,7 @@ pub(super) struct Proposals {
 #[derive(Default)]
 pub(super) struct AgentView {
     pub(super) panes: Mutex<Vec<AgentPane>>,
+    last_grant: std::sync::atomic::AtomicU64,
     pub(super) input: Mutex<Vec<(u64, Vec<u8>)>>,
     pub(super) proposals: Mutex<Proposals>,
     pub(super) wake: Mutex<Option<Box<dyn Fn() + Send>>>,
@@ -120,6 +124,13 @@ fn at_secret_prompt(screen: &str) -> bool {
     .any(|end| line.ends_with(end))
 }
 
+fn grant_in(panes: &[AgentPane], id: u64) -> Option<u64> {
+    panes
+        .iter()
+        .find(|p| p.info.id == id && p.info.access != Access::None)
+        .map(|p| p.grant)
+}
+
 impl AgentView {
     /// Adds what the window did to the log, without waiting for the disk.
     pub(super) fn record(&self, entry: serde_json::Value) {
@@ -152,8 +163,39 @@ impl AgentView {
             .unwrap_or_default()
     }
 
-    pub(super) fn update(&self, panes: Vec<AgentPane>) {
-        *self.panes.lock().unwrap() = panes;
+    pub(super) fn update(&self, mut panes: Vec<AgentPane>) {
+        let mut shown = self.panes.lock().unwrap();
+        for pane in &mut panes {
+            let before = shown.iter().find(|p| p.info.id == pane.info.id);
+            pane.grant = match before {
+                Some(before) if pane.info.access >= before.info.access => before.grant,
+                _ => {
+                    let last = &self.last_grant;
+                    last.fetch_add(1, std::sync::atomic::Ordering::SeqCst) + 1
+                }
+            };
+        }
+        *shown = panes;
+    }
+
+    /// Hides every pane and drops the input that waits for the window.
+    fn withdraw(&self) {
+        self.update(Vec::new());
+        self.input.lock().unwrap().clear();
+        self.expire_proposals(|_| false);
+    }
+
+    /// The access a call to this pane starts with. The call can wait long for the log, so it
+    /// checks this again before it does anything.
+    fn grant(&self, id: u64) -> Option<u64> {
+        grant_in(&self.panes.lock().unwrap(), id)
+    }
+
+    /// Notes that a call already in the log was not carried out.
+    fn record_withdrawn(&self, event: &str, id: u64) {
+        self.record(serde_json::json!({
+            "event": event, "session": id, "refused": "access withdrawn",
+        }));
     }
 
     pub(super) fn take_input(&self) -> Vec<(u64, Vec<u8>)> {
@@ -237,6 +279,7 @@ impl Host for AgentView {
     }
 
     fn read_screen(&self, id: u64, scrollback: usize) -> Option<String> {
+        let grant = self.grant(id);
         self.record_call(serde_json::json!({
             "event": "read_screen",
             "session": id,
@@ -244,12 +287,18 @@ impl Host for AgentView {
             "scrollback": scrollback,
         }));
         let panes = self.panes.lock().unwrap();
+        if grant.is_none() || grant_in(&panes, id) != grant {
+            drop(panes);
+            self.record_withdrawn("read_screen", id);
+            return None;
+        }
         let pane = panes.iter().find(|p| p.info.id == id)?;
         let core = pane.shared.core.lock().unwrap();
         Some(core.text_with_scrollback(scrollback))
     }
 
-    fn queue_input(&self, id: u64, data: Vec<u8>) {
+    fn queue_input(&self, id: u64, data: Vec<u8>) -> bool {
+        let grant = self.grant(id);
         self.record_call(serde_json::json!({
             "event": "send_text",
             "session": id,
@@ -260,13 +309,23 @@ impl Host for AgentView {
                 String::from_utf8_lossy(&data).into_owned()
             },
         }));
+        // Held while the input is queued, so access can't be withdrawn in between.
+        let panes = self.panes.lock().unwrap();
+        if grant.is_none() || grant_in(&panes, id) != grant {
+            drop(panes);
+            self.record_withdrawn("send_text", id);
+            return false;
+        }
         self.input.lock().unwrap().push((id, data));
+        drop(panes);
         if let Some(wake) = self.wake.lock().unwrap().as_ref() {
             wake();
         }
+        true
     }
 
     fn propose_input(&self, id: u64, text: String) -> Result<u64, String> {
+        let grant = self.grant(id);
         let pane_name = self.pane_name(id);
         let text_for_log = if self.pane_wants_secret(id) {
             "<redacted>".to_string()
@@ -312,6 +371,17 @@ impl Host for AgentView {
             "text": text_for_log,
             "proposal": proposal,
         }));
+        if grant.is_none() || self.grant(id) != grant {
+            let mut proposals = self.proposals.lock().unwrap();
+            let asked = proposals.list.iter_mut().find(|p| p.id == proposal);
+            // One a person answered before access went stands.
+            if let Some(asked) = asked.filter(|p| matches!(p.status, "pending" | "expired")) {
+                asked.status = "expired";
+                drop(proposals);
+                self.record_withdrawn("propose", id);
+                return Err(crate::mcp::NO_ACCESS.to_string());
+            }
+        }
         if let Some(wake) = self.wake.lock().unwrap().as_ref() {
             wake();
         }
@@ -518,6 +588,7 @@ impl App {
                     waiting_for_user: entry.pane.shared.pending.lock().unwrap().is_some(),
                 },
                 shared: entry.pane.shared.clone(),
+                grant: 0,
             })
             .collect();
         self.agent_view.update(panes);
@@ -540,8 +611,7 @@ impl App {
     /// Hides every pane from agents. Turning access back on must not hand a pane its old
     /// access again.
     fn withdraw_agent_access(&mut self) {
-        self.agent_view.update(Vec::new());
-        self.agent_view.expire_proposals(|_| false);
+        self.agent_view.withdraw();
         for entry in self.panes.values_mut() {
             entry.agent = Access::None;
         }
