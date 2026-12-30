@@ -1751,6 +1751,46 @@ fn file_browser_moves_files_against_the_legacy_server() {
     std::fs::remove_dir_all(dir).unwrap();
 }
 
+/// A file that reached the device after the folder was listed is not replaced unasked, and
+/// the answer goes to the folder the question was about.
+#[test]
+fn an_upload_asks_before_replacing_a_file_that_arrived_after_the_listing() {
+    let Some(server) = FilesServer::start("arrived") else {
+        return;
+    };
+    let mut pane = server.browser();
+    let on_device = |command: &str| {
+        let out = std::process::Command::new("docker")
+            .args(["exec", &server.name, "su", "lab", "-c", command])
+            .output()
+            .unwrap();
+        assert!(out.status.success(), "{command}: {out:?}");
+        String::from_utf8(out.stdout).unwrap()
+    };
+    on_device("mkdir /home/lab/other; printf theirs > /home/lab/late.txt");
+
+    let dir = std::env::temp_dir().join(format!("linecon-late-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let local = dir.join("late.txt");
+    std::fs::write(&local, "ours").unwrap();
+    assert!(!pane.would_overwrite(&local), "the listing is not old");
+    pane.upload(&local);
+    browser_settles(&mut pane);
+    assert_eq!(on_device("cat /home/lab/late.txt"), "theirs");
+
+    // The panel asks, and the answer still means the first folder from another one.
+    pane.ask_about_held_uploads();
+    let asked = pane.confirm_overwrite.take().expect("no question");
+    assert!(pane.would_overwrite(&local), "the list was not read again");
+    pane.list("/home/lab/other");
+    browser_settles(&mut pane);
+    pane.replace(asked);
+    browser_settles(&mut pane);
+    assert_eq!(on_device("cat /home/lab/late.txt"), "ours");
+    assert_eq!(on_device("ls /home/lab/other"), "");
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
 /// Access set in the window is what the agent server enforces, and it is off
 /// until granted.
 #[test]
@@ -13733,6 +13773,38 @@ fn a_file_dropped_during_a_delete_question_gets_a_notice() {
             .is_some(),
         "the panel gave no notice"
     );
+}
+
+/// Uploads the device already had files for are asked about one after the other, and wait
+/// for a question that is already open.
+#[test]
+fn held_uploads_are_asked_about_one_by_one() {
+    use crate::sftp_pane::{Replacement, SftpPane};
+    let mut s = sample();
+    s.app
+        .add_demo_tab("core-sw1", Some(s.core_sw), SHOW_VERSION);
+    let mut pane = SftpPane::demo("/home/netops", Vec::new());
+    pane.ask_delete("old.txt", false);
+    pane.state.lock().unwrap().would_replace = ["a.txt", "b.txt"]
+        .map(|name| Replacement {
+            local: name.into(),
+            remote: format!("/home/netops/{name}"),
+        })
+        .to_vec();
+    let mut h = harness(s.app);
+    h.run_steps(2);
+    h.state_mut().demo_files(pane);
+    h.run_steps(4);
+    assert!(h.query_by_label_contains("Replace").is_none());
+    for name in ["a.txt", "b.txt"] {
+        h.get_by_label("Keep").click();
+        h.run_steps(4);
+        h.get_by_label(&format!("Replace {name} on the device?"));
+    }
+    h.get_by_label("Replace").click();
+    h.run_steps(4);
+    assert!(h.query_by_label_contains("Replace").is_none());
+    assert!(h.state().files_pane_busy(), "Replace started no upload");
 }
 
 /// Upload during a delete question neither replaces the question nor uploads, and says so.

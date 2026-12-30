@@ -282,6 +282,7 @@ pub(super) fn files_body(ui: &mut Ui, pane: super::PaneId, sftp: &mut SftpPane, 
         }
     }
 
+    sftp.ask_about_held_uploads();
     // The forms sit below the list, so opening one never moves a row from under the pointer.
     let any_form = sftp.new_folder.is_some()
         || sftp.renaming.is_some()
@@ -644,15 +645,16 @@ fn files_forms(
             }
         });
     }
-    if let Some(local) = sftp.confirm_overwrite.clone() {
-        let name = local
+    if let Some(replacement) = sftp.confirm_overwrite.clone() {
+        let name = replacement
+            .local
             .file_name()
             .and_then(|n| n.to_str())
             .unwrap_or("this file");
         ui.label(RichText::new(format!("Replace {name} on the device?")).color(chrome.warning));
         ui.horizontal(|ui| {
             if ui.button("Replace").clicked() {
-                sftp.upload(&local);
+                sftp.replace(replacement);
                 sftp.confirm_overwrite = None;
             }
             if ui.button("Keep").clicked() {
