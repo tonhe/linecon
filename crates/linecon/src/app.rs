@@ -26,6 +26,7 @@ use linecon_engine::HostKeyVerdict;
 use zeroize::Zeroizing;
 
 use crate::keys;
+use crate::log_writer::LogWriter;
 use crate::mcp::{Access, Host, McpServer, PaneInfo};
 use crate::pane::{Pane, PaneSpec, Pending, Refusal, Repaint, Status};
 use crate::sftp_pane::{Question, SftpPane};
@@ -552,6 +553,8 @@ pub(crate) enum Command {
 }
 
 const SAVE_RETRY: Duration = Duration::from_secs(5);
+/// How long quitting waits for the disk, for the settings and the session logs together.
+const EXIT_WAIT: Duration = Duration::from_secs(10);
 /// How often a window that could not take the settings asks again.
 const LOCK_RECHECK: Duration = Duration::from_secs(3);
 /// A taken lock is asked for this many times, this far apart, before another window is believed to hold it.
@@ -657,6 +660,8 @@ pub struct App {
     /// The clock time of the first save that failed since one worked, as `14:02`.
     unsaved_since: Option<String>,
     saver: saver::Saver,
+    /// Logs of closed tabs that may still be writing.
+    closing_logs: Vec<LogWriter>,
     /// Held for as long as this window owns the config folder.
     _instance_lock: Option<InstanceLock>,
     /// Another window owns the settings, so this one cannot save.
@@ -1215,6 +1220,7 @@ impl App {
             last_failed_save: None,
             unsaved_since: None,
             saver: saver::Saver::default(),
+            closing_logs: Vec::new(),
             _instance_lock: instance_lock.flatten(),
             held_elsewhere,
             reload_waiting: false,
@@ -1536,9 +1542,33 @@ impl App {
         }
     }
 
+    /// Takes in how logs started by hand went, and the logs of tabs that are gone.
+    fn check_logs(&mut self) {
+        for entry in self.panes.values() {
+            match entry.pane.take_log_started() {
+                Some(Ok(path)) => self.info = Some(format!("Logging to {}", path.display())),
+                Some(Err(e)) => self.error = Some(format!("Could not start the log: {e}")),
+                None => {}
+            }
+        }
+        let error = &mut self.error;
+        self.closing_logs.retain(|log| {
+            let done = log.is_done();
+            if let Some(failure) = log.take_late_failure() {
+                *error = Some(failure);
+            }
+            !done
+        });
+    }
+
     /// Saves and waits for the disk, for when the program is about to stop or restart.
     fn save_now(&mut self) {
-        if let Some(Err(e)) = self.saver.wait(Duration::from_secs(10)) {
+        self.save_by(Instant::now() + EXIT_WAIT);
+    }
+
+    fn save_by(&mut self, deadline: Instant) {
+        let limit = deadline.saturating_duration_since(Instant::now());
+        if let Some(Err(e)) = self.saver.wait(limit) {
             self.save_failed(e);
         }
         if !self.dirty || !self.can_save() {
@@ -1835,14 +1865,13 @@ impl App {
             self.info = Some("Open a session first.".to_string());
             return;
         };
-        if entry.pane.is_logging() {
+        if entry.pane.is_log_active() {
             entry.pane.stop_log();
             self.info = Some("Stopped logging this pane.".to_string());
             return;
         }
-        match entry.pane.start_log() {
-            Ok(path) => self.info = Some(format!("Logging to {}", path.display())),
-            Err(e) => self.error = Some(format!("Could not start the log: {e}")),
+        if let Err(e) = entry.pane.start_log() {
+            self.error = Some(format!("Could not start the log: {e}"));
         }
     }
 
@@ -2128,7 +2157,9 @@ impl App {
     fn close_pane(&mut self, id: PaneId) {
         self.remember_closed_tab_of(id);
         self.recorded.remove(&id);
-        self.panes.remove(&id);
+        if let Some(entry) = self.panes.remove(&id) {
+            self.closing_logs.push(entry.pane.log_writer().clone());
+        }
         if self.claim_keyboard == Some(id) {
             self.claim_keyboard = None;
         }
@@ -2778,9 +2809,35 @@ impl App {
         self.software_rendering = true;
     }
 
+    #[cfg(test)]
     pub fn save_before_exit(&mut self) {
         self.save_now();
         self.save_remembered();
+    }
+
+    /// Saves, ends every session and waits for their logs. A drive that does not answer gets
+    /// `EXIT_WAIT` for all of it together.
+    pub fn finish_before_exit(&mut self) {
+        self.finish_by(Instant::now() + EXIT_WAIT);
+    }
+
+    fn finish_by(&mut self, deadline: Instant) {
+        self.save_by(deadline);
+        self.save_remembered();
+        for entry in self.panes.values() {
+            entry.pane.begin_close();
+        }
+        for (_, entry) in std::mem::take(&mut self.panes) {
+            self.closing_logs.push(entry.pane.log_writer().clone());
+        }
+        for log in std::mem::take(&mut self.closing_logs) {
+            if !log.wait_done(deadline) {
+                eprintln!(
+                    "quit before the session log was finished: {}",
+                    log.newest().display()
+                );
+            }
+        }
     }
 
     /// Draws everything. Separate from the eframe trait so tests can drive it.
@@ -2858,6 +2915,7 @@ impl App {
             self.open_on_start(&what);
         }
         self.check_saved();
+        self.check_logs();
         self.continue_reopening();
         for entry in self.panes.values_mut() {
             entry.pane.tick_reconnect();
@@ -2916,6 +2974,7 @@ impl App {
             }
         }
         self.check_saved();
+        self.check_logs();
         if self.front() == 0 {
             // Shown inside this window, the manager has the keys unless a terminal has them.
             if ctx.embed_viewports() && !self.terminal_has_keyboard(&ctx) {
@@ -3181,7 +3240,7 @@ impl eframe::App for App {
     }
 
     fn on_exit(&mut self, _gl: Option<&eframe::glow::Context>) {
-        self.save_before_exit();
+        self.finish_before_exit();
     }
 
     // Only the window's place is kept, by eframe. Widget state from a past run, such as
