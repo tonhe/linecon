@@ -24986,3 +24986,104 @@ fn every_tab_stop_in_the_sidebar_is_a_control_with_a_name() {
         assert!(reached_the_end, "{what}: Tab did not get past the sidebar");
     }
 }
+
+/// A menu with more items than the window is tall scrolls, so that its last item can still be
+/// reached with the mouse: in the menu row, on the terminal, on a tab and on a sidebar row.
+#[test]
+fn a_menu_taller_than_the_window_scrolls_to_its_last_item() {
+    let mut cut_off = Vec::new();
+    for (menu, last) in [
+        ("Session", "Previous Pane"),
+        ("File", "Quit"),
+        ("View", "Session Settings"),
+        ("terminal", "Move Pane to New Tab"),
+        ("tab", "Move Pane to New Tab"),
+        ("sidebar", "Delete"),
+    ] {
+        if cfg!(target_os = "macos") && menu != "terminal" && menu != "tab" && menu != "sidebar" {
+            continue;
+        }
+        let s = sample();
+        let core_sw = s.core_sw;
+        let mut app = s.app;
+        app.add_demo_tab("core-sw1", Some(core_sw), b"core-sw1# ");
+        // The sidebar needs the width; every menu is tried at the smallest height.
+        let width = if menu == "sidebar" { 800.0 } else { 420.0 };
+        let screen = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(width, 260.0));
+        let mut h = Harness::builder()
+            .with_size(screen.size())
+            .with_max_steps(8)
+            .build_ui_state(|ui, app: &mut App| app.show(ui), app);
+        h.run_steps(3);
+        match menu {
+            "terminal" => right_click_terminal_with(&mut h, egui::Modifiers::COMMAND),
+            "tab" => {
+                let at = h.get_by_label_contains("core-sw1, ").rect().center();
+                h.hover_at(at);
+                h.run_steps(2);
+                secondary_click_at(&mut h, at, egui::Modifiers::NONE);
+            }
+            "sidebar" => {
+                let at = h.get_by_label("Core switches").rect().center();
+                h.hover_at(at);
+                h.run_steps(2);
+                secondary_click_at(&mut h, at, egui::Modifiers::NONE);
+            }
+            title => off_tab_row_menu(&h, title).click(),
+        }
+        h.run_steps(4);
+        let item = |h: &Harness<'static, App>| {
+            h.query_all_by_label_contains(last)
+                .last()
+                .unwrap_or_else(|| panic!("the {menu} menu has no {last:?}"))
+                .rect()
+        };
+        let at = item(&h);
+        h.hover_at(egui::pos2(at.center().x, 130.0));
+        h.run_steps(2);
+        h.event(egui::Event::MouseWheel {
+            unit: egui::MouseWheelUnit::Point,
+            delta: egui::vec2(0.0, -2000.0),
+            phase: egui::TouchPhase::Move,
+            modifiers: egui::Modifiers::NONE,
+            source: egui::MouseWheelSource::Unknown,
+        });
+        h.run_steps(30);
+        let at = item(&h);
+        if !screen.contains_rect(at) {
+            cut_off.push(format!("{menu}: {last} at {at:?}"));
+        }
+    }
+    assert!(cut_off.is_empty(), "out of the window: {cut_off:#?}");
+}
+
+/// Walking a menu that scrolls with the keyboard brings the item with the keyboard into view.
+#[cfg(not(target_os = "macos"))]
+#[test]
+fn a_scrolled_menu_follows_the_keyboard() {
+    let s = sample();
+    let mut app = s.app;
+    app.add_demo_tab("core-sw1", Some(s.core_sw), b"core-sw1# ");
+    let screen = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(420.0, 260.0));
+    let mut h = Harness::builder()
+        .with_size(screen.size())
+        .with_max_steps(8)
+        .build_ui_state(|ui, app: &mut App| app.show(ui), app);
+    h.run_steps(3);
+    for key in [egui::Key::F10, egui::Key::ArrowDown] {
+        h.key_press(key);
+        h.run_steps(4);
+    }
+    let mut reached = false;
+    for _ in 0..20 {
+        h.key_press(egui::Key::ArrowDown);
+        h.run_steps(20);
+        if menu_item_has_keyboard(&h, "Quit") {
+            let at = h.get_by_label_contains("Quit").rect();
+            assert!(screen.contains_rect(at), "Quit is at {at:?}");
+            reached = true;
+            break;
+        }
+    }
+    assert!(reached, "Down never reached Quit");
+}
