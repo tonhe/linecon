@@ -385,3 +385,19 @@ some agents tie a key to one connection. On Windows the same step waits for as l
 on its own instead. Requests sent that way, which on Linux and macOS happens only when the agent's socket does not take
 the connection, share a limit of 32 for all sessions. One beyond that, or one too short to be a request, is answered
 with a failure.
+
+## 2026-12-30: eframe says that resizable windows can go full screen on macOS
+
+A crash report from an Intel Mac says the title bar's list of views changed while AppKit was drawing it (#699). For a
+window that does not say whether it can go full screen, AppKit decides by itself each time it is asked, and it asks
+during that draw. A trace showed the window's stored answer change in the middle of a draw. From AppKit's code, that
+change adds or removes the full screen button, which is in the list being drawn.
+
+So `allow_full_screen` in `vendor/eframe/src/native/macos.rs` sets `NSWindowCollectionBehavior::FullScreenPrimary` on
+every resizable window when it is created. AppKit then has nothing left to decide, except while a sheet is attached to
+the window. That value is the one that allows full screen, so the button stays. The crash itself was never reproduced,
+so this removes the change that the trace found, and the report stays open.
+
+winit creates the window and eframe shows it, so the change sits in the eframe copy that linecon already builds from
+(2026-12-05). Patching winit as well was the other choice. Dropping the eframe copy later means making this change
+somewhere else first.
