@@ -38,6 +38,8 @@ pub struct Search {
     pub position: Option<(usize, usize)>,
     /// The text is not a pattern that can be read (only with `regex` on).
     pub bad_pattern: bool,
+    /// There are more matches than are counted.
+    pub uncounted: bool,
     /// Read the text as a regular expression instead of exactly as typed.
     pub regex: bool,
     /// Capital letters must match capital letters.
@@ -1405,7 +1407,7 @@ pub fn select_all(pane: &Pane) {
 }
 
 /// How many matches the search bar counts before it stops.
-const MAX_COUNTED: usize = 10_000;
+pub const MAX_COUNTED: usize = 10_000;
 
 /// The text that tells a match apart: the row above it, and its own row up to where the
 /// match ends, so a line still being written stays the same line.
@@ -1470,6 +1472,7 @@ fn follow<T>(term: &alacritty_terminal::Term<T>, search: &mut Search) {
     } else {
         search.current = None;
         search.position = None;
+        search.uncounted = false;
     }
 }
 
@@ -1485,6 +1488,7 @@ pub fn search_step(pane: &Pane, search: &mut Search, forward: bool) {
     search.no_match = false;
     search.position = None;
     search.bad_pattern = false;
+    search.uncounted = false;
     follow_match(pane, search);
     let previous = search.current.take();
     if search.query.is_empty() {
@@ -1522,17 +1526,24 @@ pub fn search_step(pane: &Pane, search: &mut Search, forward: bool) {
             search.current_text = match_text(&core.term, start, end).unwrap_or_default();
             let mut total = 0;
             let mut index = 0;
+            // Whether the current match is beyond the last one counted.
+            let mut past = false;
             let first = Point::new(core.term.grid().topmost_line(), Column(0));
             let last = Point::new(core.term.grid().bottommost_line(), last_col);
             for m in RegexIter::new(first, last, Direction::Right, &core.term, &mut regex)
-                .take(MAX_COUNTED)
+                .take(MAX_COUNTED + 1)
             {
+                if total == MAX_COUNTED {
+                    search.uncounted = true;
+                    past = *m.start() <= start;
+                    break;
+                }
                 total += 1;
                 if *m.start() <= start {
                     index = total;
                 }
             }
-            if index > 0 {
+            if index > 0 && !past {
                 search.position = Some((index, total));
             }
             let new_offset = (-start.line.0).max(0) as usize;

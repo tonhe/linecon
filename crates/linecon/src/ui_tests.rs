@@ -26860,6 +26860,41 @@ fn every_tab_stop_in_the_sidebar_is_a_control_with_a_name() {
     }
 }
 
+/// Past the most it counts, the search bar does not pass that number off as the total.
+#[test]
+fn the_search_bar_says_when_it_has_stopped_counting() {
+    let mut h = harness(App::new(location()));
+    h.run_steps(3);
+    let lines = format!("{}\r\n", "e".repeat(60)).repeat(200);
+    h.state_mut().add_demo_tab("s", None, lines.as_bytes());
+    h.run_steps(3);
+    h.state_mut().open_search_for_test();
+    h.run_steps(2);
+    h.state_mut().search_for_test("e");
+    h.run_steps(3);
+    assert!(
+        h.query_by_label("10000 of 10000").is_none(),
+        "the newest of 12000 matches is shown as the 10000th of 10000"
+    );
+    h.get_by_label("10000+ matches");
+}
+
+/// A search bar opened again does not show the count of a match it no longer marks.
+#[test]
+fn the_search_bar_opens_again_without_the_old_count() {
+    let mut h = open_search();
+    h.state_mut().search_for_test("up");
+    h.run_steps(3);
+    h.get_by_label("2 of 2");
+    h.get_by_label("Close search (Esc)").click();
+    h.run_steps(3);
+    let ctx = h.ctx.clone();
+    h.state_mut()
+        .run_command_for_test(&ctx, crate::app::Command::Search);
+    h.run_steps(3);
+    assert!(h.query_by_label("2 of 2").is_none());
+}
+
 /// Imports `export` through the Import chooser.
 fn choose_import(h: &mut Harness<'static, App>, export: &std::path::Path) {
     let ctx = h.ctx.clone();

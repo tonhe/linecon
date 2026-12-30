@@ -689,8 +689,15 @@ impl App {
                 } else if entry.search.no_match {
                     Some(RichText::new("No matches").color(chrome.danger).small())
                 } else {
-                    let found = entry.search.position;
-                    found.map(|(index, total)| RichText::new(format!("{index} of {total}")).small())
+                    let more = if entry.search.uncounted { "+" } else { "" };
+                    match entry.search.position {
+                        Some((index, total)) => Some(format!("{index} of {total}{more}")),
+                        None => entry
+                            .search
+                            .uncounted
+                            .then(|| format!("{}+ matches", terminal_view::MAX_COUNTED)),
+                    }
+                    .map(|text| RichText::new(text).small())
                 };
                 let texts = ["Aa", ".*", "↑", "↓", "×"];
                 let widths =
@@ -777,6 +784,10 @@ impl App {
                 if close || (escape && held) {
                     entry.search.open = false;
                     entry.search.current = None;
+                    // What was counted belongs to the match that is no longer marked.
+                    entry.search.position = None;
+                    entry.search.uncounted = false;
+                    entry.search.no_match = false;
                 }
             });
     }
