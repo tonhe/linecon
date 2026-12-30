@@ -25257,3 +25257,28 @@ fn a_failure_message_does_not_run_out_while_an_import_question_is_up() {
     std::fs::remove_file(&junk).unwrap();
     std::fs::remove_file(&export).unwrap();
 }
+
+#[test]
+fn a_long_failure_message_keeps_dismiss_in_a_small_window() {
+    let junk: Vec<_> = (0..25)
+        .map(|i| {
+            let name = format!("linecon-long-{}-switch-config-{i}.bin", std::process::id());
+            let path = std::env::temp_dir().join(name);
+            std::fs::write(&path, "junk").unwrap();
+            path
+        })
+        .collect();
+    let mut h = harness(App::new(location()));
+    h.set_size(egui::vec2(420.0, 260.0));
+    let ctx = h.ctx.clone();
+    let app = h.state_mut();
+    app.choose_import_paths_for_test(&junk);
+    app.run_command_for_test(&ctx, crate::app::Command::ImportFiles);
+    h.run_steps(4);
+    for path in junk {
+        std::fs::remove_file(path).unwrap();
+    }
+    h.get_by_label("Dismiss").click();
+    h.run_steps(3);
+    assert_eq!(h.state().error_for_test(), None);
+}

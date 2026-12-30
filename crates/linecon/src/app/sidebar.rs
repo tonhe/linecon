@@ -976,6 +976,16 @@ impl App {
 
     /// Errors and what just happened.
     pub(super) fn status_messages(&mut self, ui: &mut Ui, chrome: &Chrome) {
+        // A long message scrolls, so that it never outgrows a small window.
+        let room = ui.ctx().content_rect().height() * 0.4;
+        egui::ScrollArea::vertical()
+            .id_salt("status")
+            .max_height(room)
+            .auto_shrink([false, true])
+            .show(ui, |ui| self.status_text(ui, chrome));
+    }
+
+    fn status_text(&mut self, ui: &mut Ui, chrome: &Chrome) {
         if let Some(message) = &self.error {
             let detail = self
                 .error_detail
