@@ -9028,6 +9028,33 @@ fn logging_settings_are_all_there() {
     screenshot(&mut h, "settings-logging");
 }
 
+/// A click puts a menu away by itself. Return does not, so the "+" menu stayed open over the
+/// form or the name box it had just opened.
+#[test]
+fn the_add_menu_closes_when_an_entry_is_chosen_with_return() {
+    for (entry, other) in [("New session", "New folder"), ("New folder", "New session")] {
+        let mut h = harness(sample().app);
+        h.run_steps(3);
+        h.get_by_label("+").click();
+        h.run_steps(3);
+        h.get_by_label(other);
+        h.get_by_label(entry).focus();
+        h.run_steps(3);
+        h.key_press(egui::Key::Enter);
+        h.run_steps(3);
+        let started = if entry == "New session" {
+            h.state().new_session_form_open_for_test()
+        } else {
+            h.state().renaming_for_test()
+        };
+        assert!(started, "{entry} did nothing");
+        assert!(
+            h.query_by_label(other).is_none(),
+            "the menu is still open after {entry}"
+        );
+    }
+}
+
 /// Whoever cannot use a mouse starts from nothing but Tab. Every sidebar action has to be
 /// reachable from there: the "+" menu, a row, rename, delete and connect.
 #[test]

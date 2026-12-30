@@ -910,9 +910,11 @@ impl App {
                     .show(|ui| {
                         if ui.button("New session").clicked() {
                             self.start_new_session(self.selected_folder(), false);
+                            ui.close();
                         }
                         if ui.button("New folder").clicked() {
                             self.add_folder_in_selection();
+                            ui.close();
                         }
                     });
             }
