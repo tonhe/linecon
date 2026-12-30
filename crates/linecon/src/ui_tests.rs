@@ -7665,6 +7665,26 @@ fn several_sessions_move_and_delete_together() {
     assert!(config.find(sw2).is_some(), "outside the range");
 }
 
+/// A folder marked with a row inside it goes as a whole, so the question has to name the
+/// folder, whichever of the two Delete was pressed on.
+#[test]
+fn the_delete_question_names_the_folder_a_marked_row_goes_with() {
+    let s = sample();
+    let mut h = harness(s.app);
+    h.run_steps(3);
+    // Twice, so the folder is selected and still open.
+    for _ in 0..2 {
+        h.get_by_label("Core switches").click();
+        h.run_steps(30);
+    }
+    h.get_by_label("core-sw1")
+        .click_modifiers(egui::Modifiers::SHIFT);
+    h.run_steps(2);
+    h.key_press(egui::Key::Delete);
+    h.run_steps(3);
+    h.get_by_label("Delete Core switches and the 2 sessions in it?");
+}
+
 #[test]
 fn a_proposal_can_be_changed_before_it_is_sent_and_every_call_is_logged() {
     use serde_json::json;
