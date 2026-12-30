@@ -51,7 +51,6 @@ fn server(name: &str) -> Option<Server> {
     let dir = std::env::temp_dir().join(format!("linecon-keysave-{name}-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&dir);
     std::fs::create_dir_all(&dir).unwrap();
-    let d = dir.to_str().unwrap();
     for key in ["host", "id"] {
         let made = Command::new("ssh-keygen")
             .args(["-q", "-t", "ed25519", "-N", "", "-f"])
@@ -60,31 +59,53 @@ fn server(name: &str) -> Option<Server> {
             .unwrap();
         assert!(made.success());
     }
-    let port = TcpListener::bind("127.0.0.1:0")
-        .unwrap()
-        .local_addr()
-        .unwrap()
-        .port();
-    let conf = format!(
-        "Port {port}\nListenAddress 127.0.0.1\nHostKey {d}/host\nAuthorizedKeysFile {d}/id.pub\n\
-         StrictModes no\nUsePAM no\nPasswordAuthentication no\nPidFile none\n\
-         ForceCommand /bin/cat\n"
-    );
-    std::fs::write(dir.join("conf"), conf).unwrap();
-    let sshd = Command::new(SSHD)
-        .args(["-D", "-e", "-f"])
-        .arg(dir.join("conf"))
-        .stderr(File::create(dir.join("log")).unwrap())
-        .spawn()
-        .unwrap();
+    let (sshd, port) = start_sshd(&dir);
     let server = Server { dir, sshd, port };
-    let start = Instant::now();
-    while TcpStream::connect(("127.0.0.1", port)).is_err() {
-        assert!(start.elapsed() < TIMEOUT, "sshd did not start");
-        std::thread::sleep(Duration::from_millis(20));
-    }
     convert_key(&server.path("id"), "", &server.path("id.ppk")).unwrap();
     Some(server)
+}
+
+/// Starts sshd on a port below the range the system hands out to outgoing connections, and
+/// waits until it says itself that it is listening: a connection that succeeds may have
+/// reached something else.
+fn start_sshd(dir: &Path) -> (Child, u16) {
+    use std::sync::atomic::{AtomicU16, Ordering};
+    static NEXT: AtomicU16 = AtomicU16::new(0);
+    let seed = std::process::id() as u16 ^ NEXT.fetch_add(97, Ordering::SeqCst);
+    let start = Instant::now();
+    for step in 0..50u16 {
+        let port = 20_000 + seed.wrapping_mul(31).wrapping_add(step * 7) % 10_000;
+        let conf = format!(
+            "Port {port}\nListenAddress 127.0.0.1\nHostKey {d}/host\nAuthorizedKeysFile {d}/id.pub\n\
+             StrictModes no\nUsePAM no\nPasswordAuthentication no\nPidFile none\n\
+             ForceCommand /bin/cat\n",
+            d = dir.display()
+        );
+        std::fs::write(dir.join("conf"), conf).unwrap();
+        let mut sshd = Command::new(SSHD)
+            .args(["-D", "-e", "-f"])
+            .arg(dir.join("conf"))
+            .stderr(File::create(dir.join("log")).unwrap())
+            .spawn()
+            .unwrap();
+        let listening = format!("Server listening on 127.0.0.1 port {port}.");
+        loop {
+            // Read the exit first, so a log read after it is complete.
+            let ended = sshd.try_wait().unwrap().is_some();
+            let log = std::fs::read_to_string(dir.join("log")).unwrap_or_default();
+            if log.contains(&listening) {
+                return (sshd, port);
+            }
+            if ended {
+                break;
+            }
+            assert!(start.elapsed() < TIMEOUT, "sshd did not start: {log}");
+            std::thread::sleep(Duration::from_millis(20));
+        }
+    }
+    // A bad config or key ends sshd too, and only its log tells that from a taken port.
+    let log = std::fs::read_to_string(dir.join("log")).unwrap_or_default();
+    panic!("sshd got none of the ports: {log}");
 }
 
 impl Server {
@@ -682,6 +703,30 @@ fn closing_during_the_lookup_harms_no_other() {
     assert!(echoes(&other, "after\n", TIMEOUT));
 }
 
+/// The writing end of a pipe, once somebody has opened the pipe to read it.
+fn open_once_read(pipe: &Path) -> std::fs::File {
+    use std::os::unix::fs::OpenOptionsExt;
+    let end = Instant::now() + Duration::from_secs(10);
+    loop {
+        // Without this flag it would wait for a reader for ever. With it, having none is an error.
+        let opened = std::fs::OpenOptions::new()
+            .write(true)
+            .custom_flags(libc::O_NONBLOCK)
+            .open(pipe);
+        match opened {
+            Ok(opened) => return opened,
+            Err(e) if e.raw_os_error() == Some(libc::ENXIO) => {}
+            Err(e) => panic!("could not open {}: {e}", pipe.display()),
+        }
+        assert!(
+            Instant::now() < end,
+            "nobody opened {} to read it",
+            pipe.display()
+        );
+        std::thread::sleep(Duration::from_millis(5));
+    }
+}
+
 /// The known hosts file itself, on a disk that does not answer: a pipe, which whoever opens it
 /// to read waits for.
 #[test]
@@ -700,15 +745,17 @@ fn other_sessions_keep_going_while_the_known_hosts_file_does_not_answer() {
     assert!(made.success());
     let (answer, told) = std::sync::mpsc::channel::<()>();
     let disk = std::thread::spawn({
-        let (path, pipe) = (path.clone(), server.dir.join("pipe"));
+        let path = path.clone();
         // Another copy of linecon remembered the key since this one last looked.
         let line = format!("{} {} {} {}\n", key.host, key.port, key.key_type, key.key);
         move || {
             let _ = told.recv_timeout(Duration::from_secs(8));
-            // Later reads find a file. The one that waits gets the same from the pipe.
-            std::fs::rename(&path, &pipe).unwrap();
-            std::fs::write(&path, &line).unwrap();
-            let mut pipe = std::fs::OpenOptions::new().write(true).open(pipe).unwrap();
+            // Only once it is being read. Whoever came after the change would find the file, and
+            // nobody would read the pipe. Later reads get the same from the file.
+            let mut pipe = open_once_read(&path);
+            let file = path.with_extension("new");
+            std::fs::write(&file, &line).unwrap();
+            std::fs::rename(&file, &path).unwrap();
             pipe.write_all(line.as_bytes()).unwrap();
         }
     });

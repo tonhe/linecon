@@ -1349,7 +1349,7 @@ fn add_bundle(
     let mut strip = |o: &mut Overrides| {
         o.log_dir = None;
         if let Some(forwards) = o.port_forwards.take() {
-            removed_forwards += forwards.len();
+            removed_forwards += forwards.iter().filter(|f| !f.trim().is_empty()).count();
         }
     };
     remap(&mut bundle.settings);
@@ -2316,6 +2316,18 @@ host = "other.example"
         assert!(resolved.port_forwards.value.is_empty());
         assert_ne!(resolved.log_dir.value, "//evil/share");
         let _ = result;
+    }
+
+    /// The box keeps a blank line while it is typed, so a saved list may hold one.
+    #[test]
+    fn a_blank_line_is_not_counted_as_a_removed_forward() {
+        let mut config = Config::default();
+        let bundle = HOSTILE_BUNDLE.replace(
+            r#"["R9000 fileserver.local:445"]"#,
+            r#"["R9000 fileserver.local:445", "", "  "]"#,
+        );
+        let result = import_bundle(&mut config, &bundle).unwrap();
+        assert_eq!(result.removed_forwards, 1);
     }
 
     /// Imported sessions with no login of their own must not pick up a saved one.

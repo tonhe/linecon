@@ -890,7 +890,11 @@ impl App {
     }
 
     pub(super) fn palette_overlay(&mut self, ctx: &egui::Context, chrome: &Chrome) {
+        // What the list last scrolled to show. It is forgotten while the palette is closed,
+        // however it was closed, so the next opening starts at its highlight.
+        let followed = egui::Id::unique("linecon-palette-followed");
         let Some((mut query, mut selected)) = self.palette.take() else {
+            ctx.data_mut(|d| d.remove::<(bool, String, usize)>(followed));
             self.palette_enter_pending = false;
             return;
         };
@@ -1005,6 +1009,10 @@ impl App {
                                 .iter()
                                 .any(|e| matches!(e, egui::Event::PointerMoved(_)))
                         });
+                        // The list follows the highlight only when the highlight, the text
+                        // or the kind of list changes, so the wheel can scroll it in between.
+                        let now = (connections_only, query.clone(), selected);
+                        let follow = ui.data(|d| d.get_temp(followed)) != Some(now);
                         egui::ScrollArea::vertical()
                             .max_height(list_height)
                             // Otherwise it starts at the size the last, shorter list left it.
@@ -1080,11 +1088,14 @@ impl App {
                                     if row.clicked() {
                                         chosen = Some(item.command.clone());
                                     }
-                                    if is_selected {
+                                    if is_selected && follow {
                                         row.scroll_to_me(None);
                                     }
                                 }
                             });
+                        ui.data_mut(|d| {
+                            d.insert_temp(followed, (connections_only, query.clone(), selected))
+                        });
                     });
             });
         // Any edit to the text puts the highlight back on the first match.
