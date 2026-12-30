@@ -334,35 +334,9 @@ impl eframe::App for Opening {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use egui_kittest::kittest::Queryable as _;
-    use egui_kittest::Harness;
     use linecon_config::Target;
 
     use crate::ui_tests::location;
-
-    fn window(opening: Opening) -> Harness<'static, Opening> {
-        Harness::builder()
-            .with_size(egui::vec2(1100.0, 700.0))
-            .with_max_steps(8)
-            .build_ui_state(|ui, opening: &mut Opening| opening.show(ui), opening)
-    }
-
-    fn step_until(
-        h: &mut Harness<'static, Opening>,
-        what: &str,
-        mut done: impl FnMut(&Harness<'static, Opening>) -> bool,
-    ) {
-        let mut patience = crate::test_wait::Patience::new(Duration::from_secs(20));
-        while !done(h) {
-            assert!(patience.left(), "{what}");
-            h.step();
-            std::thread::sleep(Duration::from_millis(20));
-        }
-    }
-
-    fn ready(h: &Harness<'static, Opening>) -> bool {
-        matches!(h.state().0, Stage::Ready(_))
-    }
 
     fn settings_with_a_session() -> String {
         let mut config = Config::default();
@@ -433,9 +407,35 @@ mod tests {
     #[cfg(unix)]
     mod stuck {
         use super::*;
+        use egui_kittest::kittest::Queryable as _;
+        use egui_kittest::Harness;
         use std::path::Path;
         use std::sync::atomic::{AtomicBool, Ordering::SeqCst};
         use std::sync::mpsc;
+
+        fn window(opening: Opening) -> Harness<'static, Opening> {
+            Harness::builder()
+                .with_size(egui::vec2(1100.0, 700.0))
+                .with_max_steps(8)
+                .build_ui_state(|ui, opening: &mut Opening| opening.show(ui), opening)
+        }
+
+        fn step_until(
+            h: &mut Harness<'static, Opening>,
+            what: &str,
+            mut done: impl FnMut(&Harness<'static, Opening>) -> bool,
+        ) {
+            let mut patience = crate::test_wait::Patience::new(Duration::from_secs(20));
+            while !done(h) {
+                assert!(patience.left(), "{what}");
+                h.step();
+                std::thread::sleep(Duration::from_millis(20));
+            }
+        }
+
+        fn ready(h: &Harness<'static, Opening>) -> bool {
+            matches!(h.state().0, Stage::Ready(_))
+        }
 
         struct Drive {
             answer: mpsc::Sender<()>,
