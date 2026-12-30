@@ -1477,6 +1477,38 @@ fn the_current_match_follows_its_text_as_output_arrives() {
     assert_eq!(h.state().current_match_for_test(), None);
 }
 
+/// A progress line or a clock redrawn just above the current match leaves it where it is.
+#[test]
+fn the_current_match_stays_when_only_the_line_above_it_changes() {
+    let mut h = harness(App::new(location()));
+    h.run_steps(3);
+    h.state_mut()
+        .add_demo_tab("s", None, b"needle old\r\n 10%\r\nneedle one\r\n");
+    h.run_steps(3);
+    h.state_mut().search_for_test("needle");
+    h.run_steps(3);
+    let found = h.state().search_position_for_test();
+    let drawn = h.state().search_rects_for_test().1;
+    // Redraw the second line, twice so that the first redraw is what the next one is
+    // compared with.
+    for percent in ["50%", "90%"] {
+        h.state_mut()
+            .feed_focused_for_test(format!("\x1b7\x1b[2;1H {percent}\x1b8").as_bytes());
+        h.run_steps(3);
+        assert_eq!(
+            h.state().current_match_for_test().as_deref(),
+            Some("needle"),
+            "{percent}"
+        );
+        assert_eq!(h.state().search_position_for_test(), found, "{percent}");
+        // Not the same word on another line.
+        assert_eq!(h.state().search_rects_for_test().1, drawn, "{percent}");
+    }
+    h.state_mut().feed_focused_for_test(b"\x1b[H\x1b[2J\x1b[3J");
+    h.run_steps(3);
+    assert_eq!(h.state().current_match_for_test(), None);
+}
+
 #[test]
 fn the_search_shortcut_with_the_bar_open_keeps_it_open_and_takes_the_keyboard() {
     use egui_kittest::kittest::NodeT;
