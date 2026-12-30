@@ -397,7 +397,11 @@ So `allow_full_screen` in `vendor/eframe/src/native/macos.rs` sets `NSWindowColl
 every resizable window when it is created. With OpenGL the main window is made on a path of its own, together with the
 display, so the call is made there as well as where the other windows are made. AppKit's code skips its own guess for a
 window that has this value. While a sheet is attached to the window it can still change its answer. That value is the one
-that allows full screen, so the button stays. The crash itself was never reproduced, so the report stays open.
+that allows full screen, so the button stays.
+
+The crash was reproduced in four CI runs on an Intel Mac without this setting, and one of them recorded the button change
+and the crash together. Later runs of 300 rounds of minimize and restore, with and without the setting, did not crash, so
+a clean run does not prove the fix and the report stays open.
 
 The smoke test reads the setting back from the real main window and fails if it is missing.
 
