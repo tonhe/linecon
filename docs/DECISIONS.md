@@ -413,3 +413,61 @@ window opens where it was saved before, or at the default place if the save was 
 
 Turning off eframe's own saving and writing the place from linecon was the other choice. It would mean copying
 eframe's code for reading and restoring the place too.
+
+## 2026-12-30: The Wayland clipboard libraries are patched so a paste can't wait for ever
+
+On Wayland a paste reads from the program that owns the clipboard. smithay-clipboard 0.7.3 (text) and arboard 3.7.0
+(pictures) wait until that program answers, on the thread that draws every window, so one hung program froze all of
+linecon. linecon now builds both from copies of the released crates in `vendor/smithay-clipboard` and `vendor/arboard`,
+through `[patch.crates-io]`. The only change is a limit of 4 seconds, which arboard already has on X11. A paste that
+reaches it pastes nothing, and an answer that comes later is thrown away.
+
+No released version of either crate has a limit. Reading the clipboard on another thread inside linecon was the other
+choice. egui-winit reads it before linecon sees the key, so that would have meant a patched egui-winit instead. Drop
+each copy and its `[patch.crates-io]` entry when linecon moves to a release that has a limit.
+
+## 2026-12-30: eframe says that resizable windows can go full screen on macOS
+
+A crash report from an Intel Mac says the title bar's list of views changed while AppKit was drawing it (#699). For a
+window that does not say whether it can go full screen, AppKit decides by itself each time it is asked, and it asks
+during that draw. A trace showed the window's stored answer change in the middle of a draw. From AppKit's code, that
+change adds or removes the full screen button, which is in the list being drawn.
+
+So `allow_full_screen` in `vendor/eframe/src/native/macos.rs` sets `NSWindowCollectionBehavior::FullScreenPrimary` on
+every resizable window when it is created. With OpenGL the main window is made on a path of its own, together with the
+display, so the call is made there as well as where the other windows are made. AppKit's code skips its own guess for a
+window that has this value. While a sheet is attached to the window it can still change its answer. That value is the one
+that allows full screen, so the button stays.
+
+The crash was reproduced in four CI runs on an Intel Mac without this setting, and one of them recorded the button change
+and the crash together. Later runs of 300 rounds of minimize and restore, with and without the setting, did not crash, so
+a clean run does not prove the fix and the report stays open.
+
+The smoke test reads the setting back from the real main window and fails if it is missing.
+
+winit creates the window and eframe shows it, so the change sits in the eframe copy that linecon already builds from
+(2026-12-05). Patching winit as well was the other choice. Dropping the eframe copy later means making this change
+somewhere else first.
+
+## 2026-12-30: Noticing every connection the server closes
+
+PuTTY's SSH code could miss the end of a connection, and the session went on looking connected (#878). The SSH-2
+reader waits for the packets that came before the end, and nothing woke it once they had been dealt with. The reader
+that takes over after the server's version line was never told about an end that had already arrived.
+
+`shim/lost_end.c` wakes the one and tells the other, through three calls renamed in `ssh/ssh.c` by
+`shim/forward_lookup.cmake`. Patching the vendored sources was the other choice, and isn't needed.
+
+## 2026-12-30: Which SSH connections are opened again by themselves
+
+Auto-reconnect used to skip every SSH session that ended with an exit status, so that typing `exit` stayed closed.
+PuTTY also gives a status to a connection that was lost, so no SSH session ever came back by itself (#1095).
+
+The engine now says whether a connection was dropped. It was if the far end or the network closed it and none of these
+happened first: the remote command ended, the server closed the session (some do without a status), the server sent an
+SSH disconnect message, a login was tried and not yet accepted, or a host key or weak algorithm question was still
+open. A login cut off half way is never sent again by itself, because the server may have counted it as a failure and
+repeating it can lock the account.
+
+PuTTY tells the shim about an end by the far side directly. The start of a login, the end of the remote command and a
+disconnect message come from PuTTY's own event log and error text, which are fixed English in the vendored sources.

@@ -6,7 +6,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{mpsc, Arc, Mutex};
 use std::time::Duration;
 
-use linecon_config::ConfigLocation;
+use linecon_config::{ConfigLocation, NO_USER_FOLDER};
 use linecon_engine::hostkeys::KnownHostsFile;
 use zeroize::Zeroize;
 
@@ -62,7 +62,11 @@ pub fn run(args: Vec<String>) -> i32 {
         .map(String::as_str)
         .collect();
     if words.as_slice() == ["mcp"] {
-        let path = ConfigLocation::detect().mcp_rendezvous_file();
+        let Some(location) = ConfigLocation::detect() else {
+            eprintln!("{NO_USER_FOLDER}");
+            return 1;
+        };
+        let path = location.mcp_rendezvous_file();
         return match crate::mcp::bridge(&path, std::io::stdin(), std::io::stdout()) {
             Ok(()) => 0,
             Err(e) => {
@@ -479,7 +483,16 @@ impl Escapes {
 fn connect(settings: &Settings, policy: &AlgorithmPolicy) -> i32 {
     let mut policy = policy.clone();
     // "Trust and remember" has to outlive this process.
-    let location = ConfigLocation::detect();
+    let Some(location) = ConfigLocation::detect() else {
+        eprintln!("{NO_USER_FOLDER}");
+        return 1;
+    };
+    if let Some(note) = linecon_config::winget_note(&location) {
+        if linecon_config::note_unseen(&location, "winget-note-cli", &note) {
+            eprintln!("{note}");
+            linecon_config::note_seen(&location, "winget-note-cli", &note);
+        }
+    }
     match KnownHostsFile::open(&location.known_hosts_file()) {
         Ok(store) => linecon_engine::set_hostkey_store(Arc::new(store)),
         Err(e) => eprintln!("known hosts unavailable, keys will not be remembered: {e}"),
@@ -633,7 +646,9 @@ fn connect(settings: &Settings, policy: &AlgorithmPolicy) -> i32 {
             Ok(Event::Fatal(reason)) => {
                 failure.get_or_insert(reason);
             }
-            Ok(Event::Closed { exit_code, reason }) => {
+            Ok(Event::Closed {
+                exit_code, reason, ..
+            }) => {
                 let reason = failure.take().or(reason);
                 if let Some(reason) = &reason {
                     if negotiation::should_fall_back_to_ssh1(reason, &policy) {

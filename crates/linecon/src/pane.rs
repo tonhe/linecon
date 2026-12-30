@@ -1115,18 +1115,12 @@ impl Pane {
 }
 
 /// Whether a closed connection is worth retrying automatically. It must have
-/// worked at some point, or retrying just repeats a mistake. An SSH exit status
-/// means the remote session ended on purpose; Telnet and raw report 0 for any
-/// close, so they are always treated as a drop. Anything the user refused stays
-/// refused.
-pub fn may_retry(
-    ever_live: bool,
-    is_ssh: bool,
-    exit_code: Option<i32>,
-    reason: Option<&str>,
-) -> bool {
+/// worked at some point, or retrying just repeats a mistake. For SSH the engine
+/// says whether the connection was `dropped`; Telnet, raw and serial can't tell,
+/// so any close is treated as a drop. Anything the user refused stays refused.
+pub fn may_retry(ever_live: bool, is_ssh: bool, dropped: bool, reason: Option<&str>) -> bool {
     let refused = reason.is_some_and(|r| r.contains("aborted") || r.contains("abandoned"));
-    ever_live && !refused && !(is_ssh && exit_code.is_some())
+    ever_live && !refused && (dropped || !is_ssh)
 }
 
 impl Drop for Pane {
@@ -1172,7 +1166,31 @@ fn answer_login(session: &Session, spec: &PaneSpec, step: crate::telnet_login::S
     }
 }
 
-fn pump(session: Arc<Session>, shared: Arc<PaneShared>, spec: PaneSpec, repaint: Repaint) {
+/// A lookup that gives up when the pane is closed. The store can take long to answer, or
+/// wait for the user, and closing a pane waits for the thread that asks.
+fn until_stopped(lookup: PasswordLookup, shared: &Arc<PaneShared>) -> PasswordLookup {
+    let shared = shared.clone();
+    Arc::new(move || {
+        let (tx, rx) = std::sync::mpsc::channel();
+        let lookup = lookup.clone();
+        std::thread::spawn(move || tx.send(lookup()));
+        loop {
+            match rx.recv_timeout(Duration::from_millis(50)) {
+                Ok(found) => return found,
+                Err(std::sync::mpsc::RecvTimeoutError::Disconnected) => return None,
+                Err(std::sync::mpsc::RecvTimeoutError::Timeout) => {
+                    if shared.stop.load(Ordering::SeqCst) {
+                        return None;
+                    }
+                }
+            }
+        }
+    })
+}
+
+fn pump(session: Arc<Session>, shared: Arc<PaneShared>, mut spec: PaneSpec, repaint: Repaint) {
+    spec.password = spec.password.map(|l| until_stopped(l, &shared));
+    spec.key_passphrase = spec.key_passphrase.map(|l| until_stopped(l, &shared));
     let _guard = PumpGuard(shared.clone());
     if spec.log.is_some() {
         if let Err(e) = shared.open_log(spec.log.as_ref(), false) {
@@ -1357,7 +1375,9 @@ fn pump(session: Arc<Session>, shared: Arc<PaneShared>, spec: PaneSpec, repaint:
             Event::Fatal(reason) => {
                 weak_reason.get_or_insert(reason);
             }
-            Event::Closed { reason, exit_code } => {
+            Event::Closed {
+                reason, dropped, ..
+            } => {
                 // A passphrase PuTTY never asked for does not wait for a later prompt.
                 *shared.key_passphrase.lock().unwrap() = None;
                 *shared.key_candidate.lock().unwrap() = None;
@@ -1365,7 +1385,7 @@ fn pump(session: Arc<Session>, shared: Arc<PaneShared>, spec: PaneSpec, repaint:
                 let is_ssh = spec.settings.get("Protocol") == Some("ssh");
                 let ever_live = shared.ever_live.load(Ordering::SeqCst);
                 shared.may_retry.store(
-                    may_retry(ever_live, is_ssh, exit_code, reason.as_deref()) && !password_refused,
+                    may_retry(ever_live, is_ssh, dropped, reason.as_deref()) && !password_refused,
                     Ordering::SeqCst,
                 );
                 if reason
@@ -1489,6 +1509,33 @@ pub(crate) fn key_prompt(path: &str, session: &str, host: &str, error: Option<&s
 
 #[cfg(test)]
 mod tests {
+    /// Closing a pane waits for its thread, which can be asking a store that never answers.
+    #[test]
+    fn a_lookup_ends_when_its_pane_is_closed() {
+        use super::*;
+        let core = TermCore::new(crate::terminal::TermSize { cols: 80, rows: 24 }, 100);
+        let shared = Arc::new(PaneShared::new(
+            core,
+            Status::Connecting,
+            false,
+            Arc::new(|| {}),
+        ));
+        let (release, held) = std::sync::mpsc::channel::<()>();
+        let held = Mutex::new(held);
+        let lookup: PasswordLookup = Arc::new(move || {
+            let _ = held.lock().unwrap().recv();
+            Some(Zeroizing::new("late".to_string()))
+        });
+        let lookup = until_stopped(lookup, &shared);
+        let (tx, rx) = std::sync::mpsc::channel();
+        std::thread::spawn(move || tx.send(lookup()));
+        assert!(rx.recv_timeout(Duration::from_millis(200)).is_err());
+        shared.stop.store(true, Ordering::SeqCst);
+        let found = rx.recv_timeout(Duration::from_secs(10));
+        drop(release);
+        assert!(found.expect("it waited for the store").is_none());
+    }
+
     #[test]
     fn a_repeated_password_question_says_whose_answer_was_refused() {
         use super::*;
@@ -2024,21 +2071,20 @@ mod tests {
         assert!(may_retry(
             true,
             true,
-            None,
+            true,
             Some("Network error: Connection reset")
         ));
-        assert!(may_retry(true, false, Some(0), None));
+        assert!(may_retry(true, false, false, None));
         // Typing exit ends an SSH session on purpose, whatever its status.
-        assert!(!may_retry(true, true, Some(0), None));
-        assert!(!may_retry(true, true, Some(1), None));
+        assert!(!may_retry(true, true, false, None));
         // Never worked: bad address, wrong password, and so on.
-        assert!(!may_retry(false, true, None, Some("Connection refused")));
-        assert!(!may_retry(false, false, None, None));
+        assert!(!may_retry(false, true, true, Some("Connection refused")));
+        assert!(!may_retry(false, false, false, None));
         // The user said no.
         assert!(!may_retry(
             true,
             true,
-            None,
+            true,
             Some("User aborted at host key verification")
         ));
     }

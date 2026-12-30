@@ -1,18 +1,22 @@
 # Status
 
 ## Done
+- Importing or exporting a file on a network drive that has stopped answering no longer freezes the window (#864). Each import, export and drop has its own thread, so one stuck file doesn't hold up the others. Two exports to the same file are written in the order they were asked for. Quitting waits for an export that is still being written, and after half a second a dialog names the file and offers Cancel and Quit anyway. If the export fails, linecon stays open and says so. If you change folder in the file browser before the drive has answered for a dropped file, the file isn't uploaded and linecon asks you to drop it again.
 - A menu that doesn't fit below its title gets shorter and scrolls. It used to move up over the menu row, so a second click on Session chose Reconnect and dropped the live session. The list of all tabs does the same.
+- A window that cannot save its settings, because another window has them open or the settings file could not be read, now leaves saved passwords and key passphrases as they are and says so. Reading the settings again also unties open tabs from saved sessions that do not go to the same place.
+- The search bar says "10000+" when there are more matches than it counts, and a bar that is opened again no longer shows the old count (#966, #967).
 - Telnet and telnet-over-TLS sessions can sign in by themselves (#708). Turn on "Sign in automatically" in the session's Connection settings and linecon sends the saved login's user name when a prompt like `login:` or `Username:` ends a line, then its saved password when `Password:` does. The prompt texts are editable, one per line, and the wait for each prompt is 10 seconds by default. The password goes out once per connection and only after its prompt was seen: a repeated prompt after a failed login, a prompt that never comes, or the user typing first leaves the sign-in to the user. When the device asks again after the password went out, linecon takes it as refused and an automatic reconnect does not try again. Off by default; the password comes from the same saved-password store as SSH.
 - Two windows on the same encrypted passwords file no longer drop each other's saved passwords: each save, and a change of passphrase, re-reads the file under a lock and applies only its own change. If the file was given a new passphrase meanwhile, the save is refused and says so (#660).
 - The Edit menu now reads Copy, Paste, Select All, Find… (the old View > Search Scrollback, same shortcut), then the clear items. Select All is also a menu item and not only in the right-click menu (#136).
 
-- Global settings has a gear button beside "+" in the sidebar (tooltip with the shortcut), and is no longer in the "+" menu, which now opens beside the button so it does not cover the quick connect field. The File menu item is named Global settings… like the button, palette and panel; macOS keeps Settings… (#139).
+- Global settings has a gear button beside "+" in the sidebar (tooltip with the shortcut), and is no longer in the "+" menu, which now opens beside the button so it does not cover the quick connect field. Choosing an entry closes the menu, with the keyboard as well as the mouse. The File menu item is named Global settings… like the button, palette and panel; macOS keeps Settings… (#139).
 
 - Faint text (the shortcut beside a menu item, a field's hint, small notes) reaches 4.5 to 1 on panels, menus and fields in every bundled theme, and still looks fainter than a label. A theme whose faint text already reads that well keeps it.
 - Keyword highlighting reaches 4.5 to 1 against the terminal background on every bundled theme: a colour that is too faint is darkened (light themes) or lightened (dark themes), keeping its hue. The device's own colours are untouched (#142).
 - In light themes our own text colours reach 4.5 to 1 on buttons and on the selected row, and the scrollback thumb and the current search match stand out from the terminal. The themes' own terminal colours are unchanged. (#812)
 - In dark themes muted text reaches 4.5 to 1 on buttons and on the selected row, and the scrollback thumb stands out from the terminal (3 to 1, or 4.5 while scrolled back). (#816)
 - The Snippets tab says what a snippet is and how to run one when it is empty, and how commands are sent once there are some. Entries are separated, Delete is a quiet × on the name row with an Undo for a few seconds, and New puts the keyboard in the new snippet's name with its text selected (#143, #144).
+- Snippet boxes keep the keyboard when the "Deleted" line with Undo goes away, and Ctrl+Z after a delete or Undo no longer brings in another snippet's text.
 
 - The sidebar right-click menu shows F2 on Rename and Del on Delete, says "Copy session" / "Copy folder" and "Paste session" / "Paste here", puts an ellipsis on the two export items, and reads "Session Settings" or "Folder Settings" like the View menu (#137).
 - With a folder and a row inside it both marked, the delete question names the folder and counts what is in it.
@@ -28,24 +32,28 @@
 - A question or failure card in a narrow split pane is centred on the window, in front of every pane, instead of hanging over the sidebar and being clipped by the pane beside it (#212).
 - Enter in the palette or connection finder is no longer lost when it comes in the same moment as the last typed characters, as with fast typing or a paste followed by Enter. It acts on the list for the full text.
 - The mouse wheel scrolls the list in the command palette and Find or Connect. The list follows the highlight only when the arrow keys or typing move it.
-- A question or failure card in a narrow split pane is centred on the window, in front of every pane, instead of hanging over the sidebar and being clipped by the pane beside it (#212).
 - In a narrow window with a tab open, the sidebar steps aside so the terminal keeps at least 60 columns, and comes back when the window widens. The › button still shows it on request, and hiding it by hand is remembered (#189).
 - The palette, the settings sheet's section list and the algorithm failure card fit a small window: the palette narrows and keeps its list inside the window, the section list scrolls instead of running into the footer, and the failure card's buttons wrap (#181, #197, #182).
 - A checkbox with a long name wraps it in a narrow settings sheet instead of being cut off (#915).
+- The algorithm failure card takes the keyboard from its dead terminal, on Close: Tab reaches "Allow for this session and retry", and Esc closes (#995).
 - Tab and Shift+Tab scroll the settings and the new session form to the control they land on. The wheel and mouse clicks do not move them (#827).
 - Shift+click in a terminal extends the selection from the last click, or from where a drag started, to the clicked cell; a second Shift+click moves the end.
 - Double-click selects a whole MAC or IPv6 address: a colon no longer ends a word. A word such as `Password:` is selected without its one trailing colon.
 - Ctrl+click (Cmd+click on macOS) on an http or https address in the terminal output opens it in the browser. While the key is held, the address under the pointer is underlined and the pointer becomes a hand. A plain click still selects text. An address wrapped across two rows is not joined.
 - Windows ships two programs: `linecon.exe` is a window program, so Explorer and the Start menu open it with no console window on any Windows version, and `linecon-cli.exe` is the console program for shells. An update replaces both when both are installed (#462).
+- A copy installed with winget is left to winget to update: the notice shows `winget upgrade tonhe.linecon0`. It ignores `linecon.portable` and keeps its files in the user folder, saying so once if it finds a marker or a `linecon-data` folder beside it, and it will not start if there is no user folder. An install to a custom location is not recognised.
 - A release also carries both Windows programs in one zip, for package managers (#6). The bare files stay, and updates use those.
 - "Lock saved passwords" in the command palette forgets the opened passwords again, for the encrypted file; connected sessions stay connected.
 - The unlock-saved-passwords prompt says why it appeared and what Skip does, labels its field, keeps Unlock greyed while the field is empty, and reports a wrong passphrase in plain words. Serial sessions, and Telnet or Raw sessions with no jump host, no longer ask for it.
+- Saving a typed password while saved passwords are locked no longer connects before the unlock prompt is answered. The session opens after it, with the password if you unlocked, and the password is no longer lost when the login also has a saved key passphrase.
 - The passphrase prompt works from the keyboard: Tab and Shift+Tab go round its fields, buttons and the "Forgot the passphrase?" link, and Enter on a button does only what it says (#825).
 - Tab and Shift+Tab move between the close or quit prompt's box and buttons, and an Enter or Space held down since before a dialog asked its question does not answer it (#826).
 - Choosing the passphrase for the first saved password asks for it twice, with "Set passphrase" greyed until the two match, and says what Skip does (#115).
 - A letter, a 0 typed on its own, or a digit that would pass 65535 is not taken by the Port box, which keeps the number and the cursor where they were. Deleting always works: what is left stays as typed, leading zeros included, until the keyboard leaves the box (#945).
 - An empty Port field reads "22 (default)", or the port of the chosen protocol, so it is clear the default is in use (#116).
 - Opening a session from the sidebar, a menu or the editor puts the keyboard in its terminal; a prompt that comes first keeps it until it closes.
+- While a menu is open (a right click, the tab list, the sidebar's "+"), the keys stay out of the session. Esc closes the menu and the terminal has the keyboard again.
+- "Add login" in New session puts the keyboard in the new login's Username field, as it does in the settings.
 - In the session list the telnet, serial or raw tag keeps clear of the "···" settings button, so it can be read on the hovered and selected row.
 - PuTTY shim and engine: SSH, Telnet, serial and raw through one event API.
 - Telnet over TLS, part 1: a `telnets` protocol value (default port 992), the `telnets://` quick-connect form and a `known_certs` file path.
@@ -65,7 +73,7 @@
   window. Up to 16 MB per session is kept until the drive answers. Past that, output is left out of the log, and
   the tab and the log both say how much is missing. Quitting waits up to 10 seconds for logs to finish.
 - Session tree with inheritance and provenance, config persistence, portable mode. Rows copy, paste and duplicate
-  (Ctrl+C / Ctrl+V or right-click). New sessions go beside the selected one and can pick or make their login.
+  (Ctrl+C / Ctrl+V or right-click). New sessions go beside the selected one and can pick or make their login. A serial session saved there keeps none, even if one was picked before Serial was.
   Deleting a login that sessions use, or that has a saved password, asks first and says how many are affected.
 - Terminal window: sidebar, tabs (drag or Ctrl+Shift+PageUp/PageDown to reorder), splits, palette, settings sheet, cards, themes and import, session
   logs, broadcast, search, auto-reconnect. Quit, close tab and close pane ask while a session is connected. Tested headlessly only.
@@ -80,6 +88,7 @@
   The palette, quick connect box, paste question, unlock box and other overlays open in that window too.
 - Move a tab into another open window: right-click the tab, the Window menu or the palette, and
   pick the window by name. An extra window left with no tabs closes; the main window stays open.
+  The window given the tab comes to the front, the main window included.
   A tab can also be dragged onto another window's tab row, or anywhere over that window to go
   at the end of its row. Where the system does not say where windows are, as on Wayland, a
   dragged tab always opens a new window.
@@ -104,8 +113,17 @@
   saved once the session connects. It is not offered through a jump host or for a quick connect. If a saved one stops
   opening the key, the prompt comes back with a note and the box ticked, and the new one replaces it. "Forget
   passphrase" on the login form removes it, as do changing the login's key file and deleting the login (#313).
+  Saving or forgetting a password or key passphrase from the keyboard keeps the keyboard in that part of the form.
   Forget pressed while saved passwords are locked asks for the passphrase and then removes the password or key
   passphrase. A key passphrase that no login uses any more is removed the next time saved passwords are unlocked.
+- The window keeps drawing, and other sessions carry on, while the keychain or the encrypted passwords file is slow to
+  answer. Passwords are saved and removed in the background, in the order asked for (#852).
+  Until a password typed on the login form is stored, the form says "Saving in" and the place it is saved. Forget works
+  during the wait too (#904).
+- Quitting, and restarting after an update, wait until the settings and saved passwords are stored. The window keeps
+  drawing meanwhile. After half a second a dialog says what linecon0 is waiting for and offers Cancel and Quit anyway.
+  Once linecon0 is stopping, it gives the disk and the password store about 10 seconds. Try again and Save a copy in
+  the "could not be saved" question run in the background too (#871).
 
 - Jump hosts through PuTTY's SSH proxy, with each hop's legacy settings, port forwards (local, remote,
   dynamic) and ssh-agent login, tested against the Docker server. Changed host keys block. New hosts can be trusted
@@ -118,10 +136,11 @@
   or by dropping files on the window. SecureCRT passwords go to the secret store, and other tools' stored passwords are not imported. Snippets with folder scope.
   A SecureCRT XML export nested more than 128 levels deep is refused, names and settings longer than 512 bytes are cut, a folder path is held to 512 bytes, and a long ssh config imports in linear time.
 - The SecureCRT passphrase prompt names the import file, reads correctly for one password, does nothing until a passphrase is typed, stays open with "Checking N passwords" while it works, clears its wrong-passphrase message when the field changes, and takes Esc only when it has the keyboard. A skipped prompt comes back with "Decrypt imported passwords" in the palette (#251 to #256).
+- Esc cancels a host key, certificate or password question only when the keyboard is on it or on its pane. Esc in the pane beside it, the find bar or another field leaves it open. With a menu or a dialog open over the window, Esc closes that and leaves the question.
   A file dropped on the window is refused over 32 MB unread, as File > Import does.
   Importing a file again asks before adding sessions that are already there (same name, address and user): Skip existing is the default, Import as copies puts them in a numbered folder, and nothing is changed or deleted. A linecon0 session export asks the same way (#1012).
 
-- The legacy toggle now reaches SSH-1-only devices by itself. Auto-reconnect retries real drops only.
+- The legacy toggle now reaches SSH-1-only devices by itself. Auto-reconnect retries real drops only: the network or the server went away. It doesn't after `exit`, a server that says goodbye (some do for an idle timeout or an admin's kick), a login the server hasn't accepted, or a host key question (#1095).
 - While a session counts down to reconnect, "Stop retrying" on the card ends the countdown and leaves the tab and its scrollback open. Reconnect turns retrying back on for that tab.
 - Enter in a disconnected pane, or one that failed to connect, does what its Reconnect or Try again button does, and the pane says so. A connected session gets Enter as before. A disconnected pane that is broadcasting to connected ones leaves Enter to them (#770).
 - Broadcast leaves out a session that is still connecting, so typing, pastes and snippets are not held and run on it after login. Snippets also leave out a session at a password or host key question. A paste with a line delay stops for a session that reconnects partway.
@@ -129,9 +148,10 @@
 - Closing a split pane, or moving it to its own tab, gives the keyboard to the pane that takes its space, not to the first pane in the tab. (#912)
 - The word "broadcast" is no longer painted over the bottom of a pane, where it covered the prompt. In a split it is on each broadcasting pane's strip; the tab and the Broadcasting button say it as before.
 - In a narrow window the broadcast button says "Broadcast N" and tab titles cut further, so the open tab's close button is not hidden under it. (#911)
+- The command palette leaves out a snippet that has no command yet, which would have sent a bare Enter.
 - After "Stop retrying" the card says auto reconnect stopped for the tab, and its buttons wrap onto a second row in a narrow pane (#267, #268).
 - While the window is minimized or covered, sessions still reconnect, agent input still reaches its pane, changes are still saved and update checks still finish (#601).
-- Closing a minimized or covered window, from the taskbar for example, asks about connected sessions and unsaved settings like the window's own close button. The window opens again to show the question. (#1040)
+- Closing a minimized or covered window, from the taskbar for example, asks about connected sessions and unsaved settings like the window's own close button. The window opens again to show the question, or the dialog about a save that is taking long. (#1040)
 - On macOS the menu bar works while the window is minimized. Quit quits, and any other command opens the window and runs there. (#1041)
 - Moving, resizing or closing a window keeps working when the drive with the settings folder stops answering. linecon saves the window's place in the background, and closing waits two seconds for it at most (#885).
 - Edit has "Reset Terminal" (also in the palette and the terminal menu, Cmd+Option+R on a Mac, Ctrl+Shift+Alt+R elsewhere). It puts character sets, modes, colours, the cursor and tab stops back to the start and clears the screen, keeps the scrollback and sends nothing to the device (#702).
@@ -139,6 +159,7 @@
 - Edit has "Clear Scrollback" and "Clear Screen and Scrollback" (also in the palette), with no shortcut. They empty the pane locally, send nothing to the device and leave the log alone (#246).
 
 - Serial port discovery and console presets. The device list says what each adapter is (maker and model on Linux, the Device Manager name on Windows), and the field says when no adapter is found or the saved one is not plugged in. A serial port that will not open (missing, no access, in use) says so in plain words and offers the other ports. Algorithm order chosen by the user is what PuTTY negotiates.
+- In a small window or pane, the card for a serial port that would not open scrolls its text and keeps its buttons in view.
 - Serial ports are looked up away from the window, which used to stop every few seconds for it while a serial session's settings were open. The settings say "Looking for serial adapters…" until the first answer.
 
 - SFTP file browser on request (Ctrl+Shift+S): list, Open and Download on folders (whole folder, links skipped), download, upload by drop, mkdir, rename, delete. Closing it during a transfer asks first. Long file names are cut in the middle before the size column; hover shows the full name.
@@ -151,11 +172,13 @@
 - File browser: a long host key question scrolls inside the panel and the buttons stay in view in a small window (#223).
 - Marked rows in the session list are moved, copied and connected in the order the list shows them, not the order they were clicked.
 - Sidebar from the keyboard: the session list is one Tab stop, landing on the selected row, and the arrows move inside it. Focus Sidebar puts the keyboard on the open session's row (quick connect when there are no sessions). The menu key or Shift+F10 opens a row's menu with the keyboard on its first item, and Esc gives the keyboard back to the row. Tab meets + before the hide button, as they read (#145, #146, #148, #149).
+- The keyboard stays in the session list after a rename, a new folder's name, a move, or a delete asked for with Del or the row's menu. It's on the row that was changed, or on the next one after a delete. It used to go to the open session, so the next arrow or Del key was sent to the device.
 - Tab no longer stops on the empty space under the session list (#829).
 - In the session list a second Shift+click moves the far end of the selection, which is still taken from the row first clicked.
 - File browser from the keyboard: Focus File Browser (Ctrl+Shift+G, or Cmd+G) opens it and moves the keyboard into the list. Up, Down, Home and End move a visible selection, Enter opens a folder or downloads a file, Backspace goes up, F2 renames, Delete asks to delete, the menu key or Shift+F10 opens the row's menu, Esc returns to the terminal (#219).
 - File browser: the delete question names the file or folder and the device, says it cannot be undone, and says up front that only an empty folder can be deleted (#220).
 - File browser: folders end in a slash, the list has Name, Size and Modified headings (Modified when the panel is wide), the toolbar has Upload and Download, and the close button matches the others (#127).
+- File browser: if the connection has dropped, or the device stops answering, the next action says the connection was lost and offers Try again.
 - File browser: in a small window the panel narrows (below its usual minimum if it must) so the terminal keeps at least 200 points of width (#224).
 - File browser: one form at a time. New folder, Rename, Delete and Replace close each other, and a Delete or Replace question blocks the others until answered, and a file dropped meanwhile gets a notice (#221).
 - File browser: the row menu has "Download to..." (a folder chooser that starts where the last one was, for this run). A connection that fails shows a "Try again" button, and a device without SFTP says so in plain words (#216, #217).
@@ -187,11 +210,14 @@
 
 - Optional highlighting of link states and addresses in device output, per session.
 - "Customize…" under that setting lists the words it colours, grouped as good, warning and bad, with a box for each, separate boxes for IP and MAC addresses, a field to add your own word or phrase in a group, a sample line that shows the result, and "Reset to defaults". The choices are saved only when changed, so older versions are unaffected until then (#277).
+- The word list keeps the keyboard: after Enter or "Add word" it is in the field for the next word, after removing a word it is on the next one, and after "Reset to defaults" it is in the field (#1061).
 
 - Updates from GitHub releases: opt-in checks, an Ed25519-signed manifest, a built-in key, and rollback. Tested against
   a local host. The key is in place from v0.0.1-alpha.18. A real update with restart, alpha.28 to alpha.29, worked on
   Windows; Linux has had one without the window (alpha.30 to alpha.31, real release and file swap); the same release is refused with a wrong key or a wrong checksum, and nothing is installed; macOS has not yet. A release with a wrong-key signature or a tampered archive is refused
   in tests, the running program is kept, and the reason is shown, including on the startup check.
+- Once there is a stable release, a later alpha is published as a GitHub prerelease and does not take "Latest", so
+  stable builds are not offered it; alphas still update to it. A stable release is always Latest.
 - CI updates a real built program on Linux, Windows and macOS: an old test build checks, downloads, verifies,
   swaps itself (and on Windows both programs) and restarts as the new one, served from the CI machine with a key made
   for the run. A wrong key, a changed download and a new program that will not start are refused there too, and the
@@ -205,6 +231,7 @@
 - A second setting, "Also show a system notification for it", shows a desktop notification when one of your added words appears in a session that is out of sight. It needs the tab flag on, is off by default, names the session and never shows what the device printed, and sends at most one per session every 10 seconds. A system with no notification service stays quiet and the tab mark still shows (#706).
 - A new setting, "Pause between pasted lines", sends a confirmed multi-line paste one line at a time with that many milliseconds between lines (0, the default, sends it all at once). A "Pasting: line 2 of 9" box with a Stop button shows the progress. A device that tells the program a paste is coming (bracketed paste) still gets it in one piece (#704).
 - The paste question says "1 line" for one line, and says why it asks: the line ends with Enter, or the text holds Ctrl+Z or Ctrl+O, which the preview shows as ^Z or ^O. The preview numbers each line, keeps a long line on one row (it scrolls sideways) and uses the normal text colour (#201, #202).
+- On Wayland, a paste gives up after 4 seconds when the program that owns the clipboard has hung, and pastes nothing. It used to freeze every window until that program answered or was closed. (#943)
 - Dragging to select text starts at the point where the button went down, so a word pressed at its first letter is copied whole.
 - The serial baud rate can be typed (any whole number above zero, Enter to apply) as well as picked from the list, which now also has 300, 460800 and 921600. The box is named Baud rate for screen readers (#301, #302). The session file field is unchanged.
 - The Console preset box in a serial session's settings shows the preset that matches the current baud rate, data bits, parity, stop bits and flow control (or Custom), and highlights it in the open list. It used to read "Choose a cable type" even after a pick (#300). The baud box is tied to its label (#301).
@@ -220,6 +247,7 @@
 - The settings sheet's header says what you are editing: a session's protocol, address and folder, how many sessions a folder holds, or that global settings apply to every session that does not set its own. A folder's Connection section has a Name field that renames it, and global settings no longer tag every row "default".
 - The settings sheet takes the keyboard when it opens. The section list is one Tab stop and Up and Down change section, Tab stays inside the sheet, and a screen reader hears it as a dialog named after what it edits, with a list of sections.
 - A number typed into a setting (font size, scrollback, keepalive and the rest) is applied when you leave the box, so typing 16 no longer passes through size 8 on the way. An emptied box goes back to the number it had. Up and Down step the number by one.
+- A question over the settings sheet (delete a login, forget a host key, an unsaved password) gives the keyboard back when it closes: to the control that had it, or to the section list when that control is gone. Esc with an unsaved password typed asks about it.
 - Two checks for accessibility (#10): the session tree works with no pointer at all (Tab reaches it, the arrows walk it, Left and Right close and open folders, Enter connects), and at 200% zoom in a 1100 by 700 window the main window, the settings sheet and the session manager keep every control inside the window and none over another. A person with a screen reader still has to try it.
 - The Logging settings show an example file name under the pattern ("Example: core-sw1-20260302-140509.log") and list the tokens one per row (#121).
 - The SSH settings explain the Port forwards box (L, R and D, with an example) and what Legacy algorithms allows (#122).
@@ -237,7 +265,8 @@
 - Quick connect says why it did not connect (bad port, raw needs a port, unknown scheme) and keeps the text. Hovering the box lists the forms it takes. The welcome text wraps in a narrow window (#328, #329, #330).
 - Drop-down lists (Theme, Login, Console preset, Folder) stay attached to their box in a small window, open above when there is no room below, never cover the menu bar, and end on a whole row with a visible scroll bar when they scroll (#298, #315).
 - Drop-down lists work from the keyboard: Down, Enter or Space opens one on its current entry, Up, Down, Home and End move, typing jumps to the entry that starts with it, Enter or Space picks and Esc closes without changing it. Enter in an open list picks rather than saving the dialog (#297).
-- The menu bar on Windows and Linux works from the keyboard: F10, or Alt pressed and released on its own, moves the keyboard to File. Left and Right move between menus, Down or Enter opens one on its first item, and Esc or picking an item gives the keyboard back to where it was. Alt with another key still goes to the device, and so do Shift+F10 and Alt+F10 (#147).
+- The menu bar on Windows and Linux works from the keyboard: F10, or Alt pressed and released on its own, moves the keyboard to File. Left and Right move between menus, also when the mouse opened one, Down or Enter opens one on its first item, and Esc or picking an item gives the keyboard back to where it was. Alt with another key still goes to the device, and so do Shift+F10 and Alt+F10 (#147). A menu opened from the keyboard stays open when the pointer happens to rest on another title.
+- The Enter or Space that picks a menu item does only that. It no longer also presses the control that gets the keyboard back (#1059).
 - When the menu titles do not fit across the window (the smallest window at 200% zoom), the menu bar wraps onto a second row, so every menu stays reachable. With room it is one row as before. On macOS the menus are native and nothing changes (#691).
 - A menu or right-click menu taller than the window scrolls, and follows the keyboard (#927).
 - Settings has "Send F10 to the device instead of opening the menu bar" (Windows and Linux, off by default) for device programs that use F10, such as htop and mc. With it on, F10 in the terminal goes to the device and an Alt tap still opens the menu bar (#617).
@@ -257,6 +286,13 @@
 - An SSH agent that is busy or has stopped answering no longer holds up the other sessions, and closing the session that is waiting for it works at once. The agent gets 20 seconds to take a request, 60 to list its keys and 120 to sign. On Windows the 20 seconds cover only the wait for a free thread. After that the login goes on to its next method and the event log says so.
 - Opening an SSH session or converting a key no longer stalls the other open sessions for seconds on a machine with a large temp folder. The random pool PuTTY builds for SSH is now built once per run, on the first SSH connect or key conversion, not again each time the last SSH session closes (#536).
 - Saving or forgetting a host key no longer stalls the window or the other open sessions while another copy of linecon holds the known hosts file. The connection whose key is being saved goes on once it is saved (#794).
+- A settings folder on a drive that has stopped answering no longer freezes the window while agent access is on or being turned on or off. An agent's call still waits until it is in the log before it is carried out, and it is refused if access was taken away while it waited. Quitting waits up to 2 seconds for the log to be finished and the token file removed (#870).
+- Opening the log folder, the themes folder or the agent log no longer freezes the window when its drive has stopped answering, and neither does choosing a key file. The folder opens once the drive answers, and asking again before then says linecon is still waiting (#869).
+- Renaming or removing an imported colour scheme no longer freezes the window when the settings folder's drive has stopped answering. The settings say "Renaming…" or "Removing…" next to the scheme until the drive answers, and another rename or removal waits for that one. Quitting waits for it the way it waits for an export (#872).
+- With saved passwords in the encrypted file, unlocking them, changing the passphrase and removing them no longer freeze the window when the file's drive has stopped answering. The unlock box says it's looking for the file, and Skip works meanwhile. Quitting waits for a removal the way it waits for a password being saved. If the file has gone missing since it was found, linecon says so and no longer makes a new one from a passphrase typed once (#881).
+- When a drive takes more than half a second to answer, the sidebar names the file or folder an import, export, file drop, SSH config import or Open folder is waiting for, and the message goes away once it answers (#895). Change passphrase opens after half a second with Cancel while it looks for the saved passwords file, and shows no notice first on a quick drive (#896).
+- The sidebar says the same while a file or folder chooser waits for the folder it starts in, and while a host key is being forgotten (#900).
+- Typing while linecon asks about unsaved settings on quit, or waits for them to be saved, no longer reaches the session behind the dialog (#897).
 - When the server hangs up while the host key question is open, or while the key is being saved, the connection closes and says so. Before, the question stayed up and answering it left the session waiting for good (#809).
 - A known hosts file on a slow disk or network share no longer stalls the window or the other open sessions while a host key is looked up or listed. Only the connection being made waits. The settings say that the file is being read until it answers (#810).
 - When the known hosts file cannot be read while a connection is being made, or is missing after linecon has read or saved it in the same run, the host key is always asked about, even with "Always trust and remember new host keys" on, and the question says why. A file that linecon has not seen since it started still means a new host.
@@ -266,6 +302,7 @@
 - Converting an OpenSSH key that is slow to decrypt (one saved with a high round count, such as `ssh-keygen -a 500`) no longer pauses the other open sessions (#620). Loading a slow .ppk key at login still does.
 - Opening several tabs at once on OpenSSH keys that need converting no longer makes some of the conversions fail with "unable to create key data structure" (#654).
 - On Linux each SSH connection no longer leaves about 153 bytes of memory behind. The system's Kerberos library now stays open after the first SSH connection instead of being opened and closed for each one (#805).
+- A connection the server closes is now always reported. With several sessions busy, one could stay marked as connected with no Disconnected bar, and a file transfer on it never ended (#878).
 - The open tab stays readable when the window is set to Light or Dark and the session's terminal theme is the other (#883).
 - A converted OpenSSH key is written under a temporary name and moved into place once whole. One left half written by an older version (a full disk, the app closed during the conversion) is converted again instead of failing every login until the key changes (#661).
 - The Terminal page of global settings no longer jumps when the installed fonts finish loading: the "Looking for installed fonts" note sits beside the font list, so a click aimed a moment earlier still lands (#538).
@@ -329,13 +366,14 @@
 - Saved passwords are not used through a jump host, because the prompt may be the jump host's. The prompt card says so (#338).
 - Notices that carry a count read as one for one: "Imported 1 session and 1 login", "Added 1 snippet".
 - Snippet export and program import notices name what was counted and where it went, a failed export names the file and the reason, and the export item is hidden when there are no snippets.
-- Exporting sessions or snippets opens the system save dialog, starting in Downloads with the usual file name. Cancelling writes nothing and shows no message.
+- Exporting sessions or snippets opens the system save dialog, starting in Downloads with the usual file name. Cancelling writes nothing and shows no message. Exporting over an existing file replaces it only once the new one is written in full, so a full disk leaves the old export as it was (#1084).
 - The Jump host field shows `user@host:port` as its hint, says user and port are optional, and explains a mistake in a sentence.
 - The keyboard reaches the Jump host suggestions: Tab walks them, Enter picks one, and Tab goes on to the rest of the sheet (#916).
 - Tabs shortened to fit keep what tells them apart: a host name shows its first label whole (`core-switch-01` for `core-switch-01.example.net`), and other long names lose their middle, so the end still shows (#291).
 - Import errors name the file, not its whole path (the path is in the tooltip), and a file nothing can import says what can be. A .json file that is not a colour scheme says which colour was missing or that it is not valid JSON. Several files dropped together get one report that names every file that failed. An SSH config with only wildcard entries says so. Import errors have a Dismiss button and go by themselves after 30 seconds (#190 to #194, #196).
 - File, Import… opens a file chooser for anything a drop can import, and several files can be picked at once. Find or Connect has the same item ("Import from a file…"). On Windows, File also has Import PuTTY Sessions and Import KiTTY Sessions, from the registry (#232, #234).
 - Holding a file over the window outlines it and says what a drop will do: upload, import sessions, add snippets or use as a colour scheme.
+- Renaming an imported colour scheme from the keyboard leaves the keyboard on that scheme's row, and removing one moves it to "Open themes folder". The question about a scheme in use takes the keyboard, and "Keep" gives it back.
 - The key passphrase prompt, in a terminal and in the file browser, says "Passphrase" and shows the key's full path when you hover the label (#312, #468).
 - A sign-in prompt answered with Remember ticked saves the username and the password to the login, and the same prompt is answered from it on reconnect (#374).
 - A password prompt that comes back says why in the warning colour: the saved password was refused, or the one just typed was. After a refused saved password, "Update the saved password" starts ticked and replaces it once the device accepts the new one.
@@ -353,6 +391,9 @@
 - The palette lists "Theme for this session: ..." (sets that session's own theme) next to "Global theme: ...", and only the global ones when no session is open. The theme in use in each list is marked "(in use)" (#285).
 - Global settings, Terminal lists the imported colour schemes with a Remove button each and an Open themes folder button. Removing one that is in use asks first and says how many, and they go back to their inherited theme and the global theme to the default. Each also has a Rename button: the name changes in the saved file and in everything that used it (#287).
 - Importing a colour scheme file that is already in linecon's own themes folder no longer empties it (#873).
+- Importing a colour scheme from a file with the same name as an earlier one keeps both. The second copy takes the next free name in the themes folder. An update to a scheme replaces the older one, whatever either file is called.
+- An imported colour scheme named like a built-in one is listed as "Name (imported)", so it can be picked and removed, and is still there after a restart.
+- A Windows Terminal scheme with no name inside, or a blank one, is called after its file. Two such files used to be one scheme called "Imported", and the second removed the first.
 - The Theme list shows a swatch of each theme (background, text, red, green, yellow, blue) and marks it Light or Dark. The palette's theme entries show the same swatch and say Light or Dark too, so searching "dark" finds them. Moving through the open list with the arrow keys or the pointer previews each theme in the terminal; Esc puts the old one back and Enter or a click keeps the new one (#286).
 - Terminal setting "Backspace sends": Delete (^?, the default) or Ctrl+H (^H), global, per folder or per session. Ctrl+Backspace sends the other one (#308). The PuTTY, KiTTY and SecureCRT importers carry over a Ctrl+H choice.
 - Terminal setting "Character set": UTF-8 (the default, bytes pass through untouched), ISO-8859-1, ISO-8859-15 or Windows-1252, global, per folder or per session. What the device sends is converted to UTF-8 for the screen and the log, and what you type is converted back; a character the set lacks goes as `?`. A changed set applies from the next connection, so an open session keeps the one it started with until it reconnects (#703).
@@ -364,11 +405,16 @@
 - Every dialog has one main button, filled with the accent colour and named as the default to a screen reader. Enter takes it and Esc cancels. It is the safe choice: Keep before a delete, Cancel for a host key that changed, Trust and remember for a new one, Continue for a password, Unlock for the passphrase and Connect in session settings. Enter in New session now saves and connects (#107).
 - Dark themes: accent text on a selected row (folder names, a transfer mark) is lightened until it reads (#902).
 - Password and host key cards stay over their pane and are at most 560 wide. Dialogs for the whole window (About, the passphrase dialogs, New session, the delete question, the session manager when drawn inside the main window) open centred below the menu bar over a dimmed window, never over the menus (#108).
+- Closing About, a question or any other dialog for the whole window gives the keyboard back to the control or terminal that had it, and a search that was half typed goes on where it stopped. In About, Enter opens Diagnostics when the keyboard is on it, and closes About otherwise (#1057).
+- Closing Find or Connect, the new tab picker or the command palette without choosing anything gives the keyboard back the same way.
 - A login made with "New login" in the settings is dropped when the settings close, or when another is made, if nothing was entered into it, and the keyboard goes to its Username field (#280).
-- The login form says what each field is for: "Name in linecon" (hint: shown in the login list) comes first, then "Username" (hint: sent to the device). The button that makes a login reads "Add login", so it is not mistaken for the selected "New login". The key file has a Browse… button that opens the system chooser in `~/.ssh` (#133 #134 #135).
+- The login form says what each field is for: "Name in linecon" (hint: shown in the login list) comes first, then "Username" (hint: sent to the device). The button that makes a login reads "Add login", so it is not mistaken for the selected "New login". The key file has a Browse… button that opens the system chooser in `~/.ssh` (#133 #134 #135). The boxes below keep the keyboard when the key file or passphrase line appears (#992).
+- The warning under the log folder field no longer takes the keyboard from the fields below it when it appears or goes away.
+- After a mistake in the Change passphrase dialog, the keyboard is in the field to type again.
 - "All logins" rows read like `ops · netops · password saved · used by 14 sessions`, so two logins can be told apart and an unused one found without opening each (#281).
 - A key file path that does not exist, or is not a .ppk or OpenSSH key, gets a warning under the field. The path is still saved as typed (#282). The file is looked at on its own thread, so a share that has stopped answering does not freeze the window; the form says it is still waiting for the file, and the line under the field keeps its place so the buttons below do not move when the answer comes (#830).
 - A typed password in a login says "Not saved yet" beside a highlighted "Save password" until it is saved (#283).
+- New session asks whether to save a password that was typed but not saved, before it saves the session (#983).
 - Session > Disconnect (and the palette) ends the connection and keeps the tab and its text, without the automatic reconnect (#247).
 - Closing the settings sheet with a typed, unsaved password asks "Save the password for ...?" with Save, Don't save and Cancel (#283).
 - Next Tab, Next Pane, Previous Pane and Copy are greyed in the menus when there is nothing for them to act on (#173).
@@ -379,18 +425,21 @@
 - A running transfer reads like `Downloading 393.2 MB of 1.9 GB (20%), 4.1 MB/s, about 6 min left`, and the bar animates when the size is not known (#214).
 - A transfer also shows on its session's row in the sidebar, and a transfer that ends in a tab you are not looking at reads `transfer done` or `transfer failed` there until you look (#226).
 - Choosing a file with Upload while the file browser is asking a question no longer replaces that question: it says to answer first, as a dropped file does.
+- An upload asks before it replaces a file that reached the device after the folder was listed. Before, only files already in the list were asked about. Replace always goes to the folder the question was about, even if another one is open by then (#1088).
 - A file browser question goes away the moment it is answered. Before, a second click on Continue, or on a host key button, while the connection was still picking up the first answer could queue a stray answer for the next question.
 - Session > Previous Tab (Ctrl+Shift+Tab, Control on a Mac too) goes back one tab, round from the first to the last, and is in the command palette. Ctrl+Shift+Tab used to go forward (#163).
 - A session that ends shows "Disconnected: <reason>" with Reconnect and Close as one bar along the bottom of the pane, so the output above it stays readable. Failures and questions still use the card (#184). A long reason gets rows of its own above the buttons and scrolls, so the buttons stay in the window at any size.
 - About linecon0 keeps the frame timing and redraw causes behind a closed "Diagnostics" heading, so the box reads as name, author, version and licence (#129).
 - The "agent can read this" words no longer draw over the bottom of the terminal. The tab carries an "agent" marker with a tooltip, and the pane keeps its coloured edge (#130).
 - Notices ("Logging to ...", imports, errors) show in one strip along the bottom of the window, in the session manager too. They no longer sit in the sidebar and push the session list down (#114).
-- A first connection that fails reads "Couldn't connect to <target>: <reason>" with Try again and, for a typed address, Edit, which puts the text back in the quick connect box. "Disconnected" and Reconnect are for sessions that were connected (#185).
+- A first connection that fails reads "Couldn't connect to <target>: <reason>" with Try again and, for a typed address, Edit, which puts the text back in the quick connect box. The box takes the keyboard, and the window it is in (the main one or the session manager) comes to the front. "Disconnected" and Reconnect are for sessions that were connected (#185).
 - Connection state is shown by shape as well as colour: a filled dot is connected, a ring is connecting, a crossed red ring is disconnected. The tab dot and the sidebar row have hover text, and a tab's accessible name includes its state (#186). A tab or session that never connected says "Couldn't connect" there, not "Disconnected" (#662).
 - The tab row shows as soon as one session is open, with its name, close button, "+" for a new tab and the all-tabs list, so the window always says what it is connected to. The first screen with nothing open has no row (#106). A tab that ended says why in plain words, such as "the device only offers older encryption" or "no access to /dev/ttyUSB0", and its card keeps PuTTY's own wording.
 - With no saved sessions the sidebar shows New session and Import… buttons under the text, and the first screen says to choose + then New session (#126).
 - In settings, each on/off setting is one row with its checkbox beside the words, and clicking the words toggles it (#105).
 - On Windows and Linux the menu titles are plain text with a highlight on hover, not bordered buttons (#109)
 - On Windows and Linux, About is the last item of Help, Import SSH Config ends in an ellipsis like the other chooser items, Quit shows Ctrl+Shift+Q and works, and the menus are wide enough to keep shortcuts clear of their labels (#110)
-- The search bar shows which match you are on and how many there are ("2 of 17") or "No matches", and its buttons have tooltips and names: Previous match (Shift+Enter), Next match (Enter), Close search (Esc) (#125).
+- The search bar shows which match you are on and how many there are ("2 of 17") or "No matches", and its buttons have tooltips and names: Previous match (Enter), Next match (Shift+Enter), Close search (Esc) (#125).
 - Tab walks the search bar from the field rightwards, and Esc closes it from any of its controls (#828).
+- The current search match stays highlighted on its own text while output scrolls (#947).
+- On macOS, every window that can be resized says it can go full screen as soon as it is created. Without that, AppKit was seen changing its own answer while it drew the title bar (#699).

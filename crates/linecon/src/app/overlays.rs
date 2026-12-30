@@ -47,6 +47,18 @@ pub(super) struct Unlock {
     pub(super) then_save: Option<ThenSave>,
     /// A saved secret waiting to be removed once the vault is open.
     pub(super) then_forget: Option<ThenForget>,
+    /// Whether a passphrase is being chosen for a file that isn't there yet. Nothing until
+    /// that is known.
+    pub(super) is_new: Option<bool>,
+    /// The answer to that on its way.
+    pub(super) asking:
+        Option<std::sync::mpsc::Receiver<Result<bool, linecon_config::secrets::SecretError>>>,
+    /// The drive gave an error instead, and `error` says which.
+    pub(super) look_failed: bool,
+    /// The file being moved out of the way, to start again.
+    pub(super) removing: bool,
+    /// That worked, so the question goes away.
+    pub(super) removed: bool,
     /// The vault file being opened. Deriving its key takes a deliberate second or so.
     pub(super) opening: Option<
         std::sync::mpsc::Receiver<
@@ -89,7 +101,12 @@ pub(super) struct ChangePassphrase {
             >,
         >,
     >,
+    /// The new passphrase being written to the file.
+    pub(super) applying: bool,
+    pub(super) done: bool,
 }
+
+const LOOKING_FOR_FILE: &str = "Looking for the saved passwords file\u{2026}";
 
 /// What the unlock prompt says when opening the saved passwords fails.
 pub(crate) fn unlock_error_text(e: &linecon_config::secrets::SecretError) -> String {
@@ -150,7 +167,37 @@ pub(super) fn window_dialog(ctx: &egui::Context, id: egui::Id) -> egui::Modal {
             )
         });
     });
+    cover_window(ctx);
     window_sheet(ctx, id)
+}
+
+/// Notes that this frame has something over the window which takes the keyboard and gives it
+/// back on closing.
+fn cover_window(ctx: &egui::Context) {
+    let asking = asking_id(ctx.viewport_id());
+    ctx.data_mut(|d| d.insert_temp(asking, true));
+}
+
+fn asking_id(window: egui::ViewportId) -> egui::Id {
+    egui::Id::unique(("linecon-dialog-drawn", window))
+}
+
+/// What a dialog or the palette takes the keyboard from in one window.
+#[derive(Default)]
+pub(super) struct UnderDialog {
+    /// The control that had the keyboard, if it wasn't a terminal, and the terminal in front,
+    /// before the dialog opened.
+    control: Option<egui::Id>,
+    pane: Option<PaneId>,
+    /// A dialog or the palette is up, or egui still has a closed dialog in front.
+    covered: bool,
+}
+
+impl UnderDialog {
+    /// A session has taken the keyboard, so no control gets it back.
+    pub(super) fn forget_control(&mut self) {
+        self.control = None;
+    }
 }
 
 /// A dialog for the whole window: centred in what is below the menu bar, never over it, with
@@ -184,6 +231,73 @@ pub(super) fn settle_window_dialogs(ctx: &egui::Context) {
         let fits = rect.width() <= room.width() && rect.height() <= room.height();
         if fits && (rect.center() - room.center()).length() > 0.5 {
             ctx.request_discard("a dialog changed size");
+        }
+    }
+}
+
+impl App {
+    /// Gives the keyboard back to the control that had it before a dialog or the palette
+    /// opened, once it has closed. Called as a window's frame starts, before anything is drawn in it.
+    ///
+    /// The keyboard stays where the dialog's answer put it: on another control, or in a
+    /// terminal that has come to the front.
+    pub(super) fn keep_focus_under_dialogs(&mut self, ctx: &egui::Context) {
+        let window = ctx.viewport_id();
+        let drawn = ctx.data_mut(|d| d.remove_temp::<bool>(asking_id(window)));
+        let pane = self.focused_pane();
+        let focused = ctx.memory(|m| m.focused());
+        let on_terminal = self.terminal_has_keyboard(ctx);
+        // What a menu or the palette has focused is not what to go back to. The settings
+        // sheet gives the keyboard back itself.
+        let passing =
+            self.menu_keys_active() || self.palette.is_some() || egui::Popup::is_any_open(ctx);
+        let sheet = self.sheet_open;
+        let moved = self.claim_keyboard.is_some() || sheet;
+        let under = self.under_dialog.entry(window).or_default();
+        if drawn.is_some() || under.covered {
+            // egui keeps a closed dialog in front for one more frame, and nothing under it can
+            // have the keyboard until then.
+            under.covered = drawn.is_some() || ctx.memory(|m| m.top_modal_layer()).is_some();
+            let elsewhere = drawn.is_none()
+                && (ctx.input(|i| i.pointer.any_pressed())
+                    || (!under.covered && focused.is_some()));
+            if moved || elsewhere || pane != under.pane {
+                under.control = None;
+            }
+            if under.covered {
+                return;
+            }
+            let back = under.control.filter(|c| ctx.read_response(*c).is_some());
+            if let Some(control) = back {
+                ctx.memory_mut(|m| m.request_focus(control));
+                if window == egui::ViewportId::ROOT {
+                    // Not a move to the field, which would select what is in it.
+                    self.last_focus = Some(control);
+                }
+                return;
+            }
+        }
+        if !passing {
+            under.control = focused.filter(|_| !sheet && !on_terminal);
+            under.pane = pane;
+        }
+    }
+
+    /// Whether a control is to get the keyboard back once the dialog in this window has
+    /// closed. The terminal leaves the keyboard alone until then.
+    pub(super) fn owes_keyboard(&self, ctx: &egui::Context) -> bool {
+        self.under_dialog
+            .get(&ctx.viewport_id())
+            .is_some_and(|under| under.covered && under.control.is_some())
+    }
+
+    /// Called once a window's dialogs are drawn. With the last of them closed the keyboard is
+    /// given back next frame, which nothing else may ask for.
+    pub(super) fn settle_focus_under_dialogs(&self, ctx: &egui::Context) {
+        let asking = asking_id(ctx.viewport_id());
+        let drawn = ctx.data(|d| d.get_temp::<bool>(asking));
+        if drawn.is_none() && self.owes_keyboard(ctx) {
+            ctx.request_repaint();
         }
     }
 }
@@ -228,50 +342,6 @@ fn disconnected(entry: &PaneEntry) -> bool {
 }
 
 impl App {
-    /// Removes a login's saved password or key passphrase. The vault must be open.
-    pub(super) fn forget_secret(&mut self, what: ThenForget) {
-        let (ThenForget::Password(id) | ThenForget::KeyPassphrase(id)) = what;
-        let Some(identity) = self.config.identity(id).cloned() else {
-            return;
-        };
-        let secret = match what {
-            ThenForget::Password(_) => identity.secret_key(),
-            ThenForget::KeyPassphrase(_) => {
-                crate::key_passphrases::forget(&identity.key_file);
-                identity.key_passphrase_secret_key()
-            }
-        };
-        if let Err(e) = self.vault.lock().unwrap().remove(&secret) {
-            self.error = Some(format!("Could not remove the saved secret: {e}"));
-            return;
-        }
-        if let Some(login) = self.config.identity_mut(id) {
-            match what {
-                ThenForget::Password(_) => login.has_password = false,
-                ThenForget::KeyPassphrase(_) => login.has_key_passphrase = false,
-            }
-        }
-        self.dirty = true;
-    }
-
-    /// A key passphrase stays in the vault only while its login still uses it. One can be
-    /// left behind when the key file changed while locked and the app quit before an unlock.
-    fn remove_unused_key_passphrases(&mut self) {
-        let unused: Vec<String> = self
-            .config
-            .identities
-            .iter()
-            .filter(|i| !i.has_key_passphrase)
-            .map(|i| i.key_passphrase_secret_key())
-            .collect();
-        let mut vault = self.vault.lock().unwrap();
-        for key in unused {
-            if vault.get(&key).is_some() {
-                let _ = vault.remove(&key);
-            }
-        }
-    }
-
     fn is_connected(&self, id: PaneId) -> bool {
         self.panes
             .get(&id)
@@ -776,6 +846,10 @@ impl App {
             );
         }
         for snippet in self.config.snippets_for(scope) {
+            // A new snippet has no command yet, and running it would send a bare Enter.
+            if snippet.text.is_empty() {
+                continue;
+            }
             items.push(PaletteItem {
                 label: format!("Run: {}", snippet.name),
                 hint: snippet
@@ -902,6 +976,7 @@ impl App {
         // was typed with.
         let held_enter = std::mem::take(&mut self.palette_enter_pending);
         let connections_only = self.palette_connections_only;
+        cover_window(ctx);
         let items = if connections_only {
             self.connection_items()
         } else {
@@ -1118,41 +1193,103 @@ impl App {
         }
     }
 
-    /// Opens the change passphrase dialog, or says why there is nothing to change yet.
+    /// Opens the change passphrase dialog, or says why there is nothing to change yet. The
+    /// file is looked for first, which can take a while on a slow drive.
     pub(super) fn ask_to_change_passphrase(&mut self) {
-        let vault = self.vault.lock().unwrap();
-        if !vault.uses_file() {
+        if !self.vault.lock().unwrap().uses_file() {
             return;
         }
-        if vault.is_new() {
-            drop(vault);
-            self.info = Some(
-                "There is no passphrase yet. One is chosen when the first password is saved."
-                    .to_string(),
-            );
+        self.change_passphrase_asked = Some((Instant::now(), self.ask_whether_new()));
+        self.check_change_passphrase();
+    }
+
+    /// Opens the dialog once the file has been looked for.
+    pub(super) fn check_change_passphrase(&mut self) {
+        use std::sync::mpsc::TryRecvError;
+        // One question at a time.
+        if self.unlock.is_some() {
             return;
         }
-        drop(vault);
-        self.change_passphrase = Some(ChangePassphrase::default());
+        let Some((_, asked)) = &self.change_passphrase_asked else {
+            return;
+        };
+        let is_new = match asked.try_recv() {
+            Ok(looked) => looked,
+            Err(TryRecvError::Empty) => return,
+            // The dialog finds out by itself.
+            Err(TryRecvError::Disconnected) => Ok(false),
+        };
+        self.change_passphrase_asked = None;
+        if !self.vault.lock().unwrap().uses_file() {
+            return;
+        }
+        match is_new {
+            Ok(true) => {
+                self.info = Some(
+                    "There is no passphrase yet. One is chosen when the first password is saved."
+                        .to_string(),
+                );
+            }
+            Ok(false) => self.change_passphrase = Some(ChangePassphrase::default()),
+            Err(e) => self.error = Some(unlock_error_text(&e)),
+        }
+    }
+
+    /// Whether the change passphrase dialog says that it is still looking for the file. It opens
+    /// for that, since opening only once a slow drive has answered would take the keyboard
+    /// from whatever is being typed by then.
+    pub(super) fn passphrase_file_awaited(&self) -> bool {
+        self.unlock.is_none()
+            && self
+                .change_passphrase_asked
+                .as_ref()
+                .is_some_and(|(since, _)| since.elapsed() >= SHOW_AFTER)
+    }
+
+    fn passphrase_file_overlay(&mut self, ctx: &egui::Context, chrome: &Chrome) {
+        if let Some((since, _)) = &self.change_passphrase_asked {
+            if let Some(due) = SHOW_AFTER.checked_sub(since.elapsed()) {
+                ctx.request_repaint_after(due);
+            }
+        }
+        if !self.passphrase_file_awaited() {
+            return;
+        }
+        // Read first, as the modal takes Escape for itself.
+        let mut cancel = ctx.input(|i| i.key_pressed(Key::Escape));
+        window_dialog(ctx, egui::Id::unique("linecon-change-passphrase"))
+            .frame(Frame::NONE)
+            .show(ctx, |ui| {
+                Frame::popup(ui.style())
+                    .fill(chrome.raised)
+                    .inner_margin(Margin::same(14))
+                    .show(ui, |ui| {
+                        ui.set_width(380.0);
+                        ui.label(RichText::new("Change passphrase").size(15.0));
+                        ui.horizontal(|ui| {
+                            ui.spinner();
+                            ui.label(RichText::new(LOOKING_FOR_FILE).color(chrome.muted));
+                            cancel |= ui.button("Cancel").clicked();
+                        });
+                    });
+            });
+        if cancel {
+            self.change_passphrase_asked = None;
+        }
     }
 
     pub(super) fn change_passphrase_overlay(&mut self, ctx: &egui::Context, chrome: &Chrome) {
+        self.passphrase_file_overlay(ctx, chrome);
         let Some(mut change) = self.change_passphrase.take() else {
             return;
         };
-        let mut close = false;
+        let mut close = change.done;
         if let Some(working) = &change.working {
             match working.try_recv() {
                 Ok(Ok((opened, new))) => {
                     change.working = None;
-                    match self.vault.lock().unwrap().change_passphrase(opened, new) {
-                        Ok(()) => {
-                            self.info =
-                                Some("The passphrase for saved passwords was changed.".to_string());
-                            close = true;
-                        }
-                        Err(e) => change.error = Some(e.to_string()),
-                    }
+                    change.applying = true;
+                    self.apply_new_passphrase(opened, new);
                 }
                 Ok(Err(e)) => {
                     change.error = Some(unlock_error_text(&e));
@@ -1168,9 +1305,8 @@ impl App {
                 }
             }
         }
-        let working = change.working.is_some();
+        let working = change.working.is_some() || change.applying;
         let mut submit = false;
-        let first = egui::Id::unique("linecon-passphrase-current");
         window_dialog(ctx, egui::Id::unique("linecon-change-passphrase"))
             .frame(Frame::NONE)
             .show(ctx, |ui| {
@@ -1193,8 +1329,22 @@ impl App {
                             .desired_width(f32::INFINITY);
                         ui.add_enabled(!working, edit).labelled_by(label);
                     }
-                    if !change.focused {
-                        ui.memory_mut(|m| m.request_focus(first));
+                    // The keyboard goes to the field to fill in next, on opening and after a
+                    // mistake, and comes back to it from nowhere. Tab leaves nothing focused
+                    // for a moment on its way to the next one.
+                    let nowhere = ui.memory(|m| m.focused().is_none())
+                        && !ui.input(|i| i.key_pressed(Key::Tab));
+                    if !working && (!change.focused || nowhere) {
+                        let next = if change.current.is_empty() {
+                            "linecon-passphrase-current"
+                        } else if change.new.is_empty() {
+                            "linecon-passphrase-new"
+                        } else if change.repeat.is_empty() {
+                            "linecon-passphrase-repeat"
+                        } else {
+                            "linecon-passphrase-current"
+                        };
+                        ui.memory_mut(|m| m.request_focus(egui::Id::unique(next)));
                         change.focused = true;
                     }
                     if let Some(error) = &change.error {
@@ -1215,6 +1365,7 @@ impl App {
                 });
             });
         if submit && !working && !close {
+            change.focused = false;
             if change.current.is_empty() {
                 change.error = Some("Type the current passphrase.".to_string());
             } else if change.new.is_empty() {
@@ -1239,6 +1390,8 @@ impl App {
                 });
                 change.working = Some(rx);
                 change.error = None;
+                // Whoever moves to Cancel meanwhile stays there when the answer comes.
+                change.focused = true;
             }
         }
         if close {
@@ -1260,9 +1413,8 @@ impl App {
         let Some(mut unlock) = self.unlock.take() else {
             return;
         };
-        let is_new = self.vault.lock().unwrap().is_new();
         let mut submit = false;
-        let mut cancel = false;
+        let mut cancel = unlock.removed;
         if let Some(opening) = &unlock.opening {
             match opening.try_recv() {
                 Ok(Ok(file)) => {
@@ -1275,6 +1427,8 @@ impl App {
                     unlock.passphrase.clear();
                     unlock.repeat.clear();
                     unlock.opening = None;
+                    // The file may have come or gone.
+                    unlock.asking = Some(self.ask_whether_new());
                 }
                 Err(std::sync::mpsc::TryRecvError::Empty) => {
                     ctx.request_repaint_after(Duration::from_millis(50));
@@ -1285,6 +1439,33 @@ impl App {
                 }
             }
         }
+        if unlock.is_new.is_none() && unlock.asking.is_none() && !unlock.look_failed {
+            unlock.asking = Some(self.ask_whether_new());
+        }
+        if let Some(asking) = &unlock.asking {
+            match asking.try_recv() {
+                Ok(Ok(is_new)) => {
+                    unlock.is_new = Some(is_new);
+                    unlock.look_failed = false;
+                    unlock.asking = None;
+                }
+                Ok(Err(e)) => {
+                    unlock.is_new = None;
+                    unlock.asking = None;
+                    unlock.look_failed = true;
+                    unlock.error = Some(unlock_error_text(&e));
+                }
+                Err(std::sync::mpsc::TryRecvError::Empty) => {
+                    ctx.request_repaint_after(Duration::from_millis(50));
+                }
+                // Opening it says what is wrong.
+                Err(std::sync::mpsc::TryRecvError::Disconnected) => {
+                    unlock.is_new.get_or_insert(false);
+                    unlock.asking = None;
+                }
+            }
+        }
+        let is_new = unlock.is_new == Some(true);
         let working = unlock.opening.is_some();
         let saved_count = self
             .config
@@ -1322,19 +1503,63 @@ impl App {
                         });
                         return;
                     }
-                    let heading = if is_new { "Choose a passphrase" } else { "Unlock saved passwords" };
+                    let heading = match unlock.is_new {
+                        Some(true) => "Choose a passphrase",
+                        Some(false) => "Unlock saved passwords",
+                        // There may be no passphrase to enter yet.
+                        None => "Saved passwords",
+                    };
                     ui.label(RichText::new(heading).size(15.0));
                     if is_new {
                         ui.label(RichText::new(
                             "Saved passwords are encrypted with this. It cannot be recovered if forgotten.",
                         ).color(chrome.muted));
-                    } else {
+                    } else if unlock.is_new.is_some() || !unlock.why.is_empty() {
                         let why = if unlock.why.is_empty() {
                             "Saved passwords are locked until you enter the passphrase."
                         } else {
                             unlock.why.as_str()
                         };
                         ui.label(RichText::new(why).color(chrome.muted));
+                    }
+                    if unlock.look_failed {
+                        if let Some(error) = &unlock.error {
+                            ui.label(RichText::new(error).color(chrome.danger));
+                        }
+                        ui.horizontal(|ui| {
+                            if chrome.add_main_button(ui, "Try again").clicked() {
+                                unlock.look_failed = false;
+                                unlock.error = None;
+                            }
+                            cancel = cancel
+                                || ui.button("Skip").clicked()
+                                || ui.input(|i| i.key_pressed(Key::Escape));
+                        });
+                        if !unlock.skip_note.is_empty() {
+                            ui.label(RichText::new(&unlock.skip_note).color(chrome.muted));
+                        }
+                        return;
+                    }
+                    // Nothing can be typed until it's known which passphrase is asked for.
+                    let waiting = if unlock.removing {
+                        Some("Removing saved passwords\u{2026}")
+                    } else if unlock.is_new.is_none() {
+                        Some(LOOKING_FOR_FILE)
+                    } else {
+                        None
+                    };
+                    if let Some(waiting) = waiting {
+                        ui.horizontal(|ui| {
+                            ui.spinner();
+                            ui.label(RichText::new(waiting).color(chrome.muted));
+                            cancel = cancel
+                                || ui.button("Skip").clicked()
+                                || ui.input(|i| i.key_pressed(Key::Escape));
+                        });
+                        if !unlock.skip_note.is_empty() {
+                            ui.label(RichText::new(&unlock.skip_note).color(chrome.muted));
+                        }
+                        return;
                     }
                     let label = ui.label("Passphrase").id;
                     let response = secret_edit(
@@ -1412,47 +1637,31 @@ impl App {
                     ui.label(RichText::new(skip_note).color(chrome.muted));
                 });
             });
-        if reset {
-            let moved = self.vault.lock().unwrap().set_aside();
-            match moved {
-                Ok(to) => {
-                    for identity in &mut self.config.identities {
-                        identity.has_password = false;
-                        identity.has_key_passphrase = false;
-                    }
-                    // The file holding them is gone, so there is nothing left to remove.
-                    self.stale_key_passphrases.clear();
-                    self.dirty = true;
-                    let name = to
-                        .file_name()
-                        .map(|n| n.to_string_lossy().into_owned())
-                        .unwrap_or_default();
-                    self.info = Some(format!(
-                        "Saved passwords removed. The old file is kept as {name}."
-                    ));
-                    cancel = true;
-                }
-                Err(e) => {
-                    unlock.confirm_reset = false;
-                    unlock.error = Some(format!("Could not move the file aside: {e}"));
-                }
-            }
+        let read_only = self.passwords_read_only().filter(|_| reset);
+        if let Some(why) = read_only {
+            // The file holds the passwords of logins this window may not know about.
+            unlock.confirm_reset = false;
+            unlock.error = Some(format!("Saved passwords were not removed, because {why}."));
+        } else if reset && self.secrets.busy() {
+            // Done now, it could leave the password in a new file.
+            unlock.confirm_reset = false;
+            unlock.error = Some("A password is still being saved. Try again shortly.".to_string());
+        } else if reset {
+            self.remove_secrets_file();
+            unlock.confirm_reset = false;
+            unlock.error = None;
+            unlock.removing = true;
         }
         let mistyped = is_new && *unlock.passphrase != *unlock.repeat;
         if submit && !working && !unlock.passphrase.is_empty() && !mistyped {
             // Off this thread, so the window keeps drawing while the key is derived.
-            let file = self.vault.lock().unwrap().file().to_path_buf();
-            let passphrase = unlock.passphrase.clone();
-            let (tx, rx) = std::sync::mpsc::channel();
             let repaint = ctx.clone();
-            std::thread::spawn(move || {
-                let _ = tx.send(linecon_config::secrets::EncryptedFile::open(
-                    &file,
-                    &passphrase,
-                ));
-                repaint.request_repaint();
-            });
-            unlock.opening = Some(rx);
+            let opening = self.open_secrets_file(
+                unlock.passphrase.clone(),
+                is_new,
+                Arc::new(move || repaint.request_repaint()),
+            );
+            unlock.opening = Some(opening);
             unlock.error = None;
         }
         if cancel {
@@ -1460,15 +1669,15 @@ impl App {
                 m.surrender_focus(egui::Id::unique("linecon-unlock-input"));
                 m.surrender_focus(egui::Id::unique("linecon-unlock-repeat"));
             });
+            if self.secret_focus.is_some() {
+                ctx.request_repaint();
+            }
             let unlocked = !self.vault.lock().unwrap().is_locked();
             if unlocked {
-                for key in std::mem::take(&mut self.stale_key_passphrases) {
-                    let _ = self.vault.lock().unwrap().remove(&key);
-                }
+                self.remove_leftover_secrets();
                 if let Some(what) = unlock.then_forget.take() {
                     self.forget_secret(what);
                 }
-                self.remove_unused_key_passphrases();
             }
             match unlock.then_save.take() {
                 Some(ThenSave::Password(identity, password, pane)) => {
@@ -1857,44 +2066,7 @@ impl App {
     }
 }
 
-/// What the program was about to do when the settings turned out not to be saved.
-#[derive(Clone, Copy, PartialEq, Eq, Debug)]
-pub(super) enum Leave {
-    Quit,
-    Restart,
-}
-
-/// The question shown when leaving would lose changes that could not be written.
-pub(super) struct UnsavedAsk {
-    leave: Leave,
-    pub(super) copy_path: String,
-    note: Option<String>,
-}
-
 impl App {
-    /// Whether the settings are safe on disk. Tries once more first. When they are not, asks
-    /// what to do and returns false, and the caller stops.
-    pub(super) fn can_leave(&mut self, leave: Leave) -> bool {
-        self.save_now();
-        if !self.dirty {
-            return true;
-        }
-        if self.unsaved.is_none() {
-            let copy_path = directories::UserDirs::new()
-                .map(|d| d.home_dir().to_path_buf())
-                .unwrap_or_default()
-                .join("linecon0-settings.toml")
-                .display()
-                .to_string();
-            self.unsaved = Some(UnsavedAsk {
-                leave,
-                copy_path,
-                note: None,
-            });
-        }
-        false
-    }
-
     pub(super) fn restart_after_update(&mut self, ctx: &egui::Context) {
         let started = update::program_path().and_then(|exe| update::restart(&exe));
         match started {
@@ -1909,17 +2081,6 @@ impl App {
                      and open it again to finish."
                 ))
             }
-        }
-    }
-
-    fn finish_leaving(&mut self, ctx: &egui::Context, leave: Leave) {
-        match leave {
-            Leave::Quit => {
-                self.quitting = true;
-                // The main window, even when asked from another one: closing it quits.
-                ctx.send_viewport_cmd_to(egui::ViewportId::ROOT, egui::ViewportCommand::Close);
-            }
-            Leave::Restart => self.restart_after_update(ctx),
         }
     }
 
@@ -1941,6 +2102,7 @@ impl App {
                 .unwrap_or("the settings file could not be written")
                 .to_string()
         };
+        ask.check_copy();
         // Read first: the modal takes Escape for itself.
         let stay_key = ctx.input(|i| i.key_pressed(egui::Key::Escape));
         let mut keep_open = true;
@@ -1969,8 +2131,10 @@ impl App {
                     again.request_focus();
                 }
                 try_again = again.clicked();
-                save_copy = ui.button("Save a copy").clicked();
-                let quit = egui::Button::new(RichText::new("Quit anyway").color(chrome.danger));
+                let copy = egui::Button::new("Save a copy");
+                save_copy = ui.add_enabled(!ask.is_copying(), copy).clicked();
+                let quit =
+                    egui::Button::new(RichText::new(ask.leave.anyway()).color(chrome.danger));
                 quit_anyway = ui.add(quit).clicked();
                 if ui.button("Cancel").clicked() || stay_key {
                     keep_open = false;
@@ -1978,23 +2142,15 @@ impl App {
             });
         });
         if save_copy {
-            let path = std::path::PathBuf::from(ask.copy_path.trim());
-            ask.note = Some(match linecon_config::save(&path, &self.config) {
-                Ok(()) => format!("Saved a copy to {}.", path.display()),
-                Err(e) => format!("Could not save the copy: {e}."),
-            });
+            let repaint = self.repaint.clone().unwrap_or_else(|| Arc::new(|| {}));
+            ask.save_copy(&self.config, repaint);
         }
         if try_again {
-            self.last_failed_save = None;
-            self.save_now();
-            if !self.dirty {
-                self.finish_leaving(ctx, ask.leave);
-                return;
-            }
-            ask.note = Some("Still could not save.".to_string());
+            self.try_leaving_again(ask);
+            return;
         }
         if quit_anyway {
-            self.finish_leaving(ctx, ask.leave);
+            self.leave_anyway(ctx, ask.leave);
             return;
         }
         if keep_open {

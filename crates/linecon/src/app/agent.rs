@@ -1,10 +1,15 @@
 //! Lets an agent work in sessions, on the terms set for each pane.
 
+use super::agent_files::{AgentFiles, Start};
 use super::*;
+use std::sync::mpsc::{Receiver, TryRecvError};
 
 pub(super) struct AgentPane {
     pub(super) info: PaneInfo,
     pub(super) shared: Arc<crate::pane::PaneShared>,
+    /// Changes when access to the pane is taken away or lowered, so a call that began before
+    /// that is not carried out under access given later. `AgentView::update` sets it.
+    pub(super) grant: u64,
 }
 
 #[derive(Clone)]
@@ -38,11 +43,12 @@ pub(super) struct Proposals {
 #[derive(Default)]
 pub(super) struct AgentView {
     pub(super) panes: Mutex<Vec<AgentPane>>,
+    last_grant: std::sync::atomic::AtomicU64,
     pub(super) input: Mutex<Vec<(u64, Vec<u8>)>>,
     pub(super) proposals: Mutex<Proposals>,
     pub(super) wake: Mutex<Option<Box<dyn Fn() + Send>>>,
-    /// Every call an agent makes, reads included, one JSON object per line. Only added to.
-    pub(super) log: Mutex<Option<AgentLog>>,
+    /// The log of what agents did and the token file, both kept off the window's thread.
+    pub(super) files: AgentFiles,
     /// Set once a token file left by an earlier run has been looked for.
     pub(super) stale_token_checked: std::sync::atomic::AtomicBool,
 }
@@ -75,6 +81,30 @@ pub(super) struct AgentLog {
     size: u64,
 }
 
+impl AgentLog {
+    pub(super) fn write(&mut self, line: &str) -> std::io::Result<()> {
+        if self.size > MAX_LOG {
+            // Full while access stays on: start over, keeping the previous log beside it.
+            *self = open_log(&self.path)?;
+        }
+        std::io::Write::write_all(&mut self.file, line.as_bytes())?;
+        self.size += line.len() as u64;
+        Ok(())
+    }
+}
+
+/// An entry as it goes in the log, with the time and without what looks like a password.
+fn log_line(mut entry: serde_json::Value) -> String {
+    let time = crate::session_log::now()
+        .format(&time::format_description::well_known::Rfc3339)
+        .unwrap_or_default();
+    entry["time"] = serde_json::Value::String(time);
+    if let Some(text) = entry.get("text").and_then(|t| t.as_str()) {
+        entry["text"] = serde_json::Value::String(redact_secrets(text));
+    }
+    format!("{entry}\n")
+}
+
 /// True when the pane's last line on screen asks for a password or similar, so whatever is
 /// typed next is an answer to keep out of the log.
 fn at_secret_prompt(screen: &str) -> bool {
@@ -94,38 +124,23 @@ fn at_secret_prompt(screen: &str) -> bool {
     .any(|end| line.ends_with(end))
 }
 
+fn grant_in(panes: &[AgentPane], id: u64) -> Option<u64> {
+    panes
+        .iter()
+        .find(|p| p.info.id == id && p.info.access != Access::None)
+        .map(|p| p.grant)
+}
+
 impl AgentView {
-    pub(super) fn record(&self, mut entry: serde_json::Value) {
-        let mut log = self.log.lock().unwrap();
-        let Some(agent_log) = log.as_mut() else {
-            return;
-        };
-        let time = crate::session_log::now()
-            .format(&time::format_description::well_known::Rfc3339)
-            .unwrap_or_default();
-        entry["time"] = serde_json::Value::String(time);
-        if let Some(text) = entry.get("text").and_then(|t| t.as_str()) {
-            entry["text"] = serde_json::Value::String(redact_secrets(text));
-        }
-        let mut line = entry.to_string();
-        line.push('\n');
-        if agent_log.size > MAX_LOG {
-            // Full while access stays on: start over, keeping the previous log beside it.
-            let path = agent_log.path.clone();
-            match open_log(&path) {
-                Ok(fresh) => *agent_log = fresh,
-                Err(_) => {
-                    *log = None;
-                    return;
-                }
-            }
-        }
-        if std::io::Write::write_all(&mut agent_log.file, line.as_bytes()).is_err() {
-            // A log that cannot be written stops, rather than failing every call.
-            *log = None;
-            return;
-        }
-        agent_log.size += line.len() as u64;
+    /// Adds what the window did to the log, without waiting for the disk.
+    pub(super) fn record(&self, entry: serde_json::Value) {
+        self.files.add_line(log_line(entry));
+    }
+
+    /// Adds what an agent asked for to the log. It is written before the call is carried out,
+    /// so this waits for the disk and is only for the server's own threads.
+    fn record_call(&self, entry: serde_json::Value) {
+        self.files.add_line_and_wait(log_line(entry));
     }
 
     /// True when the pane is showing a password prompt.
@@ -148,8 +163,39 @@ impl AgentView {
             .unwrap_or_default()
     }
 
-    pub(super) fn update(&self, panes: Vec<AgentPane>) {
-        *self.panes.lock().unwrap() = panes;
+    pub(super) fn update(&self, mut panes: Vec<AgentPane>) {
+        let mut shown = self.panes.lock().unwrap();
+        for pane in &mut panes {
+            let before = shown.iter().find(|p| p.info.id == pane.info.id);
+            pane.grant = match before {
+                Some(before) if pane.info.access >= before.info.access => before.grant,
+                _ => {
+                    let last = &self.last_grant;
+                    last.fetch_add(1, std::sync::atomic::Ordering::SeqCst) + 1
+                }
+            };
+        }
+        *shown = panes;
+    }
+
+    /// Hides every pane and drops the input that waits for the window.
+    fn withdraw(&self) {
+        self.update(Vec::new());
+        self.input.lock().unwrap().clear();
+        self.expire_proposals(|_| false);
+    }
+
+    /// The access a call to this pane starts with. The call can wait long for the log, so it
+    /// checks this again before it does anything.
+    fn grant(&self, id: u64) -> Option<u64> {
+        grant_in(&self.panes.lock().unwrap(), id)
+    }
+
+    /// Notes that a call already in the log was not carried out.
+    fn record_withdrawn(&self, event: &str, id: u64) {
+        self.record(serde_json::json!({
+            "event": event, "session": id, "refused": "access withdrawn",
+        }));
     }
 
     pub(super) fn take_input(&self) -> Vec<(u64, Vec<u8>)> {
@@ -220,7 +266,7 @@ impl AgentView {
 
 impl Host for AgentView {
     fn note(&self, entry: serde_json::Value) {
-        self.record(entry);
+        self.record_call(entry);
     }
 
     fn panes(&self) -> Vec<PaneInfo> {
@@ -233,20 +279,27 @@ impl Host for AgentView {
     }
 
     fn read_screen(&self, id: u64, scrollback: usize) -> Option<String> {
-        self.record(serde_json::json!({
+        let grant = self.grant(id);
+        self.record_call(serde_json::json!({
             "event": "read_screen",
             "session": id,
             "name": self.pane_name(id),
             "scrollback": scrollback,
         }));
         let panes = self.panes.lock().unwrap();
+        if grant.is_none() || grant_in(&panes, id) != grant {
+            drop(panes);
+            self.record_withdrawn("read_screen", id);
+            return None;
+        }
         let pane = panes.iter().find(|p| p.info.id == id)?;
         let core = pane.shared.core.lock().unwrap();
         Some(core.text_with_scrollback(scrollback))
     }
 
-    fn queue_input(&self, id: u64, data: Vec<u8>) {
-        self.record(serde_json::json!({
+    fn queue_input(&self, id: u64, data: Vec<u8>) -> bool {
+        let grant = self.grant(id);
+        self.record_call(serde_json::json!({
             "event": "send_text",
             "session": id,
             "name": self.pane_name(id),
@@ -256,13 +309,23 @@ impl Host for AgentView {
                 String::from_utf8_lossy(&data).into_owned()
             },
         }));
+        // Held while the input is queued, so access can't be withdrawn in between.
+        let panes = self.panes.lock().unwrap();
+        if grant.is_none() || grant_in(&panes, id) != grant {
+            drop(panes);
+            self.record_withdrawn("send_text", id);
+            return false;
+        }
         self.input.lock().unwrap().push((id, data));
+        drop(panes);
         if let Some(wake) = self.wake.lock().unwrap().as_ref() {
             wake();
         }
+        true
     }
 
     fn propose_input(&self, id: u64, text: String) -> Result<u64, String> {
+        let grant = self.grant(id);
         let pane_name = self.pane_name(id);
         let text_for_log = if self.pane_wants_secret(id) {
             "<redacted>".to_string()
@@ -278,7 +341,7 @@ impl Host for AgentView {
                 .count();
             if waiting >= MAX_PENDING_PROPOSALS {
                 drop(proposals);
-                self.record(serde_json::json!({
+                self.record_call(serde_json::json!({
                     "event": "propose",
                     "session": id,
                     "text": text_for_log,
@@ -301,13 +364,24 @@ impl Host for AgentView {
             }
             proposal
         };
-        self.record(serde_json::json!({
+        self.record_call(serde_json::json!({
             "event": "propose",
             "session": id,
             "name": self.pane_name(id),
             "text": text_for_log,
             "proposal": proposal,
         }));
+        if grant.is_none() || self.grant(id) != grant {
+            let mut proposals = self.proposals.lock().unwrap();
+            let asked = proposals.list.iter_mut().find(|p| p.id == proposal);
+            // One a person answered before access went stands.
+            if let Some(asked) = asked.filter(|p| matches!(p.status, "pending" | "expired")) {
+                asked.status = "expired";
+                drop(proposals);
+                self.record_withdrawn("propose", id);
+                return Err(crate::mcp::NO_ACCESS.to_string());
+            }
+        }
         if let Some(wake) = self.wake.lock().unwrap().as_ref() {
             wake();
         }
@@ -369,12 +443,7 @@ impl App {
     /// there is no log yet.
     pub(super) fn show_agent_log(&mut self) {
         let file = self.agent_log_file();
-        if file.exists() {
-            self.reveal_selecting(&file);
-        } else if let Some(dir) = file.parent() {
-            let _ = std::fs::create_dir_all(dir);
-            self.reveal(dir);
-        }
+        self.open_folder_at(self.location.dir.clone(), Some(file));
     }
 
     pub(super) fn agent_log_file(&self) -> std::path::PathBuf {
@@ -384,7 +453,7 @@ impl App {
     /// What a pane says about agent access, and the level it stands for. Never anything
     /// the agent could not really do right now.
     pub(super) fn agent_mark(&self, id: PaneId) -> Option<(&'static str, Access)> {
-        if !self.config.mcp_enabled {
+        if !self.config.mcp_enabled || self.agent_server.is_none() {
             return None;
         }
         let access = self.panes.get(&id).map_or(Access::None, |e| e.agent);
@@ -399,7 +468,11 @@ impl App {
 
     /// The most an agent can do in any pane of a tab, while agent access is on.
     pub(super) fn tab_agent_level(&self, index: usize) -> Access {
-        let Some(tab) = self.tabs().get(index).filter(|_| self.config.mcp_enabled) else {
+        let Some(tab) = self
+            .tabs()
+            .get(index)
+            .filter(|_| self.config.mcp_enabled && self.agent_server.is_some())
+        else {
             return Access::None;
         };
         let mut ids = Vec::new();
@@ -415,7 +488,12 @@ impl App {
     pub(super) fn agent_access_mark(&mut self, ui: &mut egui::Ui, chrome: &Chrome) {
         ui.horizontal(|ui| {
             ui.menu_button(
-                egui::RichText::new("Agent access on").color(chrome.accent),
+                egui::RichText::new(if self.agent_starting.is_some() {
+                    "Agent access is starting"
+                } else {
+                    "Agent access on"
+                })
+                .color(chrome.accent),
                 |ui| {
                     if ui.button("Turn off").clicked() {
                         self.config.mcp_enabled = false;
@@ -437,45 +515,51 @@ impl App {
                 .stale_token_checked
                 .swap(true, std::sync::atomic::Ordering::SeqCst)
             {
-                let _ = std::fs::remove_file(self.location.mcp_rendezvous_file());
+                self.agent_view
+                    .files
+                    .remove_token(self.location.mcp_rendezvous_file());
             }
-            if self.agent_server.take().is_some() {
-                self.agent_view.update(Vec::new());
-                self.agent_view.expire_proposals(|_| false);
+            let (server, starting) = (self.agent_server.take(), self.agent_starting.take());
+            if server.is_some() || starting.is_some() {
+                self.agent_view.files.end(server, starting);
+                self.withdraw_agent_access();
                 self.agent_view
                     .record(serde_json::json!({ "event": "access_off" }));
-                *self.agent_view.log.lock().unwrap() = None;
-                // Turning it back on must not hand a pane its old access again.
-                for entry in self.panes.values_mut() {
-                    entry.agent = Access::None;
-                }
+                self.agent_view.files.close_log();
             }
             return;
         }
-        if self.agent_server.is_none() {
-            match open_log(&self.agent_log_file()) {
-                Ok(log) => *self.agent_view.log.lock().unwrap() = Some(log),
-                // Agent access without its record is not offered.
-                Err(e) => {
-                    self.error = Some(format!(
-                        "Could not open the agent log, so agent access stays off: {e}"
-                    ));
-                    self.config.mcp_enabled = false;
-                    return;
-                }
-            }
-            self.agent_view
-                .record(serde_json::json!({ "event": "access_on" }));
-            let repaint_ctx = ctx.clone();
+        if self.agent_server.is_none() && self.agent_starting.is_none() {
+            let wake_ctx = ctx.clone();
             *self.agent_view.wake.lock().unwrap() =
-                Some(Box::new(move || repaint_ctx.request_repaint()));
-            let host: Arc<dyn Host> = self.agent_view.clone();
-            match McpServer::start(&self.location.mcp_rendezvous_file(), host) {
-                Ok(server) => self.agent_server = Some(server),
-                Err(e) => {
-                    self.error = Some(format!("Could not start agent access: {e}"));
-                    self.config.mcp_enabled = false;
-                    return;
+                Some(Box::new(move || wake_ctx.request_repaint()));
+            let started_ctx = ctx.clone();
+            self.agent_starting = Some(self.agent_view.files.start(Start {
+                log: self.agent_log_file(),
+                token: self.location.mcp_rendezvous_file(),
+                first: log_line(serde_json::json!({ "event": "access_on" })),
+                host: self.agent_view.clone(),
+                wake: Box::new(move || started_ctx.request_repaint()),
+            }));
+        }
+        if let Some(starting) = &self.agent_starting {
+            let started = match starting.try_recv() {
+                Err(TryRecvError::Empty) => None,
+                Err(TryRecvError::Disconnected) => {
+                    Some(Err("Could not start agent access.".to_string()))
+                }
+                Ok(started) => Some(started),
+            };
+            if let Some(started) = started {
+                self.agent_starting = None;
+                match started {
+                    Ok(server) => self.agent_server = Some(server),
+                    Err(e) => {
+                        self.error = Some(e);
+                        self.config.mcp_enabled = false;
+                        self.withdraw_agent_access();
+                        return;
+                    }
                 }
             }
         }
@@ -499,6 +583,7 @@ impl App {
                     waiting_for_user: entry.pane.shared.pending.lock().unwrap().is_some(),
                 },
                 shared: entry.pane.shared.clone(),
+                grant: 0,
             })
             .collect();
         self.agent_view.update(panes);
@@ -515,6 +600,34 @@ impl App {
                     entry.pane.send(&data);
                 }
             }
+        }
+    }
+
+    /// Hides every pane from agents. Turning access back on must not hand a pane its old
+    /// access again.
+    fn withdraw_agent_access(&mut self) {
+        self.agent_view.withdraw();
+        for entry in self.panes.values_mut() {
+            entry.agent = Access::None;
+        }
+    }
+
+    /// Ends the agent server before linecon quits. The answer comes once the disk has taken the
+    /// last lines of the log and the token file is gone.
+    pub(super) fn end_agent_files(&mut self) -> Option<Receiver<()>> {
+        let (server, starting) = (self.agent_server.take(), self.agent_starting.take());
+        if server.is_none() && starting.is_none() {
+            return None;
+        }
+        self.agent_view.files.end(server, starting);
+        Some(self.agent_view.files.flushed())
+    }
+
+    pub(super) fn finish_agent_files(&mut self, ended: Option<Receiver<()>>, deadline: Instant) {
+        let end = deadline.min(Instant::now() + Duration::from_secs(2));
+        let left = end.saturating_duration_since(Instant::now());
+        if ended.is_some_and(|ended| ended.recv_timeout(left).is_err()) {
+            eprintln!("linecon: quit before the agent log was finished and the token file removed");
         }
     }
 
@@ -615,12 +728,29 @@ impl App {
                         let scope = ui.scope(|ui| {
                             area.show(ui, |ui| match &mut self.proposal_edit {
                                 Some((_, text)) => {
-                                    ui.add(
-                                        TextEdit::multiline(text)
-                                            .font(egui::TextStyle::Monospace)
-                                            .desired_width(f32::INFINITY)
-                                            .desired_rows(3),
-                                    );
+                                    let mut field = TextEdit::multiline(text)
+                                        .font(egui::TextStyle::Monospace)
+                                        .desired_width(f32::INFINITY)
+                                        .desired_rows(3)
+                                        .show(ui);
+                                    // The keyboard comes along, or what is typed next goes to
+                                    // the device. Typing scrolls to the cursor, so in a text
+                                    // nobody has read to the end it starts at the top.
+                                    if std::mem::take(&mut self.proposal_edit_focus) {
+                                        let at = if self.proposal_end_seen == Some(proposal.id) {
+                                            field.galley.end()
+                                        } else {
+                                            egui::text::CCursor::default()
+                                        };
+                                        field.state.cursor.set_char_range(Some(
+                                            egui::text::CCursorRange::one(at),
+                                        ));
+                                        field.state.store(ui.ctx(), field.response.id);
+                                        field.response.request_focus();
+                                        // Keep `select_all_on_focus` off it: one key would
+                                        // replace the whole text.
+                                        self.last_focus = Some(field.response.id);
+                                    }
                                 }
                                 None => {
                                     ui.label(
@@ -721,6 +851,7 @@ impl App {
             // Someone who has read to the end should not have to scroll again.
             self.proposal_scroll_end = self.proposal_end_seen == Some(proposal.id);
             self.proposal_edit = Some((proposal.id, proposal.text.clone()));
+            self.proposal_edit_focus = true;
         }
         if stop_edit {
             self.proposal_edit = None;
@@ -858,7 +989,7 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
         let path = dir.join("agent-log.jsonl");
         let view = AgentView::default();
-        *view.log.lock().unwrap() = Some(open_log(&path).unwrap());
+        *view.files.log.lock().unwrap() = Some(open_log(&path).unwrap());
         (view, path)
     }
 

@@ -1,5 +1,6 @@
 //! The file transfer panel.
 
+use super::choosers::dialog;
 use super::*;
 use crate::style::scrolling_menu;
 
@@ -283,6 +284,7 @@ pub(super) fn files_body(ui: &mut Ui, pane: super::PaneId, sftp: &mut SftpPane, 
         }
     }
 
+    sftp.ask_about_held_uploads();
     // The forms sit below the list, so opening one never moves a row from under the pointer.
     let any_form = sftp.new_folder.is_some()
         || sftp.renaming.is_some()
@@ -647,15 +649,16 @@ fn files_forms(
             }
         });
     }
-    if let Some(local) = sftp.confirm_overwrite.clone() {
-        let name = local
+    if let Some(replacement) = sftp.confirm_overwrite.clone() {
+        let name = replacement
+            .local
             .file_name()
             .and_then(|n| n.to_str())
             .unwrap_or("this file");
         ui.label(RichText::new(format!("Replace {name} on the device?")).color(chrome.warning));
         ui.horizontal(|ui| {
             if ui.button("Replace").clicked() {
-                sftp.upload(&local);
+                sftp.replace(replacement);
                 sftp.confirm_overwrite = None;
             }
             if ui.button("Keep").clicked() {
@@ -762,10 +765,10 @@ impl App {
             self.reveal(&dir);
         }
         if let Some((name, is_dir)) = pick {
-            self.download_to_chosen_folder(ui.ctx(), id, &name, is_dir);
+            self.download_to_chosen_folder(id, &name, is_dir);
         }
         if pick_upload {
-            self.upload_chosen_file(ui.ctx(), id);
+            self.upload_chosen_file(id);
         }
         if retry {
             if let Some(entry) = self.panes.get_mut(&id) {
@@ -777,40 +780,20 @@ impl App {
 
     /// Asks for a folder, starting where the last one was. The chooser runs on its own thread
     /// so the window keeps drawing; `take_picked_download_folder` collects the answer.
-    fn download_to_chosen_folder(
-        &mut self,
-        ctx: &egui::Context,
-        id: PaneId,
-        name: &str,
-        is_dir: bool,
-    ) {
+    fn download_to_chosen_folder(&mut self, id: PaneId, name: &str, is_dir: bool) {
         if self.download_pick.is_some() {
             return;
         }
         #[cfg(test)]
-        {
-            let _ = ctx;
-            if let Some(dir) = self.chosen_download_folder_for_test.take() {
-                self.download_into(id, name, is_dir, dir);
-            }
+        if let Some(dir) = self.chosen_download_folder_for_test.take() {
+            self.download_into(id, name, is_dir, dir);
+            return;
         }
-        #[cfg(not(test))]
-        {
-            let start = self.last_download_dir.clone().unwrap_or_else(downloads_dir);
-            let (tx, rx) = std::sync::mpsc::channel();
-            let ctx = ctx.clone();
-            std::thread::spawn(move || {
-                let mut dialog = rfd::FileDialog::new().set_title("Download to");
-                if start.is_dir() {
-                    dialog = dialog.set_directory(&start);
-                }
-                if let Some(path) = dialog.pick_folder() {
-                    let _ = tx.send(path);
-                }
-                ctx.request_repaint();
-            });
-            self.download_pick = Some((id, name.to_string(), is_dir, rx));
-        }
+        let start = self.last_download_dir.clone().unwrap_or_else(downloads_dir);
+        let picked = self.open_chooser(vec![start], |start| {
+            dialog("Download to", start).pick_folder()
+        });
+        self.download_pick = picked.map(|rx| (id, name.to_string(), is_dir, rx));
     }
 
     /// Starts the download the chooser was opened for, if it has answered. The answer is
@@ -834,34 +817,20 @@ impl App {
 
     /// Asks for a file to upload. Like the folder chooser it runs on its own thread;
     /// `take_picked_upload_file` collects the answer.
-    fn upload_chosen_file(&mut self, ctx: &egui::Context, id: PaneId) {
+    pub(super) fn upload_chosen_file(&mut self, id: PaneId) {
         if self.upload_pick.is_some() {
             return;
         }
         #[cfg(test)]
-        {
-            let _ = ctx;
-            if let Some(file) = self.chosen_upload_file_for_test.take() {
-                self.upload_file(id, file);
-            }
+        if let Some(file) = self.chosen_upload_file_for_test.take() {
+            self.upload_file(id, file);
+            return;
         }
-        #[cfg(not(test))]
-        {
-            let start = self.last_download_dir.clone().unwrap_or_else(downloads_dir);
-            let (tx, rx) = std::sync::mpsc::channel();
-            let ctx = ctx.clone();
-            std::thread::spawn(move || {
-                let mut dialog = rfd::FileDialog::new().set_title("Upload a file");
-                if start.is_dir() {
-                    dialog = dialog.set_directory(&start);
-                }
-                if let Some(path) = dialog.pick_file() {
-                    let _ = tx.send(path);
-                }
-                ctx.request_repaint();
-            });
-            self.upload_pick = Some((id, rx));
-        }
+        let start = self.last_download_dir.clone().unwrap_or_else(downloads_dir);
+        let picked = self.open_chooser(vec![start], |start| {
+            dialog("Upload a file", start).pick_file()
+        });
+        self.upload_pick = picked.map(|rx| (id, rx));
     }
 
     pub(super) fn take_picked_upload_file(&mut self, ctx: &egui::Context) {

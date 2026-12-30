@@ -118,6 +118,11 @@ impl App {
         self.host_key_search = needle.to_string();
     }
 
+    /// As if the few seconds for Undo had passed.
+    pub fn expire_removed_snippet_for_test(&mut self) {
+        self.removed_snippet = None;
+    }
+
     pub fn inspect_root_for_test(&mut self) {
         self.inspector = Some(InspectTarget::Root);
     }
@@ -167,7 +172,7 @@ impl App {
 
     pub fn imported_passwords_busy(&self) -> bool {
         let state = &self.imported_passwords;
-        state.running > 0 || !state.ready.is_empty()
+        state.running > 0 || state.saving > 0 || !state.ready.is_empty()
     }
 
     /// Leaves `n` imported passwords waiting for a passphrase, as if read from `file`.
@@ -242,9 +247,20 @@ impl App {
             url: String::new(),
             sha256: String::new(),
             can_install,
+            winget: false,
             page: String::new(),
             companion: None,
         });
+    }
+
+    /// An offer as a winget copy gets it.
+    pub fn offer_winget_update(&mut self, version: &str) {
+        self.offer_update(version, true);
+        if let UpdateState::Offered(offer) =
+            std::mem::replace(&mut self.update_state, UpdateState::Idle)
+        {
+            self.update_state = UpdateState::Offered(offer.left_to_winget());
+        }
     }
 
     /// Delivers what an update check found, as the check thread would.
@@ -478,6 +494,11 @@ impl App {
     }
 
     /// Everything the focused pane has sent to its device.
+    pub fn forget_focused_sent_for_test(&mut self) {
+        let id = self.focused_pane().unwrap();
+        self.panes[&id].pane.shared.sent.lock().unwrap().clear();
+    }
+
     pub fn focused_sent_for_test(&self) -> Vec<u8> {
         let id = self.focused_pane().expect("a focused pane");
         self.panes[&id].pane.shared.sent.lock().unwrap().clone()
@@ -736,6 +757,43 @@ impl App {
         self.location.themes_dir()
     }
 
+    /// Looks at folders to open on a thread, as outside tests, on a disk that answers nothing
+    /// until the returned hold is set to false and notified.
+    pub fn stall_folder_opens_for_test(
+        &mut self,
+    ) -> Arc<(std::sync::Mutex<bool>, std::sync::Condvar)> {
+        self.folder_opens.in_background = true;
+        *self.folder_opens.stalled.0.lock().unwrap() = true;
+        self.folder_opens.stalled.clone()
+    }
+
+    /// Starts choosers as outside tests, on a disk that answers nothing until the returned hold
+    /// is set to false and notified. Each is then cancelled, since tests have no dialog.
+    pub fn stall_choosers_for_test(&mut self) -> Arc<(std::sync::Mutex<bool>, std::sync::Condvar)> {
+        self.choosers.in_background = true;
+        *self.choosers.stalled.0.lock().unwrap() = true;
+        self.choosers.stalled.clone()
+    }
+
+    pub fn ask_upload_file_for_test(&mut self) {
+        let id = self.focused_pane().unwrap();
+        self.upload_chosen_file(id);
+    }
+
+    pub fn ask_import_paths_for_test(&mut self) {
+        self.ask_import_paths();
+    }
+
+    /// Whether an upload, import or export chooser is open.
+    pub fn choosing_for_test(&self) -> bool {
+        self.upload_pick.is_some() || self.import_pick.is_some() || self.export_pick.is_some()
+    }
+
+    /// How many folders to open the disk has not answered about.
+    pub fn folders_waited_for_test(&self) -> usize {
+        self.folder_opens.waiting.len()
+    }
+
     pub fn revealed_for_test(&self) -> Option<std::path::PathBuf> {
         self.revealed.clone()
     }
@@ -763,6 +821,53 @@ impl App {
         let id = self.focused_pane().unwrap();
         sftp.device = self.panes[&id].pane.spec.name.clone();
         self.panes.get_mut(&id).unwrap().sftp = Some(sftp);
+    }
+
+    /// The folder the focused pane's file browser shows.
+    pub fn files_pane_browse(&mut self, path: &str) {
+        let id = self.focused_pane().unwrap();
+        let sftp = self.panes[&id].sftp.as_ref().unwrap();
+        sftp.state.lock().unwrap().path = path.to_string();
+    }
+
+    /// The error the focused pane's file browser shows.
+    pub fn files_pane_error(&self) -> Option<String> {
+        let id = self.focused_pane().unwrap();
+        let sftp = self.panes[&id].sftp.as_ref().unwrap();
+        let error = sftp.state.lock().unwrap().error.clone();
+        error
+    }
+
+    /// Imports and exports run on their own threads, as they do outside tests.
+    pub fn files_in_background_for_test(&mut self) {
+        self.file_jobs.in_background = true;
+    }
+
+    /// While `stalled`, no import, export or dropped file touches the disk.
+    pub fn stall_file_jobs_for_test(&mut self, stalled: bool) {
+        *self.file_jobs.stalled.0.lock().unwrap() = stalled;
+        self.file_jobs.stalled.1.notify_all();
+    }
+
+    /// What the import dialog does with the files picked in it.
+    pub fn import_paths_for_test(&mut self, paths: Vec<std::path::PathBuf>) {
+        self.import_paths(paths);
+    }
+
+    /// True when every job started has been answered and acted on.
+    pub fn file_jobs_idle_for_test(&self) -> bool {
+        self.file_jobs.idle()
+    }
+
+    /// True while a thread is changing the files in the themes folder.
+    #[cfg(unix)]
+    pub fn themes_folder_busy_for_test(&self) -> bool {
+        self.file_jobs.themes_folder.held.try_lock().is_err()
+    }
+
+    #[cfg(unix)]
+    pub fn rename_theme_for_test(&mut self, old: &str, new: &str) {
+        self.rename_imported_theme(old, new);
     }
 
     /// Makes the focused pane's file browser look busy, or idle again.
@@ -982,6 +1087,13 @@ impl App {
             .is_some_and(|e| matches!(e.pane.status(), crate::pane::Status::Closed { .. }))
     }
 
+    pub fn make_new_session_serial_for_test(&mut self, line: &str) {
+        if let Some(draft) = &mut self.new_session {
+            draft.target.protocol = linecon_config::Protocol::Serial;
+            draft.target.line = line.to_string();
+        }
+    }
+
     pub fn open_manager_for_test(&mut self) {
         self.manager_open = true;
     }
@@ -992,6 +1104,22 @@ impl App {
 
     pub fn proposal_target_for_test(&self) -> Option<PaneId> {
         self.proposal_target()
+    }
+
+    /// Holds up the disk with the agent log and the token file until the flag is cleared.
+    pub fn stall_agent_files_for_test(
+        &mut self,
+    ) -> Arc<(std::sync::Mutex<bool>, std::sync::Condvar)> {
+        let files = &self.agent_view.files;
+        files
+            .in_background
+            .store(true, std::sync::atomic::Ordering::SeqCst);
+        *files.stalled.0.lock().unwrap() = true;
+        files.stalled.clone()
+    }
+
+    pub fn agent_access_runs_for_test(&self) -> bool {
+        self.agent_server.is_some()
     }
 
     pub fn agent_log_for_test(&self) -> std::path::PathBuf {
@@ -1018,6 +1146,10 @@ impl App {
     pub fn start_rename_for_test(&mut self, id: Id) {
         let name = self.config.find(id).map(|n| n.name().to_string());
         self.renaming = name.map(|n| (id, n));
+    }
+
+    pub fn add_folder_in_selection_for_test(&mut self) {
+        self.add_folder_in_selection();
     }
 
     pub fn renaming_for_test(&self) -> bool {
@@ -1120,6 +1252,15 @@ impl App {
         self.error.clone()
     }
 
+    pub fn clear_error_for_test(&mut self) {
+        self.error = None;
+    }
+
+    /// Makes this window one that cannot save, as when another has the settings open.
+    pub fn hold_settings_elsewhere_for_test(&mut self) {
+        self.held_elsewhere = true;
+    }
+
     /// The tooltip of the error shown now.
     pub fn error_detail_for_test(&self) -> Option<String> {
         self.error_detail
@@ -1156,6 +1297,13 @@ impl App {
         self.paste_job.is_some()
     }
 
+    /// The saved password the focused pane's session would sign in with.
+    pub fn focused_password_for_test(&self) -> Option<String> {
+        let entry = self.panes.get(&self.focused_pane()?)?;
+        let password = entry.pane.spec.password.as_ref()?;
+        password().map(|p| p.to_string())
+    }
+
     pub fn tab_count_for_test(&self) -> usize {
         self.tabs().len()
     }
@@ -1175,6 +1323,10 @@ impl App {
 
     pub fn start_new_session_in_selection_for_test(&mut self) {
         self.start_new_session(self.selected_folder(), false);
+    }
+
+    pub fn open_new_session_in_manager_for_test(&mut self) {
+        self.start_new_session(None, true);
     }
 
     /// A second handle on this window's lock file, as a child process forked from another
@@ -1219,10 +1371,20 @@ impl App {
         self.unsaved.is_some()
     }
 
+    /// Whether the program still waits for changes to be saved before it stops.
+    pub fn leaving_for_test(&self) -> bool {
+        self.leaving.is_some()
+    }
+
+    /// Whether that wait has gone on for long enough to have its dialog.
+    pub fn leaving_shown_for_test(&self) -> bool {
+        self.leaving_shown()
+    }
+
     pub fn set_unsaved_copy_path_for_test(&mut self, path: &std::path::Path) {
-        if let Some(ask) = &mut self.unsaved {
-            ask.copy_path = path.display().to_string();
-        }
+        // Without the question the copy would go to the home folder.
+        let ask = self.unsaved.as_mut().expect("the question is open");
+        ask.copy_path = path.display().to_string();
     }
 
     pub fn config_has_folder_for_test(&self, name: &str) -> bool {
@@ -1231,6 +1393,11 @@ impl App {
 
     pub fn can_save_for_test(&self) -> bool {
         self.can_save()
+    }
+
+    /// Hands the change to the saver at once, without waiting for it.
+    pub fn save_now_or_retry_for_test(&mut self) {
+        self.save_now_or_retry();
     }
 
     /// The save made when the program stops or restarts.
@@ -1309,6 +1476,11 @@ impl App {
         crate::terminal_view::search_step(&entry.pane, &mut entry.search, false);
     }
 
+    /// Which match the focused pane's search is on, and of how many.
+    pub fn search_position_for_test(&self) -> Option<(usize, usize)> {
+        self.panes[&self.focused_pane().unwrap()].search.position
+    }
+
     /// The focused pane's search bar and current match, as last drawn.
     pub fn search_rects_for_test(&self) -> (Option<egui::Rect>, Option<egui::Rect>) {
         let search = &self.panes[&self.focused_pane().unwrap()].search;
@@ -1319,6 +1491,20 @@ impl App {
     pub fn blur_search_for_test(&self, ctx: &egui::Context) {
         let id = self.focused_pane().unwrap();
         ctx.memory_mut(|m| m.surrender_focus(super::panes::search_field_id(id)));
+    }
+
+    /// The text under the focused pane's strong search highlight.
+    pub fn current_match_for_test(&self) -> Option<String> {
+        use alacritty_terminal::index::Column;
+        let entry = &self.panes[&self.focused_pane().unwrap()];
+        let (start, end) = entry.search.current?;
+        let core = entry.pane.shared.core.lock().unwrap();
+        let row = &core.term.grid()[start.line];
+        Some(
+            (start.column.0..=end.column.0)
+                .map(|c| row[Column(c)].c)
+                .collect(),
+        )
     }
 
     /// How many matches the focused pane marks on screen.
@@ -1353,7 +1539,60 @@ impl App {
         self.vault = Arc::new(Mutex::new(Vault::with_store(store)));
     }
 
+    /// Reads the settings file again, as "Try again" does.
+    pub fn retry_config_for_test(&mut self) {
+        self.retry_config();
+    }
+
+    /// Stops a test's frames from waiting for the store, as the program's never do.
+    pub fn save_secrets_in_background(&mut self) {
+        self.secrets.in_background = true;
+    }
+
+    /// How a session under this login would look up its password.
+    pub fn password_lookup_for_test(&self, user: &str) -> crate::pane::PasswordLookup {
+        let target = Target {
+            host: "somewhere".to_string(),
+            ..Default::default()
+        };
+        let spec = self.spec_for("somewhere", None, &target, user);
+        spec.password.expect("the login should have a password")
+    }
+
+    pub fn key_passphrase_lookup_for_test(&self, user: &str) -> crate::pane::PasswordLookup {
+        let target = Target {
+            host: "somewhere".to_string(),
+            ..Default::default()
+        };
+        let spec = self.spec_for("somewhere", None, &target, user);
+        spec.key_passphrase
+            .expect("the login should have a key passphrase")
+    }
+
+    pub fn secrets_busy_for_test(&self) -> bool {
+        self.secrets.busy()
+    }
+
+    pub fn save_password_for_test(&mut self, login: Id, password: &str) {
+        self.save_password(login, Zeroizing::new(password.to_string()), None);
+    }
+
+    pub fn save_key_passphrase_for_test(&mut self, login: Id, passphrase: &str) {
+        self.save_key_passphrase(login, Zeroizing::new(passphrase.to_string()), None);
+    }
+
+    pub fn delete_login_for_test(&mut self, login: Id) {
+        self.delete_login(login);
+    }
+
+    /// Leaves an imported password decrypted and ready to be stored.
+    pub fn import_password_for_test(&mut self, login: Id, password: &str) {
+        let password = Zeroizing::new(password.to_string());
+        self.imported_passwords.ready.push((login, password));
+    }
+
     pub fn vault_get(&self, key: &str) -> Option<String> {
+        self.secrets.wait_for_test();
         self.vault.lock().unwrap().get(key).map(|v| v.to_string())
     }
 

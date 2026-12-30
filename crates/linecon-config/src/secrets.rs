@@ -5,6 +5,7 @@ use std::collections::BTreeMap;
 use std::fs;
 use std::io::Write;
 use std::path::{Path, PathBuf};
+use std::sync::{Arc, PoisonError, RwLock};
 
 use argon2::{Algorithm, Argon2, Params, Version};
 use chacha20poly1305::aead::{Aead, KeyInit};
@@ -53,6 +54,110 @@ pub trait SecretStore: Send + Sync {
             "this store has no passphrase".to_string(),
         ))
     }
+    /// A second way into the same store, for one that looks after its own callers. A slow
+    /// call on one then holds up no other. A store kept in this process has none, and its
+    /// callers take turns.
+    fn another(&self) -> Option<Box<dyn SecretStore>> {
+        None
+    }
+}
+
+/// An open store that many threads can use at once.
+#[derive(Clone)]
+pub struct OpenStore(Arc<RwLock<Box<dyn SecretStore>>>);
+
+impl OpenStore {
+    fn new(store: Box<dyn SecretStore>) -> Self {
+        Self(Arc::new(RwLock::new(store)))
+    }
+
+    fn another(&self) -> Option<Box<dyn SecretStore>> {
+        self.0
+            .read()
+            .unwrap_or_else(PoisonError::into_inner)
+            .another()
+    }
+
+    fn write<T>(&self, change: impl FnOnce(&mut dyn SecretStore) -> T) -> T {
+        match self.another() {
+            Some(mut store) => change(store.as_mut()),
+            None => change(
+                self.0
+                    .write()
+                    .unwrap_or_else(PoisonError::into_inner)
+                    .as_mut(),
+            ),
+        }
+    }
+
+    /// The secret, or nothing when there is none or the store does not answer.
+    pub fn get(&self, key: &str) -> Option<Zeroizing<String>> {
+        let found = match self.another() {
+            Some(store) => store.get(key),
+            None => self
+                .0
+                .read()
+                .unwrap_or_else(PoisonError::into_inner)
+                .get(key),
+        };
+        found.ok().flatten()
+    }
+
+    pub fn set(&self, key: &str, value: &str) -> Result<(), SecretError> {
+        self.write(|store| store.set(key, value))
+    }
+
+    pub fn remove(&self, key: &str) -> Result<(), SecretError> {
+        self.write(|store| store.remove(key))
+    }
+
+    fn change_key(&self, new: NewPassphrase) -> Result<(), SecretError> {
+        self.write(|store| store.change_key(new))
+    }
+}
+
+/// Whether a file is there. An error looking for it is reported, since it says nothing about
+/// what was saved.
+pub fn is_there(file: &Path) -> Result<bool, SecretError> {
+    file.try_exists().map_err(SecretError::Io)
+}
+
+/// Moves an encrypted file to a new name beside it, as `Vault::set_aside` does, for a caller
+/// that can't hold the vault meanwhile. Gives the new name.
+pub fn set_aside(file: &Path) -> Result<PathBuf, SecretError> {
+    let name = file
+        .file_name()
+        .map(|n| n.to_string_lossy().into_owned())
+        .unwrap_or_default();
+    for n in 1u32.. {
+        let to = file.with_file_name(format!("{name}.old{n}"));
+        if is_there(&to)? {
+            continue;
+        }
+        std::fs::rename(file, &to).map_err(SecretError::Io)?;
+        return Ok(to);
+    }
+    unreachable!("ran out of numbers")
+}
+
+/// Changes the passphrase, with what `EncryptedFile::prepare_passphrase_change` returned.
+/// An open store keeps its own entries, in case one was saved meanwhile. With none open,
+/// the file comes back open with the new passphrase, unless it changed since it was read:
+/// then nothing is written, so a password saved meanwhile is not lost.
+pub fn change_passphrase(
+    store: Option<&OpenStore>,
+    mut opened: EncryptedFile,
+    new: NewPassphrase,
+) -> Result<Option<EncryptedFile>, SecretError> {
+    if let Some(store) = store {
+        store.change_key(new)?;
+        return Ok(None);
+    }
+    if fs::read(&opened.path).map_err(SecretError::Io)? != new.read {
+        return Err(SecretError::Unavailable(CHANGED_MEANWHILE.to_string()));
+    }
+    opened.change_key(new)?;
+    Ok(Some(opened))
 }
 
 /// The key for a new passphrase, derived ahead of time because deriving it is slow.
@@ -196,7 +301,7 @@ impl EncryptedFile {
         current: &str,
         new: &str,
     ) -> Result<(Self, NewPassphrase), SecretError> {
-        if !path.exists() {
+        if !is_there(path)? {
             return Err(SecretError::Unavailable(
                 "no passphrase has been chosen yet".to_string(),
             ));
@@ -370,6 +475,10 @@ impl SecretStore for OsStore {
     fn remove(&mut self, key: &str) -> Result<(), SecretError> {
         crate::secret_service::remove(OS_SERVICE, key)
     }
+
+    fn another(&self) -> Option<Box<dyn SecretStore>> {
+        Some(Box::new(Self))
+    }
 }
 
 #[cfg(not(target_os = "linux"))]
@@ -394,12 +503,16 @@ impl SecretStore for OsStore {
             Err(e) => Err(SecretError::Unavailable(e.to_string())),
         }
     }
+
+    fn another(&self) -> Option<Box<dyn SecretStore>> {
+        Some(Box::new(Self))
+    }
 }
 
 /// The secret store for this run, which may need unlocking before first use.
 pub struct Vault {
     file: PathBuf,
-    store: Option<Box<dyn SecretStore>>,
+    store: Option<OpenStore>,
     kind: VaultKind,
 }
 
@@ -422,12 +535,10 @@ const OS_STORE_NAME: &str = if cfg!(target_os = "macos") {
 impl Vault {
     /// Uses the OS store unless portable mode or its absence says otherwise.
     pub fn new(portable: bool, file: PathBuf) -> Self {
-        let store: Option<Box<dyn SecretStore>> = if portable {
+        let store = if portable {
             None
         } else {
-            OsStore::probe()
-                .ok()
-                .map(|s| Box::new(s) as Box<dyn SecretStore>)
+            OsStore::probe().ok().map(|s| OpenStore::new(Box::new(s)))
         };
         let kind = if store.is_some() {
             VaultKind::OsStore
@@ -441,7 +552,7 @@ impl Vault {
     pub fn with_store(store: Box<dyn SecretStore>) -> Self {
         Self {
             file: PathBuf::new(),
-            store: Some(store),
+            store: Some(OpenStore::new(store)),
             kind: VaultKind::Memory,
         }
     }
@@ -476,12 +587,12 @@ impl Vault {
     }
 
     /// True if unlocking will create a new file, so the passphrase is being chosen.
-    pub fn is_new(&self) -> bool {
-        !self.file.exists()
+    pub fn is_new(&self) -> Result<bool, SecretError> {
+        Ok(!is_there(&self.file)?)
     }
 
     pub fn unlock(&mut self, passphrase: &str) -> Result<(), SecretError> {
-        self.store = Some(Box::new(EncryptedFile::open(&self.file, passphrase)?));
+        self.unlock_with(EncryptedFile::open(&self.file, passphrase)?);
         Ok(())
     }
 
@@ -496,24 +607,11 @@ impl Vault {
     /// The old file is kept, never deleted. Afterwards `is_new` is true, so the next
     /// unlock chooses a fresh passphrase.
     pub fn set_aside(&self) -> Result<PathBuf, SecretError> {
-        let name = self
-            .file
-            .file_name()
-            .map(|n| n.to_string_lossy().into_owned())
-            .unwrap_or_default();
-        for n in 1u32.. {
-            let to = self.file.with_file_name(format!("{name}.old{n}"));
-            if to.exists() {
-                continue;
-            }
-            std::fs::rename(&self.file, &to).map_err(SecretError::Io)?;
-            return Ok(to);
-        }
-        unreachable!("ran out of numbers")
+        set_aside(&self.file)
     }
 
     pub fn unlock_with(&mut self, opened: EncryptedFile) {
-        self.store = Some(Box::new(opened));
+        self.store = Some(OpenStore::new(Box::new(opened)));
     }
 
     /// True when saved passwords are kept in the encrypted file, which has a passphrase.
@@ -521,46 +619,41 @@ impl Vault {
         self.kind == VaultKind::EncryptedFile
     }
 
-    /// Changes the passphrase, with what `EncryptedFile::prepare_passphrase_change`
-    /// returned. An open vault keeps its own entries, in case one was saved meanwhile.
-    /// A locked one is left open with the new passphrase, unless the file changed since
-    /// it was read: then nothing is written, so a password saved meanwhile is not lost.
+    /// The open store, or nothing while locked. It works without the vault, so a slow
+    /// store does not hold the vault's lock.
+    pub fn opened(&self) -> Option<OpenStore> {
+        self.store.clone()
+    }
+
+    /// Changes the passphrase, as the function of that name does, and leaves the vault open.
     pub fn change_passphrase(
         &mut self,
         opened: EncryptedFile,
         new: NewPassphrase,
     ) -> Result<(), SecretError> {
-        match &mut self.store {
-            Some(store) => store.change_key(new),
-            None => {
-                if fs::read(&opened.path).map_err(SecretError::Io)? != new.read {
-                    return Err(SecretError::Unavailable(CHANGED_MEANWHILE.to_string()));
-                }
-                let mut opened = opened;
-                opened.change_key(new)?;
-                self.store = Some(Box::new(opened));
-                Ok(())
-            }
+        if let Some(opened) = change_passphrase(self.store.as_ref(), opened, new)? {
+            self.unlock_with(opened);
         }
+        Ok(())
     }
 
     /// Nothing is found while locked, so the caller falls back to asking.
     pub fn get(&self, key: &str) -> Option<Zeroizing<String>> {
-        self.store.as_ref()?.get(key).ok().flatten()
+        self.store.as_ref()?.get(key)
     }
 
     pub fn set(&mut self, key: &str, value: &str) -> Result<(), SecretError> {
-        match &mut self.store {
-            Some(store) => store.set(key, value),
-            None => Err(SecretError::Unavailable("locked".to_string())),
-        }
+        self.open_store()?.set(key, value)
     }
 
     pub fn remove(&mut self, key: &str) -> Result<(), SecretError> {
-        match &mut self.store {
-            Some(store) => store.remove(key),
-            None => Err(SecretError::Unavailable("locked".to_string())),
-        }
+        self.open_store()?.remove(key)
+    }
+
+    fn open_store(&self) -> Result<&OpenStore, SecretError> {
+        self.store
+            .as_ref()
+            .ok_or_else(|| SecretError::Unavailable("locked".to_string()))
     }
 }
 
@@ -576,11 +669,48 @@ mod tests {
         let _: &BTreeMap<String, Zeroizing<String>> = &file.entries;
     }
 
+    /// Its writes wait until the gate opens. Its reads answer at once.
+    struct SlowWrites(Arc<std::sync::Barrier>, bool);
+
+    impl SecretStore for SlowWrites {
+        fn get(&self, _key: &str) -> Result<Option<Zeroizing<String>>, SecretError> {
+            Ok(Some(Zeroizing::new("found".to_string())))
+        }
+        fn set(&mut self, _key: &str, _value: &str) -> Result<(), SecretError> {
+            self.0.wait();
+            self.0.wait();
+            Ok(())
+        }
+        fn remove(&mut self, _key: &str) -> Result<(), SecretError> {
+            Ok(())
+        }
+        fn another(&self) -> Option<Box<dyn SecretStore>> {
+            self.1.then(|| Box::new(Self(self.0.clone(), true)) as _)
+        }
+    }
+
+    #[test]
+    fn a_read_does_not_wait_for_a_slow_write() {
+        let gate = Arc::new(std::sync::Barrier::new(2));
+        let store = OpenStore::new(Box::new(SlowWrites(gate.clone(), true)));
+        let writer = {
+            let store = store.clone();
+            std::thread::spawn(move || store.set("a", "v"))
+        };
+        gate.wait();
+        let (tx, rx) = std::sync::mpsc::channel();
+        std::thread::spawn(move || tx.send(store.get("b")));
+        let found = rx.recv_timeout(std::time::Duration::from_secs(10));
+        gate.wait();
+        writer.join().unwrap().unwrap();
+        assert_eq!(found.expect("the read waited").unwrap().as_str(), "found");
+    }
+
     #[test]
     fn portable_vault_starts_locked_and_unlocks() {
         let path = temp_path("vault");
         let mut vault = Vault::new(true, path.clone());
-        assert!(vault.is_locked() && vault.is_new());
+        assert!(vault.is_locked() && vault.is_new().unwrap());
         assert_eq!(vault.location(), "an encrypted file");
         assert!(vault.get("k").is_none());
         assert!(vault.set("k", "v").is_err());
@@ -588,7 +718,7 @@ mod tests {
         vault.set("k", "v").unwrap();
         assert_eq!(vault.get("k").unwrap().as_str(), "v");
         let mut again = Vault::new(true, path);
-        assert!(!again.is_new());
+        assert!(!again.is_new().unwrap());
         assert!(matches!(
             again.unlock("nope"),
             Err(SecretError::BadPassphrase)
@@ -604,7 +734,7 @@ mod tests {
         vault.set("k", "v").unwrap();
         let before = fs::read(&path).unwrap();
         let first = vault.set_aside().unwrap();
-        assert!(vault.is_new());
+        assert!(vault.is_new().unwrap());
         assert_eq!(fs::read(&first).unwrap(), before);
         // A second round goes to another name and does not overwrite the first.
         let mut again = Vault::new(true, path.clone());
@@ -613,6 +743,35 @@ mod tests {
         let second = again.set_aside().unwrap();
         assert_ne!(first, second);
         assert_eq!(fs::read(&first).unwrap(), before);
+    }
+
+    /// A name that gives an error may well be taken, and moving onto it could replace a file.
+    #[cfg(unix)]
+    #[test]
+    fn set_aside_does_not_use_a_name_it_cannot_look_at() {
+        let path = temp_path("aside-loop");
+        fs::create_dir_all(path.parent().unwrap()).unwrap();
+        fs::write(&path, "saved").unwrap();
+        let mut taken = path.clone().into_os_string();
+        taken.push(".old1");
+        let taken = PathBuf::from(taken);
+        std::os::unix::fs::symlink(&taken, &taken).unwrap();
+        assert!(matches!(set_aside(&path), Err(SecretError::Io(_))));
+        assert_eq!(fs::read(&path).unwrap(), b"saved");
+        assert!(fs::symlink_metadata(&taken).unwrap().is_symlink());
+        fs::remove_file(&taken).unwrap();
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn changing_the_passphrase_of_an_unreadable_file_says_so() {
+        let path = temp_path("change-loop");
+        fs::create_dir_all(path.parent().unwrap()).unwrap();
+        std::os::unix::fs::symlink(&path, &path).unwrap();
+        let error = EncryptedFile::prepare_passphrase_change(&path, "a", "b").err();
+        assert!(matches!(error, Some(SecretError::Io(_))), "{error:?}");
+        assert!(Vault::new(true, path.clone()).is_new().is_err());
+        fs::remove_file(&path).unwrap();
     }
 
     /// The Windows store works on a hosted runner. Linux has `tests/secret_service.rs`,

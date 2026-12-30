@@ -135,6 +135,9 @@ fn main() {
         &[
             ("ssh2_userauth_new", "linecon_userauth_new"),
             ("ssh1_login_new", "linecon_login1_new"),
+            ("ssh2_bpp_new", "linecon_bpp_new"),
+            ("ssh1_bpp_new", "linecon_bpp1_new"),
+            ("ssh_bpp_free", "linecon_bpp_free"),
         ],
     );
     check_renamed(
@@ -225,6 +228,7 @@ fn main() {
         .file("shim/agent_query.c")
         .file("shim/agent_query_unix.c")
         .file("shim/agent_query_win.c")
+        .file("shim/lost_end.c")
         .file(putty.join("stubs/no-lineedit.c"))
         // Reading OpenSSH key files. Plink does not need it, so its build leaves it out.
         .file(putty.join("import.c"))

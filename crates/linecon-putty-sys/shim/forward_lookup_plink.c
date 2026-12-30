@@ -42,6 +42,16 @@ PacketProtocolLayer *linecon_login1_new(Conf *conf, const char *host, int port,
     return ssh1_login_new(conf, host, port, successor_layer);
 }
 
+BinaryPacketProtocol *linecon_bpp_new(LogContext *logctx, struct DataTransferStats *stats,
+                                      bool is_server)
+{
+    return ssh2_bpp_new(logctx, stats, is_server);
+}
+
+BinaryPacketProtocol *linecon_bpp1_new(LogContext *logctx) { return ssh1_bpp_new(logctx); }
+
+void linecon_bpp_free(BinaryPacketProtocol *bpp) { ssh_bpp_free(bpp); }
+
 int linecon_key_type(const Filename *name) { return key_type(name); }
 
 bool linecon_ppk_loadpub(const Filename *name, char **algorithm, BinarySink *bs, char **comment,

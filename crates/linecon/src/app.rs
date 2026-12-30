@@ -36,13 +36,18 @@ use crate::themes::{self, Theme};
 use crate::update;
 
 mod agent;
+mod agent_files;
 mod cards;
+mod choosers;
 mod closed_tabs;
+mod file_jobs;
 pub(crate) mod files;
+mod folder_open;
 mod imported_passwords;
 mod inspector;
 mod key_check;
 mod keyword_list;
+mod leaving;
 mod logins;
 mod manager;
 mod menus;
@@ -57,6 +62,7 @@ pub(crate) use overlays::fit_place_for_test;
 pub(crate) use overlays::unlock_error_text;
 mod panes;
 mod remembered;
+mod saved_secrets;
 mod saver;
 mod secret_field;
 mod sheet;
@@ -69,15 +75,17 @@ pub use test_hooks::{cached_log_folder_problem_for_test, log_folder_problem_for_
 
 use agent::*;
 use cards::*;
-#[cfg(not(test))]
 use files::*;
 use imported_passwords::*;
+use leaving::*;
 use logins::*;
 use overlays::*;
 use secret_field::*;
 use updates::*;
+use waits::SHOW_AFTER;
 mod transfer;
 mod updates;
+mod waits;
 mod windows;
 use windows::{focus_gained, pressed_in, DropTarget, TabDrag};
 
@@ -592,6 +600,12 @@ pub(crate) enum Command {
 const SAVE_RETRY: Duration = Duration::from_secs(5);
 /// How long quitting waits for the disk, for the settings and the session logs together.
 const EXIT_WAIT: Duration = Duration::from_secs(10);
+/// What the settings get when something else used up the whole wait.
+const LAST_MOMENT: Duration = Duration::from_secs(2);
+
+fn with_a_moment(deadline: Instant) -> Instant {
+    deadline.max(Instant::now() + LAST_MOMENT)
+}
 /// How often a window that could not take the settings asks again.
 const LOCK_RECHECK: Duration = Duration::from_secs(3);
 /// A taken lock is asked for this many times, this far apart, before another window is believed to hold it.
@@ -686,17 +700,36 @@ fn parse_position(text: &str) -> Option<(usize, usize)> {
     Some((line.trim().parse().ok()?, column.parse().ok()?))
 }
 
+/// What an answer to the question about a typed, unsaved password goes on to do.
+#[derive(Clone, Copy)]
+enum AfterPasswordAnswer {
+    /// Close the settings sheet, and connect this session.
+    CloseSheet(Option<Id>),
+    /// Save the session the New session dialog holds, and maybe connect it.
+    SaveNewSession { connect: bool },
+}
+
 pub struct App {
     pub config: Config,
     location: ConfigLocation,
     config_error: Option<ConfigProblem>,
     save_error: Option<String>,
     /// Set while the settings could not be saved and the program is about to stop.
-    unsaved: Option<overlays::UnsavedAsk>,
+    unsaved: Option<UnsavedAsk>,
+    /// Set while the program waits for the last changes to be saved before it stops.
+    leaving: Option<Leaving>,
+    /// Set until the end of that wait has been acted on. When it ends without the program
+    /// stopping, the window has something to show.
+    leaving_unanswered: bool,
+    /// Set when the person chose to stop without the changes that are not saved.
+    leave_unsaved: bool,
     last_failed_save: Option<Instant>,
     /// The clock time of the first save that failed since one worked, as `14:02`.
     unsaved_since: Option<String>,
     saver: saver::Saver,
+    file_jobs: file_jobs::FileJobs,
+    waits: waits::Waits,
+    secrets: saved_secrets::SavedSecrets,
     /// Logs of closed tabs that may still be writing.
     closing_logs: Vec<LogWriter>,
     /// Held for as long as this window owns the config folder.
@@ -708,18 +741,27 @@ pub struct App {
     reload_waiting: bool,
     /// What happened when this window took over, shown in the top notice until dismissed.
     takeover_note: Option<String>,
+    /// What a winget copy says once about portable files it is not using.
+    winget_note: Option<String>,
     last_lock_try: Instant,
     vault: Arc<Mutex<Vault>>,
     agent_view: Arc<AgentView>,
     agent_server: Option<McpServer>,
+    /// Agent access is on and the disk has not answered yet.
+    agent_starting: Option<std::sync::mpsc::Receiver<agent_files::Started>>,
     /// Passphrase being typed, with the session to open once it is settled.
     unlock: Option<Unlock>,
     change_passphrase: Option<overlays::ChangePassphrase>,
+    /// The passphrase is to be changed once it's known whether there is one.
+    change_passphrase_asked: Option<(
+        Instant,
+        std::sync::mpsc::Receiver<Result<bool, linecon_config::secrets::SecretError>>,
+    )>,
     /// The login a Delete is waiting on an answer for.
     delete_login_ask: Option<Id>,
     /// A typed password that closing the settings sheet would drop: the login it is for, and
     /// the session to open once the sheet has closed.
-    unsaved_password_ask: Option<(Id, Option<Id>)>,
+    unsaved_password_ask: Option<(Id, AfterPasswordAnswer)>,
     /// The host keys the engine checks against, for the list in the SSH settings. `None`
     /// when the file could not be read.
     known_hosts: Option<Arc<linecon_engine::hostkeys::KnownHostsFile>>,
@@ -760,6 +802,8 @@ pub struct App {
     stale_key_passphrases: Vec<String>,
     /// Passwords being typed into identity forms, by identity.
     password_drafts: HashMap<Id, Zeroizing<String>>,
+    /// The login whose saved secret was just saved or forgotten from the keyboard, and which one.
+    secret_focus: Option<(Id, inspector::SecretLine)>,
     error: Option<String>,
     /// More about `error` for its tooltip, such as a file's whole path, kept with the message
     /// it belongs to so a later error does not show it.
@@ -772,6 +816,10 @@ pub struct App {
     update_key: Option<[u8; 32]>,
     /// Where the keyboard was when the last frame ended.
     focus_last_frame: HashMap<egui::ViewportId, egui::Id>,
+    /// What lay over each window when its last frame ended: a menu, and the top dialog.
+    covered_last_frame: HashMap<egui::ViewportId, (bool, Option<egui::LayerId>)>,
+    /// Where the keyboard goes when a dialog closes.
+    under_dialog: HashMap<egui::ViewportId, overlays::UnderDialog>,
     /// A session was just opened: the keyboard goes to its terminal as soon as no prompt wants it.
     claim_keyboard: Option<PaneId>,
     /// The claim was made this frame or since the last pane draw, so a press seen now is the
@@ -831,6 +879,8 @@ pub struct App {
     sidebar_width: f32,
     /// Set by Focus Sidebar; the sidebar takes the keyboard on its next frame.
     focus_sidebar: bool,
+    /// The quick connect box takes the keyboard when it is next drawn.
+    focus_quick_connect: bool,
     /// The tab being dragged by its label.
     tab_drag: Option<windows::TabDrag>,
     /// Saved sessions open last time, offered on the empty window until taken up.
@@ -890,6 +940,11 @@ pub struct App {
     sheet_open: bool,
     /// Where the keyboard goes back to when the sheet closes. None gives it to the terminal.
     sheet_return_focus: Option<egui::Id>,
+    /// What had the keyboard in the sheet before a question opened over it. None when nothing
+    /// had it.
+    sheet_focus: Option<egui::Id>,
+    /// A question is open over the sheet.
+    sheet_covered: bool,
     /// Keyboard access to the menu row.
     menu_keys: menus::MenuKeys,
     renaming: Option<(Id, String)>,
@@ -931,12 +986,27 @@ pub struct App {
     tree_row_focused: bool,
     last_focused_session: Option<Id>,
     pending_delete: Option<Id>,
+    /// The tree's open question was asked from the keyboard, so its answer leaves the keyboard
+    /// in the tree.
+    tree_asked_by_key: bool,
+    /// The row that gets the keyboard once the tree's question is answered, with the id its tree
+    /// is made under. The rows can't hold it while the dialog is up, nor in the frame after, so
+    /// it moves to `tree_row_due` for the tree's next draw.
+    tree_row_next: Option<(egui::Id, Id)>,
+    tree_row_due: Option<(egui::Id, Id)>,
     /// An imported colour scheme the owner asked to remove while sessions or folders use it.
     pending_theme_removal: Option<String>,
+    /// The imported scheme whose files are being changed, one at a time.
+    theme_change: Option<(String, transfer::ThemeChange)>,
     /// The snippet just deleted from the settings, kept a few seconds for Undo.
     removed_snippet: Option<RemovedSnippet>,
+    /// Counts the times snippet rows have moved. It goes into the ids of their boxes, so a
+    /// box does not take over the undo history of the one that was in its place.
+    snippet_moves: u64,
     /// The imported scheme being renamed, and the name typed so far.
     renaming_theme: Option<(String, String)>,
+    /// What gets the keyboard in the list of imported schemes the next time it is drawn.
+    scheme_focus: Option<inspector::SchemeFocus>,
     /// Questions to draw over the settings sheet this frame, and where.
     sheet_prompts: Vec<(PaneId, Rect)>,
     /// A folder whose sessions are about to open all at once, waiting on the answer.
@@ -952,6 +1022,8 @@ pub struct App {
     /// What was last opened with the system, in tests, where nothing is.
     #[cfg(test)]
     revealed: Option<std::path::PathBuf>,
+    /// Folders about to be opened, once the disk has answered.
+    folder_opens: folder_open::FolderOpens,
     /// The folder last picked in "Download to...", kept for the rest of the run.
     last_download_dir: Option<std::path::PathBuf>,
     /// How many bells asked for a sound, counted for tests.
@@ -992,11 +1064,15 @@ pub struct App {
     folder_pick: Option<(InspectTarget, std::sync::mpsc::Receiver<std::path::PathBuf>)>,
     #[cfg(test)]
     folder_pick_asked: bool,
+    #[cfg(test)]
+    choosers: choosers::Choosers,
     /// An agent's proposal being changed before it is approved, and the text so far.
     proposal_edit: Option<(u64, String)>,
     /// The proposal whose text has been scrolled to the end, so it can be approved.
     proposal_end_seen: Option<u64>,
     proposal_scroll_end: bool,
+    /// "Edit text" was just pressed: the text takes the keyboard when it is drawn.
+    proposal_edit_focus: bool,
     /// A decision typed as a chord this frame: `true` approves, `false` denies.
     chord_decision: Option<bool>,
     proposal_area: egui::Rect,
@@ -1220,6 +1296,14 @@ pub fn quick_connect_problem(text: &str) -> &'static str {
     "Type a host, user@host:port, or a serial port"
 }
 
+/// Holds the winget note once it has been dismissed.
+const WINGET_NOTE_SEEN: &str = "winget-note-shown";
+
+/// Shows the note until it is dismissed, and never again after that.
+fn unseen_winget_note(location: &ConfigLocation, note: Option<String>) -> Option<String> {
+    note.filter(|note| linecon_config::note_unseen(location, WINGET_NOTE_SEEN, note))
+}
+
 impl App {
     /// Reads the settings folder on the calling thread. The program goes through `Startup`.
     #[cfg(test)]
@@ -1239,6 +1323,7 @@ impl App {
             vault,
             themes,
             remembered,
+            winget_note,
         } = loaded;
         // It is one store per process, and tests run many windows side by side.
         if !cfg!(test) {
@@ -1254,14 +1339,21 @@ impl App {
             config_error,
             save_error: None,
             unsaved: None,
+            leaving: None,
+            leaving_unanswered: false,
+            leave_unsaved: false,
             last_failed_save: None,
             unsaved_since: None,
             saver: saver::Saver::default(),
+            file_jobs: file_jobs::FileJobs::default(),
+            waits: waits::Waits::default(),
+            secrets: saved_secrets::SavedSecrets::default(),
             closing_logs: Vec::new(),
             _instance_lock: instance_lock.flatten(),
             held_elsewhere,
             reload_waiting: false,
             takeover_note: None,
+            winget_note,
             last_lock_try: Instant::now(),
             error,
             info: None,
@@ -1270,6 +1362,8 @@ impl App {
                 !cfg!(test) && update::Version::parse(linecon_engine::VERSION).is_some()
             }),
             focus_last_frame: HashMap::new(),
+            covered_last_frame: HashMap::new(),
+            under_dialog: HashMap::new(),
             claim_keyboard: None,
             claim_fresh: false,
             imported_passwords: ImportedPasswords::default(),
@@ -1303,6 +1397,7 @@ impl App {
             sidebar_forced: false,
             sidebar_width: SIDEBAR_WIDTH,
             focus_sidebar: false,
+            focus_quick_connect: false,
             tab_drag: None,
             reopen_offer: Vec::new(),
             reopening: Vec::new(),
@@ -1339,6 +1434,8 @@ impl App {
             inspector: None,
             sheet_open: false,
             sheet_return_focus: None,
+            sheet_focus: None,
+            sheet_covered: false,
             menu_keys: Default::default(),
             renaming: None,
             paste_confirm: None,
@@ -1364,9 +1461,15 @@ impl App {
             tree_row_focused: false,
             last_focused_session: None,
             pending_delete: None,
+            tree_asked_by_key: false,
+            tree_row_next: None,
+            tree_row_due: None,
             pending_theme_removal: None,
+            theme_change: None,
             removed_snippet: None,
+            snippet_moves: 0,
             renaming_theme: None,
+            scheme_focus: None,
             sheet_prompts: Vec::new(),
             pending_connect_all: None,
             marked: Vec::new(),
@@ -1374,6 +1477,7 @@ impl App {
             copied_rows: None,
             #[cfg(test)]
             revealed: None,
+            folder_opens: Default::default(),
             last_download_dir: None,
             bell_sounds: 0,
             word_notices: 0,
@@ -1393,9 +1497,12 @@ impl App {
             folder_pick: None,
             #[cfg(test)]
             folder_pick_asked: false,
+            #[cfg(test)]
+            choosers: Default::default(),
             proposal_edit: None,
             proposal_end_seen: None,
             proposal_scroll_end: false,
+            proposal_edit_focus: false,
             chord_decision: None,
             proposal_area: egui::Rect::NOTHING,
             proposal_card_right: 0.0,
@@ -1404,8 +1511,10 @@ impl App {
             vault,
             agent_view: Arc::default(),
             agent_server: None,
+            agent_starting: None,
             unlock: None,
             change_passphrase: None,
+            change_passphrase_asked: None,
             delete_login_ask: None,
             unsaved_password_ask: None,
             known_hosts,
@@ -1425,9 +1534,16 @@ impl App {
             focus_new_login: None,
             stale_key_passphrases: Vec::new(),
             password_drafts: HashMap::new(),
+            secret_focus: None,
         };
         app.restore_remembered(remembered);
         app
+    }
+
+    /// What starting as a winget copy with this to say does.
+    #[cfg(test)]
+    pub fn set_winget_note(&mut self, note: Option<String>) {
+        self.winget_note = unseen_winget_note(&self.location, note);
     }
 
     /// What `--open` asked for: a saved session by name, or an `ssh://`, `telnet://` or
@@ -1511,9 +1627,7 @@ impl App {
         let had_edits = self.dirty;
         match linecon_config::load(&self.location.config_file()) {
             Ok(config) => {
-                self.config = config;
-                self.dirty = false;
-                self.inspector = None;
+                self.replace_config(config);
                 self.takeover_note = Some(if had_edits {
                     "The other window has closed. Settings were read again from the file, and \
                      changes made here before this were not saved."
@@ -1526,16 +1640,62 @@ impl App {
         }
     }
 
+    /// Puts the settings from the file in place of the ones here. Whatever this window added
+    /// since took its numbers from its own count, and the file can use the same numbers for
+    /// something else. So nothing that points at a session or login by number is carried
+    /// over, except a tab whose session goes to the same place in both.
+    fn replace_config(&mut self, config: Config) {
+        // A window gets here only from being unable to save, when it stores and removes no
+        // secrets. So none can finish later and be put down to a login in the new settings.
+        debug_assert!(!self.secrets.unsettled());
+        let old = std::mem::replace(&mut self.config, config);
+        self.dirty = false;
+        self.inspector = None;
+        let new = &self.config;
+        let same = |id: Id| {
+            old.session(id)
+                .zip(new.session(id))
+                .is_some_and(|(a, b)| a.target == b.target)
+        };
+        for entry in self.panes.values_mut() {
+            entry.pane.spec.session_id = entry.pane.spec.session_id.filter(|id| same(*id));
+        }
+        self.closed_tabs
+            .retain(|tab| tab.session_ids().into_iter().all(same));
+        self.reopening.retain(|id| same(*id));
+        self.last_focused_session = self.last_focused_session.filter(|id| same(*id));
+        self.password_drafts.clear();
+        self.secret_focus = None;
+        self.fresh_logins.clear();
+        self.stale_key_passphrases.clear();
+        self.imported_passwords = ImportedPasswords::default();
+        self.delete_login_ask = None;
+        self.unsaved_password_ask = None;
+        self.key_pick = None;
+        self.key_picked = None;
+        self.focus_new_login = None;
+        self.pending_delete = None;
+        self.pending_connect_all = None;
+        self.renaming = None;
+        self.selected_node = None;
+        self.scroll_to_node = None;
+        self.marked.clear();
+        self.copied_rows = None;
+        if let Some(unlock) = &mut self.unlock {
+            unlock.then_open = None;
+            unlock.then_save = None;
+            unlock.then_forget = None;
+        }
+    }
+
     /// Reads the settings file again after the person has repaired it. Edits made while it
     /// could not be read are not kept, as keeping them would replace what is in the file.
     pub(super) fn retry_config(&mut self) {
         match linecon_config::load(&self.location.config_file()) {
             Ok(config) => {
                 let had_edits = self.dirty;
-                self.config = config;
+                self.replace_config(config);
                 self.config_error = None;
-                self.dirty = false;
-                self.inspector = None;
                 self.takeover_note = Some(if had_edits {
                     "The settings file was read. Changes made before this were not saved."
                         .to_string()
@@ -1584,6 +1744,8 @@ impl App {
 
     /// Takes in how the newest save went.
     fn check_saved(&mut self) {
+        self.check_secrets();
+        self.check_change_passphrase();
         match self.saver.take_finished() {
             Some(Ok(())) => self.save_recovered(),
             Some(Err(e)) => self.save_failed(e),
@@ -1610,25 +1772,35 @@ impl App {
         });
     }
 
-    /// Saves and waits for the disk, for when the program is about to stop or restart.
+    /// Saves and waits for the disk.
+    #[cfg(test)]
     fn save_now(&mut self) {
         self.save_by(Instant::now() + EXIT_WAIT);
     }
 
+    /// Saves and waits for the disk, for when the program is about to stop. A drive that does
+    /// not answer does not keep it from stopping.
     fn save_by(&mut self, deadline: Instant) {
-        let limit = deadline.saturating_duration_since(Instant::now());
-        if let Some(Err(e)) = self.saver.wait(limit) {
-            self.save_failed(e);
-        }
-        if !self.dirty || !self.can_save() {
-            return;
-        }
-        match linecon_config::save(&self.location.config_file(), &self.config) {
-            Ok(()) => {
-                self.dirty = false;
-                self.save_recovered();
+        // First, since the settings say which logins have a saved password.
+        self.finish_secrets(deadline);
+        let deadline = with_a_moment(deadline);
+        // A save under way can still fail, and is then tried once more.
+        for _ in 0..2 {
+            if self.dirty {
+                self.save_now_or_retry();
             }
-            Err(e) => self.save_failed(e.to_string()),
+            let left = deadline.saturating_duration_since(Instant::now());
+            match self.saver.wait(left) {
+                Some(Ok(())) => self.save_recovered(),
+                Some(Err(e)) => self.save_failed(e),
+                None => {}
+            }
+            if !self.dirty {
+                break;
+            }
+        }
+        if self.saver.in_flight() {
+            eprintln!("linecon: quit before the settings were saved");
         }
     }
 
@@ -1785,42 +1957,23 @@ impl App {
 
     /// Opens the system's folder chooser for the log folder of `target`. It runs on its own
     /// thread so the window keeps drawing; `take_picked_log_folder` collects the answer.
-    fn browse_log_folder(
-        &mut self,
-        ctx: &egui::Context,
-        target: InspectTarget,
-        resolved: &linecon_config::Resolved,
-    ) {
+    fn browse_log_folder(&mut self, target: InspectTarget, resolved: &linecon_config::Resolved) {
         if self.folder_pick.is_some() {
             return;
         }
         #[cfg(test)]
         {
-            let _ = (ctx, resolved);
             self.folder_pick_asked = true;
-            let _ = target;
         }
-        #[cfg(not(test))]
-        {
-            let start = if resolved.log_dir.value.is_empty() {
-                self.location.logs_dir()
-            } else {
-                resolved.log_dir.value.clone().into()
-            };
-            let (tx, rx) = std::sync::mpsc::channel();
-            let ctx = ctx.clone();
-            std::thread::spawn(move || {
-                let mut dialog = rfd::FileDialog::new().set_title("Log folder");
-                if start.is_dir() {
-                    dialog = dialog.set_directory(&start);
-                }
-                if let Some(path) = dialog.pick_folder() {
-                    let _ = tx.send(path);
-                }
-                ctx.request_repaint();
-            });
-            self.folder_pick = Some((target, rx));
-        }
+        let start = if resolved.log_dir.value.is_empty() {
+            self.location.logs_dir()
+        } else {
+            resolved.log_dir.value.clone().into()
+        };
+        let picked = self.open_chooser(vec![start], |start| {
+            choosers::dialog("Log folder", start).pick_folder()
+        });
+        self.folder_pick = picked.map(|rx| (target, rx));
     }
 
     /// Stores the folder the chooser returned, if it has returned one. Called every frame,
@@ -2034,26 +2187,19 @@ impl App {
             accept_weak: r.legacy_algorithms.value,
             // Without the file every host looks new, a changed one too, so none is trusted unasked.
             trust_new_host_keys: self.config.trust_new_host_keys && self.known_hosts.is_some(),
+            // The login is marked once its secret is stored. Until then it is still being saved.
             password: r
                 .identity(&self.config)
-                .filter(|i| i.has_password)
-                .map(|identity| {
-                    let vault = self.vault.clone();
-                    let key = identity.secret_key();
-                    let lookup: crate::pane::PasswordLookup =
-                        Arc::new(move || vault.lock().unwrap().get(&key));
-                    lookup
-                }),
+                .filter(|i| i.has_password || self.secrets.saving(&i.secret_key()))
+                .map(|identity| self.secret_lookup(identity.secret_key())),
             key_passphrase: r
                 .identity(&self.config)
-                .filter(|i| i.uses_saved_key_passphrase())
-                .map(|identity| {
-                    let vault = self.vault.clone();
-                    let key = identity.key_passphrase_secret_key();
-                    let lookup: crate::pane::PasswordLookup =
-                        Arc::new(move || vault.lock().unwrap().get(&key));
-                    lookup
-                }),
+                .filter(|i| {
+                    let key = i.key_passphrase_secret_key();
+                    i.uses_saved_key_passphrase()
+                        || (!i.key_file.is_empty() && self.secrets.saving(&key))
+                })
+                .map(|identity| self.secret_lookup(identity.key_passphrase_secret_key())),
         }
     }
 
@@ -2158,6 +2304,11 @@ impl App {
     }
 
     fn open_saved(&mut self, id: Id) {
+        // A password waiting for the unlock is stored first, so this connection has it.
+        if let Some(unlock) = self.unlock.as_mut().filter(|u| u.then_save.is_some()) {
+            unlock.then_open = Some(id);
+            return;
+        }
         if let Some((why, skip)) = self.vault_wanted_for(id) {
             self.unlock = Some(Unlock {
                 then_open: Some(id),
@@ -2544,8 +2695,7 @@ impl App {
             Command::ToggleLogging => self.toggle_logging(),
             Command::OpenLogFolder => {
                 let dir = self.log_folder();
-                let _ = std::fs::create_dir_all(&dir);
-                self.reveal(&dir);
+                self.open_folder(dir);
             }
             Command::OpenCurrentLog => {
                 match focused
@@ -2570,15 +2720,13 @@ impl App {
             Command::ImportSshConfig => {
                 let path =
                     directories::BaseDirs::new().map(|d| d.home_dir().join(".ssh").join("config"));
-                match path.map(|p| {
-                    linecon_config::import::read_limited(&p)
-                        .map_err(|e| format!("{}: {e}", p.display()))
-                }) {
-                    Some(Ok(data)) => {
-                        let text = linecon_config::import::decode_text(&data);
-                        self.finish_import(linecon_config::import::parse_ssh_config(&text));
+                match path {
+                    Some(path) => {
+                        let says = format!("Reading {}\u{2026}", path.display());
+                        self.start_file_job(Some(says), move || {
+                            file_jobs::Done::SshConfig(file_jobs::read_ssh_config(&path))
+                        });
                     }
-                    Some(Err(e)) => self.error = Some(e),
                     None => self.error = Some("no home directory".to_string()),
                 }
             }
@@ -2880,9 +3028,27 @@ impl App {
 
     /// Saves everything the program would lose by stopping.
     fn save_all_by(&mut self, deadline: Instant) {
-        self.save_by(deadline);
-        self.save_remembered();
+        // First, so the disk works on them during the wait for the saves.
+        let agent_files = self.end_agent_files();
+        let save_by = if self.leave_unsaved {
+            deadline.min(Instant::now() + LAST_MOMENT)
+        } else {
+            deadline
+        };
+        self.take_file_jobs();
+        self.save_by(save_by);
+        self.save_remembered(with_a_moment(save_by));
+        let changing_theme = self.theme_change.is_some();
+        if !self.file_jobs.wait_unfinished(with_a_moment(save_by)) {
+            eprintln!("linecon: quit before an export or a colour scheme was finished");
+        }
+        self.take_file_jobs();
+        if changing_theme && self.theme_change.is_none() && self.dirty {
+            // The settings have to name the scheme as its file now does.
+            self.save_by(with_a_moment(save_by));
+        }
         self.finish_forgets(deadline);
+        self.finish_agent_files(agent_files, deadline);
     }
 
     /// Saves, ends every session and waits for their logs. A drive that does not answer gets
@@ -2892,10 +3058,11 @@ impl App {
     }
 
     fn finish_by(&mut self, deadline: Instant) {
-        self.save_all_by(deadline);
+        // First, so the logs are finished during the wait for the saves.
         for entry in self.panes.values() {
             entry.pane.begin_close();
         }
+        self.save_all_by(deadline);
         for (_, entry) in std::mem::take(&mut self.panes) {
             self.closing_logs.push(entry.pane.log_writer().clone());
         }
@@ -2915,8 +3082,19 @@ impl App {
             .ctx()
             .data_mut(|d| d.remove_temp::<String>(inspector::theme_preview_id()));
         self.take_picked_log_folder(ui.ctx());
+        self.tree_row_due = self.tree_row_next.take();
+        self.take_picked_download_folder(ui.ctx());
+        self.frame_ctx = Some(ui.ctx().clone());
+        self.take_picked_export_path(ui.ctx());
+        self.take_picked_import_paths(ui.ctx());
+        self.take_picked_key_file(ui.ctx());
+        self.take_picked_upload_file(ui.ctx());
         let started = Instant::now();
         self.show_frame(ui);
+        #[cfg(test)]
+        if !self.secrets.in_background {
+            self.finish_secrets(Instant::now() + EXIT_WAIT);
+        }
         self.frame_stats.building += started.elapsed();
         // Input arriving faster than this is drawn together, instead of each mouse move
         // costing a whole window painted by the processor.
@@ -2986,6 +3164,8 @@ impl App {
             self.open_on_start(&what);
         }
         self.check_saved();
+        self.open_answered_folders();
+        self.continue_leaving(ctx);
         self.check_logs();
         self.continue_reopening();
         for entry in self.panes.values_mut() {
@@ -3006,6 +3186,7 @@ impl App {
         self.commit_logins();
         self.ring_bells(ctx);
         self.sync_agent_server(ctx);
+        self.take_file_jobs();
         self.poll_imported_passwords();
         self.window_close_request_while_hidden(ctx);
         self.poll_native_menu_while_hidden(ctx);
@@ -3052,7 +3233,9 @@ impl App {
                 ctx.memory_mut(|m| m.request_focus(id));
             }
         }
+        self.keep_focus_under_dialogs(&ctx);
         self.check_saved();
+        self.open_answered_folders();
         self.check_logs();
         if self.front() == 0 {
             // Shown inside this window, the manager has the keys unless a terminal has them.
@@ -3063,6 +3246,7 @@ impl App {
             // A command may have moved a tab out, which makes the new window current.
             self.current = 0;
         }
+        self.take_file_jobs();
         self.import_dropped_themes(&ctx);
         self.show_drop_hint(&ctx, &chrome);
         self.continue_reopening();
@@ -3154,6 +3338,10 @@ impl App {
                 .show(ui, |ui| self.sidebar(ui, &chrome));
             self.sidebar_width = drawn.response.rect.width();
         }
+        // Asked for once: unlike a new window, this one is already there to come forward.
+        if std::mem::take(&mut self.windows[0].wants_focus) {
+            ui.ctx().send_viewport_cmd(egui::ViewportCommand::Focus);
+        }
         self.windows[0].last_rect = Some(ui.max_rect());
         self.windows[0].screen = ui.input(|i| i.viewport().inner_rect);
         // The tab row shows once a session is open, so the window names what it is
@@ -3193,6 +3381,9 @@ impl App {
         }
         self.commit_logins();
         self.expire_info(&ctx);
+        if let Some(due) = self.waits.tidy() {
+            ctx.request_repaint_after(due);
+        }
         self.expire_error(&ctx);
         self.select_all_on_focus(&ctx);
         self.sync_agent_server(&ctx);
@@ -3214,6 +3405,7 @@ impl App {
             ctx.request_repaint();
         }
         self.poll_imported_passwords();
+        self.continue_leaving(&ctx);
         self.window_close_request(&ctx);
         if self.current == 0 {
             self.front_overlays_b(&ctx, &chrome);
@@ -3244,6 +3436,29 @@ impl App {
             Some(id) => self.focus_last_frame.insert(window, id),
             None => self.focus_last_frame.remove(&window),
         };
+        let over = (
+            egui::Popup::is_any_open(ctx),
+            ctx.memory(|m| m.top_modal_layer()),
+        );
+        self.covered_last_frame.insert(window, over);
+    }
+
+    /// Whether a menu or a dialog lay over `layer` when this window's last frame ended.
+    /// Escape pressed then is for what is on top.
+    pub(super) fn covered_last_frame(&self, ctx: &egui::Context, layer: egui::LayerId) -> bool {
+        self.covered_last_frame
+            .get(&ctx.viewport_id())
+            .is_some_and(|(menu, dialog)| *menu || dialog.is_some_and(|d| d != layer))
+    }
+
+    /// Whether a menu in this window takes the keys pressed this frame. One that was open when
+    /// the last frame ended counts, since Escape may have closed it before the pane is drawn.
+    pub(super) fn menu_has_keys(&self, ctx: &egui::Context) -> bool {
+        egui::Popup::is_any_open(ctx)
+            || self
+                .covered_last_frame
+                .get(&ctx.viewport_id())
+                .is_some_and(|(menu, _)| *menu)
     }
 
     /// The widget that had the keyboard in this window when its last frame ended.
@@ -3304,10 +3519,14 @@ impl App {
         self.imported_passphrase_overlay(ctx, chrome);
         self.agent_proposal_overlay(ctx, chrome);
         self.delete_login_overlay(ctx, chrome);
-        self.unsaved_password_overlay(ctx, chrome);
+        // New session draws its own, in whichever window it is in.
+        if let Some((_, AfterPasswordAnswer::CloseSheet(_))) = self.unsaved_password_ask {
+            self.unsaved_password_overlay(ctx, chrome);
+        }
         self.forget_key_overlay(ctx, chrome);
         self.close_ask_overlay(ctx, chrome);
         self.unsaved_overlay(ctx, chrome);
+        self.leaving_overlay(ctx, chrome);
         self.about_overlay(ctx, chrome);
         if self
             .new_session
@@ -3317,6 +3536,7 @@ impl App {
             self.new_session_dialog(ctx, chrome);
         }
         overlays::settle_window_dialogs(ctx);
+        self.settle_focus_under_dialogs(ctx);
     }
 }
 
@@ -3329,12 +3549,6 @@ impl eframe::App for App {
     }
 
     fn ui(&mut self, ui: &mut Ui, _frame: &mut eframe::Frame) {
-        self.take_picked_download_folder(ui.ctx());
-        self.frame_ctx = Some(ui.ctx().clone());
-        self.take_picked_export_path(ui.ctx());
-        self.take_picked_import_paths(ui.ctx());
-        self.take_picked_key_file(ui.ctx());
-        self.take_picked_upload_file(ui.ctx());
         self.show(ui);
     }
 

@@ -56,6 +56,12 @@ struct lc_session {
     bool dialog_is_hostkey;
     int hk_question; /* counts the host key questions asked */
     bool hk_saving;  /* accepted, and waiting for the key to be saved */
+
+    /* For telling a dropped SSH connection from one that ended, see
+     * connection_dropped. */
+    bool far_side_gone;    /* the connection went before anything failed */
+    bool question_open;    /* a host key or weak algorithm nobody agreed to */
+    lc_ssh_progress progress;
 };
 
 static lc_callbacks g_cb;
@@ -162,6 +168,8 @@ static SeatPromptResult shim_get_userpass_input(Seat *seat, prompts_t *p)
 
     s->prompt = p;
     s->prompt_answered = false;
+    if (n > 0)
+        s->progress.login_open = true;
     /* PuTTY clears this when it frees the prompts, which through a jump host can come
      * well before we hear the connection has gone. */
     p->ldisc_ptr_to_us = &s->prompt;
@@ -185,7 +193,23 @@ static SeatPromptResult shim_get_userpass_input(Seat *seat, prompts_t *p)
 
 static void shim_notify_session_started(Seat *seat)
 {
-    emit_text(seat_session(seat), LC_EV_STARTED, 0, NULL);
+    lc_session *s = seat_session(seat);
+    s->progress.login_open = false;
+    emit_text(s, LC_EV_STARTED, 0, NULL);
+}
+
+/*
+ * PuTTY's SSH calls this when the far end or the network ended the connection,
+ * and before it reports the failure. It also does when it closes the connection
+ * itself because the server closed the last channel, and then no failure follows.
+ * When PuTTY gives up, or the user says no, the failure comes first or this
+ * doesn't come at all.
+ */
+static void shim_notify_remote_disconnect(Seat *seat)
+{
+    lc_session *s = seat_session(seat);
+    if (!s->fatal_message)
+        s->far_side_gone = true;
 }
 
 static void shim_connection_fatal(Seat *seat, const char *message)
@@ -237,6 +261,7 @@ static SeatPromptResult shim_confirm_ssh_host_key(
     s->dialog_cb = callback;
     s->dialog_ctx = ctx;
     s->dialog_is_hostkey = true;
+    s->question_open = true;
     s->hk_question++;
     s->hk_saving = false;
 
@@ -264,6 +289,7 @@ static SeatPromptResult shim_confirm_weak(
     s->dialog_cb = callback;
     s->dialog_ctx = ctx;
     s->dialog_is_hostkey = false;
+    s->question_open = true;
     char *flat = dialog_text_flatten(text);
     emit_text(s, LC_EV_WEAK_CRYPTO, 0, flat);
     sfree(flat);
@@ -309,7 +335,7 @@ static const SeatVtable shim_seat_vt = {
     .get_userpass_input = shim_get_userpass_input,
     .notify_session_started = shim_notify_session_started,
     .notify_remote_exit = nullseat_notify_remote_exit,
-    .notify_remote_disconnect = nullseat_notify_remote_disconnect,
+    .notify_remote_disconnect = shim_notify_remote_disconnect,
     .connection_fatal = shim_connection_fatal,
     .nonfatal = shim_nonfatal,
     .update_specials_menu = nullseat_update_specials_menu,
@@ -335,9 +361,52 @@ static const SeatVtable shim_seat_vt = {
 
 /* ----------------------------------------------------------- LogPolicy -- */
 
+/*
+ * Whether a login is under way, and whether the remote command has ended. PuTTY
+ * tells its seat neither, only its event log. A jump host's lines come with
+ * "proxy: " in front, once for each jump host they pass through.
+ */
+void lc_follow_ssh_log(lc_ssh_progress *p, const char *line)
+{
+    static const char *const tries[] = {
+        "Trying Pageant key #", "Trying public key \"", "Trying gssapi-",
+        "Attempting GSSAPI authentication", "Offered public key",
+        "Sent public key signature", "Sent password",
+    };
+    static const char *const ends[] = {
+        "Session sent command exit status ", "Server sent command exit status ",
+        "Session exited on ",
+    };
+
+    int jumps = 0;
+    const char *said = line;
+    while (strstartswith(said, "proxy: ")) {
+        said += strlen("proxy: ");
+        jumps++;
+    }
+
+    for (size_t i = 0; i < lenof(tries); i++)
+        if (strstartswith(said, tries[i]))
+            p->login_open = true;
+    if (!strcmp(said, "Access granted") ||
+        !strcmp(said, "Authentication successful")) {
+        /* A jump host can put its own words in these lines, so once it has let
+         * us in they say nothing about the login beyond it. */
+        if (jumps == 0 || (jumps == 1 && !p->jump_login_done))
+            p->login_open = false;
+        if (jumps == 1)
+            p->jump_login_done = true;
+    }
+    if (jumps == 0)
+        for (size_t i = 0; i < lenof(ends); i++)
+            if (strstartswith(said, ends[i]))
+                p->exit_status_seen = true;
+}
+
 static void shim_lp_eventlog(LogPolicy *lp, const char *event)
 {
     lc_session *s = container_of(lp, lc_session, logpolicy);
+    lc_follow_ssh_log(&s->progress, event);
     emit_text(s, LC_EV_LOG, 0, event);
 }
 
@@ -694,6 +763,8 @@ static void finish_hostkey(lc_session *s, SeatPromptResult spr)
     void (*cb)(void *, SeatPromptResult) = s->dialog_cb;
     s->dialog_cb = NULL;
     s->hk_saving = false;
+    if (spr.kind == SPRK_OK)
+        s->question_open = false;
     cb(s->dialog_ctx, spr);
 }
 
@@ -733,6 +804,8 @@ void lc_session_answer_weak(lc_session *s, int accept)
     if (!cb || s->dialog_is_hostkey)
         return;
     s->dialog_cb = NULL;
+    if (accept)
+        s->question_open = false;
     cb(s->dialog_ctx, accept ? SPR_OK : SPR_USER_ABORT);
 }
 
@@ -797,9 +870,38 @@ static void end_question_if_hung_up(lc_session *s)
                      "connection");
 }
 
+/* Whether the server said goodbye, ours or a jump host's. PuTTY reports it as
+ * it does a lost connection, apart from the words. */
+static bool server_said_goodbye(lc_session *s)
+{
+    static const char jump[] = "fatal error in proxy SSH connection: ";
+    const char *said = s->fatal_message;
+    if (!said)
+        return false;
+    while (strstartswith(said, jump))
+        said += strlen(jump);
+    return strstartswith(said, "Remote side sent disconnect message");
+}
+
+/*
+ * Whether an SSH connection was lost, rather than ended by the server, the user
+ * or PuTTY. PuTTY gives them all an exit code. One lost in the middle of a login
+ * or a question doesn't count: connecting again by itself would try a password
+ * the server may have refused, or ask the question again.
+ *
+ * A lost connection always has a failure message. Without one the server closed
+ * the session, and not every server gives an exit status when it does.
+ */
+static bool connection_dropped(lc_session *s)
+{
+    return s->far_side_gone && s->fatal_message && !s->progress.exit_status_seen &&
+        !s->question_open && !s->progress.login_open && !server_said_goodbye(s);
+}
+
 /* Runs each time round the loop: report sendok and closure transitions. */
 static void scan_sessions(void)
 {
+    lc_shim_wake_ended_connections();
     lc_session *next;
     for (lc_session *s = g_sessions; s; s = next) {
         next = s->next;
@@ -813,8 +915,14 @@ static void scan_sessions(void)
         }
         if (!s->closed_reported && !backend_connected(s->backend)) {
             s->closed_reported = true;
-            emit_text(s, LC_EV_CLOSED, backend_exitcode(s->backend),
-                      s->fatal_message);
+            lc_event ev;
+            memset(&ev, 0, sizeof(ev));
+            ev.kind = LC_EV_CLOSED;
+            ev.user = s->user;
+            ev.arg = backend_exitcode(s->backend);
+            ev.text = s->fatal_message;
+            ev.dropped = connection_dropped(s);
+            emit(&ev);
         }
     }
 }

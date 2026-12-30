@@ -180,7 +180,9 @@ pub(super) fn menu_columns(updates: bool, passphrase: bool) -> Vec<MenuColumn> {
     if updates {
         app.push(item("Check for Updates…", None, Command::CheckForUpdates));
     }
-    app.push(None);
+    if !app.is_empty() {
+        app.push(None);
+    }
     // Current Macs call this item Settings; elsewhere it is named like the sidebar button and the palette entry.
     app.push(if cfg!(target_os = "macos") {
         item(
@@ -551,8 +553,11 @@ impl App {
         let tear_off_problem = self.tear_off_problem(self.current);
         let targets = self.menu_move_targets(self.current);
         let mut enter = self.menu_keys.enter;
+        let mut submenu = None;
         let mut titles = Vec::new();
         let mut popups = Vec::new();
+        let keyboard_only =
+            self.menu_keys.active.is_some() && ctx.input(|i| i.pointer.delta() == egui::Vec2::ZERO);
         // egui's menu bar draws plain titles: no border or fill until hovered or open.
         for (row_number, row) in rows.iter().enumerate() {
             egui::MenuBar::new().ui(ui, |ui| {
@@ -562,6 +567,9 @@ impl App {
                     let opener = (self.menu_keys.titles.get(titles.len()))
                         .and_then(|id| ctx.read_response(*id))
                         .map_or(ui.max_rect(), |title| title.interact_rect);
+                    if keyboard_only {
+                        forget_open_menu(ui);
+                    }
                     let shown = ui.menu_button(*title, |ui| {
                         scrolling_menu_below(ui, opener, |ui| {
                             // Wide enough that a shortcut is pushed to the right edge, clear of its label.
@@ -593,7 +601,7 @@ impl App {
                                 }
                             }
                             if *title == "Window" && !targets.is_empty() {
-                                ui.menu_button("Move Tab to Window", |ui| {
+                                let shown = ui.menu_button("Move Tab to Window", |ui| {
                                     for (key, name) in &targets {
                                         if ui.button(name).clicked() {
                                             chosen = Some(Command::MoveTabToWindow(*key));
@@ -601,6 +609,7 @@ impl App {
                                         }
                                     }
                                 });
+                                submenu = Some((shown.response.id, shown.inner.is_some()));
                             }
                             // Opened from the keyboard: its first item takes the keyboard once the
                             // menu is really drawn (egui sizes a new popup invisibly first).
@@ -634,16 +643,19 @@ impl App {
             });
         }
         self.menu_keys.enter = enter;
+        self.menu_keys.submenu = submenu;
         self.menu_keys.titles = titles;
         self.menu_keys.popups = popups;
         self.menu_keys_after_drawing(&ctx, chosen.is_some());
         if let Some(command) = chosen {
+            spend_choosing_key(&ctx);
             self.run_command(&ctx, command);
         }
     }
 
     /// F10 or an Alt tap enters the menu row (or leaves it, when already there); on a title,
-    /// Left and Right move between titles and Down opens the menu.
+    /// Left and Right move between titles and Down opens the menu. In an open menu, however it
+    /// was opened, Left and Right open the one beside it.
     fn menu_keys_before_drawing(&mut self, ctx: &egui::Context, summoned: bool) {
         let keys = &mut self.menu_keys;
         let focused = ctx.memory(|m| m.focused());
@@ -661,14 +673,25 @@ impl App {
             }
             return;
         }
-        let Some(index) = focused.and_then(|f| keys.titles.iter().position(|t| *t == f)) else {
+        let on_title = focused.and_then(|f| keys.titles.iter().position(|t| *t == f));
+        let opened = keys
+            .popups
+            .iter()
+            .position(|p| egui::Popup::is_id_open(ctx, *p));
+        let Some(index) = on_title.or(opened) else {
             return;
         };
         let count = keys.titles.len();
-        let open = keys.popups.iter().any(|p| egui::Popup::is_id_open(ctx, *p));
-        let step = if take_plain_key(ctx, Key::ArrowRight) {
+        let open = opened.is_some();
+        // egui opens an item's own menu on Right and leaves it on Left.
+        let (left, right) = match keys.submenu {
+            Some((item, _)) if on_title.is_none() && focused == Some(item) => (true, false),
+            Some((_, true)) if on_title.is_none() => (false, false),
+            _ => (true, true),
+        };
+        let step = if right && take_plain_key(ctx, Key::ArrowRight) {
             Some(1)
-        } else if take_plain_key(ctx, Key::ArrowLeft) {
+        } else if left && take_plain_key(ctx, Key::ArrowLeft) {
             Some(count - 1)
         } else {
             None
@@ -679,7 +702,18 @@ impl App {
                 m.move_focus(egui::FocusDirection::None);
                 m.request_focus(keys.titles[next]);
             });
-            keys.enter = None;
+            // From one of a menu's items the keyboard goes on to an item, not to the title.
+            let in_window = |f: &egui::Id| {
+                ctx.read_response(*f)
+                    .is_some_and(|r| r.layer_id.order == egui::Order::Background)
+            };
+            let outside = focused.filter(in_window);
+            let on_item = on_title.is_none() && focused.is_some() && outside.is_none();
+            keys.enter = on_item.then_some(next);
+            if keys.active.is_none() {
+                keys.active = Some(outside.filter(|_| on_title.is_none()));
+            }
+            keys.last_focus = Some(keys.titles[next]);
             if open {
                 egui::Popup::open_id(ctx, keys.popups[next]);
             }
@@ -688,6 +722,11 @@ impl App {
             egui::Popup::open_id(ctx, keys.popups[index]);
             keys.enter = Some(index);
         }
+    }
+
+    /// Whether the keyboard is in the menu row or a menu opened from it.
+    pub(super) fn menu_keys_active(&self) -> bool {
+        self.menu_keys.active.is_some()
     }
 
     /// Once the keyboard leaves the menus, it goes back where it came from: on Esc, when a
@@ -799,13 +838,14 @@ impl App {
             ctx.data_mut(|d| d.remove_temp::<u64>(seen));
             return;
         }
-        // Close is the only answer, so Enter means it as much as Escape does. The key that
-        // opened the dialog, Enter on its menu item, is not an answer to it.
+        // Close is the only answer, so Enter means it as much as Escape does, unless the
+        // keyboard is on Diagnostics, which Enter opens. The key that opened the dialog, Enter
+        // on its menu item, is not an answer to it.
         let frame = ctx.cumulative_frame_nr();
         let opened_at = ctx.data_mut(|d| *d.get_temp_mut_or_insert_with(seen, || frame));
         let opened_now = opened_at == frame;
-        let mut close =
-            !opened_now && ctx.input(|i| i.key_pressed(Key::Escape) || i.key_pressed(Key::Enter));
+        let mut close = !opened_now && ctx.input(|i| i.key_pressed(Key::Escape));
+        let mut enter = !opened_now && ctx.input(|i| i.key_pressed(Key::Enter));
         super::overlays::window_dialog(ctx, id)
             .frame(Frame::NONE)
             .show(ctx, |ui| {
@@ -825,7 +865,7 @@ impl App {
                         if !self.renderer_info.is_empty() {
                             ui.label(RichText::new(&self.renderer_info).color(chrome.muted));
                         }
-                        egui::CollapsingHeader::new("Diagnostics")
+                        let diagnostics = egui::CollapsingHeader::new("Diagnostics")
                             .default_open(false)
                             .show(ui, |ui| {
                                 ui.label(
@@ -843,6 +883,7 @@ impl App {
                                     );
                                 }
                             });
+                        enter &= !diagnostics.header_response.has_focus();
                         ui.add_space(6.0);
                         ui.label(
                             RichText::new(
@@ -857,7 +898,7 @@ impl App {
                         }
                     });
             });
-        if close {
+        if close || enter {
             self.about_open = false;
         }
     }
@@ -875,6 +916,8 @@ pub(super) struct MenuKeys {
     /// Last frame's titles and their menus' popup ids, in order.
     pub(super) titles: Vec<egui::Id>,
     pub(super) popups: Vec<egui::Id>,
+    /// The item in the open menu that has a menu of its own, and whether that is open too.
+    submenu: Option<(egui::Id, bool)>,
     /// Alt went down on its own and nothing has happened since.
     alt_armed: bool,
     /// The modifiers held after the last event seen.
@@ -905,11 +948,31 @@ impl MenuKeys {
                 egui::Event::PointerMoved(_)
                 | egui::Event::MouseMoved(_)
                 | egui::Event::PointerGone => {}
+                // Alt itself also arrives as a key, next to the change of modifiers.
+                egui::Event::Key {
+                    key: Key::AltLeft | Key::AltRight,
+                    ..
+                } => {}
+                // Leaving the window reports Alt as released first. That was Alt+Tab.
+                egui::Event::WindowFocused(false) => {
+                    self.alt_armed = false;
+                    tapped = false;
+                }
                 _ => self.alt_armed = false,
             }
         }
         tapped
     }
+}
+
+/// Makes egui forget which menu of this bar is open, until that menu is drawn again. While
+/// one is open, egui opens any other title under the pointer, even when the pointer only
+/// rests there and the menu was opened from the keyboard. The name is egui's own.
+fn forget_open_menu(ui: &Ui) {
+    let open = egui::containers::menu::find_menu_root(ui)
+        .unique_id
+        .with("egui_menu_bar_open_menu");
+    ui.data_mut(|d| d.remove::<egui::Id>(open));
 }
 
 /// Takes a press of `key` with no modifier at all. egui's `consume_key` would also take it
@@ -923,6 +986,20 @@ fn take_plain_key(ctx: &egui::Context, key: Key) -> bool {
         });
         i.events.len() != before
     })
+}
+
+/// Takes the Enter or Space that picked a menu item, so that what has the keyboard again in
+/// the same frame does not act on it too.
+fn spend_choosing_key(ctx: &egui::Context) {
+    ctx.input_mut(|i| {
+        i.events.retain(|event| match event {
+            egui::Event::Key { key, pressed, .. } => {
+                !*pressed || !matches!(key, Key::Enter | Key::Space)
+            }
+            egui::Event::Text(text) => text != " ",
+            _ => true,
+        });
+    });
 }
 
 /// Gives the keyboard back to `back`, or takes it off the menus when it came from nowhere.
@@ -992,7 +1069,7 @@ fn paint_check(ui: &Ui, rect: egui::Rect, color: egui::Color32) {
 }
 
 /// Opens a window that is minimized or covered, and gives it the keyboard.
-fn show_again(ctx: &egui::Context, viewport: egui::ViewportId) {
+pub(super) fn show_again(ctx: &egui::Context, viewport: egui::ViewportId) {
     let hidden = ctx.input(|i| {
         let info = i.raw.viewports.get(&viewport);
         info.and_then(egui::ViewportInfo::visible) == Some(false)
@@ -1014,6 +1091,25 @@ mod tests {
             .flatten()
             .filter_map(|e| e.shortcut.map(|chord| (e.label, chord)))
             .collect()
+    }
+
+    #[test]
+    fn no_menu_starts_or_ends_with_a_separator_or_has_two_together() {
+        for (updates, passphrase) in [(false, false), (false, true), (true, false), (true, true)] {
+            for (title, entries) in menu_columns(updates, passphrase) {
+                let edges = [entries.first(), entries.last()];
+                assert!(
+                    edges.iter().flatten().all(|entry| entry.is_some()),
+                    "{title} with updates {updates}"
+                );
+                assert!(
+                    !entries
+                        .windows(2)
+                        .any(|pair| pair[0].is_none() && pair[1].is_none()),
+                    "{title} with updates {updates}"
+                );
+            }
+        }
     }
 
     #[test]

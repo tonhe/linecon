@@ -12,7 +12,9 @@ use linecon_engine::certs::{CertStore, CertsFile, MemoryCerts};
 use linecon_engine::hostkeys::KnownHostsFile;
 
 use super::remembered::{self, Remembered};
-use super::{take_instance_lock, App, ConfigProblem, InstanceLock, Vault, LOCK_TRIES};
+use super::{
+    take_instance_lock, unseen_winget_note, App, ConfigProblem, InstanceLock, Vault, LOCK_TRIES,
+};
 use crate::style::{self, Chrome};
 use crate::themes::{self, Theme};
 
@@ -34,6 +36,8 @@ pub(super) struct Loaded {
     pub vault: Vault,
     pub themes: Vec<Theme>,
     pub remembered: Remembered,
+    /// About portable files a winget copy leaves alone, until it has been dismissed.
+    pub winget_note: Option<String>,
 }
 
 impl Loaded {
@@ -73,6 +77,7 @@ impl Loaded {
         let mut themes = themes::builtin();
         themes.extend(themes::load_dir(&location.themes_dir()));
         let remembered = remembered::load(&location);
+        let winget_note = unseen_winget_note(&location, linecon_config::winget_note(&location));
         Self {
             location,
             config,
@@ -84,6 +89,7 @@ impl Loaded {
             vault,
             themes,
             remembered,
+            winget_note,
         }
     }
 }

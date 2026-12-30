@@ -25,9 +25,12 @@ mod native_menu;
 mod notify;
 mod openssh_keys;
 mod pane;
+mod replace_file;
 mod serial_ports;
 mod session_log;
 mod sftp_pane;
+#[cfg(all(test, unix))]
+mod ssh_drop_tests;
 mod style;
 mod telnet_login;
 mod terminal;
@@ -35,6 +38,10 @@ mod terminal_view;
 #[cfg(all(test, unix))]
 #[path = "../../linecon-engine/tests/common/pipe.rs"]
 mod test_pipe;
+#[cfg(all(test, unix))]
+mod test_ssh_server;
+#[cfg(all(test, unix))]
+mod test_sshd;
 #[cfg(test)]
 mod test_wait;
 mod themes;
@@ -248,7 +255,10 @@ fn run_with_processor(
 }
 
 fn run_window(smoke: Option<std::path::PathBuf>, open: Option<String>) -> i32 {
-    let location = linecon_config::ConfigLocation::detect();
+    let Some(location) = linecon_config::ConfigLocation::detect() else {
+        refuse_to_start(linecon_config::NO_USER_FOLDER, smoke.as_deref());
+        return 1;
+    };
     let error_log = location.dir.join("linecon-error.log");
     install_panic_report(error_log.clone(), smoke.clone());
     if let Some(file) = &smoke {
@@ -392,6 +402,45 @@ fn smoke_progress(file: &std::path::Path, what: &str) {
     let _ = std::fs::write(name, format!("{what}, {secs:.1}s after start\n"));
 }
 
+/// The collection behavior of each of the app's windows that can be resized.
+#[cfg(target_os = "macos")]
+fn resizable_windows() -> Vec<usize> {
+    use objc2::runtime::AnyObject;
+    use objc2::{class, msg_send};
+    const RESIZABLE: usize = 1 << 3;
+    let mut found = Vec::new();
+    // SAFETY: called while drawing, so on the main thread. The application and its list of
+    // windows outlive this function, and the index stays below the list's count.
+    unsafe {
+        let app: *mut AnyObject = msg_send![class!(NSApplication), sharedApplication];
+        let windows: *mut AnyObject = msg_send![app, windows];
+        let count: usize = msg_send![windows, count];
+        for i in 0..count {
+            let window: *mut AnyObject = msg_send![windows, objectAtIndex: i];
+            let style: usize = msg_send![window, styleMask];
+            if style & RESIZABLE != 0 {
+                found.push(msg_send![window, collectionBehavior]);
+            }
+        }
+    }
+    found
+}
+
+/// Every resizable window has to say that it can go full screen (#699, docs/DECISIONS.md).
+#[cfg(any(test, target_os = "macos"))]
+fn check_full_screen_setting(behaviors: &[usize]) -> Result<(), String> {
+    const FULL_SCREEN_PRIMARY: usize = 1 << 7;
+    if behaviors.is_empty() {
+        return Err("found no resizable window to check".to_owned());
+    }
+    match behaviors.iter().find(|b| *b & FULL_SCREEN_PRIMARY == 0) {
+        Some(b) => Err(format!(
+            "a resizable window does not say it can go full screen (collection behavior {b:#x})"
+        )),
+        None => Ok(()),
+    }
+}
+
 /// `--smoke-test <file>`: opens the real window, draws a few frames, says how it
 /// went in the file and exits. CI uses this to prove the window opens at all.
 struct SmokeTest {
@@ -418,10 +467,15 @@ impl eframe::App for SmokeTest {
             .and_then(|v| v.parse().ok())
             .unwrap_or(5);
         if self.frames == hold {
-            let _ = std::fs::write(
-                &self.file,
-                format!("window opened with {:?}\n", self.renderer),
-            );
+            #[cfg(target_os = "macos")]
+            let result = check_full_screen_setting(&resizable_windows());
+            #[cfg(not(target_os = "macos"))]
+            let result: Result<(), String> = Ok(());
+            let result = match result {
+                Ok(()) => format!("window opened with {:?}\n", self.renderer),
+                Err(why) => format!("FAILED: {why}\n"),
+            };
+            let _ = std::fs::write(&self.file, result);
             ui.ctx().send_viewport_cmd(egui::ViewportCommand::Close);
         }
     }
@@ -443,6 +497,18 @@ impl eframe::App for SmokeTest {
         );
         ctx.send_viewport_cmd(egui::ViewportCommand::RequestPaintWhileHidden);
         ctx.request_repaint();
+    }
+}
+
+/// Says why the program will not start, without writing a log: there is nowhere for one.
+fn refuse_to_start(message: &str, smoke: Option<&std::path::Path>) {
+    eprintln!("{message}");
+    if let Some(file) = smoke {
+        let _ = std::fs::write(file, format!("FAILED: {message}\n"));
+    }
+    #[cfg(windows)]
+    if smoke.is_none() {
+        message_box(message);
     }
 }
 
@@ -525,3 +591,16 @@ fn hide_own_console() {
 
 #[cfg(not(windows))]
 fn hide_own_console() {}
+
+#[cfg(test)]
+mod full_screen_setting_tests {
+    use super::check_full_screen_setting;
+
+    #[test]
+    fn every_resizable_window_has_to_say_it_can_go_full_screen() {
+        assert!(check_full_screen_setting(&[0x80]).is_ok());
+        assert!(check_full_screen_setting(&[0x80, 0x180]).is_ok());
+        assert!(check_full_screen_setting(&[0x80, 0]).is_err());
+        assert!(check_full_screen_setting(&[]).is_err());
+    }
+}
