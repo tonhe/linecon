@@ -2381,14 +2381,19 @@ impl App {
         let name_id = egui::Id::unique("linecon-new-session-name");
         let folders = folder_choices(&self.config.nodes);
         let mut outcome = None;
+        // While the question about a typed password is over the dialog, keys are its.
+        let asking = matches!(
+            self.unsaved_password_ask,
+            Some((_, AfterPasswordAnswer::SaveNewSession { .. }))
+        );
         // Read first: the modal takes Escape for itself. A list that is open gets it instead.
         let list_open = egui::Popup::is_any_open(ctx);
-        let cancel_key = !list_open && ctx.input(|i| i.key_pressed(Key::Escape));
+        let cancel_key = !asking && !list_open && ctx.input(|i| i.key_pressed(Key::Escape));
         // Enter on a button means that button, and in an open list means its choice.
         let in_a_field = ctx
             .memory(|m| m.focused())
             .is_some_and(|id| TextEdit::load_state(ctx, id).is_some());
-        let enter = in_a_field && !list_open && ctx.input(|i| i.key_pressed(Key::Enter));
+        let enter = !asking && in_a_field && !list_open && ctx.input(|i| i.key_pressed(Key::Enter));
         let screen_height = ctx.content_rect().height();
         super::overlays::window_dialog(ctx, egui::Id::unique("linecon-new-session")).show(
             ctx,
@@ -2483,38 +2488,66 @@ impl App {
                 }
             }
             Some(choice) => {
-                // Logins made here and then not chosen are not wanted either.
-                for id in &draft.made_logins {
-                    if draft.login != Some(*id) {
-                        self.forget_login(*id);
+                let connect = matches!(choice, NewSessionOutcome::SaveAndConnect);
+                // Only a login made here has a password box in this dialog, and a serial
+                // session signs in to nothing.
+                let unsaved = draft.login.filter(|id| {
+                    draft.target.protocol != Protocol::Serial
+                        && draft.made_logins.contains(id)
+                        && self.password_drafts.get(id).is_some_and(|p| !p.is_empty())
+                });
+                self.new_session = Some(draft);
+                match unsaved {
+                    Some(id) => {
+                        let then = AfterPasswordAnswer::SaveNewSession { connect };
+                        self.unsaved_password_ask = Some((id, then));
+                        ctx.request_repaint();
                     }
+                    None => self.save_new_session(connect),
                 }
-                let name = draft.name.trim();
-                let name = if !name.is_empty() {
-                    name.to_string()
-                } else if draft.target.protocol == Protocol::Serial {
-                    draft.target.line.clone()
-                } else {
-                    draft.target.host.clone()
-                };
-                if let Some(id) = self.config.add_session(draft.parent, &name, draft.target) {
-                    if let Some(o) = self.config.overrides_mut(id) {
-                        o.identity = draft.login;
-                    }
-                    self.reveal_in_tree(id);
-                    self.dirty = true;
-                    self.save_if_needed();
-                    if self.save_error.is_none() && self.can_save() {
-                        let place = draft
-                            .parent
-                            .and_then(|id| folders.iter().find(|(f, _)| *f == id))
-                            .map_or("the top level", |(_, path)| path.as_str());
-                        self.info = Some(format!("Saved {name} to {place}."));
-                    }
-                    if matches!(choice, NewSessionOutcome::SaveAndConnect) {
-                        self.open_saved(id);
-                    }
-                }
+            }
+        }
+        if asking {
+            self.unsaved_password_overlay(ctx, chrome);
+        }
+    }
+
+    /// Adds the session the New session dialog holds, and closes the dialog.
+    fn save_new_session(&mut self, connect: bool) {
+        let Some(draft) = self.new_session.take() else {
+            return;
+        };
+        // Logins made here and then not chosen are not wanted either.
+        for id in &draft.made_logins {
+            if draft.login != Some(*id) {
+                self.forget_login(*id);
+            }
+        }
+        let folders = folder_choices(&self.config.nodes);
+        let name = draft.name.trim();
+        let name = if !name.is_empty() {
+            name.to_string()
+        } else if draft.target.protocol == Protocol::Serial {
+            draft.target.line.clone()
+        } else {
+            draft.target.host.clone()
+        };
+        if let Some(id) = self.config.add_session(draft.parent, &name, draft.target) {
+            if let Some(o) = self.config.overrides_mut(id) {
+                o.identity = draft.login;
+            }
+            self.reveal_in_tree(id);
+            self.dirty = true;
+            self.save_if_needed();
+            if self.save_error.is_none() && self.can_save() {
+                let place = draft
+                    .parent
+                    .and_then(|id| folders.iter().find(|(f, _)| *f == id))
+                    .map_or("the top level", |(_, path)| path.as_str());
+                self.info = Some(format!("Saved {name} to {place}."));
+            }
+            if connect {
+                self.open_saved(id);
             }
         }
     }
@@ -3606,10 +3639,10 @@ impl App {
 }
 
 impl App {
-    /// The question before the settings sheet closes with a typed password that was never
-    /// saved. Save stores it, Don't save drops it, Cancel keeps the sheet open.
+    /// The question before the settings sheet closes, or New session saves, with a typed
+    /// password that was never saved. Save stores it, Don't save drops it, Cancel goes back.
     pub(super) fn unsaved_password_overlay(&mut self, ctx: &egui::Context, chrome: &Chrome) {
-        let Some((id, connect)) = self.unsaved_password_ask else {
+        let Some((id, then)) = self.unsaved_password_ask else {
             return;
         };
         let Some(identity) = self.config.identity(id).cloned() else {
@@ -3652,8 +3685,11 @@ impl App {
                     self.save_password(id, password, None);
                 }
             }
-            // Asks again if another login has a typed password, else closes.
-            self.request_close_sheet(ctx, connect);
+            match then {
+                // Asks again if another login has a typed password, else closes.
+                AfterPasswordAnswer::CloseSheet(connect) => self.request_close_sheet(ctx, connect),
+                AfterPasswordAnswer::SaveNewSession { connect } => self.save_new_session(connect),
+            }
         } else if cancel {
             self.unsaved_password_ask = None;
         }

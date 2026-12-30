@@ -340,6 +340,7 @@
 - "All logins" rows read like `ops · netops · password saved · used by 14 sessions`, so two logins can be told apart and an unused one found without opening each (#281).
 - A key file path that does not exist, or is not a .ppk or OpenSSH key, gets a warning under the field. The path is still saved as typed (#282). The file is looked at on its own thread, so a share that has stopped answering does not freeze the window; the form says it is still waiting for the file, and the line under the field keeps its place so the buttons below do not move when the answer comes (#830).
 - A typed password in a login says "Not saved yet" beside a highlighted "Save password" until it is saved (#283).
+- New session asks whether to save a password that was typed but not saved, before it saves the session (#983).
 - Session > Disconnect (and the palette) ends the connection and keeps the tab and its text, without the automatic reconnect (#247).
 - Closing the settings sheet with a typed, unsaved password asks "Save the password for ...?" with Save, Don't save and Cancel (#283).
 - The "Open ... again" offer stays until it is used or linecon quits, skips sessions already open, and is also File > Reopen Last Sessions and a palette command (greyed or hidden when nothing is left) (#245).

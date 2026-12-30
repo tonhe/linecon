@@ -650,6 +650,15 @@ fn parse_position(text: &str) -> Option<(usize, usize)> {
     Some((line.trim().parse().ok()?, column.parse().ok()?))
 }
 
+/// What an answer to the question about a typed, unsaved password goes on to do.
+#[derive(Clone, Copy)]
+enum AfterPasswordAnswer {
+    /// Close the settings sheet, and connect this session.
+    CloseSheet(Option<Id>),
+    /// Save the session the New session dialog holds, and maybe connect it.
+    SaveNewSession { connect: bool },
+}
+
 pub struct App {
     pub config: Config,
     location: ConfigLocation,
@@ -683,7 +692,7 @@ pub struct App {
     delete_login_ask: Option<Id>,
     /// A typed password that closing the settings sheet would drop: the login it is for, and
     /// the session to open once the sheet has closed.
-    unsaved_password_ask: Option<(Id, Option<Id>)>,
+    unsaved_password_ask: Option<(Id, AfterPasswordAnswer)>,
     /// The host keys the engine checks against, for the list in the SSH settings. `None`
     /// when the file could not be read.
     known_hosts: Option<Arc<linecon_engine::hostkeys::KnownHostsFile>>,
@@ -3251,7 +3260,10 @@ impl App {
         self.imported_passphrase_overlay(ctx, chrome);
         self.agent_proposal_overlay(ctx, chrome);
         self.delete_login_overlay(ctx, chrome);
-        self.unsaved_password_overlay(ctx, chrome);
+        // New session draws its own, in whichever window it is in.
+        if let Some((_, AfterPasswordAnswer::CloseSheet(_))) = self.unsaved_password_ask {
+            self.unsaved_password_overlay(ctx, chrome);
+        }
         self.forget_key_overlay(ctx, chrome);
         self.close_ask_overlay(ctx, chrome);
         self.unsaved_overlay(ctx, chrome);

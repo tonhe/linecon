@@ -376,7 +376,7 @@ impl App {
             .map(|(id, _)| *id)
             .min();
         if let Some(id) = typed {
-            self.unsaved_password_ask = Some((id, connect));
+            self.unsaved_password_ask = Some((id, AfterPasswordAnswer::CloseSheet(connect)));
             return;
         }
         match connect {

@@ -19459,6 +19459,162 @@ fn layout_restore_old_file_still_offers_the_list() {
     }
 }
 
+/// New session with a login made here, a password typed for it and not saved, and a host.
+fn new_session_with_a_typed_password(mut app: App) -> Harness<'static, App> {
+    app.use_vault(Box::<MemoryStore>::default());
+    let mut h = harness(app);
+    h.run_steps(3);
+    open_new_session(&mut h);
+    fill_new_session(&mut h);
+    h
+}
+
+fn fill_new_session(h: &mut Harness<'static, App>) {
+    h.get_by_label("Host").click();
+    h.run_steps(1);
+    h.event(egui::Event::Text("127.0.0.9".into()));
+    h.run_steps(2);
+    h.get_by_label("Add login").click();
+    h.run_steps(8);
+    h.get_by_role(egui::accesskit::Role::PasswordInput)
+        .scroll_to_me();
+    h.run_steps(3);
+    h.get_by_role(egui::accesskit::Role::PasswordInput).click();
+    h.get_by_role(egui::accesskit::Role::PasswordInput)
+        .type_text("hunter2");
+    h.run_steps(3);
+}
+
+fn asks_about_the_password(h: &Harness<'static, App>) -> bool {
+    h.query_by_label_contains("Save the password for").is_some()
+}
+
+#[test]
+fn saving_a_new_session_with_a_typed_password_asks_first() {
+    for button in ["Save", "Save and Connect"] {
+        for answer in ["Save", "Don't save"] {
+            let connects = button == "Save and Connect";
+            let mut h = new_session_with_a_typed_password(sample().app);
+            let tabs = h.state().tab_count_for_test();
+            h.get_by_label(button).click();
+            h.run_steps(4);
+            assert!(asks_about_the_password(&h), "{button}: no question");
+            assert!(session_named(h.state(), "127.0.0.9").is_none());
+            assert_eq!(h.state().tab_count_for_test(), tabs);
+            // The dialog behind has a Save of its own; the question's is the later one.
+            h.get_all_by_label(answer).last().unwrap().click();
+            h.run_steps(4);
+            assert!(!asks_about_the_password(&h), "{button}, {answer}");
+            assert!(!h.state().new_session_form_open_for_test());
+            let id = session_named(h.state(), "127.0.0.9").expect("not saved");
+            let identity = h.state().config.session(id).unwrap().settings.identity;
+            let identity = h.state().config.identity(identity.unwrap()).unwrap();
+            assert_eq!(
+                identity.has_password,
+                answer == "Save",
+                "{button}, {answer}"
+            );
+            assert_eq!(
+                h.state().tab_count_for_test(),
+                tabs + usize::from(connects),
+                "{button}, {answer}"
+            );
+        }
+    }
+}
+
+#[test]
+fn cancelling_the_password_question_keeps_new_session_open() {
+    for with_escape in [false, true] {
+        let mut h = new_session_with_a_typed_password(sample().app);
+        h.get_by_label("Save and Connect").click();
+        h.run_steps(4);
+        if with_escape {
+            h.key_press(egui::Key::Escape);
+        } else {
+            h.get_all_by_label("Cancel").last().unwrap().click();
+        }
+        h.run_steps(4);
+        assert!(!asks_about_the_password(&h));
+        assert!(h.state().new_session_form_open_for_test(), "{with_escape}");
+        assert!(session_named(h.state(), "127.0.0.9").is_none());
+        // The typed password is still there, so it asks again.
+        h.get_by_label("Save").click();
+        h.run_steps(4);
+        assert!(asks_about_the_password(&h));
+    }
+}
+
+#[test]
+fn enter_answers_the_new_session_password_question() {
+    let mut h = new_session_with_a_typed_password(sample().app);
+    h.get_by_label("Save").click();
+    h.run_steps(4);
+    h.key_press(egui::Key::Enter);
+    h.run_steps(4);
+    let id = session_named(h.state(), "127.0.0.9").expect("not saved");
+    let identity = h.state().config.session(id).unwrap().settings.identity;
+    assert!(
+        h.state()
+            .config
+            .identity(identity.unwrap())
+            .unwrap()
+            .has_password
+    );
+}
+
+#[test]
+fn the_session_manager_asks_about_a_typed_password_in_new_session() {
+    let mut app = sample().app;
+    app.use_vault(Box::<MemoryStore>::default());
+    app.open_manager_for_test();
+    let mut h = harness(app);
+    h.run_steps(3);
+    h.get_by_label("New session").click();
+    h.run_steps(4);
+    fill_new_session(&mut h);
+    h.get_by_label("Save").click();
+    h.run_steps(4);
+    assert!(asks_about_the_password(&h));
+    h.get_by_label("Don't save").click();
+    h.run_steps(4);
+    assert!(session_named(h.state(), "127.0.0.9").is_some());
+}
+
+#[test]
+fn a_new_session_with_no_password_to_lose_saves_without_asking() {
+    // Nothing typed; saved already with its own button; and a serial line, which has no login.
+    for case in ["nothing typed", "saved", "serial"] {
+        let mut h = if case == "nothing typed" {
+            let mut h = harness(sample().app);
+            h.run_steps(3);
+            open_new_session(&mut h);
+            h.get_by_label("Host").click();
+            h.run_steps(1);
+            h.event(egui::Event::Text("127.0.0.9".into()));
+            h.run_steps(2);
+            h.get_by_label("Add login").click();
+            h.run_steps(8);
+            h
+        } else {
+            new_session_with_a_typed_password(sample().app)
+        };
+        if case == "saved" {
+            h.get_by_label("Save password").click();
+            h.run_steps(3);
+        }
+        if case == "serial" {
+            h.state_mut()
+                .make_new_session_serial_for_test("/dev/ttyUSB0");
+            h.run_steps(3);
+        }
+        h.get_by_label("Save").click();
+        h.run_steps(4);
+        assert!(!asks_about_the_password(&h), "{case}");
+        assert!(!h.state().new_session_form_open_for_test(), "{case}");
+    }
+}
+
 #[test]
 fn a_new_login_with_a_username_is_kept_when_the_settings_close() {
     let mut s = sample();
