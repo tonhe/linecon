@@ -987,6 +987,13 @@ impl App {
             .is_some_and(|e| matches!(e.pane.status(), crate::pane::Status::Closed { .. }))
     }
 
+    pub fn make_new_session_serial_for_test(&mut self, line: &str) {
+        if let Some(draft) = &mut self.new_session {
+            draft.target.protocol = linecon_config::Protocol::Serial;
+            draft.target.line = line.to_string();
+        }
+    }
+
     pub fn open_manager_for_test(&mut self) {
         self.manager_open = true;
     }
