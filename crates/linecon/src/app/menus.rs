@@ -960,7 +960,9 @@ fn check_row(ui: &mut Ui, entry: &MenuEntry, checked: bool, enabled: bool) -> eg
             let color = if enabled {
                 ui.visuals().strong_text_color()
             } else {
-                ui.visuals().weak_text_color()
+                // Fainter than a shortcut, like the label beside it.
+                let visuals = ui.visuals();
+                visuals.text_color().gamma_multiply(visuals.weak_text_alpha)
             };
             paint_check(ui, rect, color);
         }
