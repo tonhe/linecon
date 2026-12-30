@@ -2024,13 +2024,18 @@ impl App {
             accept_weak: r.legacy_algorithms.value,
             // Without the file every host looks new, a changed one too, so none is trusted unasked.
             trust_new_host_keys: self.config.trust_new_host_keys && self.known_hosts.is_some(),
+            // The login is marked once its secret is stored. Until then it is still being saved.
             password: r
                 .identity(&self.config)
-                .filter(|i| i.has_password)
+                .filter(|i| i.has_password || self.secrets.saving(&i.secret_key()))
                 .map(|identity| self.secret_lookup(identity.secret_key())),
             key_passphrase: r
                 .identity(&self.config)
-                .filter(|i| i.uses_saved_key_passphrase())
+                .filter(|i| {
+                    let key = i.key_passphrase_secret_key();
+                    i.uses_saved_key_passphrase()
+                        || (!i.key_file.is_empty() && self.secrets.saving(&key))
+                })
                 .map(|identity| self.secret_lookup(identity.key_passphrase_secret_key())),
         }
     }

@@ -24265,6 +24265,41 @@ fn a_session_finds_a_password_that_is_still_being_saved() {
     });
 }
 
+/// The login says it has a secret only once that is stored. A session opened before then
+/// signs in with it all the same, and does not ask for what was just saved.
+#[test]
+fn a_session_finds_a_first_password_that_is_still_being_saved() {
+    let (mut h, ops, store, key, _) = stall_harness(false, false);
+    h.state_mut().config.settings.identity = Some(ops);
+    store.shut("set", &key);
+    h.state_mut().save_password_for_test(ops, "hunter2");
+    store.wait_until_stuck();
+    let lookup = h.state().password_lookup_for_test("netops");
+    assert_eq!(lookup().unwrap().as_str(), "hunter2");
+    store.assert_still_stuck();
+    store.open();
+    step_until(&mut h, "it is stored", |h| ops_login(h, ops).has_password);
+    assert_eq!(lookup().unwrap().as_str(), "hunter2");
+}
+
+#[test]
+fn a_session_finds_a_first_key_passphrase_that_is_still_being_saved() {
+    let (mut h, ops, store, _, key) = stall_harness(false, false);
+    h.state_mut().config.settings.identity = Some(ops);
+    store.shut("set", &key);
+    h.state_mut()
+        .save_key_passphrase_for_test(ops, "opensesame");
+    store.wait_until_stuck();
+    let lookup = h.state().key_passphrase_lookup_for_test("netops");
+    assert_eq!(lookup().unwrap().as_str(), "opensesame");
+    store.assert_still_stuck();
+    store.open();
+    step_until(&mut h, "it is stored", |h| {
+        ops_login(h, ops).has_key_passphrase
+    });
+    assert_eq!(lookup().unwrap().as_str(), "opensesame");
+}
+
 #[test]
 fn the_window_draws_while_a_password_is_removed() {
     let (mut h, ops, store, key, _) = stall_harness(true, false);
