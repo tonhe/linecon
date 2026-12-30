@@ -9368,10 +9368,10 @@ fn a_second_tab_on_the_same_key_does_not_ask_again() {
 
         // A kept passphrase that no longer opens the key: asked once, and the new one kept.
         let path = key.display().to_string();
-        crate::key_passphrases::remember(&path, "not it");
+        crate::key_passphrases::remember(&path, crate::key_passphrases::stamp(&path), "not it");
         assert_eq!(browse(key), 1, "{}: a wrong kept passphrase", key.display());
         assert_eq!(
-            crate::key_passphrases::recall(&path)
+            crate::key_passphrases::recall(&path, crate::key_passphrases::stamp(&path))
                 .as_deref()
                 .map(String::as_str),
             Some("sesame"),
@@ -16837,8 +16837,8 @@ fn forget_passphrase_shows_only_with_a_saved_key_passphrase() {
 fn forget_passphrase_removes_it_and_the_copy_in_memory() {
     let (mut h, ops) = login_form_harness(false, true, false);
     let path = ops_login(&h, ops).key_file;
-    crate::key_passphrases::remember(&path, "kp");
-    assert!(crate::key_passphrases::recall(&path).is_some());
+    crate::key_passphrases::remember(&path, crate::key_passphrases::stamp(&path), "kp");
+    assert!(crate::key_passphrases::recall(&path, crate::key_passphrases::stamp(&path)).is_some());
     h.get_by_label("Forget passphrase").click();
     h.run_steps(3);
     let login = ops_login(&h, ops);
@@ -16848,7 +16848,7 @@ fn forget_passphrase_removes_it_and_the_copy_in_memory() {
         .vault_get(&login.key_passphrase_secret_key())
         .is_none());
     assert!(
-        crate::key_passphrases::recall(&path).is_none(),
+        crate::key_passphrases::recall(&path, crate::key_passphrases::stamp(&path)).is_none(),
         "the next connect would not ask"
     );
     assert!(h.query_by_label("Forget passphrase").is_none());
@@ -17009,11 +17009,12 @@ fn forgetting_a_password_while_locked_removes_it_after_unlock() {
 fn forgetting_a_key_passphrase_while_locked_drops_the_copy_in_memory_at_once() {
     let (mut h, ops) = login_form_harness(false, true, true);
     let key_file = ops_login(&h, ops).key_file;
-    crate::key_passphrases::remember(&key_file, "kp");
+    crate::key_passphrases::remember(&key_file, crate::key_passphrases::stamp(&key_file), "kp");
     h.get_by_label("Forget passphrase").click();
     h.run_steps(3);
     assert!(
-        crate::key_passphrases::recall(&key_file).is_none(),
+        crate::key_passphrases::recall(&key_file, crate::key_passphrases::stamp(&key_file))
+            .is_none(),
         "the key passphrase is still kept in memory"
     );
 }
