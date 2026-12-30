@@ -120,6 +120,8 @@ impl App {
             self.sheet_open = true;
             // Where the keyboard was before whatever opened the sheet took it.
             self.sheet_return_focus = self.focus_last_frame(ctx);
+            self.sheet_focus = None;
+            self.sheet_covered = false;
         }
         // The last section shown, when this target has it (FR-010). A session that stops
         // being serial while the sheet is open loses Serial here too.
@@ -162,6 +164,18 @@ impl App {
         // Read first: the modal takes Escape for itself. A list that is open gets it instead.
         let list_open = egui::Popup::is_any_open(ctx);
         let escape = !list_open && ctx.input(|i| i.key_pressed(Key::Escape));
+        if escape {
+            super::inspector::keep_typed_number(ctx);
+        }
+        // Quitting: a box that saves when it loses the keyboard loses it now, while it can
+        // still be drawn.
+        if ctx.input(|i| i.viewport().close_requested()) {
+            ctx.memory_mut(|m| {
+                if let Some(held) = m.focused() {
+                    m.surrender_focus(held);
+                }
+            });
+        }
         // The sheet keeps its margin inside the part of the window below the menus.
         let screen = super::overlays::below_menus(ctx);
         let size = vec2(
@@ -171,6 +185,7 @@ impl App {
         let name_id = egui::Id::unique("linecon-settings-name");
         let mut close = None;
         let mut changed = false;
+        let mut picked_section = None;
         let frame = Frame::popup(&ctx.global_style())
             .fill(chrome.sidebar)
             .inner_margin(Margin::same(16));
@@ -277,7 +292,7 @@ impl App {
                             }
                             if item.clicked() {
                                 // The keyboard follows the click, so the arrows go on from there.
-                                self.settings_section = section;
+                                picked_section = Some(section);
                                 item.request_focus();
                             }
                         }
@@ -301,6 +316,12 @@ impl App {
                             self.settings_body(ui, target, &resolved, is_session, name_id, chrome);
                         follow_focus(ui, "settings");
                     });
+                // Only now, so a box that saves when it loses the keyboard is drawn once
+                // more and sees that it did.
+                if let Some(section) = picked_section {
+                    self.settings_section = section;
+                    ui.ctx().request_repaint();
+                }
                 if self.settings_wants_focus {
                     self.settings_wants_focus = false;
                     if is_session && self.settings_section == SettingsSection::Connection {
@@ -352,6 +373,9 @@ impl App {
                 });
             });
         ctx.data_mut(|d| d.insert_temp(egui::Id::unique(SHEET_ID), modal.response.rect));
+        if !just_opened {
+            self.keep_sheet_focus(ctx, modal.is_top_modal, list_focus_key);
+        }
         if changed {
             self.dirty = true;
         }
@@ -361,8 +385,58 @@ impl App {
         }
         match close {
             None => {}
-            Some(Close::Dismiss) => self.request_close_sheet(ctx, None),
+            Some(Close::Dismiss) => {
+                self.request_close_sheet(ctx, None);
+                if self.unsaved_password_ask.is_some() {
+                    // The question is drawn later in this frame. The Esc that opened it must
+                    // not cancel it too.
+                    ctx.input_mut(|i| {
+                        i.events.retain(|event| {
+                            !matches!(
+                                event,
+                                egui::Event::Key {
+                                    key: Key::Escape,
+                                    pressed: true,
+                                    ..
+                                }
+                            )
+                        });
+                    });
+                }
+            }
             Some(Close::Connect(id)) => self.request_close_sheet(ctx, Some(id)),
+        }
+    }
+
+    /// Notes what has the keyboard in the sheet, and gives it back once a question that opened
+    /// over the sheet has closed. A control that went away meanwhile leaves the keyboard to
+    /// the section list, whose current item's id is kept under `list_key`.
+    fn keep_sheet_focus(&mut self, ctx: &egui::Context, on_top: bool, list_key: egui::Id) {
+        if !on_top {
+            self.sheet_covered = true;
+            return;
+        }
+        if std::mem::take(&mut self.sheet_covered) {
+            let Some(before) = self.sheet_focus else {
+                return;
+            };
+            if ctx.memory(|m| m.focused().is_some()) {
+                return;
+            }
+            let to = if ctx.read_response(before).is_some() {
+                Some(before)
+            } else {
+                ctx.data(|d| d.get_temp(list_key))
+            };
+            if let Some(to) = to {
+                ctx.memory_mut(|m| m.request_focus(to));
+            }
+            return;
+        }
+        // The last frame's: an Esc that opens a question has already taken the keyboard from
+        // the field in this one. A frame drawn a second time comes after the question took it.
+        if ctx.current_pass_index() == 0 {
+            self.sheet_focus = self.focus_last_frame(ctx);
         }
     }
 
@@ -376,7 +450,7 @@ impl App {
             .map(|(id, _)| *id)
             .min();
         if let Some(id) = typed {
-            self.unsaved_password_ask = Some((id, connect));
+            self.unsaved_password_ask = Some((id, AfterPasswordAnswer::CloseSheet(connect)));
             return;
         }
         match connect {

@@ -15,38 +15,11 @@ import time
 
 import steps as steps_module
 from fake_device import FakeDevice
+from mac_app import RETURN, USER_SETTINGS, chord, code, connect, diagnose, run, start, typed
 from steps import Unusable
 
 # Key codes for keys System Events cannot type as text.
-TAB, RETURN, DELETE, FORWARD_DELETE, ESCAPE, UP = 48, 36, 51, 117, 53, 126
-
-# Where a copy that is not portable would keep its settings. A run must not create it.
-USER_SETTINGS = os.path.expanduser("~/Library/Application Support/linecon")
-
-run = {}
-
-
-def events(script):
-    done = subprocess.run(
-        ["osascript", "-e", f'tell application "System Events" to {script}'],
-        capture_output=True, text=True,
-    )
-    if done.returncode != 0:
-        if "assistive" in done.stderr or "-1719" in done.stderr or "-25211" in done.stderr:
-            raise Unusable("this shell has no Accessibility access, so it cannot press keys")
-        raise RuntimeError(f"System Events refused {script!r}: {done.stderr.strip()}")
-
-
-def typed(text):
-    events(f'keystroke "{text}"')
-
-
-def code(number, using=None):
-    events(f"key code {number}" + (f" using {using}" if using else ""))
-
-
-def chord(letter, using):
-    events(f'keystroke "{letter}" using {using}')
+TAB, DELETE, FORWARD_DELETE, ESCAPE, UP = 48, 51, 117, 53, 126
 
 
 def run_once(binary, steps):
@@ -59,22 +32,15 @@ def run_once(binary, steps):
     run.update(home=home, settings_before=os.path.exists(USER_SETTINGS))
 
     device = FakeDevice()
-    app = subprocess.Popen([exe])
+    app = None
 
     def keys(name, press, wanted):
         got = device.sent(press, wanted)
         steps.check(name, got == wanted, f"device gets {wanted!r}", f"it got {got!r}")
 
     try:
-        time.sleep(8)
-        steps.check("the window opens", app.poll() is None, "the program running", f"it exited with {app.returncode}")
-        events(f"set frontmost of (first process whose unix id is {app.pid}) to true")
-        time.sleep(1)
-        chord("k", "command down")
-        time.sleep(1)
-        typed(f"raw://127.0.0.1:{device.port}")
-        time.sleep(0.5)
-        code(RETURN)
+        app = start(exe, steps)
+        connect(f"raw://127.0.0.1:{device.port}", steps)
         connected = device.connected.wait(20)
         steps.check("the raw session connects", connected, "a connection within 20 s", "none")
         time.sleep(2)
@@ -98,9 +64,14 @@ def run_once(binary, steps):
         time.sleep(0.5)
         code(RETURN)
         steps.check("Command+W closes the session", device.closed.wait(10), "the connection closed", "still open")
+    except Exception:
+        if app:
+            diagnose(app, steps)
+        raise
     finally:
-        app.kill()
-        app.wait(10)
+        if app:
+            app.kill()
+            app.wait(10)
         shutil.rmtree(home, ignore_errors=True)
 
 

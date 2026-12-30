@@ -728,12 +728,29 @@ impl App {
                         let scope = ui.scope(|ui| {
                             area.show(ui, |ui| match &mut self.proposal_edit {
                                 Some((_, text)) => {
-                                    ui.add(
-                                        TextEdit::multiline(text)
-                                            .font(egui::TextStyle::Monospace)
-                                            .desired_width(f32::INFINITY)
-                                            .desired_rows(3),
-                                    );
+                                    let mut field = TextEdit::multiline(text)
+                                        .font(egui::TextStyle::Monospace)
+                                        .desired_width(f32::INFINITY)
+                                        .desired_rows(3)
+                                        .show(ui);
+                                    // The keyboard comes along, or what is typed next goes to
+                                    // the device. Typing scrolls to the cursor, so in a text
+                                    // nobody has read to the end it starts at the top.
+                                    if std::mem::take(&mut self.proposal_edit_focus) {
+                                        let at = if self.proposal_end_seen == Some(proposal.id) {
+                                            field.galley.end()
+                                        } else {
+                                            egui::text::CCursor::default()
+                                        };
+                                        field.state.cursor.set_char_range(Some(
+                                            egui::text::CCursorRange::one(at),
+                                        ));
+                                        field.state.store(ui.ctx(), field.response.id);
+                                        field.response.request_focus();
+                                        // Keep `select_all_on_focus` off it: one key would
+                                        // replace the whole text.
+                                        self.last_focus = Some(field.response.id);
+                                    }
                                 }
                                 None => {
                                     ui.label(
@@ -834,6 +851,7 @@ impl App {
             // Someone who has read to the end should not have to scroll again.
             self.proposal_scroll_end = self.proposal_end_seen == Some(proposal.id);
             self.proposal_edit = Some((proposal.id, proposal.text.clone()));
+            self.proposal_edit_focus = true;
         }
         if stop_edit {
             self.proposal_edit = None;
