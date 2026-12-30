@@ -26067,11 +26067,17 @@ fn asking_to_remove_saved_passwords() -> (Harness<'static, App>, ConfigLocation,
     (h, place, who)
 }
 
-fn type_a_passphrase(h: &mut Harness<'static, App>, text: &str) {
+/// The unlock box is drawn before it's known whether there is a file to unlock. The field comes
+/// after that.
+fn wait_for_the_passphrase_field(h: &mut Harness<'static, App>) {
     step_until(h, "never asked for the passphrase", |h| {
         h.query_by_role(egui::accesskit::Role::PasswordInput)
             .is_some()
     });
+}
+
+fn type_a_passphrase(h: &mut Harness<'static, App>, text: &str) {
+    wait_for_the_passphrase_field(h);
     h.get_by_role(egui::accesskit::Role::PasswordInput)
         .type_text(text);
     h.run_steps(1);
@@ -26267,9 +26273,7 @@ fn a_passwords_file_that_went_missing_is_not_made_again_unasked() {
     let (mut app, place, _) = app_with_a_passwords_file();
     app.open_unlock_for_test();
     let mut h = harness(app);
-    step_until(&mut h, "never asked for the passphrase", |h| {
-        h.query_by_label("Unlock saved passwords").is_some()
-    });
+    wait_for_the_passphrase_field(&mut h);
     let away = place.dir.join("elsewhere.bin");
     std::fs::rename(place.secrets_file(), &away).unwrap();
     h.get_by_role(egui::accesskit::Role::PasswordInput)
@@ -26329,9 +26333,7 @@ fn an_error_while_unlocking_asks_for_no_new_passphrase() {
     let (mut app, place, _) = app_with_a_passwords_file();
     app.open_unlock_for_test();
     let mut h = harness(app);
-    step_until(&mut h, "never asked for the passphrase", |h| {
-        h.query_by_label("Unlock saved passwords").is_some()
-    });
+    wait_for_the_passphrase_field(&mut h);
     make_unreadable(&place.secrets_file());
     type_a_passphrase(&mut h, "right");
     step_until(&mut h, "never said what is wrong", |h| {
