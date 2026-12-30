@@ -5425,6 +5425,25 @@ fn a_session_can_forget_its_own_host_key() {
     );
 }
 
+/// The connection goes on with the key it was given, so the window has to say it is not kept.
+#[test]
+fn a_host_key_that_could_not_be_saved_is_reported() {
+    use linecon_engine::hostkeys::HostKeyStore;
+    let app = App::new(location());
+    let path = remember_keys(&app, &format!("10.20.0.2 22 ssh-ed25519 {ED25519_KEY}\n"));
+    let store = app.host_key_store_for_test();
+    store.refresh();
+    std::fs::remove_file(&path).unwrap();
+    let mut h = harness(app);
+    h.run_steps(3);
+    let notice = "The host key for 10.20.0.3:22 was not saved";
+    assert!(h.query_by_label_contains(notice).is_none());
+    store.store("10.20.0.3", 22, "ssh-ed25519", "0x1,0x2");
+    h.run_steps(3);
+    assert!(h.query_by_label_contains(notice).is_some());
+    assert!(!path.exists());
+}
+
 /// Forgetting a key waits for the lock other copies of linecon share. The window must not.
 #[test]
 fn the_window_keeps_drawing_while_a_forget_waits_for_the_lock() {

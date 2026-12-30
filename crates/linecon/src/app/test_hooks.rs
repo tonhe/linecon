@@ -92,6 +92,11 @@ impl App {
         self.location.known_hosts_file()
     }
 
+    /// The store that the sessions save host keys in.
+    pub fn host_key_store_for_test(&self) -> Arc<linecon_engine::hostkeys::KnownHostsFile> {
+        self.known_hosts.clone().unwrap()
+    }
+
     /// The theme the open Theme list is previewing, if any.
     pub fn theme_preview_for_test(&self) -> Option<&str> {
         self.theme_preview.as_deref()

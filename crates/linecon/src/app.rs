@@ -2889,6 +2889,7 @@ impl App {
         self.poll_imported_passwords();
         self.poll_updates();
         self.poll_forgets(ctx);
+        self.poll_unsaved_host_key();
         self.save_after_pause(ctx);
     }
 
@@ -3095,6 +3096,7 @@ impl App {
         self.poll_native_menu(&ctx);
         self.poll_updates();
         self.poll_forgets(&ctx);
+        self.poll_unsaved_host_key();
         self.save_after_pause(&ctx);
         self.refresh_native_menu();
     }
