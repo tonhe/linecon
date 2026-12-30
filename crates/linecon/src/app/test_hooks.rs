@@ -452,6 +452,17 @@ impl App {
         *self.panes[&id].pane.shared.status.lock().unwrap() = Status::Connecting;
     }
 
+    pub fn focused_is_live_for_test(&self) -> bool {
+        let id = self.focused_pane().expect("a focused pane");
+        self.panes[&id].pane.status() == Status::Live
+    }
+
+    /// The ids of the menu row's titles and of the menus they open, in order.
+    pub fn menu_popups_for_test(&self) -> Vec<(egui::Id, egui::Id)> {
+        let keys = &self.menu_keys;
+        std::iter::zip(keys.titles.clone(), keys.popups.clone()).collect()
+    }
+
     /// Everything the focused pane has sent to its device.
     pub fn focused_sent_for_test(&self) -> Vec<u8> {
         let id = self.focused_pane().expect("a focused pane");

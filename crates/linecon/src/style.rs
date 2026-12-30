@@ -305,9 +305,34 @@ pub fn install_fonts(ctx: &egui::Context, term: Option<&crate::fonts::TermFaces>
 /// A menu's items, scrolling where the window is too short to hold them all. The scroll
 /// follows the keyboard, and a menu opens at its top again.
 pub(crate) fn scrolling_menu<R>(ui: &mut egui::Ui, items: impl FnOnce(&mut egui::Ui) -> R) -> R {
-    let frame = ui.spacing().menu_margin.sum().y + 2.0 * ui.visuals().window_stroke.width;
-    let room = ui.ctx().content_rect().height() - frame;
-    // As tall as the window allows, also when the menu opens low in it and moves up to fit.
+    let room = ui.ctx().content_rect().height() - menu_frame_height(ui);
+    scroll_in(ui, room, items)
+}
+
+/// [`scrolling_menu`] for a menu that opens from a title or a button: it ends at the bottom of
+/// the window and never moves up over `opener`, where a second click would choose an item.
+pub(crate) fn scrolling_menu_below<R>(
+    ui: &mut egui::Ui,
+    opener: egui::Rect,
+    items: impl FnOnce(&mut egui::Ui) -> R,
+) -> R {
+    let room = room_below(ui, opener);
+    scroll_in(ui, room, items)
+}
+
+/// The height a menu's items can take between `opener` and the bottom of the window.
+pub(crate) fn room_below(ui: &egui::Ui, opener: egui::Rect) -> f32 {
+    // A point to spare: egui moves a menu that misses the space by a rounding error.
+    let room = ui.ctx().content_rect().bottom() - opener.bottom() - menu_frame_height(ui) - 1.0;
+    // Half an item can still be clicked in a window with hardly any space left.
+    room.max(ui.spacing().interact_size.y / 2.0)
+}
+
+fn menu_frame_height(ui: &egui::Ui) -> f32 {
+    ui.spacing().menu_margin.sum().y + 2.0 * ui.visuals().window_stroke.width
+}
+
+fn scroll_in<R>(ui: &mut egui::Ui, room: f32, items: impl FnOnce(&mut egui::Ui) -> R) -> R {
     let mut area = egui::ScrollArea::vertical()
         .max_height(room)
         .min_scrolled_height(room);
