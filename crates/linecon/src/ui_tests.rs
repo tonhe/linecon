@@ -5722,6 +5722,97 @@ fn a_repeated_alt_report_is_still_a_tap() {
     assert!(has_keyboard(&h, "File"));
 }
 
+/// What a real keyboard sends for Alt: the key itself as well as the change of modifiers.
+fn alt_key(h: &Harness<'static, App>, pressed: bool) {
+    let held = if pressed {
+        egui::Modifiers::ALT
+    } else {
+        egui::Modifiers::NONE
+    };
+    h.event(egui::Event::ModifiersChanged(held));
+    h.event(egui::Event::Key {
+        key: egui::Key::AltLeft,
+        physical_key: Some(egui::Key::AltLeft),
+        pressed,
+        repeat: false,
+        modifiers: held,
+    });
+}
+
+/// The Alt key's own press and release are part of the tap, not something between.
+#[test]
+fn tapping_a_real_alt_key_moves_the_keyboard_to_the_menu_bar() {
+    if cfg!(target_os = "macos") {
+        return;
+    }
+    let mut h = terminal_with_keyboard();
+    alt_key(&h, true);
+    h.run_steps(2);
+    alt_key(&h, false);
+    h.run_steps(3);
+    assert!(
+        has_keyboard(&h, "File"),
+        "an Alt tap did not reach the menu bar"
+    );
+    assert!(h.state().focused_sent_for_test().is_empty());
+}
+
+/// Alt+Tab away from the window releases Alt as the window loses the keyboard. That is not a
+/// tap, so the terminal still has the keyboard on the way back.
+#[test]
+fn switching_windows_with_alt_leaves_the_keyboard_on_the_terminal() {
+    if cfg!(target_os = "macos") {
+        return;
+    }
+    let mut h = terminal_with_keyboard();
+    alt_key(&h, true);
+    h.run_steps(2);
+    // The release and the lost focus come together, so both belong in one frame.
+    h.input_mut().events.extend([
+        egui::Event::ModifiersChanged(egui::Modifiers::NONE),
+        egui::Event::Key {
+            key: egui::Key::AltLeft,
+            physical_key: Some(egui::Key::AltLeft),
+            pressed: false,
+            repeat: false,
+            modifiers: egui::Modifiers::NONE,
+        },
+        egui::Event::WindowFocused(false),
+    ]);
+    h.run_steps(3);
+    h.event(egui::Event::WindowFocused(true));
+    h.run_steps(3);
+    assert!(!has_keyboard(&h, "File"), "Alt+Tab opened the menu bar");
+    assert!(h.state().keyboard_on_terminal_for_test(&h.ctx));
+}
+
+/// A pointer left lying on another title doesn't take over the menu the keyboard opens. Moving
+/// it to a title still switches to that menu.
+#[test]
+fn a_still_pointer_on_a_title_does_not_switch_the_menu_opened_by_keyboard() {
+    if cfg!(target_os = "macos") {
+        return;
+    }
+    use egui_kittest::kittest::Queryable;
+    let mut h = terminal_with_keyboard();
+    let help = off_tab_row(&h, egui_kittest::kittest::By::new().label("Help"))
+        .rect()
+        .center();
+    h.event(egui::Event::PointerMoved(help));
+    h.run_steps(3);
+    h.key_press(egui::Key::F10);
+    h.run_steps(3);
+    h.key_press(egui::Key::ArrowDown);
+    h.run_steps(4);
+    assert!(h.query_by_label("linecon0 Help").is_none());
+    assert!(menu_item_has_keyboard(&h, "Global settings"));
+
+    h.event(egui::Event::PointerMoved(help + egui::vec2(2.0, 0.0)));
+    h.run_steps(4);
+    assert!(h.query_by_label("linecon0 Help").is_some());
+    assert!(h.query_by_label_contains("Global settings…").is_none());
+}
+
 /// Alt with a key is Meta for the device, not a trip to the menus.
 #[test]
 fn alt_with_a_key_stays_with_the_terminal() {
