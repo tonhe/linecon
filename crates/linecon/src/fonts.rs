@@ -120,7 +120,9 @@ fn weight_within(data: &[u8], index: u32, wanted: u16) -> Option<u16> {
         .axes()
         .iter()
         .find(|a| a.tag() == skrifa::Tag::new(b"wght"))?;
-    Some(f32::from(wanted).clamp(axis.min_value(), axis.max_value()) as u16)
+    // Both ends come from the file unchecked, and clamp panics when they are the wrong way round.
+    (axis.min_value() <= axis.max_value())
+        .then(|| f32::from(wanted).clamp(axis.min_value(), axis.max_value()) as u16)
 }
 
 #[cfg(test)]
@@ -255,6 +257,31 @@ mod tests {
             drawn_weights(&faces),
             [400.0, 600.0, 400.0, 600.0].map(weight)
         );
+    }
+
+    /// A damaged file can give an axis whose lowest weight is above its highest.
+    #[test]
+    fn a_font_with_a_reversed_weight_axis_is_left_as_it_is() {
+        let font = with_weight_axis(REGULAR, 800, 400, 200);
+        let faces = fonts(&[&font])
+            .load("JetBrainsMono Nerd Font Mono")
+            .unwrap();
+        assert_eq!(drawn_weights(&faces), vec![Default::default(); 4]);
+        // egui draws with it too.
+        let ctx = egui::Context::default();
+        crate::style::install_fonts(&ctx, Some(&faces));
+        let mut output = ctx.run_ui(Default::default(), |ui| {
+            for family in [
+                crate::style::MONO_REGULAR,
+                crate::style::MONO_BOLD,
+                crate::style::MONO_ITALIC,
+                crate::style::MONO_BOLD_ITALIC,
+            ] {
+                let family = egui::FontFamily::Name(family.into());
+                ui.label(egui::RichText::new("show version").family(family));
+            }
+        });
+        output.textures_delta.clear();
     }
 
     #[test]
