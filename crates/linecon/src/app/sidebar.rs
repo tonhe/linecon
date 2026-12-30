@@ -81,6 +81,26 @@ fn visible_rows(nodes: &[Node], parent: Option<Id>, out: &mut Vec<(Id, Option<Id
     }
 }
 
+/// The marked rows from top to bottom as the tree lists them, whatever order they were
+/// clicked in. `inside` also takes marked rows within a marked folder.
+fn in_list_order(nodes: &[Node], marked: &[Id], inside: bool, out: &mut Vec<Id>) {
+    for node in nodes {
+        let id = match node {
+            Node::Folder(folder) => folder.id,
+            Node::Session(session) => session.id,
+        };
+        let taken = marked.contains(&id);
+        if taken {
+            out.push(id);
+        }
+        if let Node::Folder(folder) = node {
+            if inside || !taken {
+                in_list_order(&folder.children, marked, inside, out);
+            }
+        }
+    }
+}
+
 /// A row's name on one line, ended with "…" when it is wider than `room`.
 fn row_name_job(
     name: &str,
@@ -1692,9 +1712,10 @@ impl App {
             TreeAction::Open(id) => {
                 // On a marked row, every marked session opens.
                 let rows: Vec<Id> = if self.marked.len() > 1 && self.marked.contains(&id) {
-                    self.marked
-                        .iter()
-                        .copied()
+                    let mut marked = Vec::new();
+                    in_list_order(&self.config.nodes, &self.marked, true, &mut marked);
+                    marked
+                        .into_iter()
                         .filter(|m| matches!(self.config.find(*m), Some(Node::Session(_))))
                         .collect()
                 } else {
@@ -1890,17 +1911,9 @@ impl App {
         if !(self.marked.len() > 1 && self.marked.contains(&id)) {
             return vec![id];
         }
-        self.marked
-            .iter()
-            .copied()
-            .filter(|m| {
-                let inside_another = self
-                    .config
-                    .ancestors(*m)
-                    .is_some_and(|path| path.iter().any(|f| self.marked.contains(&f.id)));
-                !inside_another
-            })
-            .collect()
+        let mut group = Vec::new();
+        in_list_order(&self.config.nodes, &self.marked, false, &mut group);
+        group
     }
 
     /// Puts the keyboard on the top row of the manager's tree.
