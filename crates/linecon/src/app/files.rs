@@ -232,7 +232,8 @@ pub(super) fn files_body(ui: &mut Ui, pane: super::PaneId, sftp: &mut SftpPane, 
     for (path, warning) in &incomplete {
         ui.label(RichText::new(warning).color(chrome.danger).size(12.0))
             .on_hover_text(linecon_engine::sftp::printable(path));
-        let id = egui::Id::unique(("linecon-files-dismiss", pane, path));
+        // The layer too: in the frame where a tab moves to a new window, both windows draw it.
+        let id = egui::Id::unique(("linecon-files-dismiss", ui.layer_id(), pane, path));
         let dismiss = ui
             .scope_builder(egui::UiBuilder::new().scope_id(id), |ui| {
                 ui.small_button("Dismiss")
@@ -384,8 +385,9 @@ fn transfer_progress(
     } else {
         "Cancel transfer"
     };
-    // Its own id: a warning that appears above it must not take the keyboard off it.
-    let id = egui::Id::unique(("linecon-files-cancel", pane));
+    // Its own id: a warning that appears above it must not take the keyboard off it. The
+    // layer too: in the frame where a tab moves to a new window, both windows draw it.
+    let id = egui::Id::unique(("linecon-files-cancel", ui.layer_id(), pane));
     let button = ui
         .scope_builder(egui::UiBuilder::new().scope_id(id), |ui| ui.button(label))
         .inner;

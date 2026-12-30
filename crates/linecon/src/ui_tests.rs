@@ -12746,6 +12746,27 @@ fn tab_window_move_keeps_file_browser_and_transfer() {
     assert!(h.query_by_label("Cancel transfer").is_some());
 }
 
+/// A warning about a half-uploaded file moves with its tab too.
+#[test]
+fn tab_window_move_keeps_the_incomplete_upload_warning() {
+    use crate::sftp_pane::SftpPane;
+    let mut app = two_tabs();
+    app.demo_files(SftpPane::demo("/home/netops", Vec::new()));
+    let state = app.focused_files_for_test().unwrap().state.clone();
+    state.lock().unwrap().incomplete = vec![(
+        "/home/netops/fw.bin".into(),
+        "fw.bin on the device is now incomplete".into(),
+    )];
+    let mut h = harness(app);
+    h.run_steps(3);
+    tear_off_by_menu(&mut h, "bravo");
+    assert_eq!(h.state().front_window_for_test(), 1);
+    assert!(h
+        .query_by_label("fw.bin on the device is now incomplete")
+        .is_some());
+    assert!(h.query_by_label("Dismiss").is_some());
+}
+
 /// The agent access chosen for a pane does not change when its tab moves.
 #[test]
 fn tab_window_move_keeps_agent_access() {
