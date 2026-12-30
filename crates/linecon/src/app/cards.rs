@@ -810,6 +810,26 @@ pub(super) fn failure_card(
     action
 }
 
+/// Gives the controls of a row a number each. egui names a control by its place in the row, so
+/// where controls come and go, the keyboard would pass from one to the next.
+#[derive(Default)]
+pub(super) struct Slots {
+    next: usize,
+}
+
+impl Slots {
+    /// The next control drawn in `ui` is number `slot`.
+    pub(super) fn take(&mut self, ui: &mut Ui, slot: usize) {
+        ui.skip_ahead_auto_ids(slot.wrapping_sub(self.next));
+        self.next = slot.wrapping_add(1);
+    }
+
+    /// The number of a control known by a name.
+    pub(super) fn named(name: &str) -> usize {
+        egui::Id::unique(name).value() as usize
+    }
+}
+
 /// A serial port that would not open: what it means, what to try, and the
 /// system's own words underneath for searching.
 fn serial_open_card(
@@ -826,7 +846,12 @@ fn serial_open_card(
     ui.label(RichText::new(system_text).color(chrome.muted).size(12.0));
     ui.add_space(6.0);
     ui.horizontal_wrapped(|ui| {
-        if ui.button("Try again").clicked() {
+        let mut slots = Slots::default();
+        let mut button = |ui: &mut Ui, slot: usize, text: &str| {
+            slots.take(ui, slot);
+            ui.button(text).clicked()
+        };
+        if button(ui, 0, "Try again") {
             action = CardAction::Reconnect;
         }
         if open.problem == OpenProblem::Missing {
@@ -836,12 +861,16 @@ fn serial_open_card(
                 .filter(|p| p.name != open.port)
                 .take(3)
             {
-                if ui.button(format!("Use {} instead", port.name)).clicked() {
+                if button(
+                    ui,
+                    Slots::named(&port.name),
+                    &format!("Use {} instead", port.name),
+                ) {
                     action = CardAction::UseSerialPort(port.name);
                 }
             }
         }
-        if ui.button("Close").clicked() {
+        if button(ui, 1, "Close") {
             action = CardAction::Close;
         }
     });
@@ -1061,6 +1090,13 @@ impl App {
                 if let Some(entry) = self.panes.get_mut(&id) {
                     entry.pane.stop_retrying();
                 }
+                // The button goes, and "Close" takes its place in the row. The keyboard goes to
+                // the terminal, where Enter reconnects as the bar says.
+                ui.memory_mut(|m| {
+                    if let Some(held) = m.focused() {
+                        m.surrender_focus(held);
+                    }
+                });
             }
             CardAction::EditTyped => {
                 // The attempt is replaced by the corrected one, so the dead tab goes.
