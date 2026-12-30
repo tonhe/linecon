@@ -269,8 +269,10 @@ fn read_found(path: &Path, themes_dir: &Path) -> Result<Found, (String, bool)> {
 
 /// Reads a colour scheme and keeps a copy of its file with the other imported ones.
 fn read_theme(path: &Path, themes_dir: &Path) -> Result<Theme, String> {
-    let theme = themes::import_file(path)?;
-    themes::copy_to_dir(path, themes_dir)?;
+    // Once, since a slow drive takes as long each time and a pipe can't be read again.
+    let data = std::fs::read(path).map_err(|e| e.to_string())?;
+    let theme = themes::parse_file(path, &data)?;
+    themes::save_to_dir(path, &data, themes_dir)?;
     Ok(theme)
 }
 
