@@ -149,23 +149,29 @@ pub(super) fn window_dialog(ctx: &egui::Context, id: egui::Id) -> egui::Modal {
             )
         });
     });
+    cover_window(ctx);
+    window_sheet(ctx, id)
+}
+
+/// Notes that this frame has something over the window which takes the keyboard and gives it
+/// back on closing.
+fn cover_window(ctx: &egui::Context) {
     let asking = asking_id(ctx.viewport_id());
     ctx.data_mut(|d| d.insert_temp(asking, true));
-    window_sheet(ctx, id)
 }
 
 fn asking_id(window: egui::ViewportId) -> egui::Id {
     egui::Id::unique(("linecon-dialog-drawn", window))
 }
 
-/// What a dialog takes the keyboard from in one window.
+/// What a dialog or the palette takes the keyboard from in one window.
 #[derive(Default)]
 pub(super) struct UnderDialog {
     /// The control that had the keyboard, if it wasn't a terminal, and the terminal in front,
     /// before the dialog opened.
     control: Option<egui::Id>,
     pane: Option<PaneId>,
-    /// A dialog is up, or egui still has a closed one in front.
+    /// A dialog or the palette is up, or egui still has a closed dialog in front.
     covered: bool,
 }
 
@@ -212,8 +218,8 @@ pub(super) fn settle_window_dialogs(ctx: &egui::Context) {
 }
 
 impl App {
-    /// Gives the keyboard back to the control that had it before a dialog opened, once the
-    /// dialog has closed. Called as a window's frame starts, before anything is drawn in it.
+    /// Gives the keyboard back to the control that had it before a dialog or the palette
+    /// opened, once it has closed. Called as a window's frame starts, before anything is drawn in it.
     ///
     /// The keyboard stays where the dialog's answer put it: on another control, or in a
     /// terminal that has come to the front.
@@ -223,7 +229,7 @@ impl App {
         let pane = self.focused_pane();
         let focused = ctx.memory(|m| m.focused());
         let on_terminal = self.terminal_has_keyboard(ctx);
-        // Menus and the palette only pass the keyboard on to a dialog they open. The settings
+        // What a menu or the palette has focused is not what to go back to. The settings
         // sheet gives the keyboard back itself.
         let passing =
             self.menu_keys_active() || self.palette.is_some() || egui::Popup::is_any_open(ctx);
@@ -988,6 +994,7 @@ impl App {
         // was typed with.
         let held_enter = std::mem::take(&mut self.palette_enter_pending);
         let connections_only = self.palette_connections_only;
+        cover_window(ctx);
         let items = if connections_only {
             self.connection_items()
         } else {
