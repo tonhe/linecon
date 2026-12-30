@@ -389,6 +389,24 @@ pub fn import_file(path: &std::path::Path) -> Result<Theme, String> {
     }
 }
 
+/// Saves a copy of a scheme file in the themes folder.
+pub fn copy_to_dir(path: &std::path::Path, dir: &std::path::Path) -> Result<(), String> {
+    std::fs::create_dir_all(dir).map_err(|e| e.to_string())?;
+    let Some(file_name) = path.file_name() else {
+        return Ok(());
+    };
+    let copy = dir.join(file_name);
+    // `path` can be the saved copy itself, or a link to it, and copying a file onto itself
+    // empties it.
+    let data = std::fs::read(path).map_err(|e| e.to_string())?;
+    if std::fs::read(&copy).is_ok_and(|saved| saved == data) {
+        return Ok(());
+    }
+    std::fs::copy(path, &copy)
+        .map(|_| ())
+        .map_err(|e| e.to_string())
+}
+
 /// Loads every scheme saved in the themes folder, skipping unreadable files.
 pub fn load_dir(dir: &std::path::Path) -> Vec<Theme> {
     let Ok(entries) = std::fs::read_dir(dir) else {
@@ -686,5 +704,26 @@ mod tests {
         assert_eq!(theme.background, Rgb8(0, 0, 128));
         assert_eq!(theme.cursor, theme.foreground);
         assert!(import_iterm2("x", b"not a plist").is_err());
+    }
+
+    #[test]
+    #[cfg(unix)]
+    fn copying_a_link_to_the_saved_file_keeps_the_file() {
+        let dir = std::env::temp_dir().join(format!("linecon-theme-link-{}", std::process::id()));
+        let themes = dir.join("themes");
+        std::fs::create_dir_all(&themes).unwrap();
+        let saved = themes.join("Campbell.json");
+        std::fs::write(&saved, "a scheme").unwrap();
+        let link = dir.join("Campbell.json");
+        let _ = std::fs::remove_file(&link);
+        std::os::unix::fs::symlink(&saved, &link).unwrap();
+        copy_to_dir(&link, &themes).unwrap();
+        assert_eq!(std::fs::read_to_string(&saved).unwrap(), "a scheme");
+        // A different file of that name still replaces it.
+        std::fs::remove_file(&link).unwrap();
+        std::fs::write(&link, "another").unwrap();
+        copy_to_dir(&link, &themes).unwrap();
+        assert_eq!(std::fs::read_to_string(&saved).unwrap(), "another");
+        std::fs::remove_dir_all(&dir).unwrap();
     }
 }
