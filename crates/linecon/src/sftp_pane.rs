@@ -1250,6 +1250,7 @@ mod tests {
                 known_types: Vec::new(),
                 changed: false,
                 forgotten: false,
+                unread: false,
             })
         };
         let mut pane = SftpPane::demo("/", Vec::new());
