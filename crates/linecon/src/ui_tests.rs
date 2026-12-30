@@ -23406,3 +23406,59 @@ fn long_file_browser_errors_leave_refresh_in_reach() {
     let button = h.get_by_label("Refresh").rect();
     assert!(button.bottom() <= 260.0, "{button:?}");
 }
+
+/// Every piece of drawn text that starts with `start`: where it is laid out, and the part of
+/// that which its clip lets through.
+fn drawn_text(h: &Harness<'static, App>, start: &str) -> Vec<(egui::Rect, egui::Rect)> {
+    h.output()
+        .shapes
+        .iter()
+        .filter_map(|clipped| match &clipped.shape {
+            egui::Shape::Text(text) if text.galley.text().starts_with(start) => {
+                let whole = text.visual_bounding_rect();
+                Some((whole, whole.intersect(clipped.clip_rect)))
+            }
+            _ => None,
+        })
+        .collect()
+}
+
+/// Nothing in the file browser draws over the Delete question, however little room is left.
+#[test]
+fn the_file_list_stays_clear_of_the_delete_question() {
+    let long = "c9300-universalk9.17.12.04a.SPA.very-long-image-name-that-goes-on-and-on.bin";
+    for height in [380.0, 420.0, 460.0, 500.0, 560.0, 640.0] {
+        let mut h = files_harness();
+        let entry = |name: &str| linecon_engine::sftp::DirEntry {
+            name: name.into(),
+            attrs: Default::default(),
+        };
+        let mut pane = crate::sftp_pane::SftpPane::demo(
+            "/home/netops",
+            vec![
+                entry("aaa.txt"),
+                entry("bbb.txt"),
+                entry("ccc.txt"),
+                entry(long),
+            ],
+        );
+        pane.confirm_delete = Some((long.into(), false));
+        h.state_mut().demo_files(pane);
+        h.set_size(egui::vec2(420.0, height));
+        h.run_steps(5);
+        let asked = drawn_text(&h, "Delete the file");
+        assert_eq!(asked.len(), 1, "{height}: {asked:?}");
+        let under = [
+            "aaa.txt", "bbb.txt", "ccc.txt", "Name", "Refresh", "Download",
+        ];
+        for name in under {
+            for (_, seen) in drawn_text(&h, name) {
+                assert!(
+                    !seen.is_positive() || !seen.intersects(asked[0].1),
+                    "{height}: {name} at {seen:?} over the question at {:?}",
+                    asked[0].0
+                );
+            }
+        }
+    }
+}
