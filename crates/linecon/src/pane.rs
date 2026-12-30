@@ -241,6 +241,16 @@ pub enum Pending {
     Cert(linecon_engine::tls::CertDecision),
 }
 
+/// What came of getting a key file ready.
+struct KeyResult {
+    path: String,
+    prepared: Prepared,
+    /// The passphrase that was tried, if there was one.
+    passphrase: Option<Zeroizing<String>>,
+    /// It was the one saved with the login.
+    from_saved: bool,
+}
+
 pub struct PaneShared {
     pub core: Mutex<TermCore>,
     pub status: Mutex<Status>,
@@ -281,6 +291,8 @@ pub struct PaneShared {
     saved_key_tried: AtomicBool,
     /// The key asked again after the saved passphrase was sent: it no longer opens it.
     pub(crate) saved_key_failed: AtomicBool,
+    /// A key file read on its own thread, waiting to be picked up.
+    key_done: Mutex<Option<(u64, KeyResult)>>,
     lookup_done: Mutex<Option<(u64, LookupResult)>>,
     /// A telnet over TLS connection made on its own thread, waiting to be picked up.
     dial_done: Mutex<Option<(u64, DialResult)>>,
@@ -330,6 +342,7 @@ impl PaneShared {
             key_candidate: Mutex::new(None),
             saved_key_tried: AtomicBool::new(false),
             saved_key_failed: AtomicBool::new(false),
+            key_done: Mutex::new(None),
             lookup_done: Mutex::new(None),
             dial_done: Mutex::new(None),
             wants_ssh1: AtomicBool::new(false),
@@ -412,6 +425,8 @@ pub struct Pane {
     starting_ssh1_fallback: bool,
     lookup_generation: u64,
     waiting_on_lookup: Option<(u64, Settings)>,
+    /// The connection to make once its key file is ready.
+    waiting_on_key: Option<(u64, Settings)>,
     /// The public key pin of the certificate the user just chose to trust, used for the one
     /// connection that follows so that exactly that certificate is the one accepted.
     trusted_pin: Option<String>,
@@ -450,6 +465,7 @@ impl Pane {
             starting_ssh1_fallback: false,
             lookup_generation: 0,
             waiting_on_lookup: None,
+            waiting_on_key: None,
             trusted_pin: None,
             look_up: system_look_up,
         };
@@ -485,6 +501,7 @@ impl Pane {
             starting_ssh1_fallback: false,
             lookup_generation: 0,
             waiting_on_lookup: None,
+            waiting_on_key: None,
             trusted_pin: None,
             look_up: system_look_up,
         }
@@ -514,13 +531,18 @@ impl Pane {
         self.shared.answered.lock().unwrap().clear();
         *self.shared.failure.lock().unwrap() = None;
 
-        let mut settings = self.spec.settings.clone();
-        if !self.use_converted_key(&mut settings) {
-            return;
+        self.lookup_generation += 1;
+        let settings = self.spec.settings.clone();
+        match settings.get("PublicKeyFile").map(str::to_string) {
+            Some(path) => self.prepare_key(path, settings),
+            None => self.connect_with(settings),
         }
+    }
+
+    /// The rest of `connect`, once the key file is ready or there is none.
+    fn connect_with(&mut self, mut settings: Settings) {
         let size = self.shared.core.lock().unwrap().size();
         settings.terminal_size(size.cols as u16, size.rows as u16);
-        self.lookup_generation += 1;
         // Telnet over TLS checks the certificate against the name that was typed, so the
         // name is not swapped for an address; the TLS dial looks it up on its own thread.
         let lookup = if settings.get("Protocol") == Some("telnets") {
@@ -692,33 +714,63 @@ impl Pane {
         };
     }
 
-    /// Points the settings at a key PuTTY can read. False if that has to wait for an answer,
-    /// or could not be done.
-    fn use_converted_key(&mut self, settings: &mut Settings) -> bool {
-        let Some(path) = settings.get("PublicKeyFile").map(str::to_string) else {
-            return true;
+    /// Gets the key file ready on a thread of its own, since it may be on a share that has
+    /// stopped answering. The result is picked up on the next tick.
+    fn prepare_key(&mut self, path: String, settings: Settings) {
+        let generation = self.lookup_generation;
+        self.waiting_on_key = Some((generation, settings));
+        let typed = self.shared.key_passphrase.lock().unwrap().clone();
+        // The one saved with the login, unless it has already failed.
+        let saved = if self.shared.saved_key_failed.load(Ordering::SeqCst) {
+            None
+        } else {
+            self.spec.key_passphrase.clone()
         };
-        let passphrase = self
-            .shared
-            .key_passphrase
-            .lock()
-            .unwrap()
-            .clone()
-            .or_else(|| crate::key_passphrases::recall(&path));
-        // Failing those, the one saved with the login, unless it has already failed.
-        let mut from_saved = false;
-        let passphrase = passphrase.or_else(|| {
-            if self.shared.saved_key_failed.load(Ordering::SeqCst) {
-                return None;
+        let shared = self.shared.clone();
+        let repaint = self.repaint.clone();
+        std::thread::spawn(move || {
+            let mut from_saved = false;
+            let passphrase = typed
+                .or_else(|| crate::key_passphrases::recall(&path))
+                .or_else(|| {
+                    let saved = saved.and_then(|lookup| lookup());
+                    from_saved = saved.is_some();
+                    saved
+                });
+            let prepared =
+                crate::openssh_keys::prepare(&path, passphrase.as_ref().map(|p| p.as_str()));
+            let mut done = shared.key_done.lock().unwrap();
+            // A slow read from an earlier connect must not replace a newer one's answer.
+            if done.as_ref().is_none_or(|(newest, _)| *newest < generation) {
+                *done = Some((
+                    generation,
+                    KeyResult {
+                        path,
+                        prepared,
+                        passphrase,
+                        from_saved,
+                    },
+                ));
             }
-            let saved = self
-                .spec
-                .key_passphrase
-                .as_ref()
-                .and_then(|lookup| lookup());
-            from_saved = saved.is_some();
-            saved
+            drop(done);
+            repaint();
         });
+    }
+
+    /// Picks up a key file that is ready: connects with it, asks for its passphrase, or says
+    /// what is wrong with it.
+    fn finish_key(&mut self) {
+        let Some((generation, result)) = self.shared.key_done.lock().unwrap().take() else {
+            return;
+        };
+        // A newer connect or a stop has moved on from this one.
+        if generation != self.lookup_generation {
+            return;
+        }
+        let Some((_, mut settings)) = self.waiting_on_key.take() else {
+            return;
+        };
+        let path = result.path;
         let ask = |error: Option<&str>| {
             self.shared.asking_for_key.store(true, Ordering::SeqCst);
             let host = settings.get("HostName").unwrap_or_default();
@@ -729,11 +781,11 @@ impl Pane {
                 error,
             )));
         };
-        match crate::openssh_keys::prepare(&path, passphrase.as_ref().map(|p| p.as_str())) {
-            Prepared::AsIs => true,
+        match result.prepared {
+            Prepared::AsIs => self.connect_with(settings),
             Prepared::Converted(out) => {
                 settings.set("PublicKeyFile", out.display().to_string());
-                if let Some(passphrase) = passphrase {
+                if let Some(passphrase) = result.passphrase {
                     // Kept for later tabs once this one connects.
                     self.shared
                         .key_candidate
@@ -741,16 +793,13 @@ impl Pane {
                         .unwrap()
                         .get_or_insert(passphrase);
                 }
-                true
+                self.connect_with(settings);
             }
-            Prepared::NeedsPassphrase => {
-                ask(None);
-                false
-            }
+            Prepared::NeedsPassphrase => ask(None),
             Prepared::WrongPassphrase => {
                 *self.shared.key_passphrase.lock().unwrap() = None;
                 crate::key_passphrases::forget(&path);
-                if from_saved {
+                if result.from_saved {
                     // The saved one is kept: the card says it failed and typing a new
                     // one replaces it.
                     self.shared.saved_key_failed.store(true, Ordering::SeqCst);
@@ -758,13 +807,11 @@ impl Pane {
                 } else {
                     ask(Some(KEY_PASSPHRASE_WRONG));
                 }
-                false
             }
             Prepared::Failed(reason) => {
                 *self.shared.status.lock().unwrap() = Status::Closed {
                     reason: Some(reason),
                 };
-                false
             }
         }
     }
@@ -965,6 +1012,7 @@ impl Pane {
         self.stop_pump();
         self.lookup_generation += 1;
         self.waiting_on_lookup = None;
+        self.waiting_on_key = None;
         self.reconnect_at = None;
         self.retry_stopped = true;
         *self.shared.pending.lock().unwrap() = None;
@@ -984,6 +1032,7 @@ impl Pane {
     /// Follow-up after a closure: fall back to SSH-1 if that is what the device
     /// needs, otherwise reconnect on a schedule if this session asked for that.
     pub fn tick_reconnect(&mut self) {
+        self.finish_key();
         self.finish_lookup();
         if self.shared.retry_with_key.swap(false, Ordering::SeqCst) {
             self.connect();
