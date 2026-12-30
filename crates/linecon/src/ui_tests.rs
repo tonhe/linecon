@@ -25153,3 +25153,55 @@ fn an_import_file_with_nothing_in_it_says_so_and_adds_nothing() {
     );
     std::fs::remove_file(&snippets).unwrap();
 }
+
+#[test]
+fn an_export_holding_only_settings_or_a_login_is_still_imported() {
+    let export = std::env::temp_dir().join(format!("linecon-only-{}.toml", std::process::id()));
+    let mut source = App::new(location());
+    source.config.settings.font_size = Some(19);
+    source.choose_export_path_for_test(&export);
+    source.export_sessions_for_test(false);
+    let mut h = harness(App::new(location()));
+    choose_import(&mut h, &export);
+    assert_eq!(h.state().error_for_test(), None);
+    assert!(matches!(
+        h.state().config.nodes.as_slice(),
+        [linecon_config::Node::Folder(f)] if f.settings.font_size == Some(19)
+    ));
+
+    let mut source = App::new(location());
+    let id = source.config.add_identity("ops", "ops");
+    source.config.settings.identity = Some(id);
+    source.choose_export_path_for_test(&export);
+    source.export_sessions_for_test(true);
+    let mut h = harness(App::new(location()));
+    choose_import(&mut h, &export);
+    assert_eq!(h.state().error_for_test(), None);
+    assert!(h
+        .state()
+        .config
+        .identities
+        .iter()
+        .any(|i| i.username == "ops"));
+    std::fs::remove_file(&export).unwrap();
+}
+
+#[test]
+fn an_export_holding_only_what_is_left_out_says_what_was_left_out() {
+    let export = std::env::temp_dir().join(format!("linecon-left-{}.toml", std::process::id()));
+    let mut source = App::new(location());
+    source.config.settings.port_forwards = Some(vec!["L8080:localhost:80".into()]);
+    source.choose_export_path_for_test(&export);
+    source.export_sessions_for_test(false);
+    let mut h = harness(App::new(location()));
+    choose_import(&mut h, &export);
+    let name = export.file_name().unwrap().to_string_lossy().into_owned();
+    assert_eq!(
+        h.state().error_for_test(),
+        Some(format!(
+            "Nothing to add from {name}. 1 port forward was left out: add it if you want it."
+        )),
+    );
+    assert!(top_folders(&h).is_empty());
+    std::fs::remove_file(&export).unwrap();
+}
