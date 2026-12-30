@@ -344,8 +344,8 @@ away from the thread the sessions share. The cost is up to a tenth more time on 
 
 PuTTY waits for the packets it has already read before reporting that the server closed, and nothing wakes it once they
 have been handled. With many sessions on one thread the close can be read first, and the session then looks connected
-for good. A close read before the server's version line was handled was lost as well. The fix has to live in PuTTY's SSH code,
-which keeps its state to itself, so it is the second listed patch.
+for good. A close read before the server's version line was handled was lost as well. The fix has to live in PuTTY's
+SSH code, which keeps its state to itself, so it is the second listed patch.
 
 ## 2026-12-29: Linux talks to the Secret Service without the keyring crate
 
