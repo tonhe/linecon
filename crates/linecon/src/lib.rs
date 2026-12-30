@@ -25,6 +25,7 @@ mod native_menu;
 mod notify;
 mod openssh_keys;
 mod pane;
+mod replace_file;
 mod serial_ports;
 mod session_log;
 mod sftp_pane;
@@ -40,6 +41,8 @@ mod ui_tests;
 mod update;
 #[cfg(feature = "update-test-feed")]
 mod update_test;
+#[cfg(any(not(target_os = "macos"), test))]
+mod window_place;
 #[cfg(windows)]
 mod windows_cli;
 
@@ -210,6 +213,7 @@ fn run_with_processor(
         .unwrap_or(5);
     // Drawn without a GPU there is one window only, so tabs cannot tear off.
     let mut app = app::App::new(location.clone());
+    app.set_winget_note(linecon_config::winget_note(location));
     app.set_multi_window(false);
     if let Some(what) = open {
         app.set_start_open(what);
@@ -228,7 +232,10 @@ fn run_with_processor(
 }
 
 fn run_window(smoke: Option<std::path::PathBuf>, open: Option<String>) -> i32 {
-    let location = linecon_config::ConfigLocation::detect();
+    let Some(location) = linecon_config::ConfigLocation::detect() else {
+        refuse_to_start(linecon_config::NO_USER_FOLDER, smoke.as_deref());
+        return 1;
+    };
     let error_log = location.dir.join("linecon-error.log");
     install_panic_report(error_log.clone(), smoke.clone());
     if let Some(file) = &smoke {
@@ -273,7 +280,9 @@ fn run_window(smoke: Option<std::path::PathBuf>, open: Option<String>) -> i32 {
                     smoke_progress(file, "window and graphics created, building the app");
                 }
                 let wake = cc.egui_ctx.clone();
+                let note = linecon_config::winget_note(&location);
                 let mut app = app::App::new(location);
+                app.set_winget_note(note);
                 native_menu::install(move || wake.request_repaint(), app.vault_uses_file());
                 #[cfg(target_os = "macos")]
                 click_times::watch(&cc.egui_ctx);
@@ -393,6 +402,18 @@ impl eframe::App for SmokeTest {
         );
         ctx.send_viewport_cmd(egui::ViewportCommand::RequestPaintWhileHidden);
         ctx.request_repaint();
+    }
+}
+
+/// Says why the program will not start, without writing a log: there is nowhere for one.
+fn refuse_to_start(message: &str, smoke: Option<&std::path::Path>) {
+    eprintln!("{message}");
+    if let Some(file) = smoke {
+        let _ = std::fs::write(file, format!("FAILED: {message}\n"));
+    }
+    #[cfg(windows)]
+    if smoke.is_none() {
+        message_box(message);
     }
 }
 

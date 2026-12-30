@@ -1,8 +1,9 @@
 #!/usr/bin/env python3
 """A real self-update between two locally built versions of linecon.
 
-Builds an old (0.0.1-alpha.1) and a new (0.0.1-alpha.2) test build, packages the new one under
-the release file names, signs its manifest with a key made for this run, serves it from
+Builds an old (0.0.1-alpha.1) and a new (0.1.0) test build, so the update is from an alpha to a
+stable release. The update-alpha case also builds 0.0.1-alpha.2, for an update from one alpha to
+the next. Packages the new one under the release file names, signs its manifest with a key made for this run, serves it from
 127.0.0.1, and has the old program update itself and start again as the new one. It also checks
 that a wrong key, a changed download and a new build that will not start are refused, with the
 old program left as it was.
@@ -18,6 +19,7 @@ accept, skip or later), with the test feed in its environment, prints PASS and F
 exits 0 when every check passed.
 
 usage: python3 tests/update/self_update.py [--case NAME]... [--keep] [--skip-build OLD NEW]
+                                 [--versions OLD NEW]
                                            [--window-driver SCRIPT]
 
 Prints one summary line, and the failing case's reports on failure. Exits 0 when every case
@@ -42,14 +44,16 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[2]
 OLD = "0.0.1-alpha.1"
-NEW = "0.0.1-alpha.2"
+NEW = "0.1.0"
+NEXT_ALPHA = "0.0.1-alpha.2"
+TARGET = ROOT / os.environ.get("CARGO_TARGET_DIR", "target")
 MARKER = "(update-test-feed)"
 UPDATE_WAIT = 300
 START_WAIT = 180
 EXIT_WAIT = 30
 WINDOWS = sys.platform == "win32"
 MACOS = sys.platform == "darwin"
-BASE_CASES = ["update", "update-pair", "update-window-only", "wrong-key", "bad-hash", "fails-trial"]
+BASE_CASES = ["update", "update-alpha", "update-pair", "update-window-only", "wrong-key", "bad-hash", "fails-trial"]
 WINDOWS_ONLY = {"update-pair", "update-window-only"}
 WINDOW_CASES = {"window-accept": "accept", "window-skip": "skip", "window-later": "later"}
 WINDOW_WAIT = 600
@@ -119,7 +123,7 @@ def build(version, dest):
     )
     dest.mkdir(parents=True)
     for name in program_names():
-        shutil.copy2(ROOT / "target" / "release" / name, dest / name)
+        shutil.copy2(TARGET / "release" / name, dest / name)
     check_build(dest, version)
 
 
@@ -194,10 +198,10 @@ def package(programs, dest):
             archive.addfile(info, data)
 
 
-def sign(dist, pem, env):
+def sign(dist, pem, env, version):
     """The real signing script, with the key in that one child's environment only."""
     child = dict(env, UPDATE_SIGNING_KEY=pem)
-    run(["sh", "packaging/sign-update.sh", str(dist), f"v{NEW}", "no"], "sign", env=child)
+    run(["sh", "packaging/sign-update.sh", str(dist), f"v{version}", "no"], "sign", env=child)
     for name in ("linecon-update.txt", "linecon-update.sig"):
         if not (dist / name).is_file():
             raise Failed("sign", f"the signing script wrote no {name}")
@@ -211,10 +215,12 @@ class Releases:
 
     def __init__(self):
         self.cases = {}
+        self.versions = {}
         self.requests = []
         self.lock = threading.Lock()
 
-    def add(self, case, dist):
+    def add(self, case, dist, version=None):
+        self.versions[case] = version or NEW
         self.cases[case] = {p.name: p.read_bytes() for p in sorted(dist.iterdir())}
 
     def strays(self, case):
@@ -251,8 +257,8 @@ def serve(releases):
                     [
                         {
                             "draft": False,
-                            "prerelease": True,
-                            "html_url": f"https://github.com/tonhe/linecon/releases/tag/v{NEW}",
+                            "prerelease": "-" in releases.versions[parts[0]],
+                            "html_url": f"https://github.com/tonhe/linecon/releases/tag/v{releases.versions[parts[0]]}",
                             "assets": [
                                 {"name": name, "browser_download_url": f"{base}/{name}"}
                                 for name in files
@@ -448,13 +454,13 @@ def failing_step(line):
     return "check"
 
 
-def updates(case, old, new, start, names):
-    """Starts `start` from the old programs `names`; each must become the new build."""
+def updates(case, old, new, start, names, version):
+    """Starts `start` from the old programs `names`; each must become the `version` build."""
     case.set_up(old, names)
     code, lines = case.run_update(start)
     if code != 0 or lines[-1:] != ["restart ok"]:
         case.fail(failing_step(lines[-1] if lines else ""), f"--test-update exited {code}")
-    expected = [f"started {OLD} {case.install / start}", f"check offered {NEW}", "install ok", "restart ok"]
+    expected = [f"started {OLD} {case.install / start}", f"check offered {version}", "install ok", "restart ok"]
     if lines != expected:
         case.fail("check", f"the update report was {lines}, not {expected}")
     if not wait_for(case.start_report.exists, START_WAIT):
@@ -471,8 +477,8 @@ def updates(case, old, new, start, names):
     for name in names:
         if sha256(case.install / name) != sha256(new / name):
             case.fail("swap", f"{name} is not the new build")
-    if report.get("version") != NEW:
-        case.fail("restart", f"the restarted program is version {report.get('version')}, not {NEW}")
+    if report.get("version") != version:
+        case.fail("restart", f"the restarted program is version {report.get('version')}, not {version}")
     if Path(report.get("path", "")).resolve() != (case.install / start).resolve():
         case.fail("restart", f"the restarted program is {report.get('path')}, not {case.install / start}")
     if report.get("old-left") != "no":
@@ -532,12 +538,16 @@ def refused(case, old, guard, line, message):
 
 
 def main():
+    global OLD, NEW
     parser = argparse.ArgumentParser(description=__doc__.split("\n\n")[0])
     parser.add_argument("--case", action="append", choices=ALL_CASES, help="run only this case")
     parser.add_argument("--window-driver", help="the script that clicks the update strip")
     parser.add_argument("--keep", action="store_true", help="keep the scratch folder")
     parser.add_argument("--skip-build", nargs=2, metavar=("OLD", "NEW"), help="use these builds")
+    parser.add_argument("--versions", nargs=2, metavar=("OLD", "NEW"), help="update from and to these")
     args = parser.parse_args()
+    if args.versions:
+        OLD, NEW = args.versions
 
     os_name, arch = "?", "?"
     started = []
@@ -553,6 +563,8 @@ def main():
             wanted = args.case
         else:
             wanted = BASE_CASES + (list(WINDOW_CASES) if WINDOWS or MACOS else [])
+            if args.versions:
+                wanted = [c for c in wanted if c != "update-alpha"]
         wanted = [c for c in wanted if WINDOWS or c not in WINDOWS_ONLY]
         if any(c in WINDOW_CASES for c in wanted) and not driver.is_file():
             raise Failed("setup", f"the window driver {driver} does not exist")
@@ -564,6 +576,9 @@ def main():
             old, new = scratch / "build" / "old", scratch / "build" / "new"
             build(OLD, old)
             build(NEW, new)
+        if "update-alpha" in wanted:
+            next_alpha = scratch / "build" / "next-alpha"
+            build(NEXT_ALPHA, next_alpha)
 
         env = tools()
         keys = scratch / "keys"
@@ -574,19 +589,20 @@ def main():
         releases = Releases()
         for name in wanted:
             dist = scratch / "dist" / name
+            version = NEXT_ALPHA if name == "update-alpha" else NEW
             if name == "fails-trial":
                 # The old build's own programs, named as the new version.
                 package(old, dist)
             else:
-                package(new, dist)
-            sign(dist, pem_b if name == "wrong-key" else pem_a, env)
+                package(next_alpha if name == "update-alpha" else new, dist)
+            sign(dist, pem_b if name == "wrong-key" else pem_a, env, version)
             if name == "bad-hash":
                 for asset in dist.iterdir():
                     if not asset.name.startswith("linecon-update."):
                         data = bytearray(asset.read_bytes())
                         data[len(data) // 2] ^= 0xFF
                         asset.write_bytes(bytes(data))
-            releases.add(name, dist)
+            releases.add(name, dist, version)
         server = serve(releases)
 
         for name in wanted:
@@ -596,11 +612,13 @@ def main():
             if name in WINDOW_CASES:
                 window_case(case, WINDOW_CASES[name], old, new, driver, program_names()[0] if not WINDOWS else "linecon.exe")
             elif name == "update":
-                updates(case, old, new, program_names()[0], program_names())
+                updates(case, old, new, program_names()[0], program_names(), NEW)
+            elif name == "update-alpha":
+                updates(case, old, next_alpha, program_names()[0], program_names(), NEXT_ALPHA)
             elif name == "update-pair":
-                updates(case, old, new, "linecon-cli.exe", ["linecon-cli.exe", "linecon.exe"])
+                updates(case, old, new, "linecon-cli.exe", ["linecon-cli.exe", "linecon.exe"], NEW)
             elif name == "update-window-only":
-                updates(case, old, new, "linecon.exe", ["linecon.exe"])
+                updates(case, old, new, "linecon.exe", ["linecon.exe"], NEW)
             elif name == "wrong-key":
                 refused(case, old, "verify", "check", "the update signature is not valid")
             elif name == "bad-hash":
