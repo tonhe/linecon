@@ -27303,7 +27303,7 @@ struct StuckFile {
     answered: std::sync::Arc<std::sync::atomic::AtomicBool>,
     gave_up: std::sync::Arc<std::sync::atomic::AtomicBool>,
     /// What was written to it.
-    text: std::sync::Arc<std::sync::Mutex<String>>,
+    text: std::sync::Arc<std::sync::Mutex<Vec<u8>>>,
 }
 
 #[cfg(unix)]
@@ -27335,9 +27335,16 @@ impl StuckFile {
                 Some(contents) => {
                     let _ = std::fs::write(&path, contents);
                 }
+                // The pipe stays open from the first write to the last. Closing it in between
+                // would throw away what the next export had already written. Each piece is kept
+                // as it comes, and `_open` keeps the end of one export from ending the reading.
                 None => {
-                    while let Ok(text) = std::fs::read_to_string(&path) {
-                        written.lock().unwrap().push_str(&text);
+                    use std::io::Read as _;
+                    let mut pipe = std::fs::File::open(&path).unwrap();
+                    let _open = std::fs::OpenOptions::new().write(true).open(&path).unwrap();
+                    let mut piece = [0; 4096];
+                    while let Ok(got @ 1..) = pipe.read(&mut piece) {
+                        written.lock().unwrap().extend_from_slice(&piece[..got]);
                     }
                 }
             }
@@ -27363,7 +27370,7 @@ impl StuckFile {
     }
 
     fn text(&self) -> String {
-        self.text.lock().unwrap().clone()
+        String::from_utf8_lossy(&self.text.lock().unwrap()).into_owned()
     }
 }
 
