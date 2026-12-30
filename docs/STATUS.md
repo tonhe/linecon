@@ -48,6 +48,7 @@
 - A letter, a 0 typed on its own, or a digit that would pass 65535 is not taken by the Port box, which keeps the number and the cursor where they were. Deleting always works: what is left stays as typed, leading zeros included, until the keyboard leaves the box (#945).
 - An empty Port field reads "22 (default)", or the port of the chosen protocol, so it is clear the default is in use (#116).
 - Opening a session from the sidebar, a menu or the editor puts the keyboard in its terminal; a prompt that comes first keeps it until it closes.
+- While a menu is open (a right click, the tab list, the sidebar's "+"), the keys stay out of the session. Esc closes the menu and the terminal has the keyboard again.
 - In the session list the telnet, serial or raw tag keeps clear of the "···" settings button, so it can be read on the hovered and selected row.
 - PuTTY shim and engine: SSH, Telnet, serial and raw through one event API.
 - Telnet over TLS, part 1: a `telnets` protocol value (default port 992), the `telnets://` quick-connect form and a `known_certs` file path.
