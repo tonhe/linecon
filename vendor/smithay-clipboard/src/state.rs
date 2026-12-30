@@ -4,6 +4,8 @@ use std::io::{Error, ErrorKind, Read, Result, Write};
 use std::mem;
 use std::os::unix::io::{AsRawFd, RawFd};
 use std::rc::Rc;
+use std::sync::Arc;
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::mpsc::Sender;
 
 use sctk::data_device_manager::data_device::{DataDevice, DataDeviceHandler};
@@ -38,11 +40,14 @@ use sctk::reexports::protocols::wp::primary_selection::zv1::client::{
 use wayland_backend::client::ObjectId;
 
 use crate::mime::{ALLOWED_MIME_TYPES, MimeType, normalize_to_lf};
+use crate::worker::Reply;
 
 pub struct State {
     pub primary_selection_manager_state: Option<PrimarySelectionManagerState>,
     pub data_device_manager_state: Option<DataDeviceManagerState>,
-    pub reply_tx: Sender<Result<String>>,
+    pub reply_tx: Sender<Reply>,
+    /// The load the caller is waiting for, or 0 for none.
+    wanted: Arc<AtomicU64>,
     pub exit: bool,
 
     registry_state: RegistryState,
@@ -68,7 +73,8 @@ impl State {
         globals: &GlobalList,
         queue_handle: &QueueHandle<Self>,
         loop_handle: LoopHandle<'static, Self>,
-        reply_tx: Sender<Result<String>>,
+        reply_tx: Sender<Reply>,
+        wanted: Arc<AtomicU64>,
     ) -> Option<Self> {
         // NOTE: while it's mutable, it's not part of the hash compute.
         #[allow(clippy::mutable_key_type)]
@@ -102,6 +108,7 @@ impl State {
             exit: false,
             seat_state,
             reply_tx,
+            wanted,
             seats,
         })
     }
@@ -142,7 +149,7 @@ impl State {
     }
 
     /// Load selection for the given target.
-    pub fn load_selection(&mut self, ty: SelectionTarget) -> Result<()> {
+    pub fn load_selection(&mut self, ty: SelectionTarget, load: u64) -> Result<()> {
         let latest = self
             .latest_seat
             .as_ref()
@@ -198,6 +205,11 @@ impl State {
         let _ = self.loop_handle.insert_source(read_pipe, move |_, file, state| {
             let file = unsafe { file.get_mut() };
             loop {
+                // The caller has given up on this load.
+                if state.wanted.load(Ordering::Acquire) != load {
+                    break PostAction::Remove;
+                }
+
                 match file.read(&mut reader_buffer) {
                     Ok(0) => {
                         let utf8 = String::from_utf8_lossy(&content);
@@ -219,13 +231,13 @@ impl State {
                             MimeType::Utf8String => content,
                         };
 
-                        let _ = state.reply_tx.send(Ok(content));
+                        let _ = state.reply_tx.send((load, Ok(content)));
                         break PostAction::Remove;
                     },
                     Ok(n) => content.extend_from_slice(&reader_buffer[..n]),
                     Err(err) if err.kind() == ErrorKind::WouldBlock => break PostAction::Continue,
                     Err(err) => {
-                        let _ = state.reply_tx.send(Err(err));
+                        let _ = state.reply_tx.send((load, Err(err)));
                         break PostAction::Remove;
                     },
                 };

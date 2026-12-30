@@ -347,3 +347,15 @@ secret-service crate directly, still pure Rust. macOS and Windows keep keyring 3
 
 Saved passwords keep the collection, attributes and content type that keyring gave them, so v0.0.1-alpha.40 and
 later versions read each other's. `tests/secret-service/run.sh` checks that against GNOME Keyring in a container.
+
+## 2026-12-30: The Wayland clipboard libraries are patched so a paste can't wait for ever
+
+On Wayland a paste reads from the program that owns the clipboard. smithay-clipboard 0.7.3 (text) and arboard 3.7.0
+(pictures) wait until that program answers, on the thread that draws every window, so one hung program froze all of
+linecon. linecon now builds both from copies of the released crates in `vendor/smithay-clipboard` and `vendor/arboard`,
+through `[patch.crates-io]`. The only change is a limit of 4 seconds, which arboard already has on X11. A paste that
+reaches it pastes nothing, and an answer that comes later is thrown away.
+
+No released version of either crate has a limit. Reading the clipboard on another thread inside linecon was the other
+choice. egui-winit reads it before linecon sees the key, so that would have meant a patched egui-winit instead. Drop
+each copy and its `[patch.crates-io]` entry when linecon moves to a release that has a limit.

@@ -1,4 +1,6 @@
 use std::io::{Error, Result};
+use std::sync::Arc;
+use std::sync::atomic::AtomicU64;
 use std::sync::mpsc::Sender;
 
 use sctk::reexports::calloop::channel::Channel;
@@ -9,18 +11,22 @@ use sctk::reexports::client::globals::registry_queue_init;
 
 use crate::state::{SelectionTarget, State};
 
+/// The number of a load and what it found.
+pub type Reply = (u64, Result<String>);
+
 /// Spawn a clipboard worker, which dispatches its own `EventQueue` and handles
 /// clipboard requests.
 pub fn spawn(
     name: String,
     display: Connection,
     rx_chan: Channel<Command>,
-    worker_replier: Sender<Result<String>>,
+    worker_replier: Sender<Reply>,
+    wanted: Arc<AtomicU64>,
 ) -> Option<std::thread::JoinHandle<()>> {
     std::thread::Builder::new()
         .name(name)
         .spawn(move || {
-            worker_impl(display, rx_chan, worker_replier);
+            worker_impl(display, rx_chan, worker_replier, wanted);
         })
         .ok()
 }
@@ -32,10 +38,10 @@ pub enum Command {
     Store(String),
     /// Store data to a primary selection.
     StorePrimary(String),
-    /// Load data from a clipboard.
-    Load,
-    /// Load primary selection.
-    LoadPrimary,
+    /// Load data from a clipboard, with the number of the load.
+    Load(u64),
+    /// Load primary selection, with the number of the load.
+    LoadPrimary(u64),
     /// Shutdown the worker.
     Exit,
 }
@@ -44,7 +50,8 @@ pub enum Command {
 fn worker_impl(
     connection: Connection,
     rx_chan: Channel<Command>,
-    reply_tx: Sender<Result<String>>,
+    reply_tx: Sender<Reply>,
+    wanted: Arc<AtomicU64>,
 ) {
     let (globals, event_queue) = match registry_queue_init(&connection) {
         Ok(data) => data,
@@ -54,8 +61,13 @@ fn worker_impl(
     let mut event_loop = EventLoop::<State>::try_new().unwrap();
     let loop_handle = event_loop.handle();
 
-    let mut state = match State::new(&globals, &event_queue.handle(), loop_handle.clone(), reply_tx)
-    {
+    let mut state = match State::new(
+        &globals,
+        &event_queue.handle(),
+        loop_handle.clone(),
+        reply_tx,
+        wanted,
+    ) {
         Some(state) => state,
         None => return,
     };
@@ -70,20 +82,20 @@ fn worker_impl(
                     Command::Store(contents) => {
                         state.store_selection(SelectionTarget::Clipboard, contents);
                     },
-                    Command::Load if state.data_device_manager_state.is_some() => {
-                        if let Err(err) = state.load_selection(SelectionTarget::Clipboard) {
-                            let _ = state.reply_tx.send(Err(err));
+                    Command::Load(load) if state.data_device_manager_state.is_some() => {
+                        if let Err(err) = state.load_selection(SelectionTarget::Clipboard, load) {
+                            let _ = state.reply_tx.send((load, Err(err)));
                         }
                     },
-                    Command::LoadPrimary if state.data_device_manager_state.is_some() => {
-                        if let Err(err) = state.load_selection(SelectionTarget::Primary) {
-                            let _ = state.reply_tx.send(Err(err));
+                    Command::LoadPrimary(load) if state.data_device_manager_state.is_some() => {
+                        if let Err(err) = state.load_selection(SelectionTarget::Primary, load) {
+                            let _ = state.reply_tx.send((load, Err(err)));
                         }
                     },
-                    Command::Load | Command::LoadPrimary => {
+                    Command::Load(load) | Command::LoadPrimary(load) => {
                         let _ = state
                             .reply_tx
-                            .send(Err(Error::other("requested selection is not supported")));
+                            .send((load, Err(Error::other("requested selection is not supported"))));
                     },
                     Command::Exit => state.exit = true,
                 }

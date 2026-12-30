@@ -2,6 +2,8 @@ use std::{
 	borrow::Cow,
 	io::Read,
 	path::{Path, PathBuf},
+	sync::mpsc::{self, RecvTimeoutError},
+	time::{Duration, Instant},
 };
 
 use wl_clipboard_rs::{
@@ -84,6 +86,50 @@ fn handle_paste_error(e: paste::Error) -> Error {
 	}
 }
 
+/// How long a read waits for the program that owns the clipboard, in total. The X11 side has the
+/// same limit.
+const READ_LIMIT: Duration = Duration::from_secs(4);
+
+/// Reads everything the owner of the clipboard writes to `pipe`, for `READ_LIMIT` at most. The
+/// reading is on its own thread, which ends by itself once the owner answers or goes away.
+fn read_with_limit(mut pipe: impl Read + Send + 'static) -> Result<Vec<u8>, Error> {
+	let deadline = Instant::now() + READ_LIMIT;
+	let (sender, chunks) = mpsc::channel();
+	std::thread::Builder::new()
+		.name("arboard-wayland-read".into())
+		.spawn(move || {
+			let mut chunk = vec![0; 64 * 1024];
+			loop {
+				let read = match pipe.read(&mut chunk) {
+					Err(e) if e.kind() == std::io::ErrorKind::Interrupted => continue,
+					read => read.map(|n| chunk[..n].to_vec()),
+				};
+				let last = !matches!(&read, Ok(data) if !data.is_empty());
+				// Sending fails once the caller has given up.
+				if sender.send(read).is_err() || last {
+					break;
+				}
+			}
+		})
+		.map_err(into_unknown)?;
+
+	let mut contents = vec![];
+	loop {
+		let left = deadline.saturating_duration_since(Instant::now());
+		match chunks.recv_timeout(left) {
+			Ok(Ok(data)) if data.is_empty() => return Ok(contents),
+			Ok(Ok(data)) => contents.extend_from_slice(&data),
+			Ok(Err(e)) => return Err(into_unknown(e)),
+			Err(RecvTimeoutError::Timeout) => {
+				return Err(Error::unknown("the program that owns the clipboard didn't answer"))
+			}
+			Err(RecvTimeoutError::Disconnected) => {
+				return Err(Error::unknown("the clipboard read stopped early"))
+			}
+		}
+	}
+}
+
 fn handle_clipboard_read<T, F: FnOnce(Vec<u8>) -> Result<T, Error>>(
 	selection: LinuxClipboardKind,
 	mime: paste::MimeType,
@@ -91,11 +137,7 @@ fn handle_clipboard_read<T, F: FnOnce(Vec<u8>) -> Result<T, Error>>(
 ) -> Result<T, Error> {
 	let result = get_contents(selection.try_into()?, Seat::Unspecified, mime);
 	match result {
-		Ok((mut pipe, _)) => {
-			let mut buffer = vec![];
-			pipe.read_to_end(&mut buffer).map_err(into_unknown)?;
-			into_requested_data(buffer)
-		}
+		Ok((pipe, _)) => into_requested_data(read_with_limit(pipe)?),
 		Err(PasteError::ClipboardEmpty) | Err(PasteError::NoMimeType) => {
 			Err(Error::ContentNotAvailable)
 		}
