@@ -439,6 +439,11 @@ mod tests {
             matches!(h.state().0, Stage::Ready(_))
         }
 
+        /// More than a pipe holds. macOS can leave a reader waiting for good when the other end
+        /// opens and closes before it has woken, so every answer is padded with this many blank
+        /// lines: writing them all takes a reader that is through its open.
+        const MORE_THAN_A_PIPE_HOLDS: usize = 256 * 1024;
+
         struct Drive {
             answer: mpsc::Sender<()>,
             gave_up: Arc<AtomicBool>,
@@ -452,6 +457,7 @@ mod tests {
                 let (answer, wait) = mpsc::channel::<()>();
                 let gave_up = Arc::new(AtomicBool::new(false));
                 let (file, late) = (file.to_path_buf(), gave_up.clone());
+                let contents = contents + &"\n".repeat(MORE_THAN_A_PIPE_HOLDS);
                 std::thread::spawn(move || {
                     if wait.recv_timeout(Duration::from_secs(10)).is_err() {
                         late.store(true, SeqCst);
