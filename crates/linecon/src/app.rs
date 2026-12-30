@@ -354,6 +354,26 @@ impl Layout {
         }
     }
 
+    /// The pane next to `target` among those that take over its space when it goes.
+    fn heir(&self, target: PaneId) -> Option<PaneId> {
+        let Layout::Split { a, b, .. } = self else {
+            return None;
+        };
+        let mut before = Vec::new();
+        a.panes(&mut before);
+        let mut after = Vec::new();
+        b.panes(&mut after);
+        if matches!(**a, Layout::Leaf(id) if id == target) {
+            after.first().copied()
+        } else if matches!(**b, Layout::Leaf(id) if id == target) {
+            before.last().copied()
+        } else if before.contains(&target) {
+            a.heir(target)
+        } else {
+            b.heir(target)
+        }
+    }
+
     /// Removes a pane, collapsing its parent. Returns false if this whole
     /// layout was that pane.
     fn remove(&mut self, target: PaneId) -> bool {
@@ -2199,12 +2219,11 @@ impl App {
                 let mut panes = Vec::new();
                 tab.layout.panes(&mut panes);
                 if panes.contains(&id) {
+                    let heir = tab.layout.heir(id);
                     if !tab.layout.remove(id) {
                         empty = Some((w, index));
                     } else if tab.focused == id {
-                        let mut left = Vec::new();
-                        tab.layout.panes(&mut left);
-                        tab.focused = left[0];
+                        tab.focused = heir.expect("a pane left in the split");
                     }
                 }
             }
