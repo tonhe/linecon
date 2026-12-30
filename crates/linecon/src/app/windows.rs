@@ -507,13 +507,12 @@ impl App {
         };
         let window = &mut self.windows[w];
         let tab = &mut window.tabs[t];
+        let heir = tab.layout.heir(pane);
         if !tab.layout.remove(pane) {
             return false;
         }
-        let mut left = Vec::new();
-        tab.layout.panes(&mut left);
         if tab.focused == pane {
-            tab.focused = left[0];
+            tab.focused = heir.expect("a pane left in the split");
         }
         if tab.zoomed == Some(pane) {
             tab.zoomed = None;

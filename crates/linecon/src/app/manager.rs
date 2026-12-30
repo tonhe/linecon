@@ -14,11 +14,17 @@ fn shown_id() -> egui::Id {
     egui::Id::unique("linecon-manager-shown")
 }
 
+/// The session manager's own window.
+pub(super) fn viewport_id() -> egui::ViewportId {
+    egui::ViewportId::from_hash_of("linecon-session-manager")
+}
+
 impl App {
     /// Closes the window and gives the keyboard back to the terminal in front.
     pub(super) fn close_manager(&mut self, ctx: &egui::Context) {
         self.manager_open = false;
         self.manager_search.clear();
+        self.focus_quick_connect = false;
         let window = &self.windows[self.front()];
         let pane = window.tabs.get(window.active_tab).map(|t| t.focused);
         let viewport = window.viewport();
@@ -80,7 +86,7 @@ impl App {
     /// Shows the window while it is open. Where a platform cannot open a second window, egui
     /// shows it inside the main one instead.
     pub(super) fn session_manager(&mut self, ctx: &egui::Context, chrome: &Chrome) {
-        let viewport = egui::ViewportId::from_hash_of("linecon-session-manager");
+        let viewport = viewport_id();
         let embedded_id = egui::Id::unique(viewport);
         if !self.manager_open {
             self.manager_wants_focus = true;
@@ -261,7 +267,7 @@ impl App {
                         search.request_focus();
                     }
                     // Asked for until the new window is really the one in front.
-                    if self.manager_wants_focus {
+                    if self.manager_wants_focus && !self.focus_quick_connect {
                         search.request_focus();
                         self.manager_wants_focus =
                             ui.input(|i| i.viewport().focused) == Some(false);
@@ -289,6 +295,12 @@ impl App {
                                     .max(40.0),
                             ),
                     );
+                    if self.focus_quick_connect {
+                        connect.request_focus();
+                        self.focus_quick_connect =
+                            ui.input(|i| i.viewport().focused) == Some(false);
+                        self.manager_wants_focus = false;
+                    }
                     let go = ui.button("Connect");
                     // The placeholder is not read out, so the box needs a name of its own.
                     ui.ctx()
@@ -330,6 +342,8 @@ impl App {
                 if query.is_empty() {
                     self.session_tree(ui, chrome, true);
                 } else {
+                    // No tree here to scroll, and left alone the sidebar would be held there.
+                    self.scroll_to_node = None;
                     self.search_results(ui, &query, chrome);
                 }
             });
