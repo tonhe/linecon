@@ -162,6 +162,18 @@ impl App {
         // Read first: the modal takes Escape for itself. A list that is open gets it instead.
         let list_open = egui::Popup::is_any_open(ctx);
         let escape = !list_open && ctx.input(|i| i.key_pressed(Key::Escape));
+        if escape {
+            super::inspector::keep_typed_number(ctx);
+        }
+        // Quitting: a box that saves when it loses the keyboard loses it now, while it can
+        // still be drawn.
+        if ctx.input(|i| i.viewport().close_requested()) {
+            ctx.memory_mut(|m| {
+                if let Some(held) = m.focused() {
+                    m.surrender_focus(held);
+                }
+            });
+        }
         // The sheet keeps its margin inside the part of the window below the menus.
         let screen = super::overlays::below_menus(ctx);
         let size = vec2(
@@ -171,6 +183,7 @@ impl App {
         let name_id = egui::Id::unique("linecon-settings-name");
         let mut close = None;
         let mut changed = false;
+        let mut picked_section = None;
         let frame = Frame::popup(&ctx.global_style())
             .fill(chrome.sidebar)
             .inner_margin(Margin::same(16));
@@ -277,7 +290,7 @@ impl App {
                             }
                             if item.clicked() {
                                 // The keyboard follows the click, so the arrows go on from there.
-                                self.settings_section = section;
+                                picked_section = Some(section);
                                 item.request_focus();
                             }
                         }
@@ -301,6 +314,12 @@ impl App {
                             self.settings_body(ui, target, &resolved, is_session, name_id, chrome);
                         follow_focus(ui, "settings");
                     });
+                // Only now, so a box that saves when it loses the keyboard is drawn once
+                // more and sees that it did.
+                if let Some(section) = picked_section {
+                    self.settings_section = section;
+                    ui.ctx().request_repaint();
+                }
                 if self.settings_wants_focus {
                     self.settings_wants_focus = false;
                     if is_session && self.settings_section == SettingsSection::Connection {

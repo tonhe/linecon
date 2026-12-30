@@ -1,5 +1,6 @@
 //! The palette and the questions that sit above everything else.
 
+use super::transfer::PendingImport;
 use super::*;
 
 /// What the palette says beside a theme: whether it is light or dark.
@@ -889,7 +890,11 @@ impl App {
     }
 
     pub(super) fn palette_overlay(&mut self, ctx: &egui::Context, chrome: &Chrome) {
+        // What the list last scrolled to show. It is forgotten while the palette is closed,
+        // however it was closed, so the next opening starts at its highlight.
+        let followed = egui::Id::unique("linecon-palette-followed");
         let Some((mut query, mut selected)) = self.palette.take() else {
+            ctx.data_mut(|d| d.remove::<(bool, String, usize)>(followed));
             self.palette_enter_pending = false;
             return;
         };
@@ -1004,6 +1009,10 @@ impl App {
                                 .iter()
                                 .any(|e| matches!(e, egui::Event::PointerMoved(_)))
                         });
+                        // The list follows the highlight only when the highlight, the text
+                        // or the kind of list changes, so the wheel can scroll it in between.
+                        let now = (connections_only, query.clone(), selected);
+                        let follow = ui.data(|d| d.get_temp(followed)) != Some(now);
                         egui::ScrollArea::vertical()
                             .max_height(list_height)
                             // Otherwise it starts at the size the last, shorter list left it.
@@ -1079,11 +1088,14 @@ impl App {
                                     if row.clicked() {
                                         chosen = Some(item.command.clone());
                                     }
-                                    if is_selected {
+                                    if is_selected && follow {
                                         row.scroll_to_me(None);
                                     }
                                 }
                             });
+                        ui.data_mut(|d| {
+                            d.insert_temp(followed, (connections_only, query.clone(), selected))
+                        });
                     });
             });
         // Any edit to the text puts the highlight back on the first match.
@@ -1505,13 +1517,14 @@ impl App {
 
     /// Asks what to do with sessions an earlier import of the same file already added.
     pub(super) fn import_again_overlay(&mut self, ctx: &egui::Context, chrome: &Chrome) {
-        let Some((result, existing)) = self.pending_import.front() else {
-            return;
+        let names: Vec<&str> = match self.pending_import.front() {
+            Some(PendingImport::Found(result, existing)) => existing
+                .iter()
+                .map(|&i| result.sessions[i].name.as_str())
+                .collect(),
+            Some(PendingImport::Export { here, .. }) => here.iter().map(String::as_str).collect(),
+            None => return,
         };
-        let names: Vec<&str> = existing
-            .iter()
-            .map(|&i| result.sessions[i].name.as_str())
-            .collect();
         let list = match names.as_slice() {
             [one] => format!("{one} is"),
             [a, b] => format!("{a} and {b} are"),
@@ -1552,8 +1565,25 @@ impl App {
         let Some(skip_existing) = decision else {
             return;
         };
-        let Some((mut result, existing)) = self.pending_import.pop_front() else {
-            return;
+        // What the files picked with this one did, and why one failed, stay up after the answer.
+        let earlier = self.error.take();
+        let done = self.info.take();
+        self.answer_pending_import(skip_existing);
+        let notices: Vec<String> = done.into_iter().chain(self.info.take()).collect();
+        self.info = transfer::join_notices(&notices);
+        if self.error.is_none() {
+            self.error = earlier;
+        }
+    }
+
+    fn answer_pending_import(&mut self, skip_existing: bool) {
+        let (mut result, existing) = match self.pending_import.pop_front() {
+            Some(PendingImport::Found(result, existing)) => (result, existing),
+            Some(PendingImport::Export { text, .. }) => {
+                self.answer_bundle(&text, skip_existing);
+                return;
+            }
+            None => return,
         };
         if skip_existing {
             let n = existing.len();
