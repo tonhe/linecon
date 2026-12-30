@@ -1462,7 +1462,7 @@ impl App {
                     }
                 });
                 // Dropping on empty space moves back to the top level.
-                let rest = ui.allocate_response(ui.available_size(), Sense::click());
+                let rest = ui.allocate_response(ui.available_size(), Sense::CLICK);
                 for space in [&below, &rest] {
                     if space.rect.height() > 6.0 && space.dnd_hover_payload::<Id>().is_some() {
                         ui.painter().rect_stroke(
