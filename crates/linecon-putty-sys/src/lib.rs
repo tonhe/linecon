@@ -43,6 +43,7 @@ pub struct lc_event {
     pub n_prompts: usize,
     pub prompt_text: *const *const c_char,
     pub prompt_echo: *const c_uchar,
+    pub question: c_int,
 }
 
 #[repr(C)]
@@ -107,7 +108,8 @@ extern "C" {
     pub fn lc_session_unthrottle(s: *mut lc_session, backlog: usize);
     pub fn lc_session_answer_prompt(s: *mut lc_session, answers: *const *const c_char, n: usize);
     pub fn lc_session_cancel_prompt(s: *mut lc_session);
-    pub fn lc_session_answer_hostkey(s: *mut lc_session, verdict: c_int);
+    pub fn lc_session_answer_hostkey(s: *mut lc_session, question: c_int, verdict: c_int) -> c_int;
+    pub fn lc_session_hostkey_saved(s: *mut lc_session, question: c_int);
     pub fn lc_session_answer_weak(s: *mut lc_session, accept: c_int);
     pub fn lc_session_close(s: *mut lc_session);
     pub fn lc_free_string(s: *mut c_char);

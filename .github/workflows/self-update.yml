@@ -45,7 +45,7 @@ jobs:
           fi
           base="origin/${BASE_REF:-main}"
           changed=$(git diff --name-only "$base...HEAD")
-          if printf '%s\n' "$changed" | grep -Eq '^(crates/linecon/src/(update|update_test|lib|windows_cli)\.rs|crates/linecon/src/app/updates\.rs|crates/[^/]+/build\.rs|(.*/)?Cargo\.toml|Cargo\.lock|packaging/|tests/update/|\.github/workflows/)'; then
+          if printf '%s\n' "$changed" | grep -Eq '^(crates/linecon/src/(update|update_test|lib|windows_cli)\.rs|crates/linecon/src/app/updates\.rs|crates/[^/]+/build\.rs|(.*/)?Cargo\.toml|Cargo\.lock|packaging/|tests/(update|desktop)/|\.github/workflows/)'; then
             echo "run=yes" >> "$GITHUB_OUTPUT"
           else
             echo "nothing here touches updates"

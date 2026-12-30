@@ -1,6 +1,6 @@
 //! Builds the vendored PuTTY with its own CMake build, then compiles the shim against the same
-//! configuration and links everything statically. The PuTTY sources are used as they are, but
-//! `shim/forward_lookup.cmake` renames a few of their calls on the way.
+//! configuration and links everything statically. `shim/forward_lookup.cmake` renames a few of
+//! PuTTY's calls on the way.
 use std::env;
 use std::path::{Path, PathBuf};
 
@@ -95,6 +95,10 @@ fn main() {
     println!(
         "cargo:rerun-if-changed={}",
         putty.join("LATEST.VER").display()
+    );
+    println!(
+        "cargo:rerun-if-changed={}",
+        manifest.join("../../vendor/patches").display()
     );
 
     // Building plink pulls in every static library the shim links against, and
