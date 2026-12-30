@@ -302,6 +302,41 @@ pub fn install_fonts(ctx: &egui::Context, term: Option<&crate::fonts::TermFaces>
     ctx.set_fonts(fonts);
 }
 
+/// A menu's items, scrolling where the window is too short to hold them all. The scroll
+/// follows the keyboard, and a menu opens at its top again.
+pub(crate) fn scrolling_menu<R>(ui: &mut egui::Ui, items: impl FnOnce(&mut egui::Ui) -> R) -> R {
+    let frame = ui.spacing().menu_margin.sum().y + 2.0 * ui.visuals().window_stroke.width;
+    let room = ui.ctx().content_rect().height() - frame;
+    // As tall as the window allows, also when the menu opens low in it and moves up to fit.
+    let mut area = egui::ScrollArea::vertical()
+        .max_height(room)
+        .min_scrolled_height(room);
+    let opening = ui.is_sizing_pass();
+    if opening {
+        area = area.vertical_scroll_offset(0.0);
+    }
+    area.show(ui, |ui| {
+        let out = items(ui);
+        let last = ui.scope_id().with("menu-focus");
+        if opening {
+            ui.data_mut(|d| d.remove::<egui::Id>(last));
+        }
+        let focused = ui
+            .memory(|m| m.focused())
+            .and_then(|id| ui.ctx().read_response(id))
+            .filter(|r| r.layer_id == ui.layer_id());
+        // Only as the keyboard moves, so that the mouse wheel is left alone.
+        if let Some(r) = focused {
+            if ui.data(|d| d.get_temp::<egui::Id>(last)) != Some(r.id) {
+                ui.data_mut(|d| d.insert_temp(last, r.id));
+                ui.scroll_to_rect(r.rect, None);
+            }
+        }
+        out
+    })
+    .inner
+}
+
 #[cfg(test)]
 mod main_button_tests {
     use super::*;

@@ -1,5 +1,6 @@
 //! Paints a terminal and routes input to it.
 
+use crate::style::scrolling_menu;
 use alacritty_terminal::grid::{Dimensions, Scroll};
 use alacritty_terminal::index::{Boundary, Column, Direction, Line, Point, Side};
 use alacritty_terminal::selection::{Selection, SelectionType};
@@ -1310,7 +1311,9 @@ fn handle_mouse(
     let chord_open = chord_since.is_some();
     if prefs.right_click == linecon_config::RightClick::Menu || chord_open {
         response.context_menu(|ui| {
-            output.menu_command = pane_menu(ui, &ctx, pane, prefs.in_split);
+            scrolling_menu(ui, |ui| {
+                output.menu_command = pane_menu(ui, &ctx, pane, prefs.in_split);
+            })
         });
         // The menu only counts as open from the pass after the click.
         if chord_since.is_some_and(|since| since < ctx.cumulative_pass_nr())

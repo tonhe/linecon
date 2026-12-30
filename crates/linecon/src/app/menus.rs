@@ -2,6 +2,7 @@
 //! native menu on Linux would need GTK, and the program has to stay a single portable file.
 
 use super::*;
+use crate::style::scrolling_menu;
 
 pub(super) const RELEASES: &str = "https://github.com/tonhe/linecon/releases";
 pub(super) const ISSUES: &str = "https://github.com/tonhe/linecon/issues";
@@ -558,53 +559,55 @@ impl App {
                 for &index in row {
                     let (title, entries) = &columns[index];
                     let shown = ui.menu_button(*title, |ui| {
-                        // Wide enough that a shortcut is pushed to the right edge, clear of its label.
-                        ui.set_min_width(260.0);
-                        let mut first = None;
-                        for entry in entries {
-                            match entry {
-                                None => {
-                                    ui.separator();
-                                }
-                                Some(entry) => {
-                                    let checked = self.menu_checked(&entry.command);
-                                    let enabled = self.menu_enabled(&entry.command);
-                                    let off = (entry.command == Command::MoveTabToNewWindow)
-                                        .then_some(tear_off_problem)
-                                        .flatten();
-                                    let mut response = check_row(ui, entry, checked, enabled);
-                                    if let Some(why) = off {
-                                        response = response.on_disabled_hover_text(why);
+                        scrolling_menu(ui, |ui| {
+                            // Wide enough that a shortcut is pushed to the right edge, clear of its label.
+                            ui.set_min_width(260.0);
+                            let mut first = None;
+                            for entry in entries {
+                                match entry {
+                                    None => {
+                                        ui.separator();
                                     }
-                                    if response.clicked() {
-                                        chosen = Some(entry.command.clone());
-                                        ui.close();
-                                    }
-                                    if enabled && first.is_none() {
-                                        first = Some(response);
+                                    Some(entry) => {
+                                        let checked = self.menu_checked(&entry.command);
+                                        let enabled = self.menu_enabled(&entry.command);
+                                        let off = (entry.command == Command::MoveTabToNewWindow)
+                                            .then_some(tear_off_problem)
+                                            .flatten();
+                                        let mut response = check_row(ui, entry, checked, enabled);
+                                        if let Some(why) = off {
+                                            response = response.on_disabled_hover_text(why);
+                                        }
+                                        if response.clicked() {
+                                            chosen = Some(entry.command.clone());
+                                            ui.close();
+                                        }
+                                        if enabled && first.is_none() {
+                                            first = Some(response);
+                                        }
                                     }
                                 }
                             }
-                        }
-                        if *title == "Window" && !targets.is_empty() {
-                            ui.menu_button("Move Tab to Window", |ui| {
-                                for (key, name) in &targets {
-                                    if ui.button(name).clicked() {
-                                        chosen = Some(Command::MoveTabToWindow(*key));
-                                        ui.close();
+                            if *title == "Window" && !targets.is_empty() {
+                                ui.menu_button("Move Tab to Window", |ui| {
+                                    for (key, name) in &targets {
+                                        if ui.button(name).clicked() {
+                                            chosen = Some(Command::MoveTabToWindow(*key));
+                                            ui.close();
+                                        }
                                     }
-                                }
-                            });
-                        }
-                        // Opened from the keyboard: its first item takes the keyboard once the
-                        // menu is really drawn (egui sizes a new popup invisibly first).
-                        if enter == Some(index) && !ui.is_sizing_pass() {
-                            match first {
-                                Some(first) if first.has_focus() => enter = None,
-                                Some(first) => first.request_focus(),
-                                None => enter = None,
+                                });
                             }
-                        }
+                            // Opened from the keyboard: its first item takes the keyboard once the
+                            // menu is really drawn (egui sizes a new popup invisibly first).
+                            if enter == Some(index) && !ui.is_sizing_pass() {
+                                match first {
+                                    Some(first) if first.has_focus() => enter = None,
+                                    Some(first) => first.request_focus(),
+                                    None => enter = None,
+                                }
+                            }
+                        })
                     });
                     let popup = egui::Popup::default_response_id(&shown.response);
                     // Enter on a focused title opens its menu: go on to the first item.

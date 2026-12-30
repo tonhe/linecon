@@ -1,6 +1,7 @@
 //! Tabs, splits and the panes in them.
 
 use super::*;
+use crate::style::scrolling_menu;
 use egui::{TextStyle, TextWrapMode, WidgetText};
 
 /// The search box of a pane. It has to be the same id every frame, or nothing can ask for
@@ -1121,6 +1122,7 @@ impl App {
                                         response
                                     };
                                     response.context_menu(|ui| {
+scrolling_menu(ui, |ui| {
                                         let mut pick = |ui: &mut Ui, label: &str, on: bool, a| {
                                             if ui
                                                 .add_enabled(on, egui::Button::new(label))
@@ -1189,7 +1191,8 @@ impl App {
                                                 }
                                             });
                                         }
-                                    });
+                                    })
+});
                                     if response.drag_started() {
                                         let grab = ui
                                             .input(|i| i.pointer.press_origin())
