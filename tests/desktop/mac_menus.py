@@ -537,6 +537,11 @@ def run_once(binary, steps):
     finally:
         app.kill()
         app.wait(10)
+        if "lldb" in run:
+            try:
+                run["lldb"].wait(60)
+            except subprocess.TimeoutExpired:
+                print("lldb is still running", flush=True)
         shutil.rmtree(home, ignore_errors=True)
 
 
@@ -549,15 +554,26 @@ def trace(pid):
         commands.append(f'breakpoint set -n "-[NSView {selector}]" -G true '
                         f'-C "expr -l objc -- (char *)object_getClassName((id)$rdi)" '
                         f'-C "register read rdi rdx" -C "bt 24"')
-    commands.append('breakpoint set -n objc_exception_throw -G true -C "po (id)$rdi" -C "bt 60"')
+    tree = 'expr -l objc -O -- [[NSApp windows] valueForKeyPath:@"contentView.superview._subtreeDescription"]'
+    commands.append('breakpoint set -n objc_exception_throw -G true -C "po (id)$rdi" -C "bt 60" '
+                    f"-C '{tree}'")
     commands += ["breakpoint list -b", "continue"]
     path = os.path.join(os.environ["RUNNER_TEMP"], "lldb.cmds")
     with open(path, "w", encoding="utf-8") as out:
         out.write("\n".join(commands) + "\n")
     with open(os.path.join(os.environ["RUNNER_TEMP"], "lldb.log"), "a", encoding="utf-8") as log:
-        subprocess.Popen(["sudo", "lldb", "--batch", "-p", str(pid), "-s", path],
-                         stdin=subprocess.DEVNULL, stdout=log, stderr=log)
+        run["lldb"] = subprocess.Popen(["sudo", "lldb", "--batch", "-p", str(pid), "-s", path,
+                                        "-k", "thread backtrace all", "-k", "quit"],
+                                       stdin=subprocess.DEVNULL, stdout=log, stderr=log)
     time.sleep(60)
+
+
+def alive(pid):
+    """The debugger is the program's parent once attached, so Popen.poll() sees no child
+    and reports exit 0. Ask for the process instead; lldb.log has how it ended."""
+    state = subprocess.run(["ps", "-o", "state=", "-p", str(pid)], capture_output=True,
+                           text=True).stdout.strip()
+    return bool(state) and not state.startswith("Z")
 
 
 def start(exe, steps):
@@ -579,6 +595,13 @@ def start(exe, steps):
     # Attached only once the window is up: attached during startup, the app left with 0.
     if os.environ.get("LINECON_DESKTOP_LLDB"):
         trace(app.pid)
+
+        def poll():
+            if not alive(app.pid):
+                app.returncode = -signal.SIGKILL  # not known here; see lldb.log
+            return app.returncode
+
+        app.poll = poll
         steps.check("the app is running under the debugger", app.poll() is None,
                     "the program running", f"it exited with {app.returncode}")
     return app
