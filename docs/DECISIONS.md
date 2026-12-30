@@ -457,3 +457,17 @@ that takes over after the server's version line was never told about an end that
 
 `shim/lost_end.c` wakes the one and tells the other, through three calls renamed in `ssh/ssh.c` by
 `shim/forward_lookup.cmake`. Patching the vendored sources was the other choice, and isn't needed.
+
+## 2026-12-30: Which SSH connections are opened again by themselves
+
+Auto-reconnect used to skip every SSH session that ended with an exit status, so that typing `exit` stayed closed.
+PuTTY also gives a status to a connection that was lost, so no SSH session ever came back by itself (#1095).
+
+The engine now says whether a connection was dropped. It was if the far end or the network closed it and none of these
+happened first: the remote command ended, the server closed the session (some do without a status), the server sent an
+SSH disconnect message, a login was tried and not yet accepted, or a host key or weak algorithm question was still
+open. A login cut off half way is never sent again by itself, because the server may have counted it as a failure and
+repeating it can lock the account.
+
+PuTTY tells the shim about an end by the far side directly. The start of a login, the end of the remote command and a
+disconnect message come from PuTTY's own event log and error text, which are fixed English in the vendored sources.

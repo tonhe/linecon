@@ -2549,6 +2549,7 @@ dependencies = [
  "pollster",
  "rcgen",
  "rfd",
+ "ring",
  "rustls",
  "serde",
  "serde_json",

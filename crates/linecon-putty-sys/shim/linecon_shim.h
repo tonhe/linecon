@@ -8,6 +8,7 @@
 #ifndef LINECON_SHIM_H
 #define LINECON_SHIM_H
 
+#include <stdbool.h>
 #include <stddef.h>
 #include <stdint.h>
 
@@ -48,7 +49,18 @@ typedef struct {
     const unsigned char *prompt_echo;
     /* LC_EV_HOSTKEY: which question this is, for the answer to name. */
     int question;
+    /* LC_EV_CLOSED, SSH only: the connection was lost, and nobody ended it. */
+    int dropped;
 } lc_event;
+
+/* What PuTTY's event log has said about an SSH connection. */
+typedef struct {
+    bool login_open;       /* a login was tried, and not accepted yet */
+    bool exit_status_seen; /* the remote command is known to have ended */
+    bool jump_login_done;
+} lc_ssh_progress;
+
+void lc_follow_ssh_log(lc_ssh_progress *progress, const char *line);
 
 /* A key file or certificate, read into memory. Reading can take for ever, so it never happens
  * on the engine thread. */

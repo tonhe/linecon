@@ -29,6 +29,15 @@ pub const LC_SPECIAL_EOF: c_int = 2;
 pub const LC_SPECIAL_PING: c_int = 3;
 pub const LC_SPECIAL_REKEY: c_int = 4;
 
+/// What PuTTY's event log has said about an SSH connection.
+#[repr(C)]
+#[derive(Debug, Default, PartialEq)]
+pub struct lc_ssh_progress {
+    pub login_open: bool,
+    pub exit_status_seen: bool,
+    pub jump_login_done: bool,
+}
+
 #[repr(C)]
 pub struct lc_event {
     pub kind: c_int,
@@ -44,6 +53,7 @@ pub struct lc_event {
     pub prompt_text: *const *const c_char,
     pub prompt_echo: *const c_uchar,
     pub question: c_int,
+    pub dropped: c_int,
 }
 
 #[repr(C)]
@@ -134,5 +144,6 @@ extern "C" {
     pub fn lc_session_hostkey_saved(s: *mut lc_session, question: c_int);
     pub fn lc_session_answer_weak(s: *mut lc_session, accept: c_int);
     pub fn lc_session_close(s: *mut lc_session);
+    pub fn lc_follow_ssh_log(progress: *mut lc_ssh_progress, line: *const c_char);
     pub fn lc_free_string(s: *mut c_char);
 }

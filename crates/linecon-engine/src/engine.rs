@@ -43,8 +43,12 @@ pub enum Event {
     /// The connection failed; `Closed` follows.
     Fatal(String),
     Closed {
+        /// PuTTY also gives an SSH connection that failed one, 128.
         exit_code: Option<i32>,
         reason: Option<String>,
+        /// SSH only: the network or the server went away after the login. Not set when the
+        /// remote command ended, the server said goodbye, or the user or PuTTY gave up.
+        dropped: bool,
     },
 }
 
@@ -285,6 +289,7 @@ unsafe extern "C" fn on_event(ev: *const sys::lc_event) -> usize {
             // PuTTY reports INT_MAX for a connection lost with no exit status.
             exit_code: (ev.arg >= 0 && ev.arg != i32::MAX).then_some(ev.arg),
             reason: opt_string(ev.text),
+            dropped: ev.dropped != 0,
         },
         _ => return 0,
     };

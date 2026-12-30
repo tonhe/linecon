@@ -646,7 +646,9 @@ fn connect(settings: &Settings, policy: &AlgorithmPolicy) -> i32 {
             Ok(Event::Fatal(reason)) => {
                 failure.get_or_insert(reason);
             }
-            Ok(Event::Closed { exit_code, reason }) => {
+            Ok(Event::Closed {
+                exit_code, reason, ..
+            }) => {
                 let reason = failure.take().or(reason);
                 if let Some(reason) = &reason {
                     if negotiation::should_fall_back_to_ssh1(reason, &policy) {

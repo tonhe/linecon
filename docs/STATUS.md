@@ -140,7 +140,7 @@
   A file dropped on the window is refused over 32 MB unread, as File > Import does.
   Importing a file again asks before adding sessions that are already there (same name, address and user): Skip existing is the default, Import as copies puts them in a numbered folder, and nothing is changed or deleted. A linecon0 session export asks the same way (#1012).
 
-- The legacy toggle now reaches SSH-1-only devices by itself. Auto-reconnect retries real drops only.
+- The legacy toggle now reaches SSH-1-only devices by itself. Auto-reconnect retries real drops only: the network or the server went away. It doesn't after `exit`, a server that says goodbye (some do for an idle timeout or an admin's kick), a login the server hasn't accepted, or a host key question (#1095).
 - While a session counts down to reconnect, "Stop retrying" on the card ends the countdown and leaves the tab and its scrollback open. Reconnect turns retrying back on for that tab.
 - Enter in a disconnected pane, or one that failed to connect, does what its Reconnect or Try again button does, and the pane says so. A connected session gets Enter as before. A disconnected pane that is broadcasting to connected ones leaves Enter to them (#770).
 - Broadcast leaves out a session that is still connecting, so typing, pastes and snippets are not held and run on it after login. Snippets also leave out a session at a password or host key question. A paste with a line delay stops for a session that reconnects partway.
