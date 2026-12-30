@@ -22267,6 +22267,47 @@ fn the_palette_fits_a_small_window() {
 
 /// The algorithm failure card fits a small window with the sidebar showing: its text
 /// stays inside and its buttons are whole (#182).
+/// The failure card takes the keyboard from its dead terminal, like the other questions.
+/// Its buttons could only be reached with a mouse.
+#[test]
+fn the_failure_card_is_answered_from_the_keyboard() {
+    let mut s = sample();
+    s.app.add_demo_tab("core-sw1", Some(s.core_sw), b"");
+    let mut h = harness(s.app);
+    h.run_steps(3);
+    h.state_mut().demo_failure(failure());
+    h.run_steps(60);
+    assert!(
+        has_keyboard(&h, "Close"),
+        "Close does not have the keyboard"
+    );
+    h.key_press(egui::Key::Tab);
+    h.run_steps(3);
+    assert!(has_keyboard(&h, "Allow for this session and retry"));
+    h.key_press(egui::Key::Escape);
+    h.run_steps(3);
+    assert!(h.query_by_label("Could not agree on algorithms").is_none());
+}
+
+#[test]
+fn the_failure_card_leaves_a_field_and_its_escape_alone() {
+    let mut s = sample();
+    s.app.add_demo_tab("core-sw1", Some(s.core_sw), b"");
+    let mut h = harness(s.app);
+    h.run_steps(3);
+    h.state_mut().open_search_for_test();
+    h.run_steps(3);
+    h.get_by_label("Search scrollback").focus();
+    h.run_steps(2);
+    let field = h.ctx.memory(|m| m.focused()).expect("the find bar has it");
+    h.state_mut().demo_failure(failure());
+    h.run_steps(3);
+    assert_eq!(h.ctx.memory(|m| m.focused()), Some(field));
+    h.key_press(egui::Key::Escape);
+    h.run_steps(3);
+    assert!(h.query_by_label("Could not agree on algorithms").is_some());
+}
+
 #[test]
 fn the_failure_card_fits_a_small_window() {
     let mut s = sample();
