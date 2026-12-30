@@ -23383,3 +23383,26 @@ fn nothing_is_drawn_over_the_transfer_progress_text() {
         }
     }
 }
+
+/// Long warnings in the smallest window can be scrolled past to reach the buttons.
+#[test]
+fn long_file_browser_errors_leave_refresh_in_reach() {
+    let long = "c9300-universalk9.17.12.04a.SPA.very-long-image-name-that-goes-on-and-on.bin";
+    let mut h = files_harness();
+    let pane = crate::sftp_pane::SftpPane::demo("/home/netops", Vec::new());
+    {
+        let mut s = pane.state.lock().unwrap();
+        s.incomplete = vec![(
+            format!("/flash/{long}"),
+            format!("{long} is only partly written on the device. Delete it or upload it again."),
+        )];
+        s.error = Some(format!("/flash/{long}: No space left on device"));
+    }
+    h.state_mut().demo_files(pane);
+    h.set_size(egui::vec2(420.0, 260.0));
+    h.run_steps(4);
+    h.get_by_label("Refresh").scroll_to_me();
+    h.run_steps(6);
+    let button = h.get_by_label("Refresh").rect();
+    assert!(button.bottom() <= 260.0, "{button:?}");
+}
