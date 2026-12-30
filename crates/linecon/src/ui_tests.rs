@@ -6610,6 +6610,71 @@ fn a_host_key_question_does_not_take_a_field_from_the_user() {
     assert!(!has_keyboard(&h, "Trust and remember"));
 }
 
+/// Escape cancels a question only when the keyboard is on that question or its own pane.
+#[test]
+fn escape_in_the_other_pane_leaves_a_host_key_question() {
+    let mut s = sample();
+    s.app.add_demo_tab("core-sw1", Some(s.core_sw), b"");
+    s.app.split_demo(b"");
+    s.app
+        .demo_pending(Pending::HostKey(host_key_prompt(Vec::new(), false)));
+    let mut h = harness(s.app);
+    h.run_steps(3);
+    let (panes, asking) = h.state().window_panes_for_test(0).remove(0);
+    let other = panes.into_iter().find(|p| *p != asking).unwrap();
+    let terminal = h.state().terminal_rect_for_test(&h.ctx, other).unwrap();
+    // Near the foot of the pane, below any card.
+    let at = terminal.center_bottom() - egui::vec2(0.0, 12.0);
+    h.hover_at(at);
+    h.run_steps(1);
+    for pressed in [true, false] {
+        h.input_mut().events.push(egui::Event::PointerButton {
+            pos: at,
+            button: egui::PointerButton::Primary,
+            pressed,
+            modifiers: egui::Modifiers::NONE,
+        });
+        h.step();
+    }
+    h.run_steps(2);
+    assert!(h.state().keyboard_on_terminal_for_test(&h.ctx));
+    h.key_press(egui::Key::Escape);
+    h.run_steps(2);
+    assert!(h.query_by_label("Trust and remember").is_some());
+}
+
+#[test]
+fn escape_in_a_field_outside_a_password_prompt_leaves_it() {
+    let mut s = sample();
+    s.app.add_demo_tab("core-sw1", Some(s.core_sw), b"");
+    let mut h = harness(s.app);
+    h.run_steps(3);
+    h.state_mut().open_search_for_test();
+    h.run_steps(3);
+    h.get_by_label("Search scrollback").focus();
+    h.run_steps(2);
+    let field = h.ctx.memory(|m| m.focused()).expect("the find bar has it");
+    h.state_mut().demo_pending(Pending::Prompt(Prompt {
+        name: Some("SSH password".into()),
+        instruction: None,
+        from_server: false,
+        error: None,
+        fields: vec![PromptField {
+            text: "admin@10.20.0.2's password: ".into(),
+            echo: false,
+            hover: None,
+        }],
+    }));
+    h.run_steps(2);
+    assert_eq!(h.ctx.memory(|m| m.focused()), Some(field));
+    h.key_press(egui::Key::Escape);
+    h.run_steps(2);
+    assert!(
+        h.query_by_label("Cancel").is_some(),
+        "the prompt is still up"
+    );
+}
+
 #[test]
 fn only_a_host_with_nothing_remembered_counts_as_new() {
     assert!(host_key_prompt(Vec::new(), false).is_new_host());
