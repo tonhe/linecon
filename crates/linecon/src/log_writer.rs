@@ -895,7 +895,6 @@ mod tests {
         });
         new.open(&options(&dir), false).unwrap();
         new.write(b"two\n", &GOING);
-        assert!(new.slow_in().is_some());
         wait("the wait is never said", || {
             said(&new, "waiting for its drive")
         });
@@ -911,6 +910,33 @@ mod tests {
             read(&dir),
             "== start\none\n== stop\n== start\ntwo\n== stop\n"
         );
+        fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn a_log_waiting_for_another_tab_knows_when_it_will_be_slow() {
+        let dir = temp("other-tab-slow-in");
+        let slow = Duration::from_secs(600);
+        let limits = || Limits {
+            slow,
+            ..Limits::default()
+        };
+        let old = writer(limits());
+        old.open(&options(&dir), false).unwrap();
+        idle(&old);
+        assert_eq!(old.slow_in(), None, "nothing is waiting");
+        let drive = gate::stall(&dir, Step::Close);
+        old.close();
+        assert!(drive.holds_someone());
+
+        let new = writer(limits());
+        new.open(&options(&dir), false).unwrap();
+        let left = new.slow_in().expect("it is waiting");
+        assert!(left <= slow);
+        drop(drive);
+        idle(&new);
+        new.close();
+        idle(&new);
         fs::remove_dir_all(dir).unwrap();
     }
 
