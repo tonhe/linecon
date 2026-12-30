@@ -535,7 +535,7 @@ impl App {
             }
             UpdateChoice::Restart => {
                 // The new copy reads the file as soon as it starts.
-                let saved = self.can_leave(overlays::Leave::Restart);
+                let saved = self.can_leave(Leave::Restart);
                 if saved {
                     self.restart_after_update(ctx);
                 }

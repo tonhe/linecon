@@ -97,6 +97,12 @@
   passphrase" on the login form removes it, as do changing the login's key file and deleting the login (#313).
   Forget pressed while saved passwords are locked asks for the passphrase and then removes the password or key
   passphrase. A key passphrase that no login uses any more is removed the next time saved passwords are unlocked.
+- The window keeps drawing, and other sessions carry on, while the keychain or the encrypted passwords file is slow to
+  answer. Passwords are saved and removed in the background, in the order asked for (#852).
+- Quitting, and restarting after an update, wait until the settings and saved passwords are stored. The window keeps
+  drawing meanwhile. After half a second a dialog says what linecon0 is waiting for and offers Cancel and Quit anyway.
+  Once linecon0 is stopping, it gives the disk and the password store about 10 seconds. Try again and Save a copy in
+  the "could not be saved" question run in the background too (#871).
 
 - Jump hosts through PuTTY's SSH proxy, with each hop's legacy settings, port forwards (local, remote,
   dynamic) and ssh-agent login, tested against the Docker server. Changed host keys block. New hosts can be trusted
@@ -119,7 +125,7 @@
 - A disconnected session is no longer counted or named in a broadcast paste. A paste made into a disconnected pane says so: it names how many other panes get it, or that it goes nowhere. A snippet run in a disconnected pane says it was not sent to it. (#818)
 - After "Stop retrying" the card says auto reconnect stopped for the tab, and its buttons wrap onto a second row in a narrow pane (#267, #268).
 - While the window is minimized or covered, sessions still reconnect, agent input still reaches its pane, changes are still saved and update checks still finish (#601).
-- Closing a minimized or covered window, from the taskbar for example, asks about connected sessions and unsaved settings like the window's own close button. The window opens again to show the question. (#1040)
+- Closing a minimized or covered window, from the taskbar for example, asks about connected sessions and unsaved settings like the window's own close button. The window opens again to show the question, or the dialog about a save that is taking long. (#1040)
 - On macOS the menu bar works while the window is minimized. Quit quits, and any other command opens the window and runs there. (#1041)
 - Edit has "Reset Terminal" (also in the palette and the terminal menu, Cmd+Option+R on a Mac, Ctrl+Shift+Alt+R elsewhere). It puts character sets, modes, colours, the cursor and tab stops back to the start and clears the screen, keeps the scrollback and sends nothing to the device (#702).
 - Telnet and raw sessions show a small "not encrypted" tag on their tab (and in the pane header of a split). Hovering it says everything on the session, passwords too, crosses the network in clear. It takes no terminal rows and changes no behaviour. SSH and serial show nothing new (#701).

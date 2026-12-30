@@ -4370,12 +4370,21 @@ fn ask_to_close_window(h: &mut Harness<'_, App>) {
     h.run_steps(3);
 }
 
+fn wait_for_the_unsaved_question(h: &mut Harness<'static, App>) {
+    step_until(h, "it asks about the unsaved settings", |h| {
+        h.state().unsaved_ask_pending_for_test()
+    });
+    // Drawn from the next frame on.
+    h.run_steps(2);
+}
+
 #[test]
 fn closing_the_window_asks_when_the_settings_could_not_be_saved() {
     let (app, _place) = app_that_cannot_save();
     let mut h = harness(app);
     h.run_steps(2);
     ask_to_close_window(&mut h);
+    wait_for_the_unsaved_question(&mut h);
     assert!(h.state().unsaved_ask_pending_for_test());
     assert!(!h.state().quitting_for_test());
     h.get_by_label_contains("could not be saved");
@@ -4392,6 +4401,9 @@ fn closing_the_window_does_not_ask_when_the_settings_are_saved() {
     let mut h = harness(app);
     h.run_steps(2);
     ask_to_close_window(&mut h);
+    step_until(&mut h, "it quits or asks", |h| {
+        !h.state().leaving_for_test()
+    });
     assert!(!h.state().unsaved_ask_pending_for_test());
 }
 
@@ -4406,6 +4418,7 @@ fn closing_the_window_asks_when_the_settings_file_could_not_be_read() {
     let mut h = harness(app);
     h.run_steps(2);
     ask_to_close_window(&mut h);
+    wait_for_the_unsaved_question(&mut h);
     assert!(h.state().unsaved_ask_pending_for_test());
     assert!(!h.state().quitting_for_test());
     h.get_by_label_contains("nothing from this run is saved");
@@ -4417,21 +4430,268 @@ fn the_unsaved_question_can_save_a_copy_and_try_again() {
     let mut h = harness(app);
     h.run_steps(2);
     ask_to_close_window(&mut h);
+    wait_for_the_unsaved_question(&mut h);
     assert!(h.state().unsaved_ask_pending_for_test());
     let copy = place.dir.join("copy.toml");
     h.state_mut().set_unsaved_copy_path_for_test(&copy);
     h.run_steps(2);
     h.get_by_label("Save a copy").click();
-    h.run_steps(3);
+    step_until(&mut h, "the copy is saved", |h| {
+        h.query_by_label_contains("Saved a copy to").is_some()
+    });
     assert!(std::fs::read_to_string(&copy).unwrap().contains("lab-sw9"));
     // The folder in the way is cleared, and trying again saves and leaves.
     std::fs::remove_dir_all(place.config_file()).unwrap();
     h.get_by_label("Try again").click();
-    h.run_steps(3);
-    assert!(h.state().quitting_for_test());
+    step_until(&mut h, "it quits once saved", |h| {
+        h.state().quitting_for_test()
+    });
     assert!(std::fs::read_to_string(place.config_file())
         .unwrap()
         .contains("lab-sw9"));
+}
+
+/// An app with a change waiting to be saved, whose settings file is on a drive that stopped
+/// answering.
+fn app_on_a_stalled_drive() -> (App, ConfigLocation, crate::session_log::gate::Gate) {
+    use crate::session_log::gate;
+    let place = location();
+    let mut app = App::new(place.clone());
+    app.config.add_folder(None, "lab-sw9");
+    app.mark_dirty_for_test();
+    let gate = gate::stall(&place.config_file(), gate::Step::Write);
+    (app, place, gate)
+}
+
+/// Runs something the window does, which must not wait for the drive.
+fn without_a_freeze(h: &mut Harness<'_, App>, act: impl FnOnce(&mut Harness<'_, App>)) {
+    let started = std::time::Instant::now();
+    act(h);
+    let took = started.elapsed();
+    assert!(
+        took < std::time::Duration::from_secs(5),
+        "froze for {took:?}"
+    );
+}
+
+fn saved_settings(place: &ConfigLocation) -> String {
+    std::fs::read_to_string(place.config_file()).unwrap_or_default()
+}
+
+#[test]
+fn quitting_keeps_the_window_drawing_while_the_settings_drive_does_not_answer() {
+    let (app, place, gate) = app_on_a_stalled_drive();
+    let mut h = harness(app);
+    without_a_freeze(&mut h, ask_to_close_window);
+    assert!(gate.holds_someone());
+    assert!(!h.state().quitting_for_test());
+    step_until(&mut h, "it says what it waits for", |h| {
+        h.query_by_label("Saving your changes").is_some()
+    });
+    h.get_by_label_contains("settings");
+    drop(gate);
+    step_until(&mut h, "it quits once saved", |h| {
+        h.state().quitting_for_test()
+    });
+    assert!(saved_settings(&place).contains("lab-sw9"));
+}
+
+#[test]
+fn a_quit_waiting_for_the_settings_drive_can_be_cancelled() {
+    let (app, place, gate) = app_on_a_stalled_drive();
+    let mut h = harness(app);
+    without_a_freeze(&mut h, ask_to_close_window);
+    step_until(&mut h, "the wait is shown", |h| {
+        h.query_by_label("Cancel").is_some()
+    });
+    h.get_by_label("Cancel").click();
+    h.run_steps(3);
+    assert!(h.query_by_label("Saving your changes").is_none());
+    drop(gate);
+    step_until(&mut h, "the change is saved", |_| {
+        saved_settings(&place).contains("lab-sw9")
+    });
+    h.run_steps(5);
+    assert!(!h.state().quitting_for_test(), "the quit was cancelled");
+}
+
+#[test]
+fn escape_cancels_a_quit_waiting_for_the_settings_drive() {
+    let (app, _place, gate) = app_on_a_stalled_drive();
+    let mut h = harness(app);
+    without_a_freeze(&mut h, ask_to_close_window);
+    step_until(&mut h, "the wait is shown", |h| {
+        h.query_by_label("Saving your changes").is_some()
+    });
+    h.key_press(egui::Key::Escape);
+    h.run_steps(3);
+    assert!(h.query_by_label("Saving your changes").is_none());
+    drop(gate);
+    h.run_steps(5);
+    assert!(!h.state().quitting_for_test());
+}
+
+#[test]
+fn quit_anyway_leaves_without_the_settings_drive() {
+    let (app, _place, gate) = app_on_a_stalled_drive();
+    let mut h = harness(app);
+    without_a_freeze(&mut h, ask_to_close_window);
+    step_until(&mut h, "the wait is shown", |h| {
+        h.query_by_label("Quit anyway").is_some()
+    });
+    h.get_by_label("Quit anyway").click();
+    h.run_steps(3);
+    assert!(h.state().quitting_for_test());
+    without_a_freeze(&mut h, |h| h.state_mut().finish_before_exit());
+    assert!(gate.holds_someone(), "the drive never answered");
+}
+
+/// The change is in a save that has not come back, so nothing is marked as unsaved.
+#[test]
+fn a_save_under_way_when_the_quit_starts_is_not_lost() {
+    let (mut app, place, gate) = app_on_a_stalled_drive();
+    app.save_now_or_retry_for_test();
+    assert!(gate.holds_someone());
+    let mut h = harness(app);
+    h.state_mut().quit_for_test();
+    h.run_steps(3);
+    assert!(
+        !h.state().quitting_for_test(),
+        "quit with a change that is not saved"
+    );
+    drop(gate);
+    step_until(&mut h, "it quits once saved", |h| {
+        h.state().quitting_for_test()
+    });
+    assert!(saved_settings(&place).contains("lab-sw9"));
+}
+
+/// A change made while the first save is under way is saved too before the quit.
+#[test]
+fn a_change_made_while_the_quit_waits_is_saved_as_well() {
+    let (app, place, gate) = app_on_a_stalled_drive();
+    let mut h = harness(app);
+    without_a_freeze(&mut h, ask_to_close_window);
+    assert!(gate.holds_someone());
+    h.state_mut().config.add_folder(None, "lab-sw10");
+    h.state_mut().mark_dirty_for_test();
+    h.run_steps(2);
+    drop(gate);
+    step_until(&mut h, "it quits once saved", |h| {
+        h.state().quitting_for_test()
+    });
+    assert!(saved_settings(&place).contains("lab-sw10"));
+}
+
+#[test]
+fn trying_again_and_saving_a_copy_do_not_wait_for_the_drive() {
+    use crate::session_log::gate;
+    let (app, place) = app_that_cannot_save();
+    let mut h = harness(app);
+    h.run_steps(2);
+    ask_to_close_window(&mut h);
+    wait_for_the_unsaved_question(&mut h);
+    let copy = place.dir.join("copy.toml");
+    h.state_mut().set_unsaved_copy_path_for_test(&copy);
+    h.run_steps(2);
+    let stalled = gate::stall(&copy, gate::Step::Write);
+    without_a_freeze(&mut h, |h| {
+        h.get_by_label("Save a copy").click();
+        h.run_steps(3);
+    });
+    assert!(stalled.holds_someone());
+    h.get_by_label_contains("Saving a copy to");
+    drop(stalled);
+    step_until(&mut h, "the copy is saved", |h| {
+        h.query_by_label_contains("Saved a copy to").is_some()
+    });
+    assert!(std::fs::read_to_string(&copy).unwrap().contains("lab-sw9"));
+
+    std::fs::remove_dir_all(place.config_file()).unwrap();
+    let stalled = gate::stall(&place.config_file(), gate::Step::Write);
+    without_a_freeze(&mut h, |h| {
+        h.get_by_label("Try again").click();
+        h.run_steps(3);
+    });
+    assert!(stalled.holds_someone());
+    assert!(!h.state().quitting_for_test());
+    drop(stalled);
+    step_until(&mut h, "it quits once saved", |h| {
+        h.state().quitting_for_test()
+    });
+    assert!(saved_settings(&place).contains("lab-sw9"));
+}
+
+#[test]
+fn a_quit_waiting_for_saved_passwords_says_so() {
+    let mut app = App::new(location());
+    let login = app.config.add_identity("ops", "netops");
+    let store = StallStore::default();
+    store.shut("set", "");
+    app.use_vault(Box::new(store.clone()));
+    app.save_secrets_in_background();
+    app.save_password_for_test(login, "newer");
+    store.wait_until_stuck();
+    let mut h = harness(app);
+    without_a_freeze(&mut h, ask_to_close_window);
+    step_until(&mut h, "it says what it waits for", |h| {
+        h.query_by_label("Saving your changes").is_some()
+    });
+    h.get_by_label_contains("saved passwords");
+    store.assert_still_stuck();
+    store.open();
+    step_until(&mut h, "it quits once saved", |h| {
+        h.state().quitting_for_test()
+    });
+    let saved = linecon_config::load(&h.state().config_file_for_test()).unwrap();
+    assert!(saved.identity(login).unwrap().has_password);
+}
+
+/// However the program is stopped, a drive that does not answer cannot hold it for ever.
+#[test]
+fn the_save_at_exit_gives_up_on_a_drive_that_does_not_answer() {
+    let (app, _place, gate) = app_on_a_stalled_drive();
+    let mut h = harness(app);
+    let limit = std::time::Duration::from_millis(500);
+    without_a_freeze(&mut h, |h| h.state_mut().quit_within_for_test(limit));
+    assert!(gate.holds_someone());
+}
+
+#[test]
+fn the_window_state_saved_at_exit_gives_up_on_a_drive_that_does_not_answer() {
+    use crate::session_log::gate;
+    let place = location();
+    let mut h = harness(App::new(place.clone()));
+    let state = place.dir.join("window-state.json");
+    let gate = gate::stall(&state, gate::Step::Write);
+    let limit = std::time::Duration::from_millis(500);
+    without_a_freeze(&mut h, |h| h.state_mut().quit_within_for_test(limit));
+    assert!(gate.holds_someone());
+}
+
+/// A store that never answers uses up the time to quit, and the settings are still saved.
+#[test]
+fn a_store_that_never_answers_does_not_cost_the_settings_their_save() {
+    let place = location();
+    let mut app = App::new(place.clone());
+    let login = app.config.add_identity("ops", "netops");
+    let store = StallStore::default();
+    store.shut("set", "");
+    app.use_vault(Box::new(store.clone()));
+    app.save_secrets_in_background();
+    app.save_password_for_test(login, "newer");
+    store.wait_until_stuck();
+    let slow = std::time::Duration::from_millis(300);
+    let _slow = crate::session_log::gate::slow(
+        &place.config_file(),
+        crate::session_log::gate::Step::Write,
+        slow,
+    );
+    app.config.add_folder(None, "lab-sw9");
+    app.mark_dirty_for_test();
+    app.quit_within_for_test(std::time::Duration::from_millis(200));
+    store.assert_still_stuck();
+    assert!(saved_settings(&place).contains("lab-sw9"));
 }
 
 /// An OpenSSH key asks for its passphrase through the same card as any other question.
@@ -7293,6 +7553,7 @@ fn quitting_asks_about_sessions_first_and_then_about_unsaved_settings() {
     assert!(!h.state().unsaved_ask_pending_for_test());
     h.get_by_label("Quit").click();
     h.run_steps(3);
+    wait_for_the_unsaved_question(&mut h);
     assert!(!h.state().close_ask_pending_for_test());
     assert!(h.state().unsaved_ask_pending_for_test());
     assert!(!h.state().quitting_for_test());
@@ -10986,6 +11247,39 @@ fn with_no_passphrase_yet_there_is_nothing_to_change() {
         .is_some_and(|i| i.contains("no passphrase yet")));
 }
 
+/// Types into the Change passphrase dialog: the current one, the new one, and the new one again.
+fn fill_change_passphrase(h: &mut Harness<'static, App>, texts: [&str; 3]) {
+    let labels = [
+        "Current passphrase",
+        "New passphrase",
+        "New passphrase again",
+    ];
+    for (label, text) in labels.into_iter().zip(texts) {
+        let field = h.get_by_role_and_label(egui::accesskit::Role::PasswordInput, label);
+        field.click();
+        h.run_steps(1);
+        let field = h.get_by_role_and_label(egui::accesskit::Role::PasswordInput, label);
+        field.type_text(text);
+        h.run_steps(1);
+    }
+}
+
+fn press_change_and_wait(h: &mut Harness<'static, App>) {
+    h.get_by_label("Change").click();
+    h.step();
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(30);
+    while h.state().change_passphrase_open_for_test() {
+        assert!(std::time::Instant::now() < deadline, "never finished");
+        assert!(
+            h.state().change_passphrase_error_for_test().is_none(),
+            "{:?}",
+            h.state().change_passphrase_error_for_test()
+        );
+        h.step();
+        std::thread::sleep(std::time::Duration::from_millis(20));
+    }
+}
+
 #[test]
 fn changing_the_passphrase_keeps_saved_passwords() {
     let place = location();
@@ -11002,23 +11296,7 @@ fn changing_the_passphrase_keeps_saved_passwords() {
     h.state_mut()
         .run_command_for_test(&ctx, crate::app::Command::ChangePassphrase);
     h.run_steps(2);
-    let fill = |h: &mut Harness<'static, App>, texts: [&str; 3]| {
-        for (label, text) in [
-            "Current passphrase",
-            "New passphrase",
-            "New passphrase again",
-        ]
-        .into_iter()
-        .zip(texts)
-        {
-            let field = h.get_by_role_and_label(egui::accesskit::Role::PasswordInput, label);
-            field.click();
-            h.run_steps(1);
-            let field = h.get_by_role_and_label(egui::accesskit::Role::PasswordInput, label);
-            field.type_text(text);
-            h.run_steps(1);
-        }
-    };
+    let fill = fill_change_passphrase;
 
     // The two new ones must match, and nothing is written until they do.
     let before = std::fs::read(&file).unwrap();
@@ -11036,19 +11314,7 @@ fn changing_the_passphrase_keeps_saved_passwords() {
     h.get_by_role_and_label(egui::accesskit::Role::PasswordInput, "New passphrase again")
         .type_text("new");
     h.run_steps(1);
-    h.get_by_label("Change").click();
-    h.step();
-    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(30);
-    while h.state().change_passphrase_open_for_test() {
-        assert!(std::time::Instant::now() < deadline, "never finished");
-        assert!(
-            h.state().change_passphrase_error_for_test().is_none(),
-            "{:?}",
-            h.state().change_passphrase_error_for_test()
-        );
-        h.step();
-        std::thread::sleep(std::time::Duration::from_millis(20));
-    }
+    press_change_and_wait(&mut h);
     assert!(h
         .state()
         .info_for_test()
@@ -17782,6 +18048,43 @@ fn changing_the_key_file_while_locked_removes_the_passphrase_after_unlock() {
         .is_none());
 }
 
+/// Changing the passphrase opens saved passwords too, so what was left to remove goes then. Left
+/// until the next unlock, it would take a key passphrase saved since (#865).
+#[test]
+fn a_key_passphrase_saved_after_changing_the_passphrase_outlives_the_next_unlock() {
+    let (mut h, ops) = login_form_harness(true, true, true);
+    h.get_by_label("Key file (.ppk or OpenSSH)").click();
+    h.run_steps(2);
+    h.get_by_label("Key file (.ppk or OpenSSH)").type_text("2");
+    h.run_steps(3);
+    let ctx = h.ctx.clone();
+    h.state_mut()
+        .run_command_for_test(&ctx, crate::app::Command::ChangePassphrase);
+    h.run_steps(2);
+    fill_change_passphrase(&mut h, ["right", "right", "right"]);
+    press_change_and_wait(&mut h);
+    assert!(!h.state().vault_locked_for_test(), "the vault did not open");
+    let key = ops_login(&h, ops).key_passphrase_secret_key();
+    let old_one_gone = h.state().vault_get(&key).is_none();
+
+    h.state_mut().save_key_passphrase_for_test(ops, "new kp");
+    h.run_steps(2);
+    assert!(ops_login(&h, ops).has_key_passphrase);
+    h.state_mut()
+        .run_command_for_test(&ctx, crate::app::Command::LockPasswords);
+    h.state_mut().open_unlock_for_test();
+    h.run_steps(2);
+    unlock_with_right(&mut h);
+    h.run_steps(2);
+    assert!(ops_login(&h, ops).has_key_passphrase);
+    assert_eq!(
+        h.state().vault_get(&key).as_deref(),
+        Some("new kp"),
+        "the saved key passphrase was removed"
+    );
+    assert!(old_one_gone, "the old key file's passphrase was kept");
+}
+
 #[test]
 fn forgetting_a_key_passphrase_while_locked_removes_it_after_unlock() {
     let (mut h, ops) = login_form_harness(true, true, true);
@@ -23884,6 +24187,396 @@ fn a_serial_port_that_would_not_open_offers_enter() {
     assert!(h.query_by_label("Press Enter to try again").is_some());
 }
 
+/// A system store that has stopped answering one kind of call for one key, as when it waits
+/// for the user to unlock it. Every other call works.
+#[derive(Clone, Default)]
+struct StallStore(std::sync::Arc<(std::sync::Mutex<Stalled>, std::sync::Condvar)>);
+
+#[derive(Default)]
+struct Stalled {
+    values: std::collections::HashMap<String, String>,
+    shut: Option<(&'static str, String)>,
+    waiting: usize,
+    /// A call was let go because it had waited so long. The caller held up the test.
+    gave_up: bool,
+}
+
+impl StallStore {
+    fn put(&self, key: &str, value: &str) {
+        let mut state = self.0 .0.lock().unwrap();
+        state.values.insert(key.to_string(), value.to_string());
+    }
+
+    fn value(&self, key: &str) -> Option<String> {
+        self.0 .0.lock().unwrap().values.get(key).cloned()
+    }
+
+    /// Stops answering this call for `key`, or for every key when it is empty.
+    fn shut(&self, call: &'static str, key: &str) {
+        self.0 .0.lock().unwrap().shut = Some((call, key.to_string()));
+    }
+
+    fn open(&self) {
+        self.0 .0.lock().unwrap().shut = None;
+        self.0 .1.notify_all();
+    }
+
+    fn wait_until_stuck(&self) {
+        crate::test_wait::wait_for(
+            std::time::Duration::from_secs(10),
+            &|| "the store was never asked".to_string(),
+            &|| {
+                let state = self.0 .0.lock().unwrap();
+                state.waiting > 0 || state.gave_up
+            },
+        );
+        self.assert_still_stuck();
+    }
+
+    fn assert_still_stuck(&self) {
+        let state = self.0 .0.lock().unwrap();
+        assert!(!state.gave_up, "the window waited for the store");
+        assert!(state.waiting > 0, "nothing is waiting for the store");
+    }
+
+    fn pass(&self, call: &str, key: &str) -> std::sync::MutexGuard<'_, Stalled> {
+        let mut state = self.0 .0.lock().unwrap();
+        state.waiting += 1;
+        let (mut state, waited) = self
+            .0
+             .1
+            .wait_timeout_while(state, std::time::Duration::from_secs(25), |s| {
+                s.shut
+                    .as_ref()
+                    .is_some_and(|(c, k)| *c == call && (k.is_empty() || k == key))
+            })
+            .unwrap();
+        state.waiting -= 1;
+        state.gave_up |= waited.timed_out();
+        state
+    }
+}
+
+impl linecon_config::secrets::SecretStore for StallStore {
+    fn get(
+        &self,
+        key: &str,
+    ) -> Result<Option<zeroize::Zeroizing<String>>, linecon_config::secrets::SecretError> {
+        let state = self.pass("get", key);
+        Ok(state.values.get(key).cloned().map(zeroize::Zeroizing::new))
+    }
+    fn set(&mut self, key: &str, value: &str) -> Result<(), linecon_config::secrets::SecretError> {
+        let mut state = self.pass("set", key);
+        state.values.insert(key.to_string(), value.to_string());
+        Ok(())
+    }
+    fn remove(&mut self, key: &str) -> Result<(), linecon_config::secrets::SecretError> {
+        self.pass("remove", key).values.remove(key);
+        Ok(())
+    }
+    fn another(&self) -> Option<Box<dyn linecon_config::secrets::SecretStore>> {
+        Some(Box::new(self.clone()))
+    }
+}
+
+/// The Logins form open on "ops", with this store in use and the login's keys.
+fn stall_harness(
+    password: bool,
+    key: bool,
+) -> (Harness<'static, App>, Id, StallStore, String, String) {
+    let (mut h, ops) = login_form_harness(password, key, false);
+    let login = ops_login(&h, ops);
+    let (password_key, phrase_key) = (login.secret_key(), login.key_passphrase_secret_key());
+    let store = StallStore::default();
+    if password {
+        store.put(&password_key, "pw");
+    }
+    if key {
+        store.put(&phrase_key, "kp");
+    }
+    h.state_mut().use_vault(Box::new(store.clone()));
+    h.state_mut().save_secrets_in_background();
+    (h, ops, store, password_key, phrase_key)
+}
+
+#[test]
+fn a_session_waiting_for_the_store_holds_up_neither_the_window_nor_another_session() {
+    let (mut h, ops, store, key, _) = stall_harness(true, false);
+    let other = h.state_mut().config.add_identity("other", "someone");
+    h.state_mut()
+        .config
+        .identity_mut(other)
+        .unwrap()
+        .has_password = true;
+    let other_key = h.state().config.identity(other).unwrap().secret_key();
+    store.put(&other_key, "theirs");
+    h.state_mut().config.settings.identity = Some(ops);
+    let first = h.state().password_lookup_for_test("netops");
+    h.state_mut().config.settings.identity = Some(other);
+    let second = h.state().password_lookup_for_test("someone");
+
+    store.shut("get", &key);
+    let asking = std::thread::spawn(move || first());
+    store.wait_until_stuck();
+    h.run_steps(3);
+    assert!(h.query_by_label("Forget").is_some(), "the form is drawn");
+    store.assert_still_stuck();
+    assert_eq!(second().unwrap().as_str(), "theirs");
+    store.assert_still_stuck();
+    store.open();
+    assert_eq!(asking.join().unwrap().unwrap().as_str(), "pw");
+}
+
+#[test]
+fn the_window_draws_while_a_password_is_saved() {
+    let mut s = sample();
+    let store = StallStore::default();
+    s.app.use_vault(Box::new(store.clone()));
+    s.app.save_secrets_in_background();
+    store.shut("set", "");
+    s.app.add_demo_tab("core-sw1", Some(s.core_sw), b"");
+    s.app.demo_remember(Some("netops"), Some("hunter2"));
+    let id = s.core_sw;
+    let login = move |app: &App| {
+        let session = app.config.resolve(id).unwrap();
+        session.identity(&app.config).unwrap().clone()
+    };
+    let mut h = harness(s.app);
+    h.run_steps(3);
+    store.wait_until_stuck();
+    h.run_steps(3);
+    store.assert_still_stuck();
+    assert!(!login(h.state()).has_password);
+    assert_eq!(h.state().info_for_test(), None, "not saved yet");
+
+    store.open();
+    step_until(&mut h, "the login is marked", |h| {
+        login(h.state()).has_password
+    });
+    assert_eq!(
+        store.value(&login(h.state()).secret_key()).as_deref(),
+        Some("hunter2")
+    );
+    assert_eq!(
+        h.state().info_for_test(),
+        Some("Saved the login for this session.")
+    );
+}
+
+#[test]
+fn a_session_finds_a_password_that_is_still_being_saved() {
+    let (mut h, ops, store, key, _) = stall_harness(true, false);
+    h.state_mut().config.settings.identity = Some(ops);
+    let lookup = h.state().password_lookup_for_test("netops");
+    store.shut("set", &key);
+    h.state_mut().save_password_for_test(ops, "newer");
+    store.wait_until_stuck();
+    assert_eq!(lookup().unwrap().as_str(), "newer");
+    store.assert_still_stuck();
+    store.open();
+    step_until(&mut h, "it is stored", |_| {
+        store.value(&key).as_deref() == Some("newer")
+    });
+}
+
+/// The login says it has a secret only once that is stored. A session opened before then
+/// signs in with it all the same, and does not ask for what was just saved.
+#[test]
+fn a_session_finds_a_first_password_that_is_still_being_saved() {
+    let (mut h, ops, store, key, _) = stall_harness(false, false);
+    h.state_mut().config.settings.identity = Some(ops);
+    store.shut("set", &key);
+    h.state_mut().save_password_for_test(ops, "hunter2");
+    store.wait_until_stuck();
+    let lookup = h.state().password_lookup_for_test("netops");
+    assert_eq!(lookup().unwrap().as_str(), "hunter2");
+    store.assert_still_stuck();
+    store.open();
+    step_until(&mut h, "it is stored", |h| ops_login(h, ops).has_password);
+    assert_eq!(lookup().unwrap().as_str(), "hunter2");
+}
+
+#[test]
+fn a_session_finds_a_first_key_passphrase_that_is_still_being_saved() {
+    let (mut h, ops, store, _, key) = stall_harness(false, false);
+    h.state_mut().config.settings.identity = Some(ops);
+    store.shut("set", &key);
+    h.state_mut()
+        .save_key_passphrase_for_test(ops, "opensesame");
+    store.wait_until_stuck();
+    let lookup = h.state().key_passphrase_lookup_for_test("netops");
+    assert_eq!(lookup().unwrap().as_str(), "opensesame");
+    store.assert_still_stuck();
+    store.open();
+    step_until(&mut h, "it is stored", |h| {
+        ops_login(h, ops).has_key_passphrase
+    });
+    assert_eq!(lookup().unwrap().as_str(), "opensesame");
+}
+
+#[test]
+fn the_window_draws_while_a_password_is_removed() {
+    let (mut h, ops, store, key, _) = stall_harness(true, false);
+    store.shut("remove", &key);
+    h.get_by_label("Forget").click();
+    h.run_steps(3);
+    store.wait_until_stuck();
+    h.run_steps(3);
+    store.assert_still_stuck();
+    store.open();
+    step_until(&mut h, "it is removed", |_| store.value(&key).is_none());
+    h.run_steps(2);
+    assert!(!ops_login(&h, ops).has_password);
+}
+
+#[test]
+fn a_password_forgotten_while_it_is_saved_stays_forgotten() {
+    let (mut h, ops, store, key, _) = stall_harness(true, false);
+    store.shut("set", &key);
+    h.state_mut().save_password_for_test(ops, "newer");
+    h.run_steps(2);
+    store.wait_until_stuck();
+    h.get_by_label("Forget").click();
+    h.run_steps(3);
+    store.assert_still_stuck();
+    store.open();
+    step_until(&mut h, "both are done", |h| {
+        !h.state().secrets_busy_for_test()
+    });
+    h.run_steps(2);
+    assert_eq!(store.value(&key), None);
+    assert!(!ops_login(&h, ops).has_password);
+}
+
+#[test]
+fn a_login_deleted_while_its_password_is_saved_leaves_nothing_behind() {
+    let (mut h, ops, store, key, _) = stall_harness(false, false);
+    store.shut("set", &key);
+    h.state_mut().save_password_for_test(ops, "newer");
+    h.run_steps(2);
+    store.wait_until_stuck();
+    h.state_mut().delete_login_for_test(ops);
+    h.run_steps(2);
+    store.assert_still_stuck();
+    store.open();
+    step_until(&mut h, "both are done", |h| {
+        !h.state().secrets_busy_for_test()
+    });
+    h.run_steps(2);
+    assert_eq!(store.value(&key), None);
+}
+
+#[test]
+fn a_passphrase_saved_for_a_key_file_since_replaced_is_dropped() {
+    let (mut h, ops, store, _, key) = stall_harness(false, false);
+    store.shut("set", &key);
+    h.state_mut().save_key_passphrase_for_test(ops, "sesame");
+    h.run_steps(2);
+    store.wait_until_stuck();
+    let login = h.state_mut().config.identity_mut(ops).unwrap();
+    login.key_file = "/keys/another".into();
+    h.run_steps(2);
+    store.assert_still_stuck();
+    store.open();
+    step_until(&mut h, "both are done", |h| {
+        !h.state().secrets_busy_for_test()
+    });
+    step_until(&mut h, "it is dropped", |_| store.value(&key).is_none());
+    assert!(!ops_login(&h, ops).has_key_passphrase);
+}
+
+#[test]
+fn imported_passwords_are_reported_once_all_are_stored() {
+    let (mut h, ops, store, key, _) = stall_harness(false, false);
+    store.shut("set", &key);
+    h.state_mut().import_password_for_test(ops, "theirs");
+    h.run_steps(3);
+    store.wait_until_stuck();
+    h.run_steps(3);
+    store.assert_still_stuck();
+    assert_eq!(h.state().info_for_test(), None, "nothing is saved yet");
+    store.open();
+    step_until(&mut h, "it is reported", |h| {
+        h.state().info_for_test() == Some("Saved 1 imported password.")
+    });
+    assert!(ops_login(&h, ops).has_password);
+}
+
+#[test]
+fn quitting_waits_for_a_password_still_being_saved() {
+    let (mut h, ops, store, key, _) = stall_harness(false, false);
+    store.shut("set", &key);
+    h.state_mut().save_password_for_test(ops, "newer");
+    store.wait_until_stuck();
+    let opener = {
+        let store = store.clone();
+        std::thread::spawn(move || {
+            std::thread::sleep(std::time::Duration::from_millis(300));
+            store.open();
+        })
+    };
+    h.state_mut().save_before_exit();
+    opener.join().unwrap();
+    assert_eq!(store.value(&key).as_deref(), Some("newer"));
+    let file = h.state().config_file_for_test();
+    let saved = linecon_config::load(&file).unwrap();
+    assert!(saved.identity(ops).unwrap().has_password, "not in the file");
+}
+
+#[test]
+fn quitting_gives_up_on_a_store_that_never_answers() {
+    let (mut h, ops, store, key, _) = stall_harness(false, false);
+    store.shut("set", &key);
+    h.state_mut().config.identity_mut(ops).unwrap().username = "renamed".into();
+    h.state_mut().mark_dirty_for_test();
+    h.state_mut().save_password_for_test(ops, "newer");
+    store.wait_until_stuck();
+    h.state_mut().save_now_for_test();
+    store.assert_still_stuck();
+    // The second one, on the way out, does not wait all over again.
+    let started = std::time::Instant::now();
+    h.state_mut().save_before_exit();
+    assert!(started.elapsed() < std::time::Duration::from_secs(5));
+    store.assert_still_stuck();
+    store.open();
+    let saved = linecon_config::load(&h.state().config_file_for_test()).unwrap();
+    let login = saved.identity(ops).unwrap();
+    assert_eq!(login.username, "renamed");
+    assert!(!login.has_password, "said to be saved, but it is not");
+}
+
+/// The store and the logs share one wait at quit, and the logs get all of it.
+#[test]
+fn a_store_that_never_answers_does_not_cost_a_log_its_end() {
+    use crate::session_log::gate;
+    let (mut h, logs) = logged_harness();
+    let login = h.state_mut().config.add_identity("ops", "netops");
+    let store = StallStore::default();
+    store.shut("set", "");
+    h.state_mut().use_vault(Box::new(store.clone()));
+    h.state_mut().save_secrets_in_background();
+    let device = connect_logged_device(&mut h);
+    device.send(b"before\r\n".to_vec()).unwrap();
+    wait_for_screen(&mut h, "before", std::time::Duration::from_secs(20));
+    h.state().wait_for_logs_for_test();
+    let path = h.state().focused_log_for_test().1.unwrap();
+    h.state_mut().save_password_for_test(login, "newer");
+    store.wait_until_stuck();
+    let slow = std::time::Duration::from_millis(300);
+    let _close = gate::slow(&logs, gate::Step::Close, slow);
+    // A line without its end is written only when the log closes.
+    device.send(b"the end".to_vec()).unwrap();
+    wait_for_screen(&mut h, "the end", std::time::Duration::from_secs(20));
+    let started = std::time::Instant::now();
+    h.state_mut()
+        .quit_within_for_test(std::time::Duration::from_secs(3));
+    let took = started.elapsed();
+    let text = std::fs::read_to_string(path).unwrap();
+    store.assert_still_stuck();
+    assert!(text.contains("the end"), "{text}");
+    assert!(took < std::time::Duration::from_secs(8), "{took:?}");
+}
+
 /// A disconnected pane takes nothing, so running a snippet in one says it went nowhere.
 #[test]
 fn a_snippet_run_in_a_disconnected_pane_says_it_was_not_sent() {
@@ -23979,11 +24672,81 @@ fn closing_a_minimized_window_asks_when_the_settings_could_not_be_saved() {
         asked.contains(&egui::ViewportCommand::CancelClose),
         "{asked:?}"
     );
-    assert!(h.state().unsaved_ask_pending_for_test());
     assert!(
-        asked.contains(&egui::ViewportCommand::Minimized(false)),
-        "{asked:?}"
+        opened_again_once(&mut h, |app| app.unsaved_ask_pending_for_test()),
+        "the question is behind a minimized window"
     );
+}
+
+/// Runs a minimized window until `ready`, and a little longer. Returns whether the window was
+/// asked to open again, which must not happen before `ready`.
+fn opened_again_once(h: &mut Harness<'_, App>, ready: impl Fn(&App) -> bool) -> bool {
+    let mut patience = crate::test_wait::Patience::new(std::time::Duration::from_secs(20));
+    let mut opened = false;
+    while !ready(h.state()) {
+        assert!(patience.left(), "never got that far");
+        std::thread::sleep(std::time::Duration::from_millis(20));
+        let asked = tick_minimized(h, Vec::new());
+        opened |= asked.contains(&egui::ViewportCommand::Minimized(false));
+        assert!(!opened || ready(h.state()), "opened with nothing to show");
+    }
+    let asked = tick_minimized(h, Vec::new());
+    opened | asked.contains(&egui::ViewportCommand::Minimized(false))
+}
+
+/// The wait for a slow drive has a dialog with a way out, so a minimized window opens for it.
+/// It does so once, and one minimized again after that stays down until there is an answer.
+#[test]
+fn closing_a_minimized_window_shows_the_wait_for_a_stalled_drive() {
+    let (app, place, gate) = app_on_a_stalled_drive();
+    let mut h = harness(app);
+    let asked = tick_minimized(&mut h, vec![egui::ViewportEvent::Close]);
+    assert_eq!(asked, [egui::ViewportCommand::CancelClose]);
+    assert!(
+        opened_again_once(&mut h, |app| app.leaving_shown_for_test()),
+        "the wait is behind a minimized window"
+    );
+    for _ in 0..3 {
+        assert_eq!(tick_minimized(&mut h, Vec::new()), []);
+    }
+    drop(gate);
+    let mut patience = crate::test_wait::Patience::new(std::time::Duration::from_secs(20));
+    let mut asked = Vec::new();
+    while !h.state().quitting_for_test() {
+        assert!(patience.left(), "never quit");
+        std::thread::sleep(std::time::Duration::from_millis(20));
+        asked.extend(tick_minimized(&mut h, Vec::new()));
+    }
+    asked.extend(tick_minimized(&mut h, Vec::new()));
+    assert_eq!(asked, [egui::ViewportCommand::Close]);
+    assert!(saved_settings(&place).contains("lab-sw9"));
+}
+
+/// A save that is done in time has nothing to show, so the window stays down.
+#[test]
+fn closing_a_minimized_window_that_saves_in_time_does_not_open_it() {
+    let place = location();
+    let mut app = App::new(place.clone());
+    app.config.add_folder(None, "lab-sw9");
+    app.mark_dirty_for_test();
+    let mut h = harness(app);
+    let mut patience = crate::test_wait::Patience::new(std::time::Duration::from_secs(20));
+    let started = std::time::Instant::now();
+    let mut asked = tick_minimized(&mut h, vec![egui::ViewportEvent::Close]);
+    loop {
+        // A machine this slow gets the dialog, and then the window opens for it.
+        let slow = started.elapsed() >= std::time::Duration::from_millis(500);
+        let opened = asked.contains(&egui::ViewportCommand::Minimized(false));
+        assert!(!opened || slow, "opened with nothing to show: {asked:?}");
+        if asked.contains(&egui::ViewportCommand::Close) {
+            break;
+        }
+        assert!(patience.left(), "never quit");
+        std::thread::sleep(std::time::Duration::from_millis(5));
+        asked.extend(tick_minimized(&mut h, Vec::new()));
+    }
+    assert_eq!(asked[0], egui::ViewportCommand::CancelClose);
+    assert!(saved_settings(&place).contains("lab-sw9"));
 }
 
 /// With nothing to lose there is no question, so the window stays down and the app closes.
@@ -25019,7 +25782,7 @@ fn tab_goes_round_the_unsaved_settings_question() {
     let mut h = harness(app);
     h.run_steps(2);
     ask_to_close_window(&mut h);
-    assert!(h.state().unsaved_ask_pending_for_test());
+    wait_for_the_unsaved_question(&mut h);
     h.run_steps(4);
     // The field is read out by what is in it, which depends on where the test runs.
     assert_eq!(focused_name(&h), "Try again");
@@ -25083,7 +25846,7 @@ fn the_unsaved_question_keeps_keys_from_the_session_behind_it() {
     h.get_by_role_and_label(egui::accesskit::Role::Button, "Quit")
         .click();
     h.run_steps(3);
-    assert!(h.state().unsaved_ask_pending_for_test());
+    wait_for_the_unsaved_question(&mut h);
     let before = h.state().focused_sent_for_test().len();
 
     // Tab to a button, then click on the question's own text: none of its buttons holds
@@ -25488,4 +26251,101 @@ fn removing_a_login_in_a_second_window_leaves_the_first_windows_passwords_alone(
             "{press}"
         );
     }
+}
+
+/// Two windows on one encrypted file, with a login saved by the first. The second has made
+/// a login of its own with the same number, and is asked to unlock.
+fn second_window_with_a_locked_file() -> (
+    ConfigLocation,
+    App,
+    Harness<'static, App>,
+    linecon_config::Identity,
+) {
+    use linecon_config::secrets::{EncryptedFile, SecretStore};
+    let place = location();
+    std::fs::create_dir_all(&place.dir).unwrap();
+    let mut first = App::new(place.clone());
+    let mut second = App::new(place.clone());
+    let id = first.config.add_identity("ops", "netops");
+    let login = first.config.identity_mut(id).unwrap();
+    login.key_file = "id_ops".into();
+    login.has_password = true;
+    login.has_key_passphrase = true;
+    let login = login.clone();
+    first.mark_dirty_for_test();
+    first.save_for_test();
+    let mut file = EncryptedFile::open(&place.secrets_file(), "right").unwrap();
+    file.set(&login.secret_key(), "pw").unwrap();
+    file.set(&login.key_passphrase_secret_key(), "kp").unwrap();
+    assert_eq!(second.config.add_identity("lab", "lab"), id);
+    second.config.identity_mut(id).unwrap().key_file = "id_lab".into();
+    second.open_unlock_for_test();
+    let mut h = harness(second);
+    h.run_steps(2);
+    (place, first, h, login)
+}
+
+fn type_unlock_passphrase(h: &mut Harness<'static, App>, passphrase: &str) {
+    h.get_by_role(egui::accesskit::Role::PasswordInput)
+        .type_text(passphrase);
+    h.run_steps(1);
+    h.get_by_label("Unlock").click();
+    h.run_steps(1);
+}
+
+/// Unlocking tidies up and saves what was waiting. None of that may happen in a window that
+/// cannot save, nor once it has taken over and its login's number means the other login.
+#[test]
+fn unlocking_in_a_second_window_leaves_the_first_windows_passwords_alone() {
+    use linecon_config::secrets::{EncryptedFile, SecretStore};
+    let (place, first, mut h, login) = second_window_with_a_locked_file();
+    let before = std::fs::read(place.secrets_file()).unwrap();
+    let ask = |h: &mut Harness<'static, App>| {
+        h.state_mut().save_password_for_test(login.id, "for-lab");
+        h.state_mut()
+            .save_key_passphrase_for_test(login.id, "for-lab");
+        h.state_mut().import_password_for_test(login.id, "for-lab");
+        h.run_steps(3);
+    };
+    ask(&mut h);
+    type_unlock_passphrase(&mut h, "right");
+    step_until(&mut h, "it unlocks", |h| !h.state().vault_locked_for_test());
+    h.run_steps(3);
+    ask(&mut h);
+    h.state_mut().delete_login_for_test(login.id);
+    h.run_steps(3);
+    assert!(h.state().config.identity(login.id).is_none());
+    assert_eq!(std::fs::read(place.secrets_file()).unwrap(), before);
+
+    drop(first);
+    h.get_by_label("Try again").click();
+    h.run_steps(3);
+    h.get_by_label("Reload settings").click();
+    h.run_steps(5);
+    let now = h.state().config.identity(login.id).unwrap();
+    assert_eq!(now.name, "ops");
+    assert!(now.has_password && now.has_key_passphrase);
+    let file = EncryptedFile::open(&place.secrets_file(), "right").unwrap();
+    let password = file.get(&login.secret_key()).unwrap();
+    assert_eq!(password.as_deref().map(String::as_str), Some("pw"));
+    let passphrase = file.get(&login.key_passphrase_secret_key()).unwrap();
+    assert_eq!(passphrase.as_deref().map(String::as_str), Some("kp"));
+}
+
+/// Starting again moves the whole file aside, with the other window's passwords in it.
+#[test]
+fn starting_again_in_a_second_window_leaves_the_first_windows_passwords_alone() {
+    let (place, _first, mut h, _) = second_window_with_a_locked_file();
+    let before = std::fs::read(place.secrets_file()).unwrap();
+    type_unlock_passphrase(&mut h, "wrong");
+    step_until(&mut h, "it says the passphrase is wrong", |h| {
+        h.state().unlock_error_for_test().is_some()
+    });
+    h.run_steps(2);
+    h.get_by_label("Forgot the passphrase?").click();
+    h.run_steps(2);
+    h.get_by_label("Remove saved passwords").click();
+    h.run_steps(3);
+    assert_eq!(std::fs::read(place.secrets_file()).ok(), Some(before));
+    h.get_by_label_contains("another linecon0 window has the settings open");
 }

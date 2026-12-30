@@ -1083,7 +1083,31 @@ fn answer_login(session: &Session, spec: &PaneSpec, step: crate::telnet_login::S
     }
 }
 
-fn pump(session: Arc<Session>, shared: Arc<PaneShared>, spec: PaneSpec, repaint: Repaint) {
+/// A lookup that gives up when the pane is closed. The store can take long to answer, or
+/// wait for the user, and closing a pane waits for the thread that asks.
+fn until_stopped(lookup: PasswordLookup, shared: &Arc<PaneShared>) -> PasswordLookup {
+    let shared = shared.clone();
+    Arc::new(move || {
+        let (tx, rx) = std::sync::mpsc::channel();
+        let lookup = lookup.clone();
+        std::thread::spawn(move || tx.send(lookup()));
+        loop {
+            match rx.recv_timeout(Duration::from_millis(50)) {
+                Ok(found) => return found,
+                Err(std::sync::mpsc::RecvTimeoutError::Disconnected) => return None,
+                Err(std::sync::mpsc::RecvTimeoutError::Timeout) => {
+                    if shared.stop.load(Ordering::SeqCst) {
+                        return None;
+                    }
+                }
+            }
+        }
+    })
+}
+
+fn pump(session: Arc<Session>, shared: Arc<PaneShared>, mut spec: PaneSpec, repaint: Repaint) {
+    spec.password = spec.password.map(|l| until_stopped(l, &shared));
+    spec.key_passphrase = spec.key_passphrase.map(|l| until_stopped(l, &shared));
     let _guard = PumpGuard(shared.clone());
     if spec.log.is_some() {
         if let Err(e) = shared.open_log(spec.log.as_ref(), false) {
@@ -1398,6 +1422,33 @@ pub(crate) fn key_prompt(path: &str, session: &str, host: &str, error: Option<&s
 
 #[cfg(test)]
 mod tests {
+    /// Closing a pane waits for its thread, which can be asking a store that never answers.
+    #[test]
+    fn a_lookup_ends_when_its_pane_is_closed() {
+        use super::*;
+        let core = TermCore::new(crate::terminal::TermSize { cols: 80, rows: 24 }, 100);
+        let shared = Arc::new(PaneShared::new(
+            core,
+            Status::Connecting,
+            false,
+            Arc::new(|| {}),
+        ));
+        let (release, held) = std::sync::mpsc::channel::<()>();
+        let held = Mutex::new(held);
+        let lookup: PasswordLookup = Arc::new(move || {
+            let _ = held.lock().unwrap().recv();
+            Some(Zeroizing::new("late".to_string()))
+        });
+        let lookup = until_stopped(lookup, &shared);
+        let (tx, rx) = std::sync::mpsc::channel();
+        std::thread::spawn(move || tx.send(lookup()));
+        assert!(rx.recv_timeout(Duration::from_millis(200)).is_err());
+        shared.stop.store(true, Ordering::SeqCst);
+        let found = rx.recv_timeout(Duration::from_secs(10));
+        drop(release);
+        assert!(found.expect("it waited for the store").is_none());
+    }
+
     #[test]
     fn a_repeated_password_question_says_whose_answer_was_refused() {
         use super::*;
