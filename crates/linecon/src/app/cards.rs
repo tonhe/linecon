@@ -748,6 +748,26 @@ pub(super) fn failure_card(
     action
 }
 
+/// Gives the controls of a row a number each. egui names a control by its place in the row, so
+/// where controls come and go, the keyboard would pass from one to the next.
+#[derive(Default)]
+pub(super) struct Slots {
+    next: usize,
+}
+
+impl Slots {
+    /// The next control drawn in `ui` is number `slot`.
+    pub(super) fn take(&mut self, ui: &mut Ui, slot: usize) {
+        ui.skip_ahead_auto_ids(slot.wrapping_sub(self.next));
+        self.next = slot.wrapping_add(1);
+    }
+
+    /// The number of a control known by a name.
+    pub(super) fn named(name: &str) -> usize {
+        egui::Id::unique(name).value() as usize
+    }
+}
+
 /// A serial port that would not open: what it means, what to try, and the
 /// system's own words underneath for searching.
 fn serial_open_card(
@@ -764,12 +784,9 @@ fn serial_open_card(
     ui.label(RichText::new(system_text).color(chrome.muted).size(12.0));
     ui.add_space(6.0);
     ui.horizontal_wrapped(|ui| {
-        // egui names a button by its place in the row, and the ports come and go. Each button
-        // gets a number of its own, so the keyboard never passes from one to another.
-        let mut next = 0_usize;
-        let mut button = |ui: &mut Ui, number: usize, text: &str| {
-            ui.skip_ahead_auto_ids(number.wrapping_sub(next));
-            next = number.wrapping_add(1);
+        let mut slots = Slots::default();
+        let mut button = |ui: &mut Ui, slot: usize, text: &str| {
+            slots.take(ui, slot);
             ui.button(text).clicked()
         };
         if button(ui, 0, "Try again") {
@@ -781,8 +798,11 @@ fn serial_open_card(
                 .filter(|p| p.name != open.port)
                 .take(3)
             {
-                let number = egui::Id::new(&port.name).value() as usize;
-                if button(ui, number, &format!("Use {} instead", port.name)) {
+                if button(
+                    ui,
+                    Slots::named(&port.name),
+                    &format!("Use {} instead", port.name),
+                ) {
                     action = CardAction::UseSerialPort(port.name);
                 }
             }

@@ -144,7 +144,9 @@ pub(super) fn target_editor(
             );
         } else {
             ui.horizontal_wrapped(|ui| {
+                let mut slots = Slots::default();
                 for port in &ports {
+                    slots.take(ui, Slots::named(&port.name));
                     if ui
                         .selectable_label(target.line == port.name, &port.label)
                         .clicked()

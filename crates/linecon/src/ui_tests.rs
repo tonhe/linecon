@@ -14448,6 +14448,28 @@ fn serial_settings_say_when_no_adapter_is_found() {
     h.get_by_label("No serial adapters found. Plug one in, or type the device name.");
 }
 
+/// Plugging an adapter in, or pulling one out, moves the others along the list. The keyboard stays
+/// on the adapter it was on, so Space can't pick another one.
+#[test]
+fn the_serial_port_list_keeps_the_keyboard_on_its_adapter() {
+    let usb = |n: u8| port(&format!("/dev/ttyUSB{n}"), &format!("Adapter {n}"));
+    crate::serial_ports::set_ports_for_test(Some(vec![usb(1)]));
+    let (mut s, id) = serial_session("/dev/ttyUSB1");
+    s.app.inspect(id);
+    let mut h = harness(s.app);
+    h.run_steps(3);
+    h.get_by_label("Adapter 1").focus();
+    h.run_steps(2);
+    crate::serial_ports::set_ports_for_test(Some(vec![usb(0), usb(1)]));
+    h.run_steps(3);
+    h.get_by_label("Adapter 0");
+    assert_eq!(focused_name(&h), "Adapter 1", "another came before it");
+    crate::serial_ports::set_ports_for_test(Some(vec![usb(1), usb(2)]));
+    h.run_steps(3);
+    h.get_by_label("Adapter 2");
+    assert_eq!(focused_name(&h), "Adapter 1", "the one before it went");
+}
+
 #[test]
 fn serial_settings_say_when_the_saved_adapter_is_unplugged() {
     crate::serial_ports::set_ports_for_test(Some(vec![port(
