@@ -1380,8 +1380,7 @@ mod tests {
         std::fs::remove_dir_all(dir).unwrap();
     }
 
-    /// The panel stops showing a question the moment it is answered, before the connection's
-    /// thread takes the answer, so a busy machine cannot have one question answered twice.
+    /// A drive can stop answering between the question and the key being read again.
     #[test]
     fn a_drive_that_stalls_after_the_passphrase_is_typed_is_still_named() {
         let dir = std::env::temp_dir().join(format!("linecon-sftp-{}-stall", std::process::id()));
@@ -1440,6 +1439,8 @@ mod tests {
         let _ = std::fs::remove_dir_all(dir);
     }
 
+    /// The panel stops showing a question the moment it is answered, before the connection's
+    /// thread takes the answer, so a busy machine cannot have one question answered twice.
     #[test]
     fn an_answered_question_goes_at_once_and_is_answered_only_once() {
         let host_key = || {
