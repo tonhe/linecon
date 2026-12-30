@@ -52,6 +52,7 @@
   stamps, connect and disconnect lines, daily, hourly or size rotation, and Log Session on an open tab. The Log
   folder field shows the real folder, has Browse and Open buttons, and says when the folder will not work.
   A folder picked after the settings close is stored too (#907).
+  A name with no date or time in it gets a new number at each rotation, and the earlier files are kept.
   Logs are written on their own thread, so a log drive that stops answering holds up neither the session nor the
   window. Up to 16 MB per session is kept until the drive answers. Past that, output is left out of the log, and
   the tab and the log both say how much is missing. Quitting waits up to 10 seconds for logs to finish.
