@@ -23,18 +23,36 @@ jobs:
           python3 -m venv "$RUNNER_TEMP/venv"
           "$RUNNER_TEMP/venv/bin/pip" install --quiet pillow pyobjc-framework-Quartz
       - name: Minimize and restore 300 times
-        timeout-minutes: 50
+        timeout-minutes: 35
         env:
           LINECON_DESKTOP_MINIMIZE: "300"
           LINECON_DESKTOP_LLDB: "1"
           LINECON_DESKTOP_NO_AX_READ: "1"
-        run: '"$RUNNER_TEMP/venv/bin/python" tests/desktop/mac_menus.py target/release/linecon menus-screen.png'
+        # Ends itself after 25 minutes. The debugger runs as root, so the runner can't stop it.
+        run: |
+          "$RUNNER_TEMP/venv/bin/python" tests/desktop/mac_menus.py target/release/linecon menus-screen.png &
+          test=$!
+          (
+            sleep 1500
+            touch "$RUNNER_TEMP/time-is-up"
+            pkill -9 -x linecon
+            sleep 60
+            sudo pkill -9 -x lldb
+            sudo pkill -9 -x debugserver
+            kill -9 $test
+          ) > /dev/null 2>&1 &
+          code=0
+          wait $test || code=$?
+          sudo pkill -9 -x lldb || true
+          sudo pkill -9 -x debugserver || true
+          if [ -e "$RUNNER_TEMP/time-is-up" ]; then echo "stopped after 25 minutes"; fi
+          exit $code
       - name: Who changed the subviews
-        if: ${{ !cancelled() }}
+        if: always()
         run: |
           f="$RUNNER_TEMP/lldb.log"
           wc -l "$f"
-          grep -n 'FLIP' "$f" || true
+          grep -n -A6 'FLIP [^%]' "$f" || true
           echo "::group::what AppKit checks"
           awk '/^\(lldb\) disassemble/ { on = /_currentlyAllows|_implicitlyTileable|_implicitlyDisallow/ } on' "$f" | cut -c1-170 | head -900
           echo "::endgroup::"

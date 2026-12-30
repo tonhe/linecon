@@ -153,7 +153,8 @@ run = {}
 
 
 def osascript(source):
-    done = subprocess.run(["osascript", "-e", source], capture_output=True, text=True)
+    # A program held in the debugger never answers, so no script may wait for ever.
+    done = subprocess.run(["osascript", "-e", source], capture_output=True, text=True, timeout=60)
     if done.returncode != 0:
         # -1719: no such menu or window. -1728: "Can't get" it by name, which is also what
         # System Events says while a window is mid-minimize. Both mean "not there (yet)".
@@ -565,14 +566,16 @@ def trace(pid):
     # rbx is the window, rax the old value, r14 the new one.
     commands.append('breakpoint set -n "-[NSWindow _cacheAndSetPropertiesForCollectionBehavior:]" -K false -R 53 '
                     '-G true -C "register read rbx rax r14" -C "bt 45" '
-                    '-C "expr -l objc -O -- [NSString stringWithFormat:@\\"FLIP %@ style=%lx level=%ld mini=%d '
-                    'visible=%d space=%d allows=%d tile=%d resizable=%d behavior=%lx screen=%@ sheet=%@ parent=%@\\", '
+                    '-C "expr -t 5000000 -l objc -O -- [NSString stringWithFormat:@\\"FLIP %@ style=%lx level=%ld mini=%d '
+                    'visible=%d space=%d resizable=%d behavior=%lx screen=%@ sheet=%@ parent=%@\\", '
                     '(id)[(id)$rbx title], (unsigned long)[(id)$rbx styleMask], (long)[(id)$rbx level], '
                     '(int)(BOOL)[(id)$rbx isMiniaturized], (int)(BOOL)[(id)$rbx isVisible], '
-                    '(int)(BOOL)[(id)$rbx isOnActiveSpace], (int)(BOOL)[(id)$rbx _currentlyAllowsFullScreenMode], '
-                    '(int)(BOOL)[(id)$rbx _implicitlyTileable], (int)(BOOL)[(id)$rbx isResizable], '
+                    '(int)(BOOL)[(id)$rbx isOnActiveSpace], (int)(BOOL)[(id)$rbx isResizable], '
                     '(unsigned long)[(id)$rbx collectionBehavior], (id)[(id)$rbx screen], '
-                    '(id)[(id)$rbx attachedSheet], (id)[(id)$rbx parentWindow]]"')
+                    '(id)[(id)$rbx attachedSheet], (id)[(id)$rbx parentWindow]]" '
+                    # Apart from the rest, so that one of these getting stuck loses only itself.
+                    '-C "expr -t 5000000 -l objc -- (int)(BOOL)[(id)$rbx _currentlyAllowsFullScreenMode]" '
+                    '-C "expr -t 5000000 -l objc -- (int)(BOOL)[(id)$rbx _implicitlyTileable]"')
     tree = 'expr -l objc -O -- [[NSApp windows] valueForKeyPath:@"contentView.superview._subtreeDescription"]'
     commands.append('breakpoint set -n objc_exception_throw -G true -C "po (id)$rdi" -C "bt 60" '
                     f"-C '{tree}'")
@@ -585,6 +588,12 @@ def trace(pid):
                                         "-k", "thread backtrace all", "-k", "quit"],
                                        stdin=subprocess.DEVNULL, stdout=log, stderr=log)
     time.sleep(60)
+
+
+def flips():
+    """How many changes the debugger has written down, leaving out the commands it repeats."""
+    with open(os.path.join(os.environ["RUNNER_TEMP"], "lldb.log"), encoding="utf-8", errors="replace") as log:
+        return len(re.findall(r"FLIP (?!%)", log.read()))
 
 
 def alive(pid):
@@ -708,6 +717,9 @@ def window_menu(pid, steps):
     if attach_trace:
         attach_trace()
     for turn in range(int(os.environ.get("LINECON_DESKTOP_MINIMIZE") or 1)):
+        if "lldb" in run and flips() >= 6:
+            print("six changes seen, which is enough", flush=True)
+            break
         print(f"minimize {turn + 1}", flush=True)
         check_running()
         chord("m", "command down")
@@ -717,8 +729,7 @@ def window_menu(pid, steps):
         seen = wait_for(lambda: minimized(pid, title), False)
         if seen and "lldb" in run:
             # A stop in the debugger holds the program up for a while.
-            time.sleep(90)
-            seen = minimized(pid, title)
+            seen = wait_for(lambda: minimized(pid, title), False, timeout=90)
         steps.check("choosing it from the Window menu brings it back", not seen, "showing", "minimized")
         time.sleep(1)
 
