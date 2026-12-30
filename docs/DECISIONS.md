@@ -399,6 +399,8 @@ display, so the call is made there as well as where the other windows are made. 
 window that has this value. While a sheet is attached to the window it can still change its answer. That value is the one
 that allows full screen, so the button stays. The crash itself was never reproduced, so the report stays open.
 
+The smoke test reads the setting back from the real main window and fails if it is missing.
+
 winit creates the window and eframe shows it, so the change sits in the eframe copy that linecon already builds from
 (2026-12-05). Patching winit as well was the other choice. Dropping the eframe copy later means making this change
 somewhere else first.
