@@ -43,6 +43,7 @@ mod imported_passwords;
 mod inspector;
 mod key_check;
 mod keyword_list;
+mod leaving;
 mod logins;
 mod manager;
 mod menus;
@@ -57,6 +58,7 @@ pub(crate) use overlays::fit_place_for_test;
 pub(crate) use overlays::unlock_error_text;
 mod panes;
 mod remembered;
+mod saved_secrets;
 mod saver;
 mod secret_field;
 mod sheet;
@@ -71,6 +73,7 @@ use cards::*;
 #[cfg(not(test))]
 use files::*;
 use imported_passwords::*;
+use leaving::*;
 use logins::*;
 use overlays::*;
 use secret_field::*;
@@ -97,6 +100,21 @@ pub enum Layout {
 }
 
 impl Layout {
+    /// The least height that still gives every pane its own `leaf` height, `gap` apart.
+    fn least_height(&self, leaf: &dyn Fn(PaneId) -> f32, gap: f32) -> f32 {
+        match self {
+            Layout::Leaf(id) => leaf(*id),
+            Layout::Split { vertical, a, b, .. } => {
+                let (a, b) = (a.least_height(leaf, gap), b.least_height(leaf, gap));
+                if *vertical {
+                    a + gap + b
+                } else {
+                    a.max(b)
+                }
+            }
+        }
+    }
+
     fn panes(&self, out: &mut Vec<PaneId>) {
         match self {
             Layout::Leaf(id) => out.push(*id),
@@ -339,6 +357,26 @@ impl Layout {
         }
     }
 
+    /// The pane next to `target` among those that take over its space when it goes.
+    fn heir(&self, target: PaneId) -> Option<PaneId> {
+        let Layout::Split { a, b, .. } = self else {
+            return None;
+        };
+        let mut before = Vec::new();
+        a.panes(&mut before);
+        let mut after = Vec::new();
+        b.panes(&mut after);
+        if matches!(**a, Layout::Leaf(id) if id == target) {
+            after.first().copied()
+        } else if matches!(**b, Layout::Leaf(id) if id == target) {
+            before.last().copied()
+        } else if before.contains(&target) {
+            a.heir(target)
+        } else {
+            b.heir(target)
+        }
+    }
+
     /// Removes a pane, collapsing its parent. Returns false if this whole
     /// layout was that pane.
     fn remove(&mut self, target: PaneId) -> bool {
@@ -556,6 +594,12 @@ pub(crate) enum Command {
 const SAVE_RETRY: Duration = Duration::from_secs(5);
 /// How long quitting waits for the disk, for the settings and the session logs together.
 const EXIT_WAIT: Duration = Duration::from_secs(10);
+/// What the settings get when something else used up the whole wait.
+const LAST_MOMENT: Duration = Duration::from_secs(2);
+
+fn with_a_moment(deadline: Instant) -> Instant {
+    deadline.max(Instant::now() + LAST_MOMENT)
+}
 /// How often a window that could not take the settings asks again.
 const LOCK_RECHECK: Duration = Duration::from_secs(3);
 /// A taken lock is asked for this many times, this far apart, before another window is believed to hold it.
@@ -665,11 +709,19 @@ pub struct App {
     config_error: Option<ConfigProblem>,
     save_error: Option<String>,
     /// Set while the settings could not be saved and the program is about to stop.
-    unsaved: Option<overlays::UnsavedAsk>,
+    unsaved: Option<UnsavedAsk>,
+    /// Set while the program waits for the last changes to be saved before it stops.
+    leaving: Option<Leaving>,
+    /// Set until the end of that wait has been acted on. When it ends without the program
+    /// stopping, the window has something to show.
+    leaving_unanswered: bool,
+    /// Set when the person chose to stop without the changes that are not saved.
+    leave_unsaved: bool,
     last_failed_save: Option<Instant>,
     /// The clock time of the first save that failed since one worked, as `14:02`.
     unsaved_since: Option<String>,
     saver: saver::Saver,
+    secrets: saved_secrets::SavedSecrets,
     /// Logs of closed tabs that may still be writing.
     closing_logs: Vec<LogWriter>,
     /// Held for as long as this window owns the config folder.
@@ -745,6 +797,8 @@ pub struct App {
     update_key: Option<[u8; 32]>,
     /// Where the keyboard was when the last frame ended.
     focus_last_frame: HashMap<egui::ViewportId, egui::Id>,
+    /// What lay over each window when its last frame ended: a menu, and the top dialog.
+    covered_last_frame: HashMap<egui::ViewportId, (bool, Option<egui::LayerId>)>,
     /// A session was just opened: the keyboard goes to its terminal as soon as no prompt wants it.
     claim_keyboard: Option<PaneId>,
     /// The claim was made this frame or since the last pane draw, so a press seen now is the
@@ -804,6 +858,8 @@ pub struct App {
     sidebar_width: f32,
     /// Set by Focus Sidebar; the sidebar takes the keyboard on its next frame.
     focus_sidebar: bool,
+    /// The quick connect box takes the keyboard when it is next drawn.
+    focus_quick_connect: bool,
     /// The tab being dragged by its label.
     tab_drag: Option<windows::TabDrag>,
     /// Saved sessions open last time, offered on the empty window until taken up.
@@ -870,7 +926,7 @@ pub struct App {
     /// A confirmed paste being sent a line at a time.
     paste_job: Option<overlays::PasteJob>,
     /// An import with sessions that are already here, and their positions in it.
-    pending_import: std::collections::VecDeque<(linecon_config::import::ImportResult, Vec<usize>)>,
+    pending_import: std::collections::VecDeque<transfer::PendingImport>,
     themes: Vec<Theme>,
     /// The theme the open Theme list is on, drawn instead of the real one until it closes.
     theme_preview: Option<String>,
@@ -895,6 +951,8 @@ pub struct App {
     pane_menu_picks: Vec<(usize, PaneId, Command)>,
     /// A close or quit waiting for the answer to "connected sessions will be lost".
     close_ask: Option<CloseAsk>,
+    /// Chosen from the macOS menu bar while the window was hidden, to run in the next frame.
+    menu_waiting: Vec<Command>,
     /// Set once a quit is decided, so the window's close request goes through.
     quitting: bool,
     last_focus: Option<egui::Id>,
@@ -906,6 +964,9 @@ pub struct App {
     pending_theme_removal: Option<String>,
     /// The snippet just deleted from the settings, kept a few seconds for Undo.
     removed_snippet: Option<RemovedSnippet>,
+    /// Counts the times snippet rows have moved. It goes into the ids of their boxes, so a
+    /// box does not take over the undo history of the one that was in its place.
+    snippet_moves: u64,
     /// The imported scheme being renamed, and the name typed so far.
     renaming_theme: Option<(String, String)>,
     /// Questions to draw over the settings sheet this frame, and where.
@@ -915,6 +976,8 @@ pub struct App {
     /// Rows chosen with Ctrl or Shift as well as the selected one. Moving or deleting any of
     /// them takes them all.
     marked: Vec<Id>,
+    /// The last Shift+click range: the row it was taken from and the row it went to.
+    mark_range: Option<(Id, Id)>,
     /// Rows copied in the tree, and the text that went on the clipboard with them, so a
     /// paste knows the clipboard still holds them.
     copied_rows: Option<(Vec<Id>, String)>,
@@ -1040,6 +1103,9 @@ impl FrameStats {
 }
 /// Height of the strip that names each pane of a split.
 const PANE_STRIP: f32 = 20.0;
+/// The least height of a stacked pane: its strip and one line of terminal. Large text needs
+/// more, as `App::pane_floor` works out.
+const PANE_FLOOR: f32 = PANE_STRIP + 26.0;
 /// The text sizes the shortcuts keep to.
 const MIN_TEXT: f32 = 6.0;
 const MAX_TEXT: f32 = 72.0;
@@ -1235,9 +1301,13 @@ impl App {
             config_error,
             save_error: None,
             unsaved: None,
+            leaving: None,
+            leaving_unanswered: false,
+            leave_unsaved: false,
             last_failed_save: None,
             unsaved_since: None,
             saver: saver::Saver::default(),
+            secrets: saved_secrets::SavedSecrets::default(),
             closing_logs: Vec::new(),
             _instance_lock: instance_lock.flatten(),
             held_elsewhere,
@@ -1251,6 +1321,7 @@ impl App {
                 !cfg!(test) && update::Version::parse(linecon_engine::VERSION).is_some()
             }),
             focus_last_frame: HashMap::new(),
+            covered_last_frame: HashMap::new(),
             claim_keyboard: None,
             claim_fresh: false,
             imported_passwords: ImportedPasswords::default(),
@@ -1284,6 +1355,7 @@ impl App {
             sidebar_forced: false,
             sidebar_width: SIDEBAR_WIDTH,
             focus_sidebar: false,
+            focus_quick_connect: false,
             tab_drag: None,
             reopen_offer: Vec::new(),
             reopening: Vec::new(),
@@ -1339,6 +1411,7 @@ impl App {
             closing: Vec::new(),
             pane_menu_picks: Vec::new(),
             close_ask: None,
+            menu_waiting: Vec::new(),
             quitting: false,
             last_focus: None,
             tree_row_focused: false,
@@ -1346,10 +1419,12 @@ impl App {
             pending_delete: None,
             pending_theme_removal: None,
             removed_snippet: None,
+            snippet_moves: 0,
             renaming_theme: None,
             sheet_prompts: Vec::new(),
             pending_connect_all: None,
             marked: Vec::new(),
+            mark_range: None,
             copied_rows: None,
             #[cfg(test)]
             revealed: None,
@@ -1440,11 +1515,19 @@ impl App {
         }
         let since = *self.dirty_since.get_or_insert_with(Instant::now);
         let left = SAVE_PAUSE.saturating_sub(since.elapsed());
-        if left.is_zero() {
-            self.save_if_needed();
-            self.dirty_since = None;
-        } else {
+        if !left.is_zero() {
             ctx.request_repaint_after(left);
+            return;
+        }
+        self.save_if_needed();
+        self.dirty_since = None;
+        // Still owed after a failed save. An idle window draws nothing by itself, so it asks
+        // for one frame when the next try is due.
+        if self.dirty && self.can_save() {
+            let retry = self
+                .last_failed_save
+                .map_or(SAVE_RETRY, |at| SAVE_RETRY.saturating_sub(at.elapsed()));
+            ctx.request_repaint_after(retry.max(SAVE_PAUSE));
         }
     }
 
@@ -1483,9 +1566,7 @@ impl App {
         let had_edits = self.dirty;
         match linecon_config::load(&self.location.config_file()) {
             Ok(config) => {
-                self.config = config;
-                self.dirty = false;
-                self.inspector = None;
+                self.replace_config(config);
                 self.takeover_note = Some(if had_edits {
                     "The other window has closed. Settings were read again from the file, and \
                      changes made here before this were not saved."
@@ -1498,16 +1579,61 @@ impl App {
         }
     }
 
+    /// Puts the settings from the file in place of the ones here. Whatever this window added
+    /// since took its numbers from its own count, and the file can use the same numbers for
+    /// something else. So nothing that points at a session or login by number is carried
+    /// over, except a tab whose session goes to the same place in both.
+    fn replace_config(&mut self, config: Config) {
+        // A window gets here only from being unable to save, when it stores and removes no
+        // secrets. So none can finish later and be put down to a login in the new settings.
+        debug_assert!(!self.secrets.unsettled());
+        let old = std::mem::replace(&mut self.config, config);
+        self.dirty = false;
+        self.inspector = None;
+        let new = &self.config;
+        let same = |id: Id| {
+            old.session(id)
+                .zip(new.session(id))
+                .is_some_and(|(a, b)| a.target == b.target)
+        };
+        for entry in self.panes.values_mut() {
+            entry.pane.spec.session_id = entry.pane.spec.session_id.filter(|id| same(*id));
+        }
+        self.closed_tabs
+            .retain(|tab| tab.session_ids().into_iter().all(same));
+        self.reopening.retain(|id| same(*id));
+        self.last_focused_session = self.last_focused_session.filter(|id| same(*id));
+        self.password_drafts.clear();
+        self.fresh_logins.clear();
+        self.stale_key_passphrases.clear();
+        self.imported_passwords = ImportedPasswords::default();
+        self.delete_login_ask = None;
+        self.unsaved_password_ask = None;
+        self.key_pick = None;
+        self.key_picked = None;
+        self.focus_new_login = None;
+        self.pending_delete = None;
+        self.pending_connect_all = None;
+        self.renaming = None;
+        self.selected_node = None;
+        self.scroll_to_node = None;
+        self.marked.clear();
+        self.copied_rows = None;
+        if let Some(unlock) = &mut self.unlock {
+            unlock.then_open = None;
+            unlock.then_save = None;
+            unlock.then_forget = None;
+        }
+    }
+
     /// Reads the settings file again after the person has repaired it. Edits made while it
     /// could not be read are not kept, as keeping them would replace what is in the file.
     pub(super) fn retry_config(&mut self) {
         match linecon_config::load(&self.location.config_file()) {
             Ok(config) => {
                 let had_edits = self.dirty;
-                self.config = config;
+                self.replace_config(config);
                 self.config_error = None;
-                self.dirty = false;
-                self.inspector = None;
                 self.takeover_note = Some(if had_edits {
                     "The settings file was read. Changes made before this were not saved."
                         .to_string()
@@ -1556,6 +1682,7 @@ impl App {
 
     /// Takes in how the newest save went.
     fn check_saved(&mut self) {
+        self.check_secrets();
         match self.saver.take_finished() {
             Some(Ok(())) => self.save_recovered(),
             Some(Err(e)) => self.save_failed(e),
@@ -1582,25 +1709,35 @@ impl App {
         });
     }
 
-    /// Saves and waits for the disk, for when the program is about to stop or restart.
+    /// Saves and waits for the disk.
+    #[cfg(test)]
     fn save_now(&mut self) {
         self.save_by(Instant::now() + EXIT_WAIT);
     }
 
+    /// Saves and waits for the disk, for when the program is about to stop. A drive that does
+    /// not answer does not keep it from stopping.
     fn save_by(&mut self, deadline: Instant) {
-        let limit = deadline.saturating_duration_since(Instant::now());
-        if let Some(Err(e)) = self.saver.wait(limit) {
-            self.save_failed(e);
-        }
-        if !self.dirty || !self.can_save() {
-            return;
-        }
-        match linecon_config::save(&self.location.config_file(), &self.config) {
-            Ok(()) => {
-                self.dirty = false;
-                self.save_recovered();
+        // First, since the settings say which logins have a saved password.
+        self.finish_secrets(deadline);
+        let deadline = with_a_moment(deadline);
+        // A save under way can still fail, and is then tried once more.
+        for _ in 0..2 {
+            if self.dirty {
+                self.save_now_or_retry();
             }
-            Err(e) => self.save_failed(e.to_string()),
+            let left = deadline.saturating_duration_since(Instant::now());
+            match self.saver.wait(left) {
+                Some(Ok(())) => self.save_recovered(),
+                Some(Err(e)) => self.save_failed(e),
+                None => {}
+            }
+            if !self.dirty {
+                break;
+            }
+        }
+        if self.saver.in_flight() {
+            eprintln!("linecon: quit before the settings were saved");
         }
     }
 
@@ -1795,7 +1932,8 @@ impl App {
         }
     }
 
-    /// Stores the folder the chooser returned, if it has returned one.
+    /// Stores the folder the chooser returned, if it has returned one. Called every frame,
+    /// since the settings can close before the chooser does.
     fn take_picked_log_folder(&mut self, ctx: &egui::Context) {
         let Some((target, rx)) = &self.folder_pick else {
             return;
@@ -2005,26 +2143,19 @@ impl App {
             accept_weak: r.legacy_algorithms.value,
             // Without the file every host looks new, a changed one too, so none is trusted unasked.
             trust_new_host_keys: self.config.trust_new_host_keys && self.known_hosts.is_some(),
+            // The login is marked once its secret is stored. Until then it is still being saved.
             password: r
                 .identity(&self.config)
-                .filter(|i| i.has_password)
-                .map(|identity| {
-                    let vault = self.vault.clone();
-                    let key = identity.secret_key();
-                    let lookup: crate::pane::PasswordLookup =
-                        Arc::new(move || vault.lock().unwrap().get(&key));
-                    lookup
-                }),
+                .filter(|i| i.has_password || self.secrets.saving(&i.secret_key()))
+                .map(|identity| self.secret_lookup(identity.secret_key())),
             key_passphrase: r
                 .identity(&self.config)
-                .filter(|i| i.uses_saved_key_passphrase())
-                .map(|identity| {
-                    let vault = self.vault.clone();
-                    let key = identity.key_passphrase_secret_key();
-                    let lookup: crate::pane::PasswordLookup =
-                        Arc::new(move || vault.lock().unwrap().get(&key));
-                    lookup
-                }),
+                .filter(|i| {
+                    let key = i.key_passphrase_secret_key();
+                    i.uses_saved_key_passphrase()
+                        || (!i.key_file.is_empty() && self.secrets.saving(&key))
+                })
+                .map(|identity| self.secret_lookup(identity.key_passphrase_secret_key())),
         }
     }
 
@@ -2190,12 +2321,11 @@ impl App {
                 let mut panes = Vec::new();
                 tab.layout.panes(&mut panes);
                 if panes.contains(&id) {
+                    let heir = tab.layout.heir(id);
                     if !tab.layout.remove(id) {
                         empty = Some((w, index));
                     } else if tab.focused == id {
-                        let mut left = Vec::new();
-                        tab.layout.panes(&mut left);
-                        tab.focused = left[0];
+                        tab.focused = heir.expect("a pane left in the split");
                     }
                 }
             }
@@ -2567,6 +2697,12 @@ impl App {
     /// An import error stays long enough to read, then goes, unless something replaced it.
     fn expire_error(&mut self, ctx: &egui::Context) {
         const SHOWN_FOR: Duration = Duration::from_secs(30);
+        // A question about another file of the same import covers it: its time starts after.
+        if !self.pending_import.is_empty() {
+            if let Some((_, since)) = &mut self.error_expires {
+                *since = Instant::now();
+            }
+        }
         let Some((message, since)) = &self.error_expires else {
             return;
         };
@@ -2846,8 +2982,13 @@ impl App {
 
     /// Saves everything the program would lose by stopping.
     fn save_all_by(&mut self, deadline: Instant) {
-        self.save_by(deadline);
-        self.save_remembered();
+        let save_by = if self.leave_unsaved {
+            deadline.min(Instant::now() + LAST_MOMENT)
+        } else {
+            deadline
+        };
+        self.save_by(save_by);
+        self.save_remembered(with_a_moment(save_by));
         self.finish_forgets(deadline);
     }
 
@@ -2858,10 +2999,11 @@ impl App {
     }
 
     fn finish_by(&mut self, deadline: Instant) {
-        self.save_all_by(deadline);
+        // First, so the logs are finished during the wait for the saves.
         for entry in self.panes.values() {
             entry.pane.begin_close();
         }
+        self.save_all_by(deadline);
         for (_, entry) in std::mem::take(&mut self.panes) {
             self.closing_logs.push(entry.pane.log_writer().clone());
         }
@@ -2880,8 +3022,13 @@ impl App {
         self.theme_preview = ui
             .ctx()
             .data_mut(|d| d.remove_temp::<String>(inspector::theme_preview_id()));
+        self.take_picked_log_folder(ui.ctx());
         let started = Instant::now();
         self.show_frame(ui);
+        #[cfg(test)]
+        if !self.secrets.in_background {
+            self.finish_secrets(Instant::now() + EXIT_WAIT);
+        }
         self.frame_stats.building += started.elapsed();
         // Input arriving faster than this is drawn together, instead of each mouse move
         // costing a whole window painted by the processor.
@@ -2939,7 +3086,8 @@ impl App {
 
     /// The work `show_frame` does that is not drawing, for when there is no ui pass because
     /// the window is hidden. Sessions reconnect, agent input reaches its pane, changes are
-    /// saved, bells are answered and update checks finish. Each of these is safe to run twice in
+    /// saved, bells are answered, update checks finish, and closing the window or choosing from
+    /// the macOS menu bar still works. Each of these is safe to run twice in
     /// one frame, which happens when another window keeps the ui pass running.
     pub(crate) fn tick_while_hidden(&mut self, ctx: &egui::Context) {
         if self.repaint.is_none() {
@@ -2950,12 +3098,16 @@ impl App {
             self.open_on_start(&what);
         }
         self.check_saved();
+        self.continue_leaving(ctx);
         self.check_logs();
         self.continue_reopening();
         for entry in self.panes.values_mut() {
             entry.pane.tick_reconnect();
             if entry.pane.reconnect_at.is_some() {
                 ctx.request_repaint_after(Duration::from_millis(500));
+            }
+            if let Some(left) = entry.pane.slow_key_in() {
+                ctx.request_repaint_after(left);
             }
         }
         if self.held_elsewhere && !self.reload_waiting {
@@ -2968,6 +3120,8 @@ impl App {
         self.ring_bells(ctx);
         self.sync_agent_server(ctx);
         self.poll_imported_passwords();
+        self.window_close_request_while_hidden(ctx);
+        self.poll_native_menu_while_hidden(ctx);
         self.poll_updates();
         self.poll_forgets(ctx);
         self.poll_unsaved_host_key();
@@ -3029,6 +3183,9 @@ impl App {
             entry.pane.tick_reconnect();
             if entry.pane.reconnect_at.is_some() {
                 ctx.request_repaint_after(Duration::from_millis(500));
+            }
+            if let Some(left) = entry.pane.slow_key_in() {
+                ctx.request_repaint_after(left);
             }
         }
 
@@ -3110,6 +3267,10 @@ impl App {
                 .show(ui, |ui| self.sidebar(ui, &chrome));
             self.sidebar_width = drawn.response.rect.width();
         }
+        // Asked for once: unlike a new window, this one is already there to come forward.
+        if std::mem::take(&mut self.windows[0].wants_focus) {
+            ui.ctx().send_viewport_cmd(egui::ViewportCommand::Focus);
+        }
         self.windows[0].last_rect = Some(ui.max_rect());
         self.windows[0].screen = ui.input(|i| i.viewport().inner_rect);
         // The tab row shows once a session is open, so the window names what it is
@@ -3170,6 +3331,7 @@ impl App {
             ctx.request_repaint();
         }
         self.poll_imported_passwords();
+        self.continue_leaving(&ctx);
         self.window_close_request(&ctx);
         if self.current == 0 {
             self.front_overlays_b(&ctx, &chrome);
@@ -3200,6 +3362,29 @@ impl App {
             Some(id) => self.focus_last_frame.insert(window, id),
             None => self.focus_last_frame.remove(&window),
         };
+        let over = (
+            egui::Popup::is_any_open(ctx),
+            ctx.memory(|m| m.top_modal_layer()),
+        );
+        self.covered_last_frame.insert(window, over);
+    }
+
+    /// Whether a menu or a dialog lay over `layer` when this window's last frame ended.
+    /// Escape pressed then is for what is on top.
+    pub(super) fn covered_last_frame(&self, ctx: &egui::Context, layer: egui::LayerId) -> bool {
+        self.covered_last_frame
+            .get(&ctx.viewport_id())
+            .is_some_and(|(menu, dialog)| *menu || dialog.is_some_and(|d| d != layer))
+    }
+
+    /// Whether a menu in this window takes the keys pressed this frame. One that was open when
+    /// the last frame ended counts, since Escape may have closed it before the pane is drawn.
+    pub(super) fn menu_has_keys(&self, ctx: &egui::Context) -> bool {
+        egui::Popup::is_any_open(ctx)
+            || self
+                .covered_last_frame
+                .get(&ctx.viewport_id())
+                .is_some_and(|(menu, _)| *menu)
     }
 
     /// The widget that had the keyboard in this window when its last frame ended.
@@ -3267,6 +3452,7 @@ impl App {
         self.forget_key_overlay(ctx, chrome);
         self.close_ask_overlay(ctx, chrome);
         self.unsaved_overlay(ctx, chrome);
+        self.leaving_overlay(ctx, chrome);
         self.about_overlay(ctx, chrome);
         if self
             .new_session
