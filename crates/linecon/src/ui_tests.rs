@@ -1812,8 +1812,8 @@ fn try_again_keeps_the_incomplete_upload_warning() {
     assert!(h.query_by_label(warning).is_none());
 }
 
-/// The connection can fail while Dismiss is held down, and its message comes above the
-/// warning. The click still dismisses.
+/// The connection can fail while Dismiss is held down, and its message is drawn then, below
+/// the warning. The click still dismisses.
 #[test]
 fn dismiss_works_when_the_connection_fails_under_the_press() {
     let mut h = files_harness();

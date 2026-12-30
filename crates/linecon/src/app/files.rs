@@ -232,7 +232,7 @@ pub(super) fn files_body(ui: &mut Ui, pane: super::PaneId, sftp: &mut SftpPane, 
     for (path, warning) in &incomplete {
         ui.label(RichText::new(warning).color(chrome.danger).size(12.0))
             .on_hover_text(path);
-        let id = egui::Id::unique(("linecon-files-dismiss", path));
+        let id = egui::Id::unique(("linecon-files-dismiss", pane, path));
         let dismiss = ui
             .scope_builder(egui::UiBuilder::new().scope_id(id), |ui| {
                 ui.small_button("Dismiss")
