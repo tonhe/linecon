@@ -3635,6 +3635,53 @@ fn each_update_notice_has_one_main_button() {
     );
 }
 
+/// winget owns the files of a copy it installed, so the card only says what to run.
+#[test]
+fn a_winget_copy_is_told_the_upgrade_command_and_never_offered_an_install() {
+    let mut app = app_with_updates(Some(false));
+    app.offer_winget_update("0.0.9");
+    assert_eq!(
+        app.update_buttons_for_test(),
+        [
+            ("What's new", "quiet"),
+            ("Skip this version", "plain"),
+            ("Later", "plain")
+        ]
+    );
+    let mut h = harness(app);
+    h.run_steps(3);
+    h.get_by_role_and_label(egui::accesskit::Role::Label, "linecon0 0.0.9 is available");
+    h.get_by_label_contains("winget upgrade tonhe.linecon0");
+    // A release reaches winget days after GitHub, when the command finds nothing yet.
+    h.get_by_label_contains("winget can take a few days to have it.");
+    assert!(h.query_by_label("Update").is_none());
+}
+
+#[test]
+fn the_winget_note_stays_until_dismissed_and_then_does_not_come_back() {
+    let location = location();
+    let open = |note: &str| {
+        let mut app = App::new(location.clone());
+        app.set_winget_note(Some(note.to_string()));
+        harness(app)
+    };
+    let mut h = open("Your files are elsewhere.");
+    h.run_steps(3);
+    h.get_by_label("Your files are elsewhere.");
+    h.get_by_label("Dismiss").click();
+    h.run_steps(3);
+    assert!(h.query_by_label("Your files are elsewhere.").is_none());
+    drop(h);
+    let mut h = open("Your files are elsewhere.");
+    h.run_steps(3);
+    assert!(h.query_by_label("Your files are elsewhere.").is_none());
+    drop(h);
+    // Another folder turning up is news.
+    let mut h = open("Another folder is not read.");
+    h.run_steps(3);
+    h.get_by_label("Another folder is not read.");
+}
+
 /// "Later" on a ready update leaves a marker, and the marker or Check for Updates brings
 /// the ready card back rather than checking again.
 #[test]
