@@ -132,6 +132,7 @@ impl App {
             if !ctx.embed_viewports() {
                 self.manager_keys(&ctx);
                 self.current = self.front();
+                self.keep_focus_under_dialogs(&ctx);
                 self.handle_shortcuts(&ctx);
                 if !self.manager_open {
                     return;
@@ -141,6 +142,9 @@ impl App {
             self.settings_sheet(&ctx, chrome);
             if self.new_session.as_ref().is_some_and(|d| d.in_manager) {
                 self.new_session_dialog(&ctx, chrome);
+            }
+            if !ctx.embed_viewports() {
+                self.settle_focus_under_dialogs(&ctx);
             }
             if ui.input(|i| i.viewport().close_requested()) {
                 self.close_manager(&ctx);

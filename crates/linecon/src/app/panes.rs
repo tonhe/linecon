@@ -317,6 +317,9 @@ impl App {
         }
         if self.claim_keyboard == Some(id) && is_focused_pane && !overlay_open && !has_pending {
             self.claim_keyboard = None;
+            if let Some(under) = self.under_dialog.get_mut(&ctx.viewport_id()) {
+                under.forget_control();
+            }
             if let Some(held) = ctx.memory(|m| m.focused()) {
                 if held != terminal_id(id) {
                     ctx.memory_mut(|m| m.surrender_focus(held));
@@ -328,6 +331,7 @@ impl App {
             && self.current == self.front()
             && !overlay_open
             && !has_pending
+            && !self.owes_keyboard(&ctx)
             && !(keyboard_was_elsewhere && leaving_key)
             && !self.menu_has_keys(&ctx)
             && !self.other_widget_has_focus(&ctx);
