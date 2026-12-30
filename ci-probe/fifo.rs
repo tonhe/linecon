@@ -63,7 +63,13 @@ fn main() {
         });
         let (mut stuck, mut woken, mut again) = (0, 0, 0u64);
         let from = Instant::now();
+        let mut ran = 0;
         for n in 0..rounds {
+            // Every sleeping reader costs 2 s, so each part gets four minutes at most.
+            if from.elapsed() > Duration::from_secs(240) {
+                break;
+            }
+            ran += 1;
             let path = dir.join("pipe");
             let c = std::ffi::CString::new(path.to_str().unwrap()).unwrap();
             assert_eq!(unsafe { mkfifo(c.as_ptr(), 0o600) }, 0);
@@ -78,7 +84,8 @@ fn main() {
             pipe.write_all(&vec![b'\n'; bytes]).unwrap();
             drop(pipe);
             if until_read {
-                while close_once_more(&path) {
+                let closing = Instant::now();
+                while closing.elapsed() < Duration::from_secs(10) && close_once_more(&path) {
                     again += 1;
                     std::thread::yield_now();
                 }
@@ -95,7 +102,10 @@ fn main() {
                             woken += 1;
                         }
                         Err(_) => {
-                            println!("{name}: round {n} still asleep, reader there: {reading}");
+                            println!(
+                                "{name}: round {n} still asleep after one more close, reader there: \
+                                 {reading}, {stuck} asleep and {woken} woken so far"
+                            );
                             std::process::exit(1);
                         }
                     }
@@ -104,7 +114,7 @@ fn main() {
             std::fs::remove_file(&path).unwrap();
         }
         println!(
-            "{name}: {stuck} of {rounds} readers asleep 2 s after the last close, {woken} of those \
+            "{name}: {stuck} of {ran} readers asleep 2 s after the last close, {woken} of those \
              woke at one more close, {again} extra closes, {:?}",
             from.elapsed()
         );
