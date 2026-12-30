@@ -257,17 +257,26 @@ impl App {
         let now = Instant::now();
         let front = self.front();
         // Unknown counts as in front: a window drawn inside the main one is never told.
-        let front_focused = ctx.input_for(self.windows[front].viewport(), |i| {
-            i.viewport().focused != Some(false)
+        // Read from the main window's list of windows: it is refreshed while every window is
+        // hidden, when another window's own input is not.
+        let viewport = self.windows[front].viewport();
+        let front_focused = ctx.input_for(egui::ViewportId::ROOT, |i| {
+            i.raw
+                .viewports
+                .get(&viewport)
+                .is_none_or(|info| info.focused != Some(false) && info.visible() != Some(false))
         });
-        // Each pane's window, and whether it is in that window's tab in front.
+        // Each pane's window, and whether that window is showing it.
         let mut places = HashMap::new();
         for (index, window) in self.windows.iter().enumerate() {
             for (tab_index, tab) in window.tabs.iter().enumerate() {
                 let mut ids = Vec::new();
                 tab.layout.panes(&mut ids);
+                let zoom = tab.zoom();
                 for id in ids {
-                    places.insert(id, (index, tab_index == window.active_tab));
+                    // A zoomed pane covers the rest of its split.
+                    let shown = tab_index == window.active_tab && zoom.is_none_or(|z| z == id);
+                    places.insert(id, (index, shown));
                 }
             }
         }
@@ -278,10 +287,10 @@ impl App {
                 .shared
                 .bell
                 .swap(false, std::sync::atomic::Ordering::Relaxed);
-            let Some(&(window, in_front_tab)) = places.get(id) else {
+            let Some(&(window, shown)) = places.get(id) else {
                 continue;
             };
-            let seen = in_front_tab && window == front && front_focused;
+            let seen = shown && window == front && front_focused;
             // The words to watch for, from the settings the pane follows. Looked up twice a
             // second at most: resolving the settings for every pane on every frame is waste,
             // and a change in settings reaches the pane well within a second.
@@ -809,6 +818,7 @@ impl App {
                     self.front_overlays_a(&ctx, chrome);
                     self.front_overlays_b(&ctx, chrome);
                 }
+                self.note_focus(ui.ctx());
             });
             index += 1;
         }
