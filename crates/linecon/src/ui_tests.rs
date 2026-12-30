@@ -1751,6 +1751,119 @@ fn file_browser_moves_files_against_the_legacy_server() {
     std::fs::remove_dir_all(dir).unwrap();
 }
 
+/// A connection that dies leaves the browser saying so and offering to try again, not
+/// looking connected while every button fails.
+#[test]
+fn the_file_browser_notices_a_lost_connection() {
+    use crate::sftp_pane::{Question, SftpPane};
+    use linecon_engine::HostKeyVerdict;
+    use std::process::Command;
+    use std::sync::Arc;
+    use std::time::Duration;
+    use zeroize::Zeroizing;
+
+    let docker = |args: &[&str]| -> Option<String> {
+        let out = Command::new("docker").args(args).output().ok()?;
+        out.status
+            .success()
+            .then(|| String::from_utf8_lossy(&out.stdout).trim().to_string())
+    };
+    let context = concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/../../tests/docker/legacy-sshd"
+    );
+    let name = format!("linecon-files-lost-{}", std::process::id());
+    let started = docker(&["build", "-q", "-t", "linecon-legacy-sshd", context]).and_then(|_| {
+        docker(&[
+            "run",
+            "-d",
+            "--rm",
+            "--name",
+            &name,
+            "-P",
+            "linecon-legacy-sshd",
+        ])
+    });
+    if started.is_none() {
+        assert!(
+            std::env::var_os("LINECON_REQUIRE_DOCKER").is_none(),
+            "Docker is required here"
+        );
+        eprintln!("SKIPPED: no container runtime");
+        return;
+    }
+    struct Stop<'a>(&'a str);
+    impl Drop for Stop<'_> {
+        fn drop(&mut self) {
+            let _ = Command::new("docker").args(["rm", "-f", self.0]).output();
+        }
+    }
+    let _stop = Stop(&name);
+    let port: u16 = docker(&["port", &name, "2201"])
+        .unwrap()
+        .lines()
+        .next()
+        .unwrap()
+        .rsplit(':')
+        .next()
+        .unwrap()
+        .parse()
+        .unwrap();
+    std::thread::sleep(Duration::from_secs(1));
+
+    let mut settings = linecon_engine::settings::Settings::ssh("127.0.0.1", port, "lab");
+    settings.algorithms(&AlgorithmPolicy::legacy());
+    let mut pane = SftpPane::open(
+        settings,
+        Some(Arc::new(|| {
+            Some(Zeroizing::new("lab-password".to_string()))
+        })),
+        None,
+        true,
+        false,
+        Arc::new(|| {}),
+    );
+    let wait_idle = |pane: &mut SftpPane| {
+        let mut patience = crate::test_wait::Patience::new(Duration::from_secs(30));
+        loop {
+            assert!(patience.left(), "the browser never settled");
+            let question = pane.state.lock().unwrap().question.clone();
+            if let Some(Question::HostKey(_)) = question {
+                pane.answer_host_key(HostKeyVerdict::AcceptOnce);
+            }
+            let s = pane.state.lock().unwrap();
+            if !s.busy && (s.connected || s.error.is_some()) {
+                return (s.connected, s.error.clone());
+            }
+            drop(s);
+            std::thread::sleep(Duration::from_millis(20));
+        }
+    };
+    assert_eq!(wait_idle(&mut pane), (true, None));
+
+    // Everything serving this login goes, as when a device reloads.
+    docker(&[
+        "exec",
+        &name,
+        "sh",
+        "-c",
+        "for p in /proc/[0-9]*; do grep -q 'sshd: la[b]' $p/cmdline && kill ${p#/proc/}; done; true",
+    ])
+    .unwrap();
+    std::thread::sleep(Duration::from_secs(1));
+
+    for attempt in ["the first try", "the second try"] {
+        pane.list("/home/lab");
+        let (connected, error) = wait_idle(&mut pane);
+        let error = error.unwrap_or_default();
+        assert!(!connected, "{attempt}: still looks connected: {error}");
+        assert!(
+            error.starts_with("The connection was lost"),
+            "{attempt}: {error}"
+        );
+    }
+}
+
 /// Access set in the window is what the agent server enforces, and it is off
 /// until granted.
 #[test]
