@@ -567,8 +567,6 @@ def start(exe, steps):
         app = subprocess.Popen([exe], stderr=errors)
     run["app"] = app
     time.sleep(8)
-    if os.environ.get("LINECON_DESKTOP_LLDB"):
-        trace(app.pid)
     if app.poll() is not None:
         diagnose(app, steps)
     steps.check("the window opens", app.poll() is None, "the program running", f"it exited with {app.returncode}")
@@ -578,6 +576,11 @@ def start(exe, steps):
     if front != "linecon":
         app.kill()
         raise Unusable(f"{front!r} stays in front of the app, so keys would go to it")
+    # Attached only once the window is up: attached during startup, the app left with 0.
+    if os.environ.get("LINECON_DESKTOP_LLDB"):
+        trace(app.pid)
+        steps.check("the app is running under the debugger", app.poll() is None,
+                    "the program running", f"it exited with {app.returncode}")
     return app
 
 
