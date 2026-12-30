@@ -1347,7 +1347,9 @@ mod tests {
                 std::thread::sleep(std::time::Duration::from_millis(20));
             }
         }
-        panic!("sshd got none of the ports");
+        // A bad config or key ends sshd too, and only its log tells that from a taken port.
+        let log = std::fs::read_to_string(dir.join("log")).unwrap_or_default();
+        panic!("sshd got none of the ports: {log}");
     }
 
     #[cfg(unix)]
