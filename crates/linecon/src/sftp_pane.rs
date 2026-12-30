@@ -5,8 +5,9 @@ use std::fs::File;
 use std::io::{self, Read, Write};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::mpsc::{self, Receiver, Sender};
+use std::sync::mpsc::{self, Receiver, RecvTimeoutError, Sender};
 use std::sync::{Arc, Mutex};
+use std::time::Duration;
 
 use linecon_engine::settings::Settings;
 use linecon_engine::sftp::{self, Auth, DirEntry, Sftp};
@@ -170,10 +171,25 @@ struct WindowAuth {
 }
 
 impl WindowAuth {
-    fn ask(&mut self, question: Question) -> Option<Answer> {
+    /// Waits for the user, or until `ended` says that the connection which asks is over.
+    fn ask(
+        &mut self,
+        question: Question,
+        ended: Option<&mut dyn FnMut() -> bool>,
+    ) -> Option<Answer> {
         self.state.lock().unwrap().question = Some(question);
         (self.repaint)();
-        let answer = self.answers.recv().ok();
+        let answer = match ended {
+            None => self.answers.recv().ok(),
+            Some(ended) => loop {
+                match self.answers.recv_timeout(Duration::from_millis(100)) {
+                    Ok(answer) => break Some(answer),
+                    Err(RecvTimeoutError::Disconnected) => break None,
+                    Err(RecvTimeoutError::Timeout) if ended() => break None,
+                    Err(RecvTimeoutError::Timeout) => {}
+                }
+            },
+        };
         self.state.lock().unwrap().question = None;
         answer
     }
@@ -212,7 +228,8 @@ impl WindowAuth {
                 Prepared::Failed(reason) => return Err(reason),
             };
             let prompt = key_prompt(&path, &self.host, &self.host, error);
-            match self.ask(Question::Prompt(prompt)) {
+            // There is no connection yet.
+            match self.ask(Question::Prompt(prompt), None) {
                 Some(Answer::Prompt(Some(answers))) => {
                     passphrase = Some(Zeroizing::new(
                         answers.into_iter().next().unwrap_or_default(),
@@ -225,17 +242,21 @@ impl WindowAuth {
 }
 
 impl Auth for WindowAuth {
-    fn host_key(&mut self, prompt: &HostKeyPrompt) -> HostKeyVerdict {
+    fn host_key(
+        &mut self,
+        prompt: &HostKeyPrompt,
+        ended: &mut dyn FnMut() -> bool,
+    ) -> HostKeyVerdict {
         if self.trust_new_host_keys && prompt.is_new_host() {
             return HostKeyVerdict::AcceptAndStore;
         }
-        match self.ask(Question::HostKey(prompt.clone())) {
+        match self.ask(Question::HostKey(prompt.clone()), Some(ended)) {
             Some(Answer::HostKey(verdict)) => verdict,
             _ => HostKeyVerdict::Reject,
         }
     }
 
-    fn prompt(&mut self, prompt: &Prompt) -> Option<Vec<String>> {
+    fn prompt(&mut self, prompt: &Prompt, ended: &mut dyn FnMut() -> bool) -> Option<Vec<String>> {
         // Text with no questions, as Arista sends at login: nothing to ask the user.
         if prompt.fields.is_empty() {
             return Some(Vec::new());
@@ -270,7 +291,7 @@ impl Auth for WindowAuth {
                 }
             }
         }
-        match self.ask(Question::Prompt(prompt.clone())) {
+        match self.ask(Question::Prompt(prompt.clone()), Some(ended)) {
             Some(Answer::Prompt(answers)) => {
                 if key_prompt {
                     let typed = answers.as_ref().and_then(|a| a.first());
@@ -1080,10 +1101,13 @@ mod tests {
         let mut auth = window_auth(&path, Some("saved"));
         let prompt = key_prompt(&path);
         assert_eq!(
-            auth.prompt(&prompt),
+            auth.prompt(&prompt, &mut || false),
             Some(vec!["from this run".to_string()])
         );
-        assert_eq!(auth.prompt(&prompt), Some(vec!["typed".to_string()]));
+        assert_eq!(
+            auth.prompt(&prompt, &mut || false),
+            Some(vec!["typed".to_string()])
+        );
         // It no longer opened the key, so it is not offered to the next tab.
         assert!(crate::key_passphrases::recall(&path).is_none());
         let _ = std::fs::remove_file(path);
@@ -1094,8 +1118,14 @@ mod tests {
         let path = key_file("saved");
         let mut auth = window_auth(&path, Some("saved"));
         let prompt = key_prompt(&path);
-        assert_eq!(auth.prompt(&prompt), Some(vec!["saved".to_string()]));
-        assert_eq!(auth.prompt(&prompt), Some(vec!["typed".to_string()]));
+        assert_eq!(
+            auth.prompt(&prompt, &mut || false),
+            Some(vec!["saved".to_string()])
+        );
+        assert_eq!(
+            auth.prompt(&prompt, &mut || false),
+            Some(vec!["typed".to_string()])
+        );
         let _ = std::fs::remove_file(path);
     }
 
@@ -1104,7 +1134,7 @@ mod tests {
         let path = key_file("none");
         let mut auth = window_auth(&path, None);
         assert_eq!(
-            auth.prompt(&key_prompt(&path)),
+            auth.prompt(&key_prompt(&path), &mut || false),
             Some(vec!["typed".to_string()])
         );
         let _ = std::fs::remove_file(path);
@@ -1268,5 +1298,169 @@ mod tests {
         assert!(pane.state.lock().unwrap().question.is_none(), "still asked");
         pane.answer_host_key(HostKeyVerdict::AcceptOnce);
         assert_eq!(taken.try_iter().count(), 1, "answered twice");
+    }
+
+    /// An OpenSSH server of our own, reached through something that can hang up on us.
+    #[cfg(unix)]
+    struct HangUpServer {
+        dir: PathBuf,
+        sshd: std::process::Child,
+        port: u16,
+        hang_up: Receiver<std::net::TcpStream>,
+    }
+
+    #[cfg(unix)]
+    impl Drop for HangUpServer {
+        fn drop(&mut self) {
+            let _ = self.sshd.kill();
+            let _ = self.sshd.wait();
+            let _ = std::fs::remove_dir_all(&self.dir);
+        }
+    }
+
+    #[cfg(unix)]
+    impl HangUpServer {
+        fn start(name: &str) -> Option<Self> {
+            use std::net::{TcpListener, TcpStream};
+            const SSHD: &str = "/usr/sbin/sshd";
+            if !Path::new(SSHD).exists() {
+                assert!(
+                    std::env::var_os("LINECON_REQUIRE_DOCKER").is_none(),
+                    "{SSHD} is missing"
+                );
+                eprintln!("SKIPPED: {SSHD} is missing");
+                return None;
+            }
+            let dir = std::env::temp_dir().join(format!(
+                "linecon-files-hangup-{name}-{}",
+                std::process::id()
+            ));
+            let _ = std::fs::remove_dir_all(&dir);
+            std::fs::create_dir_all(&dir).unwrap();
+            let made = std::process::Command::new("ssh-keygen")
+                .args(["-q", "-t", "ed25519", "-N", "", "-f"])
+                .arg(dir.join("host"))
+                .status()
+                .unwrap();
+            assert!(made.success());
+            let unused = TcpListener::bind("127.0.0.1:0").unwrap();
+            let sshd_port = unused.local_addr().unwrap().port();
+            drop(unused);
+            std::fs::write(
+                dir.join("conf"),
+                format!(
+                    "Port {sshd_port}\nListenAddress 127.0.0.1\nHostKey {}/host\nStrictModes no\n\
+                     UsePAM no\nPasswordAuthentication yes\nPidFile none\n",
+                    dir.display()
+                ),
+            )
+            .unwrap();
+            let sshd = std::process::Command::new(SSHD)
+                .args(["-D", "-e", "-f"])
+                .arg(dir.join("conf"))
+                .stderr(std::fs::File::create(dir.join("log")).unwrap())
+                .spawn()
+                .unwrap();
+            let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+            let port = listener.local_addr().unwrap().port();
+            let (near_tx, hang_up) = mpsc::channel();
+            let server = Self {
+                dir,
+                sshd,
+                port,
+                hang_up,
+            };
+            let start = std::time::Instant::now();
+            while TcpStream::connect(("127.0.0.1", sshd_port)).is_err() {
+                assert!(start.elapsed().as_secs() < 20, "sshd did not start");
+                std::thread::sleep(std::time::Duration::from_millis(20));
+            }
+            std::thread::spawn(move || {
+                let (near, _) = listener.accept().unwrap();
+                let far = TcpStream::connect(("127.0.0.1", sshd_port)).unwrap();
+                near_tx.send(near.try_clone().unwrap()).unwrap();
+                let (mut from, mut to) = (near.try_clone().unwrap(), far.try_clone().unwrap());
+                std::thread::spawn(move || std::io::copy(&mut from, &mut to));
+                let _ = std::io::copy(&mut &far, &mut &near);
+            });
+            Some(server)
+        }
+
+        fn browse(&self) -> SftpPane {
+            let mut settings = Settings::ssh("127.0.0.1", self.port, "lab");
+            settings.set("TryAgent", 0);
+            SftpPane::open(settings, None, None, true, false, Arc::new(|| {}))
+        }
+
+        fn hang_up(&self) {
+            let near = self
+                .hang_up
+                .recv_timeout(std::time::Duration::from_secs(20))
+                .unwrap();
+            near.shutdown(std::net::Shutdown::Both).unwrap();
+        }
+    }
+
+    /// Waits until the panel is as `wanted` says, or fails saying `what` never came.
+    #[cfg(unix)]
+    fn wait_until(pane: &SftpPane, what: &str, wanted: impl Fn(&State) -> bool) {
+        let mut patience = crate::test_wait::Patience::new(std::time::Duration::from_secs(10));
+        loop {
+            {
+                let state = pane.state.lock().unwrap();
+                if wanted(&state) {
+                    return;
+                }
+                assert!(state.error.is_none(), "{what}: {:?}", state.error);
+            }
+            assert!(patience.left(), "{what}");
+            std::thread::sleep(std::time::Duration::from_millis(20));
+        }
+    }
+
+    #[cfg(unix)]
+    fn wait_for_the_end(pane: &SftpPane) {
+        wait_until(pane, "the question outlived the connection", |s| {
+            s.question.is_none() && s.error.is_some()
+        });
+        let state = pane.state.lock().unwrap();
+        let error = state.error.as_deref().unwrap();
+        assert!(
+            error.contains("unexpectedly closed network connection"),
+            "{error}"
+        );
+        assert!(!state.busy);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_server_that_hangs_up_takes_its_host_key_question_away() {
+        let Some(server) = HangUpServer::start("key") else {
+            return;
+        };
+        let pane = server.browse();
+        wait_until(&pane, "no host key question", |s| {
+            matches!(s.question, Some(Question::HostKey(_)))
+        });
+        server.hang_up();
+        wait_for_the_end(&pane);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_server_that_hangs_up_takes_its_login_prompt_away() {
+        let Some(server) = HangUpServer::start("login") else {
+            return;
+        };
+        let pane = server.browse();
+        wait_until(&pane, "no host key question", |s| {
+            matches!(s.question, Some(Question::HostKey(_)))
+        });
+        pane.answer_host_key(HostKeyVerdict::AcceptOnce);
+        wait_until(&pane, "no login prompt", |s| {
+            matches!(s.question, Some(Question::Prompt(_)))
+        });
+        server.hang_up();
+        wait_for_the_end(&pane);
     }
 }
