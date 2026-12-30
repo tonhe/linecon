@@ -5637,7 +5637,7 @@ fn a_forget_under_way_is_finished_before_linecon_quits() {
         std::thread::sleep(std::time::Duration::from_millis(300));
         drop(lock);
     });
-    h.state_mut().save_before_exit();
+    h.state_mut().finish_before_exit();
     assert!(reopened(&path).forgotten("10.20.0.2", 22));
     holder.join().unwrap();
 }
@@ -8581,6 +8581,7 @@ fn logging_starts_and_stops_on_an_open_tab() {
     let ctx = h.ctx.clone();
     h.state_mut()
         .run_command_for_test(&ctx, crate::app::Command::ToggleLogging);
+    h.state().wait_for_logs_for_test();
     let (logging, path) = h.state().focused_log_for_test();
     assert!(logging);
     let path = path.unwrap();
@@ -8598,6 +8599,7 @@ fn logging_starts_and_stops_on_an_open_tab() {
     assert!(!h.state().focused_log_for_test().0);
     tx.send(b"after\r\n".to_vec()).unwrap();
     wait(&mut h, "after");
+    h.state().wait_for_logs_for_test();
     let text = std::fs::read_to_string(&path).unwrap();
     let host = "127.0.0.1";
     assert_eq!(text, format!("== start {host}\nshown\nsw1#\n== stop\n"));
@@ -8615,6 +8617,224 @@ fn logging_starts_and_stops_on_an_open_tab() {
         path.starts_with(&folder) && folder.ends_with("logs"),
         "{folder:?}"
     );
+}
+
+/// A harness that logs as the settings say from the start, and its log folder.
+fn logged_harness() -> (Harness<'static, App>, std::path::PathBuf) {
+    let location = location();
+    let logs = location.logs_dir();
+    let mut h = harness(App::new(location));
+    h.run_steps(3);
+    (h, logs)
+}
+
+/// Opens a logged raw session to a device that sends what comes down the channel.
+fn connect_logged_device(h: &mut Harness<'static, App>) -> std::sync::mpsc::Sender<Vec<u8>> {
+    use std::io::Write;
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let port = listener.local_addr().unwrap().port();
+    let (tx, rx) = std::sync::mpsc::channel::<Vec<u8>>();
+    std::thread::spawn(move || {
+        let (mut stream, _) = listener.accept().unwrap();
+        while let Ok(data) = rx.recv() {
+            if stream.write_all(&data).is_err() {
+                break;
+            }
+        }
+    });
+    h.state_mut()
+        .quick_open_logged(&format!("raw://127.0.0.1:{port}"));
+    tx
+}
+
+/// The log's drive stops answering while the log is opened. The session shows its output, the
+/// window draws and the tab closes, all with the drive still silent (#851).
+#[test]
+fn a_log_that_never_opens_does_not_hold_up_the_session_or_the_window() {
+    use crate::session_log::gate;
+    let (mut h, logs) = logged_harness();
+    let drive = gate::stall(&logs, gate::Step::Open);
+    let device = connect_logged_device(&mut h);
+    device.send(b"sw1#".to_vec()).unwrap();
+    wait_for_screen(&mut h, "sw1#", std::time::Duration::from_secs(20));
+    h.run_steps(3);
+    assert!(drive.holds_someone(), "the session waited for the drive");
+    h.state_mut().close_tab_for_test(0);
+    h.run_steps(3);
+    assert!(
+        drive.holds_someone(),
+        "closing the tab waited for the drive"
+    );
+}
+
+/// The same when the drive stops answering in the middle of the session.
+#[test]
+fn a_log_that_cannot_be_written_to_does_not_hold_up_the_session_or_the_window() {
+    use crate::session_log::gate;
+    let (mut h, logs) = logged_harness();
+    let device = connect_logged_device(&mut h);
+    device.send(b"before\r\n".to_vec()).unwrap();
+    wait_for_screen(&mut h, "before", std::time::Duration::from_secs(20));
+    let drive = gate::stall(&logs, gate::Step::Write);
+    device.send(b"during\r\n".to_vec()).unwrap();
+    assert!(drive.holds_someone());
+    h.run_steps(3);
+    assert!(drive.holds_someone(), "the window waited for the drive");
+    device.send(b"sw1#".to_vec()).unwrap();
+    wait_for_screen(&mut h, "sw1#", std::time::Duration::from_secs(20));
+    assert!(drive.holds_someone(), "the session waited for the drive");
+    h.state_mut().close_tab_for_test(0);
+    h.run_steps(3);
+    assert!(
+        drive.holds_someone(),
+        "closing the tab waited for the drive"
+    );
+}
+
+/// The same when the drive stops answering as the log is closed, by Log Session or by closing
+/// the tab.
+#[test]
+fn a_log_that_never_closes_does_not_hold_up_the_session_or_the_window() {
+    use crate::session_log::gate;
+    for stop_first in [true, false] {
+        let (mut h, logs) = logged_harness();
+        let device = connect_logged_device(&mut h);
+        device.send(b"before\r\n".to_vec()).unwrap();
+        wait_for_screen(&mut h, "before", std::time::Duration::from_secs(20));
+        let drive = gate::stall(&logs, gate::Step::Close);
+        if stop_first {
+            let ctx = h.ctx.clone();
+            h.state_mut()
+                .run_command_for_test(&ctx, crate::app::Command::ToggleLogging);
+            h.run_steps(3);
+            assert!(drive.holds_someone(), "Log Session waited for the drive");
+            device.send(b"sw1#".to_vec()).unwrap();
+            wait_for_screen(&mut h, "sw1#", std::time::Duration::from_secs(20));
+        }
+        h.state_mut().close_tab_for_test(0);
+        h.run_steps(3);
+        assert!(
+            drive.holds_someone(),
+            "closing the tab waited for the drive"
+        );
+    }
+}
+
+/// Until the file is open the log is starting: it does not count as logging, Log Session stops
+/// it, and once it is open the window says where it is.
+#[test]
+fn a_log_that_is_still_starting_can_be_stopped_and_is_said_once_it_is_on() {
+    use crate::session_log::gate;
+    let (mut h, logs) = logged_harness();
+    let drive = gate::stall(&logs, gate::Step::Open);
+    let device = connect_logged_device(&mut h);
+    device.send(b"sw1#".to_vec()).unwrap();
+    wait_for_screen(&mut h, "sw1#", std::time::Duration::from_secs(20));
+    assert!(drive.holds_someone());
+    assert_eq!(h.state().focused_log_for_test(), (false, None));
+    let ctx = h.ctx.clone();
+    let log_session_is_marked = |h: &Harness<'_, App>| {
+        h.state()
+            .menu_checked_for_test(&crate::app::Command::ToggleLogging)
+    };
+    assert!(
+        log_session_is_marked(&h),
+        "choosing it stops the log, so it carries the mark"
+    );
+    let palette_has = |h: &Harness<'_, App>, label: &str| {
+        h.state()
+            .palette_labels_for_test()
+            .iter()
+            .any(|l| l == label)
+    };
+    assert!(palette_has(&h, "Stop logging this pane"));
+    assert!(drive.holds_someone());
+    let toggle = |h: &mut Harness<'static, App>| {
+        h.state_mut()
+            .run_command_for_test(&ctx, crate::app::Command::ToggleLogging);
+        h.run_steps(3);
+    };
+    toggle(&mut h);
+    h.get_by_label_contains("Stopped logging this pane.");
+    assert!(!log_session_is_marked(&h));
+    assert!(palette_has(&h, "Start logging this pane"));
+    toggle(&mut h);
+    assert!(h.query_by_label_contains("Logging to").is_none());
+    drop(drive);
+    h.state().wait_for_logs_for_test();
+    h.run_steps(3);
+    assert!(h.state().focused_log_for_test().0);
+    h.get_by_label_contains("Logging to");
+}
+
+/// Quitting waits for logs that are only slow, so nothing is lost.
+#[test]
+fn quitting_waits_for_a_slow_log() {
+    use crate::session_log::gate;
+    let (mut h, logs) = logged_harness();
+    let device = connect_logged_device(&mut h);
+    device.send(b"before\r\n".to_vec()).unwrap();
+    wait_for_screen(&mut h, "before", std::time::Duration::from_secs(20));
+    h.state().wait_for_logs_for_test();
+    let path = h.state().focused_log_for_test().1.unwrap();
+    let slow = std::time::Duration::from_millis(300);
+    let _write = gate::slow(&logs, gate::Step::Write, slow);
+    let _close = gate::slow(&logs, gate::Step::Close, slow);
+    device.send(b"the end\r\n".to_vec()).unwrap();
+    wait_for_screen(&mut h, "the end", std::time::Duration::from_secs(20));
+    h.state_mut()
+        .quit_within_for_test(std::time::Duration::from_secs(20));
+    let text = std::fs::read_to_string(path).unwrap();
+    assert!(
+        text.contains("before") && text.contains("the end"),
+        "{text}"
+    );
+}
+
+/// Quitting gives up on a drive that does not answer, once for every tab together.
+#[test]
+fn quitting_does_not_wait_long_for_logs_that_never_close() {
+    use crate::session_log::gate;
+    let (mut h, logs) = logged_harness();
+    let mut devices = Vec::new();
+    for text in ["sw1#", "sw2#", "sw3#"] {
+        let device = connect_logged_device(&mut h);
+        device.send(text.as_bytes().to_vec()).unwrap();
+        wait_for_screen(&mut h, text, std::time::Duration::from_secs(20));
+        devices.push(device);
+    }
+    h.state().wait_for_logs_for_test();
+    let drive = gate::stall(&logs, gate::Step::Close);
+    let started = std::time::Instant::now();
+    h.state_mut()
+        .quit_within_for_test(std::time::Duration::from_secs(1));
+    let took = started.elapsed();
+    assert!(drive.holds_someone(), "quitting waited for the drive");
+    assert!(took >= std::time::Duration::from_secs(1), "{took:?}");
+    assert!(took < std::time::Duration::from_secs(10), "{took:?}");
+}
+
+/// A log that fails after its tab closed has no tab to say it on, so the window does.
+#[test]
+fn a_log_that_fails_after_its_tab_closed_is_said_in_the_window() {
+    use crate::session_log::gate;
+    let (mut h, logs) = logged_harness();
+    let device = connect_logged_device(&mut h);
+    device.send(b"sw1#".to_vec()).unwrap();
+    wait_for_screen(&mut h, "sw1#", std::time::Duration::from_secs(20));
+    h.state().wait_for_logs_for_test();
+    let drive = gate::fail(&logs, gate::Step::Close, std::io::ErrorKind::StorageFull);
+    h.state_mut().close_tab_for_test(0);
+    let end = std::time::Instant::now() + std::time::Duration::from_secs(20);
+    while h
+        .query_by_label_contains("The session log of a closed tab was not saved in full")
+        .is_none()
+    {
+        assert!(std::time::Instant::now() < end, "the failure is never said");
+        h.run_steps(2);
+        std::thread::sleep(std::time::Duration::from_millis(5));
+    }
+    assert!(drive.reached() > 0);
 }
 
 /// A harness whose log folder is under a plain file, so no log can start. Returns the file.
@@ -8643,6 +8863,7 @@ fn connect_logged(h: &mut Harness<'static, App>, banner: &'static str) {
     h.state_mut()
         .quick_open_logged(&format!("raw://127.0.0.1:{port}"));
     wait_for_screen(h, banner, std::time::Duration::from_secs(20));
+    h.state().wait_for_logs_for_test();
     h.run_steps(3);
 }
 
