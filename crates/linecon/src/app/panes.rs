@@ -115,7 +115,18 @@ impl App {
                 b,
             } => {
                 const GAP: f32 = 1.0;
-                let mut ratio = *ratio;
+                // A stacked pane keeps its name strip and a line of terminal: typing still
+                // goes to it. A window too small for that keeps the plain shares.
+                let lo = a.least_height(PANE_FLOOR, GAP) + GAP / 2.0;
+                let hi = rect.height() - b.least_height(PANE_FLOOR, GAP) - GAP / 2.0;
+                let floored = |ratio: f32| {
+                    if *vertical && lo <= hi {
+                        (rect.height() * ratio).clamp(lo, hi) / rect.height()
+                    } else {
+                        ratio
+                    }
+                };
+                let mut ratio = floored(*ratio);
                 let (first, second, handle) = if *vertical {
                     let y = rect.top() + rect.height() * ratio;
                     (
@@ -164,6 +175,7 @@ impl App {
                         (pos.x - rect.left()) / rect.width()
                     }
                     .clamp(0.1, 0.9);
+                    ratio = floored(ratio);
                 }
                 let color = if response.hovered() {
                     chrome.accent

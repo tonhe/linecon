@@ -24986,3 +24986,52 @@ fn every_tab_stop_in_the_sidebar_is_a_control_with_a_name() {
         assert!(reached_the_end, "{what}: Tab did not get past the sidebar");
     }
 }
+
+/// Stacked panes in the smallest window: a divider pushed to the end, by key or by mouse,
+/// still leaves each pane a line of its terminal, since typing goes on reaching it.
+#[test]
+fn a_stacked_divider_at_the_edge_leaves_each_pane_a_line() {
+    use crate::app::{Command, Direction};
+    let mut s = sample();
+    s.app
+        .add_demo_tab("edge-router-01", Some(s.core_sw), SHOW_VERSION);
+    let mut h = harness(s.app);
+    let ctx = h.ctx.clone();
+    let top = h.state().focused_pane_for_test().unwrap();
+    h.state_mut().split_demo_below("core-switch-02", b"02>");
+    h.run_steps(2);
+    h.state_mut().run_command_for_test(&ctx, Command::NextPane);
+    let bottom = h.state().focused_pane_for_test().unwrap();
+    assert_ne!(top, bottom);
+    h.set_size(egui::vec2(420.0, 260.0));
+    h.run_steps(3);
+
+    let check = |h: &Harness<'static, App>, how: &str| {
+        for pane in [top, bottom] {
+            let rect = h.state().terminal_rect_for_test(&h.ctx, pane).unwrap();
+            assert!(
+                rect.height() >= 24.0 && rect.bottom() <= 261.0,
+                "{how}: a terminal is {rect:?}"
+            );
+        }
+    };
+    for direction in [Direction::Up, Direction::Down] {
+        for _ in 0..20 {
+            h.state_mut()
+                .run_command_for_test(&ctx, Command::MoveDivider(direction));
+            h.run_steps(1);
+        }
+        check(&h, "by key");
+    }
+    for edge in [0.0, 259.0] {
+        let strip = h.get_by_label("core-switch-02 pane").rect();
+        let divider = egui::pos2(strip.left() + 40.0, strip.top() - 0.5);
+        h.drag_at(divider);
+        h.run_steps(1);
+        h.hover_at(egui::pos2(divider.x, edge));
+        h.run_steps(1);
+        h.drop_at(egui::pos2(divider.x, edge));
+        h.run_steps(3);
+        check(&h, "by mouse");
+    }
+}
