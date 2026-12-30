@@ -347,3 +347,18 @@ secret-service crate directly, still pure Rust. macOS and Windows keep keyring 3
 
 Saved passwords keep the collection, attributes and content type that keyring gave them, so v0.0.1-alpha.40 and
 later versions read each other's. `tests/secret-service/run.sh` checks that against GNOME Keyring in a container.
+
+## 2026-12-29: A remote forward's name is looked up off the engine thread
+
+PuTTY looks up a remote forward's destination on the thread that runs every session, so a slow name server stopped
+them all. This change adds no patch to the vendored sources. `shim/forward_lookup.cmake`, which PuTTY's own CMake project includes,
+renames the lookup and connect calls in `ssh/portfwd.c`, the lookup in `proxy/proxy.c` and, on Windows, the error text
+call in `windows/network.c`. The shim answers with a socket that keeps what is written until the name is known.
+PuTTY still decides whether a proxy looks the name up instead.
+
+`build.rs` checks the built objects and fails if a call was not renamed, so a PuTTY update cannot quietly bring the
+stall back. This needs CMake 3.19 or newer. The server decides how many connections a forward opens, so all sessions
+share 4 lookup threads and a queue of 64, and a connection beyond that is refused.
+
+PuTTY has to accept the connection before the name is known. When the lookup fails, the server now sees the
+connection open and then close, where it used to be refused.

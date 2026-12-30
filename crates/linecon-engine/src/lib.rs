@@ -10,6 +10,7 @@ mod engine;
 pub mod hostkeys;
 mod key_lookup;
 mod key_save;
+mod lookup;
 pub mod negotiation;
 pub mod private_files;
 pub mod relay;
