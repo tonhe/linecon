@@ -753,7 +753,10 @@ mod close_tests {
         let mut settings = Settings::new();
         settings.set("Protocol", "ssh");
         settings.set("HostName", "127.0.0.1");
-        settings.set("PortNumber", listener.local_addr().unwrap().port().to_string());
+        settings.set(
+            "PortNumber",
+            listener.local_addr().unwrap().port().to_string(),
+        );
         let session = Session::open(&settings).unwrap();
         let (mut server, _) = listener.accept().unwrap();
         server.write_all(b"SSH-2.0-test\r\n").unwrap();
