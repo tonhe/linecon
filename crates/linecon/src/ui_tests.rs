@@ -19811,6 +19811,66 @@ fn a_typed_password_says_it_is_not_saved_until_save_password_is_pressed() {
     assert!(h.query_by_label("Not saved yet").is_none());
 }
 
+#[test]
+fn a_password_that_is_slow_to_save_says_so_until_it_is_saved() {
+    let (mut h, _ops, store, key, _) = stall_harness(false, false);
+    store.shut("set", &key);
+    h.get_by_role(egui::accesskit::Role::PasswordInput)
+        .scroll_to_me();
+    h.run_steps(3);
+    h.get_by_role(egui::accesskit::Role::PasswordInput).click();
+    h.get_by_role(egui::accesskit::Role::PasswordInput)
+        .type_text("hunter2");
+    h.run_steps(3);
+    h.get_by_label("Save password").click();
+    h.run_steps(3);
+    store.wait_until_stuck();
+    h.run_steps(3);
+    assert!(
+        h.query_by_label_contains("Saving in ").is_some(),
+        "nothing says the password is being saved"
+    );
+    assert!(
+        h.query_by_label("Save password").is_none(),
+        "the password is asked for again"
+    );
+    let forget = h.get_by_label("Forget").rect();
+    store.assert_still_stuck();
+
+    store.open();
+    step_until(&mut h, "never said the password was saved", |h| {
+        h.query_by_label_contains("Saved in ").is_some()
+    });
+    assert!(h.query_by_label_contains("Saving in ").is_none());
+    let after = h.get_by_label("Forget").rect();
+    assert_eq!(forget.top(), after.top(), "the row moved");
+    assert_eq!(store.value(&key).as_deref(), Some("hunter2"));
+}
+
+#[test]
+fn forget_while_a_password_is_being_saved_leaves_none_behind() {
+    let (mut h, ops, store, key, _) = stall_harness(false, false);
+    store.shut("set", &key);
+    h.state_mut().save_password_for_test(ops, "hunter2");
+    store.wait_until_stuck();
+    h.run_steps(3);
+    h.get_by_label("Forget").scroll_to_me();
+    h.run_steps(3);
+    h.get_by_label("Forget").click();
+    h.run_steps(3);
+    assert!(h.query_by_label("Forget").is_none());
+    assert!(h.query_by_label_contains("Saving in ").is_none());
+
+    store.open();
+    step_until(&mut h, "both are done", |h| {
+        !h.state().secrets_busy_for_test()
+    });
+    h.run_steps(3);
+    assert_eq!(store.value(&key), None);
+    assert!(!ops_login(&h, ops).has_password);
+    assert!(h.query_by_label("Save password").is_some());
+}
+
 fn typed_password_form() -> Harness<'static, App> {
     let mut app = App::new(location());
     app.use_vault(Box::<MemoryStore>::default());

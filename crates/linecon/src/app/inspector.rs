@@ -2995,10 +2995,15 @@ impl App {
                 .label(RichText::new("Password").size(12.0).color(chrome.muted))
                 .id;
             let mut forget = false;
-            if identity.has_password {
+            let saving = self.secrets.saving(&identity.secret_key());
+            if identity.has_password || saving {
                 ui.horizontal(|ui| {
                     let location = self.vault.lock().unwrap().location();
-                    ui.label(RichText::new(format!("Saved in {location}")).color(chrome.success));
+                    ui.label(if identity.has_password {
+                        RichText::new(format!("Saved in {location}")).color(chrome.success)
+                    } else {
+                        RichText::new(format!("Saving in {location}…")).color(chrome.muted)
+                    });
                     forget = ui.button("Forget").clicked();
                 });
             } else {
