@@ -122,6 +122,7 @@
 - Edit has "Clear Scrollback" and "Clear Screen and Scrollback" (also in the palette), with no shortcut. They empty the pane locally, send nothing to the device and leave the log alone (#246).
 
 - Serial port discovery and console presets. The device list says what each adapter is (maker and model on Linux, the Device Manager name on Windows), and the field says when no adapter is found or the saved one is not plugged in. A serial port that will not open (missing, no access, in use) says so in plain words and offers the other ports. Algorithm order chosen by the user is what PuTTY negotiates.
+- Serial ports are looked up away from the window, which used to stop every few seconds for it while a serial session's settings were open. The settings say "Looking for serial adapters…" until the first answer.
 
 - SFTP file browser on request (Ctrl+Shift+S): list, Open and Download on folders (whole folder, links skipped), download, upload by drop, mkdir, rename, delete. Closing it during a transfer asks first. Long file names are cut in the middle before the size column; hover shows the full name.
 - Command line: `linecon ssh` also takes `user@host`, `host:port` (`[2001:db8::1]:2222` for IPv6) and `-p <port>`, and `telnet` takes `host:port` and `-p`. An option linecon does not know stops the command with `unknown option ...` (and the nearest real one) and exit code 2, instead of being ignored.

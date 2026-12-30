@@ -172,28 +172,51 @@ pub fn list_ports(ctx: &egui::Context) -> Option<Vec<PortInfo>> {
     PORTS.ask(scan, move || ctx.request_repaint())
 }
 
-/// The last answer from a scan.
-struct PortList(Mutex<Option<(Instant, Vec<PortInfo>)>>);
+/// The last answer from a scan, and whether another is on its way. A scan has its own thread:
+/// on Windows it runs two programs, and the window can't wait for them.
+struct PortList(Mutex<Scanned>);
+
+struct Scanned {
+    ports: Option<Vec<PortInfo>>,
+    at: Option<Instant>,
+    running: bool,
+}
 
 impl PortList {
     const fn new() -> Self {
-        Self(Mutex::new(None))
+        Self(Mutex::new(Scanned {
+            ports: None,
+            at: None,
+            running: false,
+        }))
     }
 
+    /// The last answer, starting `scan` if that is old and none is running. `found` is called
+    /// when the new answer is in.
     fn ask(
         &'static self,
         scan: impl FnOnce() -> Vec<PortInfo> + Send + 'static,
-        _found: impl FnOnce() + Send + 'static,
+        found: impl FnOnce() + Send + 'static,
     ) -> Option<Vec<PortInfo>> {
-        let mut cache = self.0.lock().unwrap();
-        match cache.as_ref() {
-            Some((at, ports)) if at.elapsed() < Duration::from_secs(3) => Some(ports.clone()),
-            _ => {
-                let ports = scan();
-                *cache = Some((Instant::now(), ports.clone()));
-                Some(ports)
-            }
+        let mut last = self.0.lock().unwrap();
+        let fresh = last
+            .at
+            .is_some_and(|at| at.elapsed() < Duration::from_secs(3));
+        if !fresh && !last.running {
+            let started = std::thread::Builder::new()
+                .name("serial-ports".into())
+                .spawn(move || {
+                    let ports = scan();
+                    *self.0.lock().unwrap() = Scanned {
+                        ports: Some(ports),
+                        at: Some(Instant::now()),
+                        running: false,
+                    };
+                    found();
+                });
+            last.running = started.is_ok();
         }
+        last.ports.clone()
     }
 }
 
