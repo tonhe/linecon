@@ -114,6 +114,7 @@ pub(super) fn target_editor(
     name: &mut String,
     target: &mut Target,
     name_id: egui::Id,
+    of: Option<Id>,
     chrome: &Chrome,
 ) -> bool {
     let mut changed = false;
@@ -135,8 +136,16 @@ pub(super) fn target_editor(
     changed |= protocol_choice(ui, &mut target.protocol, protocol_label);
     if target.protocol == Protocol::Serial {
         let line_label = label(ui, "Serial device");
-        let ports = crate::serial_ports::list_ports();
-        if ports.is_empty() {
+        let found = crate::serial_ports::list_ports(ui.ctx());
+        let looking = found.is_none();
+        let ports = found.unwrap_or_default();
+        if looking {
+            ui.label(
+                RichText::new("Looking for serial adapters…")
+                    .size(12.0)
+                    .color(chrome.muted),
+            );
+        } else if ports.is_empty() {
             ui.label(
                 RichText::new("No serial adapters found. Plug one in, or type the device name.")
                     .size(12.0)
@@ -144,7 +153,9 @@ pub(super) fn target_editor(
             );
         } else {
             ui.horizontal_wrapped(|ui| {
+                let mut slots = Slots::default();
                 for port in &ports {
+                    slots.take(ui, Slots::named(&port.name));
                     if ui
                         .selectable_label(target.line == port.name, &port.label)
                         .clicked()
@@ -157,12 +168,15 @@ pub(super) fn target_editor(
             });
         }
         let saved = target.line.trim();
-        if !saved.is_empty() && !ports.iter().any(|p| p.name == saved) {
+        if !looking && !saved.is_empty() && !ports.iter().any(|p| p.name == saved) {
             ui.label(
                 RichText::new(format!("{saved} is not plugged in."))
                     .size(12.0)
                     .color(chrome.muted),
             );
+        } else {
+            // What comes after keeps its id, and the keyboard, when the line shows.
+            ui.skip_ahead_auto_ids(1);
         }
         changed |= ui
             .add(
@@ -188,21 +202,67 @@ pub(super) fn target_editor(
             .labelled_by(host_label)
             .changed();
         let port_label = label(ui, "Port");
-        let mut port = target.port.map(|p| p.to_string()).unwrap_or_default();
-        // Empty means the protocol's default; the hint says so, so it doesn't look unset.
-        let default_port = format!("{} (default)", target.protocol.default_port());
-        if ui
-            .add(
-                TextEdit::singleline(&mut port)
-                    .hint_text(default_port)
-                    .desired_width(110.0),
+        changed |= port_box(ui, target, name_id.with(("port", of)), port_label);
+    }
+    changed
+}
+
+/// The Port box. While it has the keyboard it holds the text as typed, leading zeros
+/// included, and the target takes the number only when the text is one.
+fn port_box(ui: &mut Ui, target: &mut Target, id: egui::Id, label: egui::Id) -> bool {
+    // What was typed, and the port it left on the target: if something else has changed
+    // the port since, the text is out of date.
+    let typed_before = ui
+        .data(|d| d.get_temp::<(Option<u16>, String)>(id))
+        .filter(|(port, _)| *port == target.port && ui.memory(|m| m.has_focus(id)));
+    let mut text = typed_before.map_or_else(
+        || target.port.map(|p| p.to_string()).unwrap_or_default(),
+        |(_, text)| text,
+    );
+    // Empty means the protocol's default; the hint says so, so it doesn't look unset.
+    let default_port = format!("{} (default)", target.protocol.default_port());
+    // The cursor and selection from before this frame's keys, to go back to if one is
+    // not taken.
+    let cursor_before = TextEdit::load_state(ui.ctx(), id);
+    let text_before = text.clone();
+    let inserted = ui.input(|i| {
+        i.events.iter().any(|e| {
+            matches!(
+                e,
+                egui::Event::Text(_) | egui::Event::Paste(_) | egui::Event::Ime(_)
             )
-            .labelled_by(port_label)
-            .changed()
-        {
-            target.port = port.parse().ok();
-            changed = true;
+        })
+    });
+    let response = ui
+        .add(
+            TextEdit::singleline(&mut text)
+                .id(id)
+                .hint_text(default_port)
+                .desired_width(110.0),
+        )
+        .labelled_by(label);
+    let mut changed = false;
+    if response.changed() {
+        let typed = text.trim();
+        let parsed = typed.parse().ok().filter(|&p| p != 0);
+        // A typed or pasted key that leaves no port number is not taken. A deletion
+        // always is, or Backspace would seem broken.
+        let deletion = !inserted && typed.bytes().all(|b| b.is_ascii_digit());
+        if typed.is_empty() || parsed.is_some() {
+            // Empty means the default port.
+            changed = target.port != parsed;
+            target.port = parsed;
+        } else if !deletion {
+            text = text_before;
+            if let Some(cursor) = cursor_before {
+                cursor.store(ui.ctx(), id);
+            }
         }
+    }
+    if response.has_focus() {
+        ui.data_mut(|d| d.insert_temp(id, (target.port, text)));
+    } else {
+        ui.data_mut(|d| d.remove_temp::<(Option<u16>, String)>(id));
     }
     changed
 }
@@ -236,7 +296,7 @@ pub(super) fn row_header<T>(
     is_own: bool,
     chrome: &Chrome,
 ) -> RowHeader {
-    row_with(ui, inherited, is_own, chrome, |ui| {
+    row_with(ui, inherited, is_own, chrome, None, |ui| {
         ui.label(RichText::new(label).size(13.0))
     })
 }
@@ -253,29 +313,42 @@ pub(super) fn toggle_header<T>(
     chrome: &Chrome,
 ) -> (bool, bool) {
     let mut toggled = false;
-    let header = row_with(ui, inherited, is_own, chrome, |ui| {
-        let r = ui.checkbox(value, RichText::new(label).size(13.0));
+    let text = RichText::new(label).size(13.0);
+    let words = one_line_width(ui, text.clone());
+    let boxed = ui.spacing().icon_width + ui.spacing().icon_spacing + words;
+    let header = row_with(ui, inherited, is_own, chrome, Some(boxed), |ui| {
+        let r = ui.checkbox(value, text);
         toggled = r.changed();
         r
     });
     (header.clear, toggled)
 }
 
+/// How wide `text` is when it is not wrapped.
+fn one_line_width(ui: &Ui, text: RichText) -> f32 {
+    let galley = egui::WidgetText::from(text).into_galley(
+        ui,
+        Some(egui::TextWrapMode::Extend),
+        f32::INFINITY,
+        egui::TextStyle::Button,
+    );
+    galley.size().x
+}
+
 /// A row whose left side `left` draws, followed by the source tag and clear button.
+/// `left_width` is the left side's width on one line, for a row that must not be cut.
 fn row_with<T>(
     ui: &mut Ui,
     inherited: &Inherited<T>,
     is_own: bool,
     chrome: &Chrome,
+    left_width: Option<f32>,
     left: impl FnOnce(&mut Ui) -> egui::Response,
 ) -> RowHeader {
     let mut clear = false;
     let mut label_id = egui::Id::NULL;
     let untagged = ui.data(|d| d.get_temp::<bool>(rows_untagged_id()).unwrap_or(false));
     ui.add_space(4.0);
-    // In a narrow column the name wraps and the tag goes under it; side by side, the
-    // name is cut off at the edge.
-    let narrow = ui.available_width() < 300.0;
     let tag = if !untagged {
         Some(if is_own {
             RichText::new("set here").color(chrome.accent)
@@ -295,6 +368,20 @@ fn row_with<T>(
     } else {
         "Stop overriding, inherit instead"
     };
+    // In a narrow column the name wraps and the tag goes under it; side by side, the
+    // name is cut off at the edge or has the tag over it.
+    let needed = left_width.map_or(0.0, |mut width| {
+        let gap = ui.spacing().item_spacing.x;
+        if let Some(tag) = &tag {
+            width += gap + one_line_width(ui, tag.clone().size(11.0));
+        }
+        if is_own {
+            let padding = 2.0 * ui.spacing().button_padding.x;
+            width += gap + padding + one_line_width(ui, RichText::new("×"));
+        }
+        width
+    });
+    let narrow = ui.available_width() < needed.max(300.0);
     let mut source = |ui: &mut Ui| {
         let mut cross = |ui: &mut Ui| {
             if is_own && ui.small_button("×").on_hover_text(hover).clicked() {
@@ -317,7 +404,8 @@ fn row_with<T>(
             label_id = left(ui).id;
             // No line at all when there is nothing to put on it.
             if tag.is_some() || is_own {
-                ui.horizontal(&mut source);
+                // A long folder name in the tag wraps too.
+                ui.horizontal_wrapped(&mut source);
             }
         });
     } else {
@@ -363,15 +451,41 @@ macro_rules! number_row {
             $changed = true;
         }
         let mut value = $over.unwrap_or($resolved.value);
-        if $ui
-            .add(egui::DragValue::new(&mut value).range($range))
-            .labelled_by(header.label)
-            .changed()
-        {
+        // Typed text is applied when the box is left, not at each key: 14 would pass
+        // through 1, and an emptied box would keep whatever it passed through last.
+        // egui steps a whole number by 0.25 for each point dragged, and by the same for an
+        // arrow key, which then rounds back to where it was. Keys get a step of one.
+        let dragged = $ui.ctx().is_being_dragged($ui.next_auto_id());
+        let drag = egui::DragValue::new(&mut value)
+            .range($range)
+            .speed(if dragged { 0.25 } else { 1.0 })
+            .update_while_editing(false);
+        let response = $ui.add(drag).labelled_by(header.label);
+        if response.has_focus() {
+            let pass = $ui.ctx().cumulative_pass_nr();
+            $ui.data_mut(|d| d.insert_temp(number_box_key(), pass));
+        }
+        if response.changed() {
             $over = Some(value);
             $changed = true;
         }
     }};
+}
+
+/// Where the last pass in which a number box had the keyboard is remembered.
+fn number_box_key() -> egui::Id {
+    egui::Id::unique("linecon-number-box")
+}
+
+/// egui's number box throws away what was typed when Escape is what leaves it. Nothing
+/// else in the settings does, so the key is taken from it in that case. The caller reads
+/// the key first, to close the sheet.
+pub(super) fn keep_typed_number(ctx: &egui::Context) {
+    let held = ctx.data(|d| d.get_temp::<u64>(number_box_key()));
+    // Escape has already taken the keyboard away, so this asks about the pass before.
+    if held.is_some_and(|pass| pass + 1 == ctx.cumulative_pass_nr()) {
+        ctx.input_mut(|i| i.consume_key(egui::Modifiers::NONE, egui::Key::Escape));
+    }
 }
 
 /// A drop-down list that stays beside its box and ends on a whole row. It is as tall as the
@@ -1186,8 +1300,13 @@ fn log_folder_row(
     // The whole path, wrapped, so a long one is never cut off by the field.
     ui.add(egui::Label::new(RichText::new(shown).size(12.0).weak()).wrap());
     let id = egui::Id::unique("linecon-log-folder-problem");
-    if let Some(problem) = cached_log_folder_problem(ui.ctx(), id, shown, log_folder_problem) {
-        ui.label(RichText::new(problem).size(12.0).color(chrome.danger));
+    // The answer comes and goes on its own. Without it the line's id is still taken, so the
+    // rows below keep theirs, and the keyboard with them.
+    match cached_log_folder_problem(ui.ctx(), id, shown, log_folder_problem) {
+        Some(problem) => {
+            ui.label(RichText::new(problem).size(12.0).color(chrome.danger));
+        }
+        None => ui.skip_ahead_auto_ids(1),
     }
     changed
 }
@@ -1423,35 +1542,49 @@ fn ssh_rows(
         o.jump_host = Some(jump.clone());
         changed = true;
     }
-    // The suggestions stay up while the field has focus, and for the click that takes the
-    // focus away from it.
+    // The suggestions stay up while the field or one of them has focus (Tab goes from one to
+    // the next), and for the click that takes the focus away.
     let open_id = field.id.with("jump-suggestions");
     let mut open = ui.data(|d| d.get_temp::<bool>(open_id)).unwrap_or(false);
     if field.has_focus() {
         open = true;
     }
+    // Shown or not, the list takes one id from the sheet. Without that the ids after it
+    // change when it goes, and a control Tab has just reached loses the keyboard.
     if open {
-        let typed = jump.trim().to_lowercase();
-        let mut picked = None;
-        for (label, value) in jump_choices
-            .iter()
-            .filter(|(label, value)| {
-                *value != jump.trim() && (typed.is_empty() || label.to_lowercase().contains(&typed))
-            })
-            .take(6)
-        {
-            if ui.selectable_label(false, label).clicked() {
-                picked = Some(value.clone());
+        ui.scope(|ui| {
+            let typed = jump.trim().to_lowercase();
+            let mut picked = None;
+            let mut on_suggestion = false;
+            for (label, value) in jump_choices
+                .iter()
+                .filter(|(label, value)| {
+                    *value != jump.trim()
+                        && (typed.is_empty() || label.to_lowercase().contains(&typed))
+                })
+                .take(6)
+            {
+                let r = ui.selectable_label(false, label);
+                on_suggestion |= r.has_focus();
+                if r.clicked() {
+                    picked = Some(value.clone());
+                }
             }
-        }
-        if let Some(value) = picked {
-            jump = value;
-            o.jump_host = Some(jump.clone());
-            changed = true;
-        }
-        if !field.has_focus() && !ui.input(|i| i.pointer.any_down()) {
-            open = false;
-        }
+            if let Some(value) = picked {
+                jump = value;
+                o.jump_host = Some(jump.clone());
+                changed = true;
+                // The picked row goes away: the keyboard goes back to the field.
+                if on_suggestion {
+                    field.request_focus();
+                }
+            }
+            if !field.has_focus() && !on_suggestion && !ui.input(|i| i.pointer.any_down()) {
+                open = false;
+            }
+        });
+    } else {
+        ui.skip_ahead_auto_ids(1);
     }
     ui.data_mut(|d| d.insert_temp(open_id, open));
     if let Err(e) = linecon_engine::settings::JumpHost::parse(&jump)
@@ -1493,7 +1626,13 @@ fn ssh_rows(
         .labelled_by(header.label)
         .changed()
     {
-        o.port_forwards = Some(forwards.lines().map(str::to_string).collect());
+        // Blank lines stay while typing (Enter adds one); they are skipped when used.
+        o.port_forwards = Some(
+            forwards
+                .split('\n')
+                .map(|line| line.trim_end_matches('\r').to_string())
+                .collect(),
+        );
         changed = true;
     }
     ui.label(
@@ -1618,6 +1757,11 @@ fn reconnect_row(ui: &mut Ui, r: &Resolved, o: &mut Overrides, chrome: &Chrome) 
 fn serial_rows(ui: &mut Ui, r: &Resolved, o: &mut Overrides, chrome: &Chrome) -> bool {
     let mut changed = false;
     {
+        // What was typed in the baud box, and why it was refused.
+        let state_id = ui.make_persistent_id("baud-typed");
+        let forget_typed = |ui: &Ui| {
+            ui.data_mut(|d| d.remove::<(String, Option<&'static str>)>(state_id));
+        };
         let preset_label = ui.label(RichText::new("Console preset").size(13.0)).id;
         // The preset whose line settings are the ones in force, "Custom" when none is.
         let baud = o.serial_baud.unwrap_or(r.serial_baud.value);
@@ -1654,6 +1798,7 @@ fn serial_rows(ui: &mut Ui, r: &Resolved, o: &mut Overrides, chrome: &Chrome) ->
             o.serial_stop_half_bits = Some(2);
             o.serial_flow = Some(FlowControl::None);
             changed = true;
+            forget_typed(ui);
         }
         preset.labelled_by(preset_label);
         let header = row_header(
@@ -1666,10 +1811,10 @@ fn serial_rows(ui: &mut Ui, r: &Resolved, o: &mut Overrides, chrome: &Chrome) ->
         if header.clear {
             o.serial_baud = None;
             changed = true;
+            forget_typed(ui);
         }
         let baud = o.serial_baud.unwrap_or(r.serial_baud.value);
         // Typed, with the usual rates in a list beside it. What is stored is the same number.
-        let state_id = ui.make_persistent_id("baud-typed");
         let (mut text, mut problem): (String, Option<&'static str>) = ui
             .data(|d| d.get_temp(state_id))
             .unwrap_or((baud.to_string(), None));
@@ -1916,6 +2061,78 @@ enum NewSessionOutcome {
     Cancel,
 }
 
+/// What gets the keyboard next in the list of imported colour schemes.
+#[derive(PartialEq)]
+pub(super) enum SchemeFocus {
+    /// "Open themes folder", above the list.
+    Folder,
+    /// The field for a new name.
+    Name,
+    /// "Rename" on this scheme's row.
+    Rename(String),
+    /// "Remove" on this scheme's row.
+    Remove(String),
+    /// "Keep", in the question about a scheme that is in use.
+    Keep,
+}
+
+/// The line of a saved secret in a login's form.
+#[derive(PartialEq)]
+pub(super) enum SecretLine {
+    Password,
+    KeyPassphrase,
+}
+
+/// Adds a control that takes over the keyboard from one that is gone, and gives it the keyboard
+/// if `wanted`. The Enter that made the other one go is not for this one, so for as long as it
+/// keeps the keyboard it was given, a held key and a quick second press do nothing to it.
+/// `place` tells the control from others that can be given the keyboard.
+fn add_with_focus(
+    ui: &mut Ui,
+    place: impl std::hash::Hash + std::fmt::Debug,
+    wanted: bool,
+    add: impl FnOnce(&mut Ui) -> egui::Response,
+) -> egui::Response {
+    let state = egui::Id::unique(("linecon-given-keyboard", place));
+    let given: Option<egui::Id> = ui.data(|d| d.get_temp(state));
+    let held = given.and_then(|id| {
+        if ui.memory(|m| m.has_focus(id)) {
+            Some(super::cards::hold_back_answer_keys(ui.ctx(), state, ""))
+        } else {
+            ui.data_mut(|d| d.remove::<egui::Id>(state));
+            None
+        }
+    });
+    let response = add(ui);
+    drop(held);
+    if wanted {
+        response.request_focus();
+        response.scroll_to_me(None);
+        ui.data_mut(|d| d.insert_temp(state, response.id));
+    }
+    response
+}
+
+/// Remembers that a saved secret's control has the keyboard, and whether the secret was saved.
+fn note_secret_keyboard(ui: &Ui, place: (&'static str, Id), saved: bool, control: &egui::Response) {
+    if control.has_focus() {
+        let state = egui::Id::unique(("linecon-secret-keyboard", place));
+        ui.data_mut(|d| d.insert_temp(state, (control.id, saved)));
+    }
+}
+
+/// Whether the control that has the keyboard is gone because the secret has been saved or
+/// forgotten since. That can come a while after the button was pressed.
+fn secret_changed_under_keyboard(ui: &Ui, place: (&'static str, Id), saved: bool) -> bool {
+    let state = egui::Id::unique(("linecon-secret-keyboard", place));
+    let last = ui.data_mut(|d| {
+        let last = d.get_temp::<(egui::Id, bool)>(state);
+        d.remove::<(egui::Id, bool)>(state);
+        last
+    });
+    last.is_some_and(|(id, was)| was != saved && ui.memory(|m| m.has_focus(id)))
+}
+
 impl App {
     /// The sections the sheet offers for this target, in order: a session has SSH only
     /// when it is an SSH session and Serial only when it is a serial session (#299).
@@ -2008,8 +2225,14 @@ impl App {
             let mut telnet = false;
             if let (InspectTarget::Node(id), true) = (target, is_session) {
                 if let Some(Node::Session(session)) = self.config.find_mut(id) {
-                    changed |=
-                        target_editor(ui, &mut session.name, &mut session.target, name_id, chrome);
+                    changed |= target_editor(
+                        ui,
+                        &mut session.name,
+                        &mut session.target,
+                        name_id,
+                        Some(id),
+                        chrome,
+                    );
                     serial = session.target.protocol == Protocol::Serial;
                     telnet = matches!(
                         session.target.protocol,
@@ -2246,8 +2469,33 @@ impl App {
             }
             None => {}
         }
-        self.take_picked_log_folder(ui.ctx());
         changed
+    }
+
+    /// The buttons on the rows can't take the keyboard while a scheme is being renamed or
+    /// removed, so it waits for that.
+    fn scheme_focus_waits(&self) -> bool {
+        self.theme_change.is_some()
+            && matches!(
+                self.scheme_focus,
+                Some(SchemeFocus::Rename(_) | SchemeFocus::Remove(_))
+            )
+    }
+
+    /// Forgets which row was to get the keyboard once the user has gone on to something else.
+    /// Called at the start of every frame of the settings, and while they are closed. The key
+    /// press or click that started the change is from an earlier frame.
+    pub(super) fn drop_stale_scheme_focus(&mut self, ctx: &egui::Context) {
+        if self.scheme_focus.is_none() {
+            return;
+        }
+        let elsewhere = self.inspector != Some(InspectTarget::Root);
+        let moved_on = self.scheme_focus_waits()
+            && (ctx.input(|i| i.pointer.any_pressed() || i.key_pressed(Key::Tab))
+                || ctx.text_edit_focused());
+        if elsewhere || moved_on {
+            self.scheme_focus = None;
+        }
     }
 
     /// The imported colour schemes, each with a Remove button, and a way to the themes folder.
@@ -2263,11 +2511,22 @@ impl App {
             .map(|t| t.name.clone())
             .filter(|n| !built_in.contains(n))
             .collect();
+        // A button pressed from the keyboard is gone in the next frame, so what takes its place
+        // is given the keyboard then.
+        let focus = if self.scheme_focus_waits() {
+            None
+        } else {
+            self.scheme_focus.take()
+        };
         ui.add_space(8.0);
         ui.separator();
         flow_row(ui, |ui| {
             ui.label(RichText::new("Imported colour schemes").strong());
-            if ui.button("Open themes folder").clicked() {
+            let wanted = focus == Some(SchemeFocus::Folder);
+            let open = add_with_focus(ui, "themes folder", wanted, |ui| {
+                ui.button("Open themes folder")
+            });
+            if open.clicked() {
                 let dir = self.location.themes_dir();
                 self.open_folder(dir);
             }
@@ -2296,14 +2555,20 @@ impl App {
             ));
             ui.horizontal(|ui| {
                 let idle = self.theme_change.is_none();
-                if ui
-                    .add_enabled(idle, egui::Button::new("Remove scheme"))
-                    .clicked()
-                {
+                let yes = ui.add_enabled(idle, egui::Button::new("Remove scheme"));
+                if yes.clicked() {
                     self.remove_imported_theme(&name);
+                    if yes.has_focus() {
+                        self.scheme_focus = Some(self.focus_after_removing(&name));
+                    }
                 }
-                if ui.button("Keep").clicked() {
+                let wanted = focus == Some(SchemeFocus::Keep);
+                let keep = add_with_focus(ui, "keep scheme", wanted, |ui| ui.button("Keep"));
+                if keep.clicked() {
                     self.pending_theme_removal = None;
+                    if keep.has_focus() {
+                        self.scheme_focus = Some(SchemeFocus::Remove(name.clone()));
+                    }
                 }
             });
         }
@@ -2320,11 +2585,14 @@ impl App {
                 if editing {
                     let mut cancel = false;
                     if let Some((_, typed)) = self.renaming_theme.as_mut() {
-                        let field = ui.add(
-                            TextEdit::singleline(typed)
-                                .desired_width(180.0)
-                                .hint_text("New name"),
-                        );
+                        let wanted = focus == Some(SchemeFocus::Name);
+                        let field = add_with_focus(ui, "scheme name", wanted, |ui| {
+                            ui.add(
+                                TextEdit::singleline(typed)
+                                    .desired_width(180.0)
+                                    .hint_text("New name"),
+                            )
+                        });
                         field.widget_info(|| {
                             egui::WidgetInfo::labeled(
                                 egui::Role::TextInput,
@@ -2333,11 +2601,16 @@ impl App {
                             )
                         });
                         let enter = field.lost_focus() && ui.input(|i| i.key_pressed(Key::Enter));
-                        let button = ui.add_enabled(idle, egui::Button::new("Save name"));
-                        if button.clicked() || (enter && idle) {
-                            save = Some((name.clone(), typed.clone()));
+                        let save_name = ui.add_enabled(idle, egui::Button::new("Save name"));
+                        if save_name.clicked() || (enter && idle) {
+                            let keyboard = enter || save_name.has_focus();
+                            save = Some((name.clone(), typed.clone(), keyboard));
                         }
-                        cancel = ui.button("Cancel").clicked();
+                        let button = ui.button("Cancel");
+                        cancel = button.clicked();
+                        if cancel && button.has_focus() {
+                            self.scheme_focus = Some(SchemeFocus::Rename(name.clone()));
+                        }
                     }
                     if cancel {
                         self.renaming_theme = None;
@@ -2349,29 +2622,64 @@ impl App {
                         ui.label(RichText::new(change.under_way()).color(chrome.muted));
                         return;
                     }
-                    if ui.add_enabled(idle, egui::Button::new("Rename")).clicked() {
-                        rename = Some(name.clone());
+                    let wanted = matches!(&focus, Some(SchemeFocus::Rename(n)) if n == name);
+                    let button = add_with_focus(ui, ("rename scheme", name), wanted, |ui| {
+                        ui.add_enabled(idle, egui::Button::new("Rename"))
+                    });
+                    if button.clicked() {
+                        rename = Some((name.clone(), button.has_focus()));
                     }
-                    if ui.add_enabled(idle, egui::Button::new("Remove")).clicked() {
-                        remove = Some(name.clone());
+                    let wanted = matches!(&focus, Some(SchemeFocus::Remove(n)) if n == name);
+                    let button = add_with_focus(ui, ("remove scheme", name), wanted, |ui| {
+                        ui.add_enabled(idle, egui::Button::new("Remove"))
+                    });
+                    if button.clicked() {
+                        remove = Some((name.clone(), button.has_focus()));
                     }
                 }
             });
         }
-        if let Some(name) = rename {
+        if let Some((name, keyboard)) = rename {
             self.renaming_theme = Some((name.clone(), name));
-        }
-        if let Some((old, new)) = save {
-            self.rename_imported_theme(&old, &new);
-        }
-        if let Some(name) = remove {
-            if self.theme_users(&name) == (0, 0, false) {
-                self.remove_imported_theme(&name);
-            } else {
-                self.pending_theme_removal = Some(name);
+            if keyboard {
+                self.scheme_focus = Some(SchemeFocus::Name);
             }
         }
+        if let Some((old, new, keyboard)) = save {
+            self.rename_imported_theme(&old, &new);
+            if keyboard {
+                // A name that was refused leaves the scheme under its old one.
+                let kept = self.themes.iter().any(|t| t.name == old);
+                let name = if kept { old } else { new.trim().to_string() };
+                self.scheme_focus = Some(SchemeFocus::Rename(name));
+            }
+        }
+        if let Some((name, keyboard)) = remove {
+            let focus = if self.theme_users(&name) == (0, 0, false) {
+                self.remove_imported_theme(&name);
+                self.focus_after_removing(&name)
+            } else {
+                self.pending_theme_removal = Some(name);
+                SchemeFocus::Keep
+            };
+            if keyboard {
+                self.scheme_focus = Some(focus);
+            }
+        }
+        if self.scheme_focus.is_some() && self.theme_change.is_none() {
+            ui.ctx().request_repaint();
+        }
         false
+    }
+
+    /// Where the keyboard goes once the scheme `name` was asked to go. Its row is still there
+    /// until the file is gone, and `finish_theme_removal` moves the keyboard on then.
+    fn focus_after_removing(&self, name: &str) -> SchemeFocus {
+        if self.themes.iter().any(|t| t.name == name) {
+            SchemeFocus::Remove(name.to_string())
+        } else {
+            SchemeFocus::Folder
+        }
     }
 
     /// Asks for a new session. Nothing exists until it is saved.
@@ -2384,14 +2692,19 @@ impl App {
         let name_id = egui::Id::unique("linecon-new-session-name");
         let folders = folder_choices(&self.config.nodes);
         let mut outcome = None;
+        // While the question about a typed password is over the dialog, keys are its.
+        let asking = matches!(
+            self.unsaved_password_ask,
+            Some((_, AfterPasswordAnswer::SaveNewSession { .. }))
+        );
         // Read first: the modal takes Escape for itself. A list that is open gets it instead.
         let list_open = egui::Popup::is_any_open(ctx);
-        let cancel_key = !list_open && ctx.input(|i| i.key_pressed(Key::Escape));
+        let cancel_key = !asking && !list_open && ctx.input(|i| i.key_pressed(Key::Escape));
         // Enter on a button means that button, and in an open list means its choice.
         let in_a_field = ctx
             .memory(|m| m.focused())
             .is_some_and(|id| TextEdit::load_state(ctx, id).is_some());
-        let enter = in_a_field && !list_open && ctx.input(|i| i.key_pressed(Key::Enter));
+        let enter = !asking && in_a_field && !list_open && ctx.input(|i| i.key_pressed(Key::Enter));
         let screen_height = ctx.content_rect().height();
         super::overlays::window_dialog(ctx, egui::Id::unique("linecon-new-session")).show(
             ctx,
@@ -2405,7 +2718,14 @@ impl App {
                     .max_height(form_height)
                     .auto_shrink([false, true])
                     .show(ui, |ui| {
-                        target_editor(ui, &mut draft.name, &mut draft.target, name_id, chrome);
+                        target_editor(
+                            ui,
+                            &mut draft.name,
+                            &mut draft.target,
+                            name_id,
+                            None,
+                            chrome,
+                        );
                         let saved_in = draft
                             .parent
                             .and_then(|id| folders.iter().find(|(f, _)| *f == id))
@@ -2486,38 +2806,70 @@ impl App {
                 }
             }
             Some(choice) => {
-                // Logins made here and then not chosen are not wanted either.
-                for id in &draft.made_logins {
-                    if draft.login != Some(*id) {
-                        self.forget_login(*id);
+                let connect = matches!(choice, NewSessionOutcome::SaveAndConnect);
+                // Only a login made here has a password box in this dialog, and a serial
+                // session signs in to nothing.
+                let unsaved = draft.login.filter(|id| {
+                    draft.target.protocol != Protocol::Serial
+                        && draft.made_logins.contains(id)
+                        && self.password_drafts.get(id).is_some_and(|p| !p.is_empty())
+                });
+                self.new_session = Some(draft);
+                match unsaved {
+                    Some(id) => {
+                        let then = AfterPasswordAnswer::SaveNewSession { connect };
+                        self.unsaved_password_ask = Some((id, then));
+                        ctx.request_repaint();
                     }
+                    None => self.save_new_session(connect),
                 }
-                let name = draft.name.trim();
-                let name = if !name.is_empty() {
-                    name.to_string()
-                } else if draft.target.protocol == Protocol::Serial {
-                    draft.target.line.clone()
-                } else {
-                    draft.target.host.clone()
-                };
-                if let Some(id) = self.config.add_session(draft.parent, &name, draft.target) {
-                    if let Some(o) = self.config.overrides_mut(id) {
-                        o.identity = draft.login;
-                    }
-                    self.reveal_in_tree(id);
-                    self.dirty = true;
-                    self.save_if_needed();
-                    if self.save_error.is_none() && self.can_save() {
-                        let place = draft
-                            .parent
-                            .and_then(|id| folders.iter().find(|(f, _)| *f == id))
-                            .map_or("the top level", |(_, path)| path.as_str());
-                        self.info = Some(format!("Saved {name} to {place}."));
-                    }
-                    if matches!(choice, NewSessionOutcome::SaveAndConnect) {
-                        self.open_saved(id);
-                    }
-                }
+            }
+        }
+        if asking {
+            self.unsaved_password_overlay(ctx, chrome);
+        }
+    }
+
+    /// Adds the session the New session dialog holds, and closes the dialog.
+    fn save_new_session(&mut self, connect: bool) {
+        let Some(draft) = self.new_session.take() else {
+            return;
+        };
+        // A serial line logs in to nothing, whatever was picked before the protocol.
+        let login = draft
+            .login
+            .filter(|_| draft.target.protocol != Protocol::Serial);
+        // Logins made here and then not chosen are not wanted either.
+        for id in &draft.made_logins {
+            if login != Some(*id) {
+                self.forget_login(*id);
+            }
+        }
+        let folders = folder_choices(&self.config.nodes);
+        let name = draft.name.trim();
+        let name = if !name.is_empty() {
+            name.to_string()
+        } else if draft.target.protocol == Protocol::Serial {
+            draft.target.line.clone()
+        } else {
+            draft.target.host.clone()
+        };
+        if let Some(id) = self.config.add_session(draft.parent, &name, draft.target) {
+            if let Some(o) = self.config.overrides_mut(id) {
+                o.identity = login;
+            }
+            self.reveal_in_tree(id);
+            self.dirty = true;
+            self.save_if_needed();
+            if self.save_error.is_none() && self.can_save() {
+                let place = draft
+                    .parent
+                    .and_then(|id| folders.iter().find(|(f, _)| *f == id))
+                    .map_or("the top level", |(_, path)| path.as_str());
+                self.info = Some(format!("Saved {name} to {place}."));
+            }
+            if connect {
+                self.open_saved(id);
             }
         }
     }
@@ -2600,13 +2952,17 @@ impl App {
                 if undo {
                     if let Some(gone) = self.removed_snippet.take() {
                         list.insert(gone.index.min(list.len()), gone.snippet);
+                        self.snippet_moves += 1;
                         changed = true;
                     }
                 }
             }
         }
         let mut remove = None;
+        let moves = self.snippet_moves;
         for (index, snippet) in list.iter_mut().enumerate() {
+            // Not from the layout: the "Deleted" line comes and goes above these boxes.
+            let id = |part| egui::Id::unique(("snippet box", target, moves, index, part));
             ui.push_id(("snippet", index), |ui| {
                 if index > 0 {
                     ui.add_space(4.0);
@@ -2630,7 +2986,11 @@ impl App {
                         remove = Some(index);
                     }
                     let response = ui
-                        .add(TextEdit::singleline(&mut snippet.name).desired_width(f32::INFINITY))
+                        .add(
+                            TextEdit::singleline(&mut snippet.name)
+                                .id(id("name"))
+                                .desired_width(f32::INFINITY),
+                        )
                         .labelled_by(label);
                     changed |= response.changed();
                     if added == Some(index) {
@@ -2653,6 +3013,7 @@ impl App {
                 changed |= ui
                     .add(
                         TextEdit::multiline(&mut snippet.text)
+                            .id(id("command"))
                             .font(egui::TextStyle::Monospace)
                             .hint_text("show version")
                             .desired_rows(1)
@@ -2664,6 +3025,7 @@ impl App {
         }
         if let Some(index) = remove {
             let snippet = list.remove(index);
+            self.snippet_moves += 1;
             self.removed_snippet = Some(RemovedSnippet {
                 target,
                 index,
@@ -2844,6 +3206,7 @@ impl App {
                 let id = self.config.add_identity("New login", "");
                 draft.made_logins.push(id);
                 draft.login = Some(id);
+                self.focus_new_login = Some(id);
                 self.dirty = true;
             }
         });
@@ -2924,7 +3287,8 @@ impl App {
         }
     }
 
-    /// Removes a login and any password or key passphrase saved for it.
+    /// Removes a login and any password or key passphrase saved for it. Where saved passwords
+    /// must stay as they are, only the login itself goes.
     fn forget_login(&mut self, id: Id) {
         if let Some(identity) = self.config.identity(id).cloned() {
             let (password, passphrase) =
@@ -2948,6 +3312,7 @@ impl App {
         };
         ui.push_id(("identity-form", id), |ui| {
             let mut edited = identity.clone();
+            let read_only = self.passwords_read_only().is_some();
             let field = |ui: &mut Ui, label: &str, value: &mut String, hint: &str| {
                 let label = ui
                     .label(RichText::new(label).size(12.0).color(chrome.muted))
@@ -3006,7 +3371,27 @@ impl App {
                 // would move as somebody goes to click one.
                 let problem = self.key_checks.problem(&edited.key_file, ui.ctx());
                 ui.label(RichText::new(problem.unwrap_or_default()).color(chrome.warning));
+            } else {
+                // Without the line its id is still taken, so the rows below keep theirs,
+                // and the keyboard with them.
+                ui.skip_ahead_auto_ids(1);
             }
+            // A saved secret's line changes once it is saved or forgotten, so what is there by then
+            // gets the keyboard. A question about the vault's passphrase comes first.
+            let focus = if self.unlock.is_none() {
+                self.secret_focus.take_if(|(login, _)| *login == id)
+            } else {
+                None
+            };
+            let focus = focus.map(|(_, line)| line);
+            let key_place = ("passphrase", id);
+            let key_gone =
+                secret_changed_under_keyboard(ui, key_place, identity.has_key_passphrase);
+            let password_place = ("password", id);
+            let saving = self.secrets.saving(&identity.secret_key());
+            let password_shown = identity.has_password || saving;
+            let password_changed =
+                secret_changed_under_keyboard(ui, password_place, password_shown);
             let mut forget_key = false;
             if identity.has_key_passphrase {
                 ui.horizontal(|ui| {
@@ -3015,18 +3400,31 @@ impl App {
                         RichText::new(format!("Key passphrase saved in {location}"))
                             .color(chrome.success),
                     );
-                    forget_key = ui.button("Forget passphrase").clicked();
+                    let wanted = focus == Some(SecretLine::KeyPassphrase);
+                    let button = add_with_focus(ui, ("forget passphrase", id), wanted, |ui| {
+                        ui.button("Forget passphrase")
+                    });
+                    note_secret_keyboard(ui, key_place, true, &button);
+                    forget_key = button.clicked();
+                    if forget_key && button.has_focus() {
+                        self.secret_focus = Some((id, SecretLine::KeyPassphrase));
+                    }
                 });
+            } else {
+                ui.skip_ahead_auto_ids(1);
             }
-            changed |= ui
-                .checkbox(&mut edited.use_agent, "Use SSH agent")
-                .changed();
+            // The passphrase's line goes with it, and this is the next thing below.
+            let wanted = (key_gone || focus == Some(SecretLine::KeyPassphrase))
+                && !identity.has_key_passphrase;
+            let agent = add_with_focus(ui, ("agent", id), wanted, |ui| {
+                ui.checkbox(&mut edited.use_agent, "Use SSH agent")
+            });
+            changed |= agent.changed();
             let label = ui
                 .label(RichText::new("Password").size(12.0).color(chrome.muted))
                 .id;
             let mut forget = false;
-            let saving = self.secrets.saving(&identity.secret_key());
-            if identity.has_password || saving {
+            if password_shown {
                 ui.horizontal(|ui| {
                     let location = self.vault.lock().unwrap().location();
                     ui.label(if identity.has_password {
@@ -3034,18 +3432,29 @@ impl App {
                     } else {
                         RichText::new(format!("Saving in {location}…")).color(chrome.muted)
                     });
-                    forget = ui.button("Forget").clicked();
+                    let wanted = password_changed || focus == Some(SecretLine::Password);
+                    let button = add_with_focus(ui, ("forget password", id), wanted, |ui| {
+                        ui.button("Forget")
+                    });
+                    note_secret_keyboard(ui, password_place, true, &button);
+                    forget = button.clicked();
+                    if forget && button.has_focus() {
+                        self.secret_focus = Some((id, SecretLine::Password));
+                    }
                 });
             } else {
                 let draft = self.password_drafts.entry(id).or_default();
-                let response = ui
-                    .add(
+                let wanted = password_changed || focus == Some(SecretLine::Password);
+                let response = add_with_focus(ui, ("password", id), wanted, |ui| {
+                    ui.add(
                         TextEdit::singleline(&mut **draft)
                             .password(true)
                             .hint_text("Not saved: ask each time")
                             .desired_width(f32::INFINITY),
                     )
-                    .labelled_by(label);
+                })
+                .labelled_by(label);
+                note_secret_keyboard(ui, password_place, false, &response);
                 let enter = response.lost_focus() && ui.input(|i| i.key_pressed(Key::Enter));
                 let can_save = !draft.is_empty();
                 let mut save = egui::Button::new("Save password");
@@ -3053,19 +3462,32 @@ impl App {
                     save = save.fill(chrome.accent);
                 }
                 let pressed = ui.horizontal(|ui| {
-                    let pressed = ui.add_enabled(can_save, save).clicked();
+                    let button = ui.add_enabled(can_save, save);
+                    let pressed = button.clicked();
+                    if pressed && button.has_focus() {
+                        self.secret_focus = Some((id, SecretLine::Password));
+                    }
                     if can_save {
                         ui.label(RichText::new("Not saved yet").color(chrome.warning));
                     }
                     pressed
                 });
+                if enter && can_save {
+                    self.secret_focus = Some((id, SecretLine::Password));
+                }
                 if pressed.inner || (enter && can_save) {
                     if let Some(password) = self.password_drafts.remove(&id) {
                         self.save_password(id, password, None);
                     }
                 }
             }
-            if forget {
+            // The unlock question asks for a frame itself when it closes.
+            if self.unlock.is_none() && self.secret_focus.as_ref().is_some_and(|(l, _)| *l == id) {
+                ui.ctx().request_repaint();
+            }
+            if forget && read_only {
+                self.forget_secret(ThenForget::Password(id));
+            } else if forget {
                 if self.vault.lock().unwrap().is_locked() {
                     self.unlock = Some(Unlock {
                         then_forget: Some(ThenForget::Password(id)),
@@ -3080,7 +3502,9 @@ impl App {
                     changed = true;
                 }
             }
-            if forget_key {
+            if forget_key && read_only {
+                self.forget_secret(ThenForget::KeyPassphrase(id));
+            } else if forget_key {
                 // The copy in memory needs no unlock to go.
                 crate::key_passphrases::forget(&identity.key_file);
                 if self.vault.lock().unwrap().is_locked() {
@@ -3205,6 +3629,7 @@ impl App {
         let saving = self.secrets.saving(&identity.secret_key())
             || self.secrets.saving(&identity.key_passphrase_secret_key());
         if (identity.has_password || identity.has_key_passphrase || saving)
+            && self.passwords_read_only().is_none()
             && self.vault.lock().unwrap().is_locked()
         {
             self.error =
@@ -3408,6 +3833,9 @@ impl App {
         );
         if confirmed {
             self.forget_key_ask = None;
+            // The button that asked goes away once the key is forgotten, so the keyboard goes
+            // to the section list, as it does for any control that is no longer there.
+            self.sheet_focus = self.sheet_focus.map(|_| egui::Id::NULL);
             let Some(store) = self.known_hosts.clone() else {
                 return;
             };
@@ -3592,10 +4020,10 @@ impl App {
 }
 
 impl App {
-    /// The question before the settings sheet closes with a typed password that was never
-    /// saved. Save stores it, Don't save drops it, Cancel keeps the sheet open.
+    /// The question before the settings sheet closes, or New session saves, with a typed
+    /// password that was never saved. Save stores it, Don't save drops it, Cancel goes back.
     pub(super) fn unsaved_password_overlay(&mut self, ctx: &egui::Context, chrome: &Chrome) {
-        let Some((id, connect)) = self.unsaved_password_ask else {
+        let Some((id, then)) = self.unsaved_password_ask else {
             return;
         };
         let Some(identity) = self.config.identity(id).cloned() else {
@@ -3605,32 +4033,30 @@ impl App {
         let mut save = false;
         let mut drop_it = false;
         let mut cancel = ctx.input(|i| i.key_pressed(egui::Key::Escape));
-        super::overlays::window_dialog(ctx, egui::Id::unique("linecon-unsaved-password")).show(
-            ctx,
-            |ui| {
-                ui.set_width(360.0);
-                ui.label(
-                    RichText::new(format!("Save the password for \"{}\"?", identity.name))
-                        .size(15.0),
-                );
-                ui.add_space(4.0);
-                ui.label(
-                    RichText::new("You typed it but did not press Save password.")
-                        .color(chrome.muted),
-                );
-                ui.add_space(10.0);
-                ui.horizontal(|ui| {
-                    let go = egui::Button::new("Save").fill(chrome.accent);
-                    let go = ui.add(go);
-                    if ui.memory(|m| m.focused().is_none()) {
-                        go.request_focus();
-                    }
-                    save = go.clicked();
-                    drop_it = ui.button("Don't save").clicked();
-                    cancel |= ui.button("Cancel").clicked();
-                });
-            },
-        );
+        let dialog = egui::Id::unique("linecon-unsaved-password");
+        // The Enter that brought the question up, or a held or doubled one, is no answer.
+        let _held_back = super::cards::hold_back_answer_keys(ctx, dialog, &format!("{id:?}"));
+        super::overlays::window_dialog(ctx, dialog).show(ctx, |ui| {
+            ui.set_width(360.0);
+            ui.label(
+                RichText::new(format!("Save the password for \"{}\"?", identity.name)).size(15.0),
+            );
+            ui.add_space(4.0);
+            ui.label(
+                RichText::new("You typed it but did not press Save password.").color(chrome.muted),
+            );
+            ui.add_space(10.0);
+            ui.horizontal(|ui| {
+                let go = egui::Button::new("Save").fill(chrome.accent);
+                let go = ui.add(go);
+                if ui.memory(|m| m.focused().is_none()) {
+                    go.request_focus();
+                }
+                save = go.clicked();
+                drop_it = ui.button("Don't save").clicked();
+                cancel |= ui.button("Cancel").clicked();
+            });
+        });
         if save || drop_it {
             self.unsaved_password_ask = None;
             if let Some(password) = self.password_drafts.remove(&id) {
@@ -3638,8 +4064,11 @@ impl App {
                     self.save_password(id, password, None);
                 }
             }
-            // Asks again if another login has a typed password, else closes.
-            self.request_close_sheet(ctx, connect);
+            match then {
+                // Asks again if another login has a typed password, else closes.
+                AfterPasswordAnswer::CloseSheet(connect) => self.request_close_sheet(ctx, connect),
+                AfterPasswordAnswer::SaveNewSession { connect } => self.save_new_session(connect),
+            }
         } else if cancel {
             self.unsaved_password_ask = None;
         }

@@ -154,6 +154,7 @@ mod tests {
             url: "http://127.0.0.1:1/files/linecon-linux-x64.tar.gz".to_string(),
             sha256: "00".repeat(32),
             can_install: true,
+            winget: false,
             page: String::new(),
             companion: None,
         }
