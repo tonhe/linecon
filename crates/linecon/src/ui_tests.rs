@@ -1412,6 +1412,42 @@ fn the_search_bar_counts_matches_and_names_its_buttons() {
 }
 
 #[test]
+fn the_current_match_follows_its_text_as_output_arrives() {
+    let mut h = harness(App::new(location()));
+    h.run_steps(3);
+    h.state_mut()
+        .add_demo_tab("s", None, b"first\r\nneedle one\r\n");
+    h.run_steps(3);
+    h.state_mut().search_for_test("needle");
+    h.run_steps(3);
+    // A little output, then enough to push the match off into the scrollback.
+    for lines in [1, 200] {
+        for i in 0..lines {
+            h.state_mut()
+                .feed_focused_for_test(format!("output {i}\r\n").as_bytes());
+        }
+        h.run_steps(3);
+        assert_eq!(
+            h.state().current_match_for_test().as_deref(),
+            Some("needle"),
+            "after {lines} more lines"
+        );
+    }
+    // A taller window brings scrollback back into view, which moves it down.
+    h.set_size(egui::vec2(1200.0, 1000.0));
+    h.run_steps(4);
+    assert_eq!(
+        h.state().current_match_for_test().as_deref(),
+        Some("needle"),
+        "after the window grew"
+    );
+    // Text that is gone takes its highlight with it.
+    h.state_mut().feed_focused_for_test(b"\x1b[H\x1b[2J\x1b[3J");
+    h.run_steps(3);
+    assert_eq!(h.state().current_match_for_test(), None);
+}
+
+#[test]
 fn the_search_shortcut_with_the_bar_open_keeps_it_open_and_takes_the_keyboard() {
     use egui_kittest::kittest::NodeT;
     let mut h = harness(App::new(location()));

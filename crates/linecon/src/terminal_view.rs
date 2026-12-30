@@ -30,6 +30,9 @@ pub struct Search {
     pub open: bool,
     /// Grid range of the current match, for highlighting.
     pub current: Option<(Point, Point)>,
+    /// What was on the current match's rows when it was found, to know it again once
+    /// output has moved it.
+    pub(crate) current_text: String,
     pub no_match: bool,
     /// Which match the current one is, and how many there are in the scrollback.
     pub position: Option<(usize, usize)>,
@@ -1404,11 +1407,73 @@ pub fn select_all(pane: &Pane) {
 /// How many matches the search bar counts before it stops.
 const MAX_COUNTED: usize = 10_000;
 
+/// The text that tells a match apart: the row above it, and its own row up to where the
+/// match ends, so a line still being written stays the same line.
+fn match_text<T>(term: &alacritty_terminal::Term<T>, start: Point, end: Point) -> Option<String> {
+    let grid = term.grid();
+    let below = end.line.0 - start.line.0;
+    if start.line < grid.topmost_line()
+        || start.line.0 + below > grid.bottommost_line().0
+        || end.column > term.last_column()
+    {
+        return None;
+    }
+    let last = if below == 0 {
+        end.column
+    } else {
+        term.last_column()
+    };
+    let row = |line: Line, to: Column| (0..=to.0).map(move |c| grid[line][Column(c)].c);
+    let mut text = String::new();
+    if start.line > grid.topmost_line() {
+        // Without its trailing blanks, which come and go with the window's width.
+        text.extend(row(start.line - 1, term.last_column()));
+        text.truncate(text.trim_end().len());
+    }
+    text.push('\n');
+    text.extend(row(start.line, last));
+    Some(text)
+}
+
+/// Moves the current match to where output has taken its text, and drops it when the text
+/// is gone.
+fn follow<T>(term: &alacritty_terminal::Term<T>, search: &mut Search) {
+    let Some((start, end)) = search.current else {
+        return;
+    };
+    let top = term.grid().topmost_line().0;
+    let bottom = term.grid().bottommost_line().0;
+    // Output moves text up; a taller window brings scrollback down again.
+    let raised = |point: Point, up: i32| Point::new(Line(point.line.0 - up), point.column);
+    let moved = (0..=(start.line.0 - top).max(0))
+        .chain((start.line.0 - bottom..0).rev())
+        .map(|up| (raised(start, up), raised(end, up)))
+        .find(|&(start, end)| {
+            match_text(term, start, end).is_some_and(|text| {
+                // The oldest line has lost the one above it.
+                text == search.current_text
+                    || (start.line.0 == top && search.current_text.ends_with(&text))
+            })
+        });
+    search.current = moved;
+    if moved.is_none() {
+        search.position = None;
+    }
+}
+
+/// [`follow`] for a pane, before it is drawn.
+pub fn follow_match(pane: &Pane, search: &mut Search) {
+    if search.current.is_some() {
+        follow(&pane.shared.core.lock().unwrap().term, search);
+    }
+}
+
 /// Finds the next match from the current one, scrolling it into view.
 pub fn search_step(pane: &Pane, search: &mut Search, forward: bool) {
     search.no_match = false;
     search.position = None;
     search.bad_pattern = false;
+    follow_match(pane, search);
     let previous = search.current.take();
     if search.query.is_empty() {
         return;
@@ -1442,6 +1507,7 @@ pub fn search_step(pane: &Pane, search: &mut Search, forward: bool) {
             let start = *found.start();
             let end = *found.end();
             search.current = Some((start, end));
+            search.current_text = match_text(&core.term, start, end).unwrap_or_default();
             let mut total = 0;
             let mut index = 0;
             let first = Point::new(core.term.grid().topmost_line(), Column(0));
