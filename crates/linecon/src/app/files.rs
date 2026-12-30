@@ -150,7 +150,7 @@ pub(super) fn files_body(ui: &mut Ui, pane: super::PaneId, sftp: &mut SftpPane, 
                 }
             }
             let mut decided = None;
-            ui.horizontal(|ui| {
+            ui.horizontal_wrapped(|ui| {
                 if chrome.add_main_button(ui, "Continue").clicked() || submit {
                     decided = Some(Some(sftp.answer_text.clone()));
                 }
@@ -194,6 +194,118 @@ pub(super) fn files_body(ui: &mut Ui, pane: super::PaneId, sftp: &mut SftpPane, 
         return;
     }
 
+    // The forms sit below the list, so opening one never moves a row from under the pointer.
+    let any_form = sftp.new_folder.is_some()
+        || sftp.renaming.is_some()
+        || sftp.confirm_delete.is_some()
+        || sftp.confirm_overwrite.is_some();
+    if sftp.new_folder.is_none() {
+        ui.data_mut(|d| d.remove::<bool>(new_folder_key));
+    }
+    if sftp.renaming.is_none() {
+        ui.data_mut(|d| d.remove::<bool>(rename_key));
+    }
+    let keys = (new_folder_key, rename_key);
+    // In a short window there is not room for both, so a question has the panel to itself.
+    let short = ui.available_height() < SHORT_PANEL;
+    if short && any_form {
+        egui::ScrollArea::vertical()
+            .id_salt("linecon-files-short-form")
+            .show(ui, |ui| {
+                files_forms(ui, sftp, chrome, new_folder_key, rename_key)
+            });
+        return;
+    }
+    let listing = Listing {
+        path,
+        entries,
+        busy,
+        info,
+        saved_dir,
+        progress,
+        any_form,
+        short,
+        keys,
+    };
+    if !short {
+        files_listing(ui, sftp, chrome, listing);
+        return;
+    }
+    // A transfer comes first, so it can be seen and cancelled without scrolling.
+    if let Some(progress) = &listing.progress {
+        transfer_progress(ui, sftp, progress);
+    }
+    // The rest keeps a usable height, and scrolls.
+    egui::ScrollArea::vertical()
+        .id_salt("linecon-files-short")
+        .auto_shrink([false, false])
+        .show(ui, |ui| {
+            let size = vec2(ui.available_width(), SHORT_PANEL);
+            ui.allocate_ui(size, |ui| {
+                ui.set_min_height(SHORT_PANEL);
+                files_listing(ui, sftp, chrome, listing);
+            });
+        });
+}
+
+/// What the panel shows of a connected device.
+struct Listing {
+    path: String,
+    entries: Vec<linecon_engine::sftp::DirEntry>,
+    busy: bool,
+    info: Option<String>,
+    saved_dir: Option<std::path::PathBuf>,
+    progress: Option<crate::sftp_pane::Progress>,
+    any_form: bool,
+    short: bool,
+    /// The "already took the keyboard" marks of the New folder and Rename forms.
+    keys: (egui::Id, egui::Id),
+}
+
+/// A panel with less height than this scrolls its listing.
+const SHORT_PANEL: f32 = 300.0;
+/// A progress bar narrower than this has no room for its own text.
+const BAR_TEXT_WIDTH: f32 = 240.0;
+
+/// The transfer under way: the file, how far it is, and a way to stop it.
+fn transfer_progress(ui: &mut Ui, sftp: &mut SftpPane, progress: &crate::sftp_pane::Progress) {
+    let fraction = progress
+        .total
+        .filter(|t| *t > 0)
+        .map(|t| progress.done as f32 / t as f32);
+    ui.label(RichText::new(&progress.name).size(12.0));
+    let elapsed = progress.started.map(|t| t.elapsed()).unwrap_or_default();
+    let text = progress_text(progress.upload, progress.done, progress.total, elapsed);
+    let bar = egui::ProgressBar::new(fraction.unwrap_or(0.0)).animate(true);
+    // A narrow bar would cut its own text off, so the text goes under it.
+    if ui.available_width() < BAR_TEXT_WIDTH {
+        ui.add(bar);
+        ui.label(RichText::new(text).size(12.0));
+    } else {
+        ui.add(bar.text(text));
+    }
+    // The speed and time left change with the clock, not only with the data.
+    ui.ctx()
+        .request_repaint_after(std::time::Duration::from_millis(500));
+    if ui.button("Cancel transfer").clicked() {
+        sftp.cancel_transfer();
+    }
+}
+
+/// The path, the buttons, any open form and the files.
+fn files_listing(ui: &mut Ui, sftp: &mut SftpPane, chrome: &Chrome, listing: Listing) {
+    let Listing {
+        path,
+        entries,
+        busy,
+        info,
+        saved_dir,
+        progress,
+        any_form,
+        short,
+        keys: (new_folder_key, rename_key),
+    } = listing;
+
     // The path is a box: type or paste one and press Enter to go there, or select and copy it.
     let path_id = ui.scope_id().with("linecon-files-path");
     if !ui.memory(|m| m.has_focus(path_id)) {
@@ -213,34 +325,34 @@ pub(super) fn files_body(ui: &mut Ui, pane: super::PaneId, sftp: &mut SftpPane, 
             sftp.list(&typed);
         }
     }
-    ui.horizontal(|ui| {
+    // The buttons wrap: a row wider than the panel would push the terminal over it.
+    ui.horizontal_wrapped(|ui| {
         // While the device is answering, a second click would only queue the action again.
-        ui.add_enabled_ui(!busy, |ui| {
-            if ui.button("Up").clicked() {
-                sftp.list(&linecon_engine::sftp::parent(&path));
-            }
-            if ui.button("Refresh").clicked() {
-                sftp.list(&path);
-            }
-            if ui.button("New folder").clicked() {
-                sftp.open_new_folder();
-            }
-            if ui.button("Upload").clicked() {
-                sftp.pick_upload = true;
-            }
-            // Download takes the selected file; a folder has its own menu entry.
-            let file = sftp.selected.as_ref().and_then(|name| {
-                entries
-                    .iter()
-                    .find(|e| e.name == *name && !e.attrs.is_dir())
-            });
-            let download = ui.add_enabled(file.is_some(), egui::Button::new("Download"));
-            if download.clicked() {
-                if let Some(file) = file {
-                    sftp.download(&file.name, &downloads_dir());
-                }
-            }
+        let idle = |ui: &mut Ui, label| ui.add_enabled(!busy, egui::Button::new(label)).clicked();
+        if idle(ui, "Up") {
+            sftp.list(&linecon_engine::sftp::parent(&path));
+        }
+        if idle(ui, "Refresh") {
+            sftp.list(&path);
+        }
+        if idle(ui, "New folder") {
+            sftp.open_new_folder();
+        }
+        if idle(ui, "Upload") {
+            sftp.pick_upload = true;
+        }
+        // Download takes the selected file; a folder has its own menu entry.
+        let file = sftp.selected.as_ref().and_then(|name| {
+            entries
+                .iter()
+                .find(|e| e.name == *name && !e.attrs.is_dir())
         });
+        let download = ui.add_enabled(!busy && file.is_some(), egui::Button::new("Download"));
+        if download.clicked() {
+            if let Some(file) = file {
+                sftp.download(&file.name, &downloads_dir());
+            }
+        }
         if busy {
             ui.spinner();
             ui.label(RichText::new("Loading...").color(chrome.muted).size(12.0));
@@ -262,42 +374,10 @@ pub(super) fn files_body(ui: &mut Ui, pane: super::PaneId, sftp: &mut SftpPane, 
             }
         });
     }
-    if let Some(progress) = &progress {
-        let fraction = progress
-            .total
-            .filter(|t| *t > 0)
-            .map(|t| progress.done as f32 / t as f32);
-        ui.label(RichText::new(&progress.name).size(12.0));
-        let elapsed = progress.started.map(|t| t.elapsed()).unwrap_or_default();
-        ui.add(
-            egui::ProgressBar::new(fraction.unwrap_or(0.0))
-                .animate(true)
-                .text(progress_text(
-                    progress.upload,
-                    progress.done,
-                    progress.total,
-                    elapsed,
-                )),
-        );
-        // The speed and time left change with the clock, not only with the data.
-        ui.ctx()
-            .request_repaint_after(std::time::Duration::from_millis(500));
-        if ui.button("Cancel transfer").clicked() {
-            sftp.cancel_transfer();
-        }
+    if let Some(progress) = progress.as_ref().filter(|_| !short) {
+        transfer_progress(ui, sftp, progress);
     }
 
-    // The forms sit below the list, so opening one never moves a row from under the pointer.
-    let any_form = sftp.new_folder.is_some()
-        || sftp.renaming.is_some()
-        || sftp.confirm_delete.is_some()
-        || sftp.confirm_overwrite.is_some();
-    if sftp.new_folder.is_none() {
-        ui.data_mut(|d| d.remove::<bool>(new_folder_key));
-    }
-    if sftp.renaming.is_none() {
-        ui.data_mut(|d| d.remove::<bool>(rename_key));
-    }
     if any_form {
         egui::Panel::bottom("linecon-files-forms")
             .resizable(false)
@@ -579,7 +659,7 @@ fn files_forms(
         let escaped = response.lost_focus() && ui.input(|i| i.key_pressed(Key::Escape));
         let mut create = None;
         let mut dismiss = escaped;
-        ui.horizontal(|ui| {
+        ui.horizontal_wrapped(|ui| {
             if (ui.button("Create").clicked() || submit) && !name.is_empty() {
                 create = Some(name.clone());
             }
@@ -612,7 +692,7 @@ fn files_forms(
         let escaped = response.lost_focus() && ui.input(|i| i.key_pressed(Key::Escape));
         let (from, to) = (from.clone(), to.clone());
         let mut close = escaped;
-        ui.horizontal(|ui| {
+        ui.horizontal_wrapped(|ui| {
             if (ui.button("Rename").clicked() || submit) && !to.is_empty() {
                 sftp.rename(&from, &to);
                 close = true;
@@ -639,7 +719,7 @@ fn files_forms(
             )
         };
         ui.label(RichText::new(what).color(chrome.danger));
-        ui.horizontal(|ui| {
+        ui.horizontal_wrapped(|ui| {
             if ui.button("Delete").clicked() {
                 sftp.delete(&name, is_dir);
                 sftp.confirm_delete = None;
@@ -655,7 +735,7 @@ fn files_forms(
             .and_then(|n| n.to_str())
             .unwrap_or("this file");
         ui.label(RichText::new(format!("Replace {name} on the device?")).color(chrome.warning));
-        ui.horizontal(|ui| {
+        ui.horizontal_wrapped(|ui| {
             if ui.button("Replace").clicked() {
                 sftp.upload(&local);
                 sftp.confirm_overwrite = None;
@@ -736,7 +816,7 @@ impl App {
             }
             if sftp.confirm_close {
                 ui.label("A transfer is still running. Stop it and close?");
-                ui.horizontal(|ui| {
+                ui.horizontal_wrapped(|ui| {
                     if ui.button("Stop and close").clicked() {
                         stop = true;
                     }

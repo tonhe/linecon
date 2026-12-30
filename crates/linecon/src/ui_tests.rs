@@ -13053,6 +13053,104 @@ fn the_file_browser_leaves_the_terminal_room_in_a_small_window() {
     );
 }
 
+/// The file browser is beside the terminal in a small window, not under it, with every
+/// button it offers inside the window (#853).
+#[test]
+fn the_file_browser_is_not_covered_in_a_small_window() {
+    use crate::sftp_pane::{Progress, SftpPane};
+    use linecon_engine::sftp::{Attrs, DirEntry};
+    let long = "cisco-ios-xe-universalk9-image-for-the-core-switches.17.12.04a.SPA.bin";
+    let toolbar = ["Up", "Refresh", "New folder", "Upload", "Download"];
+    let states: [(&str, &[&str]); 7] = [
+        ("list", &toolbar),
+        ("progress", &["Cancel transfer"]),
+        ("stop", &["Stop and close", "Keep going"]),
+        ("delete", &["Delete", "Keep"]),
+        ("replace", &["Replace", "Keep"]),
+        ("rename", &["Rename", "Cancel"]),
+        ("mkdir", &["Create", "Cancel"]),
+    ];
+    for size in [egui::vec2(420.0, 260.0), egui::vec2(560.0, 380.0)] {
+        for (state, buttons) in states {
+            let mut s = sample();
+            s.app
+                .add_demo_tab("core-sw1", Some(s.core_sw), SHOW_VERSION);
+            let mut h = Harness::builder()
+                .with_size(size)
+                .with_max_steps(8)
+                .build_ui_state(|ui, app: &mut App| app.show(ui), s.app);
+            h.run_steps(2);
+            let mut pane = SftpPane::demo(
+                "/home/netops",
+                vec![DirEntry {
+                    name: long.into(),
+                    attrs: Attrs {
+                        size: Some(1_234_567_890),
+                        permissions: Some(0o100644),
+                        modified: Some(1_700_000_000),
+                    },
+                }],
+            );
+            match state {
+                "progress" | "stop" => {
+                    pane.state.lock().unwrap().progress = Some(Progress {
+                        name: long.into(),
+                        done: 400_000_000,
+                        total: Some(1_900_000_000),
+                        upload: true,
+                        started: None,
+                    });
+                    pane.confirm_close = state == "stop";
+                }
+                "delete" => pane.confirm_delete = Some((long.into(), false)),
+                "replace" => pane.confirm_overwrite = Some(std::path::PathBuf::from(long)),
+                "rename" => pane.renaming = Some((long.into(), long.into())),
+                "mkdir" => pane.new_folder = Some(String::new()),
+                _ => {}
+            }
+            h.state_mut().demo_files(pane);
+            h.run_steps(6);
+            screenshot(&mut h, &format!("files-{}-{state}", size.x));
+
+            let at = format!("{state} at {size}");
+            // The heading starts where the panel's margin ends.
+            let edge = h.get_by_label("Files").rect().left() - 12.0;
+            for (_, pane) in h.state().window_pane_rects_for_test(0) {
+                assert!(
+                    pane.right() <= edge + 1.0,
+                    "{at}: the terminal {pane:?} covers the panel from {edge}"
+                );
+            }
+            let window = egui::Rect::from_min_size(egui::Pos2::ZERO, size);
+            for &label in buttons {
+                // The tab row has its own "×", and the toolbar its own "Download".
+                let inside = h
+                    .query_all_by_label(label)
+                    .any(|n| n.rect().left() >= edge && window.expand(1.0).contains_rect(n.rect()));
+                assert!(inside, "{at}: \"{label}\" is not in the panel");
+            }
+            if state == "list" {
+                // The files are reached by scrolling where the window is too short for them.
+                h.hover_at(egui::pos2(edge + 40.0, size.y - 40.0));
+                h.event(egui::Event::MouseWheel {
+                    unit: egui::MouseWheelUnit::Point,
+                    delta: egui::vec2(0.0, -500.0),
+                    modifiers: egui::Modifiers::NONE,
+                    phase: egui::TouchPhase::Move,
+                    source: egui::MouseWheelSource::Unknown,
+                });
+                h.run_steps(6);
+                screenshot(&mut h, &format!("files-{}-scrolled", size.x));
+                let row = h.get_by_label(long).rect();
+                assert!(
+                    window.contains_rect(row),
+                    "{at}: the file row {row:?} can't be reached"
+                );
+            }
+        }
+    }
+}
+
 /// A folder's menu offers Open and Download; a file's offers Download.
 #[test]
 fn a_folder_menu_has_open_and_download() {
