@@ -744,6 +744,15 @@ impl App {
         self.file_jobs.idle()
     }
 
+    /// True while a thread is changing the files in the themes folder.
+    pub fn themes_folder_busy_for_test(&self) -> bool {
+        self.file_jobs.themes_folder.try_lock().is_err()
+    }
+
+    pub fn rename_theme_for_test(&mut self, old: &str, new: &str) {
+        self.rename_imported_theme(old, new);
+    }
+
     /// Makes the focused pane's file browser look busy, or idle again.
     pub fn files_pane_set_busy(&mut self, busy: bool) {
         let id = self.focused_pane().unwrap();

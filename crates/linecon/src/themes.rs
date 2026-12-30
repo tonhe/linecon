@@ -370,7 +370,11 @@ pub fn import_iterm2(name: &str, data: &[u8]) -> Result<Theme, String> {
 
 /// Imports a scheme file, choosing the format from its extension.
 pub fn import_file(path: &std::path::Path) -> Result<Theme, String> {
-    let data = std::fs::read(path).map_err(|e| e.to_string())?;
+    parse_file(path, &std::fs::read(path).map_err(|e| e.to_string())?)
+}
+
+/// Reads a scheme from `data`, the contents of the file at `path`.
+pub fn parse_file(path: &std::path::Path, data: &[u8]) -> Result<Theme, String> {
     let stem = path
         .file_stem()
         .and_then(|s| s.to_str())
@@ -381,30 +385,33 @@ pub fn import_file(path: &std::path::Path) -> Result<Theme, String> {
         .map(str::to_ascii_lowercase)
         .as_deref()
     {
-        Some("itermcolors") => import_iterm2(stem, &data),
+        Some("itermcolors") => import_iterm2(stem, data),
         Some("json") => import_windows_terminal(
-            std::str::from_utf8(&data).map_err(|_| "it is not valid JSON".to_string())?,
+            std::str::from_utf8(data).map_err(|_| "it is not valid JSON".to_string())?,
         ),
         _ => Err("expected an .itermcolors or Windows Terminal .json file".to_string()),
     }
 }
 
-/// Saves a copy of a scheme file in the themes folder.
-pub fn copy_to_dir(path: &std::path::Path, dir: &std::path::Path) -> Result<(), String> {
-    std::fs::create_dir_all(dir).map_err(|e| e.to_string())?;
+/// Saves `data`, the contents of the scheme file at `path`, in the themes folder. `folder` is
+/// held while the folder changes.
+pub fn save_to_dir(
+    path: &std::path::Path,
+    data: &[u8],
+    dir: &std::path::Path,
+    folder: &std::sync::Mutex<()>,
+) -> Result<(), String> {
     let Some(file_name) = path.file_name() else {
         return Ok(());
     };
+    let _held = folder.lock().unwrap_or_else(|e| e.into_inner());
+    std::fs::create_dir_all(dir).map_err(|e| e.to_string())?;
     let copy = dir.join(file_name);
-    // `path` can be the saved copy itself, or a link to it, and copying a file onto itself
-    // empties it.
-    let data = std::fs::read(path).map_err(|e| e.to_string())?;
+    // `path` can be the saved copy itself, or a link to it, so there may be nothing to write.
     if std::fs::read(&copy).is_ok_and(|saved| saved == data) {
         return Ok(());
     }
-    std::fs::copy(path, &copy)
-        .map(|_| ())
-        .map_err(|e| e.to_string())
+    std::fs::write(&copy, data).map_err(|e| e.to_string())
 }
 
 /// Loads every scheme saved in the themes folder, skipping unreadable files.
@@ -717,12 +724,13 @@ mod tests {
         let link = dir.join("Campbell.json");
         let _ = std::fs::remove_file(&link);
         std::os::unix::fs::symlink(&saved, &link).unwrap();
-        copy_to_dir(&link, &themes).unwrap();
+        let folder = std::sync::Mutex::new(());
+        save_to_dir(&link, &std::fs::read(&link).unwrap(), &themes, &folder).unwrap();
         assert_eq!(std::fs::read_to_string(&saved).unwrap(), "a scheme");
         // A different file of that name still replaces it.
         std::fs::remove_file(&link).unwrap();
         std::fs::write(&link, "another").unwrap();
-        copy_to_dir(&link, &themes).unwrap();
+        save_to_dir(&link, &std::fs::read(&link).unwrap(), &themes, &folder).unwrap();
         assert_eq!(std::fs::read_to_string(&saved).unwrap(), "another");
         std::fs::remove_dir_all(&dir).unwrap();
     }

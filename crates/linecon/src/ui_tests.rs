@@ -23643,11 +23643,6 @@ impl StuckFile {
             match contents {
                 Some(contents) => {
                     let _ = std::fs::write(&path, contents);
-                    // A colour scheme is opened again to copy it.
-                    if path.extension().is_some_and(|e| e == "json") {
-                        std::thread::sleep(std::time::Duration::from_millis(200));
-                        let _ = std::fs::write(&path, contents);
-                    }
                 }
                 None => {
                     while let Ok(text) = std::fs::read_to_string(&path) {
@@ -23720,17 +23715,19 @@ fn a_stuck_colour_scheme_does_not_hold_up_the_window() {
         drop_dir("stuck-theme").join("Campbell.json"),
         Some(CAMPBELL_SCHEME),
     );
-    let mut h = harness(App::new(location()));
+    let location = location();
+    let themes_dir = location.themes_dir();
+    let mut h = harness(App::new(location));
     h.run_steps(2);
     h.state_mut().files_in_background_for_test();
     drop_files(&mut h, &[&stuck.path]);
     stuck.nobody_waited();
     assert!(h.state().error_for_test().is_none());
     stuck.answer();
-    // A pipe can be read but not copied, so this one ends in an error.
-    step_until(&mut h, "never read", |h| {
-        h.state().error_for_test().is_some()
-    });
+    step_until(&mut h, "never read", |h| info_has(h, "Added the theme"));
+    assert!(h.state().error_for_test().is_none());
+    let saved = themes_dir.join("Campbell.json");
+    assert_eq!(std::fs::read_to_string(saved).unwrap(), CAMPBELL_SCHEME);
 }
 
 #[cfg(unix)]
@@ -23979,6 +23976,175 @@ fn a_drop_on_a_file_browser_does_not_wait_for_the_drive() {
         Some("running-config.txt was not uploaded because the folder changed. Drop it again.")
     );
     assert!(h.query_by_label_contains(question).is_none());
+}
+
+const SLOW_SCHEME: &str = r##"{"name":"Slow","foreground":"#CCCCCC","background":"#0C0C0C",
+      "black":"#0C0C0C","red":"#C50F1F","green":"#13A10E","yellow":"#C19C00","blue":"#0037DA",
+      "purple":"#881798","cyan":"#3A96DD","white":"#CCCCCC","brightBlack":"#767676",
+      "brightRed":"#E74856","brightGreen":"#16C60C","brightYellow":"#F9F1A5","brightBlue":"#3B78FF",
+      "brightPurple":"#B4009E","brightCyan":"#61D6D6","brightWhite":"#F2F2F2"}"##;
+
+/// Clicks a button of the settings sheet, scrolled into sight first.
+#[cfg(unix)]
+fn click_in_sheet(h: &mut Harness<'static, App>, label: &str) {
+    h.get_by_label(label).scroll_to_me();
+    h.run_steps(3);
+    h.get_by_label(label).click();
+    h.run_steps(3);
+}
+
+/// The settings with Campbell imported, and another file in the themes folder that is stuck.
+#[cfg(unix)]
+fn settings_with_stuck_themes(tag: &str) -> (Harness<'static, App>, Id, StuckFile) {
+    let (mut h, id, dir) = settings_with_imported_scheme(tag);
+    let _ = std::fs::remove_dir_all(&dir);
+    h.state_mut().config.overrides_mut(id).unwrap().theme = Some("Campbell".into());
+    h.state_mut().files_in_background_for_test();
+    let stuck = StuckFile::new(
+        h.state().themes_dir_for_test().join("slow.json"),
+        Some(SLOW_SCHEME),
+    );
+    (h, id, stuck)
+}
+
+#[cfg(unix)]
+fn rename_campbell_to_console(h: &mut Harness<'static, App>) {
+    click_in_sheet(h, "Rename");
+    h.get_by_label("New name for Campbell").focus();
+    h.run_steps(2);
+    h.key_press_modifiers(egui::Modifiers::COMMAND, egui::Key::A);
+    h.get_by_label("New name for Campbell").type_text("Console");
+    h.run_steps(2);
+    h.get_by_label("Save name").click();
+    h.run_steps(3);
+}
+
+/// #872: a themes folder that has stopped answering must not hold up the window.
+#[cfg(unix)]
+#[test]
+fn renaming_a_scheme_does_not_wait_for_the_drive() {
+    let (mut h, id, stuck) = settings_with_stuck_themes("stuck-rename");
+    rename_campbell_to_console(&mut h);
+    stuck.nobody_waited();
+    assert!(h.query_by_label("Renaming…").is_some());
+    // Until the file has its new name, so do the settings.
+    assert_eq!(h.state().config.settings.theme.as_deref(), Some("Campbell"));
+    stuck.answer();
+    step_until(&mut h, "never renamed", |h| {
+        info_has(h, "Renamed the theme")
+    });
+    assert!(h.query_by_label("Renaming…").is_none());
+    assert_eq!(h.state().config.settings.theme.as_deref(), Some("Console"));
+    assert_eq!(h.state().config.resolve(id).unwrap().theme.value, "Console");
+    let file = h.state().themes_dir_for_test().join("Campbell.json");
+    assert!(std::fs::read_to_string(file).unwrap().contains("Console"));
+}
+
+#[cfg(unix)]
+#[test]
+fn removing_a_scheme_does_not_wait_for_the_drive() {
+    let (mut h, id, stuck) = settings_with_stuck_themes("stuck-remove");
+    click_in_sheet(&mut h, "Remove");
+    click_in_sheet(&mut h, "Remove scheme");
+    stuck.nobody_waited();
+    assert!(h.query_by_label("Removing…").is_some());
+    assert_eq!(h.state().config.settings.theme.as_deref(), Some("Campbell"));
+    stuck.answer();
+    step_until(&mut h, "never removed", |h| {
+        info_has(h, "Removed the theme \"Campbell\". 1 session went back")
+    });
+    assert!(h.query_by_label("Removing…").is_none());
+    assert_eq!(h.state().config.settings.theme, None);
+    assert_eq!(h.state_mut().config.overrides_mut(id).unwrap().theme, None);
+    let file = h.state().themes_dir_for_test().join("Campbell.json");
+    assert!(!file.exists());
+}
+
+/// Settings that still named the old theme would point at nothing the next time.
+#[cfg(unix)]
+#[test]
+fn quitting_waits_for_a_scheme_to_be_renamed() {
+    let (mut h, _, stuck) = settings_with_stuck_themes("stuck-rename-quit");
+    rename_campbell_to_console(&mut h);
+    stuck.nobody_waited();
+    h.state_mut().set_update_checks(Some(false));
+    h.state_mut().mark_dirty_for_test();
+    let config = h.state().config_file_for_test();
+    let saved = move || std::fs::read_to_string(&config).unwrap_or_default();
+    let saved_first = std::thread::spawn({
+        let (saved, answer) = (saved.clone(), stuck.answer.clone());
+        move || {
+            std::thread::sleep(std::time::Duration::from_millis(500));
+            let first = saved().contains("update_checks");
+            let _ = answer.send(());
+            first
+        }
+    });
+    h.state_mut().save_before_exit();
+    assert!(
+        saved_first.join().unwrap(),
+        "the other settings waited for the drive"
+    );
+    let text = saved();
+    assert!(text.contains("Console"), "{text}");
+    assert!(!text.contains("Campbell"), "{text}");
+}
+
+/// Another change to the themes folder waits its turn.
+#[cfg(unix)]
+#[test]
+fn only_one_scheme_changes_at_a_time() {
+    let (mut h, _, dir) = settings_with_imported_scheme("one-change");
+    let other = dir.join("Other.json");
+    std::fs::write(&other, CAMPBELL_SCHEME.replace("Campbell", "Other")).unwrap();
+    drop_files(&mut h, &[&other]);
+    h.state_mut().files_in_background_for_test();
+    h.state_mut().stall_file_jobs_for_test(true);
+    let rename = |h: &mut Harness<'static, App>| {
+        h.state_mut().rename_theme_for_test("Campbell", "Console");
+        h.run_steps(3);
+    };
+    rename(&mut h);
+    h.get_by_label("Renaming…");
+    for label in ["Rename", "Remove"] {
+        assert!(is_disabled(&h, label), "{label}");
+    }
+    h.state_mut().stall_file_jobs_for_test(false);
+    step_until(&mut h, "never renamed", |h| {
+        info_has(h, "Renamed the theme")
+    });
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// A scheme imported while another is renamed is copied once the rename is done, so the
+/// rename can't change the new file.
+#[cfg(unix)]
+#[test]
+fn a_scheme_imported_during_a_rename_keeps_its_name() {
+    let (mut h, _, stuck) = settings_with_stuck_themes("rename-import");
+    rename_campbell_to_console(&mut h);
+    step_until(&mut h, "never started", |h| {
+        h.state().themes_folder_busy_for_test()
+    });
+    let dir = drop_dir("rename-import-again");
+    let again = dir.join("Again.json");
+    std::fs::write(&again, CAMPBELL_SCHEME).unwrap();
+    drop_files(&mut h, &[&again]);
+    std::thread::sleep(std::time::Duration::from_millis(200));
+    h.run_steps(2);
+    let copy = h.state().themes_dir_for_test().join("Again.json");
+    assert!(!copy.exists(), "copied in the middle of the rename");
+    stuck.answer();
+    step_until(&mut h, "never finished", |h| {
+        h.state().file_jobs_idle_for_test()
+    });
+    assert!(std::fs::read_to_string(copy).unwrap().contains("Campbell"));
+    let labels = h.state().palette_labels_for_test();
+    for name in ["Campbell", "Console"] {
+        let label = format!("Global theme: {name}");
+        assert!(labels.iter().any(|l| l.starts_with(&label)), "{name}");
+    }
+    let _ = std::fs::remove_dir_all(&dir);
 }
 
 /// A drop on a file browser whose tab has closed since is neither uploaded nor imported.

@@ -2256,7 +2256,11 @@ impl App {
                 used.join(", ")
             ));
             ui.horizontal(|ui| {
-                if ui.button("Remove scheme").clicked() {
+                let idle = self.theme_change.is_none();
+                if ui
+                    .add_enabled(idle, egui::Button::new("Remove scheme"))
+                    .clicked()
+                {
                     self.remove_imported_theme(&name);
                 }
                 if ui.button("Keep").clicked() {
@@ -2264,6 +2268,7 @@ impl App {
                 }
             });
         }
+        let idle = self.theme_change.is_none();
         let mut remove = None;
         let mut rename = None;
         let mut save = None;
@@ -2289,7 +2294,8 @@ impl App {
                             )
                         });
                         let enter = field.lost_focus() && ui.input(|i| i.key_pressed(Key::Enter));
-                        if ui.button("Save name").clicked() || enter {
+                        let button = ui.add_enabled(idle, egui::Button::new("Save name"));
+                        if button.clicked() || (enter && idle) {
                             save = Some((name.clone(), typed.clone()));
                         }
                         cancel = ui.button("Cancel").clicked();
@@ -2299,10 +2305,15 @@ impl App {
                     }
                 } else {
                     ui.label(name);
-                    if ui.button("Rename").clicked() {
+                    if let Some((_, change)) = self.theme_change.as_ref().filter(|(n, _)| n == name)
+                    {
+                        ui.label(RichText::new(change.under_way()).color(chrome.muted));
+                        return;
+                    }
+                    if ui.add_enabled(idle, egui::Button::new("Rename")).clicked() {
                         rename = Some(name.clone());
                     }
-                    if ui.button("Remove").clicked() {
+                    if ui.add_enabled(idle, egui::Button::new("Remove")).clicked() {
                         remove = Some(name.clone());
                     }
                 }

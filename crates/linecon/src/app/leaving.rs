@@ -165,11 +165,11 @@ impl App {
     }
 
     /// Takes the wait one step further. A save that fails ends it with a question, and an
-    /// export that fails ends it with the error.
+    /// export or a change to a colour scheme that fails ends it with the error.
     fn all_saved(&mut self) -> bool {
         self.check_saved();
         // Asked before the results are taken, so none can arrive in between unseen.
-        let exporting = self.file_jobs.exporting();
+        let unfinished = self.file_jobs.unfinished();
         self.take_file_jobs();
         if self.leaving.is_none() {
             return false;
@@ -179,7 +179,7 @@ impl App {
             return false;
         }
         if !self.dirty {
-            return !exporting;
+            return !unfinished;
         }
         let can_save = self.can_save();
         let Some(leaving) = &mut self.leaving else {
@@ -239,6 +239,13 @@ impl App {
             self.file_jobs.export_under_way(),
         ) {
             format!("Waiting for the export to {} to finish.", file.display())
+        } else if let (false, Some((name, change))) =
+            (self.dirty || self.saver.in_flight(), &self.theme_change)
+        {
+            format!(
+                "Waiting for the colour scheme {name} to be {}.",
+                change.done()
+            )
         } else {
             let file = self.location.config_file();
             format!("Waiting for {} to be written.", file.display())
