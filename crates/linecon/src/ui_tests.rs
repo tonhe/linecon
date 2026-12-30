@@ -23927,6 +23927,122 @@ fn a_bell_rung_while_the_window_is_minimized_still_sounds() {
     assert_eq!(h.state().bell_sounds_for_test(), 1);
 }
 
+/// Runs what eframe runs while the main window is minimized, which is the app's logic and no
+/// ui. Returns what that asked of the main window.
+fn tick_minimized(
+    h: &mut Harness<'_, App>,
+    events: Vec<egui::ViewportEvent>,
+) -> Vec<egui::ViewportCommand> {
+    let mut input = egui::RawInput::default();
+    let info = input.viewports.entry(egui::ViewportId::ROOT).or_default();
+    info.minimized = Some(true);
+    info.focused = Some(false);
+    info.events = events;
+    input.focused = false;
+    let ctx = h.ctx.clone();
+    let app = h.state_mut();
+    let mut output = ctx.run_logic(&input, |ctx| app.tick_while_hidden(ctx));
+    output
+        .viewport_commands
+        .remove(&egui::ViewportId::ROOT)
+        .unwrap_or_default()
+}
+
+/// Close on the taskbar reaches a minimized window. It asks about connected sessions as the
+/// window's own close button does, and the window opens again to show the question.
+#[test]
+fn closing_a_minimized_window_asks_about_connected_sessions() {
+    let mut h = harness(App::new(location()));
+    h.run_steps(3);
+    h.state_mut().add_demo_tab("core-sw1", None, b"ready\r\n");
+    h.state_mut().set_all_live_for_test();
+    h.run_steps(2);
+    let asked = tick_minimized(&mut h, vec![egui::ViewportEvent::Close]);
+    assert!(
+        asked.contains(&egui::ViewportCommand::CancelClose),
+        "{asked:?}"
+    );
+    assert!(h.state().close_ask_pending_for_test());
+    assert!(
+        asked.contains(&egui::ViewportCommand::Minimized(false)),
+        "{asked:?}"
+    );
+}
+
+#[test]
+fn closing_a_minimized_window_asks_when_the_settings_could_not_be_saved() {
+    let (app, _place) = app_that_cannot_save();
+    let mut h = harness(app);
+    h.run_steps(2);
+    let asked = tick_minimized(&mut h, vec![egui::ViewportEvent::Close]);
+    assert!(
+        asked.contains(&egui::ViewportCommand::CancelClose),
+        "{asked:?}"
+    );
+    assert!(h.state().unsaved_ask_pending_for_test());
+    assert!(
+        asked.contains(&egui::ViewportCommand::Minimized(false)),
+        "{asked:?}"
+    );
+}
+
+/// With nothing to lose there is no question, so the window stays down and the app closes.
+#[test]
+fn closing_a_minimized_window_with_nothing_connected_just_closes() {
+    let mut h = harness(App::new(location()));
+    h.run_steps(3);
+    let asked = tick_minimized(&mut h, vec![egui::ViewportEvent::Close]);
+    assert!(asked.is_empty(), "{asked:?}");
+    assert!(!h.state().close_ask_pending_for_test());
+}
+
+/// The macOS menu bar still works while the window is minimized.
+#[test]
+fn quit_from_the_menu_bar_works_while_the_window_is_minimized() {
+    let mut h = harness(App::new(location()));
+    h.run_steps(3);
+    crate::native_menu::choose_for_test(crate::app::Command::Quit);
+    let asked = tick_minimized(&mut h, Vec::new());
+    assert!(h.state().quitting_for_test());
+    assert_eq!(asked, [egui::ViewportCommand::Close]);
+}
+
+#[test]
+fn quit_from_the_menu_bar_opens_a_minimized_window_to_ask() {
+    let mut h = harness(App::new(location()));
+    h.run_steps(3);
+    h.state_mut().add_demo_tab("core-sw1", None, b"ready\r\n");
+    h.state_mut().set_all_live_for_test();
+    h.run_steps(2);
+    crate::native_menu::choose_for_test(crate::app::Command::Quit);
+    let asked = tick_minimized(&mut h, Vec::new());
+    assert!(!h.state().quitting_for_test());
+    assert!(h.state().close_ask_pending_for_test());
+    assert!(
+        asked.contains(&egui::ViewportCommand::Minimized(false)),
+        "{asked:?}"
+    );
+}
+
+/// Every other command shows its result in the window, so the window opens and the command
+/// runs once, in the first frame drawn.
+#[test]
+fn a_menu_bar_command_opens_a_minimized_window_and_runs_once() {
+    let mut h = harness(App::new(location()));
+    h.run_steps(3);
+    crate::native_menu::choose_for_test(crate::app::Command::About);
+    let asked = tick_minimized(&mut h, Vec::new());
+    assert!(
+        asked.contains(&egui::ViewportCommand::Minimized(false)),
+        "{asked:?}"
+    );
+    assert!(tick_minimized(&mut h, Vec::new()).is_empty());
+    h.run_steps(3);
+    h.get_by_label("Close").click();
+    h.run_steps(3);
+    assert!(h.query_by_label("Close").is_none());
+}
+
 /// A zoomed pane hides the rest of its split, so their bells mark the tab like any other
 /// pane out of sight.
 #[test]
