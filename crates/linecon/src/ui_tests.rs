@@ -4622,6 +4622,64 @@ fn a_key_file_that_does_not_arrive_does_not_hold_up_the_window() {
     let _ = std::fs::remove_dir_all(&dir);
 }
 
+/// A session held up by its key file names the file, in the pane and on its tab,
+/// once the wait is long enough to notice (#899).
+#[cfg(unix)]
+#[test]
+fn a_slow_key_file_is_named_while_the_session_waits() {
+    use std::io::Write;
+    use std::time::{Duration, Instant};
+
+    const SAYS: &str = "Getting the key file id_slow ready\u{2026}";
+    let dir = std::env::temp_dir().join(format!("linecon-key-slow-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    // A pipe: whoever opens it to read waits for somebody to write.
+    let key = dir.join("id_slow");
+    let made = std::process::Command::new("mkfifo").arg(&key).status();
+    assert!(made.unwrap().success());
+
+    let mut app = App::new(location());
+    let who = app.config.add_identity("lab", "lab");
+    app.config.identity_mut(who).unwrap().key_file = key.display().to_string();
+    app.config.settings.identity = Some(who);
+    let mut to = target("127.0.0.1");
+    to.port = Some(1);
+    let id = app.config.add_session(None, "key-sw1", to).unwrap();
+    let mut h = harness(app);
+    h.run_steps(2);
+
+    let started = Instant::now();
+    h.state_mut().open_saved_for_test(id);
+    let tab = format!("key-sw1, {SAYS}");
+    while h.query_by_label(SAYS).is_none() || h.query_by_label(&tab).is_none() {
+        let waited = started.elapsed();
+        assert!(waited < Duration::from_secs(20), "never said what it reads");
+        h.step();
+        if started.elapsed() < Duration::from_millis(500) {
+            assert!(h.query_by_label(SAYS).is_none(), "said so at once");
+            h.get_by_label("key-sw1, Connecting\u{2026}");
+        }
+        std::thread::sleep(Duration::from_millis(5));
+    }
+
+    // The file arrives, and the session goes on to connect. Nothing listens on that port.
+    let mut writer = std::fs::OpenOptions::new().write(true).open(&key).unwrap();
+    writer.write_all(b"not a key\n").unwrap();
+    drop(writer);
+    let started = Instant::now();
+    while !h.state().focused_pane_closed_for_test() {
+        let waited = started.elapsed();
+        assert!(waited < Duration::from_secs(60), "never went on");
+        h.step();
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    h.step();
+    assert!(h.query_by_label(SAYS).is_none());
+    assert!(h.query_by_label(&tab).is_none());
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
 /// A name that will not resolve fails that session, without holding up the window.
 #[test]
 fn a_failed_lookup_closes_only_that_session() {
