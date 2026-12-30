@@ -15,6 +15,7 @@ use linecon_engine::{HostKeyPrompt, HostKeyVerdict, Prompt};
 
 use zeroize::Zeroizing;
 
+use crate::key_passphrases::Stamp;
 use crate::openssh_keys::Prepared;
 use crate::pane::{
     auto_answer_kind, is_key_prompt, key_prompt, PasswordLookup, Repaint, KEY_PASSPHRASE_WRONG,
@@ -227,8 +228,11 @@ struct WindowAuth {
     repaint: Repaint,
     password: Option<PasswordLookup>,
     tried_password: bool,
-    /// The login's key file, and the passphrase saved for it with the login.
+    /// The login's key file.
     key_path: String,
+    /// That file as it was just before it was read.
+    key_stamp: Option<Stamp>,
+    /// The passphrase saved for it with the login.
     key_passphrase: Option<PasswordLookup>,
     tried_key: bool,
     /// The passphrase that opened the key or was last typed for it: sent first when PuTTY
@@ -273,7 +277,8 @@ impl WindowAuth {
         }
         let path = self.key_path.clone();
         let mut from_saved = false;
-        let mut passphrase = crate::key_passphrases::recall(&path);
+        self.key_stamp = crate::key_passphrases::stamp(&path);
+        let mut passphrase = crate::key_passphrases::recall(&path, self.key_stamp);
         if passphrase.is_none() {
             passphrase = self.key_passphrase.as_ref().and_then(|lookup| lookup());
             from_saved = passphrase.is_some();
@@ -305,6 +310,8 @@ impl WindowAuth {
                     passphrase = Some(Zeroizing::new(
                         answers.into_iter().next().unwrap_or_default(),
                     ));
+                    // The file is read again, and may have changed while the question was open.
+                    self.key_stamp = crate::key_passphrases::stamp(&path);
                 }
                 _ => return Err("no passphrase was given for the key".to_string()),
             }
@@ -353,7 +360,7 @@ impl Auth for WindowAuth {
                 let known = self
                     .key_candidate
                     .clone()
-                    .or_else(|| crate::key_passphrases::recall(&self.key_path))
+                    .or_else(|| crate::key_passphrases::recall(&self.key_path, self.key_stamp))
                     .or_else(|| self.key_passphrase.as_ref().and_then(|lookup| lookup()));
                 if let Some(passphrase) = known {
                     let answer = vec![passphrase.to_string()];
@@ -414,6 +421,7 @@ impl SftpPane {
                     password,
                     tried_password: false,
                     key_path,
+                    key_stamp: None,
                     key_passphrase,
                     tried_key: false,
                     key_candidate: None,
@@ -672,7 +680,7 @@ fn worker(
     };
     // The key opened, so later tabs on it need not ask.
     if let Some(passphrase) = auth.key_candidate.take() {
-        crate::key_passphrases::remember(&auth.key_path, &passphrase);
+        crate::key_passphrases::remember(&auth.key_path, auth.key_stamp, &passphrase);
     }
     let home = sftp.real_path(".").unwrap_or_else(|_| "/".to_string());
     state.lock().unwrap().connected = true;
@@ -1162,6 +1170,7 @@ mod tests {
             password: None,
             tried_password: false,
             key_path: key_path.to_string(),
+            key_stamp: crate::key_passphrases::stamp(key_path),
             key_passphrase: saved.map(|s| -> PasswordLookup { Arc::new(move || Some(s.clone())) }),
             tried_key: false,
             key_candidate: None,
@@ -1176,7 +1185,11 @@ mod tests {
     #[test]
     fn a_key_prompt_takes_the_passphrase_from_this_run_first_then_asks() {
         let path = key_file("run");
-        crate::key_passphrases::remember(&path, "from this run");
+        crate::key_passphrases::remember(
+            &path,
+            crate::key_passphrases::stamp(&path),
+            "from this run",
+        );
         let mut auth = window_auth(&path, Some("saved"));
         let prompt = key_prompt(&path);
         assert_eq!(
@@ -1188,7 +1201,9 @@ mod tests {
             Some(vec!["typed".to_string()])
         );
         // It no longer opened the key, so it is not offered to the next tab.
-        assert!(crate::key_passphrases::recall(&path).is_none());
+        assert!(
+            crate::key_passphrases::recall(&path, crate::key_passphrases::stamp(&path)).is_none()
+        );
         let _ = std::fs::remove_file(path);
     }
 

@@ -7,6 +7,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
+use crate::key_passphrases::Stamp;
 use crate::openssh_keys::Prepared;
 use linecon_config::Id;
 use linecon_engine::algorithms::{AlgorithmPolicy, SshVersion};
@@ -244,6 +245,8 @@ pub enum Pending {
 /// What came of getting a key file ready.
 struct KeyResult {
     path: String,
+    /// The file as it was just before it was read.
+    stamp: Option<Stamp>,
     prepared: Prepared,
     /// The passphrase that was tried, if there was one.
     passphrase: Option<Zeroizing<String>>,
@@ -291,6 +294,9 @@ pub struct PaneShared {
     saved_key_tried: AtomicBool,
     /// The key asked again after the saved passphrase was sent: it no longer opens it.
     pub(crate) saved_key_failed: AtomicBool,
+    /// The key file as it was when this connection read it, so that the session's thread never
+    /// has to look at the drive it is on.
+    key_stamp: Mutex<Option<Stamp>>,
     /// A key file read on its own thread, waiting to be picked up.
     key_done: Mutex<Option<(u64, KeyResult)>>,
     lookup_done: Mutex<Option<(u64, LookupResult)>>,
@@ -342,6 +348,7 @@ impl PaneShared {
             key_candidate: Mutex::new(None),
             saved_key_tried: AtomicBool::new(false),
             saved_key_failed: AtomicBool::new(false),
+            key_stamp: Mutex::new(None),
             key_done: Mutex::new(None),
             lookup_done: Mutex::new(None),
             dial_done: Mutex::new(None),
@@ -730,8 +737,9 @@ impl Pane {
         let repaint = self.repaint.clone();
         std::thread::spawn(move || {
             let mut from_saved = false;
+            let stamp = crate::key_passphrases::stamp(&path);
             let passphrase = typed
-                .or_else(|| crate::key_passphrases::recall(&path))
+                .or_else(|| crate::key_passphrases::recall(&path, stamp))
                 .or_else(|| {
                     let saved = saved.and_then(|lookup| lookup());
                     from_saved = saved.is_some();
@@ -746,6 +754,7 @@ impl Pane {
                     generation,
                     KeyResult {
                         path,
+                        stamp,
                         prepared,
                         passphrase,
                         from_saved,
@@ -771,6 +780,7 @@ impl Pane {
             return;
         };
         let path = result.path;
+        *self.shared.key_stamp.lock().unwrap() = result.stamp;
         let ask = |error: Option<&str>| {
             self.shared.asking_for_key.store(true, Ordering::SeqCst);
             let host = settings.get("HostName").unwrap_or_default();
@@ -1213,7 +1223,8 @@ fn pump(session: Arc<Session>, shared: Arc<PaneShared>, spec: PaneSpec, repaint:
                     if let (Some(passphrase), Some(path)) =
                         (candidate, spec.settings.get("PublicKeyFile"))
                     {
-                        crate::key_passphrases::remember(path, &passphrase);
+                        let stamp = *shared.key_stamp.lock().unwrap();
+                        crate::key_passphrases::remember(path, stamp, &passphrase);
                     }
                 }
             }
@@ -1247,7 +1258,8 @@ fn pump(session: Arc<Session>, shared: Arc<PaneShared>, spec: PaneSpec, repaint:
                             return None;
                         }
                         tried_known_key = true;
-                        crate::key_passphrases::recall(key_path).or_else(|| {
+                        let stamp = *shared.key_stamp.lock().unwrap();
+                        crate::key_passphrases::recall(key_path, stamp).or_else(|| {
                             if shared.saved_key_failed.load(Ordering::SeqCst) {
                                 return None;
                             }
@@ -1607,6 +1619,77 @@ mod tests {
         // Ended.
         *pane.shared.status.lock().unwrap() = Status::Closed { reason: None };
         assert!(!pane.is_encrypted_tls());
+    }
+
+    /// A drive that stops answering once the key is read holds up neither the tab nor closing
+    /// it, and the passphrase that opened the key is still kept for the next tab.
+    #[test]
+    fn keeping_a_key_passphrase_does_not_wait_for_the_key_files_drive() {
+        let dir = std::env::temp_dir().join(format!("linecon-key-late-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("id").display().to_string();
+        std::fs::write(&path, "a key").unwrap();
+        // Takes the connection and keeps it open.
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let port = listener.local_addr().unwrap().port();
+        std::thread::spawn(move || {
+            let held: Vec<_> = listener.incoming().collect();
+            drop(held);
+        });
+
+        // A raw session has no use for a key, but gets it ready and goes live like any other.
+        let mut settings = Settings::raw("127.0.0.1", port);
+        settings.set("PublicKeyFile", path.as_str());
+        let spec = PaneSpec {
+            telnet_login: None,
+            encoding: linecon_config::Encoding::Utf8,
+            cert_store: None,
+            key_passphrase: None,
+            name: "late".into(),
+            session_id: None,
+            settings,
+            policy: AlgorithmPolicy::modern(),
+            log: None,
+            log_at_start: false,
+            scrollback: 1000,
+            copy_on_select: true,
+            auto_reconnect: false,
+            accept_weak: false,
+            trust_new_host_keys: false,
+            password: None,
+        };
+        let mut pane = Pane::new(spec, Arc::new(|| {}));
+        let patience = Duration::from_secs(20);
+        crate::test_wait::wait_for(patience, &|| "the key was never read".into(), &|| {
+            pane.shared.key_done.lock().unwrap().is_some()
+        });
+
+        // The drive goes away. The passphrase is the one the key's own prompt was given.
+        let stalled = &crate::key_passphrases::STALLED;
+        stalled.lock().unwrap().push(path.clone());
+        *pane.shared.key_candidate.lock().unwrap() = Some(Zeroizing::new("sesame".to_string()));
+        let mut left = crate::test_wait::Patience::new(patience);
+        while pane.shared.key_candidate.lock().unwrap().is_some() {
+            assert!(left.left(), "never went live: {:?}", pane.status());
+            pane.tick_reconnect();
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        let started = Instant::now();
+        drop(pane);
+        let took = started.elapsed();
+        stalled.lock().unwrap().retain(|p| *p != path);
+        assert!(
+            took < Duration::from_secs(2),
+            "closing the tab waited for the key file's drive: {took:?}"
+        );
+        assert_eq!(
+            crate::key_passphrases::recall(&path, crate::key_passphrases::stamp(&path))
+                .as_deref()
+                .map(String::as_str),
+            Some("sesame")
+        );
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]
