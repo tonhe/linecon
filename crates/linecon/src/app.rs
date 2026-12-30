@@ -668,6 +668,9 @@ pub struct App {
     unsaved: Option<UnsavedAsk>,
     /// Set while the program waits for the last changes to be saved before it stops.
     leaving: Option<Leaving>,
+    /// Set until the end of that wait has been acted on. When it ends without the program
+    /// stopping, the window has something to show.
+    leaving_unanswered: bool,
     /// Set when the person chose to stop without the changes that are not saved.
     leave_unsaved: bool,
     last_failed_save: Option<Instant>,
@@ -1243,6 +1246,7 @@ impl App {
             save_error: None,
             unsaved: None,
             leaving: None,
+            leaving_unanswered: false,
             leave_unsaved: false,
             last_failed_save: None,
             unsaved_since: None,

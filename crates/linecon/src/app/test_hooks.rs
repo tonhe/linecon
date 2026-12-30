@@ -1190,6 +1190,11 @@ impl App {
         self.leaving.is_some()
     }
 
+    /// Whether that wait has gone on for long enough to have its dialog.
+    pub fn leaving_shown_for_test(&self) -> bool {
+        self.leaving_shown()
+    }
+
     pub fn set_unsaved_copy_path_for_test(&mut self, path: &std::path::Path) {
         // Without the question the copy would go to the home folder.
         let ask = self.unsaved.as_mut().expect("the question is open");

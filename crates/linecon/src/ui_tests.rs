@@ -24672,11 +24672,81 @@ fn closing_a_minimized_window_asks_when_the_settings_could_not_be_saved() {
         asked.contains(&egui::ViewportCommand::CancelClose),
         "{asked:?}"
     );
-    assert!(h.state().unsaved_ask_pending_for_test());
     assert!(
-        asked.contains(&egui::ViewportCommand::Minimized(false)),
-        "{asked:?}"
+        opened_again_once(&mut h, |app| app.unsaved_ask_pending_for_test()),
+        "the question is behind a minimized window"
     );
+}
+
+/// Runs a minimized window until `ready`, and a little longer. Returns whether the window was
+/// asked to open again, which must not happen before `ready`.
+fn opened_again_once(h: &mut Harness<'_, App>, ready: impl Fn(&App) -> bool) -> bool {
+    let mut patience = crate::test_wait::Patience::new(std::time::Duration::from_secs(20));
+    let mut opened = false;
+    while !ready(h.state()) {
+        assert!(patience.left(), "never got that far");
+        std::thread::sleep(std::time::Duration::from_millis(20));
+        let asked = tick_minimized(h, Vec::new());
+        opened |= asked.contains(&egui::ViewportCommand::Minimized(false));
+        assert!(!opened || ready(h.state()), "opened with nothing to show");
+    }
+    let asked = tick_minimized(h, Vec::new());
+    opened | asked.contains(&egui::ViewportCommand::Minimized(false))
+}
+
+/// The wait for a slow drive has a dialog with a way out, so a minimized window opens for it.
+/// It does so once, and one minimized again after that stays down until there is an answer.
+#[test]
+fn closing_a_minimized_window_shows_the_wait_for_a_stalled_drive() {
+    let (app, place, gate) = app_on_a_stalled_drive();
+    let mut h = harness(app);
+    let asked = tick_minimized(&mut h, vec![egui::ViewportEvent::Close]);
+    assert_eq!(asked, [egui::ViewportCommand::CancelClose]);
+    assert!(
+        opened_again_once(&mut h, |app| app.leaving_shown_for_test()),
+        "the wait is behind a minimized window"
+    );
+    for _ in 0..3 {
+        assert_eq!(tick_minimized(&mut h, Vec::new()), []);
+    }
+    drop(gate);
+    let mut patience = crate::test_wait::Patience::new(std::time::Duration::from_secs(20));
+    let mut asked = Vec::new();
+    while !h.state().quitting_for_test() {
+        assert!(patience.left(), "never quit");
+        std::thread::sleep(std::time::Duration::from_millis(20));
+        asked.extend(tick_minimized(&mut h, Vec::new()));
+    }
+    asked.extend(tick_minimized(&mut h, Vec::new()));
+    assert_eq!(asked, [egui::ViewportCommand::Close]);
+    assert!(saved_settings(&place).contains("lab-sw9"));
+}
+
+/// A save that is done in time has nothing to show, so the window stays down.
+#[test]
+fn closing_a_minimized_window_that_saves_in_time_does_not_open_it() {
+    let place = location();
+    let mut app = App::new(place.clone());
+    app.config.add_folder(None, "lab-sw9");
+    app.mark_dirty_for_test();
+    let mut h = harness(app);
+    let mut patience = crate::test_wait::Patience::new(std::time::Duration::from_secs(20));
+    let started = std::time::Instant::now();
+    let mut asked = tick_minimized(&mut h, vec![egui::ViewportEvent::Close]);
+    loop {
+        // A machine this slow gets the dialog, and then the window opens for it.
+        let slow = started.elapsed() >= std::time::Duration::from_millis(500);
+        let opened = asked.contains(&egui::ViewportCommand::Minimized(false));
+        assert!(!opened || slow, "opened with nothing to show: {asked:?}");
+        if asked.contains(&egui::ViewportCommand::Close) {
+            break;
+        }
+        assert!(patience.left(), "never quit");
+        std::thread::sleep(std::time::Duration::from_millis(5));
+        asked.extend(tick_minimized(&mut h, Vec::new()));
+    }
+    assert_eq!(asked[0], egui::ViewportCommand::CancelClose);
+    assert!(saved_settings(&place).contains("lab-sw9"));
 }
 
 /// With nothing to lose there is no question, so the window stays down and the app closes.
