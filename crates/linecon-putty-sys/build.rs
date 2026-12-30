@@ -1,4 +1,4 @@
-//! Builds the vendored, unmodified PuTTY with its own CMake build, then compiles
+//! Builds the vendored PuTTY with its own CMake build, then compiles
 //! the shim against the same configuration and links everything statically.
 use std::env;
 use std::path::PathBuf;
@@ -52,6 +52,10 @@ fn main() {
     println!(
         "cargo:rerun-if-changed={}",
         putty.join("LATEST.VER").display()
+    );
+    println!(
+        "cargo:rerun-if-changed={}",
+        manifest.join("../../vendor/patches").display()
     );
 
     // Building plink pulls in every static library the shim links against, and
