@@ -129,6 +129,7 @@ extern "C" {
     pub fn lc_session_answer_prompt(s: *mut lc_session, answers: *const *const c_char, n: usize);
     pub fn lc_session_cancel_prompt(s: *mut lc_session);
     pub fn lc_session_answer_hostkey(s: *mut lc_session, question: c_int, verdict: c_int) -> c_int;
+    pub fn lc_session_hostkey_checked(s: *mut lc_session, question: c_int, known: c_int) -> c_int;
     pub fn lc_session_hostkey_saved(s: *mut lc_session, question: c_int);
     pub fn lc_session_answer_weak(s: *mut lc_session, accept: c_int);
     pub fn lc_session_close(s: *mut lc_session);
