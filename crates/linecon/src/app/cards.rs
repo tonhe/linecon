@@ -814,22 +814,49 @@ impl App {
         } else {
             "Press Enter to reconnect"
         });
-        // Anchored to the bottom and growing upward, so a narrow pane wraps the buttons onto a
-        // second row instead of pushing them out of view.
+        // The bar sits on the bottom of the pane at the height it took when last laid out. It
+        // cannot be laid out upward from the bottom: a wrapped row or a reason of several
+        // lines grows downward, and takes the buttons out of the window.
+        let width = rect.width() - 18.0;
+        let height_id = egui::Id::unique("linecon-disconnected-bar").with(id);
+        let before: f32 = ui
+            .ctx()
+            .data(|d| d.get_temp(height_id))
+            .unwrap_or_else(|| ui.spacing().interact_size.y + 8.0);
+        let top = (rect.bottom() - before).max(rect.top());
         let mut child = ui.new_child(
             UiBuilder::new()
-                .max_rect(rect)
-                .layout(egui::Layout::bottom_up(Align::Min)),
+                .max_rect(Rect::from_min_max(pos2(rect.left(), top), rect.max))
+                .layout(egui::Layout::top_down(Align::Min)),
         );
+        // A reason of more than one row gets rows of its own above the buttons, and scrolls
+        // if it is taller than the pane has room for.
+        let font = egui::TextStyle::Body.resolve(ui.style());
+        let tall = text.contains('\n')
+            || ui
+                .painter()
+                .layout(text.clone(), font, chrome.text, width)
+                .rows
+                .len()
+                > 1;
         let mut action = CardAction::None;
-        Frame::new()
+        let shown = Frame::new()
             .fill(chrome.raised)
             .stroke(Stroke::new(1.0, chrome.border))
             .inner_margin(Margin::symmetric(8, 3))
             .show(&mut child, |ui| {
-                ui.set_width(rect.width() - 18.0);
+                ui.set_width(width);
+                let label = RichText::new(text).color(chrome.text);
+                if tall {
+                    egui::ScrollArea::vertical()
+                        .id_salt(height_id)
+                        .max_height((rect.height() * 0.4).max(ui.spacing().interact_size.y))
+                        .show(ui, |ui| ui.add(egui::Label::new(label.clone()).wrap()));
+                }
                 ui.horizontal_wrapped(|ui| {
-                    ui.label(RichText::new(text).color(chrome.text));
+                    if !tall {
+                        ui.label(label);
+                    }
                     let again = if never_live { "Try again" } else { "Reconnect" };
                     if ui.button(again).clicked() {
                         action = CardAction::Reconnect;
@@ -848,6 +875,12 @@ impl App {
                     }
                 });
             });
+        let height = shown.response.rect.height();
+        if (height - before).abs() > 0.5 {
+            ui.ctx().data_mut(|d| d.insert_temp(height_id, height));
+            ui.ctx()
+                .request_discard("the disconnected bar changed height");
+        }
         match action {
             CardAction::Reconnect => {
                 if let Some(entry) = self.panes.get_mut(&id) {
