@@ -849,6 +849,8 @@ pub struct App {
     sidebar_width: f32,
     /// Set by Focus Sidebar; the sidebar takes the keyboard on its next frame.
     focus_sidebar: bool,
+    /// The quick connect box takes the keyboard when it is next drawn.
+    focus_quick_connect: bool,
     /// The tab being dragged by its label.
     tab_drag: Option<windows::TabDrag>,
     /// Saved sessions open last time, offered on the empty window until taken up.
@@ -1344,6 +1346,7 @@ impl App {
             sidebar_forced: false,
             sidebar_width: SIDEBAR_WIDTH,
             focus_sidebar: false,
+            focus_quick_connect: false,
             tab_drag: None,
             reopen_offer: Vec::new(),
             reopening: Vec::new(),
@@ -3254,6 +3257,10 @@ impl App {
                 )
                 .show(ui, |ui| self.sidebar(ui, &chrome));
             self.sidebar_width = drawn.response.rect.width();
+        }
+        // Asked for once: unlike a new window, this one is already there to come forward.
+        if std::mem::take(&mut self.windows[0].wants_focus) {
+            ui.ctx().send_viewport_cmd(egui::ViewportCommand::Focus);
         }
         self.windows[0].last_rect = Some(ui.max_rect());
         self.windows[0].screen = ui.input(|i| i.viewport().inner_rect);

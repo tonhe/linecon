@@ -84,6 +84,7 @@
   The palette, quick connect box, paste question, unlock box and other overlays open in that window too.
 - Move a tab into another open window: right-click the tab, the Window menu or the palette, and
   pick the window by name. An extra window left with no tabs closes; the main window stays open.
+  The window given the tab comes to the front, the main window included.
   A tab can also be dragged onto another window's tab row, or anywhere over that window to go
   at the end of its row. Where the system does not say where windows are, as on Wayland, a
   dragged tab always opens a new window.
@@ -400,7 +401,7 @@
 - About linecon0 keeps the frame timing and redraw causes behind a closed "Diagnostics" heading, so the box reads as name, author, version and licence (#129).
 - The "agent can read this" words no longer draw over the bottom of the terminal. The tab carries an "agent" marker with a tooltip, and the pane keeps its coloured edge (#130).
 - Notices ("Logging to ...", imports, errors) show in one strip along the bottom of the window, in the session manager too. They no longer sit in the sidebar and push the session list down (#114).
-- A first connection that fails reads "Couldn't connect to <target>: <reason>" with Try again and, for a typed address, Edit, which puts the text back in the quick connect box. "Disconnected" and Reconnect are for sessions that were connected (#185).
+- A first connection that fails reads "Couldn't connect to <target>: <reason>" with Try again and, for a typed address, Edit, which puts the text back in the quick connect box. The box takes the keyboard, and the window it is in (the main one or the session manager) comes to the front. "Disconnected" and Reconnect are for sessions that were connected (#185).
 - Connection state is shown by shape as well as colour: a filled dot is connected, a ring is connecting, a crossed red ring is disconnected. The tab dot and the sidebar row have hover text, and a tab's accessible name includes its state (#186). A tab or session that never connected says "Couldn't connect" there, not "Disconnected" (#662).
 - The tab row shows as soon as one session is open, with its name, close button, "+" for a new tab and the all-tabs list, so the window always says what it is connected to. The first screen with nothing open has no row (#106). A tab that ended says why in plain words, such as "the device only offers older encryption" or "no access to /dev/ttyUSB0", and its card keeps PuTTY's own wording.
 - With no saved sessions the sidebar shows New session and Import… buttons under the text, and the first screen says to choose + then New session (#126).

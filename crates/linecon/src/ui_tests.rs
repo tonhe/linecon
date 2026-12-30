@@ -23334,6 +23334,136 @@ fn edit_puts_the_typed_text_back_in_the_quick_connect_box() {
     assert_eq!(h.state().tab_count_for_test(), 0);
 }
 
+/// A window with saved sessions, another tab, and a typed address that failed in front.
+fn typed_address_failed_beside_sessions(size: egui::Vec2) -> Harness<'static, App> {
+    let mut s = sample();
+    s.app
+        .add_demo_tab("core-sw1", Some(s.core_sw), SHOW_VERSION);
+    s.app.quick_open_like_the_sidebar("admin@127.0.0.1:2222");
+    s.app.demo_closed_reason("Connection refused");
+    let mut h = Harness::builder()
+        .with_size(size)
+        .with_pixels_per_point(2.0)
+        .with_max_steps(8)
+        .build_ui_state(|ui, app: &mut App| app.show(ui), s.app);
+    h.run_steps(3);
+    h
+}
+
+/// Types a character and checks it went to the quick connect box, after the old text.
+fn typing_goes_to_quick_connect(h: &mut Harness<'static, App>) {
+    assert!(
+        has_keyboard(h, "Quick connect"),
+        "the box did not take the keyboard"
+    );
+    // Moving to a field selects what is in it, so End comes first to keep the address.
+    h.key_press(egui::Key::End);
+    h.run_steps(1);
+    h.event(egui::Event::Text("9".into()));
+    h.run_steps(3);
+    assert_eq!(
+        h.state().quick_connect_text_for_test(),
+        "admin@127.0.0.1:22229"
+    );
+}
+
+/// Edit is for changing the address, so the box takes the keyboard, not the session list.
+#[test]
+fn edit_puts_the_keyboard_in_the_quick_connect_box_with_sessions_saved() {
+    let mut h = typed_address_failed_beside_sessions(egui::vec2(1180.0, 720.0));
+    h.get_by_label("Edit…").click();
+    h.run_steps(4);
+    assert_eq!(h.state().tab_count_for_test(), 1);
+    typing_goes_to_quick_connect(&mut h);
+}
+
+#[test]
+fn edit_shows_the_sidebar_in_a_narrow_window() {
+    let mut h = typed_address_failed_beside_sessions(SMALL_WINDOW);
+    assert!(h.query_by_label("Quick connect").is_none());
+    h.get_by_label("Edit…").click();
+    h.run_steps(4);
+    typing_goes_to_quick_connect(&mut h);
+}
+
+/// With the sessions in their own window there is no sidebar, so Edit opens that window.
+#[test]
+fn edit_opens_the_session_manager_when_it_replaces_the_sidebar() {
+    let mut h = typed_address_failed_beside_sessions(egui::vec2(1180.0, 720.0));
+    h.state_mut().config.use_session_manager = true;
+    h.run_steps(2);
+    assert!(h.query_by_label("Quick connect").is_none());
+    h.get_by_label("Edit…").click();
+    h.run_steps(4);
+    assert!(h.state().manager_open_for_test());
+    typing_goes_to_quick_connect(&mut h);
+}
+
+/// Whether the last frame asked for the main window to come to the front.
+fn main_window_asked_for(h: &Harness<'static, App>) -> bool {
+    h.output()
+        .viewport_output
+        .get(&egui::ViewportId::ROOT)
+        .is_some_and(|v| v.commands.contains(&egui::ViewportCommand::Focus))
+}
+
+/// Runs a few frames and says whether any of them asked for the main window.
+fn main_window_comes_forward(h: &mut Harness<'static, App>) -> bool {
+    (0..4).any(|_| {
+        h.step();
+        main_window_asked_for(h)
+    })
+}
+
+/// The box is in the main window, so Edit in another window brings the main one forward.
+#[test]
+fn edit_in_another_window_brings_the_main_window_forward() {
+    let mut h = typed_address_failed_beside_sessions(egui::vec2(1180.0, 720.0));
+    let ctx = h.ctx.clone();
+    h.state_mut()
+        .run_command_for_test(&ctx, crate::app::Command::MoveTabToNewWindow);
+    h.run_steps(4);
+    assert!(!main_window_asked_for(&h));
+    h.get_by_label("Edit…").click();
+    assert!(
+        main_window_comes_forward(&mut h),
+        "the main window stayed behind"
+    );
+    h.run_steps(3);
+    assert_eq!(h.state().front_window_for_test(), 0);
+    typing_goes_to_quick_connect(&mut h);
+}
+
+/// A tab moved back into the main window brings that window with it, as it does for any other.
+#[test]
+fn a_tab_moved_to_the_main_window_brings_it_forward() {
+    let mut s = sample();
+    s.app
+        .add_demo_tab("core-sw1", Some(s.core_sw), SHOW_VERSION);
+    s.app.add_demo_tab("alpha", None, b"");
+    let mut h = harness(s.app);
+    h.run_steps(3);
+    let ctx = h.ctx.clone();
+    h.state_mut()
+        .run_command_for_test(&ctx, crate::app::Command::MoveTabToNewWindow);
+    h.run_steps(4);
+    assert_eq!(h.state().front_window_for_test(), 1);
+    let main = h.state().window_key_for_test(0);
+    h.state_mut().set_current_window_for_test(1);
+    h.state_mut()
+        .run_command_for_test(&ctx, crate::app::Command::MoveTabToWindow(main));
+    assert!(
+        main_window_comes_forward(&mut h),
+        "the main window stayed behind"
+    );
+    assert_eq!(h.state().front_window_for_test(), 0);
+    h.run_steps(3);
+    assert!(
+        !main_window_asked_for(&h),
+        "it kept asking once it had the tab"
+    );
+}
+
 #[test]
 fn a_quick_connect_that_fails_has_no_edit_button() {
     let mut h = Harness::builder()

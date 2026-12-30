@@ -910,6 +910,29 @@ impl App {
         true
     }
 
+    /// Puts a typed address back in the quick connect box to be changed, with the keyboard
+    /// in the box. The box is in the main window's sidebar, or in the session manager when
+    /// that replaces the sidebar, so whichever has it is shown and comes forward.
+    pub(super) fn edit_quick_connect(&mut self, ctx: &egui::Context, typed: String) {
+        self.quick_connect = typed;
+        self.quick_connect_error = None;
+        self.focus_quick_connect = true;
+        if self.config.use_session_manager {
+            if self.manager_open {
+                let manager = super::manager::viewport_id();
+                ctx.send_viewport_cmd_to(manager, egui::ViewportCommand::Focus);
+            }
+            self.manager_open = true;
+        } else {
+            self.show_sidebar();
+            if self.current != 0 {
+                self.windows[0].wants_focus = true;
+                self.bring_to_front(0);
+            }
+        }
+        ctx.request_repaint();
+    }
+
     pub(super) fn sidebar(&mut self, ui: &mut Ui, chrome: &Chrome) {
         ui.horizontal(|ui| {
             ui.label(RichText::new("linecon0").size(14.0).color(chrome.text));
@@ -961,6 +984,9 @@ impl App {
         let response = response.on_hover_text(quick_connect_help());
         if response.changed() {
             self.quick_connect_error = None;
+        }
+        if std::mem::take(&mut self.focus_quick_connect) {
+            response.request_focus();
         }
         // Focus Sidebar lands on the list when there is one; the tree takes the flag below.
         if self.focus_sidebar && self.config.nodes.is_empty() {
