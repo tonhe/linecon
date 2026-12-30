@@ -97,6 +97,21 @@ pub enum Layout {
 }
 
 impl Layout {
+    /// The least height that still gives every pane its own `leaf` height, `gap` apart.
+    fn least_height(&self, leaf: &dyn Fn(PaneId) -> f32, gap: f32) -> f32 {
+        match self {
+            Layout::Leaf(id) => leaf(*id),
+            Layout::Split { vertical, a, b, .. } => {
+                let (a, b) = (a.least_height(leaf, gap), b.least_height(leaf, gap));
+                if *vertical {
+                    a + gap + b
+                } else {
+                    a.max(b)
+                }
+            }
+        }
+    }
+
     fn panes(&self, out: &mut Vec<PaneId>) {
         match self {
             Layout::Leaf(id) => out.push(*id),
@@ -336,6 +351,26 @@ impl Layout {
                 b.equal_parts(dir);
             }
             _ => self.make_equal(),
+        }
+    }
+
+    /// The pane next to `target` among those that take over its space when it goes.
+    fn heir(&self, target: PaneId) -> Option<PaneId> {
+        let Layout::Split { a, b, .. } = self else {
+            return None;
+        };
+        let mut before = Vec::new();
+        a.panes(&mut before);
+        let mut after = Vec::new();
+        b.panes(&mut after);
+        if matches!(**a, Layout::Leaf(id) if id == target) {
+            after.first().copied()
+        } else if matches!(**b, Layout::Leaf(id) if id == target) {
+            before.last().copied()
+        } else if before.contains(&target) {
+            a.heir(target)
+        } else {
+            b.heir(target)
         }
     }
 
@@ -863,7 +898,7 @@ pub struct App {
     /// A confirmed paste being sent a line at a time.
     paste_job: Option<overlays::PasteJob>,
     /// An import with sessions that are already here, and their positions in it.
-    pending_import: std::collections::VecDeque<(linecon_config::import::ImportResult, Vec<usize>)>,
+    pending_import: std::collections::VecDeque<transfer::PendingImport>,
     themes: Vec<Theme>,
     /// The theme the open Theme list is on, drawn instead of the real one until it closes.
     theme_preview: Option<String>,
@@ -888,6 +923,8 @@ pub struct App {
     pane_menu_picks: Vec<(usize, PaneId, Command)>,
     /// A close or quit waiting for the answer to "connected sessions will be lost".
     close_ask: Option<CloseAsk>,
+    /// Chosen from the macOS menu bar while the window was hidden, to run in the next frame.
+    menu_waiting: Vec<Command>,
     /// Set once a quit is decided, so the window's close request goes through.
     quitting: bool,
     last_focus: Option<egui::Id>,
@@ -908,6 +945,8 @@ pub struct App {
     /// Rows chosen with Ctrl or Shift as well as the selected one. Moving or deleting any of
     /// them takes them all.
     marked: Vec<Id>,
+    /// The last Shift+click range: the row it was taken from and the row it went to.
+    mark_range: Option<(Id, Id)>,
     /// Rows copied in the tree, and the text that went on the clipboard with them, so a
     /// paste knows the clipboard still holds them.
     copied_rows: Option<(Vec<Id>, String)>,
@@ -1033,6 +1072,9 @@ impl FrameStats {
 }
 /// Height of the strip that names each pane of a split.
 const PANE_STRIP: f32 = 20.0;
+/// The least height of a stacked pane: its strip and one line of terminal. Large text needs
+/// more, as `App::pane_floor` works out.
+const PANE_FLOOR: f32 = PANE_STRIP + 26.0;
 /// The text sizes the shortcuts keep to.
 const MIN_TEXT: f32 = 6.0;
 const MAX_TEXT: f32 = 72.0;
@@ -1333,6 +1375,7 @@ impl App {
             closing: Vec::new(),
             pane_menu_picks: Vec::new(),
             close_ask: None,
+            menu_waiting: Vec::new(),
             quitting: false,
             last_focus: None,
             tree_row_focused: false,
@@ -1344,6 +1387,7 @@ impl App {
             sheet_prompts: Vec::new(),
             pending_connect_all: None,
             marked: Vec::new(),
+            mark_range: None,
             copied_rows: None,
             #[cfg(test)]
             revealed: None,
@@ -1434,11 +1478,19 @@ impl App {
         }
         let since = *self.dirty_since.get_or_insert_with(Instant::now);
         let left = SAVE_PAUSE.saturating_sub(since.elapsed());
-        if left.is_zero() {
-            self.save_if_needed();
-            self.dirty_since = None;
-        } else {
+        if !left.is_zero() {
             ctx.request_repaint_after(left);
+            return;
+        }
+        self.save_if_needed();
+        self.dirty_since = None;
+        // Still owed after a failed save. An idle window draws nothing by itself, so it asks
+        // for one frame when the next try is due.
+        if self.dirty && self.can_save() {
+            let retry = self
+                .last_failed_save
+                .map_or(SAVE_RETRY, |at| SAVE_RETRY.saturating_sub(at.elapsed()));
+            ctx.request_repaint_after(retry.max(SAVE_PAUSE));
         }
     }
 
@@ -1789,7 +1841,8 @@ impl App {
         }
     }
 
-    /// Stores the folder the chooser returned, if it has returned one.
+    /// Stores the folder the chooser returned, if it has returned one. Called every frame,
+    /// since the settings can close before the chooser does.
     fn take_picked_log_folder(&mut self, ctx: &egui::Context) {
         let Some((target, rx)) = &self.folder_pick else {
             return;
@@ -2184,12 +2237,11 @@ impl App {
                 let mut panes = Vec::new();
                 tab.layout.panes(&mut panes);
                 if panes.contains(&id) {
+                    let heir = tab.layout.heir(id);
                     if !tab.layout.remove(id) {
                         empty = Some((w, index));
                     } else if tab.focused == id {
-                        let mut left = Vec::new();
-                        tab.layout.panes(&mut left);
-                        tab.focused = left[0];
+                        tab.focused = heir.expect("a pane left in the split");
                     }
                 }
             }
@@ -2561,6 +2613,12 @@ impl App {
     /// An import error stays long enough to read, then goes, unless something replaced it.
     fn expire_error(&mut self, ctx: &egui::Context) {
         const SHOWN_FOR: Duration = Duration::from_secs(30);
+        // A question about another file of the same import covers it: its time starts after.
+        if !self.pending_import.is_empty() {
+            if let Some((_, since)) = &mut self.error_expires {
+                *since = Instant::now();
+            }
+        }
         let Some((message, since)) = &self.error_expires else {
             return;
         };
@@ -2874,6 +2932,7 @@ impl App {
         self.theme_preview = ui
             .ctx()
             .data_mut(|d| d.remove_temp::<String>(inspector::theme_preview_id()));
+        self.take_picked_log_folder(ui.ctx());
         let started = Instant::now();
         self.show_frame(ui);
         self.frame_stats.building += started.elapsed();
@@ -2933,7 +2992,8 @@ impl App {
 
     /// The work `show_frame` does that is not drawing, for when there is no ui pass because
     /// the window is hidden. Sessions reconnect, agent input reaches its pane, changes are
-    /// saved, bells are answered and update checks finish. Each of these is safe to run twice in
+    /// saved, bells are answered, update checks finish, and closing the window or choosing from
+    /// the macOS menu bar still works. Each of these is safe to run twice in
     /// one frame, which happens when another window keeps the ui pass running.
     pub(crate) fn tick_while_hidden(&mut self, ctx: &egui::Context) {
         if self.repaint.is_none() {
@@ -2951,6 +3011,9 @@ impl App {
             if entry.pane.reconnect_at.is_some() {
                 ctx.request_repaint_after(Duration::from_millis(500));
             }
+            if let Some(left) = entry.pane.slow_key_in() {
+                ctx.request_repaint_after(left);
+            }
         }
         if self.held_elsewhere && !self.reload_waiting {
             if self.last_lock_try.elapsed() >= LOCK_RECHECK {
@@ -2962,6 +3025,8 @@ impl App {
         self.ring_bells(ctx);
         self.sync_agent_server(ctx);
         self.poll_imported_passwords();
+        self.window_close_request_while_hidden(ctx);
+        self.poll_native_menu_while_hidden(ctx);
         self.poll_updates();
         self.poll_forgets(ctx);
         self.poll_unsaved_host_key();
@@ -3023,6 +3088,9 @@ impl App {
             entry.pane.tick_reconnect();
             if entry.pane.reconnect_at.is_some() {
                 ctx.request_repaint_after(Duration::from_millis(500));
+            }
+            if let Some(left) = entry.pane.slow_key_in() {
+                ctx.request_repaint_after(left);
             }
         }
 
