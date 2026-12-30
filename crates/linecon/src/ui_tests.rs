@@ -2969,11 +2969,9 @@ fn quick_connections_are_kept_once_they_work_without_duplicates() {
 
 #[test]
 fn a_quick_connection_that_fails_is_not_saved() {
-    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
-    let port = listener.local_addr().unwrap().port();
-    drop(listener);
     let mut app = App::new(location());
-    app.quick_open_like_the_sidebar(&format!("raw://127.0.0.1:{port}"));
+    // Nothing listens on port 1. A port that was just freed could be given to another test.
+    app.quick_open_like_the_sidebar("raw://127.0.0.1:1");
     let mut h = harness(app);
     for _ in 0..50 {
         h.step();
