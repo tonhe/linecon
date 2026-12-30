@@ -347,3 +347,41 @@ secret-service crate directly, still pure Rust. macOS and Windows keep keyring 3
 
 Saved passwords keep the collection, attributes and content type that keyring gave them, so v0.0.1-alpha.40 and
 later versions read each other's. `tests/secret-service/run.sh` checks that against GNOME Keyring in a container.
+
+## 2026-12-29: A remote forward's name is looked up off the engine thread
+
+PuTTY looks up a remote forward's destination on the thread that runs every session, so a slow name server stopped
+them all. This change adds no patch to the vendored sources. `shim/forward_lookup.cmake`, which PuTTY's own CMake project includes,
+renames the lookup and connect calls in `ssh/portfwd.c`, the lookup in `proxy/proxy.c` and, on Windows, the error text
+call in `windows/network.c`. The shim answers with a socket that keeps what is written until the name is known.
+PuTTY still decides whether a proxy looks the name up instead.
+
+`build.rs` checks the built objects and fails if a call was not renamed, so a PuTTY update cannot quietly bring the
+stall back. This needs CMake 3.19 or newer. The server decides how many connections a forward opens, so all sessions
+share 4 lookup threads and a queue of 64, and a connection beyond that is refused.
+
+PuTTY has to accept the connection before the name is known. When the lookup fails, the server now sees the
+connection open and then close, where it used to be refused.
+
+## 2026-12-29: The SSH agent is asked without holding up the engine thread
+
+PuTTY connects to the SSH agent, and on Windows can wait for Pageant's whole answer, on the thread that runs every
+session. An agent that was busy or hung stopped them all. The same CMake file now renames the agent calls in
+`ssh/login1.c`, `ssh/userauth2-client.c` and `ssh/agentf.c`, so logins and agent forwarding ask through
+`shim/agent_query.c`. This change adds no patch to the vendored sources, and `build.rs` checks the renames.
+
+On Linux and macOS the agent's socket no longer blocks. On Windows each request has a thread, because sending a window
+message to Pageant cannot be cut short. At most 16 run at once and the rest wait, oldest first.
+
+An agent gets 20 seconds to take a request. It then has 60 seconds to list its keys and 120 for anything else, since a
+signature may wait for somebody to touch a token or approve it. After that the login goes on to its next method, and
+the event log says why. On Windows the 20 seconds cover only the wait for one of the 16 threads. Handing the request
+over then counts towards the 60 or 120, because the thread cannot say when Pageant has taken it.
+
+linecon has no setting for agent forwarding yet, and PuTTY's default is off, but the engine side is ready for one. On
+Linux and macOS PuTTY joins a forwarded channel straight to the agent's socket, which never waits. That stays, because
+some agents tie a key to one connection. On Windows the same step waits for as long as Pageant's pipe is busy, so
+`agent_connect` is renamed there in `ssh/connection1-client.c` and `ssh/connection2-client.c`, and each request is sent
+on its own instead. Requests sent that way, which on Linux and macOS happens only when the agent's socket does not take
+the connection, share a limit of 32 for all sessions. One beyond that, or one too short to be a request, is answered
+with a failure.
