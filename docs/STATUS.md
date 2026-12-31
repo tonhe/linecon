@@ -1,6 +1,7 @@
 # Status
 
 ## Done
+- Importing or exporting a file on a network drive that has stopped answering no longer freezes the window (#864). Each import, export and drop has its own thread, so one stuck file doesn't hold up the others. Two exports to the same file are written in the order they were asked for. Quitting waits for an export that is still being written, and after half a second a dialog names the file and offers Cancel and Quit anyway. If the export fails, linecon stays open and says so. If you change folder in the file browser before the drive has answered for a dropped file, the file isn't uploaded and linecon asks you to drop it again.
 - A menu that doesn't fit below its title gets shorter and scrolls. It used to move up over the menu row, so a second click on Session chose Reconnect and dropped the live session. The list of all tabs does the same.
 - A window that cannot save its settings, because another window has them open or the settings file could not be read, now leaves saved passwords and key passphrases as they are and says so. Before, remembering a login there could replace the saved password of a different login. Reading the settings again also unties open tabs from saved sessions that do not go to the same place.
 - The search bar says "10000+" when there are more matches than it counts, and a bar that is opened again no longer shows the old count (#966, #967).

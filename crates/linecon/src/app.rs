@@ -38,6 +38,7 @@ use crate::update;
 mod agent;
 mod cards;
 mod closed_tabs;
+mod file_jobs;
 pub(crate) mod files;
 mod imported_passwords;
 mod inspector;
@@ -721,6 +722,7 @@ pub struct App {
     /// The clock time of the first save that failed since one worked, as `14:02`.
     unsaved_since: Option<String>,
     saver: saver::Saver,
+    file_jobs: file_jobs::FileJobs,
     secrets: saved_secrets::SavedSecrets,
     /// Logs of closed tabs that may still be writing.
     closing_logs: Vec<LogWriter>,
@@ -1333,6 +1335,7 @@ impl App {
             last_failed_save: None,
             unsaved_since: None,
             saver: saver::Saver::default(),
+            file_jobs: file_jobs::FileJobs::default(),
             secrets: saved_secrets::SavedSecrets::default(),
             closing_logs: Vec::new(),
             _instance_lock: instance_lock.flatten(),
@@ -2720,15 +2723,10 @@ impl App {
             Command::ImportSshConfig => {
                 let path =
                     directories::BaseDirs::new().map(|d| d.home_dir().join(".ssh").join("config"));
-                match path.map(|p| {
-                    linecon_config::import::read_limited(&p)
-                        .map_err(|e| format!("{}: {e}", p.display()))
-                }) {
-                    Some(Ok(data)) => {
-                        let text = linecon_config::import::decode_text(&data);
-                        self.finish_import(linecon_config::import::parse_ssh_config(&text));
-                    }
-                    Some(Err(e)) => self.error = Some(e),
+                match path {
+                    Some(path) => self.start_file_job(move || {
+                        file_jobs::Done::SshConfig(file_jobs::read_ssh_config(&path))
+                    }),
                     None => self.error = Some("no home directory".to_string()),
                 }
             }
@@ -3035,8 +3033,12 @@ impl App {
         } else {
             deadline
         };
+        self.take_file_jobs();
         self.save_by(save_by);
         self.save_remembered(with_a_moment(save_by));
+        if !self.file_jobs.wait_for_exports(with_a_moment(save_by)) {
+            eprintln!("linecon: quit before an export was finished");
+        }
         self.finish_forgets(deadline);
     }
 
@@ -3168,6 +3170,7 @@ impl App {
         self.commit_logins();
         self.ring_bells(ctx);
         self.sync_agent_server(ctx);
+        self.take_file_jobs();
         self.poll_imported_passwords();
         self.window_close_request_while_hidden(ctx);
         self.poll_native_menu_while_hidden(ctx);
@@ -3226,6 +3229,7 @@ impl App {
             // A command may have moved a tab out, which makes the new window current.
             self.current = 0;
         }
+        self.take_file_jobs();
         self.import_dropped_themes(&ctx);
         self.show_drop_hint(&ctx, &chrome);
         self.continue_reopening();

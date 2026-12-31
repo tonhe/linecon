@@ -184,15 +184,22 @@ impl App {
         }
     }
 
-    /// Takes the wait one step further. A save that fails ends it with a question.
+    /// Takes the wait one step further. A save that fails ends it with a question, and an
+    /// export that fails ends it with the error.
     fn all_saved(&mut self) -> bool {
         self.check_saved();
+        // Asked before the results are taken, so none can arrive in between unseen.
+        let exporting = self.file_jobs.exporting();
+        self.take_file_jobs();
+        if self.leaving.is_none() {
+            return false;
+        }
         // The settings say which logins have a saved password, so those come first.
         if self.secrets.pending() || self.saver.in_flight() {
             return false;
         }
         if !self.dirty {
-            return true;
+            return !exporting;
         }
         let can_save = self.can_save();
         let Some(leaving) = &mut self.leaving else {
@@ -251,6 +258,11 @@ impl App {
         let leave = leaving.leave;
         let waiting_for = if self.secrets.pending() {
             "Waiting for the saved passwords to be stored.".to_string()
+        } else if let (false, Some(file)) = (
+            self.dirty || self.saver.in_flight(),
+            self.file_jobs.export_under_way(),
+        ) {
+            format!("Waiting for the export to {} to finish.", file.display())
         } else {
             let file = self.location.config_file();
             format!("Waiting for {} to be written.", file.display())

@@ -781,6 +781,37 @@ impl App {
         self.panes.get_mut(&id).unwrap().sftp = Some(sftp);
     }
 
+    /// The folder the focused pane's file browser shows.
+    pub fn files_pane_browse(&mut self, path: &str) {
+        let id = self.focused_pane().unwrap();
+        let sftp = self.panes[&id].sftp.as_ref().unwrap();
+        sftp.state.lock().unwrap().path = path.to_string();
+    }
+
+    /// The error the focused pane's file browser shows.
+    pub fn files_pane_error(&self) -> Option<String> {
+        let id = self.focused_pane().unwrap();
+        let sftp = self.panes[&id].sftp.as_ref().unwrap();
+        let error = sftp.state.lock().unwrap().error.clone();
+        error
+    }
+
+    /// Imports and exports run on their own threads, as they do outside tests.
+    pub fn files_in_background_for_test(&mut self) {
+        self.file_jobs.in_background = true;
+    }
+
+    /// While `stalled`, no import, export or dropped file touches the disk.
+    pub fn stall_file_jobs_for_test(&mut self, stalled: bool) {
+        *self.file_jobs.stalled.0.lock().unwrap() = stalled;
+        self.file_jobs.stalled.1.notify_all();
+    }
+
+    /// True when every job started has been answered and acted on.
+    pub fn file_jobs_idle_for_test(&self) -> bool {
+        self.file_jobs.idle()
+    }
+
     /// Makes the focused pane's file browser look busy, or idle again.
     pub fn files_pane_set_busy(&mut self, busy: bool) {
         let id = self.focused_pane().unwrap();
