@@ -368,8 +368,12 @@ fn scroll_in<R>(ui: &mut egui::Ui, room: f32, items: impl FnOnce(&mut egui::Ui) 
         if opening {
             ui.data_mut(|d| d.remove::<egui::Id>(last));
         }
+        // Asking egui about a widget on the frame of a click takes the keyboard from it,
+        // one that the click just gave it included.
+        let clicking = ui.input(|i| i.pointer.any_pressed() || i.pointer.any_click());
         let focused = ui
             .memory(|m| m.focused())
+            .filter(|_| !clicking)
             .and_then(|id| ui.ctx().read_response(id))
             .filter(|r| r.layer_id == ui.layer_id());
         // Only as the keyboard moves, so that the mouse wheel is left alone.

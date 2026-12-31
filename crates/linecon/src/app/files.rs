@@ -556,25 +556,30 @@ fn files_listing(ui: &mut Ui, sftp: &mut SftpPane, chrome: &Chrome, listing: Lis
         }
     }
     if list.has_focus() {
+        // An open row menu has the keys: the list behind it ignores them, and Esc closes
+        // only the menu.
+        let menu_open = egui::Popup::is_any_open(ui.ctx());
         ui.memory_mut(|m| {
             m.set_focus_lock_filter(
                 list_id,
                 egui::EventFilter {
                     vertical_arrows: true,
                     // With a question open Esc answers it, and the keyboard stays here.
-                    escape: sftp.question_pending() || sftp.confirm_close,
+                    escape: sftp.question_pending() || sftp.confirm_close || menu_open,
                     ..Default::default()
                 },
             );
         });
-        let no_form =
-            sftp.new_folder.is_none() && sftp.renaming.is_none() && sftp.confirm_delete.is_none();
+        let no_form = !menu_open
+            && sftp.new_folder.is_none()
+            && sftp.renaming.is_none()
+            && !sftp.question_pending();
         let at = sftp
             .selected
             .as_ref()
             .and_then(|name| entries.iter().position(|e| e.name == *name));
         let press = |key: Key| ui.input_mut(|i| i.consume_key(egui::Modifiers::NONE, key));
-        if press(Key::Escape) {
+        if !menu_open && press(Key::Escape) {
             if sftp.question_pending() || sftp.confirm_close {
                 sftp.confirm_delete = None;
                 sftp.confirm_overwrite = None;
@@ -677,6 +682,8 @@ fn files_listing(ui: &mut Ui, sftp: &mut SftpPane, chrome: &Chrome, listing: Lis
             let on_row = sftp.selected.as_deref() == Some(entry.name.as_str());
             if row.clicked() || row.secondary_clicked() {
                 sftp.selected = Some(entry.name.clone());
+                // The keys that follow are meant for this file, not for the device.
+                list.request_focus();
             }
             if on_row && scroll_to_selected {
                 ui.scroll_to_rect(rect, None);

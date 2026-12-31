@@ -23560,6 +23560,81 @@ fn the_file_list_keys_rename_and_give_the_keyboard_back() {
     assert!(h.state().files_pane_renaming(), "F2 did not start a rename");
 }
 
+/// The keys pressed while a row's menu is open do nothing to the list behind it.
+#[test]
+fn the_file_list_ignores_keys_while_a_row_menu_is_open() {
+    for key in [
+        egui::Key::Enter,
+        egui::Key::Backspace,
+        egui::Key::ArrowDown,
+        egui::Key::Delete,
+        egui::Key::F2,
+    ] {
+        let mut h = files_harness();
+        h.get_by_label("running-config.txt").click_secondary();
+        h.run_steps(3);
+        h.key_press(key);
+        h.run_steps(3);
+        assert!(!h.state().files_pane_busy(), "{key:?} started something");
+        assert!(
+            h.query_by_label("Keep").is_none(),
+            "{key:?} asked to delete"
+        );
+        assert!(!h.state().files_pane_renaming(), "{key:?} opened Rename");
+        h.key_press(egui::Key::Escape);
+        h.run_steps(3);
+        h.key_press(egui::Key::Delete);
+        h.run_steps(3);
+        assert!(
+            h.query_by_label_contains("Delete the file \"running-config.txt\"")
+                .is_some(),
+            "{key:?} moved the selection off the menu's row"
+        );
+    }
+}
+
+/// Enter does not start a download while the list is asking to replace a file.
+#[test]
+fn enter_on_a_file_does_not_download_under_the_replace_question() {
+    let mut h = files_harness();
+    h.state_mut().files_pane_ask("replace");
+    h.run_steps(3);
+    h.get_by_label("running-config.txt").click();
+    h.run_steps(3);
+    h.key_press(egui::Key::Enter);
+    h.run_steps(3);
+    assert!(!h.state().files_pane_busy(), "a download started");
+    assert!(
+        h.query_by_label_contains("on the device?").is_some(),
+        "the question went away"
+    );
+}
+
+/// A click picks a file and hands the list the keyboard. The terminal used to keep it, so
+/// Enter or Delete pressed next went to the device.
+#[test]
+fn a_clicked_file_takes_the_keyboard_from_the_terminal() {
+    for button in [egui::PointerButton::Primary, egui::PointerButton::Secondary] {
+        let mut h = files_harness();
+        match button {
+            egui::PointerButton::Primary => h.get_by_label("running-config.txt").click(),
+            _ => h.get_by_label("running-config.txt").click_secondary(),
+        }
+        h.run_steps(3);
+        // The right click opens the row's menu, which Esc closes.
+        if button == egui::PointerButton::Secondary {
+            h.key_press(egui::Key::Escape);
+            h.run_steps(3);
+        }
+        h.key_press(egui::Key::Delete);
+        h.run_steps(3);
+        assert!(
+            h.query_by_label("Keep").is_some(),
+            "{button:?}: Delete did not ask about the clicked file"
+        );
+    }
+}
+
 /// A folder dropped on the file browser is not an upload, and is never taken for sessions.
 #[test]
 fn a_dropped_folder_on_the_file_browser_says_it_cannot_be_uploaded() {
