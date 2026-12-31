@@ -36,6 +36,9 @@ mod telnet_login;
 mod terminal;
 mod terminal_view;
 #[cfg(all(test, unix))]
+#[path = "../../linecon-engine/tests/common/pipe.rs"]
+mod test_pipe;
+#[cfg(all(test, unix))]
 mod test_ssh_server;
 #[cfg(all(test, unix))]
 mod test_sshd;
@@ -51,6 +54,8 @@ mod update_test;
 mod window_place;
 #[cfg(windows)]
 mod windows_cli;
+
+use app::startup::{Opening, Startup, HEAD_START};
 
 /// Which program this is. Windows has two: `linecon.exe`, a window program, so that
 /// starting it from Explorer or the Start menu shows no console (#462), and
@@ -206,9 +211,20 @@ fn use_processor() -> bool {
         .any(|a| a.get_info().device_type != eframe::wgpu::DeviceType::Cpu)
 }
 
+/// Gives the settings folder a moment to answer before the window opens. True when all of it
+/// has. Until then the window must not read or write its place there, as that would hang it.
+fn head_start(startup: &Startup, smoke: Option<&std::path::Path>) -> bool {
+    // A smoke test proves that the real window draws, so it waits for the settings.
+    if let Some(file) = smoke {
+        smoke_progress(file, "reading the settings");
+    }
+    startup.wait(smoke.is_none().then_some(HEAD_START))
+}
+
 #[cfg(not(target_os = "macos"))]
 fn run_with_processor(
-    location: &linecon_config::ConfigLocation,
+    startup: &Startup,
+    place_file: std::path::PathBuf,
     smoke: Option<&std::path::Path>,
     open: Option<&str>,
 ) -> Result<(), String> {
@@ -218,12 +234,15 @@ fn run_with_processor(
         .and_then(|v| v.parse().ok())
         .unwrap_or(5);
     // Drawn without a GPU there is one window only, so tabs cannot tear off.
-    let mut app = app::App::new(location.clone());
-    app.set_winget_note(linecon_config::winget_note(location));
-    app.set_multi_window(false);
-    if let Some(what) = open {
-        app.set_start_open(what);
-    }
+    let answered = head_start(startup, smoke);
+    let mut app = Opening::new(startup.clone());
+    let open = open.map(str::to_string);
+    app.when_ready(move |app| {
+        app.set_multi_window(false);
+        if let Some(what) = open {
+            app.set_start_open(&what);
+        }
+    });
     cpu_window::run(
         app,
         viewport(),
@@ -231,9 +250,7 @@ fn run_with_processor(
             file: file.to_path_buf(),
             frames: hold,
         }),
-        smoke
-            .is_none()
-            .then(|| location.dir.join("window-cpu.json")),
+        (answered && smoke.is_none()).then_some(place_file),
     )
 }
 
@@ -247,15 +264,32 @@ fn run_window(smoke: Option<std::path::PathBuf>, open: Option<String>) -> i32 {
     if let Some(file) = &smoke {
         smoke_progress(file, "started, no window yet");
     }
+    let place_file = location.dir.join("window.ron");
+    #[cfg(not(target_os = "macos"))]
+    let cpu_place_file = location.dir.join("window-cpu.json");
+    let startup = Startup::begin(
+        location,
+        vec![
+            place_file.clone(),
+            #[cfg(not(target_os = "macos"))]
+            cpu_place_file.clone(),
+        ],
+    );
     let mut failures = Vec::new();
     #[cfg(not(target_os = "macos"))]
     if use_processor() {
-        match run_with_processor(&location, smoke.as_deref(), open.as_deref()) {
+        match run_with_processor(
+            &startup,
+            cpu_place_file.clone(),
+            smoke.as_deref(),
+            open.as_deref(),
+        ) {
             Ok(()) => return 0,
             Err(e) => failures.push(format!("processor: {e}")),
         }
     }
     for renderer in renderers() {
+        let answered = head_start(&startup, smoke.as_deref());
         let options = eframe::NativeOptions {
             renderer,
             // Flat colors have no banding to hide, and it costs every pixel on every frame.
@@ -268,11 +302,16 @@ fn run_window(smoke: Option<std::path::PathBuf>, open: Option<String>) -> i32 {
             viewport: viewport(),
             // Size and place come back as they were, moved onto a monitor that is still there.
             // Kept with the settings, so a portable copy remembers its own.
-            persist_window: smoke.is_none(),
-            persistence_path: Some(location.dir.join("window.ron")),
+            persist_window: answered && smoke.is_none(),
+            // With none given, eframe would pick a folder of its own.
+            persistence_path: Some(if answered {
+                place_file.clone()
+            } else {
+                std::path::PathBuf::new()
+            }),
             ..Default::default()
         };
-        let location = location.clone();
+        let startup = startup.clone();
         let smoke = smoke.clone();
         let open = open.clone();
         #[cfg(target_os = "macos")]
@@ -286,16 +325,10 @@ fn run_window(smoke: Option<std::path::PathBuf>, open: Option<String>) -> i32 {
                     smoke_progress(file, "window and graphics created, building the app");
                 }
                 let wake = cc.egui_ctx.clone();
-                let note = linecon_config::winget_note(&location);
-                let mut app = app::App::new(location);
-                app.set_winget_note(note);
-                native_menu::install(move || wake.request_repaint(), app.vault_uses_file());
+                let mut app = Opening::new(startup);
                 #[cfg(target_os = "macos")]
                 click_times::watch(&cc.egui_ctx);
-                if let Some(what) = &open {
-                    app.set_start_open(what);
-                }
-                app.set_renderer_info(match &cc.wgpu_render_state {
+                let drawn_by = match &cc.wgpu_render_state {
                     Some(state) => {
                         let info = state.adapter.get_info();
                         format!(
@@ -304,6 +337,13 @@ fn run_window(smoke: Option<std::path::PathBuf>, open: Option<String>) -> i32 {
                         )
                     }
                     None => "Drawn by OpenGL".to_string(),
+                };
+                app.when_ready(move |app| {
+                    native_menu::install(move || wake.request_repaint(), app.vault_uses_file());
+                    if let Some(what) = &open {
+                        app.set_start_open(what);
+                    }
+                    app.set_renderer_info(drawn_by);
                 });
                 Ok(match smoke {
                     Some(file) => {
@@ -327,7 +367,12 @@ fn run_window(smoke: Option<std::path::PathBuf>, open: Option<String>) -> i32 {
     // Nothing else worked, and this asks for nothing but a window.
     #[cfg(not(target_os = "macos"))]
     if !failures.iter().any(|f| f.starts_with("processor")) {
-        match run_with_processor(&location, smoke.as_deref(), open.as_deref()) {
+        match run_with_processor(
+            &startup,
+            cpu_place_file.clone(),
+            smoke.as_deref(),
+            open.as_deref(),
+        ) {
             Ok(()) => return 0,
             Err(e) => failures.push(format!("processor: {e}")),
         }
@@ -399,7 +444,7 @@ fn check_full_screen_setting(behaviors: &[usize]) -> Result<(), String> {
 /// `--smoke-test <file>`: opens the real window, draws a few frames, says how it
 /// went in the file and exits. CI uses this to prove the window opens at all.
 struct SmokeTest {
-    app: app::App,
+    app: Opening,
     file: std::path::PathBuf,
     renderer: eframe::Renderer,
     frames: u32,

@@ -17,6 +17,9 @@ pub mod private_files;
 pub mod relay;
 pub mod settings;
 pub mod sftp;
+#[cfg(all(test, unix))]
+#[path = "../tests/common/pipe.rs"]
+mod test_pipe;
 pub mod tls;
 
 pub use linecon_putty_sys::{PUTTY_COMMIT, VERSION};

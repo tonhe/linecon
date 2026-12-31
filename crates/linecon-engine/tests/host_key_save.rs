@@ -2,6 +2,9 @@
 //! a file that can be slow to answer. Only the session that asked may wait for either.
 #![cfg(unix)]
 
+#[path = "common/pipe.rs"]
+mod pipe;
+
 use linecon_engine::algorithms::AlgorithmPolicy;
 use linecon_engine::hostkeys::{HostKeyLookup, HostKeyStore, KnownHostsFile, MemoryHostKeys};
 use linecon_engine::settings::{JumpHost, Settings};
@@ -752,11 +755,7 @@ fn other_sessions_keep_going_while_the_known_hosts_file_does_not_answer() {
             let _ = told.recv_timeout(Duration::from_secs(8));
             // Only once it is being read. Whoever came after the change would find the file, and
             // nobody would read the pipe. Later reads get the same from the file.
-            let mut pipe = open_once_read(&path);
-            let file = path.with_extension("new");
-            std::fs::write(&file, &line).unwrap();
-            std::fs::rename(&file, &path).unwrap();
-            pipe.write_all(line.as_bytes()).unwrap();
+            pipe::answer(open_once_read(&path), &path, line.as_bytes());
         }
     });
 

@@ -314,6 +314,7 @@
 - The keyboard stays where it was on a question, and on the disconnected bar, when the update notice appears or goes away.
 - Choosing Later on a ready update leaves Restart to Update at the right of the menu bar, or at the top of the app menu on macOS. It and Check for Updates bring back the ready card instead of checking again (#156).
 - An update offer has a What's new link to the release notes. It, and Open download page while Update is on offer, leave the offer open (#159).
+- The window opens even when the settings folder is on a drive that does not answer. After two seconds it says which folder it is waiting for, and the sessions appear as soon as the drive answers. The window's size and place are not remembered for that run (#882).
 - Global settings has "Check for updates when linecon0 starts". Ticking or unticking it also answers the first run question, which now says the choice can be changed there (#157).
 - A stable release is still found when a newer alpha is listed above it.
 - The first start after an update shows "Updated to linecon0 X" with a What's new link to that version's release notes (#774). It closes with Close or on its own after 20 seconds, and does not come back (#160).

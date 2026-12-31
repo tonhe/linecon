@@ -67,6 +67,7 @@ mod saver;
 mod secret_field;
 mod sheet;
 mod sidebar;
+pub(crate) mod startup;
 #[cfg(test)]
 mod test_hooks;
 #[cfg(test)]
@@ -1298,49 +1299,40 @@ pub fn quick_connect_problem(text: &str) -> &'static str {
 /// Holds the winget note once it has been dismissed.
 const WINGET_NOTE_SEEN: &str = "winget-note-shown";
 
+/// Shows the note until it is dismissed, and never again after that.
+fn unseen_winget_note(location: &ConfigLocation, note: Option<String>) -> Option<String> {
+    note.filter(|note| linecon_config::note_unseen(location, WINGET_NOTE_SEEN, note))
+}
+
 impl App {
+    /// Reads the settings folder on the calling thread. The program goes through `Startup`.
+    #[cfg(test)]
     pub fn new(location: ConfigLocation) -> Self {
-        let (config, config_error) = match linecon_config::load(&location.config_file()) {
-            Ok(config) => (config, None),
-            Err(e) => (Config::default(), Some(ConfigProblem::from_error(&e))),
-        };
-        let instance_lock = take_instance_lock(&location, LOCK_TRIES);
-        crate::openssh_keys::set_cache_dir(location.config_file().with_file_name("converted-keys"));
+        Self::from_loaded(startup::Loaded::read(location))
+    }
+
+    fn from_loaded(loaded: startup::Loaded) -> Self {
+        let startup::Loaded {
+            location,
+            config,
+            config_error,
+            instance_lock,
+            known_hosts,
+            cert_store,
+            error,
+            vault,
+            themes,
+            remembered,
+            winget_note,
+        } = loaded;
+        // It is one store per process, and tests run many windows side by side.
+        if !cfg!(test) {
+            if let Some(store) = &known_hosts {
+                linecon_engine::set_hostkey_store(store.clone());
+            }
+        }
         let held_elsewhere = instance_lock.is_none();
-        // Without this file a changed host key looks like a new one, so that gets said.
-        let mut known_hosts = None;
-        let known_hosts_error =
-            match linecon_engine::hostkeys::KnownHostsFile::open(&location.known_hosts_file()) {
-                Ok(store) => {
-                    let store = Arc::new(store);
-                    // It is one store per process, and tests run many windows side by side.
-                    if !cfg!(test) {
-                        linecon_engine::set_hostkey_store(store.clone());
-                    };
-                    known_hosts = Some(store);
-                    None
-                }
-                Err(e) => Some(format!(
-                    "Could not read known hosts, so changed host keys cannot be detected and every host key will be asked about: {e}"
-                )),
-            };
-        let (cert_store, cert_error): (Arc<dyn linecon_engine::certs::CertStore>, Option<String>) =
-            match linecon_engine::certs::CertsFile::open(&location.known_certs_file()) {
-                Ok(file) => (Arc::new(file), None),
-                Err(e) => (
-                    Arc::new(linecon_engine::certs::MemoryCerts::default()),
-                    Some(format!(
-                        "Could not read the trusted certificates, so every telnet over TLS certificate will be asked about: {e}"
-                    )),
-                ),
-            };
-        let known_hosts_error = known_hosts_error.or(cert_error);
-        let vault = Arc::new(Mutex::new(Vault::new(
-            location.mode == linecon_config::Mode::Portable,
-            location.secrets_file(),
-        )));
-        let mut themes = themes::builtin();
-        themes.extend(themes::load_dir(&location.themes_dir()));
+        let vault = Arc::new(Mutex::new(vault));
         let mut app = Self {
             config,
             location,
@@ -1361,9 +1353,9 @@ impl App {
             held_elsewhere,
             reload_waiting: false,
             takeover_note: None,
-            winget_note: None,
+            winget_note,
             last_lock_try: Instant::now(),
-            error: known_hosts_error,
+            error,
             info: None,
             // Tests turn this on themselves, and never reach the network by accident.
             update_key: update::trusted_key().ok().filter(|_| {
@@ -1544,15 +1536,14 @@ impl App {
             password_drafts: HashMap::new(),
             secret_focus: None,
         };
-        let remembered = remembered::load(&app.location);
         app.restore_remembered(remembered);
         app
     }
 
-    /// Shows the note until it is dismissed, and never again after that.
+    /// What starting as a winget copy with this to say does.
+    #[cfg(test)]
     pub fn set_winget_note(&mut self, note: Option<String>) {
-        self.winget_note =
-            note.filter(|note| linecon_config::note_unseen(&self.location, WINGET_NOTE_SEEN, note));
+        self.winget_note = unseen_winget_note(&self.location, note);
     }
 
     /// What `--open` asked for: a saved session by name, or an `ssh://`, `telnet://` or
@@ -3026,7 +3017,7 @@ impl App {
 
     /// Set once, when the window opens on a machine with no usable GPU, like a cloud desktop.
     #[cfg(not(target_os = "macos"))]
-    pub fn set_software_rendering(&mut self, _ctx: &egui::Context) {
+    pub fn set_software_rendering(&mut self) {
         self.software_rendering = true;
     }
 

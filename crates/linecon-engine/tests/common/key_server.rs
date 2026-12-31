@@ -2,7 +2,9 @@
 //! run as the current user on a loopback port.
 #![allow(dead_code)]
 
-use std::io::Write;
+#[path = "pipe.rs"]
+mod pipe;
+
 use std::net::{TcpListener, TcpStream};
 use std::os::unix::fs::OpenOptionsExt;
 use std::path::{Path, PathBuf};
@@ -55,21 +57,7 @@ impl SlowFile {
 
     /// Lets the reader have the whole file, and anybody who reads it again.
     pub fn finish(&self, writer: std::fs::File, content: Vec<u8>) {
-        let path = self.path.clone();
-        std::thread::spawn(move || {
-            let mut writer = Some(writer);
-            while path.exists() {
-                if let Some(mut writer) = writer.take() {
-                    let _ = writer.write_all(&content);
-                }
-                std::thread::sleep(Duration::from_millis(100));
-                writer = std::fs::OpenOptions::new()
-                    .write(true)
-                    .custom_flags(libc::O_NONBLOCK)
-                    .open(&path)
-                    .ok();
-            }
-        });
+        pipe::answer(writer, &self.path, &content);
     }
 }
 
