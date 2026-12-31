@@ -385,14 +385,25 @@ impl PaneShared {
     }
 
     /// Starts a log if logging is on and there is none. `asked` when it was started by hand.
-    fn open_log(&self, options: Option<&LogOptions>, asked: bool) -> Result<(), String> {
+    /// `go_on` when the pane connected again by itself, which must not cost what is logged.
+    fn open_log(
+        &self,
+        options: Option<&LogOptions>,
+        asked: bool,
+        go_on: bool,
+    ) -> Result<(), String> {
         let Some(options) = options else {
             return Err("this session has nowhere to log to".to_string());
         };
         if !self.log_wanted.load(Ordering::SeqCst) {
             return Ok(());
         }
-        self.log.open(options, asked).map_err(|e| e.to_string())
+        let opened = if go_on {
+            self.log.go_on(options)
+        } else {
+            self.log.open(options, asked)
+        };
+        opened.map_err(|e| e.to_string())
     }
 
     /// Takes what the device sent: logs it, draws it, and keeps any title, clipboard text or
@@ -451,6 +462,8 @@ pub struct Pane {
     #[cfg(test)]
     pub tls_live_for_test: bool,
     starting_ssh1_fallback: bool,
+    /// The log goes on where the last connection's ended, even when logs replace.
+    log_goes_on: bool,
     lookup_generation: u64,
     waiting_on_lookup: Option<(u64, Settings)>,
     /// The connection to make once its key file is ready.
@@ -493,6 +506,7 @@ impl Pane {
             #[cfg(test)]
             tls_live_for_test: false,
             starting_ssh1_fallback: false,
+            log_goes_on: false,
             lookup_generation: 0,
             waiting_on_lookup: None,
             waiting_on_key: None,
@@ -530,6 +544,7 @@ impl Pane {
             #[cfg(test)]
             tls_live_for_test: false,
             starting_ssh1_fallback: false,
+            log_goes_on: false,
             lookup_generation: 0,
             waiting_on_lookup: None,
             waiting_on_key: None,
@@ -540,6 +555,17 @@ impl Pane {
     }
 
     pub fn connect(&mut self) {
+        self.log_goes_on = false;
+        self.connect_now();
+    }
+
+    /// Connects without anyone asking for it, so the log so far is kept.
+    fn connect_again(&mut self) {
+        self.log_goes_on = true;
+        self.connect_now();
+    }
+
+    fn connect_now(&mut self) {
         if self.starting_ssh1_fallback {
             self.starting_ssh1_fallback = false;
             self.on_ssh1_fallback = true;
@@ -690,8 +716,9 @@ impl Pane {
         let shared = self.shared.clone();
         let spec = self.spec.clone();
         let repaint = self.repaint.clone();
+        let log_goes_on = self.log_goes_on;
         self.pump = Some(std::thread::spawn(move || {
-            pump(session, shared, spec, repaint);
+            pump(session, shared, spec, log_goes_on, repaint);
         }));
     }
 
@@ -734,7 +761,8 @@ impl Pane {
         };
         if self.spec.settings.get("Protocol") == Some("telnets") {
             self.trusted_pin = Some(decision.spki);
-            self.connect();
+            // The same attempt goes on, whoever began it.
+            self.connect_now();
         }
     }
 
@@ -877,7 +905,7 @@ impl Pane {
     /// Starts logging now, and after each reconnect. `take_log_started` says how it went.
     pub fn start_log(&self) -> Result<(), String> {
         self.shared.log_wanted.store(true, Ordering::SeqCst);
-        self.shared.open_log(self.spec.log.as_ref(), true)
+        self.shared.open_log(self.spec.log.as_ref(), true, false)
     }
 
     /// How a log started by hand went and where it is going, once that is known.
@@ -1085,7 +1113,7 @@ impl Pane {
         self.finish_key();
         self.finish_lookup();
         if self.shared.retry_with_key.swap(false, Ordering::SeqCst) {
-            self.connect();
+            self.connect_again();
             return;
         }
         if self.shared.wants_ssh1.swap(false, Ordering::SeqCst) {
@@ -1098,7 +1126,7 @@ impl Pane {
                   be interfering.]\r\n",
             );
             self.starting_ssh1_fallback = true;
-            self.connect();
+            self.connect_again();
             return;
         }
         if !self.spec.auto_reconnect || self.retry_stopped {
@@ -1113,7 +1141,7 @@ impl Pane {
                     }
                     Some(at) if now >= at => {
                         self.reconnect_attempts += 1;
-                        self.connect();
+                        self.connect_again();
                     }
                     Some(_) => {}
                 }
@@ -1198,12 +1226,18 @@ fn until_stopped(lookup: PasswordLookup, shared: &Arc<PaneShared>) -> PasswordLo
     })
 }
 
-fn pump(session: Arc<Session>, shared: Arc<PaneShared>, mut spec: PaneSpec, repaint: Repaint) {
+fn pump(
+    session: Arc<Session>,
+    shared: Arc<PaneShared>,
+    mut spec: PaneSpec,
+    log_goes_on: bool,
+    repaint: Repaint,
+) {
     spec.password = spec.password.map(|l| until_stopped(l, &shared));
     spec.key_passphrase = spec.key_passphrase.map(|l| until_stopped(l, &shared));
     let _guard = PumpGuard(shared.clone());
     if spec.log.is_some() {
-        if let Err(e) = shared.open_log(spec.log.as_ref(), false) {
+        if let Err(e) = shared.open_log(spec.log.as_ref(), false, log_goes_on) {
             eprintln!("could not start the session log: {e}");
             shared.log.say_not_logging(&e);
             repaint();
