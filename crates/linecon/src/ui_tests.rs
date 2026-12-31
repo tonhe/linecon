@@ -16578,6 +16578,34 @@ fn the_serial_card_keeps_the_keyboard_on_its_button_when_the_ports_change() {
     assert_ne!(now, "Close", "the port went");
 }
 
+/// In a small window the text of the card gives way, not its buttons.
+#[test]
+fn a_serial_card_keeps_its_buttons_in_the_smallest_window() {
+    crate::serial_ports::set_ports_for_test(Some(vec![
+        port("/dev/ttyUSB1", "FTDI, /dev/ttyUSB1"),
+        port("/dev/ttyUSB2", "FTDI, /dev/ttyUSB2"),
+        port("/dev/ttyUSB3", "FTDI, /dev/ttyUSB3"),
+    ]));
+    let mut s = sample();
+    closed_serial_tab(
+        &mut s.app,
+        "unable to open connection: Opening serial port '/dev/ttyUSB7': No such file or directory",
+    );
+    let mut h = harness(s.app);
+    h.set_size(egui::vec2(420.0, 260.0));
+    h.run_steps(8);
+    for label in [
+        "Try again",
+        "Use /dev/ttyUSB1 instead",
+        "Use /dev/ttyUSB3 instead",
+        "Close",
+    ] {
+        // The window's own close button is also a "×", not "Close".
+        let rect = h.get_by_label(label).rect();
+        assert!(rect.bottom() <= 260.0, "{label} is out of sight: {rect:?}");
+    }
+}
+
 #[test]
 fn a_serial_port_without_access_or_in_use_says_what_to_do() {
     crate::serial_ports::set_ports_for_test(Some(Vec::new()));
@@ -30489,6 +30517,223 @@ fn every_tab_stop_in_the_sidebar_is_a_control_with_a_name() {
     }
 }
 
+/// Enter closes About, except on Diagnostics, which it opens like any other heading (#1057).
+#[test]
+fn enter_on_diagnostics_opens_it_and_leaves_about_up() {
+    let mut h = harness(App::new(location()));
+    h.state_mut().open_about_for_test();
+    h.run_steps(3);
+    let closed = h.get_by_label("Close").rect().top();
+    h.get_by_label("Diagnostics").focus();
+    h.run_steps(3);
+    press_with(&mut h, egui::Modifiers::NONE, egui::Key::Enter);
+    h.run_steps(20);
+    let open = h
+        .query_by_label("Close")
+        .expect("Enter on Diagnostics closed About")
+        .rect()
+        .top();
+    assert!(open > closed, "Enter did not open Diagnostics");
+    h.get_by_label("Close").focus();
+    h.run_steps(3);
+    press_with(&mut h, egui::Modifiers::NONE, egui::Key::Enter);
+    assert!(h.query_by_label("Close").is_none(), "Enter on Close");
+}
+
+/// Esc in a dialog gives the keyboard back to the row it was on, whether or not a terminal is
+/// there to take it (#1057).
+#[test]
+fn a_closed_dialog_gives_the_keyboard_back() {
+    type Open = fn(&mut Harness<'static, App>);
+    let dialogs: [(&str, bool, Open); 5] = [
+        ("About", false, |h| h.state_mut().open_about_for_test()),
+        ("the delete question", false, |h| {
+            h.key_press(egui::Key::Delete)
+        }),
+        ("the vault's passphrase", false, |h| {
+            h.state_mut().open_unlock_for_test()
+        }),
+        ("New session", false, |h| open_new_session(h)),
+        ("the quit question", true, |h| {
+            let ctx = h.ctx.clone();
+            h.state_mut()
+                .run_command_for_test(&ctx, crate::app::Command::Quit)
+        }),
+    ];
+    let mut lost = Vec::new();
+    for tab in [false, true] {
+        for (name, needs_tab, open) in dialogs {
+            if needs_tab && !tab {
+                continue;
+            }
+            let mut s = sample();
+            if tab {
+                s.app.add_demo_tab("core-sw1", Some(s.core_sw), b"");
+                s.app.set_all_live_for_test();
+            }
+            let mut h = harness(s.app);
+            h.run_steps(3);
+            h.get_by_label("core-sw2").focus();
+            h.run_steps(3);
+            assert_eq!(focused_name(&h), "core-sw2");
+            open(&mut h);
+            h.run_steps(4);
+            assert!(
+                h.ctx.memory(|m| m.top_modal_layer()).is_some(),
+                "{name} did not open"
+            );
+            press_with(&mut h, egui::Modifiers::NONE, egui::Key::Escape);
+            assert!(
+                h.ctx.memory(|m| m.top_modal_layer()).is_none(),
+                "{name} did not close"
+            );
+            let now = focused_name(&h);
+            if now != "core-sw2" {
+                lost.push(format!("{name}, tab open: {tab}, keyboard on {now:?}"));
+            }
+            if tab {
+                assert!(h.state().focused_sent_for_test().is_empty(), "{name}");
+            }
+        }
+    }
+    assert!(lost.is_empty(), "{lost:#?}");
+}
+
+/// A terminal that had the keyboard gets the first key typed after the dialog has closed.
+#[test]
+fn a_terminal_under_a_closed_dialog_keeps_the_keyboard() {
+    let mut h = terminal_with_keyboard();
+    h.state_mut().open_about_for_test();
+    h.run_steps(3);
+    h.key_press(egui::Key::Escape);
+    h.run_steps(2);
+    h.event(egui::Event::Text("s".into()));
+    h.run_steps(3);
+    assert!(h.state().keyboard_on_terminal_for_test(&h.ctx));
+    assert_eq!(h.state().focused_sent_for_test(), b"s");
+}
+
+/// Sessions opened from a question take the keyboard, and the row under it does not get it back.
+#[test]
+fn sessions_opened_from_a_question_keep_the_keyboard() {
+    let mut app = App::new(location());
+    let folder = app.config.add_folder(None, "Lab").unwrap();
+    for i in 0..11 {
+        app.config
+            .add_session(Some(folder), &format!("sw{i}"), target("127.0.0.1"))
+            .unwrap();
+    }
+    let mut h = harness(app);
+    h.run_steps(3);
+    h.get_by_label("sw1").focus();
+    h.run_steps(3);
+    h.get_by_label("Lab").click_secondary();
+    h.run_steps(3);
+    h.get_by_label("Connect all").click();
+    h.run_steps(4);
+    h.get_by_label("Open").focus();
+    h.run_steps(3);
+    press_with(&mut h, egui::Modifiers::NONE, egui::Key::Enter);
+    h.run_steps(4);
+    assert_eq!(h.state().tab_count_for_test(), 11);
+    assert_ne!(focused_name(&h), "sw1");
+}
+
+/// Opens About from the Help menu by keyboard alone, with the session list's core-sw2 focused.
+#[cfg(not(target_os = "macos"))]
+fn about_by_keyboard(choose: egui::Key) -> Harness<'static, App> {
+    let mut h = harness(sample().app);
+    h.run_steps(3);
+    h.get_by_label("core-sw2").focus();
+    h.run_steps(3);
+    press_with(&mut h, egui::Modifiers::NONE, egui::Key::F10);
+    press_with(&mut h, egui::Modifiers::NONE, egui::Key::ArrowLeft);
+    assert!(has_keyboard(&h, "Help"));
+    press_with(&mut h, egui::Modifiers::NONE, egui::Key::Enter);
+    for _ in 0..12 {
+        if focused_name(&h).starts_with("About") {
+            break;
+        }
+        press_with(&mut h, egui::Modifiers::NONE, egui::Key::ArrowDown);
+    }
+    assert!(focused_name(&h).starts_with("About"));
+    press_with(&mut h, egui::Modifiers::NONE, choose);
+    h.get_by_label("Diagnostics");
+    h
+}
+
+/// The key that picks a menu item is spent on it. The row that has the keyboard again in the
+/// same frame must not take it as well and connect.
+#[cfg(not(target_os = "macos"))]
+#[test]
+fn the_key_that_picks_a_menu_item_does_nothing_else() {
+    for key in [egui::Key::Enter, egui::Key::Space] {
+        let h = about_by_keyboard(key);
+        assert_eq!(
+            h.state().tab_count_for_test(),
+            0,
+            "{key:?} on About connected core-sw2 too"
+        );
+    }
+}
+
+/// The keyboard goes back to where it was before the menus, not to the menu item.
+#[cfg(not(target_os = "macos"))]
+#[test]
+fn about_from_the_menu_bar_gives_the_keyboard_back_to_the_row() {
+    let mut h = about_by_keyboard(egui::Key::Enter);
+    press_with(&mut h, egui::Modifiers::NONE, egui::Key::Escape);
+    assert!(h.query_by_label("Diagnostics").is_none());
+    assert_eq!(focused_name(&h), "core-sw2");
+}
+
+/// A field gets the keyboard back with its text as it was, so typing carries on. In a window
+/// of its own the session manager does it too.
+#[test]
+fn a_half_typed_search_goes_on_after_a_dialog() {
+    let type_apart = |h: &mut Harness<'static, App>, event: egui::Event| {
+        OTHER_WINDOW_EVENTS.with(|e| *e.borrow_mut() = vec![event]);
+        h.run_steps(4);
+    };
+    let esc = egui::Event::Key {
+        key: egui::Key::Escape,
+        physical_key: Some(egui::Key::Escape),
+        pressed: true,
+        repeat: false,
+        modifiers: egui::Modifiers::NONE,
+    };
+    for apart in [false, true] {
+        let mut h = harness(sample().app);
+        if apart {
+            draw_other_windows_apart(&h.ctx);
+        }
+        h.state_mut().open_manager_for_test();
+        h.run_steps(4);
+        let send = |h: &mut Harness<'static, App>, event: egui::Event| {
+            if apart {
+                type_apart(h, event);
+            } else {
+                h.event(event);
+                h.run_steps(4);
+            }
+        };
+        send(&mut h, egui::Event::Text("cor".into()));
+        assert_eq!(h.state().manager_search_for_test(), "cor", "apart: {apart}");
+        h.state_mut().open_new_session_in_manager_for_test();
+        h.run_steps(4);
+        send(&mut h, egui::Event::Text("z".into()));
+        assert_eq!(h.state().manager_search_for_test(), "cor", "apart: {apart}");
+        send(&mut h, esc.clone());
+        assert!(h.state().manager_open_for_test());
+        send(&mut h, egui::Event::Text("e".into()));
+        assert_eq!(
+            h.state().manager_search_for_test(),
+            "core",
+            "apart: {apart}"
+        );
+    }
+}
+
 /// Saved passwords locked, and a session on a login with no saved password, which has a
 /// saved key passphrase or not. With one, connecting wants the unlock for itself too.
 fn locked_app_with_a_login(key_passphrase: bool) -> (App, Id) {
@@ -33067,4 +33312,103 @@ fn starting_again_in_a_second_window_leaves_the_first_windows_passwords_alone() 
     h.run_steps(3);
     assert_eq!(std::fs::read(place.secrets_file()).ok(), Some(before));
     h.get_by_label_contains("another linecon0 window has the settings open");
+}
+
+/// Find or Connect and the command palette hand the keyboard back to what had it when they are
+/// closed without a choice.
+#[test]
+fn a_closed_palette_gives_the_keyboard_back() {
+    use crate::app::Command;
+    let mut lost = Vec::new();
+    for tab in [false, true] {
+        for (name, command) in [
+            ("Find or Connect", Command::FindConnection),
+            ("New tab", Command::NewTab),
+            ("the command palette", Command::OpenPalette),
+        ] {
+            for way in ["Escape", "a click beside it", "its command again"] {
+                let mut s = sample();
+                if tab {
+                    s.app.add_demo_tab("core-sw1", Some(s.core_sw), b"");
+                    s.app.set_all_live_for_test();
+                }
+                let mut h = harness(s.app);
+                h.run_steps(3);
+                h.get_by_label("core-sw2").focus();
+                h.run_steps(3);
+                assert_eq!(focused_name(&h), "core-sw2");
+                let ctx = h.ctx.clone();
+                h.state_mut().run_command_for_test(&ctx, command.clone());
+                h.run_steps(4);
+                assert!(h.state().palette_open_for_test(), "{name} did not open");
+                match way {
+                    "Escape" => press_with(&mut h, egui::Modifiers::NONE, egui::Key::Escape),
+                    "a click beside it" => {
+                        let beside = egui::pos2(5.0, h.ctx.content_rect().bottom() - 5.0);
+                        press_pointer(&mut h, beside, true);
+                        press_pointer(&mut h, beside, false);
+                    }
+                    _ => h.state_mut().run_command_for_test(&ctx, command.clone()),
+                }
+                h.run_steps(4);
+                assert!(!h.state().palette_open_for_test(), "{name} did not close");
+                let now = focused_name(&h);
+                if now != "core-sw2" {
+                    lost.push(format!(
+                        "{name}, {way}, tab open: {tab}, keyboard on {now:?}"
+                    ));
+                }
+                if tab {
+                    assert!(h.state().focused_sent_for_test().is_empty(), "{name}");
+                }
+            }
+        }
+    }
+    assert!(lost.is_empty(), "{lost:#?}");
+}
+
+/// The find bar, opened while a row of the session list had the keyboard, hands it back.
+#[test]
+fn a_closed_find_bar_gives_the_keyboard_back() {
+    let mut s = sample();
+    s.app.add_demo_tab("core-sw1", Some(s.core_sw), b"");
+    s.app.set_all_live_for_test();
+    let mut h = harness(s.app);
+    h.run_steps(3);
+    h.get_by_label("core-sw2").focus();
+    h.run_steps(3);
+    let ctx = h.ctx.clone();
+    h.state_mut()
+        .run_command_for_test(&ctx, crate::app::Command::Search);
+    h.run_steps(4);
+    assert!(h.state().search_open_for_test());
+    press_with(&mut h, egui::Modifiers::NONE, egui::Key::Escape);
+    h.run_steps(3);
+    assert!(!h.state().search_open_for_test());
+    assert!(h.state().keyboard_on_terminal_for_test(&h.ctx));
+    h.state_mut()
+        .run_command_for_test(&ctx, crate::app::Command::Search);
+    h.run_steps(4);
+    h.get_by_label("Close search (Esc)").click();
+    h.run_steps(4);
+    assert!(!h.state().search_open_for_test());
+    assert!(h.state().keyboard_on_terminal_for_test(&h.ctx), "after ×");
+}
+
+/// A command picked in the palette that puts the keyboard somewhere keeps it there.
+#[test]
+fn a_choice_in_the_palette_keeps_the_keyboard_it_took() {
+    let mut s = sample();
+    s.app.add_demo_tab("core-sw1", Some(s.core_sw), b"");
+    s.app.set_all_live_for_test();
+    let mut h = harness(s.app);
+    h.run_steps(3);
+    h.get_by_label("core-sw2").focus();
+    h.run_steps(3);
+    h.state_mut().open_palette("find in scrollback");
+    h.run_steps(3);
+    press_with(&mut h, egui::Modifiers::NONE, egui::Key::Enter);
+    h.run_steps(4);
+    assert!(h.state().search_open_for_test());
+    assert_eq!(focused_name(&h), "Search scrollback");
 }

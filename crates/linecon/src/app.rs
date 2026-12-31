@@ -812,6 +812,8 @@ pub struct App {
     focus_last_frame: HashMap<egui::ViewportId, egui::Id>,
     /// What lay over each window when its last frame ended: a menu, and the top dialog.
     covered_last_frame: HashMap<egui::ViewportId, (bool, Option<egui::LayerId>)>,
+    /// Where the keyboard goes when a dialog closes.
+    under_dialog: HashMap<egui::ViewportId, overlays::UnderDialog>,
     /// A session was just opened: the keyboard goes to its terminal as soon as no prompt wants it.
     claim_keyboard: Option<PaneId>,
     /// The claim was made this frame or since the last pane draw, so a press seen now is the
@@ -1361,6 +1363,7 @@ impl App {
             }),
             focus_last_frame: HashMap::new(),
             covered_last_frame: HashMap::new(),
+            under_dialog: HashMap::new(),
             claim_keyboard: None,
             claim_fresh: false,
             imported_passwords: ImportedPasswords::default(),
@@ -3239,6 +3242,7 @@ impl App {
                 ctx.memory_mut(|m| m.request_focus(id));
             }
         }
+        self.keep_focus_under_dialogs(&ctx);
         self.check_saved();
         self.open_answered_folders();
         self.check_logs();
@@ -3538,6 +3542,7 @@ impl App {
             self.new_session_dialog(ctx, chrome);
         }
         overlays::settle_window_dialogs(ctx);
+        self.settle_focus_under_dialogs(ctx);
     }
 }
 
