@@ -1,7 +1,9 @@
 use egui::{Rangef, Vec2};
 use objc2::MainThreadMarker;
-use objc2_app_kit::{NSView, NSWindow, NSWindowButton, NSWindowStyleMask};
-use raw_window_handle::{AppKitWindowHandle, RawWindowHandle};
+use objc2_app_kit::{
+    NSView, NSWindow, NSWindowButton, NSWindowCollectionBehavior, NSWindowStyleMask,
+};
+use raw_window_handle::{AppKitWindowHandle, HasWindowHandle, RawWindowHandle};
 
 /// Size of the "traffic lights" (red/yellow/green close/minimize/maximize buttons)
 /// on the native macOS window.
@@ -55,6 +57,24 @@ fn traffic_lights_metrics(ns_window: &NSWindow) -> Option<Vec2> {
     let total_height = top_margin + close_button_frame.size.height + bottom_margin;
 
     Some(Vec2::new(total_width as f32, total_height as f32))
+}
+
+/// Say outright that a window can go full screen, if it can be resized.
+///
+/// `AppKit` works this out by itself for a window that doesn't say, and may do so again in the
+/// middle of drawing the title bar, where adding or removing a button is an exception.
+pub(crate) fn allow_full_screen(window: &winit::window::Window) -> Option<()> {
+    let RawWindowHandle::AppKit(appkit_handle) = window.window_handle().ok()?.as_raw() else {
+        return None;
+    };
+    MainThreadMarker::new()?;
+    let ns_window = ns_view_from_handle(&appkit_handle)?.window()?;
+    if ns_window.styleMask().contains(NSWindowStyleMask::Resizable) {
+        ns_window.setCollectionBehavior(
+            ns_window.collectionBehavior() | NSWindowCollectionBehavior::FullScreenPrimary,
+        );
+    }
+    Some(())
 }
 
 /// Center the traffic lights vertically in `title_bar_y` (measured from the top of the window),
