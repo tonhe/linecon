@@ -27842,6 +27842,149 @@ fn cancel_transfer_from_the_keyboard_never_reaches_the_device() {
     }
 }
 
+/// A transfer that ends while the panel is out of sight does not move the keyboard from the
+/// terminal to the panel when it comes back into view.
+#[test]
+fn a_transfer_that_ends_out_of_sight_leaves_the_keyboard_on_the_terminal() {
+    for lost in [false, true] {
+        let mut app = two_tabs();
+        let pane = crate::sftp_pane::SftpPane::demo("/home/netops", Vec::new());
+        let state = pane.state.clone();
+        state.lock().unwrap().progress = Some(crate::sftp_pane::Progress {
+            name: "image.bin".into(),
+            done: 10,
+            total: Some(100),
+            ..Default::default()
+        });
+        app.demo_files(pane);
+        let mut h = harness(app);
+        h.run_steps(3);
+        h.get_by_label("Cancel transfer").focus();
+        h.run_steps(3);
+        // Another tab in front, where the keyboard is the terminal's.
+        let ctx = h.ctx.clone();
+        h.state_mut()
+            .run_command_for_test(&ctx, crate::app::Command::NextTab);
+        h.run_steps(3);
+        assert!(h.query_by_label("Cancel transfer").is_none());
+        {
+            let mut s = state.lock().unwrap();
+            s.progress = None;
+            if lost {
+                s.connected = false;
+                s.error = Some("The connection was lost: gone".to_string());
+            }
+        }
+        h.run_steps(3);
+        h.state_mut()
+            .run_command_for_test(&ctx, crate::app::Command::NextTab);
+        h.run_steps(4);
+        h.event(egui::Event::Text("y".into()));
+        h.run_steps(2);
+        assert_eq!(h.state().focused_sent_for_test(), b"y", "lost={lost}");
+    }
+}
+
+/// Losing the file connection, and trying again, leave the keyboard in the panel: nothing
+/// typed around either goes to the device's terminal.
+#[test]
+fn a_lost_file_connection_keeps_the_keyboard_in_the_panel() {
+    for size in FILE_PANEL_SIZES {
+        for from in ["File list", "Refresh"] {
+            let what = format!("{size} from {from}");
+            let mut h = long_listing(size);
+            let state = h.state().focused_files_for_test().unwrap().state.clone();
+            h.get_by_label(from).focus();
+            h.run_steps(3);
+            let typed = |h: &mut Harness<'static, App>| {
+                for _ in 0..4 {
+                    h.run_steps(1);
+                    h.event(egui::Event::Text("y".into()));
+                }
+                h.run_steps(3);
+                assert_eq!(h.state().focused_sent_for_test(), b"", "{what}");
+            };
+            {
+                let mut s = state.lock().unwrap();
+                s.connected = false;
+                s.error = Some("The connection was lost: gone".to_string());
+            }
+            typed(&mut h);
+            assert!(h.get_by_label("Try again").is_focused(), "{what}");
+            // Connecting again, and then connected.
+            {
+                let mut s = state.lock().unwrap();
+                s.busy = true;
+                s.error = None;
+            }
+            typed(&mut h);
+            {
+                let mut s = state.lock().unwrap();
+                s.busy = false;
+                s.connected = true;
+            }
+            typed(&mut h);
+            assert!(h.get_by_label("File list").is_focused(), "{what}");
+        }
+    }
+}
+
+/// "Try again" pressed from the keyboard does not hand the keyboard to the device.
+#[test]
+fn try_again_from_the_keyboard_never_reaches_the_device() {
+    let mut h = files_harness();
+    // Try again opens a browser only on an SSH session.
+    h.state_mut().add_demo_tab_of_kind("ssh");
+    let pane = crate::sftp_pane::SftpPane::demo("/home/netops", Vec::new());
+    {
+        let mut s = pane.state.lock().unwrap();
+        s.connected = false;
+        s.error = Some("The connection was lost: gone".to_string());
+    }
+    h.state_mut().demo_files(pane);
+    h.run_steps(3);
+    h.get_by_label("Try again").focus();
+    h.run_steps(3);
+    h.key_press(egui::Key::Enter);
+    for _ in 0..6 {
+        h.run_steps(1);
+        h.event(egui::Event::Text("y".into()));
+    }
+    h.run_steps(3);
+    assert_eq!(h.state().focused_sent_for_test(), b"");
+}
+
+/// The panel does not take the keyboard back from a terminal that already has it.
+#[test]
+fn a_lost_file_connection_leaves_the_terminal_its_keyboard() {
+    let mut h = long_listing(egui::vec2(900.0, 700.0));
+    let state = h.state().focused_files_for_test().unwrap().state.clone();
+    let pos = egui::pos2(420.0, 400.0);
+    h.event(egui::Event::PointerMoved(pos));
+    for pressed in [true, false] {
+        h.event(egui::Event::PointerButton {
+            pos,
+            button: egui::PointerButton::Primary,
+            pressed,
+            modifiers: egui::Modifiers::NONE,
+        });
+        h.run_steps(1);
+    }
+    h.run_steps(2);
+    h.event(egui::Event::Text("a".into()));
+    h.run_steps(2);
+    assert_eq!(h.state().focused_sent_for_test(), b"a");
+    {
+        let mut s = state.lock().unwrap();
+        s.connected = false;
+        s.error = Some("The connection was lost: gone".to_string());
+    }
+    h.run_steps(3);
+    h.event(egui::Event::Text("b".into()));
+    h.run_steps(2);
+    assert_eq!(h.state().focused_sent_for_test(), b"ab");
+}
+
 /// Nothing is drawn over the words on the transfer's progress bar.
 #[test]
 fn nothing_is_drawn_over_the_transfer_progress_text() {

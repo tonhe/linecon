@@ -261,18 +261,29 @@ pub(super) fn files_body(ui: &mut Ui, pane: super::PaneId, sftp: &mut SftpPane, 
             }
         }
     }
+    // What had the keyboard goes away with the connection, and the terminal takes it when
+    // nothing has it, so it is handed to whatever stands in for the list.
+    let pass = ui.ctx().cumulative_pass_nr();
     if !connected {
-        if busy {
-            ui.label(RichText::new("Connecting...").color(chrome.muted));
+        let held = sftp.take_panel_focus(pass);
+        sftp.list_gone = true;
+        let stand_in = if busy {
+            let waiting = egui::Label::new(RichText::new("Connecting...").color(chrome.muted));
+            Some(ui.add(waiting.sense(Sense::focusable_noninteractive())))
         } else if error.is_some() {
             let retry = ui.button("Try again");
-            // Lost under the "Cancel transfer" button: the keyboard stays in the panel.
-            if std::mem::take(&mut sftp.cancel_focused) {
-                retry.request_focus();
-            }
             sftp.retry |= retry.clicked();
+            Some(retry)
+        } else {
+            None
+        };
+        if let Some(stand_in) = stand_in.filter(|_| held) {
+            stand_in.request_focus();
         }
         return;
+    }
+    if std::mem::take(&mut sftp.list_gone) && sftp.take_panel_focus(pass) {
+        sftp.focus_list = true;
     }
 
     sftp.ask_about_held_uploads();
@@ -293,7 +304,7 @@ pub(super) fn files_body(ui: &mut Ui, pane: super::PaneId, sftp: &mut SftpPane, 
     }
     let short = ui.available_height() < SHORT_PANEL;
     // A transfer that ended took its button with it: the list gets the keyboard.
-    if progress.is_none() && std::mem::take(&mut sftp.cancel_focused) {
+    if progress.is_none() && sftp.take_cancel_focus(ui.ctx().cumulative_pass_nr()) {
         sftp.focus_list = true;
     }
     let listing = Listing {
@@ -399,7 +410,7 @@ fn transfer_progress(
     let button = ui
         .scope_builder(egui::UiBuilder::new().scope_id(id), |ui| ui.button(label))
         .inner;
-    sftp.cancel_focused = button.has_focus();
+    sftp.cancel_focused = button.has_focus().then(|| ui.ctx().cumulative_pass_nr());
     if button.clicked() && !cancelling {
         sftp.cancel_transfer();
     }
@@ -1009,6 +1020,20 @@ impl App {
             return;
         };
         files_body(ui, id, sftp, chrome);
+        // The widget's place, not `read_response`: that takes the keyboard off a widget that was
+        // handed it in the pass of a click elsewhere.
+        let in_panel = ui
+            .ctx()
+            .memory(|m| m.focused())
+            .and_then(|focused| {
+                ui.ctx()
+                    .viewport(|v| v.this_pass.widgets.get(focused).copied())
+            })
+            .is_some_and(|w| {
+                // Across only: a short panel scrolls, and can scroll the control out of view.
+                w.layer_id == ui.layer_id() && ui.max_rect().x_range().contains(w.rect.center().x)
+            });
+        sftp.panel_focused = in_panel.then(|| ui.ctx().cumulative_pass_nr());
         let reveal = sftp.reveal.take();
         let pick = sftp.pick_folder.take();
         let pick_upload = std::mem::take(&mut sftp.pick_upload);
@@ -1025,11 +1050,14 @@ impl App {
         if retry {
             // The new connection still has to say what the old one left half written.
             let mut incomplete = Vec::new();
+            let mut held = None;
             if let Some(old) = self.panes.get_mut(&id).and_then(|e| e.sftp.take()) {
+                held = old.panel_focused;
                 incomplete = std::mem::take(&mut old.state.lock().unwrap().incomplete);
             }
             self.toggle_files();
-            if let Some(new) = self.panes.get(&id).and_then(|e| e.sftp.as_ref()) {
+            if let Some(new) = self.panes.get_mut(&id).and_then(|e| e.sftp.as_mut()) {
+                new.panel_focused = held;
                 new.state.lock().unwrap().incomplete = incomplete;
             }
         }

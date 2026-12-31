@@ -183,6 +183,7 @@
 - File browser: a new line, a tab or another control character in a file name shows as a mark (`\n`, `\t`), so the list and the questions keep the name on one line. The file keeps its real name.
 - File browser: a cancelled or failed upload removes the half-sent file. If it was replacing a file, that one is kept and the panel says it is incomplete, until dismissed or uploaded whole, through a lost connection and Try again.
 - File browser: if the connection has dropped, or the device stops answering, the next action says the connection was lost and offers Try again.
+- File browser: losing the connection, or pressing Try again, keeps the keyboard in the panel, so what is typed there does not reach the device.
 - File browser: in a small window the panel narrows (below its usual minimum if it must) so the terminal keeps at least 200 points of width (#224).
 - File browser: one form at a time. New folder, Rename, Delete and Replace close each other, and a Delete or Replace question blocks the others until answered, and a file dropped meanwhile gets a notice (#221).
 - File browser: the row menu has "Download to..." (a folder chooser that starts where the last one was, for this run). A connection that fails shows a "Try again" button, and a device without SFTP says so in plain words (#216, #217).
