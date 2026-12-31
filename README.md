@@ -131,7 +131,8 @@ per folder or session like any other setting:
   `%S-%Y%M%D-%h%m%s`, a file per connection.
   If a log cannot start, or stops on a write error, the window says so.
   A name that Windows reserves for a device (COM1, NUL, CON and so on) gets an underscore in front.
-- **Add to a log with the same name**, or replace it.
+- **Add to a log with the same name**, or replace it. A log another open tab is still writing is never replaced: the new
+  one gets a number after its name.
 - **Text or raw**: by default the log holds what the screen showed, without colours, and with a pager's `--More--`
   and anything rubbed out removed. Raw keeps every byte as the device sent it.
 - **Start of each line**: a time stamp by default, with the same fields. Clear it for none.
