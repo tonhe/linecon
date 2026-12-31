@@ -15382,6 +15382,27 @@ fn tab_window_move_keeps_file_browser_and_transfer() {
     assert!(h.query_by_label("Cancel transfer").is_some());
 }
 
+/// A warning about a half-uploaded file moves with its tab too.
+#[test]
+fn tab_window_move_keeps_the_incomplete_upload_warning() {
+    use crate::sftp_pane::SftpPane;
+    let mut app = two_tabs();
+    app.demo_files(SftpPane::demo("/home/netops", Vec::new()));
+    let state = app.focused_files_for_test().unwrap().state.clone();
+    state.lock().unwrap().incomplete = vec![(
+        "/home/netops/fw.bin".into(),
+        "fw.bin on the device is now incomplete".into(),
+    )];
+    let mut h = harness(app);
+    h.run_steps(3);
+    tear_off_by_menu(&mut h, "bravo");
+    assert_eq!(h.state().front_window_for_test(), 1);
+    assert!(h
+        .query_by_label("fw.bin on the device is now incomplete")
+        .is_some());
+    assert!(h.query_by_label("Dismiss").is_some());
+}
+
 /// The agent access chosen for a pane does not change when its tab moves.
 #[test]
 fn tab_window_move_keeps_agent_access() {
@@ -27729,6 +27750,95 @@ fn the_selected_file_is_on_screen_in_a_short_window() {
         h.key_press(egui::Key::End);
         h.run_steps(20);
         on_screen(&h, "file-29.bin");
+    }
+}
+
+/// A transfer on a slow link stops only when the current block is through, so the button has
+/// to say at once that the cancel was taken.
+#[test]
+fn cancel_transfer_shows_at_once_that_it_was_asked() {
+    let mut h = files_harness();
+    let pane = crate::sftp_pane::SftpPane::demo("/home/netops", Vec::new());
+    pane.state.lock().unwrap().progress = Some(crate::sftp_pane::Progress {
+        name: "image.bin".into(),
+        done: 10,
+        total: Some(100),
+        upload: true,
+        started: None,
+    });
+    h.state_mut().demo_files(pane);
+    h.run_steps(3);
+    h.get_by_label("Cancel transfer").click();
+    h.run_steps(3);
+    assert!(h.query_by_label("Cancel transfer").is_none());
+    assert!(h.query_by_label("Cancelling...").is_some());
+}
+
+/// Cancelling a transfer from the keyboard, or having it end under the focused button, does
+/// not give the keyboard to the device.
+#[test]
+fn cancel_transfer_from_the_keyboard_never_reaches_the_device() {
+    for size in FILE_PANEL_SIZES {
+        for (press, lost) in [
+            (Some(egui::Key::Space), false),
+            (Some(egui::Key::Enter), false),
+            (Some(egui::Key::Space), true),
+            (None, false),
+            (None, true),
+        ] {
+            let what = format!("{size} {press:?} lost={lost}");
+            let mut h = long_listing(size);
+            let state = h.state().focused_files_for_test().unwrap().state.clone();
+            state.lock().unwrap().progress = Some(crate::sftp_pane::Progress {
+                name: "image.bin".into(),
+                done: 10,
+                total: Some(100),
+                ..Default::default()
+            });
+            h.run_steps(4);
+            h.get_by_label("Cancel transfer").focus();
+            h.run_steps(3);
+            if let Some(key) = press {
+                h.key_press(key);
+                for _ in 0..4 {
+                    h.run_steps(1);
+                    h.event(egui::Event::Text("y".into()));
+                }
+                h.key_press(egui::Key::Space);
+                h.run_steps(2);
+                h.key_press(egui::Key::Enter);
+                h.run_steps(3);
+                assert_eq!(h.state().focused_sent_for_test(), b"", "{what}: during");
+                // A warning that comes above the button leaves the keyboard on it.
+                state.lock().unwrap().incomplete =
+                    vec![("/home/netops/fw.bin".into(), "fw.bin is incomplete".into())];
+                h.run_steps(3);
+                assert!(h.get_by_label("Cancelling...").is_focused(), "{what}");
+            }
+            {
+                let mut s = state.lock().unwrap();
+                s.progress = None;
+                if lost {
+                    s.connected = false;
+                    s.error = Some("The connection was lost: gone".to_string());
+                }
+            }
+            for _ in 0..4 {
+                h.run_steps(1);
+                h.event(egui::Event::Text("y".into()));
+            }
+            // With the connection gone there is no list, so "Try again" has the keyboard.
+            let holds = if lost { "Try again" } else { "File list" };
+            if !lost {
+                h.key_press(egui::Key::ArrowDown);
+            }
+            h.run_steps(4);
+            assert_eq!(h.state().focused_sent_for_test(), b"", "{what}: after");
+            assert!(
+                h.get_by_label(holds).is_focused(),
+                "{what}: {holds} does not have the keyboard"
+            );
+        }
     }
 }
 
