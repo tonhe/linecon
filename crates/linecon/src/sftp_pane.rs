@@ -10,7 +10,7 @@ use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use linecon_engine::settings::Settings;
-use linecon_engine::sftp::{self, Auth, DirEntry, Sftp};
+use linecon_engine::sftp::{self, printable, Auth, DirEntry, Sftp};
 use linecon_engine::{HostKeyPrompt, HostKeyVerdict, Prompt};
 
 use zeroize::Zeroizing;
@@ -552,7 +552,7 @@ impl SftpPane {
             }),
             None => {
                 self.state.lock().unwrap().error =
-                    Some(format!("Refused an unsafe file name: {name}"));
+                    Some(format!("Refused an unsafe file name: {}", printable(name)));
             }
         }
     }
@@ -568,7 +568,7 @@ impl SftpPane {
             }),
             None => {
                 self.state.lock().unwrap().error =
-                    Some(format!("Refused an unsafe file name: {name}"));
+                    Some(format!("Refused an unsafe file name: {}", printable(name)));
             }
         }
     }
@@ -937,10 +937,10 @@ pub fn human_size(bytes: u64) -> String {
 }
 
 fn last_name(path: &Path) -> String {
-    path.file_name().map_or_else(
-        || path.display().to_string(),
-        |n| n.to_string_lossy().into_owned(),
-    )
+    let name = path
+        .file_name()
+        .map_or_else(|| path.to_string_lossy(), |n| n.to_string_lossy());
+    printable(&name).into_owned()
 }
 
 /// "Saved name (25.0 MB) to Downloads": names, not paths, and a size a person can read.
@@ -958,7 +958,7 @@ fn saved_folder_notice(local: &Path, count: usize) -> String {
 
 fn uploaded_notice(remote: &str, size: u64) -> String {
     let name = remote.rsplit('/').next().unwrap_or(remote);
-    format!("Uploaded {name} ({})", human_size(size))
+    format!("Uploaded {} ({})", printable(name), human_size(size))
 }
 
 fn finish(state: &Mutex<State>, repaint: &Repaint) {
@@ -1087,9 +1087,14 @@ fn download_folder(
             repaint,
             Some(label),
         )
-        .map_err(|e| io::Error::new(e.kind(), format!("{path}: {e}")))?;
+        .map_err(|e| file_error(path, &e))?;
     }
     Ok((local, count))
+}
+
+/// Says which file of a folder download failed, keeping the kind so a cancel stays one.
+fn file_error(path: &str, e: &io::Error) -> io::Error {
+    io::Error::new(e.kind(), format!("{}: {e}", printable(path)))
 }
 
 /// One thing to fetch from a folder.
@@ -1118,7 +1123,7 @@ fn plan_children(dest: &Path, entries: &[DirEntry]) -> io::Result<Vec<TreeItem>>
         let Some(local) = safe_local_name(&entry.name).filter(|_| !unsafe_name) else {
             return Err(io::Error::new(
                 io::ErrorKind::InvalidInput,
-                format!("Refused an unsafe file name: {}", entry.name),
+                format!("Refused an unsafe file name: {}", printable(&entry.name)),
             ));
         };
         let local = numbered_unless_taken(&local, &mut taken);
@@ -1209,16 +1214,27 @@ pub fn shown_date(secs: u32) -> String {
 
 /// The name as a row shows it: folders end in a slash, so colour is not the only mark.
 pub fn shown_name(entry: &DirEntry) -> String {
+    let name = printable(&entry.name);
     if entry.attrs.is_dir() {
-        format!("{}/", entry.name)
+        format!("{name}/")
     } else {
-        entry.name.clone()
+        name.into_owned()
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_name_with_a_new_line_stays_on_one_line_in_download_messages() {
+        let e = file_error("/tmp/a\nb", &io::Error::from(io::ErrorKind::Interrupted));
+        assert!(e.to_string().starts_with("/tmp/a\\nb: "), "{e}");
+        assert_eq!(e.kind(), io::ErrorKind::Interrupted);
+        let local = Path::new("/home/netops/a\nb/c\nd.bin");
+        assert_eq!(saved_notice(local, 1), "Saved c\\nd.bin (1 B) to a\\nb");
+        assert_eq!(saved_folder_notice(local, 1), "Saved 1 file to c\\nd.bin");
+    }
 
     #[test]
     fn progress_text_gives_total_percent_speed_and_time_left() {
