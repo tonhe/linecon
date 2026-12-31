@@ -9,12 +9,14 @@ use std::sync::atomic::{AtomicBool, AtomicU16, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
+use linecon_config::LogRotate;
 use linecon_engine::algorithms::AlgorithmPolicy;
 use linecon_engine::settings::{JumpHost, Settings};
 use linecon_engine::HostKeyVerdict;
 use zeroize::Zeroizing;
 
 use crate::pane::{Pane, PaneSpec, Pending, Status};
+use crate::session_log::{LogFields, LogOptions};
 use crate::test_ssh_server::server_that_gives_no_exit_status;
 use crate::test_sshd::{sshd_ports, start_sshd};
 
@@ -261,6 +263,14 @@ struct Tab(std::cell::RefCell<Pane>);
 
 impl Tab {
     fn open(settings: Settings, password: Option<&'static str>) -> Tab {
+        Tab::open_with_log(settings, password, None)
+    }
+
+    fn open_with_log(
+        settings: Settings,
+        password: Option<&'static str>,
+        log: Option<LogOptions>,
+    ) -> Tab {
         let spec = PaneSpec {
             cert_store: None,
             key_passphrase: None,
@@ -269,8 +279,8 @@ impl Tab {
             session_id: None,
             settings,
             policy: AlgorithmPolicy::modern(),
-            log: None,
-            log_at_start: false,
+            log_at_start: log.is_some(),
+            log,
             scrollback: 1000,
             encoding: linecon_config::Encoding::Utf8,
             copy_on_select: true,
@@ -369,6 +379,64 @@ fn an_ssh_connection_that_is_cut_logs_in_again() {
     // Each drop counts, not only the first.
     server.line.state.cut();
     tab.wait_for_login(&server.line, 3);
+}
+
+/// With a fixed file name that is replaced each time, connecting again by itself used to empty
+/// the log of the connection that dropped.
+#[test]
+fn a_log_that_replaces_keeps_what_came_before_a_drop() {
+    let Some(server) = Server::start("log", SHELL) else {
+        return;
+    };
+    let options = LogOptions {
+        dir: server.dir.join("logs"),
+        name: "same".into(),
+        append: false,
+        raw: false,
+        line_prefix: String::new(),
+        on_connect: String::new(),
+        on_disconnect: String::new(),
+        rotate: LogRotate::Never,
+        max_mb: 0,
+        fields: LogFields::default(),
+    };
+    let file = options.dir.join("same.log");
+    let tab = Tab::open_with_log(server.settings(), None, Some(options));
+    let logged = || std::fs::read_to_string(&file).unwrap_or_default();
+    let say = |text: &str| {
+        tab.0.borrow().send(format!("{text}\r").as_bytes());
+        tab.run_until("not logged", || logged().contains(text));
+    };
+    tab.wait_for_login(&server.line, 1);
+    say("first");
+    server.line.state.cut();
+    tab.wait_for_login(&server.line, 2);
+    say("second");
+    assert!(logged().contains("first"), "{:?}", logged());
+
+    // Attempts that fail leave it alone too.
+    server.line.set_down(true);
+    server.line.state.cut();
+    tab.run_until(
+        "not refused",
+        || matches!(tab.status(), Status::Closed { reason: Some(r) } if r.contains("refused")),
+    );
+    server.line.set_down(false);
+    tab.wait_for_login(&server.line, 3);
+    say("third");
+    let text = logged();
+    let at = ["first", "second", "third"].map(|t| text.find(t));
+    assert!(at.is_sorted() && at[0].is_some(), "{text:?}");
+
+    // Connecting again by hand starts over, as the setting says.
+    tab.0.borrow_mut().connect();
+    tab.wait_for_login(&server.line, 4);
+    say("fourth");
+    assert!(!logged().contains("third"), "{:?}", logged());
+    assert_eq!(
+        std::fs::read_dir(file.parent().unwrap()).unwrap().count(),
+        1
+    );
 }
 
 /// More than the engine reads in one go (20480 bytes) and less than in two, so that it reads

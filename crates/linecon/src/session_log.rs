@@ -433,6 +433,46 @@ impl SessionLog {
         Ok(log)
     }
 
+    /// Goes on with a log that has ended, so what a dropped connection left is kept even when
+    /// logs replace. A name that has moved on since, such as the next day's, is opened as usual.
+    pub fn continue_at(options: LogOptions, at: OffsetDateTime, last: &Ended) -> io::Result<Self> {
+        if options.append || log_path(&options, at) != last.named {
+            return Self::create_at(options, at);
+        }
+        let file = match InUse::claim(&last.path, false) {
+            Some(in_use) => OpenFile::new(&last.path, true, Some(in_use))?,
+            None => open_numbered(&last.named, false)?,
+        };
+        let mut in_use: Vec<_> = file.in_use.into_iter().collect();
+        // Its earlier files are its own again, as far as no other log has taken them.
+        in_use.extend(last.files.iter().filter_map(|f| InUse::claim(f, false)));
+        let mut log = Self {
+            options,
+            named: last.named.clone(),
+            path: file.path,
+            out: file.out,
+            in_use,
+            opened: last.opened,
+            size: file.size,
+            at_line_start: true,
+            cleaner: Cleaner::default(),
+        };
+        log.rotate_if_due(at)?;
+        let text = log.options.on_connect.clone();
+        log.note(&text, at)?;
+        Ok(log)
+    }
+
+    /// What `continue_at` needs once this log is over.
+    pub fn ended(&self) -> Ended {
+        Ended {
+            named: self.named.clone(),
+            path: self.path.clone(),
+            files: self.in_use.iter().map(|f| PathBuf::from(&f.0)).collect(),
+            opened: self.opened,
+        }
+    }
+
     pub fn path(&self) -> &Path {
         &self.path
     }
@@ -587,6 +627,17 @@ impl SessionLog {
         self.out.flush()?;
         Ok(self.path)
     }
+}
+
+/// Where a log that is over had got to.
+pub struct Ended {
+    /// The name before any number was added.
+    named: PathBuf,
+    /// The file it wrote last.
+    path: PathBuf,
+    /// Every file it had claimed.
+    files: Vec<PathBuf>,
+    opened: OffsetDateTime,
 }
 
 /// Who is writing to a file.
@@ -1135,6 +1186,80 @@ mod tests {
         assert_eq!(other.finish_at(hour(24)).unwrap(), dir.join("10-2.log"));
         log.finish_at(hour(24)).unwrap();
         assert_eq!(read("10.log"), "hour 24\n");
+        fs::remove_dir_all(dir).unwrap();
+    }
+
+    /// Ends a log and says where it had got to.
+    fn end(log: SessionLog, at: OffsetDateTime) -> Ended {
+        let ended = log.ended();
+        log.finish_at(at).unwrap();
+        ended
+    }
+
+    #[test]
+    fn logs_that_go_on_after_a_drop_each_keep_their_own_files() {
+        let dir = temp("go-on");
+        let mut o = options(&dir);
+        o.name = "fixed".into();
+        o.line_prefix = String::new();
+        o.append = false;
+        o.rotate = LogRotate::Daily;
+        let start = time::macros::datetime!(2026-11-26 10:00:00 UTC);
+        let day = |n: i64| start + time::Duration::days(n);
+        let read = |name: &str| fs::read_to_string(dir.join(name)).unwrap();
+        let mut first = SessionLog::create_at(o.clone(), day(0)).unwrap();
+        let mut second = SessionLog::create_at(o.clone(), day(0)).unwrap();
+        first.write_at(b"first\n", day(0)).unwrap();
+        second.write_at(b"second\n", day(0)).unwrap();
+        let (first, second) = (end(first, day(0)), end(second, day(0)));
+
+        // Whichever comes back first, each goes on in its own file.
+        let mut second = SessionLog::continue_at(o.clone(), day(0), &second).unwrap();
+        let mut first = SessionLog::continue_at(o.clone(), day(0), &first).unwrap();
+        first.write_at(b"first again\n", day(0)).unwrap();
+        second.write_at(b"second again\n", day(0)).unwrap();
+        end(second, day(0));
+        assert_eq!(read("fixed-2.log"), "second\nsecond again\n");
+
+        // Back the next day, it moves on as it would have without the drop.
+        let first = end(first, day(0));
+        let mut first = SessionLog::continue_at(o.clone(), day(1), &first).unwrap();
+        first.write_at(b"next day\n", day(1)).unwrap();
+        let first = end(first, day(1));
+        assert_eq!(read("fixed.log"), "first\nfirst again\n");
+        assert_eq!(read("fixed-3.log"), "next day\n");
+
+        // Its earlier files are safe from other logs again once it goes on.
+        let first = SessionLog::continue_at(o.clone(), day(1), &first).unwrap();
+        let other = SessionLog::create_at(o.clone(), day(1)).unwrap();
+        assert_eq!(end(other, day(1)).path, dir.join("fixed-4.log"));
+        assert_eq!(read("fixed.log"), "first\nfirst again\n");
+        let first = end(first, day(1));
+
+        // Another log has its file now, so it gets a new one.
+        let mut o3 = o.clone();
+        o3.name = "fixed-3".into();
+        let other = SessionLog::create_at(o3, day(1)).unwrap();
+        let first = SessionLog::continue_at(o, day(1), &first).unwrap();
+        assert_eq!(first.path(), dir.join("fixed-5.log"));
+        assert_eq!(read("fixed.log"), "first\nfirst again\n");
+        drop((first, other));
+        fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn a_log_that_goes_on_takes_the_name_the_day_gives() {
+        let dir = temp("go-on-name");
+        let mut o = options(&dir);
+        o.name = "%D".into();
+        o.line_prefix = String::new();
+        o.append = false;
+        let start = time::macros::datetime!(2026-11-26 10:00:00 UTC);
+        let next = start + time::Duration::days(1);
+        let log = end(SessionLog::create_at(o.clone(), start).unwrap(), start);
+        let log = SessionLog::continue_at(o, next, &log).unwrap();
+        assert_eq!(log.path(), dir.join("27.log"));
+        drop(log);
         fs::remove_dir_all(dir).unwrap();
     }
 
