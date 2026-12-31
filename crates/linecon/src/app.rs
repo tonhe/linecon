@@ -748,6 +748,9 @@ pub struct App {
     /// Passphrase being typed, with the session to open once it is settled.
     unlock: Option<Unlock>,
     change_passphrase: Option<overlays::ChangePassphrase>,
+    /// The passphrase is to be changed once it's known whether there is one.
+    change_passphrase_asked:
+        Option<std::sync::mpsc::Receiver<Result<bool, linecon_config::secrets::SecretError>>>,
     /// The login a Delete is waiting on an answer for.
     delete_login_ask: Option<Id>,
     /// A typed password that closing the settings sheet would drop: the login it is for, and
@@ -1509,6 +1512,7 @@ impl App {
             agent_starting: None,
             unlock: None,
             change_passphrase: None,
+            change_passphrase_asked: None,
             delete_login_ask: None,
             unsaved_password_ask: None,
             known_hosts,
@@ -1740,6 +1744,7 @@ impl App {
     /// Takes in how the newest save went.
     fn check_saved(&mut self) {
         self.check_secrets();
+        self.check_change_passphrase();
         match self.saver.take_finished() {
             Some(Ok(())) => self.save_recovered(),
             Some(Err(e)) => self.save_failed(e),
