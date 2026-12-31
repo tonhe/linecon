@@ -450,3 +450,4 @@
 - Tab walks the search bar from the field rightwards, and Esc closes it from any of its controls (#828).
 - The current search match stays highlighted on its own text while output scrolls (#947).
 - On macOS, every window that can be resized says it can go full screen as soon as it is created. Without that, AppKit was seen changing its own answer while it drew the title bar (#699).
+- In a small window, long warnings and errors in the file browser scroll instead of pushing the buttons out of the panel (#888).
