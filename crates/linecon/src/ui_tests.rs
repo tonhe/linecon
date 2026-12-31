@@ -27842,6 +27842,37 @@ fn cancel_transfer_from_the_keyboard_never_reaches_the_device() {
     }
 }
 
+/// Nothing is drawn over the words on the transfer's progress bar.
+#[test]
+fn nothing_is_drawn_over_the_transfer_progress_text() {
+    for total in [Some(100), None] {
+        let mut h = files_harness();
+        let pane = crate::sftp_pane::SftpPane::demo("/home/netops", Vec::new());
+        pane.state.lock().unwrap().progress = Some(crate::sftp_pane::Progress {
+            name: "image.bin".into(),
+            done: 36,
+            total,
+            upload: true,
+            started: None,
+        });
+        h.state_mut().demo_files(pane);
+        h.run_steps(3);
+        let bar = h
+            .get_by_role(egui::accesskit::Role::ProgressIndicator)
+            .rect();
+        // The bar's moving arc is a line drawn inside it.
+        for clipped in &h.output().shapes {
+            if let egui::Shape::Path(path) = &clipped.shape {
+                let drawn = path.visual_bounding_rect();
+                assert!(
+                    !bar.contains(drawn.center()),
+                    "{total:?}: {drawn:?} in {bar:?}"
+                );
+            }
+        }
+    }
+}
+
 /// A file on a drive that has stopped answering, stood in for by a named pipe with nobody at
 /// the other end. Opening it waits until `answer`, or gives up so that a test can fail.
 #[cfg(unix)]
