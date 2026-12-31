@@ -66,9 +66,11 @@ impl LineState {
     /// The returned end has to be kept: letting it go would reset the connection.
     fn release_and_cut(&self, bytes: usize) -> TcpStream {
         let mut client = self.open.lock().unwrap()[0].try_clone().unwrap();
-        let held = self.held.lock().unwrap().take().unwrap();
-        client.write_all(&held[..bytes]).unwrap();
+        // Kept locked until the line is cut, or what the server says next would get in between.
+        let mut held = self.held.lock().unwrap();
+        client.write_all(&held.as_ref().unwrap()[..bytes]).unwrap();
         self.cut();
+        *held = None;
         client
     }
 
