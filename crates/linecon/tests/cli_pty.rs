@@ -28,6 +28,14 @@ fn binary() -> std::path::PathBuf {
 }
 const TIMEOUT: Duration = Duration::from_secs(30);
 
+/// The program, kept from connecting to anything but this test's servers. A release build
+/// connects anywhere.
+fn program() -> Command {
+    let mut command = Command::new(binary());
+    command.env(linecon_engine::own_servers::TURN_ON, "1");
+    command
+}
+
 fn docker(args: &[&str]) -> Option<String> {
     let out = Command::new("docker").args(args).output().ok()?;
     out.status
@@ -124,7 +132,7 @@ fn spawn_on_pty(args: &[String], config_home: &Path) -> (std::process::Child, Te
     };
     let stdio = || Stdio::from(follower.try_clone().unwrap());
     let raw_follower = follower.as_raw_fd();
-    let mut command = Command::new(binary());
+    let mut command = program();
     command
         .args(args)
         .env("XDG_CONFIG_HOME", config_home)
@@ -371,7 +379,7 @@ fn a_question_with_no_input_left_does_not_hang() {
         return;
     };
     let config = temp_config("eof");
-    let mut child = Command::new(binary())
+    let mut child = program()
         .args(["ssh", "127.0.0.1", &port.to_string(), "lab", "--legacy"])
         .env("XDG_CONFIG_HOME", &config)
         .env("HOME", &config)
@@ -401,15 +409,27 @@ fn a_negotiation_failure_exits_non_zero() {
 
 #[test]
 fn version_names_the_build_rather_than_a_placeholder() {
-    let out = Command::new(binary()).arg("--version").output().unwrap();
+    let out = program().arg("--version").output().unwrap();
     let text = String::from_utf8_lossy(&out.stdout);
     assert!(text.starts_with("linecon "), "{text}");
     assert!(!text.contains("Unidentified"), "{text}");
     assert!(text.contains("PuTTY "), "{text}");
 }
 
+#[test]
+fn the_program_only_reaches_servers_this_test_started() {
+    if std::env::var_os("LINECON_TEST_BINARY").is_some() {
+        return;
+    }
+    for host in ["127.0.0.1", "192.0.2.1", "sw1.example"] {
+        let (code, err) = stderr_of(&["probe", host, "22"]);
+        assert_eq!(code, Some(1), "{err}");
+        assert!(err.contains("only servers it started"), "{host}: {err}");
+    }
+}
+
 fn stderr_of(args: &[&str]) -> (Option<i32>, String) {
-    let out = Command::new(binary()).args(args).output().unwrap();
+    let out = program().args(args).output().unwrap();
     (
         out.status.code(),
         String::from_utf8_lossy(&out.stderr).into_owned(),
@@ -456,8 +476,8 @@ fn a_port_given_twice_is_refused() {
 
 #[test]
 fn short_h_is_help_like_long_help() {
-    let long = Command::new(binary()).arg("--help").output().unwrap();
-    let short = Command::new(binary()).arg("-h").output().unwrap();
+    let long = program().arg("--help").output().unwrap();
+    let short = program().arg("-h").output().unwrap();
     assert_eq!(short.status.code(), Some(0), "-h should succeed");
     assert_eq!(short.stdout, long.stdout, "-h prints the usage on stdout");
     assert!(short.stderr.is_empty());
@@ -466,7 +486,7 @@ fn short_h_is_help_like_long_help() {
 
 #[test]
 fn the_usage_text_names_open() {
-    let out = Command::new(binary()).arg("--help").output().unwrap();
+    let out = program().arg("--help").output().unwrap();
     let text = String::from_utf8_lossy(&out.stdout);
     assert!(
         text.contains("--open <session name or link>"),
@@ -510,8 +530,8 @@ fn a_wrong_command_says_what_was_wrong_and_points_to_help() {
 
 #[test]
 fn help_as_a_word_prints_the_usage_on_stdout() {
-    let long = Command::new(binary()).arg("--help").output().unwrap();
-    let word = Command::new(binary()).arg("help").output().unwrap();
+    let long = program().arg("--help").output().unwrap();
+    let word = program().arg("help").output().unwrap();
     assert_eq!(word.status.code(), Some(0));
     assert_eq!(word.stdout, long.stdout);
     assert!(word.stderr.is_empty());
@@ -519,7 +539,7 @@ fn help_as_a_word_prints_the_usage_on_stdout() {
 
 #[test]
 fn the_usage_text_lists_the_help_forms() {
-    let out = Command::new(binary()).arg("--help").output().unwrap();
+    let out = program().arg("--help").output().unwrap();
     let text = String::from_utf8_lossy(&out.stdout);
     assert!(text.contains("linecon --help"), "{text}");
 }

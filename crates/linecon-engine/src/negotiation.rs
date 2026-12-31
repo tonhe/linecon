@@ -152,6 +152,10 @@ fn look_up(host: &str, port: u16, timeout: Duration) -> io::Result<std::net::Soc
 
 /// Connects and reads the server's offer without logging in, all within `timeout`.
 pub fn probe(host: &str, port: u16, timeout: Duration) -> io::Result<ServerOffer> {
+    #[cfg(feature = "test-hooks")]
+    if crate::own_servers::refused(host, port) {
+        return Err(crate::own_servers::error(host));
+    }
     let deadline = Instant::now() + timeout;
     let addr = look_up(host, port, timeout)?;
     let left = deadline.saturating_duration_since(Instant::now());

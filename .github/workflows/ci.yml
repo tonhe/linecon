@@ -90,7 +90,7 @@ jobs:
         run: |
           target/release/linecon --version
           if [ "$RUNNER_OS" = Windows ]; then target/release/linecon-cli --version; fi
-      - name: The release binary has no test update hooks
+      - name: The release binary has no test hooks
         if: runner.os == 'Linux'
         run: |
           sh packaging/no-test-feed.sh target/release/linecon

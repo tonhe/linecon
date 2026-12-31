@@ -44,6 +44,7 @@ fn a_copy_started_through_a_winget_link_ignores_the_portable_markers() {
     let run = || {
         let out = Command::new(&link)
             .args(["raw", "127.0.0.1", "1"])
+            .env(linecon_engine::own_servers::TURN_ON, "1")
             .output()
             .unwrap();
         String::from_utf8_lossy(&out.stderr).into_owned()

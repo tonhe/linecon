@@ -65,6 +65,10 @@ type DialResult = Result<Session, linecon_engine::OpenError>;
 type LookupResult = Result<Vec<std::net::IpAddr>, String>;
 
 fn system_look_up(host: &str, port: u16) -> std::io::Result<Vec<std::net::IpAddr>> {
+    #[cfg(test)]
+    if linecon_engine::own_servers::look_up_refused(host) {
+        return Err(linecon_engine::own_servers::error(host));
+    }
     Ok((host, port).to_socket_addrs()?.map(|a| a.ip()).collect())
 }
 

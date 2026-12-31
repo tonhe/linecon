@@ -365,6 +365,12 @@ pub fn connect(host: &str, port: u16, params: &TrustParams) -> Result<Tls, TlsEr
     // A resumed session skips the certificate check, so every connect checks it afresh.
     config.resumption = Resumption::disabled();
 
+    #[cfg(feature = "test-hooks")]
+    if crate::own_servers::refused(host, port) {
+        return Err(TlsError::Failed(
+            crate::own_servers::error(host).to_string(),
+        ));
+    }
     let addr = (host.trim_matches(['[', ']']), port)
         .to_socket_addrs()
         .ok()

@@ -1,7 +1,7 @@
 #!/bin/sh
-# Checks packaging/no-test-feed.sh on made-up files: a program that carries the test feed is
-# refused, bare or inside a .tar.gz or .zip, and a clean one passes. With a program named as
-# the first argument (a real update-test-feed build), checks that it is refused too.
+# Checks packaging/no-test-feed.sh on made-up files: a program that carries the test feed or
+# the test hooks is refused, bare or inside a .tar.gz or .zip, and a clean one passes. With a
+# program named as the first argument (a real update-test-feed build), checks that it is refused too.
 # In each refused case the test build is named last.
 set -u
 check=$(cd "$(dirname "$0")/../.." && pwd)/packaging/no-test-feed.sh
@@ -22,8 +22,9 @@ expect() {
   fi
 }
 
-mkdir "$work/test" "$work/clean"
+mkdir "$work/test" "$work/clean" "$work/hooks"
 printf 'ELF\000\001LINECON_TEST_UPDATE''_FEED\000more' > "$work/test/linecon"
+printf 'ELF\000\001LINECON_TEST_OWN''_SERVERS_ONLY\000more' > "$work/hooks/linecon"
 printf 'ELF\000\001LINECON_RELEASE\000more' > "$work/clean/linecon"
 tar -czf "$work/test.tar.gz" -C "$work/test" linecon
 tar -czf "$work/clean.tar.gz" -C "$work/clean" linecon
@@ -36,6 +37,7 @@ for name in ("test", "clean"):
 PY
 
 expect 1 "$work/test/linecon"
+expect 1 "$work/hooks/linecon"
 expect 1 "$work/test.tar.gz"
 expect 1 "$work/test.zip"
 expect 0 "$work/clean/linecon"
