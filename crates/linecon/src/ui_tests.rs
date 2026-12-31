@@ -2117,8 +2117,8 @@ fn try_again_keeps_the_incomplete_upload_warning() {
     assert!(h.query_by_label(warning).is_none());
 }
 
-/// The connection can fail while Dismiss is held down, and its message comes above the
-/// warning. The click still dismisses.
+/// The connection can fail while Dismiss is held down, and its message is drawn then, below
+/// the warning. The click still dismisses.
 #[test]
 fn dismiss_works_when_the_connection_fails_under_the_press() {
     let mut h = files_harness();
@@ -27622,6 +27622,43 @@ const FILE_PANEL_SIZES: [egui::Vec2; 3] = [
     egui::vec2(560.0, 380.0),
     egui::vec2(420.0, 260.0),
 ];
+
+/// A name on a device may hold a new line or a tab. The list and the questions about it
+/// show those as marks, on one line, and still act on the real name.
+#[test]
+fn a_file_name_with_a_new_line_is_shown_on_one_line() {
+    use crate::sftp_pane::{shown_name, SftpPane};
+    use linecon_engine::sftp::{Attrs, DirEntry};
+    let entry = DirEntry {
+        name: "a\nKeep\tb.bin".to_owned(),
+        attrs: Attrs {
+            size: Some(1),
+            permissions: Some(0o100644),
+            modified: None,
+        },
+    };
+    assert_eq!(shown_name(&entry), "a\\nKeep\\tb.bin");
+
+    let mut h = long_listing(egui::vec2(900.0, 700.0));
+    for ask in ["delete", "replace", "rename"] {
+        let mut pane = SftpPane::demo("/home/netops", vec![entry.clone()]);
+        match ask {
+            "delete" => pane.ask_delete(&entry.name, false),
+            "replace" => pane.ask_overwrite(entry.name.clone().into()),
+            _ => pane.renaming = Some((entry.name.clone(), entry.name.clone())),
+        }
+        h.state_mut().demo_files(pane);
+        h.run_steps(4);
+        // The question's own words: the row carries the name too.
+        let question = match ask {
+            "delete" => "Delete the file \"a\\nKeep\\tb.bin\"",
+            "replace" => "Replace a\\nKeep\\tb.bin",
+            _ => "Rename a\\nKeep\\tb.bin",
+        };
+        assert!(h.query_by_label_contains(question).is_some(), "{ask}");
+        assert!(h.query_by_label("a\\nKeep\\tb.bin").is_some(), "{ask}: row");
+    }
+}
 
 /// Nothing typed at a file browser question or form reaches the device, while it is open
 /// or on the frames it opens and closes, and the list has the keyboard again afterwards

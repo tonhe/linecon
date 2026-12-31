@@ -180,6 +180,7 @@
 - File browser: folders end in a slash, the list has Name, Size and Modified headings (Modified when the panel is wide), the toolbar has Upload and Download, and the close button matches the others (#127).
 - File browser: in a narrow window it stays beside the terminal: its buttons wrap, and in a short window it scrolls as one, with a question or form at the top (#853).
 - File browser: its questions start on the harmless answer and Esc keeps, the list has the keyboard again after a question or form, and nothing typed at one reaches the device (#855).
+- File browser: a new line, a tab or another control character in a file name shows as a mark (`\n`, `\t`), so the list and the questions keep the name on one line. The file keeps its real name.
 - File browser: a cancelled or failed upload removes the half-sent file. If it was replacing a file, that one is kept and the panel says it is incomplete, until dismissed or uploaded whole, through a lost connection and Try again.
 - File browser: if the connection has dropped, or the device stops answering, the next action says the connection was lost and offers Try again.
 - File browser: in a small window the panel narrows (below its usual minimum if it must) so the terminal keeps at least 200 points of width (#224).
