@@ -19660,6 +19660,7 @@ fn ops_login(h: &Harness<'static, App>, ops: Id) -> linecon_config::Identity {
 
 /// Types the vault's passphrase into an open unlock prompt and waits for it to open.
 fn unlock_with_right(h: &mut Harness<'static, App>) {
+    wait_for_the_passphrase_field(h);
     h.get_by_role(egui::accesskit::Role::PasswordInput)
         .type_text("right");
     h.run_steps(2);
@@ -22636,6 +22637,66 @@ fn a_typed_password_says_it_is_not_saved_until_save_password_is_pressed() {
     h.get_by_label("Save password").click();
     h.run_steps(3);
     assert!(h.query_by_label("Not saved yet").is_none());
+}
+
+#[test]
+fn a_password_that_is_slow_to_save_says_so_until_it_is_saved() {
+    let (mut h, _ops, store, key, _) = stall_harness(false, false);
+    store.shut("set", &key);
+    h.get_by_role(egui::accesskit::Role::PasswordInput)
+        .scroll_to_me();
+    h.run_steps(3);
+    h.get_by_role(egui::accesskit::Role::PasswordInput).click();
+    h.get_by_role(egui::accesskit::Role::PasswordInput)
+        .type_text("hunter2");
+    h.run_steps(3);
+    h.get_by_label("Save password").click();
+    h.run_steps(3);
+    store.wait_until_stuck();
+    h.run_steps(3);
+    assert!(
+        h.query_by_label_contains("Saving in ").is_some(),
+        "nothing says the password is being saved"
+    );
+    assert!(
+        h.query_by_label("Save password").is_none(),
+        "the password is asked for again"
+    );
+    let forget = h.get_by_label("Forget").rect();
+    store.assert_still_stuck();
+
+    store.open();
+    step_until(&mut h, "never said the password was saved", |h| {
+        h.query_by_label_contains("Saved in ").is_some()
+    });
+    assert!(h.query_by_label_contains("Saving in ").is_none());
+    let after = h.get_by_label("Forget").rect();
+    assert_eq!(forget.top(), after.top(), "the row moved");
+    assert_eq!(store.value(&key).as_deref(), Some("hunter2"));
+}
+
+#[test]
+fn forget_while_a_password_is_being_saved_leaves_none_behind() {
+    let (mut h, ops, store, key, _) = stall_harness(false, false);
+    store.shut("set", &key);
+    h.state_mut().save_password_for_test(ops, "hunter2");
+    store.wait_until_stuck();
+    h.run_steps(3);
+    h.get_by_label("Forget").scroll_to_me();
+    h.run_steps(3);
+    h.get_by_label("Forget").click();
+    h.run_steps(3);
+    assert!(h.query_by_label("Forget").is_none());
+    assert!(h.query_by_label_contains("Saving in ").is_none());
+
+    store.open();
+    step_until(&mut h, "both are done", |h| {
+        !h.state().secrets_busy_for_test()
+    });
+    h.run_steps(3);
+    assert_eq!(store.value(&key), None);
+    assert!(!ops_login(&h, ops).has_password);
+    assert!(h.query_by_label("Save password").is_some());
 }
 
 fn typed_password_form() -> Harness<'static, App> {
@@ -28262,6 +28323,76 @@ fn stall_harness(
     h.state_mut().use_vault(Box::new(store.clone()));
     h.state_mut().save_secrets_in_background();
     (h, ops, store, password_key, phrase_key)
+}
+
+/// The keyboard stays on the password's line while it is saved and once it has been.
+#[test]
+fn a_password_saved_in_the_background_keeps_the_keyboard_on_its_line() {
+    for held in [false, true] {
+        let (mut h, ops, store, key, _) = stall_harness(false, false);
+        store.shut("set", &key);
+        h.get_by_role(egui::accesskit::Role::PasswordInput)
+            .scroll_to_me();
+        h.run_steps(3);
+        h.get_by_role(egui::accesskit::Role::PasswordInput).focus();
+        h.get_by_role(egui::accesskit::Role::PasswordInput)
+            .type_text("hunter2");
+        h.run_steps(3);
+        if held {
+            enter_event(&mut h, true);
+        } else {
+            press_with(&mut h, egui::Modifiers::NONE, egui::Key::Enter);
+        }
+        store.wait_until_stuck();
+        h.run_steps(2);
+        // The line already shows the button while the password is on its way.
+        assert_eq!(focused_name(&h), "Forget");
+        if held {
+            for _ in 0..8 {
+                enter_event(&mut h, true);
+            }
+            assert_eq!(focused_name(&h), "Forget");
+        }
+        store.open();
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(20);
+        while !ops_login(&h, ops).has_password {
+            assert!(std::time::Instant::now() < deadline, "never saved");
+            if held {
+                enter_event(&mut h, true);
+            } else {
+                h.step();
+            }
+        }
+        if held {
+            hold_enter(&mut h);
+        }
+        h.run_steps(4);
+        assert_eq!(store.value(&key).as_deref(), Some("hunter2"));
+        assert_eq!(focused_name(&h), "Forget", "held: {held}");
+    }
+}
+
+/// Forgetting one that first had to be unlocked finishes later too.
+#[test]
+fn forgetting_in_the_background_after_an_unlock_keeps_the_keyboard() {
+    use crate::session_log::gate;
+    for (button, after) in [
+        ("Forget", "Password"),
+        ("Forget passphrase", "Use SSH agent"),
+    ] {
+        let (mut h, _) = login_form_harness(true, true, true);
+        h.state_mut().save_secrets_in_background();
+        // The unlock box asks for the passphrase only once the drive has answered.
+        let slow = std::time::Duration::from_millis(300);
+        let _look = gate::slow(&h.state().secrets_file_for_test(), gate::Step::Look, slow);
+        press_button_by_keyboard(&mut h, button);
+        unlock_with_right(&mut h);
+        step_until(&mut h, "it is forgotten", |h| {
+            !h.state().secrets_busy_for_test() && h.query_by_label(button).is_none()
+        });
+        h.run_steps(4);
+        assert_eq!(focused_name(&h), after, "after {button}");
+    }
 }
 
 #[test]

@@ -3388,8 +3388,10 @@ impl App {
             let key_gone =
                 secret_changed_under_keyboard(ui, key_place, identity.has_key_passphrase);
             let password_place = ("password", id);
+            let saving = self.secrets.saving(&identity.secret_key());
+            let password_shown = identity.has_password || saving;
             let password_changed =
-                secret_changed_under_keyboard(ui, password_place, identity.has_password);
+                secret_changed_under_keyboard(ui, password_place, password_shown);
             let mut forget_key = false;
             if identity.has_key_passphrase {
                 ui.horizontal(|ui| {
@@ -3422,10 +3424,14 @@ impl App {
                 .label(RichText::new("Password").size(12.0).color(chrome.muted))
                 .id;
             let mut forget = false;
-            if identity.has_password {
+            if password_shown {
                 ui.horizontal(|ui| {
                     let location = self.vault.lock().unwrap().location();
-                    ui.label(RichText::new(format!("Saved in {location}")).color(chrome.success));
+                    ui.label(if identity.has_password {
+                        RichText::new(format!("Saved in {location}")).color(chrome.success)
+                    } else {
+                        RichText::new(format!("Saving in {location}…")).color(chrome.muted)
+                    });
                     let wanted = password_changed || focus == Some(SecretLine::Password);
                     let button = add_with_focus(ui, ("forget password", id), wanted, |ui| {
                         ui.button("Forget")

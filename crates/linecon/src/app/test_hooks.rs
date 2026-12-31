@@ -170,6 +170,10 @@ impl App {
         self.location.config_file()
     }
 
+    pub fn secrets_file_for_test(&self) -> std::path::PathBuf {
+        self.location.secrets_file()
+    }
+
     pub fn imported_passwords_busy(&self) -> bool {
         let state = &self.imported_passwords;
         state.running > 0 || state.saving > 0 || !state.ready.is_empty()
