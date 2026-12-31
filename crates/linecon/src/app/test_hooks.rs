@@ -25,7 +25,9 @@ impl App {
     /// Like `add_demo_tab`, for a session of the given kind: "ssh", "telnet", "raw" or "serial".
     pub fn add_demo_tab_of_kind(&mut self, kind: &str) {
         let settings = match kind {
-            "ssh" => Settings::ssh("demo", 22, "admin"),
+            // An address nothing listens on: a test that connects must not reach a real server
+            // that happens to be called "demo".
+            "ssh" => Settings::ssh("127.0.0.1", 1, "admin"),
             "telnet" => Settings::telnet("demo", 23),
             "telnets" | "telnets-live" => Settings::telnets("demo", 992),
             "serial" => Settings::serial("COM1", 9600),

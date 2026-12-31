@@ -674,7 +674,7 @@ fn saved_password_logs_in_without_asking() {
         .unwrap()
         .parse()
         .unwrap();
-    std::thread::sleep(Duration::from_secs(1));
+    wait_for_ssh(port);
 
     let mut config = linecon_config::Config::default();
     let who = config.add_identity("lab", "lab");
@@ -1092,7 +1092,7 @@ fn legacy_toggle_reaches_an_ssh1_only_device() {
         .unwrap()
         .parse()
         .unwrap();
-    std::thread::sleep(Duration::from_secs(1));
+    wait_for_ssh(port);
 
     let mut config = linecon_config::Config::default();
     config.settings.legacy_algorithms = Some(true);
@@ -1668,7 +1668,7 @@ impl FilesServer {
             .unwrap()
             .parse()
             .unwrap();
-        std::thread::sleep(std::time::Duration::from_secs(1));
+        wait_for_ssh(server.port);
         Some(server)
     }
 
@@ -1788,32 +1788,6 @@ fn file_browser_moves_files_against_the_legacy_server() {
     assert!(std::fs::read(downloads.join("config (1).bin")).unwrap() == content);
     assert!(!downloads.join("config.bin.part").exists());
 
-    // Asked for twice before the first has started, both are kept.
-    let both = dir.join("both");
-    std::fs::create_dir_all(&both).unwrap();
-    pane.download("config.bin", &both);
-    pane.download("config.bin", &both);
-    // The browser shows as idle between the two, so wait for what comes after them.
-    pane.mkdir("after");
-    let mut patience = crate::test_wait::Patience::new(std::time::Duration::from_secs(30));
-    while !pane
-        .state
-        .lock()
-        .unwrap()
-        .entries
-        .iter()
-        .any(|e| e.name == "after")
-    {
-        assert!(patience.left(), "the downloads never finished");
-        std::thread::sleep(std::time::Duration::from_millis(20));
-    }
-    wait_idle(&mut pane);
-    assert!(std::fs::read(both.join("config.bin")).unwrap() == content);
-    assert!(
-        both.join("config (1).bin").exists(),
-        "the second download replaced the first"
-    );
-
     // A folder with a file and a nested folder with a file comes down whole.
     pane.mkdir("tree");
     wait_idle(&mut pane);
@@ -1846,6 +1820,35 @@ fn file_browser_moves_files_against_the_legacy_server() {
     pane.delete("config.bin", false);
     wait_idle(&mut pane);
     assert!(!pane.would_overwrite(&local));
+
+    // Asked for twice before the first has started, both are kept. This comes last: the
+    // browser shows as idle after each of the three, so a later wait could end on one of
+    // these instead.
+    pane.list("/home/lab/tree");
+    wait_idle(&mut pane);
+    let both = dir.join("both");
+    std::fs::create_dir_all(&both).unwrap();
+    pane.download("config.bin", &both);
+    pane.download("config.bin", &both);
+    // Not a wait for idle, for the same reason: wait for what comes after them.
+    pane.mkdir("after");
+    let mut patience = crate::test_wait::Patience::new(std::time::Duration::from_secs(30));
+    while !pane
+        .state
+        .lock()
+        .unwrap()
+        .entries
+        .iter()
+        .any(|e| e.name == "after")
+    {
+        assert!(patience.left(), "the downloads never finished");
+        std::thread::sleep(std::time::Duration::from_millis(20));
+    }
+    assert!(std::fs::read(both.join("config.bin")).unwrap() == content);
+    assert!(
+        both.join("config (1).bin").exists(),
+        "the second download replaced the first"
+    );
     std::fs::remove_dir_all(dir).unwrap();
 }
 
@@ -1869,6 +1872,27 @@ impl LabContainer {
         ])
         .unwrap();
         std::thread::sleep(std::time::Duration::from_secs(1));
+    }
+}
+
+/// Waits until the container's SSH server answers. Docker opens the port before the
+/// server behind it is listening, so being able to connect is not enough.
+fn wait_for_ssh(port: u16) {
+    use std::io::Read;
+    let answers = || {
+        let mut said = [0; 4];
+        let mut server = std::net::TcpStream::connect(("127.0.0.1", port))?;
+        server.set_read_timeout(Some(std::time::Duration::from_secs(1)))?;
+        server.read_exact(&mut said)?;
+        std::io::Result::Ok(said == *b"SSH-")
+    };
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(60);
+    while !answers().unwrap_or(false) {
+        assert!(
+            std::time::Instant::now() < deadline,
+            "the SSH server never answered"
+        );
+        std::thread::sleep(std::time::Duration::from_millis(20));
     }
 }
 
@@ -1919,7 +1943,6 @@ fn wait_idle(pane: &mut crate::sftp_pane::SftpPane) -> (bool, Option<String>) {
 fn live_file_browser(label: &str) -> Option<(LabContainer, crate::sftp_pane::SftpPane)> {
     use crate::sftp_pane::SftpPane;
     use std::sync::Arc;
-    use std::time::Duration;
     use zeroize::Zeroizing;
 
     let context = concat!(
@@ -1957,7 +1980,7 @@ fn live_file_browser(label: &str) -> Option<(LabContainer, crate::sftp_pane::Sft
         .unwrap()
         .parse()
         .unwrap();
-    std::thread::sleep(Duration::from_secs(1));
+    wait_for_ssh(port);
 
     let mut settings = linecon_engine::settings::Settings::ssh("127.0.0.1", port, "lab");
     settings.algorithms(&AlgorithmPolicy::legacy());
@@ -7561,7 +7584,7 @@ fn the_trust_setting_only_covers_new_hosts() {
         .unwrap()
         .parse()
         .unwrap();
-    std::thread::sleep(Duration::from_secs(1));
+    wait_for_ssh(port);
 
     let store = Arc::new(Store::default());
     linecon_engine::set_hostkey_store(store.clone());
@@ -11410,7 +11433,7 @@ fn a_key_passphrase_is_never_sent_as_a_password() {
                 .ok()
         })
         .expect("the container's port");
-    std::thread::sleep(Duration::from_secs(1));
+    wait_for_ssh(port);
 
     // The key is not one the server knows, so it refuses it and offers a password instead.
     let mut config = linecon_config::Config::default();
@@ -11563,7 +11586,7 @@ fn a_second_tab_on_the_same_key_does_not_ask_again() {
     let port: u16 = docker(&["port", &name, "2201"])
         .and_then(|out| out.lines().next()?.rsplit(':').next()?.trim().parse().ok())
         .expect("the container's port");
-    std::thread::sleep(Duration::from_secs(1));
+    wait_for_ssh(port);
 
     let mut config = linecon_config::Config::default();
     let who = config.add_identity("lab", "lab");
@@ -11782,7 +11805,7 @@ fn a_saved_key_passphrase_connects_without_asking() {
     let port: u16 = docker(&["port", &name, "2201"])
         .and_then(|out| out.lines().next()?.rsplit(':').next()?.trim().parse().ok())
         .expect("the container's port");
-    std::thread::sleep(Duration::from_secs(1));
+    wait_for_ssh(port);
 
     let mut config = linecon_config::Config::default();
     let who = config.add_identity("lab", "lab");
