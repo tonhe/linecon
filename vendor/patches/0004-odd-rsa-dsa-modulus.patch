@@ -1,0 +1,80 @@
+RSA and DSA: check low modulus bits are 1 in public keys.
+
+This prevents a run-time assertion failure if someone sends an even
+RSA modulus or DSA large prime and it gets as far as the Montgomery
+multiplication setup (which requires an odd modulus). The connection
+will still fail, but with a better error message.
+
+This is PuTTY's own commit 42d3140a55e2776cbbf2da73a50cfe2aaaecb647.
+
+diff --git a/crypto/dsa.c b/crypto/dsa.c
+index 3002a2cdb2b5f7c05e50672d12029af9788705f9..3623cbbc7411c9842d45faf98ed45b8e8c199de7 100644
+--- a/crypto/dsa.c
++++ b/crypto/dsa.c
+@@ -29,8 +29,7 @@ static ssh_key *dsa_new_pub(const ssh_keyalg *self, ptrlen data)
+     dsa->y = get_mp_ssh2(src);
+     dsa->x = NULL;
+ 
+-    if (get_err(src) ||
+-        mp_eq_integer(dsa->p, 0) || mp_eq_integer(dsa->q, 0)) {
++    if (get_err(src) || !mp_get_bit(dsa->p, 0) || !mp_get_bit(dsa->q, 0)) {
+         /* Invalid key. */
+         dsa_freekey(&dsa->sshk);
+         return NULL;
+diff --git a/crypto/rsa.c b/crypto/rsa.c
+index 34306d3d7ee9b5970bb6bf3b5444c3629edb30f6..392e0a826819830de73f8e483a9eab1c9909e7ee 100644
+--- a/crypto/rsa.c
++++ b/crypto/rsa.c
+@@ -510,7 +510,8 @@ static ssh_key *rsa2_new_pub(const ssh_keyalg *self, ptrlen data)
+     rsa->p = rsa->q = rsa->iqmp = NULL;
+     rsa->comment = NULL;
+ 
+-    if (get_err(src) || !mp_hs_integer(rsa->exponent, 3)) {
++    if (get_err(src) || !mp_hs_integer(rsa->exponent, 3) ||
++        !mp_get_bit(rsa->modulus, 0)) {
+         rsa2_freekey(&rsa->sshk);
+         return NULL;
+     }
+diff --git a/test/cryptsuite.py b/test/cryptsuite.py
+index ea261b5f6e728ad6aafa9f9dd10dcb42a97bebe4..fab56b040cb2b86648b72e51725abc04946e9849 100755
+--- a/test/cryptsuite.py
++++ b/test/cryptsuite.py
+@@ -2342,15 +2342,38 @@ culpa qui officia deserunt mollit anim id est laborum.
+         self.assertFalse(ssh_key_verify(pubkey, badsig0, "hello, again"))
+         self.assertFalse(ssh_key_verify(pubkey, badsigq, "hello, again"))
+ 
++    def testDSAEdgeCases(self):
++        # Check that we enforce both primes are odd. (It's important
++        # for p in particular because that's the modulus used in our
++        # modpows, which use the Montgomery strategy, and will fail an
++        # assertion if given an even modulus. But it should be true of
++        # q as well, and it's as easy to check both.)
++        p = 0xe93618c54716992ffd54e79df6e1b0edd517f7bbe4a49d64631eb3efe8105f676e8146248cfb4f05720862533210f0c2ab0f9dd61dbc0e5195200c4ebd95364b
++        q = 0xf3533bcece2e164ca7c5ce64bc1e395e9a15bbdd
++        g = 0x5ac9d0401c27d7abfbc5c17cdc1dc43323cd0ef18b79e1909bdace6d17af675a10d37dde8bd8b70e72a8666592216ccb00614629c27e870e4fbf393b812a9f05
++        y = 0xac3ddeb22d65a5a2ded4a28418b2a748d8e5e544ba5e818c137d7b042ef356b0ef6d66cfca0b3ab5affa2969522e7b07bee60562fa4869829a5afce0ad0c4cd0
++
++        newpub = lambda p,q,g,y: ssh_key_new_pub('dsa', (
++            ssh_string(b"ssh-dss") + b"".join(map(ssh2_mpint, [p,q,g,y]))))
++
++        self.assertNotEqual(newpub(p, q, g, y), None)
++        self.assertEqual(newpub(p ^ 1, q, g, y), None)
++        self.assertEqual(newpub(p, q ^ 1, g, y), None)
++
+     def testRSAEdgeCases(self):
+         # Check that a public key with exponent 1 is rejected. It
+         # doesn't matter in this case that the modulus is nonsense.
+         n = (1<<2048) // 3
++        assert n % 2 == 1
+         goodblob = ssh_string(b"ssh-rsa") + b"".join(map(ssh2_mpint, [3, n]))
+         self.assertNotEqual(ssh_key_new_pub('rsa', goodblob), None)
+         badblob = ssh_string(b"ssh-rsa") + b"".join(map(ssh2_mpint, [1, n]))
+         self.assertEqual(ssh_key_new_pub('rsa', badblob), None)
+ 
++        # Similarly for a public key with an even modulus.
++        badblob = ssh_string(b"ssh-rsa") + b"".join(map(ssh2_mpint, [3, n^1]))
++        self.assertEqual(ssh_key_new_pub('rsa', badblob), None)
++
+     def testRFC6979(self):
+         # The test case described in detail in RFC 6979 section A.1.
+         # We can't actually do the _signature_ for this, because it's

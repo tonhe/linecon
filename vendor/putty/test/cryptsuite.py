@@ -2118,13 +2118,36 @@ culpa qui officia deserunt mollit anim id est laborum.
         self.assertFalse(ssh_key_verify(pubkey, badsig0, "hello, again"))
         self.assertFalse(ssh_key_verify(pubkey, badsigq, "hello, again"))
 
+    def testDSAEdgeCases(self):
+        # Check that we enforce both primes are odd. (It's important
+        # for p in particular because that's the modulus used in our
+        # modpows, which use the Montgomery strategy, and will fail an
+        # assertion if given an even modulus. But it should be true of
+        # q as well, and it's as easy to check both.)
+        p = 0xe93618c54716992ffd54e79df6e1b0edd517f7bbe4a49d64631eb3efe8105f676e8146248cfb4f05720862533210f0c2ab0f9dd61dbc0e5195200c4ebd95364b
+        q = 0xf3533bcece2e164ca7c5ce64bc1e395e9a15bbdd
+        g = 0x5ac9d0401c27d7abfbc5c17cdc1dc43323cd0ef18b79e1909bdace6d17af675a10d37dde8bd8b70e72a8666592216ccb00614629c27e870e4fbf393b812a9f05
+        y = 0xac3ddeb22d65a5a2ded4a28418b2a748d8e5e544ba5e818c137d7b042ef356b0ef6d66cfca0b3ab5affa2969522e7b07bee60562fa4869829a5afce0ad0c4cd0
+
+        newpub = lambda p,q,g,y: ssh_key_new_pub('dsa', (
+            ssh_string(b"ssh-dss") + b"".join(map(ssh2_mpint, [p,q,g,y]))))
+
+        self.assertNotEqual(newpub(p, q, g, y), None)
+        self.assertEqual(newpub(p ^ 1, q, g, y), None)
+        self.assertEqual(newpub(p, q ^ 1, g, y), None)
+
     def testRSAEdgeCases(self):
         # Check that a public key with exponent 1 is rejected. It
         # doesn't matter in this case that the modulus is nonsense.
         n = (1<<2048) // 3
+        assert n % 2 == 1
         goodblob = ssh_string(b"ssh-rsa") + b"".join(map(ssh2_mpint, [3, n]))
         self.assertNotEqual(ssh_key_new_pub('rsa', goodblob), None)
         badblob = ssh_string(b"ssh-rsa") + b"".join(map(ssh2_mpint, [1, n]))
+        self.assertEqual(ssh_key_new_pub('rsa', badblob), None)
+
+        # Similarly for a public key with an even modulus.
+        badblob = ssh_string(b"ssh-rsa") + b"".join(map(ssh2_mpint, [3, n^1]))
         self.assertEqual(ssh_key_new_pub('rsa', badblob), None)
 
     def testRFC6979(self):
@@ -2364,6 +2387,20 @@ culpa qui officia deserunt mollit anim id est laborum.
         s = 0x1FBD0013C674AA79CB39849527916CE301C66EA7CE8B80682786AD60F98F7E78A19CA69EFF5C57400E3B3A0AD66CE0978214D13BAF4E9AC60752F7B155E2DE4DCE3
         ref_sig = ssh_string(b"ecdsa-sha2-nistp521") + ssh_string(ssh2_mpint(r) + ssh2_mpint(s))
         self.assertEqual(sig, ref_sig)
+
+    def testEd25519WrongSizes(self):
+        pubblob = ssh_string(b"ssh-ed25519") + ssh_string(b"x" * 1)
+        pubkey = ssh_key_new_pub('ed25519', pubblob)
+        self.assertEqual(pubkey, None)
+        pubblob = ssh_string(b"ssh-ed25519") + ssh_string(b"x" * 31)
+        pubkey = ssh_key_new_pub('ed25519', pubblob)
+        self.assertEqual(pubkey, None)
+        pubblob = ssh_string(b"ssh-ed25519") + ssh_string(b"x" * 32)
+        pubkey = ssh_key_new_pub('ed25519', pubblob)
+        self.assertNotEqual(pubkey, None)
+        pubblob = ssh_string(b"ssh-ed25519") + ssh_string(b"x" * 33)
+        pubkey = ssh_key_new_pub('ed25519', pubblob)
+        self.assertEqual(pubkey, None)
 
     def testBLAKE2b(self):
         # The standard test vectors for BLAKE2b (in the separate class

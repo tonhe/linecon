@@ -487,3 +487,10 @@ to run, and would go on with a failed write as if it had sent something.
 
 This was worked out on Linux with simulated ports, which the tests use too. It has not been tried with a real adapter or
 by hand on a Mac.
+
+## 2026-12-31: Three of PuTTY's own fixes, ahead of its next release
+
+Patches 0003 to 0005 are PuTTY's own commits e209a0e, 42d3140 and d664c6d, unchanged. They make it check the Ed25519,
+Ed448, RSA and DSA host keys and the Diffie-Hellman group a server sends, and end the connection with an error when one
+can't be right. They are on PuTTY's main branch and in no release yet. A group must be odd and from 1024 to 8192 bits,
+which is the range PuTTY asks the server for. Drop each one when `vendor/putty` moves to a commit that has it.
