@@ -157,6 +157,7 @@
 - Edit has "Clear Scrollback" and "Clear Screen and Scrollback" (also in the palette), with no shortcut. They empty the pane locally, send nothing to the device and leave the log alone (#246).
 
 - Serial port discovery and console presets. The device list says what each adapter is (maker and model on Linux, the Device Manager name on Windows), and the field says when no adapter is found or the saved one is not plugged in. A serial port that will not open (missing, no access, in use) says so in plain words and offers the other ports. Algorithm order chosen by the user is what PuTTY negotiates.
+- In a small window or pane, the card for a serial port that would not open scrolls its text and keeps its buttons in view.
 - Serial ports are looked up away from the window, which used to stop every few seconds for it while a serial session's settings were open. The settings say "Looking for serial adapters…" until the first answer.
 
 - SFTP file browser on request (Ctrl+Shift+S): list, Open and Download on folders (whole folder, links skipped), download, upload by drop, mkdir, rename, delete. Closing it during a transfer asks first. Long file names are cut in the middle before the size column; hover shows the full name.
@@ -263,6 +264,7 @@
 - Drop-down lists (Theme, Login, Console preset, Folder) stay attached to their box in a small window, open above when there is no room below, never cover the menu bar, and end on a whole row with a visible scroll bar when they scroll (#298, #315).
 - Drop-down lists work from the keyboard: Down, Enter or Space opens one on its current entry, Up, Down, Home and End move, typing jumps to the entry that starts with it, Enter or Space picks and Esc closes without changing it. Enter in an open list picks rather than saving the dialog (#297).
 - The menu bar on Windows and Linux works from the keyboard: F10, or Alt pressed and released on its own, moves the keyboard to File. Left and Right move between menus, also when the mouse opened one, Down or Enter opens one on its first item, and Esc or picking an item gives the keyboard back to where it was. Alt with another key still goes to the device, and so do Shift+F10 and Alt+F10 (#147). A menu opened from the keyboard stays open when the pointer happens to rest on another title.
+- The Enter or Space that picks a menu item does only that. It no longer also presses the control that gets the keyboard back (#1059).
 - When the menu titles do not fit across the window (the smallest window at 200% zoom), the menu bar wraps onto a second row, so every menu stays reachable. With room it is one row as before. On macOS the menus are native and nothing changes (#691).
 - A menu or right-click menu taller than the window scrolls, and follows the keyboard (#927).
 - Settings has "Send F10 to the device instead of opening the menu bar" (Windows and Linux, off by default) for device programs that use F10, such as htop and mc. With it on, F10 in the terminal goes to the device and an Alt tap still opens the menu bar (#617).
@@ -396,6 +398,8 @@
 - Every dialog has one main button, filled with the accent colour and named as the default to a screen reader. Enter takes it and Esc cancels. It is the safe choice: Keep before a delete, Cancel for a host key that changed, Trust and remember for a new one, Continue for a password, Unlock for the passphrase and Connect in session settings. Enter in New session now saves and connects (#107).
 - Dark themes: accent text on a selected row (folder names, a transfer mark) is lightened until it reads (#902).
 - Password and host key cards stay over their pane and are at most 560 wide. Dialogs for the whole window (About, the passphrase dialogs, New session, the delete question, the session manager when drawn inside the main window) open centred below the menu bar over a dimmed window, never over the menus (#108).
+- Closing About, a question or any other dialog for the whole window gives the keyboard back to the control or terminal that had it, and a search that was half typed goes on where it stopped. In About, Enter opens Diagnostics when the keyboard is on it, and closes About otherwise (#1057).
+- Closing Find or Connect, the new tab picker or the command palette without choosing anything gives the keyboard back the same way.
 - A login made with "New login" in the settings is dropped when the settings close, or when another is made, if nothing was entered into it, and the keyboard goes to its Username field (#280).
 - The login form says what each field is for: "Name in linecon" (hint: shown in the login list) comes first, then "Username" (hint: sent to the device). The button that makes a login reads "Add login", so it is not mistaken for the selected "New login". The key file has a Browse… button that opens the system chooser in `~/.ssh` (#133 #134 #135). The boxes below keep the keyboard when the key file or passphrase line appears (#992).
 - The warning under the log folder field no longer takes the keyboard from the fields below it when it appears or goes away.
@@ -431,3 +435,4 @@
 - The search bar shows which match you are on and how many there are ("2 of 17") or "No matches", and its buttons have tooltips and names: Previous match (Enter), Next match (Shift+Enter), Close search (Esc) (#125).
 - Tab walks the search bar from the field rightwards, and Esc closes it from any of its controls (#828).
 - The current search match stays highlighted on its own text while output scrolls (#947).
+- On macOS, every window that can be resized says it can go full screen as soon as it is created. Without that, AppKit was seen changing its own answer while it drew the title bar (#699).

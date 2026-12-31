@@ -1160,6 +1160,8 @@ impl Viewport {
 
         match egui_winit::create_window(egui_ctx, event_loop, &builder) {
             Ok(window) => {
+                #[cfg(target_os = "macos")]
+                super::macos::allow_full_screen(&window);
                 windows_id.insert(window.id(), viewport_id);
 
                 let window = Arc::new(window);
@@ -1214,6 +1216,8 @@ fn create_window(
 
     let window = egui_winit::create_window(egui_ctx, event_loop, &viewport_builder)?;
     epi_integration::apply_window_settings(&window, window_settings);
+    #[cfg(target_os = "macos")]
+    super::macos::allow_full_screen(&window);
     Ok((window, viewport_builder))
 }
 
