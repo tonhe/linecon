@@ -1,5 +1,6 @@
 //! Moving sessions, snippets and themes in and out.
 
+use super::choosers::dialog;
 use super::file_jobs::{read_import, Done, DroppedOnFiles, Found, Kind, Read};
 use super::*;
 
@@ -296,31 +297,14 @@ impl App {
             return;
         }
         #[cfg(test)]
-        {
-            let _ = (title, name);
-            if let Some(path) = self.chosen_export_path_for_test.take() {
-                self.finish_export(kind, &path);
-            }
+        if let Some(path) = self.chosen_export_path_for_test.take() {
+            self.finish_export(kind, &path);
+            return;
         }
-        #[cfg(not(test))]
-        {
-            let (tx, rx) = std::sync::mpsc::channel();
-            let ctx = self.frame_ctx.clone();
-            std::thread::spawn(move || {
-                let start = downloads_dir();
-                let mut dialog = rfd::FileDialog::new().set_title(title).set_file_name(name);
-                if start.is_dir() {
-                    dialog = dialog.set_directory(&start);
-                }
-                if let Some(path) = dialog.save_file() {
-                    let _ = tx.send(path);
-                }
-                if let Some(ctx) = ctx {
-                    ctx.request_repaint();
-                }
-            });
-            self.export_pick = Some((kind, rx));
-        }
+        let picked = self.open_chooser(vec![downloads_dir()], move |start| {
+            dialog(title, start).set_file_name(name).save_file()
+        });
+        self.export_pick = picked.map(|rx| (kind, rx));
     }
 
     fn finish_export(&mut self, kind: ExportKind, path: &std::path::Path) {
@@ -782,27 +766,12 @@ impl App {
         #[cfg(test)]
         if let Some(paths) = self.chosen_import_paths_for_test.take() {
             self.import_paths(paths);
+            return;
         }
-        #[cfg(not(test))]
-        {
-            let (tx, rx) = std::sync::mpsc::channel();
-            let ctx = self.frame_ctx.clone();
-            std::thread::spawn(move || {
-                // No filter: a SecureCRT export or an SSH config often has no extension.
-                let mut dialog = rfd::FileDialog::new().set_title("Import");
-                let start = downloads_dir();
-                if start.is_dir() {
-                    dialog = dialog.set_directory(&start);
-                }
-                if let Some(paths) = dialog.pick_files() {
-                    let _ = tx.send(paths);
-                }
-                if let Some(ctx) = ctx {
-                    ctx.request_repaint();
-                }
-            });
-            self.import_pick = Some(rx);
-        }
+        // No filter: a SecureCRT export or an SSH config often has no extension.
+        self.import_pick = self.open_chooser(vec![downloads_dir()], |start| {
+            dialog("Import", start).pick_files()
+        });
     }
 
     /// Imports what the Import chooser picked, once it has answered. A cancel says nothing.

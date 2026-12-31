@@ -767,6 +767,28 @@ impl App {
         self.folder_opens.stalled.clone()
     }
 
+    /// Starts choosers as outside tests, on a disk that answers nothing until the returned hold
+    /// is set to false and notified. Each is then cancelled, since tests have no dialog.
+    pub fn stall_choosers_for_test(&mut self) -> Arc<(std::sync::Mutex<bool>, std::sync::Condvar)> {
+        self.choosers.in_background = true;
+        *self.choosers.stalled.0.lock().unwrap() = true;
+        self.choosers.stalled.clone()
+    }
+
+    pub fn ask_upload_file_for_test(&mut self) {
+        let id = self.focused_pane().unwrap();
+        self.upload_chosen_file(id);
+    }
+
+    pub fn ask_import_paths_for_test(&mut self) {
+        self.ask_import_paths();
+    }
+
+    /// Whether an upload, import or export chooser is open.
+    pub fn choosing_for_test(&self) -> bool {
+        self.upload_pick.is_some() || self.import_pick.is_some() || self.export_pick.is_some()
+    }
+
     /// How many folders to open the disk has not answered about.
     pub fn folders_waited_for_test(&self) -> usize {
         self.folder_opens.waiting.len()

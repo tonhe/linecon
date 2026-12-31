@@ -38,6 +38,7 @@ use crate::update;
 mod agent;
 mod agent_files;
 mod cards;
+mod choosers;
 mod closed_tabs;
 mod file_jobs;
 pub(crate) mod files;
@@ -73,7 +74,6 @@ pub use test_hooks::{cached_log_folder_problem_for_test, log_folder_problem_for_
 
 use agent::*;
 use cards::*;
-#[cfg(not(test))]
 use files::*;
 use imported_passwords::*;
 use leaving::*;
@@ -1063,6 +1063,8 @@ pub struct App {
     folder_pick: Option<(InspectTarget, std::sync::mpsc::Receiver<std::path::PathBuf>)>,
     #[cfg(test)]
     folder_pick_asked: bool,
+    #[cfg(test)]
+    choosers: choosers::Choosers,
     /// An agent's proposal being changed before it is approved, and the text so far.
     proposal_edit: Option<(u64, String)>,
     /// The proposal whose text has been scrolled to the end, so it can be approved.
@@ -1503,6 +1505,8 @@ impl App {
             folder_pick: None,
             #[cfg(test)]
             folder_pick_asked: false,
+            #[cfg(test)]
+            choosers: Default::default(),
             proposal_edit: None,
             proposal_end_seen: None,
             proposal_scroll_end: false,
@@ -1962,42 +1966,23 @@ impl App {
 
     /// Opens the system's folder chooser for the log folder of `target`. It runs on its own
     /// thread so the window keeps drawing; `take_picked_log_folder` collects the answer.
-    fn browse_log_folder(
-        &mut self,
-        ctx: &egui::Context,
-        target: InspectTarget,
-        resolved: &linecon_config::Resolved,
-    ) {
+    fn browse_log_folder(&mut self, target: InspectTarget, resolved: &linecon_config::Resolved) {
         if self.folder_pick.is_some() {
             return;
         }
         #[cfg(test)]
         {
-            let _ = (ctx, resolved);
             self.folder_pick_asked = true;
-            let _ = target;
         }
-        #[cfg(not(test))]
-        {
-            let start = if resolved.log_dir.value.is_empty() {
-                self.location.logs_dir()
-            } else {
-                resolved.log_dir.value.clone().into()
-            };
-            let (tx, rx) = std::sync::mpsc::channel();
-            let ctx = ctx.clone();
-            std::thread::spawn(move || {
-                let mut dialog = rfd::FileDialog::new().set_title("Log folder");
-                if start.is_dir() {
-                    dialog = dialog.set_directory(&start);
-                }
-                if let Some(path) = dialog.pick_folder() {
-                    let _ = tx.send(path);
-                }
-                ctx.request_repaint();
-            });
-            self.folder_pick = Some((target, rx));
-        }
+        let start = if resolved.log_dir.value.is_empty() {
+            self.location.logs_dir()
+        } else {
+            resolved.log_dir.value.clone().into()
+        };
+        let picked = self.open_chooser(vec![start], |start| {
+            choosers::dialog("Log folder", start).pick_folder()
+        });
+        self.folder_pick = picked.map(|rx| (target, rx));
     }
 
     /// Stores the folder the chooser returned, if it has returned one. Called every frame,
@@ -3107,6 +3092,12 @@ impl App {
             .data_mut(|d| d.remove_temp::<String>(inspector::theme_preview_id()));
         self.take_picked_log_folder(ui.ctx());
         self.tree_row_due = self.tree_row_next.take();
+        self.take_picked_download_folder(ui.ctx());
+        self.frame_ctx = Some(ui.ctx().clone());
+        self.take_picked_export_path(ui.ctx());
+        self.take_picked_import_paths(ui.ctx());
+        self.take_picked_key_file(ui.ctx());
+        self.take_picked_upload_file(ui.ctx());
         let started = Instant::now();
         self.show_frame(ui);
         #[cfg(test)]
@@ -3567,12 +3558,6 @@ impl eframe::App for App {
     }
 
     fn ui(&mut self, ui: &mut Ui, _frame: &mut eframe::Frame) {
-        self.take_picked_download_folder(ui.ctx());
-        self.frame_ctx = Some(ui.ctx().clone());
-        self.take_picked_export_path(ui.ctx());
-        self.take_picked_import_paths(ui.ctx());
-        self.take_picked_key_file(ui.ctx());
-        self.take_picked_upload_file(ui.ctx());
         self.show(ui);
     }
 
