@@ -27756,6 +27756,44 @@ fn a_file_name_with_a_new_line_is_shown_on_one_line() {
     }
 }
 
+/// Opens `form` in a window of `size`, types at it, leaves it, and checks that the device
+/// got none of it.
+fn type_at_a_file_form(size: egui::Vec2, form: &str, leave: Option<egui::Key>) {
+    let what = format!("{size} {form} {leave:?}");
+    let mut h = long_listing(size);
+    h.key_press(egui::Key::ArrowDown);
+    h.run_steps(4);
+    match form {
+        "delete" => h.key_press(egui::Key::Delete),
+        "rename" => h.key_press(egui::Key::F2),
+        _ => h.state_mut().files_pane_ask("new folder"),
+    }
+    for _ in 0..4 {
+        h.run_steps(1);
+        h.event(egui::Event::Text("y".into()));
+    }
+    h.run_steps(2);
+    match leave {
+        Some(key) => h.key_press(key),
+        None if form == "delete" => h.get_by_label("Keep").click(),
+        None => h.get_by_label("Cancel").click(),
+    }
+    // A click takes two frames, a press and a release.
+    h.run_steps(if leave.is_some() { 1 } else { 3 });
+    h.key_press(egui::Key::ArrowDown);
+    h.run_steps(4);
+    assert_eq!(h.state().focused_sent_for_test(), b"", "{what}");
+    assert!(h.query_by_label("Keep").is_none(), "{what}: still asking");
+    assert!(
+        h.query_by_label("Folder name").is_none() && !h.state().files_pane_renaming(),
+        "{what}: the form is still open"
+    );
+    assert!(
+        h.get_by_label("File list").is_focused(),
+        "{what}: the list does not have the keyboard"
+    );
+}
+
 /// Nothing typed at a file browser question or form reaches the device, while it is open
 /// or on the frames it opens and closes, and the list has the keyboard again afterwards
 /// (#855).
@@ -27765,42 +27803,38 @@ fn typing_at_a_file_form_never_reaches_the_device() {
         for form in ["delete", "rename", "new folder"] {
             // `None` closes it with the mouse.
             for leave in [Some(egui::Key::Enter), Some(egui::Key::Escape), None] {
-                let what = format!("{size} {form} {leave:?}");
-                let mut h = long_listing(size);
-                h.key_press(egui::Key::ArrowDown);
-                h.run_steps(4);
-                match form {
-                    "delete" => h.key_press(egui::Key::Delete),
-                    "rename" => h.key_press(egui::Key::F2),
-                    _ => h.state_mut().files_pane_ask("new folder"),
-                }
-                for _ in 0..4 {
-                    h.run_steps(1);
-                    h.event(egui::Event::Text("y".into()));
-                }
-                h.run_steps(2);
-                match leave {
-                    Some(key) => h.key_press(key),
-                    None if form == "delete" => h.get_by_label("Keep").click(),
-                    None => h.get_by_label("Cancel").click(),
-                }
-                // A click takes two frames, a press and a release.
-                h.run_steps(if leave.is_some() { 1 } else { 3 });
-                h.key_press(egui::Key::ArrowDown);
-                h.run_steps(4);
-                assert_eq!(h.state().focused_sent_for_test(), b"", "{what}");
-                assert!(h.query_by_label("Keep").is_none(), "{what}: still asking");
-                assert!(
-                    h.query_by_label("Folder name").is_none() && !h.state().files_pane_renaming(),
-                    "{what}: the form is still open"
-                );
-                assert!(
-                    h.get_by_label("File list").is_focused(),
-                    "{what}: the list does not have the keyboard"
-                );
+                type_at_a_file_form(size, form, leave);
             }
         }
     }
+}
+
+/// The same at every window height in between: a panel that lays itself out differently
+/// with a form open must keep the keyboard as it changes over.
+#[test]
+fn a_file_form_keeps_the_keyboard_at_any_window_height() {
+    for height in (300..=700).step_by(25) {
+        for form in ["delete", "rename", "new folder"] {
+            for leave in [Some(egui::Key::Enter), Some(egui::Key::Escape), None] {
+                type_at_a_file_form(egui::vec2(560.0, height as f32), form, leave);
+            }
+        }
+    }
+}
+
+/// A window made short while the path is being typed lays the panel out differently, and
+/// the path box keeps the keyboard.
+#[test]
+fn the_path_box_keeps_the_keyboard_as_the_window_gets_short() {
+    let mut h = long_listing(egui::vec2(900.0, 700.0));
+    h.get_by_label("Path").click();
+    h.run_steps(3);
+    h.set_size(egui::vec2(560.0, 300.0));
+    h.run_steps(4);
+    h.event(egui::Event::Text("y".into()));
+    h.run_steps(4);
+    assert_eq!(h.state().focused_sent_for_test(), b"");
+    assert!(h.get_by_label("Path").is_focused());
 }
 
 /// The selected file is on screen as the arrows move it, and after the list is given the
