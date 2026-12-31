@@ -800,6 +800,7 @@ static void end_question_if_hung_up(lc_session *s)
 /* Runs each time round the loop: report sendok and closure transitions. */
 static void scan_sessions(void)
 {
+    lc_shim_wake_ended_connections();
     lc_session *next;
     for (lc_session *s = g_sessions; s; s = next) {
         next = s->next;

@@ -17,6 +17,7 @@ bool lc_shim_lookup_start(uint64_t id, const char *host, int family);
 void lc_shim_lookup_cancel(uint64_t id);
 void lc_shim_key_read_start(uint64_t id, const char *path, lc_key_read *read);
 void lc_shim_key_read_cancel(uint64_t id);
+void lc_shim_wake_ended_connections(void);
 
 /* Any thread, once lc_key_convert_prepare has returned. The read must not be in use elsewhere.
  * NULL with *error set, or SSH2_WRONG_PASSPHRASE. */

@@ -829,3 +829,100 @@ impl Drop for Session {
         }));
     }
 }
+
+#[cfg(test)]
+mod close_tests {
+    use super::*;
+    use std::io::{Read, Write};
+    use std::net::{Shutdown, TcpListener, TcpStream};
+
+    const GREETING: &[u8] = b"SSH-2.0-test\r\n";
+    const GREETING_1: &[u8] = b"SSH-1.5-test\n";
+    /// SSH_MSG_IGNORE with an empty string, before any keys are agreed.
+    const PACKET: [u8; 16] = [0, 0, 0, 12, 6, 2, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0];
+
+    fn connect(listener: &TcpListener, ssh1: bool) -> (Session, TcpStream) {
+        let mut settings = Settings::new();
+        settings.set("Protocol", "ssh");
+        settings.set("HostName", "127.0.0.1");
+        let port = listener.local_addr().unwrap().port().to_string();
+        settings.set("PortNumber", port);
+        if ssh1 {
+            settings.set("SshProt", 0);
+        }
+        let session = Session::open(&settings).unwrap();
+        let (server, _) = listener.accept().unwrap();
+        (session, server)
+    }
+
+    /// Reads what the client has sent: closing with it unread sends a reset rather than an end.
+    fn drain(server: &mut TcpStream) {
+        server
+            .set_read_timeout(Some(Duration::from_millis(300)))
+            .unwrap();
+        let mut buf = [0u8; 4096];
+        while matches!(server.read(&mut buf), Ok(n) if n > 0) {}
+    }
+
+    /// Each server says its last words and hangs up while the engine is held, so the engine
+    /// finds both waiting. With `greet_first` the greetings have been handled by then.
+    fn every_close_is_reported(sessions: usize, greet_first: bool, last_words: &[u8]) {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let ssh1 = last_words.starts_with(GREETING_1);
+        let mut pairs: Vec<_> = (0..sessions).map(|_| connect(&listener, ssh1)).collect();
+        for (_, server) in &mut pairs {
+            if greet_first {
+                server.write_all(GREETING).unwrap();
+            }
+            drain(server);
+        }
+
+        let (held_tx, held_rx) = mpsc::channel();
+        post(Box::new(move |_| {
+            held_tx.send(()).unwrap();
+            std::thread::sleep(Duration::from_millis(500));
+        }));
+        held_rx.recv().unwrap();
+        for (_, server) in &mut pairs {
+            server.write_all(last_words).unwrap();
+            server.shutdown(Shutdown::Write).unwrap();
+        }
+
+        for (at, (session, _server)) in pairs.iter().enumerate() {
+            let mut log = String::new();
+            loop {
+                match session.recv_timeout(Duration::from_secs(10)) {
+                    Ok(Event::Closed { .. }) => break,
+                    Ok(Event::Log(line)) => log += &line,
+                    Ok(_) => {}
+                    Err(e) => panic!("session {at} of {sessions} was never reported closed: {e:?}"),
+                }
+            }
+            assert_eq!(log.contains("SSH protocol version 1"), ssh1, "{log}");
+        }
+    }
+
+    #[test]
+    fn a_close_that_arrives_with_the_last_packet_is_reported() {
+        for sessions in [2, 3, 8] {
+            every_close_is_reported(sessions, true, &PACKET);
+        }
+    }
+
+    #[test]
+    fn a_server_that_greets_and_hangs_up_at_once_is_reported() {
+        for sessions in [1, 2, 8] {
+            every_close_is_reported(sessions, false, GREETING);
+            let mut both = GREETING.to_vec();
+            both.extend_from_slice(&PACKET);
+            every_close_is_reported(sessions, false, &both);
+        }
+    }
+
+    #[test]
+    fn an_ssh1_server_that_greets_and_hangs_up_at_once_is_reported() {
+        for sessions in [1, 2, 8] {
+            every_close_is_reported(sessions, false, GREETING_1);
+        }
+    }
+}
