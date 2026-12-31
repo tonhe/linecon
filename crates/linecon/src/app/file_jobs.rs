@@ -3,6 +3,7 @@
 //! must not wait for it. Each action has its own thread, so one stuck file holds up no other.
 
 use std::collections::HashMap;
+use std::panic::AssertUnwindSafe;
 use std::path::{Path, PathBuf};
 use std::sync::mpsc;
 use std::sync::{Arc, Condvar, Mutex};
@@ -20,7 +21,8 @@ type Repaint = Arc<dyn Fn() + Send + Sync>;
 
 /// What a file brought in turned out to hold.
 pub(super) enum Found {
-    Theme(Theme),
+    /// A colour scheme, and how many changes the themes folder had seen when it was saved there.
+    Theme(Theme, usize),
     /// The text of a linecon0 sessions export.
     Bundle(String),
     Snippets(Vec<Snippet>),
@@ -65,12 +67,62 @@ pub(super) enum Done {
     SshConfig(Result<ImportResult, String>),
     /// What to say about an export: the notice, or the error.
     Exported(Result<String, String>),
+    /// An imported colour scheme's files have the new name, or why they don't.
+    ThemeRenamed {
+        old: String,
+        new: String,
+        result: Result<(), String>,
+    },
+    /// An imported colour scheme's files are gone, or why they aren't.
+    ThemeRemoved {
+        name: String,
+        result: Result<(), String>,
+    },
     Dropped(DroppedOnFiles),
     /// Files held over the window, and whether each is a folder.
     Held(Vec<(PathBuf, bool)>),
 }
 
-/// An export counted as unfinished until this is dropped, even when its thread panics.
+/// A scheme renamed or removed.
+struct Change {
+    old: String,
+    /// Nothing if it was removed.
+    new: Option<String>,
+}
+
+/// The folder imported colour schemes are kept in.
+#[derive(Clone, Default)]
+pub(super) struct ThemesFolder {
+    /// Held while the files change, so one change can't meet another.
+    pub(super) held: Arc<Mutex<()>>,
+    /// Every scheme renamed or removed so far, with its new name if it has one. An import can
+    /// end long after its scheme was saved, and goes by what happened since.
+    changes: Arc<Mutex<Vec<Change>>>,
+}
+
+impl ThemesFolder {
+    /// Notes a change just made. The folder is still held.
+    pub(super) fn changed(&self, name: &str, new: Option<&str>) {
+        let change = Change {
+            old: name.to_string(),
+            new: new.map(str::to_string),
+        };
+        self.changes.lock().unwrap().push(change);
+    }
+
+    /// What a scheme saved after `seen` changes is called now. Nothing if it was removed.
+    pub(super) fn name_now(&self, name: &str, seen: usize) -> Option<String> {
+        let mut name = name.to_string();
+        for Change { old, new } in &self.changes.lock().unwrap()[seen..] {
+            if *old == name {
+                name = new.clone()?;
+            }
+        }
+        Some(name)
+    }
+}
+
+/// An export or a change to the themes folder, counted as unfinished until this is dropped, even when its thread panics.
 struct Writing(Arc<(Mutex<usize>, Condvar)>);
 
 impl Writing {
@@ -92,8 +144,9 @@ pub(super) struct FileJobs {
     /// The newest export to each path. The next one to the same path waits for it, so the
     /// file ends up holding the last export asked for.
     exports: HashMap<PathBuf, JoinHandle<()>>,
-    /// How many exports are not finished yet.
+    /// How many exports and changes to the themes folder are not finished yet.
     writing: Arc<(Mutex<usize>, Condvar)>,
+    pub(super) themes_folder: ThemesFolder,
     /// Files held over the window: whether each is a folder, once the disk has said.
     pub(super) held: HashMap<PathBuf, Option<bool>>,
     /// Tests look right after they act, so jobs run at once unless a test turns this on.
@@ -113,6 +166,7 @@ impl Default for FileJobs {
             results: mpsc::channel(),
             exports: HashMap::new(),
             writing: Arc::default(),
+            themes_folder: ThemesFolder::default(),
             held: HashMap::new(),
             #[cfg(test)]
             in_background: false,
@@ -131,15 +185,16 @@ impl FileJobs {
         repaint: Repaint,
         work: impl FnOnce() -> Done + Send + 'static,
     ) -> JoinHandle<()> {
-        self.start_counted(repaint, None, work)
+        self.spawn(repaint, None, None, work)
     }
 
     /// `writing` is dropped once the result can be taken, so an export that is no longer
-    /// counted has its outcome waiting.
-    fn start_counted(
+    /// counted has its outcome waiting. `folder` is held until then too.
+    fn spawn(
         &mut self,
         repaint: Repaint,
         writing: Option<Writing>,
+        folder: Option<Arc<Mutex<()>>>,
         work: impl FnOnce() -> Done + Send + 'static,
     ) -> JoinHandle<()> {
         let tx = self.results.0.clone();
@@ -157,7 +212,11 @@ impl FileJobs {
                     .1
                     .wait_while(stalled.0.lock().unwrap(), |stalled| *stalled),
             );
+            let held = folder
+                .as_ref()
+                .map(|f| f.lock().unwrap_or_else(|e| e.into_inner()));
             let _ = tx.send(work());
+            drop(held);
             drop(writing);
             repaint();
         })
@@ -173,13 +232,29 @@ impl FileJobs {
         self.exports.retain(|_, thread| !thread.is_finished());
         let earlier = self.exports.remove(path);
         let writing = Writing::begin(&self.writing);
-        let thread = self.start_counted(repaint, Some(writing), move || {
+        let thread = self.spawn(repaint, Some(writing), None, move || {
             if let Some(earlier) = earlier {
                 let _ = earlier.join();
             }
             work()
         });
         self.exports.insert(path.to_path_buf(), thread);
+    }
+
+    /// As `start`, for a change to the files in the themes folder. The folder is held until the
+    /// result is sent, so a scheme imported meanwhile is added after it.
+    pub(super) fn start_themes_change(
+        &mut self,
+        repaint: Repaint,
+        work: impl FnOnce() -> Done + Send + 'static,
+    ) {
+        let writing = Writing::begin(&self.writing);
+        self.spawn(
+            repaint,
+            Some(writing),
+            Some(self.themes_folder.held.clone()),
+            work,
+        );
     }
 
     pub(super) fn take_done(&mut self) -> Option<Done> {
@@ -196,9 +271,9 @@ impl FileJobs {
         self.unanswered == 0
     }
 
-    /// Whether an export is not finished. Once this is false, `take_done` gives back how
-    /// each of them went.
-    pub(super) fn exporting(&self) -> bool {
+    /// Whether an export or a change to the themes folder is not finished. Once this is false,
+    /// `take_done` gives back how each of them went.
+    pub(super) fn unfinished(&self) -> bool {
         *self.writing.0.lock().unwrap() > 0
     }
 
@@ -210,9 +285,9 @@ impl FileJobs {
             .map(|(path, _)| path.as_path())
     }
 
-    /// Waits for the exports, for when the program is about to stop. False when some were
-    /// not finished by `deadline`.
-    pub(super) fn wait_for_exports(&self, deadline: Instant) -> bool {
+    /// Waits for what `unfinished` counts, for when the program is about to stop. False when
+    /// some were not finished by `deadline`.
+    pub(super) fn wait_unfinished(&self, deadline: Instant) -> bool {
         let limit = deadline.saturating_duration_since(Instant::now());
         let (count, finished) = &*self.writing;
         let (left, _) = finished
@@ -223,29 +298,38 @@ impl FileJobs {
 }
 
 /// Reads one file or folder to import. A colour scheme is also copied into `themes_dir`.
-pub(super) fn read_import(path: PathBuf, themes_dir: &Path) -> Read {
+/// `folder` is held while it is.
+pub(super) fn read_import(path: PathBuf, themes_dir: &Path, folder: &ThemesFolder) -> Read {
     // A file that breaks a reader is reported like any other that can't be read.
-    let found = std::panic::catch_unwind(|| read_found(&path, themes_dir)).unwrap_or_else(|_| {
-        let name = short_name(&path);
-        Err((
-            format!("Can't import {name}: the file could not be read"),
-            false,
-        ))
-    });
+    let found =
+        std::panic::catch_unwind(AssertUnwindSafe(|| read_found(&path, themes_dir, folder)))
+            .unwrap_or_else(|_| {
+                let name = short_name(&path);
+                Err((
+                    format!("Can't import {name}: the file could not be read"),
+                    false,
+                ))
+            });
     Read { path, found }
 }
 
-fn read_found(path: &Path, themes_dir: &Path) -> Result<Found, (String, bool)> {
+fn read_found(
+    path: &Path,
+    themes_dir: &Path,
+    folder: &ThemesFolder,
+) -> Result<Found, (String, bool)> {
     let name = short_name(path);
     let extension = path
         .extension()
         .and_then(|e| e.to_str())
         .map(str::to_ascii_lowercase);
     if matches!(extension.as_deref(), Some("itermcolors" | "json")) {
-        return read_theme(path, themes_dir).map(Found::Theme).map_err(|e| {
-            let message = format!("{name} is not a colour scheme linecon0 can read ({e}).");
-            (message, false)
-        });
+        return read_theme(path, themes_dir, folder)
+            .map(|(theme, seen)| Found::Theme(theme, seen))
+            .map_err(|e| {
+                let message = format!("{name} is not a colour scheme linecon0 can read ({e}).");
+                (message, false)
+            });
     }
     let cannot = |e: String| (format!("Can't import {name}: {e}"), false);
     // A folder goes to import_path. A file is read within the import limit first.
@@ -267,13 +351,20 @@ fn read_found(path: &Path, themes_dir: &Path) -> Result<Found, (String, bool)> {
     }
 }
 
-/// Reads a colour scheme and keeps a copy of its file with the other imported ones.
-fn read_theme(path: &Path, themes_dir: &Path) -> Result<Theme, String> {
-    // Once, since a slow drive takes as long each time and a pipe can't be read again.
+/// Reads a colour scheme and keeps a copy of its file with the other imported ones. Also gives
+/// how many changes the folder had seen by then.
+fn read_theme(
+    path: &Path,
+    themes_dir: &Path,
+    folder: &ThemesFolder,
+) -> Result<(Theme, usize), String> {
+    // Read once, and before the folder is held: the drive it is on may not answer.
     let data = std::fs::read(path).map_err(|e| e.to_string())?;
     let theme = themes::parse_file(path, &data)?;
+    let _held = folder.held.lock().unwrap_or_else(|e| e.into_inner());
     themes::save_to_dir(path, &data, themes_dir)?;
-    Ok(theme)
+    let seen = folder.changes.lock().unwrap().len();
+    Ok((theme, seen))
 }
 
 /// Reads the SSH config file at `path`.

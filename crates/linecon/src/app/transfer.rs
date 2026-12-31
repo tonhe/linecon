@@ -217,6 +217,23 @@ impl App {
         self.file_jobs.start(repaint, work);
     }
 
+    /// Changes the files of the imported scheme `name` on a thread of its own.
+    fn start_theme_change(
+        &mut self,
+        name: &str,
+        change: ThemeChange,
+        work: impl FnOnce() -> Done + Send + 'static,
+    ) {
+        self.theme_change = Some((name.to_string(), change));
+        #[cfg(test)]
+        if !self.file_jobs.in_background {
+            self.finish_file_job(work());
+            return;
+        }
+        let repaint = self.job_repaint();
+        self.file_jobs.start_themes_change(repaint, work);
+    }
+
     fn job_repaint(&self) -> Repaint {
         self.repaint.clone().unwrap_or_else(|| Arc::new(|| {}))
     }
@@ -242,6 +259,8 @@ impl App {
                 self.leaving = None;
                 self.error = Some(e);
             }
+            Done::ThemeRenamed { old, new, result } => self.finish_theme_rename(&old, &new, result),
+            Done::ThemeRemoved { name, result } => self.finish_theme_removal(&name, result),
             Done::Dropped(dropped) => self.finish_drop_on_files(dropped),
             Done::Held(answers) => {
                 for (path, is_dir) in answers {
@@ -648,8 +667,9 @@ impl App {
             return;
         }
         let themes_dir = self.location.themes_dir();
+        let folder = self.file_jobs.themes_folder.clone();
         self.start_file_job(move || {
-            let read = |path| read_import(path, &themes_dir);
+            let read = |path| read_import(path, &themes_dir, &folder);
             Done::Imported(paths.into_iter().map(read).collect())
         });
     }
@@ -692,7 +712,15 @@ impl App {
         let name = short_name(path);
         let nothing = || Some(format!("Nothing to import in {name}."));
         match found {
-            Found::Theme(theme) => {
+            Found::Theme(mut theme, seen) => {
+                let Some(now) = self.file_jobs.themes_folder.name_now(&theme.name, seen) else {
+                    self.error = Some(format!(
+                        "{name} was not imported because the theme \"{}\" was removed meanwhile.",
+                        theme.name
+                    ));
+                    return;
+                };
+                theme.name = now;
                 let (theme, replaced) = self.add_theme(theme);
                 let verb = if replaced { "Updated" } else { "Added" };
                 self.info = Some(format!(
@@ -797,6 +825,9 @@ impl App {
 
     /// Gives an imported scheme a new name. Whatever used it follows the new name.
     pub(super) fn rename_imported_theme(&mut self, old: &str, new: &str) {
+        if self.theme_change.is_some() {
+            return;
+        }
         self.renaming_theme = None;
         let new = new.trim();
         if new == old {
@@ -806,12 +837,34 @@ impl App {
             self.error = Some(format!("A theme named \"{new}\" already exists."));
             return;
         }
-        if let Err(e) = themes::rename_in_dir(&self.location.themes_dir(), old, new) {
+        let dir = self.location.themes_dir();
+        let folder = self.file_jobs.themes_folder.clone();
+        let (old, new) = (old.to_string(), new.to_string());
+        self.start_theme_change(&old.clone(), ThemeChange::Rename, move || {
+            let result = change_files(|| themes::rename_in_dir(&dir, &old, &new));
+            if result.is_ok() {
+                folder.changed(&old, Some(&new));
+            }
+            Done::ThemeRenamed { old, new, result }
+        });
+    }
+
+    /// Nothing follows the new name until the files have it.
+    fn finish_theme_rename(&mut self, old: &str, new: &str, result: Result<(), String>) {
+        self.theme_change = None;
+        if let Err(e) = result {
+            // Leaving now would close the window before anyone could read this.
+            self.leaving = None;
             self.error = Some(format!("Could not rename the theme \"{old}\": {e}"));
             return;
         }
+        // One of that name may have been imported meanwhile.
+        self.themes.retain(|t| t.name != new);
         for t in self.themes.iter_mut().filter(|t| t.name == old) {
             t.name = new.to_string();
+        }
+        if self.scheme_focus == Some(inspector::SchemeFocus::Rename(old.to_string())) {
+            self.scheme_focus = Some(inspector::SchemeFocus::Rename(new.to_string()));
         }
         rename_theme_users(&mut self.config.nodes, old, new);
         if self.config.settings.theme.as_deref() == Some(old) {
@@ -825,13 +878,35 @@ impl App {
     /// Deletes an imported scheme. What used it goes back to its inherited theme, and the
     /// global setting back to the default, so no saved name points at nothing.
     pub(super) fn remove_imported_theme(&mut self, name: &str) {
+        if self.theme_change.is_some() {
+            return;
+        }
         self.pending_theme_removal = None;
-        if let Err(e) = themes::remove_from_dir(&self.location.themes_dir(), name) {
+        let dir = self.location.themes_dir();
+        let folder = self.file_jobs.themes_folder.clone();
+        let gone = name.to_string();
+        self.start_theme_change(name, ThemeChange::Remove, move || {
+            let result = change_files(|| themes::remove_from_dir(&dir, &gone));
+            if result.is_ok() {
+                folder.changed(&gone, None);
+            }
+            Done::ThemeRemoved { name: gone, result }
+        });
+    }
+
+    fn finish_theme_removal(&mut self, name: &str, result: Result<(), String>) {
+        self.theme_change = None;
+        if let Err(e) = result {
+            // Leaving now would close the window before anyone could read this.
+            self.leaving = None;
             self.error = Some(format!("Could not remove the theme \"{name}\": {e}"));
             return;
         }
         let (sessions, folders, global) = self.theme_users(name);
         self.themes.retain(|t| t.name != name);
+        if self.scheme_focus == Some(inspector::SchemeFocus::Remove(name.to_string())) {
+            self.scheme_focus = Some(inspector::SchemeFocus::Folder);
+        }
         clear_theme_users(&mut self.config.nodes, name);
         if global {
             self.config.settings.theme = None;
@@ -854,6 +929,38 @@ impl App {
         self.info = Some(note);
         self.error = None;
     }
+}
+
+#[derive(Clone, Copy)]
+pub(super) enum ThemeChange {
+    Rename,
+    Remove,
+}
+
+impl ThemeChange {
+    /// What the settings show next to the scheme meanwhile.
+    pub(super) fn under_way(self) -> &'static str {
+        match self {
+            Self::Rename => "Renaming…",
+            Self::Remove => "Removing…",
+        }
+    }
+
+    pub(super) fn done(self) -> &'static str {
+        match self {
+            Self::Rename => "renamed",
+            Self::Remove => "removed",
+        }
+    }
+}
+
+/// A file that breaks the reader is reported like any other failure, so the change ends.
+fn change_files(
+    work: impl FnOnce() -> Result<usize, String> + std::panic::UnwindSafe,
+) -> Result<(), String> {
+    std::panic::catch_unwind(work)
+        .unwrap_or_else(|_| Err("a file in the themes folder could not be read".to_string()))
+        .map(|_| ())
 }
 
 /// How many sessions and folders have `name` set as their own theme.

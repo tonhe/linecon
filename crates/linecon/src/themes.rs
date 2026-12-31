@@ -399,10 +399,10 @@ pub fn save_to_dir(
     data: &[u8],
     dir: &std::path::Path,
 ) -> Result<(), String> {
-    std::fs::create_dir_all(dir).map_err(|e| e.to_string())?;
     let Some(file_name) = path.file_name() else {
         return Ok(());
     };
+    std::fs::create_dir_all(dir).map_err(|e| e.to_string())?;
     let copy = dir.join(file_name);
     // `path` can be the saved copy itself, or a link to it, so there may be nothing to write.
     if std::fs::read(&copy).is_ok_and(|saved| saved == data) {
@@ -424,25 +424,52 @@ pub fn load_dir(dir: &std::path::Path) -> Vec<Theme> {
     themes
 }
 
-/// Deletes the saved file of every scheme in the folder named `name`. Gives how many went.
-pub fn remove_from_dir(dir: &std::path::Path, name: &str) -> Result<usize, String> {
-    let Ok(entries) = std::fs::read_dir(dir) else {
-        return Ok(0);
-    };
-    let mut removed = 0;
-    for entry in entries.flatten() {
-        let path = entry.path();
-        if import_file(&path).is_ok_and(|t| t.name == name) {
-            std::fs::remove_file(&path).map_err(|e| format!("{}: {e}", path.display()))?;
-            removed += 1;
+/// The files in the folder that hold the scheme `name`, with what is in them. A file that
+/// can't be read may be the one, so it is an error when no other file is.
+fn files_of(
+    dir: &std::path::Path,
+    name: &str,
+) -> Result<Vec<(std::path::PathBuf, Vec<u8>)>, String> {
+    let (mut found, mut unread) = (Vec::new(), None);
+    for entry in std::fs::read_dir(dir).map_err(|e| format!("{}: {e}", dir.display()))? {
+        let path = entry.map_err(|e| format!("{}: {e}", dir.display()))?.path();
+        let extension = path.extension().and_then(|e| e.to_str());
+        let is_scheme = extension.is_some_and(|e| {
+            e.eq_ignore_ascii_case("json") || e.eq_ignore_ascii_case("itermcolors")
+        });
+        if !is_scheme || path.is_dir() {
+            continue;
+        }
+        match std::fs::read(&path) {
+            Ok(data) => {
+                if parse_file(&path, &data).is_ok_and(|t| t.name == name) {
+                    found.push((path, data));
+                }
+            }
+            Err(e) => unread = Some(format!("{}: {e}", path.display())),
         }
     }
-    Ok(removed)
+    match unread {
+        Some(error) if found.is_empty() => Err(error),
+        _ => Ok(found),
+    }
+}
+
+/// Deletes the saved file of every scheme in the folder named `name`. Gives how many went.
+pub fn remove_from_dir(dir: &std::path::Path, name: &str) -> Result<usize, String> {
+    if matches!(std::fs::metadata(dir), Err(e) if e.kind() == std::io::ErrorKind::NotFound) {
+        return Ok(0);
+    }
+    let files = files_of(dir, name)?;
+    for (path, _) in &files {
+        std::fs::remove_file(path).map_err(|e| format!("{}: {e}", path.display()))?;
+    }
+    Ok(files.len())
 }
 
 /// Gives every saved scheme named `old` the name `new`. A Windows Terminal file is rewritten
 /// with the new name inside; an iTerm2 file takes its name from the file, so it is renamed.
-/// Gives how many changed.
+/// Gives how many changed. That none did is an error.
 pub fn rename_in_dir(dir: &std::path::Path, old: &str, new: &str) -> Result<usize, String> {
     let new = new.trim();
     if new.is_empty() {
@@ -451,23 +478,18 @@ pub fn rename_in_dir(dir: &std::path::Path, old: &str, new: &str) -> Result<usiz
     if new.contains(['/', '\\', ':']) || new.starts_with('.') {
         return Err("The name can't contain / \\ or : or start with a dot.".to_string());
     }
-    let Ok(entries) = std::fs::read_dir(dir) else {
-        return Ok(0);
-    };
-    let mut changed = 0;
-    for entry in entries.flatten() {
-        let path = entry.path();
-        if !import_file(&path).is_ok_and(|t| t.name == old) {
-            continue;
-        }
+    let files = files_of(dir, old)?;
+    if files.is_empty() {
+        return Err("Its file is no longer in the themes folder.".to_string());
+    }
+    for (path, data) in &files {
         let is_json = path
             .extension()
             .and_then(|e| e.to_str())
             .is_some_and(|e| e.eq_ignore_ascii_case("json"));
         if is_json {
-            let text = std::fs::read_to_string(&path).map_err(|e| e.to_string())?;
             let mut value: serde_json::Value =
-                serde_json::from_str(&text).map_err(|e| e.to_string())?;
+                serde_json::from_slice(data).map_err(|e| e.to_string())?;
             let scheme = if value.get("schemes").and_then(|s| s.get(0)).is_some() {
                 &mut value["schemes"][0]
             } else {
@@ -475,17 +497,16 @@ pub fn rename_in_dir(dir: &std::path::Path, old: &str, new: &str) -> Result<usiz
             };
             scheme["name"] = serde_json::Value::String(new.to_string());
             let out = serde_json::to_string_pretty(&value).map_err(|e| e.to_string())?;
-            std::fs::write(&path, out).map_err(|e| format!("{}: {e}", path.display()))?;
+            std::fs::write(path, out).map_err(|e| format!("{}: {e}", path.display()))?;
         } else {
             let to = path.with_file_name(format!("{new}.itermcolors"));
             if to.exists() {
                 return Err(format!("{} already exists.", to.display()));
             }
-            std::fs::rename(&path, &to).map_err(|e| format!("{}: {e}", path.display()))?;
+            std::fs::rename(path, &to).map_err(|e| format!("{}: {e}", path.display()))?;
         }
-        changed += 1;
     }
-    Ok(changed)
+    Ok(files.len())
 }
 
 #[cfg(test)]
@@ -505,6 +526,53 @@ mod tests {
         assert!(!dir.join("campbell.json").exists());
         assert!(dir.join("notes.txt").exists());
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_themes_folder_that_cannot_be_read_is_an_error() {
+        let dir = std::env::temp_dir().join(format!("linecon-themes-bad-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        // With no folder there is nothing left to remove, and nothing to give a new name.
+        assert_eq!(remove_from_dir(&dir, "Campbell"), Ok(0));
+        assert!(rename_in_dir(&dir, "Campbell", "Console").is_err());
+        // A file in its place can't be listed.
+        std::fs::write(&dir, "").unwrap();
+        assert!(remove_from_dir(&dir, "Campbell").is_err());
+        assert!(rename_in_dir(&dir, "Campbell", "Console").is_err());
+        std::fs::remove_file(dir).unwrap();
+    }
+
+    #[test]
+    fn a_rename_that_finds_no_file_is_an_error() {
+        let dir = std::env::temp_dir().join(format!("linecon-themes-none-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(dir.join("campbell.json"), WT).unwrap();
+        assert!(rename_in_dir(&dir, "Other", "Console").is_err());
+        assert_eq!(load_dir(&dir)[0].name, "Campbell");
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_scheme_whose_file_cannot_be_read_is_neither_removed_nor_renamed() {
+        let dir = std::env::temp_dir().join(format!("linecon-themes-io-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        // A link to itself exists and can't be read, whoever runs this.
+        let bad = dir.join("bad.json");
+        std::os::unix::fs::symlink(&bad, &bad).unwrap();
+        for result in [
+            remove_from_dir(&dir, "Campbell"),
+            rename_in_dir(&dir, "Campbell", "Console"),
+        ] {
+            let error = result.expect_err("claimed to have worked");
+            assert!(error.contains("bad.json"), "{error}");
+        }
+        // One bad file doesn't keep the others from changing.
+        std::fs::write(dir.join("campbell.json"), WT).unwrap();
+        assert_eq!(rename_in_dir(&dir, "Campbell", "Console"), Ok(1));
+        assert_eq!(remove_from_dir(&dir, "Console"), Ok(1));
+        std::fs::remove_dir_all(dir).unwrap();
     }
 
     #[test]

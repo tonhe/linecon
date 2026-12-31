@@ -987,6 +987,8 @@ pub struct App {
     tree_row_due: Option<(egui::Id, Id)>,
     /// An imported colour scheme the owner asked to remove while sessions or folders use it.
     pending_theme_removal: Option<String>,
+    /// The imported scheme whose files are being changed, one at a time.
+    theme_change: Option<(String, transfer::ThemeChange)>,
     /// The snippet just deleted from the settings, kept a few seconds for Undo.
     removed_snippet: Option<RemovedSnippet>,
     /// Counts the times snippet rows have moved. It goes into the ids of their boxes, so a
@@ -1460,6 +1462,7 @@ impl App {
             tree_row_next: None,
             tree_row_due: None,
             pending_theme_removal: None,
+            theme_change: None,
             removed_snippet: None,
             snippet_moves: 0,
             renaming_theme: None,
@@ -3045,8 +3048,14 @@ impl App {
         self.take_file_jobs();
         self.save_by(save_by);
         self.save_remembered(with_a_moment(save_by));
-        if !self.file_jobs.wait_for_exports(with_a_moment(save_by)) {
-            eprintln!("linecon: quit before an export was finished");
+        let changing_theme = self.theme_change.is_some();
+        if !self.file_jobs.wait_unfinished(with_a_moment(save_by)) {
+            eprintln!("linecon: quit before an export or a colour scheme was finished");
+        }
+        self.take_file_jobs();
+        if changing_theme && self.theme_change.is_none() && self.dirty {
+            // The settings have to name the scheme as its file now does.
+            self.save_by(with_a_moment(save_by));
         }
         self.finish_forgets(deadline);
         self.finish_agent_files(agent_files, deadline);
