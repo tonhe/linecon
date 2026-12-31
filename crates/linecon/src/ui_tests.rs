@@ -12417,6 +12417,164 @@ fn the_open_button_never_opens_a_file() {
     assert_eq!(revealed, None, "a file must not be opened");
 }
 
+/// Runs `act` while the disk answers nothing, and checks that it came back before the disk
+/// did. The disk answers when `act` is done, or after ten seconds if `act` waits for it.
+fn acts_on_a_stalled_disk(h: &mut Harness<'static, App>, act: impl FnOnce(&mut Harness<App>)) {
+    let hold = h.state_mut().stall_folder_opens_for_test();
+    let (done, acted) = std::sync::mpsc::channel::<()>();
+    let disk = std::thread::spawn(move || {
+        let in_time = acted
+            .recv_timeout(std::time::Duration::from_secs(10))
+            .is_ok();
+        *hold.0.lock().unwrap() = false;
+        hold.1.notify_all();
+        in_time
+    });
+    act(h);
+    let _ = done.send(());
+    assert!(disk.join().unwrap(), "the window waited for the disk");
+}
+
+/// Runs frames until something was opened or said, for up to ten seconds.
+fn run_until_opened(h: &mut Harness<'static, App>) {
+    let started = std::time::Instant::now();
+    while h.state().revealed_for_test().is_none() && h.state().info_for_test().is_none() {
+        assert!(
+            started.elapsed() < std::time::Duration::from_secs(10),
+            "no answer"
+        );
+        std::thread::sleep(std::time::Duration::from_millis(5));
+        h.step();
+    }
+}
+
+/// A log folder on a drive that has stopped answering does not hold up the window, and opens
+/// once the drive answers (#869).
+#[test]
+fn opening_the_log_folder_does_not_wait_for_its_drive() {
+    let place = location();
+    let logs = place.logs_dir();
+    let mut h = harness(App::new(place));
+    h.run_steps(3);
+    let ctx = h.ctx.clone();
+    acts_on_a_stalled_disk(&mut h, |h| {
+        h.state_mut()
+            .run_command_for_test(&ctx, crate::app::Command::OpenLogFolder);
+        h.run_steps(3);
+        assert_eq!(h.state().revealed_for_test(), None);
+        assert!(!logs.exists());
+    });
+    run_until_opened(&mut h);
+    assert_eq!(h.state().revealed_for_test(), Some(logs.clone()));
+    assert!(logs.is_dir());
+}
+
+/// The same for the Open button in Settings, and a file typed as the folder still is not
+/// opened when the drive answers (#869).
+#[test]
+fn the_open_button_does_not_wait_for_the_drive_and_never_opens_a_file() {
+    let place = location();
+    std::fs::create_dir_all(&place.dir).unwrap();
+    let file = place.dir.join("plain.txt");
+    std::fs::write(&file, b"x").unwrap();
+    let mut app = App::new(place);
+    app.inspect_root_for_test();
+    app.set_root_log_dir_for_test(file.to_str().unwrap());
+    let mut h = harness(app);
+    h.run_steps(3);
+    h.get_by_label("Logging").click();
+    h.run_steps(3);
+    acts_on_a_stalled_disk(&mut h, |h| {
+        h.get_by_label("Open").click();
+        h.run_steps(3);
+        assert_eq!(h.state().info_for_test(), None);
+    });
+    run_until_opened(&mut h);
+    assert_eq!(h.state().revealed_for_test(), None);
+    assert_eq!(
+        h.state().info_for_test(),
+        Some(format!("{} is not a folder.", file.display()).as_str())
+    );
+}
+
+/// The same for the themes folder (#869).
+#[test]
+fn opening_the_themes_folder_does_not_wait_for_its_drive() {
+    let mut h = harness(App::new(location()));
+    h.run_steps(3);
+    let ctx = h.ctx.clone();
+    h.state_mut()
+        .run_command_for_test(&ctx, crate::app::Command::GlobalSettings);
+    h.run_steps(3);
+    h.get_by_label("Terminal").click();
+    h.run_steps(3);
+    h.get_by_label("Open themes folder").scroll_to_me();
+    h.run_steps(3);
+    acts_on_a_stalled_disk(&mut h, |h| {
+        h.get_by_label("Open themes folder").click();
+        h.run_steps(3);
+        assert_eq!(h.state().revealed_for_test(), None);
+    });
+    run_until_opened(&mut h);
+    assert_eq!(
+        h.state().revealed_for_test(),
+        Some(h.state().themes_dir_for_test())
+    );
+}
+
+/// The same for the agent log, which is still selected in its folder (#869).
+#[test]
+fn showing_the_agent_log_does_not_wait_for_its_drive() {
+    let app = App::new(location());
+    let log = app.agent_log_for_test();
+    std::fs::create_dir_all(log.parent().unwrap()).unwrap();
+    std::fs::write(&log, "{}\n").unwrap();
+    let mut h = harness(app);
+    h.run_steps(3);
+    let ctx = h.ctx.clone();
+    acts_on_a_stalled_disk(&mut h, |h| {
+        h.state_mut()
+            .run_command_for_test(&ctx, crate::app::Command::ShowAgentLog);
+        h.run_steps(3);
+        assert_eq!(h.state().revealed_for_test(), None);
+    });
+    run_until_opened(&mut h);
+    assert_eq!(h.state().revealed_for_test(), Some(log));
+}
+
+/// Asking for a folder again while its drive has not answered says so, and the folder opens
+/// once (#869).
+#[test]
+fn asking_twice_for_a_folder_opens_it_once() {
+    let place = location();
+    let logs = place.logs_dir();
+    let mut h = harness(App::new(place));
+    h.run_steps(3);
+    let ctx = h.ctx.clone();
+    acts_on_a_stalled_disk(&mut h, |h| {
+        for _ in 0..2 {
+            h.state_mut()
+                .run_command_for_test(&ctx, crate::app::Command::OpenLogFolder);
+            h.run_steps(2);
+        }
+        assert_eq!(h.state().folders_waited_for_test(), 1);
+        assert_eq!(
+            h.state().info_for_test(),
+            Some(format!("Still waiting for {} to answer.", logs.display()).as_str())
+        );
+    });
+    let started = std::time::Instant::now();
+    while h.state().folders_waited_for_test() > 0 {
+        assert!(
+            started.elapsed() < std::time::Duration::from_secs(10),
+            "no answer"
+        );
+        std::thread::sleep(std::time::Duration::from_millis(5));
+        h.step();
+    }
+    assert_eq!(h.state().revealed_for_test(), Some(logs));
+}
+
 /// The answer about the log folder comes and goes on its own, as a drive drops and returns.
 /// The keyboard stays in the field below it when the line appears or leaves.
 #[test]

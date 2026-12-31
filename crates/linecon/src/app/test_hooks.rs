@@ -752,6 +752,21 @@ impl App {
         self.location.themes_dir()
     }
 
+    /// Looks at folders to open on a thread, as outside tests, on a disk that answers nothing
+    /// until the returned hold is set to false and notified.
+    pub fn stall_folder_opens_for_test(
+        &mut self,
+    ) -> Arc<(std::sync::Mutex<bool>, std::sync::Condvar)> {
+        self.folder_opens.in_background = true;
+        *self.folder_opens.stalled.0.lock().unwrap() = true;
+        self.folder_opens.stalled.clone()
+    }
+
+    /// How many folders to open the disk has not answered about.
+    pub fn folders_waited_for_test(&self) -> usize {
+        self.folder_opens.waiting.len()
+    }
+
     pub fn revealed_for_test(&self) -> Option<std::path::PathBuf> {
         self.revealed.clone()
     }
