@@ -15759,6 +15759,149 @@ fn the_file_browser_leaves_the_terminal_room_in_a_small_window() {
     );
 }
 
+/// The file browser is beside the terminal in a small window, not under it, with every
+/// button it offers inside the window (#853).
+#[test]
+fn the_file_browser_is_not_covered_in_a_small_window() {
+    use crate::sftp_pane::{Progress, SftpPane};
+    use linecon_engine::sftp::{Attrs, DirEntry};
+    let long = "cisco-ios-xe-universalk9-image-for-the-core-switches.17.12.04a.SPA.bin";
+    let toolbar = ["Up", "Refresh", "New folder", "Upload", "Download"];
+    let states: [(&str, &[&str]); 7] = [
+        ("list", &toolbar),
+        ("progress", &["Cancel transfer"]),
+        ("stop", &["Stop and close", "Keep going"]),
+        ("delete", &["Delete", "Keep"]),
+        ("replace", &["Replace", "Keep"]),
+        ("rename", &["Rename", "Cancel"]),
+        ("mkdir", &["Create", "Cancel"]),
+    ];
+    for size in [egui::vec2(420.0, 260.0), egui::vec2(560.0, 380.0)] {
+        for (state, buttons) in states {
+            let mut s = sample();
+            s.app
+                .add_demo_tab("core-sw1", Some(s.core_sw), SHOW_VERSION);
+            let mut h = Harness::builder()
+                .with_size(size)
+                .with_max_steps(8)
+                .build_ui_state(|ui, app: &mut App| app.show(ui), s.app);
+            h.run_steps(2);
+            let mut pane = SftpPane::demo(
+                "/home/netops",
+                vec![DirEntry {
+                    name: long.into(),
+                    attrs: Attrs {
+                        size: Some(1_234_567_890),
+                        permissions: Some(0o100644),
+                        modified: Some(1_700_000_000),
+                    },
+                }],
+            );
+            match state {
+                "progress" | "stop" => {
+                    pane.state.lock().unwrap().progress = Some(Progress {
+                        name: long.into(),
+                        done: 400_000_000,
+                        total: Some(1_900_000_000),
+                        upload: true,
+                        started: None,
+                    });
+                    pane.confirm_close = state == "stop";
+                }
+                "delete" => pane.confirm_delete = Some((long.into(), false)),
+                "replace" => {
+                    pane.confirm_overwrite = Some(crate::sftp_pane::Replacement {
+                        local: long.into(),
+                        remote: format!("/flash/{long}"),
+                    })
+                }
+                "rename" => pane.renaming = Some((long.into(), long.into())),
+                "mkdir" => pane.new_folder = Some(String::new()),
+                _ => {}
+            }
+            h.state_mut().demo_files(pane);
+            h.run_steps(6);
+            screenshot(&mut h, &format!("files-{}-{state}", size.x));
+
+            let at = format!("{state} at {size}");
+            // The heading starts where the panel's margin ends.
+            let edge = h.get_by_label("Files").rect().left() - 12.0;
+            for (_, pane) in h.state().window_pane_rects_for_test(0) {
+                assert!(
+                    pane.right() <= edge + 1.0,
+                    "{at}: the terminal {pane:?} covers the panel from {edge}"
+                );
+            }
+            let window = egui::Rect::from_min_size(egui::Pos2::ZERO, size);
+            for &label in buttons {
+                // The tab row has its own "×", and the toolbar its own "Download".
+                let inside = h
+                    .query_all_by_label(label)
+                    .any(|n| n.rect().left() >= edge && window.expand(1.0).contains_rect(n.rect()));
+                assert!(inside, "{at}: \"{label}\" is not in the panel");
+            }
+            if state == "list" {
+                // The files are reached by scrolling where the window is too short for them.
+                h.hover_at(egui::pos2(edge + 40.0, size.y - 40.0));
+                h.event(egui::Event::MouseWheel {
+                    unit: egui::MouseWheelUnit::Point,
+                    delta: egui::vec2(0.0, -500.0),
+                    modifiers: egui::Modifiers::NONE,
+                    phase: egui::TouchPhase::Move,
+                    source: egui::MouseWheelSource::Unknown,
+                });
+                h.run_steps(6);
+                // Off the row, or its tooltip repeats the name.
+                h.event(egui::Event::PointerGone);
+                h.run_steps(2);
+                screenshot(&mut h, &format!("files-{}-scrolled", size.x));
+                let row = h.get_by_label(long).rect();
+                assert!(
+                    window.contains_rect(row),
+                    "{at}: the file row {row:?} can't be reached"
+                );
+            }
+        }
+    }
+}
+
+/// The file browser's questions start on the harmless answer, Enter and Esc both keep, and
+/// the keyboard goes back to the list (#855).
+#[test]
+fn file_browser_questions_work_from_the_keyboard() {
+    let asked = [
+        ("delete", "Keep", "Delete the file"),
+        ("replace", "Keep", "Replace vlan.dat"),
+        ("stop", "Keep going", "Stop it and close?"),
+    ];
+    for (which, keep, question) in asked {
+        for key in [egui::Key::Escape, egui::Key::Enter] {
+            let mut h = files_harness();
+            h.state_mut().files_pane_ask(which);
+            h.run_steps(3);
+            assert!(h.query_by_label_contains(question).is_some(), "{which}");
+            assert!(
+                h.get_by_label(keep).is_focused(),
+                "{which}: \"{keep}\" does not have the keyboard"
+            );
+            h.key_press(key);
+            h.run_steps(3);
+            assert!(
+                h.query_by_label_contains(question).is_none(),
+                "{which}: {key:?} did not dismiss the question"
+            );
+            assert!(
+                h.query_by_label("Path").is_some(),
+                "{which}: {key:?} closed the file browser"
+            );
+            assert!(
+                h.get_by_label("File list").is_focused(),
+                "{which}: {key:?} left the keyboard outside the list"
+            );
+        }
+    }
+}
+
 /// A folder's menu offers Open and Download; a file's offers Download.
 #[test]
 fn a_folder_menu_has_open_and_download() {
@@ -27442,6 +27585,114 @@ fn a_serial_port_that_would_not_open_offers_enter() {
         h.query_by_label("Try again").is_some()
     });
     assert!(h.query_by_label("Press Enter to try again").is_some());
+}
+
+/// A session with a file browser of thirty files whose list has the keyboard.
+#[cfg(test)]
+fn long_listing(size: egui::Vec2) -> Harness<'static, App> {
+    use crate::sftp_pane::SftpPane;
+    use linecon_engine::sftp::{Attrs, DirEntry};
+    let mut s = sample();
+    s.app
+        .add_demo_tab("core-sw1", Some(s.core_sw), SHOW_VERSION);
+    let mut h = Harness::builder()
+        .with_size(size)
+        .with_max_steps(8)
+        .build_ui_state(|ui, app: &mut App| app.show(ui), s.app);
+    h.run_steps(2);
+    let entries = (0..30)
+        .map(|i| DirEntry {
+            name: format!("file-{i:02}.bin"),
+            attrs: Attrs {
+                size: Some(1),
+                permissions: Some(0o100644),
+                modified: None,
+            },
+        })
+        .collect();
+    let mut pane = SftpPane::demo("/home/netops", entries);
+    pane.focus_list = true;
+    h.state_mut().demo_files(pane);
+    h.run_steps(6);
+    h
+}
+
+const FILE_PANEL_SIZES: [egui::Vec2; 3] = [
+    egui::vec2(900.0, 700.0),
+    egui::vec2(560.0, 380.0),
+    egui::vec2(420.0, 260.0),
+];
+
+/// Nothing typed at a file browser question or form reaches the device, while it is open
+/// or on the frames it opens and closes, and the list has the keyboard again afterwards
+/// (#855).
+#[test]
+fn typing_at_a_file_form_never_reaches_the_device() {
+    for size in FILE_PANEL_SIZES {
+        for form in ["delete", "rename", "new folder"] {
+            // `None` closes it with the mouse.
+            for leave in [Some(egui::Key::Enter), Some(egui::Key::Escape), None] {
+                let what = format!("{size} {form} {leave:?}");
+                let mut h = long_listing(size);
+                h.key_press(egui::Key::ArrowDown);
+                h.run_steps(4);
+                match form {
+                    "delete" => h.key_press(egui::Key::Delete),
+                    "rename" => h.key_press(egui::Key::F2),
+                    _ => h.state_mut().files_pane_ask("new folder"),
+                }
+                for _ in 0..4 {
+                    h.run_steps(1);
+                    h.event(egui::Event::Text("y".into()));
+                }
+                h.run_steps(2);
+                match leave {
+                    Some(key) => h.key_press(key),
+                    None if form == "delete" => h.get_by_label("Keep").click(),
+                    None => h.get_by_label("Cancel").click(),
+                }
+                // A click takes two frames, a press and a release.
+                h.run_steps(if leave.is_some() { 1 } else { 3 });
+                h.key_press(egui::Key::ArrowDown);
+                h.run_steps(4);
+                assert_eq!(h.state().focused_sent_for_test(), b"", "{what}");
+                assert!(h.query_by_label("Keep").is_none(), "{what}: still asking");
+                assert!(
+                    h.query_by_label("Folder name").is_none() && !h.state().files_pane_renaming(),
+                    "{what}: the form is still open"
+                );
+                assert!(
+                    h.get_by_label("File list").is_focused(),
+                    "{what}: the list does not have the keyboard"
+                );
+            }
+        }
+    }
+}
+
+/// The selected file is on screen as the arrows move it, and after the list is given the
+/// keyboard, however short the window (#853).
+#[test]
+fn the_selected_file_is_on_screen_in_a_short_window() {
+    for size in FILE_PANEL_SIZES {
+        let mut h = long_listing(size);
+        let on_screen = |h: &Harness<'_, App>, name: &str| {
+            let row = h.get_by_label(name).rect();
+            assert!(
+                row.top() >= 0.0 && row.bottom() <= size.y,
+                "{size}: {name} is at {row}"
+            );
+        };
+        on_screen(&h, "file-00.bin");
+        for _ in 0..3 {
+            h.key_press(egui::Key::ArrowDown);
+            h.run_steps(20);
+        }
+        on_screen(&h, "file-02.bin");
+        h.key_press(egui::Key::End);
+        h.run_steps(20);
+        on_screen(&h, "file-29.bin");
+    }
 }
 
 /// A file on a drive that has stopped answering, stood in for by a named pipe with nobody at

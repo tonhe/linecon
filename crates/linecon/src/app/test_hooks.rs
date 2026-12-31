@@ -874,6 +874,22 @@ impl App {
         self.rename_imported_theme(old, new);
     }
 
+    /// Puts one of the focused pane's file browser questions up: "delete", "replace" "stop"
+    /// (which needs a transfer to stop) or "new folder".
+    pub fn files_pane_ask(&mut self, which: &str) {
+        if which == "stop" {
+            self.files_pane_set_progress(1, Some(2));
+        }
+        let id = self.focused_pane().unwrap();
+        let sftp = self.panes.get_mut(&id).unwrap().sftp.as_mut().unwrap();
+        match which {
+            "delete" => sftp.ask_delete("vlan.dat", false),
+            "replace" => sftp.ask_overwrite("vlan.dat".into()),
+            "new folder" => sftp.open_new_folder(),
+            _ => sftp.confirm_close = true,
+        }
+    }
+
     /// Makes the focused pane's file browser look busy, or idle again.
     pub fn files_pane_set_busy(&mut self, busy: bool) {
         let id = self.focused_pane().unwrap();
