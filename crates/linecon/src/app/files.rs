@@ -309,7 +309,9 @@ pub(super) fn files_body(ui: &mut Ui, pane: super::PaneId, sftp: &mut SftpPane, 
     if !sftp.question_pending() {
         ui.data_mut(|d| d.remove::<bool>(rename_key.with("question")));
     }
-    let short = ui.available_height() < SHORT_PANEL;
+    // A form below the list needs room of its own, or it would draw over what is above it.
+    let needed = SHORT_PANEL + if any_form { FORM_ROOM } else { 0.0 };
+    let short = ui.available_height() < needed;
     // A transfer that ended took its button with it: the list gets the keyboard.
     if progress.is_none() && sftp.take_cancel_focus(ui.ctx().cumulative_pass_nr()) {
         sftp.focus_list = true;
@@ -374,6 +376,8 @@ struct Listing {
 
 /// A panel with less height than this scrolls its listing.
 const SHORT_PANEL: f32 = 300.0;
+/// The height an open form takes, with a long name in a narrow panel.
+const FORM_ROOM: f32 = 200.0;
 /// A progress bar narrower than this has no room for its own text.
 const BAR_TEXT_WIDTH: f32 = 240.0;
 
@@ -791,8 +795,10 @@ fn files_listing(ui: &mut Ui, sftp: &mut SftpPane, chrome: &Chrome, listing: Lis
     if short {
         rows(ui);
     } else {
+        // No least height: with a form open below, the rows would draw over it.
         egui::ScrollArea::vertical()
             .auto_shrink([false, false])
+            .min_scrolled_height(0.0)
             .show(ui, rows);
     }
 }
