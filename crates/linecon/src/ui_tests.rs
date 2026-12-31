@@ -27810,16 +27810,29 @@ fn typing_at_a_file_form_never_reaches_the_device() {
 }
 
 /// The same at every window height in between: a panel that lays itself out differently
-/// with a form open must keep the keyboard as it changes over.
-#[test]
-fn a_file_form_keeps_the_keyboard_at_any_window_height() {
+/// with a form open must keep the keyboard as it changes over. One test for each form, so
+/// that they run side by side.
+fn a_form_keeps_the_keyboard_at_any_window_height(form: &str) {
     for height in (300..=700).step_by(25) {
-        for form in ["delete", "rename", "new folder"] {
-            for leave in [Some(egui::Key::Enter), Some(egui::Key::Escape), None] {
-                type_at_a_file_form(egui::vec2(560.0, height as f32), form, leave);
-            }
+        for leave in [Some(egui::Key::Enter), Some(egui::Key::Escape), None] {
+            type_at_a_file_form(egui::vec2(560.0, height as f32), form, leave);
         }
     }
+}
+
+#[test]
+fn the_delete_question_keeps_the_keyboard_at_any_window_height() {
+    a_form_keeps_the_keyboard_at_any_window_height("delete");
+}
+
+#[test]
+fn the_rename_form_keeps_the_keyboard_at_any_window_height() {
+    a_form_keeps_the_keyboard_at_any_window_height("rename");
+}
+
+#[test]
+fn the_new_folder_form_keeps_the_keyboard_at_any_window_height() {
+    a_form_keeps_the_keyboard_at_any_window_height("new folder");
 }
 
 /// A window made short while the path is being typed lays the panel out differently, and
