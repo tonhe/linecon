@@ -188,8 +188,9 @@
 - File browser: in a small window the panel narrows (below its usual minimum if it must) so the terminal keeps at least 200 points of width (#224).
 - File browser: one form at a time. New folder, Rename, Delete and Replace close each other, and a Delete or Replace question blocks the others until answered, and a file dropped meanwhile gets a notice (#221).
 - File browser: the row menu has "Download to..." (a folder chooser that starts where the last one was, for this run). A connection that fails shows a "Try again" button, and a device without SFTP says so in plain words (#216, #217).
-- File browser: while it waits for the device it shows a spinner and "Loading...", and Up, Refresh and New folder are disabled until the answer arrives.
-- File browser: "Cancel transfer" shows "Cancelling..." as soon as it is clicked, since a slow link takes a while to finish the block in flight.
+- File browser: while it waits for the device it shows a spinner and what it is doing ("Loading…", "Uploading…", "Deleting…"), and Up, Refresh and New folder are disabled until the answer arrives.
+- File browser: "Cancel transfer" shows "Cancelling…" as soon as it is clicked, since a slow link takes a while to finish the block in flight.
+- File browser: a key file that takes long to read is named while the browser waits for it ("Getting the key file <name> ready…").
 - File browser: the transfer progress bar no longer draws its spinning arc over its own text.
 - File browser: dropping a folder on it says "Folders can't be uploaded yet. Drop the files inside it." instead of treating it as sessions to import (#229).
 

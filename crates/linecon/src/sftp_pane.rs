@@ -7,7 +7,7 @@ use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{self, Receiver, RecvTimeoutError, Sender};
 use std::sync::{Arc, Mutex};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use linecon_engine::settings::Settings;
 use linecon_engine::sftp::{self, printable, Auth, DirEntry, Sftp};
@@ -152,7 +152,7 @@ pub struct Progress {
     /// True for an upload, false for a download.
     pub upload: bool,
     /// When the transfer began, for its speed.
-    pub started: Option<std::time::Instant>,
+    pub started: Option<Instant>,
 }
 
 #[derive(Default)]
@@ -161,6 +161,10 @@ pub struct State {
     pub path: String,
     pub entries: Vec<DirEntry>,
     pub busy: bool,
+    /// What the command in flight is doing, in words.
+    pub doing: Option<&'static str>,
+    /// When the wait for the key file began, while it is being waited for.
+    pub key_wait_began: Option<Instant>,
     pub error: Option<String>,
     /// Files a failed upload left part written, as remote path and warning. Kept until
     /// dismissed or uploaded whole, whatever else happens.
@@ -210,6 +214,19 @@ enum Command {
     },
 }
 
+impl Command {
+    fn doing(&self) -> &'static str {
+        match self {
+            Self::List(_) => "Loading\u{2026}",
+            Self::Download { .. } | Self::DownloadFolder { .. } => "Downloading\u{2026}",
+            Self::Upload { .. } => "Uploading\u{2026}",
+            Self::Mkdir(_) => "Making the folder\u{2026}",
+            Self::Rename(..) => "Renaming\u{2026}",
+            Self::Delete { .. } => "Deleting\u{2026}",
+        }
+    }
+}
+
 /// Handle owned by the window. Dropping it ends the worker and the connection.
 pub struct SftpPane {
     pub state: Arc<Mutex<State>>,
@@ -224,6 +241,8 @@ pub struct SftpPane {
     pub confirm_delete: Option<(String, bool)>,
     /// The host being browsed, shown when the panel has to ask for a login.
     pub host: String,
+    /// The login's key file, for saying which one is being waited for.
+    pub key_file: String,
     /// The session's name, for questions that say which device they are about.
     pub device: String,
     pub confirm_overwrite: Option<Replacement>,
@@ -309,6 +328,8 @@ impl WindowAuth {
             return Ok(());
         }
         let path = self.key_path.clone();
+        // Looking at the file, like reading it, waits for a slow drive.
+        self.wait_for_key(true);
         let mut from_saved = false;
         self.key_stamp = crate::key_passphrases::stamp(&path);
         let mut passphrase = crate::key_passphrases::recall(&path, self.key_stamp);
@@ -317,10 +338,11 @@ impl WindowAuth {
             from_saved = passphrase.is_some();
         }
         loop {
-            let error = match crate::openssh_keys::prepare(
-                &path,
-                passphrase.as_deref().map(|p| p.as_str()),
-            ) {
+            self.wait_for_key(true);
+            let prepared =
+                crate::openssh_keys::prepare(&path, passphrase.as_deref().map(|p| p.as_str()));
+            self.wait_for_key(false);
+            let error = match prepared {
                 Prepared::AsIs => return Ok(()),
                 Prepared::Converted(out) => {
                     settings.set("PublicKeyFile", out.display().to_string());
@@ -344,11 +366,22 @@ impl WindowAuth {
                         answers.into_iter().next().unwrap_or_default(),
                     ));
                     // The file is read again, and may have changed while the question was open.
+                    self.wait_for_key(true);
                     self.key_stamp = crate::key_passphrases::stamp(&path);
                 }
                 _ => return Err("no passphrase was given for the key".to_string()),
             }
         }
+    }
+}
+
+impl WindowAuth {
+    /// Marks the start or end of a wait for the key file, for the panel to say.
+    fn wait_for_key(&self, waiting: bool) {
+        let mut s = self.state.lock().unwrap();
+        s.key_wait_began = waiting.then(|| s.key_wait_began.unwrap_or_else(Instant::now));
+        drop(s);
+        (self.repaint)();
     }
 }
 
@@ -437,6 +470,10 @@ impl SftpPane {
         let cancel = Arc::new(AtomicBool::new(false));
         let host = settings.get("HostName").unwrap_or_default().to_string();
         let shown_host = host.clone();
+        let key_file = settings
+            .get("PublicKeyFile")
+            .unwrap_or_default()
+            .to_string();
         {
             let state = state.clone();
             let cancel = cancel.clone();
@@ -478,6 +515,7 @@ impl SftpPane {
             renaming: None,
             confirm_delete: None,
             host: shown_host,
+            key_file,
             device: String::new(),
             confirm_overwrite: None,
             confirm_close: false,
@@ -518,6 +556,7 @@ impl SftpPane {
             renaming: None,
             confirm_delete: None,
             host: String::new(),
+            key_file: String::new(),
             device: String::new(),
             confirm_overwrite: None,
             confirm_close: false,
@@ -542,7 +581,11 @@ impl SftpPane {
     }
 
     fn send(&self, command: Command) {
-        self.state.lock().unwrap().busy = true;
+        {
+            let mut s = self.state.lock().unwrap();
+            s.busy = true;
+            s.doing = Some(command.doing());
+        }
         let _ = self.commands.send(command);
     }
 
@@ -1630,6 +1673,65 @@ mod tests {
         assert_eq!(start_file(&dir, "b").unwrap().local, dir.join("b (1)"));
         assert_eq!(std::fs::read(dir.join("b.part")).unwrap(), b"kept");
         std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    /// A drive can stop answering between the question and the key being read again.
+    #[test]
+    fn a_drive_that_stalls_after_the_passphrase_is_typed_is_still_named() {
+        let dir = std::env::temp_dir().join(format!("linecon-sftp-{}-stall", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("id_ed25519").display().to_string();
+        let made = std::process::Command::new("ssh-keygen")
+            .args(["-q", "-t", "ed25519", "-N", "right", "-f", &path])
+            .status();
+        if !made.is_ok_and(|status| status.success()) {
+            eprintln!("SKIPPED: no ssh-keygen");
+            return;
+        }
+        // Without somewhere to convert to, the key is left to PuTTY and never asked about.
+        crate::openssh_keys::set_cache_dir(
+            std::env::temp_dir().join(format!("linecon-sftp-{}-cache", std::process::id())),
+        );
+        let mut auth = window_auth(&path, None);
+        // One wrong answer and then nobody, so the second question gives up.
+        let (answers, taken) = mpsc::channel();
+        answers
+            .send(Answer::Prompt(Some(vec!["wrong".to_string()])))
+            .unwrap();
+        drop(answers);
+        auth.answers = taken;
+        // The drive stops answering while the question is on screen.
+        let state = auth.state.clone();
+        let stalled = path.clone();
+        let once = std::sync::Once::new();
+        auth.repaint = Arc::new(move || {
+            if state.lock().unwrap().question.is_some() {
+                once.call_once(|| {
+                    let mut list = crate::key_passphrases::STALLED.lock().unwrap();
+                    list.push(stalled.clone());
+                });
+            }
+        });
+        let state = auth.state.clone();
+        let worker = std::thread::spawn(move || auth.use_converted_key(&mut Settings::new()));
+        let is_stalled = || {
+            let list = crate::key_passphrases::STALLED.lock().unwrap();
+            list.contains(&path)
+        };
+        let started = std::time::Instant::now();
+        let mut named = false;
+        while !named && started.elapsed().as_secs() < 5 {
+            named = is_stalled() && state.lock().unwrap().key_wait_began.is_some();
+            std::thread::sleep(std::time::Duration::from_millis(5));
+        }
+        crate::key_passphrases::STALLED
+            .lock()
+            .unwrap()
+            .retain(|p| p != &path);
+        assert!(worker.join().unwrap().is_err());
+        assert!(named, "nothing says the key file is being waited for");
+        let _ = std::fs::remove_dir_all(dir);
     }
 
     /// The panel stops showing a question the moment it is answered, before the connection's

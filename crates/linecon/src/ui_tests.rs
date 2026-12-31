@@ -24574,17 +24574,20 @@ fn a_double_click_selects_the_word_when_a_frame_is_slow() {
 fn a_busy_file_browser_says_so_and_disables_its_buttons() {
     let mut h = files_harness();
     h.run_steps(3);
-    assert!(h.query_by_label("Loading...").is_none());
+    assert!(h.query_by_label("Loading\u{2026}").is_none());
     assert!(!is_disabled(&h, "Refresh"));
     h.state_mut().files_pane_set_busy(true);
     h.run_steps(3);
-    assert!(h.query_by_label("Loading...").is_some(), "no sign of work");
+    assert!(
+        h.query_by_label("Loading\u{2026}").is_some(),
+        "no sign of work"
+    );
     for label in ["Up", "Refresh", "New folder"] {
         assert!(is_disabled(&h, label), "{label} is still clickable");
     }
     h.state_mut().files_pane_set_busy(false);
     h.run_steps(3);
-    assert!(h.query_by_label("Loading...").is_none());
+    assert!(h.query_by_label("Loading\u{2026}").is_none());
     assert!(!is_disabled(&h, "Refresh"));
 }
 
@@ -27859,7 +27862,7 @@ fn cancel_transfer_shows_at_once_that_it_was_asked() {
     h.get_by_label("Cancel transfer").click();
     h.run_steps(3);
     assert!(h.query_by_label("Cancel transfer").is_none());
-    assert!(h.query_by_label("Cancelling...").is_some());
+    assert!(h.query_by_label("Cancelling\u{2026}").is_some());
 }
 
 /// Cancelling a transfer from the keyboard, or having it end under the focused button, does
@@ -27901,7 +27904,7 @@ fn cancel_transfer_from_the_keyboard_never_reaches_the_device() {
                 state.lock().unwrap().incomplete =
                     vec![("/home/netops/fw.bin".into(), "fw.bin is incomplete".into())];
                 h.run_steps(3);
-                assert!(h.get_by_label("Cancelling...").is_focused(), "{what}");
+                assert!(h.get_by_label("Cancelling\u{2026}").is_focused(), "{what}");
             }
             {
                 let mut s = state.lock().unwrap();
@@ -28248,6 +28251,91 @@ fn cancel_transfer_stays_put_as_the_numbers_change() {
                 "{size:?}: {button:?}"
             );
         }
+    }
+}
+
+/// The file browser names a slow key file too, not only that it is connecting (#905).
+#[cfg(unix)]
+#[test]
+fn the_file_browser_names_a_slow_key_file_while_it_waits() {
+    use std::io::Write;
+    use std::time::{Duration, Instant};
+
+    const SAYS: &str = "Getting the key file id_slow ready\u{2026}";
+    let dir = std::env::temp_dir().join(format!("linecon-files-key-slow-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    // A pipe: whoever opens it to read waits for somebody to write.
+    let key = dir.join("id_slow");
+    let made = std::process::Command::new("mkfifo").arg(&key).status();
+    assert!(made.unwrap().success());
+
+    let mut h = files_harness();
+    h.run_steps(2);
+    let mut settings = linecon_engine::settings::Settings::new();
+    for (name, value) in [
+        ("Protocol", "ssh"),
+        ("HostName", "127.0.0.1"),
+        ("PortNumber", "1"),
+    ] {
+        settings.set(name, value);
+    }
+    settings.set("PublicKeyFile", key.display().to_string());
+    let started = Instant::now();
+    h.state_mut().demo_files(crate::sftp_pane::SftpPane::open(
+        settings,
+        None,
+        None,
+        false,
+        false,
+        std::sync::Arc::new(|| {}),
+    ));
+    while h.query_by_label(SAYS).is_none() {
+        let waited = started.elapsed();
+        assert!(waited < Duration::from_secs(20), "never said what it reads");
+        h.step();
+        if started.elapsed() < Duration::from_millis(500) {
+            assert!(h.query_by_label(SAYS).is_none(), "said so at once");
+        }
+        std::thread::sleep(Duration::from_millis(5));
+    }
+
+    // The file arrives, and the browser goes on to connect. Nothing listens on that port.
+    let mut writer = std::fs::OpenOptions::new().write(true).open(&key).unwrap();
+    writer.write_all(b"not a key\n").unwrap();
+    crate::test_pipe::hang_up(writer, &key);
+    let started = Instant::now();
+    while h.query_by_label("Try again").is_none() {
+        let waited = started.elapsed();
+        assert!(waited < Duration::from_secs(60), "never went on");
+        h.step();
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    assert!(h.query_by_label(SAYS).is_none());
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// The file browser says what the device is doing, not "Loading" for everything (#905).
+#[test]
+fn a_busy_file_browser_names_the_work() {
+    type Act = fn(&crate::sftp_pane::SftpPane);
+    let acts: [(Act, &str); 6] = [
+        (|s| s.list("/tmp"), "Loading\u{2026}"),
+        (
+            |s| s.download("a.txt", "/tmp".as_ref()),
+            "Downloading\u{2026}",
+        ),
+        (|s| s.upload("/tmp/a.txt".as_ref()), "Uploading\u{2026}"),
+        (|s| s.mkdir("new"), "Making the folder\u{2026}"),
+        (|s| s.rename("a.txt", "b.txt"), "Renaming\u{2026}"),
+        (|s| s.delete("a.txt", false), "Deleting\u{2026}"),
+    ];
+    for (act, says) in acts {
+        let mut h = files_harness();
+        h.run_steps(3);
+        act(h.state().focused_files_for_test().unwrap());
+        h.run_steps(3);
+        assert!(h.query_by_label(says).is_some(), "did not say {says}");
     }
 }
 

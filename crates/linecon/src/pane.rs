@@ -110,6 +110,24 @@ pub fn is_key_passphrase_prompt(prompt: &Prompt) -> bool {
 /// A key file that takes no longer than this to read is not worth a message.
 const SAY_KEY_WAIT_AFTER: Duration = Duration::from_millis(500);
 
+/// What to say about a key file waited for since `began`, or nothing while the wait is short.
+pub fn key_wait_words(began: Instant, path: &str) -> Option<String> {
+    if began.elapsed() < SAY_KEY_WAIT_AFTER {
+        return None;
+    }
+    let path = std::path::Path::new(path);
+    let name = path.file_name().unwrap_or(path.as_os_str());
+    Some(format!(
+        "Getting the key file {} ready\u{2026}",
+        name.to_string_lossy()
+    ))
+}
+
+/// How long until `key_wait_words` has something to say, if it hasn't yet.
+pub fn key_wait_words_in(began: Instant) -> Option<Duration> {
+    SAY_KEY_WAIT_AFTER.checked_sub(began.elapsed())
+}
+
 const KEY_PROMPT_NAME: &str = "SSH key passphrase";
 
 /// Said when a typed passphrase does not open the key.
@@ -779,21 +797,13 @@ impl Pane {
     /// The saved passphrase is fetched in the same wait, so this doesn't claim to be reading.
     pub fn slow_key(&self) -> Option<String> {
         let (_, settings) = self.waiting_on_key.as_ref()?;
-        if self.key_wait_began.elapsed() < SAY_KEY_WAIT_AFTER {
-            return None;
-        }
-        let path = std::path::Path::new(settings.get("PublicKeyFile")?);
-        let name = path.file_name().unwrap_or(path.as_os_str());
-        Some(format!(
-            "Getting the key file {} ready\u{2026}",
-            name.to_string_lossy()
-        ))
+        key_wait_words(self.key_wait_began, settings.get("PublicKeyFile")?)
     }
 
     /// How long until `slow_key` has something to say, if it is still waiting and hasn't yet.
     pub fn slow_key_in(&self) -> Option<Duration> {
         self.waiting_on_key.as_ref()?;
-        SAY_KEY_WAIT_AFTER.checked_sub(self.key_wait_began.elapsed())
+        key_wait_words_in(self.key_wait_began)
     }
 
     /// Picks up a key file that is ready: connects with it, asks for its passphrase, or says
