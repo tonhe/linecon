@@ -1,8 +1,7 @@
 #!/bin/sh
 # Checks packaging/no-test-feed.sh on made-up files: a program that carries the test feed or
-# the test hooks is
-# refused, bare or inside a .tar.gz or .zip, and a clean one passes. With a program named as
-# the first argument (a real update-test-feed build), checks that it is refused too.
+# the test hooks is refused, bare or inside a .tar.gz or .zip, and a clean one passes. With a
+# program named as the first argument (a real update-test-feed build), checks that it is refused too.
 # In each refused case the test build is named last.
 set -u
 check=$(cd "$(dirname "$0")/../.." && pwd)/packaging/no-test-feed.sh

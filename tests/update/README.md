@@ -62,7 +62,7 @@ same flow in the virtual screen (needs docker):
 Only test builds read `LINECON_TEST_UPDATE_FEED` and `LINECON_TEST_UPDATE_KEY`, and only they
 know `--test-update`. Their `--version` ends in `(update-test-feed)`. Release builds carry none of
 this, and `packaging/no-test-feed.sh` refuses a release that does; the workflow checks it
-refuses the test build too.
+refuses the test build too. It also refuses a build with the engine's `test-hooks` feature.
 
 ## What each case proves
 
