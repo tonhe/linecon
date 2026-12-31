@@ -378,8 +378,6 @@ struct Listing {
 const SHORT_PANEL: f32 = 300.0;
 /// The height an open form takes, with a long name in a narrow panel.
 const FORM_ROOM: f32 = 200.0;
-/// A progress bar narrower than this has no room for its own text.
-const BAR_TEXT_WIDTH: f32 = 240.0;
 
 /// The transfer under way: the file, how far it is, and a way to stop it.
 fn transfer_progress(
@@ -395,15 +393,22 @@ fn transfer_progress(
     ui.label(RichText::new(linecon_engine::sftp::printable(&progress.name)).size(12.0));
     let elapsed = progress.started.map(|t| t.elapsed()).unwrap_or_default();
     let text = progress_text(progress.upload, progress.done, progress.total, elapsed);
-    // Not animated: the animation draws a spinning arc over the words on the bar.
-    let bar = egui::ProgressBar::new(fraction.unwrap_or(0.0));
-    // A narrow bar would cut its own text off, so the text goes under it.
-    if ui.available_width() < BAR_TEXT_WIDTH {
-        ui.add(bar);
+    ui.add(egui::ProgressBar::new(fraction.unwrap_or(0.0)));
+    // The words go under the bar, where they wrap. They keep the height of the longest
+    // ones, or Cancel would move under the pointer as the speed and time left change.
+    let longest = "Downloading 1023.9 MB of 1023.9 MB (100%), 1023.9 MB/s, about 999 h 59 min left";
+    let font = egui::FontId::proportional(12.0);
+    let color = ui.visuals().text_color();
+    let width = ui.available_width();
+    let height = ui
+        .painter()
+        .layout(longest.into(), font, color, width)
+        .size()
+        .y;
+    ui.allocate_ui(egui::vec2(width, height), |ui| {
+        ui.set_min_height(height);
         ui.label(RichText::new(text).size(12.0));
-    } else {
-        ui.add(bar.text(text));
-    }
+    });
     // The speed and time left change with the clock, not only with the data.
     ui.ctx()
         .request_repaint_after(std::time::Duration::from_millis(500));
