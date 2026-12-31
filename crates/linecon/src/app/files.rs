@@ -86,7 +86,7 @@ pub(super) fn files_body(ui: &mut Ui, pane: super::PaneId, sftp: &mut SftpPane, 
     // Each pane has its own forms, so each keeps its own "already took the keyboard" mark.
     let new_folder_key = egui::Id::unique(("files-new-folder-focused", pane));
     let rename_key = egui::Id::unique(("files-rename-focused", pane));
-    let (path, entries, busy, error, info, saved_dir, progress, question, connected) = {
+    let (path, entries, busy, error, incomplete, info, saved_dir, progress, question, connected) = {
         let mut s = sftp.state.lock().unwrap();
         // Looked at now, so the tab's "transfer done" mark has done its job.
         s.transfer_result = None;
@@ -95,6 +95,7 @@ pub(super) fn files_body(ui: &mut Ui, pane: super::PaneId, sftp: &mut SftpPane, 
             s.entries.clone(),
             s.busy,
             s.error.clone(),
+            s.incomplete.clone(),
             s.info.clone(),
             s.saved_dir.clone(),
             s.progress.clone(),
@@ -171,6 +172,22 @@ pub(super) fn files_body(ui: &mut Ui, pane: super::PaneId, sftp: &mut SftpPane, 
         None => {}
     }
 
+    // The warnings come above the error line: an error that appears under a press on
+    // Dismiss would move the button away and lose the click.
+    for (path, warning) in &incomplete {
+        ui.label(RichText::new(warning).color(chrome.danger).size(12.0))
+            .on_hover_text(path);
+        let id = egui::Id::unique(("linecon-files-dismiss", path));
+        let dismiss = ui
+            .scope_builder(egui::UiBuilder::new().scope_id(id), |ui| {
+                ui.small_button("Dismiss")
+            })
+            .inner;
+        if dismiss.clicked() {
+            let mut s = sftp.state.lock().unwrap();
+            s.incomplete.retain(|(p, _)| p != path);
+        }
+    }
     if let Some(error) = &error {
         match friendly_error(error).filter(|_| !connected) {
             Some(plain) => {
@@ -771,10 +788,15 @@ impl App {
             self.upload_chosen_file(id);
         }
         if retry {
-            if let Some(entry) = self.panes.get_mut(&id) {
-                entry.sftp = None;
+            // The new connection still has to say what the old one left half written.
+            let mut incomplete = Vec::new();
+            if let Some(old) = self.panes.get_mut(&id).and_then(|e| e.sftp.take()) {
+                incomplete = std::mem::take(&mut old.state.lock().unwrap().incomplete);
             }
             self.toggle_files();
+            if let Some(new) = self.panes.get(&id).and_then(|e| e.sftp.as_ref()) {
+                new.state.lock().unwrap().incomplete = incomplete;
+            }
         }
     }
 
