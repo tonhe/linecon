@@ -44,6 +44,10 @@ pub(super) struct FolderOpens {
     pub(super) stalled: Arc<(Mutex<bool>, Condvar)>,
 }
 
+fn still_waiting(folder: &Path) -> String {
+    format!("Still waiting for {} to answer.", folder.display())
+}
+
 impl App {
     /// Opens `folder`, making it if it is missing.
     pub(super) fn open_folder(&mut self, folder: PathBuf) {
@@ -54,7 +58,7 @@ impl App {
     /// there.
     pub(super) fn open_folder_at(&mut self, folder: PathBuf, file: Option<PathBuf>) {
         if self.folder_opens.waiting.iter().any(|(f, _)| *f == folder) {
-            self.info = Some(format!("Still waiting for {} to answer.", folder.display()));
+            self.info = Some(still_waiting(&folder));
             return;
         }
         #[cfg(test)]
@@ -68,6 +72,7 @@ impl App {
         let (tx, rx) = mpsc::channel();
         let repaint = self.repaint.clone();
         let asked = folder.clone();
+        let waited = self.waits.begin(still_waiting(&folder));
         let started = std::thread::Builder::new()
             .name("open-folder".into())
             .spawn(move || {
@@ -77,7 +82,9 @@ impl App {
                         .1
                         .wait_while(stalled.0.lock().unwrap(), |stalled| *stalled),
                 );
-                let _ = tx.send(look(&asked, file));
+                let found = look(&asked, file);
+                drop(waited);
+                let _ = tx.send(found);
                 if let Some(repaint) = repaint {
                     repaint();
                 }
@@ -102,6 +109,9 @@ impl App {
                 Err(TryRecvError::Disconnected) => false,
             });
         for (folder, found) in answered {
+            if self.info.as_ref() == Some(&still_waiting(&folder)) {
+                self.info = None;
+            }
             self.show_found(&folder, found);
         }
     }

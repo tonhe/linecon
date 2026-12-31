@@ -29,6 +29,14 @@ pub(super) const IMPORTABLE: &str =
     "linecon0 imports SSH config files, PuTTY and KiTTY sessions, SecureCRT \
      sessions, linecon0 session exports, snippet files and colour schemes (.itermcolors, .json).";
 
+/// What the window says while a slow drive is read.
+fn reading(paths: &[std::path::PathBuf]) -> String {
+    match paths {
+        [one] => format!("Reading {}\u{2026}", short_name(one)),
+        many => format!("Reading {} files\u{2026}", many.len()),
+    }
+}
+
 /// A file's name, cut in the middle when long, so a message about it stays short.
 pub(super) fn short_name(path: &std::path::Path) -> String {
     let name = path.file_name().map_or_else(
@@ -202,19 +210,28 @@ impl App {
             return;
         }
         let repaint = self.job_repaint();
+        let waited = self
+            .waits
+            .begin(format!("Exporting to {}\u{2026}", path.display()));
         self.file_jobs
-            .start_export(repaint, path, move || Done::Exported(write()));
+            .start_export(repaint, waited, path, move || Done::Exported(write()));
     }
 
-    /// Reads files on a thread of its own. `finish_file_job` acts on what it gives.
-    pub(super) fn start_file_job(&mut self, work: impl FnOnce() -> Done + Send + 'static) {
+    /// Reads files on a thread of its own. `finish_file_job` acts on what it gives. When it
+    /// takes long, the window says `says` meanwhile.
+    pub(super) fn start_file_job(
+        &mut self,
+        says: Option<String>,
+        work: impl FnOnce() -> Done + Send + 'static,
+    ) {
         #[cfg(test)]
         if !self.file_jobs.in_background {
             self.finish_file_job(work());
             return;
         }
         let repaint = self.job_repaint();
-        self.file_jobs.start(repaint, work);
+        let waited = says.map(|says| self.waits.begin(says));
+        self.file_jobs.start(repaint, waited, work);
     }
 
     /// Changes the files of the imported scheme `name` on a thread of its own.
@@ -581,7 +598,7 @@ impl App {
             }
         }
         if !new.is_empty() {
-            self.start_file_job(move || {
+            self.start_file_job(None, move || {
                 let answer = |path: std::path::PathBuf| {
                     let is_dir = path.is_dir();
                     (path, is_dir)
@@ -608,7 +625,7 @@ impl App {
             return;
         };
         // With a file browser open, a dropped file is an upload.
-        self.start_file_job(move || {
+        self.start_file_job(Some(reading(&paths)), move || {
             let kind = |path: std::path::PathBuf| {
                 let kind = Kind::of(&path);
                 (path, kind)
@@ -668,7 +685,7 @@ impl App {
         }
         let themes_dir = self.location.themes_dir();
         let folder = self.file_jobs.themes_folder.clone();
-        self.start_file_job(move || {
+        self.start_file_job(Some(reading(&paths)), move || {
             let read = |path| read_import(path, &themes_dir, &folder);
             Done::Imported(paths.into_iter().map(read).collect())
         });

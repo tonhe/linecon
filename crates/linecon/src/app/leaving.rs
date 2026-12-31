@@ -4,9 +4,6 @@
 use super::*;
 use std::sync::mpsc;
 
-/// A save that takes no longer than this is not worth a message.
-const SHOW_AFTER: Duration = Duration::from_millis(500);
-
 /// What the program was about to do when it found changes that are not saved yet.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub(super) enum Leave {
