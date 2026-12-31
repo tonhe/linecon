@@ -29,10 +29,16 @@ mod replace_file;
 mod serial_ports;
 mod session_log;
 mod sftp_pane;
+#[cfg(all(test, unix))]
+mod ssh_drop_tests;
 mod style;
 mod telnet_login;
 mod terminal;
 mod terminal_view;
+#[cfg(all(test, unix))]
+mod test_ssh_server;
+#[cfg(all(test, unix))]
+mod test_sshd;
 #[cfg(test)]
 mod test_wait;
 mod themes;

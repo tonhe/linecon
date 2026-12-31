@@ -1115,18 +1115,12 @@ impl Pane {
 }
 
 /// Whether a closed connection is worth retrying automatically. It must have
-/// worked at some point, or retrying just repeats a mistake. An SSH exit status
-/// means the remote session ended on purpose; Telnet and raw report 0 for any
-/// close, so they are always treated as a drop. Anything the user refused stays
-/// refused.
-pub fn may_retry(
-    ever_live: bool,
-    is_ssh: bool,
-    exit_code: Option<i32>,
-    reason: Option<&str>,
-) -> bool {
+/// worked at some point, or retrying just repeats a mistake. For SSH the engine
+/// says whether the connection was `dropped`; Telnet, raw and serial can't tell,
+/// so any close is treated as a drop. Anything the user refused stays refused.
+pub fn may_retry(ever_live: bool, is_ssh: bool, dropped: bool, reason: Option<&str>) -> bool {
     let refused = reason.is_some_and(|r| r.contains("aborted") || r.contains("abandoned"));
-    ever_live && !refused && !(is_ssh && exit_code.is_some())
+    ever_live && !refused && (dropped || !is_ssh)
 }
 
 impl Drop for Pane {
@@ -1381,7 +1375,9 @@ fn pump(session: Arc<Session>, shared: Arc<PaneShared>, mut spec: PaneSpec, repa
             Event::Fatal(reason) => {
                 weak_reason.get_or_insert(reason);
             }
-            Event::Closed { reason, exit_code } => {
+            Event::Closed {
+                reason, dropped, ..
+            } => {
                 // A passphrase PuTTY never asked for does not wait for a later prompt.
                 *shared.key_passphrase.lock().unwrap() = None;
                 *shared.key_candidate.lock().unwrap() = None;
@@ -1389,7 +1385,7 @@ fn pump(session: Arc<Session>, shared: Arc<PaneShared>, mut spec: PaneSpec, repa
                 let is_ssh = spec.settings.get("Protocol") == Some("ssh");
                 let ever_live = shared.ever_live.load(Ordering::SeqCst);
                 shared.may_retry.store(
-                    may_retry(ever_live, is_ssh, exit_code, reason.as_deref()) && !password_refused,
+                    may_retry(ever_live, is_ssh, dropped, reason.as_deref()) && !password_refused,
                     Ordering::SeqCst,
                 );
                 if reason
@@ -2075,21 +2071,20 @@ mod tests {
         assert!(may_retry(
             true,
             true,
-            None,
+            true,
             Some("Network error: Connection reset")
         ));
-        assert!(may_retry(true, false, Some(0), None));
+        assert!(may_retry(true, false, false, None));
         // Typing exit ends an SSH session on purpose, whatever its status.
-        assert!(!may_retry(true, true, Some(0), None));
-        assert!(!may_retry(true, true, Some(1), None));
+        assert!(!may_retry(true, true, false, None));
         // Never worked: bad address, wrong password, and so on.
-        assert!(!may_retry(false, true, None, Some("Connection refused")));
-        assert!(!may_retry(false, false, None, None));
+        assert!(!may_retry(false, true, true, Some("Connection refused")));
+        assert!(!may_retry(false, false, false, None));
         // The user said no.
         assert!(!may_retry(
             true,
             true,
-            None,
+            true,
             Some("User aborted at host key verification")
         ));
     }
