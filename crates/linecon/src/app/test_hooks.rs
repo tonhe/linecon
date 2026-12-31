@@ -1329,6 +1329,10 @@ impl App {
         self.start_new_session(self.selected_folder(), false);
     }
 
+    pub fn open_new_session_in_manager_for_test(&mut self) {
+        self.start_new_session(None, true);
+    }
+
     /// A second handle on this window's lock file, as a child process forked from another
     /// thread would hold.
     pub fn instance_lock_copy_for_test(&self) -> std::fs::File {
