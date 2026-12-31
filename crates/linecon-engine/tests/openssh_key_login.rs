@@ -2,6 +2,9 @@
 
 #![cfg(unix)]
 
+#[path = "common/ssh_ready.rs"]
+mod ssh_ready;
+
 use std::process::{Command, Stdio};
 use std::time::{Duration, Instant};
 
@@ -134,7 +137,7 @@ fn converted_openssh_keys_log_in() {
         .unwrap()
         .parse()
         .unwrap();
-    std::thread::sleep(Duration::from_secs(1));
+    ssh_ready::wait_for_ssh(port);
     for (key, passphrase) in keys {
         login_with(&key, passphrase, port);
     }

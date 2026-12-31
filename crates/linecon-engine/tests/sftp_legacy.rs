@@ -1,10 +1,12 @@
 //! SFTP over PuTTY against the legacy server, so file transfer shares the
 //! compatibility the rest of the program has.
 
+#[path = "common/ssh_ready.rs"]
+mod ssh_ready;
+
 use std::io;
 use std::path::Path;
 use std::process::Command;
-use std::time::Duration;
 
 use linecon_engine::algorithms::AlgorithmPolicy;
 use linecon_engine::settings::Settings;
@@ -89,7 +91,7 @@ fn start() -> Option<(Stop, Settings)> {
         .next()?
         .parse()
         .ok()?;
-    std::thread::sleep(Duration::from_secs(1));
+    ssh_ready::wait_for_ssh(port);
     let mut settings = Settings::ssh("127.0.0.1", port, "lab");
     settings.algorithms(&AlgorithmPolicy::legacy());
     Some((stop, settings))
@@ -275,6 +277,7 @@ fn a_server_without_sftp_says_so() {
         .unwrap()
         .parse()
         .unwrap();
+    ssh_ready::wait_for_ssh(port);
     settings.set("PortNumber", port);
     let error = Sftp::connect(&settings, &mut Lab)
         .err()
