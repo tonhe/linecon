@@ -13,7 +13,7 @@ use std::time::{Duration, Instant};
 use time::OffsetDateTime;
 
 use crate::pane::Repaint;
-use crate::session_log::{log_path, now, LogOptions, SessionLog};
+use crate::session_log::{log_path, now, Ended, LogOptions, SessionLog};
 use crate::sftp_pane::human_size;
 
 /// Waiting output already here is written together, up to about this much.
@@ -85,6 +85,8 @@ enum Job {
         at: OffsetDateTime,
         /// Started by hand, so the answer goes to whoever asked.
         asked: bool,
+        /// Goes on with the pane's last log instead of replacing it.
+        go_on: bool,
     },
     Data {
         bytes: Vec<u8>,
@@ -315,6 +317,15 @@ impl LogWriter {
 
     /// Starts a log if there is none. It is on once its file is open.
     pub(crate) fn open(&self, options: &LogOptions, asked: bool) -> std::io::Result<()> {
+        self.start(options, asked, false)
+    }
+
+    /// Like `open`, for a pane that connected again by itself: goes on with its last log.
+    pub(crate) fn go_on(&self, options: &LogOptions) -> std::io::Result<()> {
+        self.start(options, false, true)
+    }
+
+    fn start(&self, options: &LogOptions, asked: bool, go_on: bool) -> std::io::Result<()> {
         let mut state = self.0.lock();
         if state.current.is_some() {
             return Ok(());
@@ -342,6 +353,7 @@ impl LogWriter {
             options: Box::new(options.clone()),
             at,
             asked,
+            go_on,
         });
         self.0.changed.notify_all();
         Ok(())
@@ -594,6 +606,7 @@ fn next_jobs(inner: &Inner) -> Option<Vec<Job>> {
 fn run(inner: &Inner) {
     let _panicked = Panicked(inner);
     let mut log: Option<(u64, SessionLog)> = None;
+    let mut last: Option<Ended> = None;
     while let Some(jobs) = next_jobs(inner) {
         let size: usize = jobs.iter().map(Job::size).sum();
         let mut wrote = false;
@@ -604,23 +617,28 @@ fn run(inner: &Inner) {
                     options,
                     at,
                     asked,
-                } => log = open(inner, number, *options, at, asked).map(|l| (number, l)),
+                    go_on,
+                } => {
+                    let last = last.as_ref().filter(|_| go_on);
+                    log = open(inner, number, *options, at, asked, last).map(|l| (number, l));
+                }
                 Job::Data { bytes, at } => {
                     if let Some((_, open)) = log.as_mut() {
                         let result = open.write_at(&bytes, at);
                         wrote = true;
-                        check(inner, &mut log, result);
+                        check(inner, &mut log, &mut last, result);
                     }
                 }
                 Job::Gap { bytes, at } => {
                     if let Some((_, open)) = log.as_mut() {
                         let result = open.gap_at(bytes, at);
-                        check(inner, &mut log, result);
+                        check(inner, &mut log, &mut last, result);
                     }
                 }
                 Job::Finish { log: ending, at } => {
                     if let Some((_, open)) = log.take() {
                         let path = open.path().to_path_buf();
+                        last = Some(open.ended());
                         if let Err(e) = open.finish_at(at) {
                             eprintln!("could not finish the session log: {e}");
                             not_all_saved(inner, ending.0, &path, &e);
@@ -632,7 +650,7 @@ fn run(inner: &Inner) {
         if wrote {
             if let Some((_, open)) = log.as_mut() {
                 let result = open.flush();
-                check(inner, &mut log, result);
+                check(inner, &mut log, &mut last, result);
             }
         }
         // Only now, since output sits in a buffer until the flush.
@@ -650,10 +668,15 @@ fn open(
     options: LogOptions,
     at: OffsetDateTime,
     asked: bool,
+    last: Option<&Ended>,
 ) -> Option<SessionLog> {
     wait_for_earlier(number, &log_path(&options, at));
     let dir = options.dir.clone();
-    let result = SessionLog::create_at(options, at).map_err(|e| plain_log_error(&e, &dir));
+    let result = match last {
+        Some(last) => SessionLog::continue_at(options, at, last),
+        None => SessionLog::create_at(options, at),
+    }
+    .map_err(|e| plain_log_error(&e, &dir));
     let mut state = inner.lock();
     let log = match result {
         Ok(log) => {
@@ -692,7 +715,12 @@ fn open(
 }
 
 /// Takes in how a write went. A log that failed is over.
-fn check(inner: &Inner, log: &mut Option<(u64, SessionLog)>, result: std::io::Result<()>) {
+fn check(
+    inner: &Inner,
+    log: &mut Option<(u64, SessionLog)>,
+    last: &mut Option<Ended>,
+    result: std::io::Result<()>,
+) {
     let Some((number, open)) = log.as_ref() else {
         return;
     };
@@ -701,6 +729,7 @@ fn check(inner: &Inner, log: &mut Option<(u64, SessionLog)>, result: std::io::Re
         Err(e) => {
             eprintln!("session log stopped: {e}");
             not_all_saved(inner, *number, open.path(), &e);
+            *last = Some(open.ended());
             *log = None;
         }
     }
@@ -847,6 +876,34 @@ mod tests {
             .expect("the whole gap line");
         assert!(!after.contains("[linecon: "), "more than one gap line");
         (before, bytes.parse().unwrap(), after)
+    }
+
+    /// A full disk, say, and then the connection drops: what was saved is still worth keeping.
+    #[test]
+    fn going_on_after_a_failed_write_keeps_what_was_saved() {
+        let dir = temp("go-on-failed");
+        let log = writer(Limits::default());
+        let mut o = options(&dir);
+        o.append = false;
+        log.open(&o, false).unwrap();
+        log.write(b"one\n", &GOING);
+        idle(&log);
+        let drive = gate::fail(&dir, Step::Write, std::io::ErrorKind::StorageFull);
+        log.write(b"two\n", &GOING);
+        idle(&log);
+        assert!(!log.is_active());
+        drop(drive);
+        log.go_on(&o).unwrap();
+        log.write(b"three\n", &GOING);
+        idle(&log);
+        let text = read(&dir);
+        assert!(
+            text.contains("one\n") && text.ends_with("three\n"),
+            "{text:?}"
+        );
+        log.close();
+        idle(&log);
+        std::fs::remove_dir_all(dir).unwrap();
     }
 
     #[test]
