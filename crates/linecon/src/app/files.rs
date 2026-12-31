@@ -448,7 +448,10 @@ fn files_listing(ui: &mut Ui, sftp: &mut SftpPane, chrome: &Chrome, listing: Lis
     } = listing;
 
     // The path is a box: type or paste one and press Enter to go there, or select and copy it.
-    let path_id = ui.scope_id().with("linecon-files-path");
+    // The layout changes wrappers as a form opens in a low panel, and what has the keyboard
+    // must keep it: these ids do not depend on where they are drawn. The layer too: in the
+    // frame where a tab moves to a new window, both windows draw them.
+    let path_id = egui::Id::unique(("linecon-files-path", ui.layer_id(), pane));
     if !ui.memory(|m| m.has_focus(path_id)) {
         sftp.path_text.clone_from(&path);
     }
@@ -538,7 +541,7 @@ fn files_listing(ui: &mut Ui, sftp: &mut SftpPane, chrome: &Chrome, listing: Lis
         );
     }
     // The list as a whole takes the keyboard, so the terminal behind it stops hearing keys.
-    let list_id = ui.scope_id().with("linecon-files-list");
+    let list_id = egui::Id::unique(("linecon-files-list", ui.layer_id(), pane));
     let list = ui.interact(
         ui.available_rect_before_wrap(),
         list_id,
