@@ -1,0 +1,74 @@
+Cleanly reject wrong-sized Ed25519 curve points.
+
+Thanks to Dickson Wu for the report: we made an mp_int out of the
+input string and immediately assumed we could mp_set_bit its 255th
+bit, which causes an assertion failure if the input string is short
+enough to reduce the number of words stored in the mp_int.
+
+RFC 8709 (which wasn't in the references list, so I've added it) is
+clear that the public key format is a string of exactly the right
+number of bytes. So it's simple to fix by just rejecting any other
+length of input string.
+
+This is PuTTY's own commit e209a0eab3428251a81d54145da7a71d33b45888.
+
+diff --git a/crypto/ecc-ssh.c b/crypto/ecc-ssh.c
+index 0e7850a6c8aa08795d6de24df2c21fac9c8cc7fe..dfe8c296d0c714c26efa8efab3238c6bad3d981f 100644
+--- a/crypto/ecc-ssh.c
++++ b/crypto/ecc-ssh.c
+@@ -5,7 +5,7 @@
+ /*
+  * References:
+  *
+- * Elliptic curves in SSH are specified in RFC 5656:
++ * NIST elliptic curves in SSH are specified in RFC 5656:
+  *   https://www.rfc-editor.org/rfc/rfc5656
+  *
+  * That specification delegates details of public key formatting and a
+@@ -22,6 +22,9 @@
+  *
+  * Edwards DSA:
+  *   http://ed25519.cr.yp.to/ed25519-20110926.pdf
++ *
++ * Edwards curves in SSH (Ed25519 and Ed448) are specified in RFC 8709:
++ *   https://www.rfc-editor.org/rfc/rfc8709
+  */
+ 
+ #include <stdlib.h>
+@@ -536,6 +539,11 @@ static EdwardsPoint *eddsa_decode(ptrlen encoded, const struct ec_curve *curve)
+ {
+     assert(curve->type == EC_EDWARDS);
+ 
++    /* RFC 8609 expects the string has precisely the right length;
++     * neither short nor long ones should be accepted. */
++    if (encoded.len != curve->fieldBytes)
++        return NULL;
++
+     mp_int *y = mp_from_bytes_le(encoded);
+ 
+     /* The topmost bit of the encoding isn't part of y, so it stores
+diff --git a/test/cryptsuite.py b/test/cryptsuite.py
+index 291605bcca639ad40d21507afae5a4cd0a2c9c30..ea261b5f6e728ad6aafa9f9dd10dcb42a97bebe4 100755
+--- a/test/cryptsuite.py
++++ b/test/cryptsuite.py
+@@ -2589,6 +2589,20 @@ culpa qui officia deserunt mollit anim id est laborum.
+         ref_sig = ssh_string(b"ecdsa-sha2-nistp521") + ssh_string(ssh2_mpint(r) + ssh2_mpint(s))
+         self.assertEqual(sig, ref_sig)
+ 
++    def testEd25519WrongSizes(self):
++        pubblob = ssh_string(b"ssh-ed25519") + ssh_string(b"x" * 1)
++        pubkey = ssh_key_new_pub('ed25519', pubblob)
++        self.assertEqual(pubkey, None)
++        pubblob = ssh_string(b"ssh-ed25519") + ssh_string(b"x" * 31)
++        pubkey = ssh_key_new_pub('ed25519', pubblob)
++        self.assertEqual(pubkey, None)
++        pubblob = ssh_string(b"ssh-ed25519") + ssh_string(b"x" * 32)
++        pubkey = ssh_key_new_pub('ed25519', pubblob)
++        self.assertNotEqual(pubkey, None)
++        pubblob = ssh_string(b"ssh-ed25519") + ssh_string(b"x" * 33)
++        pubkey = ssh_key_new_pub('ed25519', pubblob)
++        self.assertEqual(pubkey, None)
++
+     def testBLAKE2b(self):
+         # The standard test vectors for BLAKE2b (in the separate class
+         # below) don't satisfy me because they only test one hash
