@@ -238,7 +238,8 @@ pub(super) fn files_body(ui: &mut Ui, pane: super::PaneId, sftp: &mut SftpPane, 
     for (path, warning) in &incomplete {
         ui.label(RichText::new(warning).color(chrome.danger).size(12.0))
             .on_hover_text(linecon_engine::sftp::printable(path));
-        let id = egui::Id::unique(("linecon-files-dismiss", pane, path));
+        // The layer too: in the frame where a tab moves to a new window, both windows draw it.
+        let id = egui::Id::unique(("linecon-files-dismiss", ui.layer_id(), pane, path));
         let dismiss = ui
             .scope_builder(egui::UiBuilder::new().scope_id(id), |ui| {
                 ui.small_button("Dismiss")
@@ -263,8 +264,13 @@ pub(super) fn files_body(ui: &mut Ui, pane: super::PaneId, sftp: &mut SftpPane, 
     if !connected {
         if busy {
             ui.label(RichText::new("Connecting...").color(chrome.muted));
-        } else if error.is_some() && ui.button("Try again").clicked() {
-            sftp.retry = true;
+        } else if error.is_some() {
+            let retry = ui.button("Try again");
+            // Lost under the "Cancel transfer" button: the keyboard stays in the panel.
+            if std::mem::take(&mut sftp.cancel_focused) {
+                retry.request_focus();
+            }
+            sftp.retry |= retry.clicked();
         }
         return;
     }
@@ -286,7 +292,12 @@ pub(super) fn files_body(ui: &mut Ui, pane: super::PaneId, sftp: &mut SftpPane, 
         ui.data_mut(|d| d.remove::<bool>(rename_key.with("question")));
     }
     let short = ui.available_height() < SHORT_PANEL;
+    // A transfer that ended took its button with it: the list gets the keyboard.
+    if progress.is_none() && std::mem::take(&mut sftp.cancel_focused) {
+        sftp.focus_list = true;
+    }
     let listing = Listing {
+        pane,
         path,
         entries,
         busy,
@@ -303,7 +314,7 @@ pub(super) fn files_body(ui: &mut Ui, pane: super::PaneId, sftp: &mut SftpPane, 
     }
     // A transfer comes first, so it can be seen and cancelled without scrolling.
     if let Some(progress) = &listing.progress {
-        transfer_progress(ui, sftp, progress);
+        transfer_progress(ui, listing.pane, sftp, progress);
     }
     // The rest scrolls as one, a question or form first. The list is always there, so it
     // can keep or take back the keyboard, and the terminal does not get it by default.
@@ -330,6 +341,7 @@ pub(super) fn files_body(ui: &mut Ui, pane: super::PaneId, sftp: &mut SftpPane, 
 
 /// What the panel shows of a connected device.
 struct Listing {
+    pane: super::PaneId,
     path: String,
     entries: Vec<linecon_engine::sftp::DirEntry>,
     busy: bool,
@@ -348,7 +360,12 @@ const SHORT_PANEL: f32 = 300.0;
 const BAR_TEXT_WIDTH: f32 = 240.0;
 
 /// The transfer under way: the file, how far it is, and a way to stop it.
-fn transfer_progress(ui: &mut Ui, sftp: &mut SftpPane, progress: &crate::sftp_pane::Progress) {
+fn transfer_progress(
+    ui: &mut Ui,
+    pane: super::PaneId,
+    sftp: &mut SftpPane,
+    progress: &crate::sftp_pane::Progress,
+) {
     let fraction = progress
         .total
         .filter(|t| *t > 0)
@@ -367,7 +384,22 @@ fn transfer_progress(ui: &mut Ui, sftp: &mut SftpPane, progress: &crate::sftp_pa
     // The speed and time left change with the clock, not only with the data.
     ui.ctx()
         .request_repaint_after(std::time::Duration::from_millis(500));
-    if ui.button("Cancel transfer").clicked() {
+    // The transfer stops between blocks, which takes a while on a slow link. The button
+    // stays enabled meanwhile: a disabled one drops the keyboard, and the terminal takes it.
+    let cancelling = sftp.cancelling();
+    let label = if cancelling {
+        "Cancelling..."
+    } else {
+        "Cancel transfer"
+    };
+    // Its own id: a warning that appears above it must not take the keyboard off it. The
+    // layer too: in the frame where a tab moves to a new window, both windows draw it.
+    let id = egui::Id::unique(("linecon-files-cancel", ui.layer_id(), pane));
+    let button = ui
+        .scope_builder(egui::UiBuilder::new().scope_id(id), |ui| ui.button(label))
+        .inner;
+    sftp.cancel_focused = button.has_focus();
+    if button.clicked() && !cancelling {
         sftp.cancel_transfer();
     }
 }
@@ -375,6 +407,7 @@ fn transfer_progress(ui: &mut Ui, sftp: &mut SftpPane, progress: &crate::sftp_pa
 /// The path, the buttons, any open form and the files.
 fn files_listing(ui: &mut Ui, sftp: &mut SftpPane, chrome: &Chrome, listing: Listing) {
     let Listing {
+        pane,
         path,
         entries,
         busy,
@@ -455,7 +488,7 @@ fn files_listing(ui: &mut Ui, sftp: &mut SftpPane, chrome: &Chrome, listing: Lis
         });
     }
     if let Some(progress) = progress.as_ref().filter(|_| !short) {
-        transfer_progress(ui, sftp, progress);
+        transfer_progress(ui, pane, sftp, progress);
     }
 
     if any_form && !short {

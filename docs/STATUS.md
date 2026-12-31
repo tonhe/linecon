@@ -187,6 +187,7 @@
 - File browser: one form at a time. New folder, Rename, Delete and Replace close each other, and a Delete or Replace question blocks the others until answered, and a file dropped meanwhile gets a notice (#221).
 - File browser: the row menu has "Download to..." (a folder chooser that starts where the last one was, for this run). A connection that fails shows a "Try again" button, and a device without SFTP says so in plain words (#216, #217).
 - File browser: while it waits for the device it shows a spinner and "Loading...", and Up, Refresh and New folder are disabled until the answer arrives.
+- File browser: "Cancel transfer" shows "Cancelling..." as soon as it is clicked, since a slow link takes a while to finish the block in flight.
 - File browser: dropping a folder on it says "Folders can't be uploaded yet. Drop the files inside it." instead of treating it as sessions to import (#229).
 
 - MCP server: off by default, loopback with a token, per-pane read or control that is never saved.

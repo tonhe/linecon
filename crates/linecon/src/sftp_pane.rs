@@ -235,6 +235,8 @@ pub struct SftpPane {
     pub selected: Option<String>,
     /// The file list was asked to take the keyboard (Focus Files).
     pub focus_list: bool,
+    /// The keyboard is on the "Cancel transfer" button.
+    pub cancel_focused: bool,
     /// The menu key was pressed: open the selected row's menu.
     pub menu_request: bool,
     /// Where a menu opened from the keyboard sits, and for which row.
@@ -478,6 +480,7 @@ impl SftpPane {
             path_text: String::new(),
             selected: None,
             focus_list: false,
+            cancel_focused: false,
             menu_request: false,
             menu_at: None,
             pick_folder: None,
@@ -515,6 +518,7 @@ impl SftpPane {
             path_text: String::new(),
             selected: None,
             focus_list: false,
+            cancel_focused: false,
             menu_request: false,
             menu_at: None,
             pick_folder: None,
@@ -697,6 +701,11 @@ impl SftpPane {
 
     pub fn cancel_transfer(&self) {
         self.cancel.store(true, Ordering::SeqCst);
+    }
+
+    /// A cancel was asked for and the connection's thread may not have reached it yet.
+    pub fn cancelling(&self) -> bool {
+        self.cancel.load(Ordering::SeqCst)
     }
 
     /// Takes the question off the panel at once, so it is answered only once however long
