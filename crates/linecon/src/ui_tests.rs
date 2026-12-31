@@ -29000,6 +29000,7 @@ fn a_slow_forget_says_so() {
     h.run_steps(3);
     h.get_all_by_label("SSH").next().unwrap().click();
     h.run_steps(3);
+    wait_for_label(&mut h, "Forget host key");
     h.get_by_label("Forget host key").scroll_to_me();
     h.run();
     h.get_by_label("Forget host key").click();
