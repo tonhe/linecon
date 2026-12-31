@@ -31721,3 +31721,102 @@ fn starting_again_in_a_second_window_leaves_the_first_windows_passwords_alone() 
     assert_eq!(std::fs::read(place.secrets_file()).ok(), Some(before));
     h.get_by_label_contains("another linecon0 window has the settings open");
 }
+
+/// Find or Connect and the command palette hand the keyboard back to what had it when they are
+/// closed without a choice.
+#[test]
+fn a_closed_palette_gives_the_keyboard_back() {
+    use crate::app::Command;
+    let mut lost = Vec::new();
+    for tab in [false, true] {
+        for (name, command) in [
+            ("Find or Connect", Command::FindConnection),
+            ("New tab", Command::NewTab),
+            ("the command palette", Command::OpenPalette),
+        ] {
+            for way in ["Escape", "a click beside it", "its command again"] {
+                let mut s = sample();
+                if tab {
+                    s.app.add_demo_tab("core-sw1", Some(s.core_sw), b"");
+                    s.app.set_all_live_for_test();
+                }
+                let mut h = harness(s.app);
+                h.run_steps(3);
+                h.get_by_label("core-sw2").focus();
+                h.run_steps(3);
+                assert_eq!(focused_name(&h), "core-sw2");
+                let ctx = h.ctx.clone();
+                h.state_mut().run_command_for_test(&ctx, command.clone());
+                h.run_steps(4);
+                assert!(h.state().palette_open_for_test(), "{name} did not open");
+                match way {
+                    "Escape" => press_with(&mut h, egui::Modifiers::NONE, egui::Key::Escape),
+                    "a click beside it" => {
+                        let beside = egui::pos2(5.0, h.ctx.content_rect().bottom() - 5.0);
+                        press_pointer(&mut h, beside, true);
+                        press_pointer(&mut h, beside, false);
+                    }
+                    _ => h.state_mut().run_command_for_test(&ctx, command.clone()),
+                }
+                h.run_steps(4);
+                assert!(!h.state().palette_open_for_test(), "{name} did not close");
+                let now = focused_name(&h);
+                if now != "core-sw2" {
+                    lost.push(format!(
+                        "{name}, {way}, tab open: {tab}, keyboard on {now:?}"
+                    ));
+                }
+                if tab {
+                    assert!(h.state().focused_sent_for_test().is_empty(), "{name}");
+                }
+            }
+        }
+    }
+    assert!(lost.is_empty(), "{lost:#?}");
+}
+
+/// The find bar, opened while a row of the session list had the keyboard, hands it back.
+#[test]
+fn a_closed_find_bar_gives_the_keyboard_back() {
+    let mut s = sample();
+    s.app.add_demo_tab("core-sw1", Some(s.core_sw), b"");
+    s.app.set_all_live_for_test();
+    let mut h = harness(s.app);
+    h.run_steps(3);
+    h.get_by_label("core-sw2").focus();
+    h.run_steps(3);
+    let ctx = h.ctx.clone();
+    h.state_mut()
+        .run_command_for_test(&ctx, crate::app::Command::Search);
+    h.run_steps(4);
+    assert!(h.state().search_open_for_test());
+    press_with(&mut h, egui::Modifiers::NONE, egui::Key::Escape);
+    h.run_steps(3);
+    assert!(!h.state().search_open_for_test());
+    assert!(h.state().keyboard_on_terminal_for_test(&h.ctx));
+    h.state_mut()
+        .run_command_for_test(&ctx, crate::app::Command::Search);
+    h.run_steps(4);
+    h.get_by_label("Close search (Esc)").click();
+    h.run_steps(4);
+    assert!(!h.state().search_open_for_test());
+    assert!(h.state().keyboard_on_terminal_for_test(&h.ctx), "after ×");
+}
+
+/// A command picked in the palette that puts the keyboard somewhere keeps it there.
+#[test]
+fn a_choice_in_the_palette_keeps_the_keyboard_it_took() {
+    let mut s = sample();
+    s.app.add_demo_tab("core-sw1", Some(s.core_sw), b"");
+    s.app.set_all_live_for_test();
+    let mut h = harness(s.app);
+    h.run_steps(3);
+    h.get_by_label("core-sw2").focus();
+    h.run_steps(3);
+    h.state_mut().open_palette("find in scrollback");
+    h.run_steps(3);
+    press_with(&mut h, egui::Modifiers::NONE, egui::Key::Enter);
+    h.run_steps(4);
+    assert!(h.state().search_open_for_test());
+    assert_eq!(focused_name(&h), "Search scrollback");
+}
