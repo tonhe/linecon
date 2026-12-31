@@ -235,32 +235,39 @@ pub(super) fn files_body(ui: &mut Ui, pane: super::PaneId, sftp: &mut SftpPane, 
 
     // The warnings come above the error line: an error that appears under a press on
     // Dismiss would move the button away and lose the click.
-    for (path, warning) in &incomplete {
-        ui.label(RichText::new(warning).color(chrome.danger).size(12.0))
-            .on_hover_text(linecon_engine::sftp::printable(path));
-        // The layer too: in the frame where a tab moves to a new window, both windows draw it.
-        let id = egui::Id::unique(("linecon-files-dismiss", ui.layer_id(), pane, path));
-        let dismiss = ui
-            .scope_builder(egui::UiBuilder::new().scope_id(id), |ui| {
-                ui.small_button("Dismiss")
-            })
-            .inner;
-        if dismiss.clicked() {
-            let mut s = sftp.state.lock().unwrap();
-            s.incomplete.retain(|(p, _)| p != path);
-        }
-    }
-    if let Some(error) = &error {
-        match friendly_error(error).filter(|_| !connected) {
-            Some(plain) => {
-                ui.label(RichText::new(plain).color(chrome.danger).size(12.0))
-                    .on_hover_text(error);
+    // Long ones scroll in their half of the panel, so they never push the buttons out of it.
+    egui::ScrollArea::vertical()
+        .id_salt("linecon-files-warnings")
+        .max_height((ui.available_height() / 2.0).max(48.0))
+        .auto_shrink([false, true])
+        .show(ui, |ui| {
+            for (path, warning) in &incomplete {
+                ui.label(RichText::new(warning).color(chrome.danger).size(12.0))
+                    .on_hover_text(linecon_engine::sftp::printable(path));
+                // The layer too: in the frame where a tab moves to a new window, both windows draw it.
+                let id = egui::Id::unique(("linecon-files-dismiss", ui.layer_id(), pane, path));
+                let dismiss = ui
+                    .scope_builder(egui::UiBuilder::new().scope_id(id), |ui| {
+                        ui.small_button("Dismiss")
+                    })
+                    .inner;
+                if dismiss.clicked() {
+                    let mut s = sftp.state.lock().unwrap();
+                    s.incomplete.retain(|(p, _)| p != path);
+                }
             }
-            None => {
-                ui.label(RichText::new(error).color(chrome.danger).size(12.0));
+            if let Some(error) = &error {
+                match friendly_error(error).filter(|_| !connected) {
+                    Some(plain) => {
+                        ui.label(RichText::new(plain).color(chrome.danger).size(12.0))
+                            .on_hover_text(error);
+                    }
+                    None => {
+                        ui.label(RichText::new(error).color(chrome.danger).size(12.0));
+                    }
+                }
             }
-        }
-    }
+        });
     // What had the keyboard goes away with the connection, and the terminal takes it when
     // nothing has it, so it is handed to whatever stands in for the list.
     let pass = ui.ctx().cumulative_pass_nr();
