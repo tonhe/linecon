@@ -21262,6 +21262,81 @@ fn dropping_a_colour_scheme_says_what_it_did() {
     );
 }
 
+#[test]
+fn two_scheme_files_without_a_name_inside_are_two_schemes() {
+    unnamed_schemes_go_by_their_files("none", "");
+}
+
+#[test]
+fn two_scheme_files_with_a_blank_name_inside_are_two_schemes() {
+    unnamed_schemes_go_by_their_files("blank", r#""name":"  ","#);
+}
+
+/// Drops two schemes that have `name_field` for a name, one of them in the "schemes" list
+/// form, and expects each to be called after its file.
+fn unnamed_schemes_go_by_their_files(tag: &str, name_field: &str) {
+    let dir = std::env::temp_dir().join(format!(
+        "linecon-unnamed-theme-{tag}-{}",
+        std::process::id()
+    ));
+    std::fs::create_dir_all(&dir).unwrap();
+    let colours = [
+        "black",
+        "red",
+        "green",
+        "yellow",
+        "blue",
+        "purple",
+        "cyan",
+        "white",
+        "brightBlack",
+        "brightRed",
+        "brightGreen",
+        "brightYellow",
+        "brightBlue",
+        "brightPurple",
+        "brightCyan",
+        "brightWhite",
+        "foreground",
+        "background",
+    ];
+    let location = location();
+    let themes = location.themes_dir();
+    let mut h = harness(App::new(location));
+    h.run();
+    let mut said = Vec::new();
+    for (file, colour) in [("Harbor.json", "#101010"), ("Meadow.json", "#202020")] {
+        let fields: Vec<_> = colours
+            .iter()
+            .map(|c| format!("\"{c}\":\"{colour}\""))
+            .collect();
+        let path = dir.join(file);
+        let scheme = format!("{{{name_field}{}}}", fields.join(","));
+        let data = if file == "Meadow.json" {
+            format!("{{\"schemes\":[{scheme}]}}")
+        } else {
+            scheme
+        };
+        std::fs::write(&path, data).unwrap();
+        h.input_mut()
+            .dropped_files
+            .push(std::sync::Arc::new(Dropped(path)));
+        h.run();
+        said.push(h.state().info_for_test().map(str::to_owned));
+    }
+    let mut saved: Vec<_> = crate::themes::load_dir(&themes)
+        .into_iter()
+        .map(|t| t.name)
+        .collect();
+    saved.sort();
+    let _ = std::fs::remove_dir_all(&dir);
+    assert_eq!(saved, ["Harbor", "Meadow"]);
+    assert_eq!(
+        said[1].as_deref(),
+        Some("Added the theme \"Meadow\" and made it the global theme.")
+    );
+}
+
 /// With a session in front, the palette offers a theme for it and a global one, and marks
 /// the one each list is using (#285).
 #[test]
