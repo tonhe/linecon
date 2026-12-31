@@ -811,6 +811,9 @@ impl App {
             ctx.show_viewport_immediate(window.viewport(), builder, |ui, _| {
                 self.current = index;
                 self.drawing = index;
+                if !embedded {
+                    self.keep_focus_under_dialogs(ui.ctx());
+                }
                 self.extra_window(ui, chrome, background, embedded);
                 if self.front() == index {
                     let ctx = ui.ctx().clone();

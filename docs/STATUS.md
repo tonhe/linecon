@@ -32,7 +32,6 @@
 - A question or failure card in a narrow split pane is centred on the window, in front of every pane, instead of hanging over the sidebar and being clipped by the pane beside it (#212).
 - Enter in the palette or connection finder is no longer lost when it comes in the same moment as the last typed characters, as with fast typing or a paste followed by Enter. It acts on the list for the full text.
 - The mouse wheel scrolls the list in the command palette and Find or Connect. The list follows the highlight only when the arrow keys or typing move it.
-- A question or failure card in a narrow split pane is centred on the window, in front of every pane, instead of hanging over the sidebar and being clipped by the pane beside it (#212).
 - In a narrow window with a tab open, the sidebar steps aside so the terminal keeps at least 60 columns, and comes back when the window widens. The › button still shows it on request, and hiding it by hand is remembered (#189).
 - The palette, the settings sheet's section list and the algorithm failure card fit a small window: the palette narrows and keeps its list inside the window, the section list scrolls instead of running into the footer, and the failure card's buttons wrap (#181, #197, #182).
 - A checkbox with a long name wraps it in a narrow settings sheet instead of being cut off (#915).
@@ -114,6 +113,7 @@
   saved once the session connects. It is not offered through a jump host or for a quick connect. If a saved one stops
   opening the key, the prompt comes back with a note and the box ticked, and the new one replaces it. "Forget
   passphrase" on the login form removes it, as do changing the login's key file and deleting the login (#313).
+  Saving or forgetting a password or key passphrase from the keyboard keeps the keyboard in that part of the form.
   Forget pressed while saved passwords are locked asks for the passphrase and then removes the password or key
   passphrase. A key passphrase that no login uses any more is removed the next time saved passwords are unlocked.
 - The window keeps drawing, and other sessions carry on, while the keychain or the encrypted passwords file is slow to
@@ -157,6 +157,7 @@
 - Edit has "Clear Scrollback" and "Clear Screen and Scrollback" (also in the palette), with no shortcut. They empty the pane locally, send nothing to the device and leave the log alone (#246).
 
 - Serial port discovery and console presets. The device list says what each adapter is (maker and model on Linux, the Device Manager name on Windows), and the field says when no adapter is found or the saved one is not plugged in. A serial port that will not open (missing, no access, in use) says so in plain words and offers the other ports. Algorithm order chosen by the user is what PuTTY negotiates.
+- In a small window or pane, the card for a serial port that would not open scrolls its text and keeps its buttons in view.
 - Serial ports are looked up away from the window, which used to stop every few seconds for it while a serial session's settings were open. The settings say "Looking for serial adapters…" until the first answer.
 
 - SFTP file browser on request (Ctrl+Shift+S): list, Open and Download on folders (whole folder, links skipped), download, upload by drop, mkdir, rename, delete. Closing it during a transfer asks first. Long file names are cut in the middle before the size column; hover shows the full name.
@@ -176,7 +177,6 @@
 - File browser: the delete question names the file or folder and the device, says it cannot be undone, and says up front that only an empty folder can be deleted (#220).
 - File browser: folders end in a slash, the list has Name, Size and Modified headings (Modified when the panel is wide), the toolbar has Upload and Download, and the close button matches the others (#127).
 - File browser: if the connection has dropped, or the device stops answering, the next action says the connection was lost and offers Try again.
-- File browser from the keyboard: Focus File Browser (Ctrl+Shift+G, or Cmd+G) opens it and moves the keyboard into the list. Up, Down, Home and End move a visible selection, Enter opens a folder or downloads a file, Backspace goes up, F2 renames, Delete asks to delete, Esc returns to the terminal (#219).
 - File browser: in a small window the panel narrows (below its usual minimum if it must) so the terminal keeps at least 200 points of width (#224).
 - File browser: one form at a time. New folder, Rename, Delete and Replace close each other, and a Delete or Replace question blocks the others until answered, and a file dropped meanwhile gets a notice (#221).
 - File browser: the row menu has "Download to..." (a folder chooser that starts where the last one was, for this run). A connection that fails shows a "Try again" button, and a device without SFTP says so in plain words (#216, #217).
@@ -264,6 +264,7 @@
 - Drop-down lists (Theme, Login, Console preset, Folder) stay attached to their box in a small window, open above when there is no room below, never cover the menu bar, and end on a whole row with a visible scroll bar when they scroll (#298, #315).
 - Drop-down lists work from the keyboard: Down, Enter or Space opens one on its current entry, Up, Down, Home and End move, typing jumps to the entry that starts with it, Enter or Space picks and Esc closes without changing it. Enter in an open list picks rather than saving the dialog (#297).
 - The menu bar on Windows and Linux works from the keyboard: F10, or Alt pressed and released on its own, moves the keyboard to File. Left and Right move between menus, also when the mouse opened one, Down or Enter opens one on its first item, and Esc or picking an item gives the keyboard back to where it was. Alt with another key still goes to the device, and so do Shift+F10 and Alt+F10 (#147). A menu opened from the keyboard stays open when the pointer happens to rest on another title.
+- The Enter or Space that picks a menu item does only that. It no longer also presses the control that gets the keyboard back (#1059).
 - When the menu titles do not fit across the window (the smallest window at 200% zoom), the menu bar wraps onto a second row, so every menu stays reachable. With room it is one row as before. On macOS the menus are native and nothing changes (#691).
 - A menu or right-click menu taller than the window scrolls, and follows the keyboard (#927).
 - Settings has "Send F10 to the device instead of opening the menu bar" (Windows and Linux, off by default) for device programs that use F10, such as htop and mc. With it on, F10 in the terminal goes to the device and an Alt tap still opens the menu bar (#617).
@@ -363,6 +364,7 @@
 - Import errors name the file, not its whole path (the path is in the tooltip), and a file nothing can import says what can be. A .json file that is not a colour scheme says which colour was missing or that it is not valid JSON. Several files dropped together get one report that names every file that failed. An SSH config with only wildcard entries says so. Import errors have a Dismiss button and go by themselves after 30 seconds (#190 to #194, #196).
 - File, Import… opens a file chooser for anything a drop can import, and several files can be picked at once. Find or Connect has the same item ("Import from a file…"). On Windows, File also has Import PuTTY Sessions and Import KiTTY Sessions, from the registry (#232, #234).
 - Holding a file over the window outlines it and says what a drop will do: upload, import sessions, add snippets or use as a colour scheme.
+- Renaming an imported colour scheme from the keyboard leaves the keyboard on that scheme's row, and removing one moves it to "Open themes folder". The question about a scheme in use takes the keyboard, and "Keep" gives it back.
 - The key passphrase prompt, in a terminal and in the file browser, says "Passphrase" and shows the key's full path when you hover the label (#312, #468).
 - A sign-in prompt answered with Remember ticked saves the username and the password to the login, and the same prompt is answered from it on reconnect (#374).
 - A password prompt that comes back says why in the warning colour: the saved password was refused, or the one just typed was. After a refused saved password, "Update the saved password" starts ticked and replaces it once the device accepts the new one.
@@ -391,11 +393,12 @@
 - Every dialog has one main button, filled with the accent colour and named as the default to a screen reader. Enter takes it and Esc cancels. It is the safe choice: Keep before a delete, Cancel for a host key that changed, Trust and remember for a new one, Continue for a password, Unlock for the passphrase and Connect in session settings. Enter in New session now saves and connects (#107).
 - Dark themes: accent text on a selected row (folder names, a transfer mark) is lightened until it reads (#902).
 - Password and host key cards stay over their pane and are at most 560 wide. Dialogs for the whole window (About, the passphrase dialogs, New session, the delete question, the session manager when drawn inside the main window) open centred below the menu bar over a dimmed window, never over the menus (#108).
+- Closing About, a question or any other dialog for the whole window gives the keyboard back to the control or terminal that had it, and a search that was half typed goes on where it stopped. In About, Enter opens Diagnostics when the keyboard is on it, and closes About otherwise (#1057).
+- Closing Find or Connect, the new tab picker or the command palette without choosing anything gives the keyboard back the same way.
 - A login made with "New login" in the settings is dropped when the settings close, or when another is made, if nothing was entered into it, and the keyboard goes to its Username field (#280).
 - The login form says what each field is for: "Name in linecon" (hint: shown in the login list) comes first, then "Username" (hint: sent to the device). The button that makes a login reads "Add login", so it is not mistaken for the selected "New login". The key file has a Browse… button that opens the system chooser in `~/.ssh` (#133 #134 #135). The boxes below keep the keyboard when the key file or passphrase line appears (#992).
 - The warning under the log folder field no longer takes the keyboard from the fields below it when it appears or goes away.
 - After a mistake in the Change passphrase dialog, the keyboard is in the field to type again.
-- The login form says what each field is for: "Name in linecon" (hint: shown in the login list) comes first, then "Username" (hint: sent to the device). The button that makes a login reads "Add login", so it is not mistaken for the selected "New login". The key file has a Browse… button that opens the system chooser in `~/.ssh` (#133 #134 #135).
 - "All logins" rows read like `ops · netops · password saved · used by 14 sessions`, so two logins can be told apart and an unused one found without opening each (#281).
 - A key file path that does not exist, or is not a .ppk or OpenSSH key, gets a warning under the field. The path is still saved as typed (#282). The file is looked at on its own thread, so a share that has stopped answering does not freeze the window; the form says it is still waiting for the file, and the line under the field keeps its place so the buttons below do not move when the answer comes (#830).
 - A typed password in a login says "Not saved yet" beside a highlighted "Save password" until it is saved (#283).
@@ -427,3 +430,4 @@
 - The search bar shows which match you are on and how many there are ("2 of 17") or "No matches", and its buttons have tooltips and names: Previous match (Enter), Next match (Shift+Enter), Close search (Esc) (#125).
 - Tab walks the search bar from the field rightwards, and Esc closes it from any of its controls (#828).
 - The current search match stays highlighted on its own text while output scrolls (#947).
+- On macOS, every window that can be resized says it can go full screen as soon as it is created. Without that, AppKit was seen changing its own answer while it drew the title bar (#699).

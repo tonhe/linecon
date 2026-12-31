@@ -793,6 +793,8 @@ pub struct App {
     stale_key_passphrases: Vec<String>,
     /// Passwords being typed into identity forms, by identity.
     password_drafts: HashMap<Id, Zeroizing<String>>,
+    /// The login whose saved secret was just saved or forgotten from the keyboard, and which one.
+    secret_focus: Option<(Id, inspector::SecretLine)>,
     error: Option<String>,
     /// More about `error` for its tooltip, such as a file's whole path, kept with the message
     /// it belongs to so a later error does not show it.
@@ -807,6 +809,8 @@ pub struct App {
     focus_last_frame: HashMap<egui::ViewportId, egui::Id>,
     /// What lay over each window when its last frame ended: a menu, and the top dialog.
     covered_last_frame: HashMap<egui::ViewportId, (bool, Option<egui::LayerId>)>,
+    /// Where the keyboard goes when a dialog closes.
+    under_dialog: HashMap<egui::ViewportId, overlays::UnderDialog>,
     /// A session was just opened: the keyboard goes to its terminal as soon as no prompt wants it.
     claim_keyboard: Option<PaneId>,
     /// The claim was made this frame or since the last pane draw, so a press seen now is the
@@ -990,6 +994,8 @@ pub struct App {
     snippet_moves: u64,
     /// The imported scheme being renamed, and the name typed so far.
     renaming_theme: Option<(String, String)>,
+    /// What gets the keyboard in the list of imported schemes the next time it is drawn.
+    scheme_focus: Option<inspector::SchemeFocus>,
     /// Questions to draw over the settings sheet this frame, and where.
     sheet_prompts: Vec<(PaneId, Rect)>,
     /// A folder whose sessions are about to open all at once, waiting on the answer.
@@ -1352,6 +1358,7 @@ impl App {
             }),
             focus_last_frame: HashMap::new(),
             covered_last_frame: HashMap::new(),
+            under_dialog: HashMap::new(),
             claim_keyboard: None,
             claim_fresh: false,
             imported_passwords: ImportedPasswords::default(),
@@ -1456,6 +1463,7 @@ impl App {
             removed_snippet: None,
             snippet_moves: 0,
             renaming_theme: None,
+            scheme_focus: None,
             sheet_prompts: Vec::new(),
             pending_connect_all: None,
             marked: Vec::new(),
@@ -1517,6 +1525,7 @@ impl App {
             focus_new_login: None,
             stale_key_passphrases: Vec::new(),
             password_drafts: HashMap::new(),
+            secret_focus: None,
         };
         let remembered = remembered::load(&app.location);
         app.restore_remembered(remembered);
@@ -1648,6 +1657,7 @@ impl App {
         self.reopening.retain(|id| same(*id));
         self.last_focused_session = self.last_focused_session.filter(|id| same(*id));
         self.password_drafts.clear();
+        self.secret_focus = None;
         self.fresh_logins.clear();
         self.stale_key_passphrases.clear();
         self.imported_passwords = ImportedPasswords::default();
@@ -3218,6 +3228,7 @@ impl App {
                 ctx.memory_mut(|m| m.request_focus(id));
             }
         }
+        self.keep_focus_under_dialogs(&ctx);
         self.check_saved();
         self.open_answered_folders();
         self.check_logs();
@@ -3517,6 +3528,7 @@ impl App {
             self.new_session_dialog(ctx, chrome);
         }
         overlays::settle_window_dialogs(ctx);
+        self.settle_focus_under_dialogs(ctx);
     }
 }
 

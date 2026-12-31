@@ -1214,6 +1214,15 @@ impl App {
         self.error.clone()
     }
 
+    pub fn clear_error_for_test(&mut self) {
+        self.error = None;
+    }
+
+    /// Makes this window one that cannot save, as when another has the settings open.
+    pub fn hold_settings_elsewhere_for_test(&mut self) {
+        self.held_elsewhere = true;
+    }
+
     /// The tooltip of the error shown now.
     pub fn error_detail_for_test(&self) -> Option<String> {
         self.error_detail
@@ -1276,6 +1285,10 @@ impl App {
 
     pub fn start_new_session_in_selection_for_test(&mut self) {
         self.start_new_session(self.selected_folder(), false);
+    }
+
+    pub fn open_new_session_in_manager_for_test(&mut self) {
+        self.start_new_session(None, true);
     }
 
     /// A second handle on this window's lock file, as a child process forked from another
