@@ -36,6 +36,7 @@ use crate::themes::{self, Theme};
 use crate::update;
 
 mod agent;
+mod agent_files;
 mod cards;
 mod closed_tabs;
 mod file_jobs;
@@ -742,6 +743,8 @@ pub struct App {
     vault: Arc<Mutex<Vault>>,
     agent_view: Arc<AgentView>,
     agent_server: Option<McpServer>,
+    /// Agent access is on and the disk has not answered yet.
+    agent_starting: Option<std::sync::mpsc::Receiver<agent_files::Started>>,
     /// Passphrase being typed, with the session to open once it is settled.
     unlock: Option<Unlock>,
     change_passphrase: Option<overlays::ChangePassphrase>,
@@ -1500,6 +1503,7 @@ impl App {
             vault,
             agent_view: Arc::default(),
             agent_server: None,
+            agent_starting: None,
             unlock: None,
             change_passphrase: None,
             delete_login_ask: None,
@@ -3031,6 +3035,8 @@ impl App {
 
     /// Saves everything the program would lose by stopping.
     fn save_all_by(&mut self, deadline: Instant) {
+        // First, so the disk works on them during the wait for the saves.
+        let agent_files = self.end_agent_files();
         let save_by = if self.leave_unsaved {
             deadline.min(Instant::now() + LAST_MOMENT)
         } else {
@@ -3043,6 +3049,7 @@ impl App {
             eprintln!("linecon: quit before an export was finished");
         }
         self.finish_forgets(deadline);
+        self.finish_agent_files(agent_files, deadline);
     }
 
     /// Saves, ends every session and waits for their logs. A drive that does not answer gets

@@ -494,6 +494,11 @@ impl App {
     }
 
     /// Everything the focused pane has sent to its device.
+    pub fn forget_focused_sent_for_test(&mut self) {
+        let id = self.focused_pane().unwrap();
+        self.panes[&id].pane.shared.sent.lock().unwrap().clear();
+    }
+
     pub fn focused_sent_for_test(&self) -> Vec<u8> {
         let id = self.focused_pane().expect("a focused pane");
         self.panes[&id].pane.shared.sent.lock().unwrap().clone()
@@ -1061,6 +1066,22 @@ impl App {
 
     pub fn proposal_target_for_test(&self) -> Option<PaneId> {
         self.proposal_target()
+    }
+
+    /// Holds up the disk with the agent log and the token file until the flag is cleared.
+    pub fn stall_agent_files_for_test(
+        &mut self,
+    ) -> Arc<(std::sync::Mutex<bool>, std::sync::Condvar)> {
+        let files = &self.agent_view.files;
+        files
+            .in_background
+            .store(true, std::sync::atomic::Ordering::SeqCst);
+        *files.stalled.0.lock().unwrap() = true;
+        files.stalled.clone()
+    }
+
+    pub fn agent_access_runs_for_test(&self) -> bool {
+        self.agent_server.is_some()
     }
 
     pub fn agent_log_for_test(&self) -> std::path::PathBuf {
