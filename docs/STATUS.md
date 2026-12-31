@@ -452,3 +452,4 @@
 - On macOS, every window that can be resized says it can go full screen as soon as it is created. Without that, AppKit was seen changing its own answer while it drew the title bar (#699).
 - In a small window, long warnings and errors in the file browser scroll instead of pushing the buttons out of the panel (#888).
 - The file list no longer draws over the Delete question and the other file browser forms in a narrow window (#889).
+- A transfer's speed and time left are written under its progress bar, where they are no longer cut off (#890).

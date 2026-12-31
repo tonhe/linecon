@@ -28142,6 +28142,74 @@ fn the_file_list_stays_clear_of_the_delete_question() {
     }
 }
 
+/// The panel at its usual width shows all of a transfer's numbers, time left included.
+#[test]
+fn a_transfer_shows_its_time_left_in_the_usual_panel() {
+    let mut h = files_harness();
+    let pane = crate::sftp_pane::SftpPane::demo("/home/netops", Vec::new());
+    pane.state.lock().unwrap().progress = Some(crate::sftp_pane::Progress {
+        name: "image.bin".into(),
+        done: 400_000_000,
+        total: Some(1_900_000_000),
+        upload: false,
+        started: std::time::Instant::now().checked_sub(std::time::Duration::from_secs(100)),
+    });
+    h.state_mut().demo_files(pane);
+    h.run_steps(3);
+    let drawn = drawn_text(&h, "Downloading ");
+    assert_eq!(drawn.len(), 1, "{drawn:?}");
+    let (whole, seen) = drawn[0];
+    assert!(
+        seen.width() >= whole.width() - 1.0,
+        "{whole:?} cut to {seen:?}"
+    );
+}
+
+/// Cancel transfer stays where it is while the speed and time left change length.
+#[test]
+fn cancel_transfer_stays_put_as_the_numbers_change() {
+    use std::time::{Duration, Instant};
+    const MB: u64 = 1024 * 1024;
+    for size in [
+        egui::vec2(1180.0, 720.0),
+        egui::vec2(640.0, 500.0),
+        egui::vec2(420.0, 500.0),
+        egui::vec2(420.0, 260.0),
+    ] {
+        let mut h = files_harness();
+        h.set_size(size);
+        let pane = crate::sftp_pane::SftpPane::demo("/home/netops", Vec::new());
+        let state = pane.state.clone();
+        h.state_mut().demo_files(pane);
+        let mut first: Option<egui::Rect> = None;
+        // Bytes done, the whole size, and how long it has taken.
+        for (done, total, secs) in [
+            (0, 2000 * MB, 0),
+            (MB, 2000 * MB, 1),
+            (1000 * MB, 2000 * MB, 10),
+            (1023 * MB, 2000 * MB, 100_000),
+            (10, 2000 * MB, 100),
+            (1999 * MB, 2000 * MB, 2),
+        ] {
+            state.lock().unwrap().progress = Some(crate::sftp_pane::Progress {
+                name: "image.bin".into(),
+                done,
+                total: Some(total),
+                upload: false,
+                started: Instant::now().checked_sub(Duration::from_secs(secs)),
+            });
+            h.run_steps(3);
+            let button = h.get_by_label("Cancel transfer").rect();
+            let first = *first.get_or_insert(button);
+            assert_eq!(button, first, "{size:?}: {done} of {total} after {secs} s");
+            assert!(
+                h.ctx.content_rect().contains_rect(button),
+                "{size:?}: {button:?}"
+            );
+        }
+    }
+}
+
 /// A file on a drive that has stopped answering, stood in for by a named pipe with nobody at
 /// the other end. Opening it waits until `answer`, or gives up so that a test can fail.
 #[cfg(unix)]
