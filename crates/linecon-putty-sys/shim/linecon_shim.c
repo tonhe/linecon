@@ -655,6 +655,15 @@ lc_session *lc_session_open(const lc_setting *settings, size_t n, void *user,
     return s;
 }
 
+/* The serial backends always say they are connected. Once the device has gone they
+ * do have an exit code. */
+static bool still_connected(Backend *backend)
+{
+    if (backend->vt->protocol == PROT_SERIAL && backend_exitcode(backend) >= 0)
+        return false;
+    return backend_connected(backend);
+}
+
 /*
  * Backends null their socket when the peer closes, and several then dereference
  * it unconditionally. Commands from the application can arrive after that, so
@@ -662,7 +671,7 @@ lc_session *lc_session_open(const lc_setting *settings, size_t n, void *user,
  */
 static bool session_live(lc_session *s)
 {
-    return s->backend && backend_connected(s->backend);
+    return s->backend && still_connected(s->backend);
 }
 
 static void flush_pending_input(lc_session *s)
@@ -913,7 +922,7 @@ static void scan_sessions(void)
             emit_text(s, LC_EV_SENDOK, 0, NULL);
             flush_pending_input(s);
         }
-        if (!s->closed_reported && !backend_connected(s->backend)) {
+        if (!s->closed_reported && !still_connected(s->backend)) {
             s->closed_reported = true;
             lc_event ev;
             memset(&ev, 0, sizeof(ev));

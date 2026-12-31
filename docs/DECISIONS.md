@@ -471,3 +471,19 @@ repeating it can lock the account.
 
 PuTTY tells the shim about an end by the far side directly. The start of a login, the end of the remote command and a
 disconnect message come from PuTTY's own event log and error text, which are fixed English in the vendored sources.
+
+## 2026-12-31: A second PuTTY patch, for a serial port that goes away
+
+PuTTY's serial code for Linux and macOS (`unix/serial.c`) ended the whole program when a read or write on its port
+failed. That is right for one session per program, but here it took every other session with it. A closed port also
+stayed in PuTTY's list of open ones with its memory freed, so closing one serial session could stop another from
+receiving. `vendor/patches/0002-serial-port-gone.patch` makes a lost port close only its own session and say why, as
+PuTTY's Windows code does, and takes a port off the list before closing it.
+
+The shim does its part by treating a serial session that has an exit code as closed, because PuTTY's serial code always
+says it is connected. It can't do the rest. The list and the function that closes a port are private to that file.
+Renaming its calls to `exit`, as the shim does with other calls, isn't enough either: the code after them expects never
+to run, and would go on with a failed write as if it had sent something.
+
+This was worked out on Linux with simulated ports, which the tests use too. It has not been tried with a real adapter or
+by hand on a Mac.
