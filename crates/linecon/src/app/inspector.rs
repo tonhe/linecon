@@ -2061,6 +2061,78 @@ enum NewSessionOutcome {
     Cancel,
 }
 
+/// What gets the keyboard next in the list of imported colour schemes.
+#[derive(PartialEq)]
+pub(super) enum SchemeFocus {
+    /// "Open themes folder", above the list.
+    Folder,
+    /// The field for a new name.
+    Name,
+    /// "Rename" on this scheme's row.
+    Rename(String),
+    /// "Remove" on this scheme's row.
+    Remove(String),
+    /// "Keep", in the question about a scheme that is in use.
+    Keep,
+}
+
+/// The line of a saved secret in a login's form.
+#[derive(PartialEq)]
+pub(super) enum SecretLine {
+    Password,
+    KeyPassphrase,
+}
+
+/// Adds a control that takes over the keyboard from one that is gone, and gives it the keyboard
+/// if `wanted`. The Enter that made the other one go is not for this one, so for as long as it
+/// keeps the keyboard it was given, a held key and a quick second press do nothing to it.
+/// `place` tells the control from others that can be given the keyboard.
+fn add_with_focus(
+    ui: &mut Ui,
+    place: impl std::hash::Hash + std::fmt::Debug,
+    wanted: bool,
+    add: impl FnOnce(&mut Ui) -> egui::Response,
+) -> egui::Response {
+    let state = egui::Id::unique(("linecon-given-keyboard", place));
+    let given: Option<egui::Id> = ui.data(|d| d.get_temp(state));
+    let held = given.and_then(|id| {
+        if ui.memory(|m| m.has_focus(id)) {
+            Some(super::cards::hold_back_answer_keys(ui.ctx(), state, ""))
+        } else {
+            ui.data_mut(|d| d.remove::<egui::Id>(state));
+            None
+        }
+    });
+    let response = add(ui);
+    drop(held);
+    if wanted {
+        response.request_focus();
+        response.scroll_to_me(None);
+        ui.data_mut(|d| d.insert_temp(state, response.id));
+    }
+    response
+}
+
+/// Remembers that a saved secret's control has the keyboard, and whether the secret was saved.
+fn note_secret_keyboard(ui: &Ui, place: (&'static str, Id), saved: bool, control: &egui::Response) {
+    if control.has_focus() {
+        let state = egui::Id::unique(("linecon-secret-keyboard", place));
+        ui.data_mut(|d| d.insert_temp(state, (control.id, saved)));
+    }
+}
+
+/// Whether the control that has the keyboard is gone because the secret has been saved or
+/// forgotten since. That can come a while after the button was pressed.
+fn secret_changed_under_keyboard(ui: &Ui, place: (&'static str, Id), saved: bool) -> bool {
+    let state = egui::Id::unique(("linecon-secret-keyboard", place));
+    let last = ui.data_mut(|d| {
+        let last = d.get_temp::<(egui::Id, bool)>(state);
+        d.remove::<(egui::Id, bool)>(state);
+        last
+    });
+    last.is_some_and(|(id, was)| was != saved && ui.memory(|m| m.has_focus(id)))
+}
+
 impl App {
     /// The sections the sheet offers for this target, in order: a session has SSH only
     /// when it is an SSH session and Serial only when it is a serial session (#299).
@@ -2420,11 +2492,18 @@ impl App {
             .map(|t| t.name.clone())
             .filter(|n| !built_in.contains(n))
             .collect();
+        // A button pressed from the keyboard is gone in the next frame, so what takes its place
+        // is given the keyboard then.
+        let focus = self.scheme_focus.take();
         ui.add_space(8.0);
         ui.separator();
         flow_row(ui, |ui| {
             ui.label(RichText::new("Imported colour schemes").strong());
-            if ui.button("Open themes folder").clicked() {
+            let wanted = focus == Some(SchemeFocus::Folder);
+            let open = add_with_focus(ui, "themes folder", wanted, |ui| {
+                ui.button("Open themes folder")
+            });
+            if open.clicked() {
                 let dir = self.location.themes_dir();
                 let _ = std::fs::create_dir_all(&dir);
                 self.reveal(&dir);
@@ -2453,11 +2532,20 @@ impl App {
                 used.join(", ")
             ));
             ui.horizontal(|ui| {
-                if ui.button("Remove scheme").clicked() {
+                let yes = ui.button("Remove scheme");
+                if yes.clicked() {
                     self.remove_imported_theme(&name);
+                    if yes.has_focus() {
+                        self.scheme_focus = Some(self.focus_after_removing(&name));
+                    }
                 }
-                if ui.button("Keep").clicked() {
+                let wanted = focus == Some(SchemeFocus::Keep);
+                let keep = add_with_focus(ui, "keep scheme", wanted, |ui| ui.button("Keep"));
+                if keep.clicked() {
                     self.pending_theme_removal = None;
+                    if keep.has_focus() {
+                        self.scheme_focus = Some(SchemeFocus::Remove(name.clone()));
+                    }
                 }
             });
         }
@@ -2473,11 +2561,14 @@ impl App {
                 if editing {
                     let mut cancel = false;
                     if let Some((_, typed)) = self.renaming_theme.as_mut() {
-                        let field = ui.add(
-                            TextEdit::singleline(typed)
-                                .desired_width(180.0)
-                                .hint_text("New name"),
-                        );
+                        let wanted = focus == Some(SchemeFocus::Name);
+                        let field = add_with_focus(ui, "scheme name", wanted, |ui| {
+                            ui.add(
+                                TextEdit::singleline(typed)
+                                    .desired_width(180.0)
+                                    .hint_text("New name"),
+                            )
+                        });
                         field.widget_info(|| {
                             egui::WidgetInfo::labeled(
                                 egui::Role::TextInput,
@@ -2486,39 +2577,80 @@ impl App {
                             )
                         });
                         let enter = field.lost_focus() && ui.input(|i| i.key_pressed(Key::Enter));
-                        if ui.button("Save name").clicked() || enter {
-                            save = Some((name.clone(), typed.clone()));
+                        let save_name = ui.button("Save name");
+                        if save_name.clicked() || enter {
+                            let keyboard = enter || save_name.has_focus();
+                            save = Some((name.clone(), typed.clone(), keyboard));
                         }
-                        cancel = ui.button("Cancel").clicked();
+                        let button = ui.button("Cancel");
+                        cancel = button.clicked();
+                        if cancel && button.has_focus() {
+                            self.scheme_focus = Some(SchemeFocus::Rename(name.clone()));
+                        }
                     }
                     if cancel {
                         self.renaming_theme = None;
                     }
                 } else {
                     ui.label(name);
-                    if ui.button("Rename").clicked() {
-                        rename = Some(name.clone());
+                    let wanted = matches!(&focus, Some(SchemeFocus::Rename(n)) if n == name);
+                    let button = add_with_focus(ui, ("rename scheme", name), wanted, |ui| {
+                        ui.button("Rename")
+                    });
+                    if button.clicked() {
+                        rename = Some((name.clone(), button.has_focus()));
                     }
-                    if ui.button("Remove").clicked() {
-                        remove = Some(name.clone());
+                    let wanted = matches!(&focus, Some(SchemeFocus::Remove(n)) if n == name);
+                    let button = add_with_focus(ui, ("remove scheme", name), wanted, |ui| {
+                        ui.button("Remove")
+                    });
+                    if button.clicked() {
+                        remove = Some((name.clone(), button.has_focus()));
                     }
                 }
             });
         }
-        if let Some(name) = rename {
+        if let Some((name, keyboard)) = rename {
             self.renaming_theme = Some((name.clone(), name));
-        }
-        if let Some((old, new)) = save {
-            self.rename_imported_theme(&old, &new);
-        }
-        if let Some(name) = remove {
-            if self.theme_users(&name) == (0, 0, false) {
-                self.remove_imported_theme(&name);
-            } else {
-                self.pending_theme_removal = Some(name);
+            if keyboard {
+                self.scheme_focus = Some(SchemeFocus::Name);
             }
         }
+        if let Some((old, new, keyboard)) = save {
+            self.rename_imported_theme(&old, &new);
+            if keyboard {
+                // A name that was refused leaves the scheme under its old one.
+                let kept = self.themes.iter().any(|t| t.name == old);
+                let name = if kept { old } else { new.trim().to_string() };
+                self.scheme_focus = Some(SchemeFocus::Rename(name));
+            }
+        }
+        if let Some((name, keyboard)) = remove {
+            let focus = if self.theme_users(&name) == (0, 0, false) {
+                self.remove_imported_theme(&name);
+                self.focus_after_removing(&name)
+            } else {
+                self.pending_theme_removal = Some(name);
+                SchemeFocus::Keep
+            };
+            if keyboard {
+                self.scheme_focus = Some(focus);
+            }
+        }
+        if self.scheme_focus.is_some() {
+            ui.ctx().request_repaint();
+        }
         false
+    }
+
+    /// Where the keyboard goes once the scheme `name` was asked to go. Its row is still there
+    /// if the file could not be removed.
+    fn focus_after_removing(&self, name: &str) -> SchemeFocus {
+        if self.themes.iter().any(|t| t.name == name) {
+            SchemeFocus::Remove(name.to_string())
+        } else {
+            SchemeFocus::Folder
+        }
     }
 
     /// Asks for a new session. Nothing exists until it is saved.
@@ -3235,6 +3367,20 @@ impl App {
                 // and the keyboard with them.
                 ui.skip_ahead_auto_ids(1);
             }
+            // A saved secret's line changes once it is saved or forgotten, so what is there by then
+            // gets the keyboard. A question about the vault's passphrase comes first.
+            let focus = if self.unlock.is_none() {
+                self.secret_focus.take_if(|(login, _)| *login == id)
+            } else {
+                None
+            };
+            let focus = focus.map(|(_, line)| line);
+            let key_place = ("passphrase", id);
+            let key_gone =
+                secret_changed_under_keyboard(ui, key_place, identity.has_key_passphrase);
+            let password_place = ("password", id);
+            let password_changed =
+                secret_changed_under_keyboard(ui, password_place, identity.has_password);
             let mut forget_key = false;
             if identity.has_key_passphrase {
                 ui.horizontal(|ui| {
@@ -3243,14 +3389,26 @@ impl App {
                         RichText::new(format!("Key passphrase saved in {location}"))
                             .color(chrome.success),
                     );
-                    forget_key = ui.button("Forget passphrase").clicked();
+                    let wanted = focus == Some(SecretLine::KeyPassphrase);
+                    let button = add_with_focus(ui, ("forget passphrase", id), wanted, |ui| {
+                        ui.button("Forget passphrase")
+                    });
+                    note_secret_keyboard(ui, key_place, true, &button);
+                    forget_key = button.clicked();
+                    if forget_key && button.has_focus() {
+                        self.secret_focus = Some((id, SecretLine::KeyPassphrase));
+                    }
                 });
             } else {
                 ui.skip_ahead_auto_ids(1);
             }
-            changed |= ui
-                .checkbox(&mut edited.use_agent, "Use SSH agent")
-                .changed();
+            // The passphrase's line goes with it, and this is the next thing below.
+            let wanted = (key_gone || focus == Some(SecretLine::KeyPassphrase))
+                && !identity.has_key_passphrase;
+            let agent = add_with_focus(ui, ("agent", id), wanted, |ui| {
+                ui.checkbox(&mut edited.use_agent, "Use SSH agent")
+            });
+            changed |= agent.changed();
             let label = ui
                 .label(RichText::new("Password").size(12.0).color(chrome.muted))
                 .id;
@@ -3259,18 +3417,29 @@ impl App {
                 ui.horizontal(|ui| {
                     let location = self.vault.lock().unwrap().location();
                     ui.label(RichText::new(format!("Saved in {location}")).color(chrome.success));
-                    forget = ui.button("Forget").clicked();
+                    let wanted = password_changed || focus == Some(SecretLine::Password);
+                    let button = add_with_focus(ui, ("forget password", id), wanted, |ui| {
+                        ui.button("Forget")
+                    });
+                    note_secret_keyboard(ui, password_place, true, &button);
+                    forget = button.clicked();
+                    if forget && button.has_focus() {
+                        self.secret_focus = Some((id, SecretLine::Password));
+                    }
                 });
             } else {
                 let draft = self.password_drafts.entry(id).or_default();
-                let response = ui
-                    .add(
+                let wanted = password_changed || focus == Some(SecretLine::Password);
+                let response = add_with_focus(ui, ("password", id), wanted, |ui| {
+                    ui.add(
                         TextEdit::singleline(&mut **draft)
                             .password(true)
                             .hint_text("Not saved: ask each time")
                             .desired_width(f32::INFINITY),
                     )
-                    .labelled_by(label);
+                })
+                .labelled_by(label);
+                note_secret_keyboard(ui, password_place, false, &response);
                 let enter = response.lost_focus() && ui.input(|i| i.key_pressed(Key::Enter));
                 let can_save = !draft.is_empty();
                 let mut save = egui::Button::new("Save password");
@@ -3278,17 +3447,28 @@ impl App {
                     save = save.fill(chrome.accent);
                 }
                 let pressed = ui.horizontal(|ui| {
-                    let pressed = ui.add_enabled(can_save, save).clicked();
+                    let button = ui.add_enabled(can_save, save);
+                    let pressed = button.clicked();
+                    if pressed && button.has_focus() {
+                        self.secret_focus = Some((id, SecretLine::Password));
+                    }
                     if can_save {
                         ui.label(RichText::new("Not saved yet").color(chrome.warning));
                     }
                     pressed
                 });
+                if enter && can_save {
+                    self.secret_focus = Some((id, SecretLine::Password));
+                }
                 if pressed.inner || (enter && can_save) {
                     if let Some(password) = self.password_drafts.remove(&id) {
                         self.save_password(id, password, None);
                     }
                 }
+            }
+            // The unlock question asks for a frame itself when it closes.
+            if self.unlock.is_none() && self.secret_focus.as_ref().is_some_and(|(l, _)| *l == id) {
+                ui.ctx().request_repaint();
             }
             if forget && read_only {
                 self.forget_secret(ThenForget::Password(id));
