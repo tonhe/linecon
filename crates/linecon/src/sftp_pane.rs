@@ -235,8 +235,12 @@ pub struct SftpPane {
     pub selected: Option<String>,
     /// The file list was asked to take the keyboard (Focus Files).
     pub focus_list: bool,
-    /// The keyboard is on the "Cancel transfer" button.
-    pub cancel_focused: bool,
+    /// The pass in which "Cancel transfer" last had the keyboard.
+    pub cancel_focused: Option<u64>,
+    /// The pass in which something in the panel last had the keyboard.
+    pub panel_focused: Option<u64>,
+    /// The panel was last drawn without its file list, for want of a connection.
+    pub list_gone: bool,
     /// The menu key was pressed: open the selected row's menu.
     pub menu_request: bool,
     /// Where a menu opened from the keyboard sits, and for which row.
@@ -480,7 +484,9 @@ impl SftpPane {
             path_text: String::new(),
             selected: None,
             focus_list: false,
-            cancel_focused: false,
+            cancel_focused: None,
+            panel_focused: None,
+            list_gone: false,
             menu_request: false,
             menu_at: None,
             pick_folder: None,
@@ -518,7 +524,9 @@ impl SftpPane {
             path_text: String::new(),
             selected: None,
             focus_list: false,
-            cancel_focused: false,
+            cancel_focused: None,
+            panel_focused: None,
+            list_gone: false,
             menu_request: false,
             menu_at: None,
             pick_folder: None,
@@ -701,6 +709,17 @@ impl SftpPane {
 
     pub fn cancel_transfer(&self) {
         self.cancel.store(true, Ordering::SeqCst);
+    }
+
+    /// Whether "Cancel transfer" had the keyboard in the pass before `pass`, and forgets it.
+    /// Not if the panel has been out of sight since: the terminal may have had it meanwhile.
+    pub fn take_cancel_focus(&mut self, pass: u64) -> bool {
+        self.cancel_focused.take().is_some_and(|at| at + 1 >= pass)
+    }
+
+    /// Whether the panel had the keyboard in the pass before `pass`, and forgets it.
+    pub fn take_panel_focus(&mut self, pass: u64) -> bool {
+        self.panel_focused.take().is_some_and(|at| at + 1 >= pass)
     }
 
     /// A cancel was asked for and the connection's thread may not have reached it yet.
