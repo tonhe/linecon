@@ -373,7 +373,8 @@ fn transfer_progress(
     ui.label(RichText::new(linecon_engine::sftp::printable(&progress.name)).size(12.0));
     let elapsed = progress.started.map(|t| t.elapsed()).unwrap_or_default();
     let text = progress_text(progress.upload, progress.done, progress.total, elapsed);
-    let bar = egui::ProgressBar::new(fraction.unwrap_or(0.0)).animate(true);
+    // Not animated: the animation draws a spinning arc over the words on the bar.
+    let bar = egui::ProgressBar::new(fraction.unwrap_or(0.0));
     // A narrow bar would cut its own text off, so the text goes under it.
     if ui.available_width() < BAR_TEXT_WIDTH {
         ui.add(bar);
