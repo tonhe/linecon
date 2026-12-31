@@ -3,6 +3,9 @@
 //! available, and reports itself skipped elsewhere. Set LINECON_REQUIRE_DOCKER
 //! to turn a missing runtime into a failure, as CI does on Linux.
 
+#[path = "common/ssh_ready.rs"]
+mod ssh_ready;
+
 use std::path::Path;
 use std::process::Command;
 use std::sync::OnceLock;
@@ -59,24 +62,21 @@ fn start_server() -> Option<Server> {
     }
     CONTAINER.set(name).ok();
     unsafe { atexit(stop) };
-    wait_for_banner(server.group1_3des);
+    for port in [
+        server.group1_3des,
+        server.arcfour_dss,
+        server.ssh1,
+        server.unmatched_cipher,
+        server.choice,
+    ] {
+        ssh_ready::wait_for_ssh(port);
+    }
     Some(server)
 }
 
 static CONTAINER: OnceLock<String> = OnceLock::new();
 extern "C" {
     fn atexit(f: extern "C" fn()) -> std::ffi::c_int;
-}
-
-fn wait_for_banner(port: u16) {
-    let deadline = Instant::now() + Duration::from_secs(30);
-    while Instant::now() < deadline {
-        if negotiation::probe("127.0.0.1", port, Duration::from_secs(2)).is_ok() {
-            return;
-        }
-        std::thread::sleep(Duration::from_millis(250));
-    }
-    panic!("legacy sshd did not come up");
 }
 
 fn server() -> Option<&'static Server> {

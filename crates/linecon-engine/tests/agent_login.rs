@@ -2,6 +2,9 @@
 //! sets SSH_AUTH_SOCK, which PuTTY reads from the process environment.
 #![cfg(unix)]
 
+#[path = "common/ssh_ready.rs"]
+mod ssh_ready;
+
 use std::path::Path;
 use std::process::{Child, Command, Stdio};
 use std::time::{Duration, Instant};
@@ -132,7 +135,7 @@ fn logs_in_with_an_agent_key_and_no_password() {
         .unwrap()
         .parse()
         .unwrap();
-    std::thread::sleep(Duration::from_secs(1));
+    ssh_ready::wait_for_ssh(port);
 
     let mut settings = Settings::ssh("127.0.0.1", port, "lab");
     settings

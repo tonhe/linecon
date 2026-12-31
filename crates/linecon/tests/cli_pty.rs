@@ -3,6 +3,9 @@
 //! legacy server, and reports itself skipped without it.
 #![cfg(unix)]
 
+#[path = "../../linecon-engine/tests/common/ssh_ready.rs"]
+mod ssh_ready;
+
 use std::ffi::CStr;
 use std::fs::File;
 use std::io::{Read, Write};
@@ -62,7 +65,7 @@ fn start_image(folder: &str, image: &str, first_port: &str) -> Option<(Container
         .next()?
         .parse()
         .ok()?;
-    std::thread::sleep(Duration::from_secs(1));
+    ssh_ready::wait_for_ssh(port);
     Some((container, port))
 }
 
@@ -236,6 +239,7 @@ fn legacy_flag_falls_back_to_ssh1_and_keeps_the_keyboard() {
         .next()
         .unwrap()
         .to_string();
+    ssh_ready::wait_for_ssh(port.parse().unwrap());
     let config = std::env::temp_dir().join(format!("linecon-cli-ssh1-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&config);
     std::fs::create_dir_all(&config).unwrap();
@@ -317,6 +321,7 @@ fn rsa_with_sha1_stays_behind_the_legacy_toggle() {
         .next()
         .unwrap()
         .to_string();
+    ssh_ready::wait_for_ssh(port.parse().unwrap());
     let config = temp_config("sha1");
     let args: Vec<String> = ["ssh", "127.0.0.1", &port, "lab"]
         .map(String::from)
