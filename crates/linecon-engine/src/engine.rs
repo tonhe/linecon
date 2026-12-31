@@ -621,6 +621,16 @@ impl Session {
             events: events_tx,
             backlog: AtomicUsize::new(0),
         });
+        #[cfg(feature = "test-hooks")]
+        if crate::own_servers::session_refused(settings) {
+            return Ok(Session {
+                id,
+                shared,
+                events: Mutex::new(events),
+                question: Mutex::new(None),
+                _relay: None,
+            });
+        }
         let (reply_tx, reply_rx) = mpsc::channel();
 
         // Dropping a setting could leave out the host it connects to, so this is an error.

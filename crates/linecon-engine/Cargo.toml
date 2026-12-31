@@ -7,7 +7,8 @@ license.workspace = true
 repository.workspace = true
 
 [features]
-# Test builds only: lets a test lengthen the relay's header wait. Only dev-dependencies turn it on.
+# Test builds only: lets a test lengthen the relay's header wait, and keeps tests from connecting to
+# anything but their own servers. Only dev-dependencies turn it on.
 test-hooks = []
 
 [dependencies]
@@ -22,6 +23,8 @@ rustls-webpki = { version = "0.103", default-features = false, features = ["ring
 rustls-platform-verifier = "0.7"
 
 [dev-dependencies]
+# Turns the test hooks on when this crate is tested alone.
+linecon-engine = { path = ".", features = ["test-hooks"] }
 # The tests make their own CA and server certificates, short-lived, because macOS refuses
 # the long-lived ones a fixed file would need.
 rcgen = { version = "0.14", default-features = false, features = ["ring", "pem"] }

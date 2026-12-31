@@ -2594,6 +2594,7 @@ name = "linecon-engine"
 version = "0.0.1"
 dependencies = [
  "libc",
+ "linecon-engine",
  "linecon-putty-sys",
  "rcgen",
  "rustls",

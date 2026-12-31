@@ -13,6 +13,11 @@ mod key_read;
 mod key_save;
 mod lookup;
 pub mod negotiation;
+#[cfg(feature = "test-hooks")]
+#[doc(hidden)]
+pub mod own_servers;
+#[cfg(all(test, not(feature = "test-hooks")))]
+compile_error!("tests need the test-hooks feature, which keeps them off other machines");
 pub mod private_files;
 pub mod relay;
 pub mod settings;

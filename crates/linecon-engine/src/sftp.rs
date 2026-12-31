@@ -306,6 +306,10 @@ impl Sftp {
             .set("NoPTY", 1);
         // PuTTY would look the name up on the thread every session shares, and wait there.
         if let Some((host, port)) = settings.name_to_look_up() {
+            #[cfg(feature = "test-hooks")]
+            if crate::own_servers::look_up_refused(&host) {
+                return Err(crate::own_servers::error(&host));
+            }
             std::net::ToSocketAddrs::to_socket_addrs(&(host.as_str(), port))
                 .map_err(|e| io::Error::new(e.kind(), format!("could not look up {host}: {e}")))?;
         }
