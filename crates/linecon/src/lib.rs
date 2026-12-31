@@ -351,6 +351,45 @@ fn smoke_progress(file: &std::path::Path, what: &str) {
     let _ = std::fs::write(name, format!("{what}, {secs:.1}s after start\n"));
 }
 
+/// The collection behavior of each of the app's windows that can be resized.
+#[cfg(target_os = "macos")]
+fn resizable_windows() -> Vec<usize> {
+    use objc2::runtime::AnyObject;
+    use objc2::{class, msg_send};
+    const RESIZABLE: usize = 1 << 3;
+    let mut found = Vec::new();
+    // SAFETY: called while drawing, so on the main thread. The application and its list of
+    // windows outlive this function, and the index stays below the list's count.
+    unsafe {
+        let app: *mut AnyObject = msg_send![class!(NSApplication), sharedApplication];
+        let windows: *mut AnyObject = msg_send![app, windows];
+        let count: usize = msg_send![windows, count];
+        for i in 0..count {
+            let window: *mut AnyObject = msg_send![windows, objectAtIndex: i];
+            let style: usize = msg_send![window, styleMask];
+            if style & RESIZABLE != 0 {
+                found.push(msg_send![window, collectionBehavior]);
+            }
+        }
+    }
+    found
+}
+
+/// Every resizable window has to say that it can go full screen (#699, docs/DECISIONS.md).
+#[cfg(any(test, target_os = "macos"))]
+fn check_full_screen_setting(behaviors: &[usize]) -> Result<(), String> {
+    const FULL_SCREEN_PRIMARY: usize = 1 << 7;
+    if behaviors.is_empty() {
+        return Err("found no resizable window to check".to_owned());
+    }
+    match behaviors.iter().find(|b| *b & FULL_SCREEN_PRIMARY == 0) {
+        Some(b) => Err(format!(
+            "a resizable window does not say it can go full screen (collection behavior {b:#x})"
+        )),
+        None => Ok(()),
+    }
+}
+
 /// `--smoke-test <file>`: opens the real window, draws a few frames, says how it
 /// went in the file and exits. CI uses this to prove the window opens at all.
 struct SmokeTest {
@@ -377,10 +416,15 @@ impl eframe::App for SmokeTest {
             .and_then(|v| v.parse().ok())
             .unwrap_or(5);
         if self.frames == hold {
-            let _ = std::fs::write(
-                &self.file,
-                format!("window opened with {:?}\n", self.renderer),
-            );
+            #[cfg(target_os = "macos")]
+            let result = check_full_screen_setting(&resizable_windows());
+            #[cfg(not(target_os = "macos"))]
+            let result: Result<(), String> = Ok(());
+            let result = match result {
+                Ok(()) => format!("window opened with {:?}\n", self.renderer),
+                Err(why) => format!("FAILED: {why}\n"),
+            };
+            let _ = std::fs::write(&self.file, result);
             ui.ctx().send_viewport_cmd(egui::ViewportCommand::Close);
         }
     }
@@ -496,3 +540,16 @@ fn hide_own_console() {
 
 #[cfg(not(windows))]
 fn hide_own_console() {}
+
+#[cfg(test)]
+mod full_screen_setting_tests {
+    use super::check_full_screen_setting;
+
+    #[test]
+    fn every_resizable_window_has_to_say_it_can_go_full_screen() {
+        assert!(check_full_screen_setting(&[0x80]).is_ok());
+        assert!(check_full_screen_setting(&[0x80, 0x180]).is_ok());
+        assert!(check_full_screen_setting(&[0x80, 0]).is_err());
+        assert!(check_full_screen_setting(&[]).is_err());
+    }
+}
